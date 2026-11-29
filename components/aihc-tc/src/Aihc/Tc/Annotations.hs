@@ -29,6 +29,8 @@ module Aihc.Tc.Annotations
     TcRecStmt (..),
     TcOccurrence (..),
     TcAbstraction (..),
+    TcEtaExpansion (..),
+    TcEtaArgument (..),
     TcComposite (..),
     TcSection (..),
     TcBoundTuple (..),
@@ -397,6 +399,28 @@ data TcAbstraction = TcAbstraction
   }
   deriving (Eq, Show)
 
+-- | An expression that has a function type, and stands where a function
+-- type with a polytype argument is expected. The desugarer makes a lambda
+-- with one binder for each argument. The body applies the expression to
+-- each binder, and each binder is instantiated first. Thus @gcast1@ can
+-- stand where @(forall d. Data d => c (t d)) -> Maybe (c a)@ is
+-- expected. GHC calls this deep subsumption.
+data TcEtaExpansion = TcEtaExpansion
+  { -- | The expected type, with the polytype arguments.
+    tcEtaType :: !TcType,
+    tcEtaArguments :: ![TcEtaArgument]
+  }
+  deriving (Eq, Show)
+
+-- | One binder of an eta expansion: its type, and the type arguments and
+-- the evidence that instantiate it where the body uses it.
+data TcEtaArgument = TcEtaArgument
+  { tcEtaBinderType :: !TcType,
+    tcEtaTypeArgs :: ![TcType],
+    tcEtaEvidence :: ![EvTerm]
+  }
+  deriving (Eq, Show)
+
 -- | The type of an expression that has parts, and the types of the parts:
 -- the fields of a tuple, the alternatives of an unboxed sum, or the
 -- element of a list comprehension.
@@ -464,6 +488,10 @@ instance TcAnnotated TcOccurrence where
 instance TcAnnotated TcAbstraction where
   toTcAnnotation (TcAbstraction ty binders evidence) = TcAnnotation ty binders [] [] evidence [] 0
   fromTcAnnotation annotation = TcAbstraction (tcAnnType annotation) (tcAnnTypeBinders annotation) (tcAnnEvidenceBinders annotation)
+
+instance TcAnnotated TcEtaArgument where
+  toTcAnnotation (TcEtaArgument ty typeArgs evidence) = TcAnnotation ty [] typeArgs evidence [] [] 0
+  fromTcAnnotation annotation = TcEtaArgument (tcAnnType annotation) (tcAnnTypeArgs annotation) (tcAnnEvidenceTerms annotation)
 
 instance TcAnnotated TcComposite where
   toTcAnnotation (TcComposite ty parts) = TcAnnotation ty [] parts [] [] [] 0

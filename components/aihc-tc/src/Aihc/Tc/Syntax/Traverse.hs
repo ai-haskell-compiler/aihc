@@ -38,7 +38,7 @@ module Aihc.Tc.Syntax.Traverse
   )
 where
 
-import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcCastAnnotation, TcClassAnnotation, TcDerivingPlan, TcInstanceAnnotation, TcInstanceMethodAnnotation, TcMatchArityCast, TcRecStmt (..))
+import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcCastAnnotation, TcEtaExpansion (..), TcClassAnnotation, TcDerivingPlan, TcInstanceAnnotation, TcInstanceMethodAnnotation, TcMatchArityCast, TcRecStmt (..))
 import Aihc.Tc.Env (DataFamilyInstanceInfo, TypeFamilyInstanceInfo)
 import Aihc.Tc.Syntax
 import Aihc.Tc.Types (TcType)
@@ -173,6 +173,8 @@ walkExprTc w item =
   case item of
     ExprInst annotation -> Just . ExprInst <$> walkAnn w annotation
     ExprAbs annotation -> Just . ExprAbs <$> walkAnn w annotation
+    ExprEta (TcEtaExpansion ty arguments) ->
+      Just . ExprEta <$> (TcEtaExpansion <$> walkCheckedType w ty <*> traverse (walkAnn w) arguments)
     ExprCast cast -> fmap ExprCast <$> factCast (walkFacts w) cast
 
 -- | The information of a pattern wrapper. 'Nothing' removes the wrapper.

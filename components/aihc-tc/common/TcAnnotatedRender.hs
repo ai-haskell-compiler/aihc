@@ -16,6 +16,8 @@ import Aihc.Tc.Annotations
     TcDerivingContext (..),
     TcDerivingPlan (..),
     TcDerivingStrategy (..),
+    TcEtaArgument (..),
+    TcEtaExpansion (..),
     TcInstanceAnnotation (..),
     TcInstanceMethodAnnotation (..),
     TcRecStmt (..),
@@ -452,6 +454,8 @@ peelExpr :: Expr -> Maybe (Maybe Annotation, Maybe TcAnnotation, Expr)
 peelExpr (EAnn ann inner) = Just (Just ann, Nothing, inner)
 peelExpr (ETc (ExprInst annotation) inner) = Just (Nothing, Just (toTcAnnotation annotation), inner)
 peelExpr (ETc (ExprAbs annotation) inner) = Just (Nothing, Just (toTcAnnotation annotation), inner)
+peelExpr (ETc (ExprEta (TcEtaExpansion ty arguments)) inner) =
+  Just (Nothing, Just (TcAnnotation ty [] (concatMap tcEtaTypeArgs arguments) (concatMap tcEtaEvidence arguments) [] (map tcEtaBinderType arguments) 0), inner)
 peelExpr (ETc (ExprCast _) inner) = Just (Nothing, Nothing, inner)
 peelExpr _ = Nothing
 
