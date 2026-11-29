@@ -2965,8 +2965,31 @@ resolveFieldLabelAtName name = do
 
 resolveInfixExpr :: Expr -> ResolveM R.Expr
 resolveInfixExpr expr = do
-  operands <- traverse resolveExpr (flattenInfixExpr expr)
+  scope <- currentScope
+  info <- currentModuleInfo
+  let chain = flattenInfixExpr expr
+      -- LexicalNegation makes a prefix negation bind tighter than all operators.
+      chain'
+        | LexicalNegation `elem` moduleInfoExtensions info = chain
+        | otherwise = absorbNegations (resolveFixityName scope) splitNegate EInfix chain
+  operands <- traverse resolveExpr chain'
   resolveInfixChain R.EInfix operands
+  where
+    -- An operand that is already an infix chain keeps its tree.
+    -- Only a parser-made negation of an application can take more operators.
+    splitNegate operand =
+      case operand of
+        EAnn ann inner -> do
+          (rewrap, negated) <- splitNegate inner
+          pure (EAnn ann . rewrap, negated)
+        ENegate inner
+          | not (isInfixOperand inner) -> Just (ENegate, inner)
+        _ -> Nothing
+    isInfixOperand operand =
+      case operand of
+        EAnn _ inner -> isInfixOperand inner
+        EInfix {} -> True
+        _ -> False
 
 -- | Check fixities before resolving the operators. Each operator gets one
 -- resolution. An ambiguous chain keeps its left-nested tree and marks the

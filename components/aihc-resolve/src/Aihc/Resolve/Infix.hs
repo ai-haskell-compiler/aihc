@@ -8,6 +8,7 @@ module Aihc.Resolve.Infix
     ambiguousInfixOp,
     buildLeftInfix,
     rebuildInfix,
+    absorbNegations,
   )
 where
 
@@ -87,6 +88,42 @@ infixPrecedence = operatorFixityPrecedence . resolvedInfixFixity
 buildLeftInfix :: (a -> op -> a -> a) -> InfixChain op a -> a
 buildLeftInfix build (InfixChain first rest) =
   List.foldl' (\left (op, right) -> build left op right) first rest
+
+-- | Give each prefix negation its operand, as the Haskell report tells.
+-- Prefix negation has the fixity @infixl 6@.
+-- The parser gives a negation only the application that follows it.
+-- Thus, @-xs !! 1@ arrives as the chain @(-xs) !! 1@.
+-- A negation at the start of the chain, or after an operator below precedence 6,
+-- takes the operators above precedence 6 that follow it, with their operands.
+-- The result for @-xs !! 1@ is @-(xs !! 1)@.
+-- Other negations stay closed operands.
+-- The split function gives a rewrap function and the operand of a negation.
+absorbNegations ::
+  (op -> OperatorFixity) ->
+  (a -> Maybe (a -> a, a)) ->
+  (a -> op -> a -> a) ->
+  InfixChain op a ->
+  InfixChain op a
+absorbNegations fixityOf splitNegate build (InfixChain first rest) =
+  let (first', rest') = absorbAt first rest
+   in InfixChain first' (go rest')
+  where
+    precedenceOf = operatorFixityPrecedence . fixityOf
+    go [] = []
+    go ((op, operand) : remaining)
+      | precedenceOf op < negatePrecedence =
+          let (operand', remaining') = absorbAt operand remaining
+           in (op, operand') : go remaining'
+      | otherwise = (op, operand) : go remaining
+    absorbAt operand remaining =
+      case splitNegate operand of
+        Just (rewrap, inner) ->
+          let (taken, remaining') = span ((> negatePrecedence) . precedenceOf . fst) remaining
+           in (rewrap (buildLeftInfix build (InfixChain inner taken)), remaining')
+        Nothing -> (operand, remaining)
+
+negatePrecedence :: Int
+negatePrecedence = 6
 
 -- | Construct a tree from a chain with valid fixities.
 rebuildInfix :: (a -> op -> a -> a) -> InfixChain (ResolvedInfixOp op) a -> a
