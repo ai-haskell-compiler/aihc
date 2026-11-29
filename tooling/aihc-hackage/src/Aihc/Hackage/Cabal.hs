@@ -250,7 +250,7 @@ collectLibraryFilesIn context package packageRoot = do
   let evalCond = conditionEvaluatorIn context package
       libraryTrees = installedLibraryTrees evalCond (contextSubLibraries context) package
   libraryFiles <- fmap concat (mapM (uncurry (libraryFilesFor package evalCond packageRoot)) libraryTrees)
-  pure (map (withPlatformCppOptions context) (dedupeFiles libraryFiles))
+  pure (map (withPlatformCppOptions context package) (dedupeFiles libraryFiles))
 
 -- | Collect C compile inputs from buildable library components for the host.
 -- The result is an error when a field of the inputs is not valid.
@@ -576,23 +576,44 @@ programInfo context package packageRoot suffix exeName tree = do
   pure
     [ ExecutableInfo
         { executableInfoName = T.unpack exeName,
-          executableInfoFiles = map (withPlatformCppOptions context) files,
+          executableInfoFiles = map (withPlatformCppOptions context package) files,
           executableInfoDependencies = [mkPackageName (T.unpack (dependencyPackage dependency)) | dependency <- dependencies build],
           executableInfoCCompileInfo = cInfo,
-          executableInfoMainFile = withPlatformCppOptions context <$> listToMaybe mainFiles,
+          executableInfoMainFile = withPlatformCppOptions context package <$> listToMaybe mainFiles,
           executableInfoRuntimeOptions = ghcOptionsRuntimeOptions (map T.unpack (ghcOptions build))
         }
     | isBuildable build
     ]
 
--- | Put the platform macros of a build context before the @cpp-options@
--- of a file. GHC defines @<os>_HOST_OS@ and @<arch>_HOST_ARCH@ for each
--- Haskell source that it preprocesses. Packages use them to select code for
--- one operating system. A @-U@ in the @cpp-options@ of the package comes
--- after them, so it can still remove them.
-withPlatformCppOptions :: BuildContext -> FileInfo -> FileInfo
-withPlatformCppOptions context file =
-  file {fileInfoCppOptions = platformCppOptions (contextOs context) (contextArch context) <> fileInfoCppOptions file}
+-- | Put the platform macros of a build context and the macros of the
+-- package before the @cpp-options@ of a file. GHC defines @<os>_HOST_OS@
+-- and @<arch>_HOST_ARCH@ for each Haskell source that it preprocesses.
+-- Packages use them to select code for one operating system. A @-U@ in the
+-- @cpp-options@ of the package comes after them, so it can still remove
+-- them.
+withPlatformCppOptions :: BuildContext -> Package -> FileInfo -> FileInfo
+withPlatformCppOptions context package file =
+  file
+    { fileInfoCppOptions =
+        platformCppOptions (contextOs context) (contextArch context)
+          <> packageCppOptions package
+          <> fileInfoCppOptions file
+    }
+
+-- | The macros of the package that Cabal writes into @cabal_macros.h@.
+-- Packages use @CURRENT_PACKAGE_VERSION@ as their version string. The
+-- Cabal library reads its own version from its @Paths_@ module only when
+-- @CURRENT_PACKAGE_KEY@ is defined, and otherwise reports version 3.0.
+packageCppOptions :: Package -> [String]
+packageCppOptions package =
+  [ "-DCURRENT_PACKAGE_KEY=" <> quoted packageId,
+    "-DCURRENT_COMPONENT_ID=" <> quoted packageId,
+    "-DCURRENT_PACKAGE_VERSION=" <> quoted version
+  ]
+  where
+    version = T.unpack (Cabal.renderVersion (packageVersion package))
+    packageId = unPackageName (packageNameOf package) <> "-" <> version
+    quoted text = "\"" <> text <> "\""
 
 -- | Keep the first 'FileInfo' of each path, in order.
 --

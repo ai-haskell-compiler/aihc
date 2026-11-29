@@ -1,0 +1,2 @@
+status: pass
+reason: As in cabal_macros.h, each module gets CURRENT_PACKAGE_KEY, CURRENT_COMPONENT_ID, and CURRENT_PACKAGE_VERSION. The Cabal library reads its own version only when CURRENT_PACKAGE_KEY is defined.
