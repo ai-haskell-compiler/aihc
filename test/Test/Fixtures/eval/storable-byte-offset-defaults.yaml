@@ -1,0 +1,34 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Word (Word32)
+    import Foreign.Marshal.Alloc (allocaBytes)
+    import Foreign.Ptr (castPtr)
+    import Foreign.Storable
+    import Prelude
+
+    data Pair = Pair Word32 Word32
+      deriving (Show)
+
+    instance Storable Pair where
+      sizeOf _ = 8
+      alignment _ = 4
+      peekByteOff p i = Pair <$> peekByteOff p i <*> peekByteOff p (i + 4)
+      pokeByteOff p i (Pair a b) = pokeByteOff p i a >> pokeByteOff p (i + 4) b
+
+    main :: IO ()
+    main = allocaBytes 16 $ \ptr -> do
+      poke ptr (Pair 1 2)
+      pokeElemOff ptr 1 (Pair 3 4)
+      first <- peek ptr
+      second <- peekElemOff ptr 1
+      words <- mapM (peekElemOff (castPtr ptr)) [0 .. 3] :: IO [Word32]
+      print (first, second, words)
+stdout: |
+  (Pair 1 2,Pair 3 4,[1,2,3,4])
+output: |
+  ()
+expression: main
+status: pass
+reason: peek, poke, peekElemOff and pokeElemOff use peekByteOff and pokeByteOff when an instance defines only the byte offset methods
