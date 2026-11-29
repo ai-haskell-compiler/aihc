@@ -303,8 +303,8 @@ in rec {
           } {});
           aihc-parser = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-parser";
-            ver = "7.1.0.0";
-            sha256 = "1fk3w2dysngl4bcnc7ar8r872jshvabx8xfw6bvniqh6jsjsk1f3";
+            ver = "7.1.0.1";
+            sha256 = "0ig9l5h636zsygj8bmzdf4z689pxkpx4wvrbgsyb4lbd4wfcmcx7";
           } {});
           aihc-cabal-syntax = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-cabal-syntax";

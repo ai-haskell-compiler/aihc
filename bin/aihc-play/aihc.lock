@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-11-28T14:51:14Z"
+index-state = "2026-11-29T07:11:21Z"
 
 [platforms]
 linux-x86_64 = [
@@ -17,7 +17,7 @@ linux-x86_64 = [
   {name = "aihc-http", version = "0.1.0.0", source = "local"},
   {name = "aihc-internal", version = "9.1204.0", source = "core"},
   {name = "aihc-package-plan", version = "0.1.0.0", source = "local"},
-  {name = "aihc-parser", version = "7.1.0.0", source = "hackage", revision = 0},
+  {name = "aihc-parser", version = "7.1.0.1", source = "hackage", revision = 0},
   {name = "aihc-play", version = "0.1.0.0", source = "local"},
   {name = "aihc-prim", version = "0.13.0", source = "core"},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local"},
@@ -159,7 +159,7 @@ osx-aarch64 = [
   {name = "aihc-http", version = "0.1.0.0", source = "local"},
   {name = "aihc-internal", version = "9.1204.0", source = "core"},
   {name = "aihc-package-plan", version = "0.1.0.0", source = "local"},
-  {name = "aihc-parser", version = "7.1.0.0", source = "hackage", revision = 0},
+  {name = "aihc-parser", version = "7.1.0.1", source = "hackage", revision = 0},
   {name = "aihc-play", version = "0.1.0.0", source = "local"},
   {name = "aihc-prim", version = "0.13.0", source = "core"},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local"},
