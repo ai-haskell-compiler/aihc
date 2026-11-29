@@ -3824,8 +3824,12 @@ desugarExpr expression =
 -- | Desugar an expression that the type checker checked against a
 -- polytype. The expression becomes a function of the type variables and
 -- of the dictionaries that it is abstracted over.
+--
+-- The type binders are in scope in the body. A kind argument or a
+-- representation of the body can be one of them, as the kind of @Any@ in
+-- @(e :: forall k (t :: k -> Type) (a :: k). t a -> t Any)@.
 desugarAbstractedExpr :: TcAbstraction -> Syn.Expr -> ValueM Expr
-desugarAbstractedExpr abstraction inner = do
+desugarAbstractedExpr abstraction inner = withTypeVariables (tcAbsTypeBinders abstraction) $ do
   let evidencePredicates = [predicate | Ev.EvGiven predicate <- tcAbsEvidenceBinders abstraction]
   evidenceBinders <- mapM freshDictionaryBinder evidencePredicates
   if null (tcAbsTypeBinders abstraction) && null evidenceBinders

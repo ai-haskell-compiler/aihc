@@ -1,0 +1,47 @@
+extensions: [PolyKinds]
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, MagicHash #-}
+    module Test where
+    import GHC.Types (Any)
+    import GHC.Prim (unsafeCoerce#)
+    unsafeCoerce :: a -> b
+    unsafeCoerce x = unsafeCoerce# x
+    newtype Some tag = UnsafeSome (tag Any)
+    mkSome :: tag a -> Some tag
+    mkSome x = UnsafeSome ((unsafeCoerce :: tag a -> tag Any) x)
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    unsafeCoerce# = 2.vunsafeCoerce# :: ∀(a : tRuntimeRep) (b : tRuntimeRep) (c : tTYPE a) (d : tTYPE b). FUN @a @b c d
+
+  import headers
+    3.tAny :: ∀(k : sType). k;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tSome (k0 : sType) (tag : k0 → sType) :: sType {}
+
+  axiom 1.$ax$Some (k0 : sType) (tag : k0 → sType) : tSome k0 tag ~R tag (tAny k0)
+
+  pub val 1.vunsafeCoerce :: ∀(a : sType) (b : sType). a → b
+    = Λ(a : sType) (b : sType). λ(x : a).
+      prim unsafeCoerce# @sLiftedRep @sLiftedRep @a @b x
+
+  pub val 1.vmkSome :: ∀(k0 : sType) (tag : k0 → sType) (a : k0). tag a → tSome k0 tag
+    = Λ(k0 : sType) (tag : k0 → sType) (a : k0). λ(x : tag a).
+      ((Λ(k0{1} : sType) (tag{1} : k0{1} → sType) (a{1} : k0{1}).
+        vunsafeCoerce @(tag{1} a{1}) @(tag{1} (tAny k0{1}))) @k0 @tag @a x) ▷ sym (axiom-co $ax$Some @k0 @tag)
