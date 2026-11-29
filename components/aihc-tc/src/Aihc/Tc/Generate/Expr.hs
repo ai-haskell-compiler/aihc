@@ -20,12 +20,12 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
-import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardedRhss, inferLocalDecls)
+import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardedRhss, inferLocalDecls, localSigToScheme)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, recordFieldLabel, recordHeadNameSyntax, recordUpdateHeads, synthesizedRecordLocal)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
-import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, sigToScheme, tcTypeKind, unboxedSumType)
+import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (quickLookUnify)
 import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
@@ -415,9 +415,16 @@ occurrenceAnnotation ty typeArgs inferredCount evidenceVars
 -- | Quantify free variables in an expression signature. Each name denotes
 -- one variable. Keep variables from the enclosing scope unchanged.
 -- 'sigToScheme' also permits a result of any @TYPE r@ kind.
+--
+-- An expression signature is complete, as a local signature is. Thus
+-- 'localSigToScheme' settles its kind meta-variables. In @(m :: ST s
+-- ())@, the kind of @s@ is a meta-variable that the check of the
+-- signature solves to 'Type'. Without the zonk, the instantiation of @s@
+-- gets the unzonked kind, and the family instance @PrimState (ST s)@
+-- does not match it.
 inferTypeSig :: Maybe SourceSpan -> Expr -> Type -> TcM (Expr, TcType, [Ct])
 inferTypeSig sp inner tyAnn = do
-  sigTy <- schemeToType <$> sigToScheme tyAnn
+  sigTy <- schemeToType <$> localSigToScheme tyAnn
   if isPolyType sigTy
     then inferPolyTypeSig sp inner tyAnn sigTy
     else inferMonoTypeSig sp inner tyAnn sigTy

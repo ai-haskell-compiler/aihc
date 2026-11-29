@@ -11,6 +11,7 @@ module Aihc.Tc.Generate.Bind
     inferGuardedRhss,
     checkGuardedRhss,
     collectRawSigs,
+    localSigToScheme,
     sigToScheme,
     annotateRecursiveTermOccurrences,
   )
