@@ -40,7 +40,7 @@ import Aihc.Tc (TcInterface)
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices)
 import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Run (SpliceEnvironment (..), describeFailure, runSpliceClosure)
-import Aihc.Th.Splices (SpliceRequest (..), expandSplices, moduleSplices, spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName)
+import Aihc.Th.Splices (SpliceRequest (..), expandSplices, moduleSplices, spliceClosureName, spliceNameLookup, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName)
 import Aihc.Wasm.Engine.Protocol (Engine, runClosure, startGuest)
 import Aihc.Wasm.Lir (CodeModel (..))
 import Control.Exception (IOException, bracket, try)
@@ -138,7 +138,7 @@ expandUserSplices session host package modu extensions
                 (\answer -> runClosure engine answer (splicePackageId request) spliceModuleName (spliceClosureName index))
                 environment
                 index
-                (moduleTopLevelName scope visible unit {moduleUnitAst = current})
+                (spliceNameLookup (moduleTopLevelName scope visible unit {moduleUnitAst = current}) current)
                 (facts prefix)
                 (fixities prefix)
       expandSplices (length (preparedSplices prepared)) runAt bound

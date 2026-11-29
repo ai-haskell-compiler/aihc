@@ -30,7 +30,7 @@ import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace 
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, patternResultFromTree, typeResultFromTree)
 import Aihc.Th.Reify (fixityTree, reifyConStrictness, reifyInfo, reifyRoles)
 import Aihc.Th.Request (Request (..), RequestName (..), extensionsReply, lookupNameReply, reportedFailure, requestFromTree)
-import Aihc.Th.Splices (FactsAnswer, LocalFacts, LocalFixity, NameLookup, Splice (..), SpliceRequest (..), SpliceResult (..))
+import Aihc.Th.Splices (FactsAnswer, LocalFacts, LocalFixity, NameLookup, ScopedName (..), Splice (..), SpliceRequest (..), SpliceResult (..))
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Control.Exception (IOException, try)
 import Control.Monad (forM_, join)
@@ -204,7 +204,7 @@ answerRequest fromGuest toGuest lookupName reify fixity request location request
         RequestLocation -> pure (encodeTree location)
         RequestLookupName isType scoped ->
           let namespace = if isType then ResolutionNamespaceType else ResolutionNamespaceTerm
-           in pure (encodeTree (toGuest (lookupNameReply (lookupName namespace scoped))))
+           in pure (encodeTree (toGuest (lookupNameReply scoped (lookupName namespace scoped))))
         RequestExtensions -> pure (encodeTree (extensionsReply (spliceRequestEnabledExtensions request)))
     Left message -> ioError (userError (T.unpack message))
   where
@@ -216,7 +216,12 @@ answerRequest fromGuest toGuest lookupName reify fixity request location request
             Just global -> reply (reify question global)
             Nothing -> reply (pure (Left (name <> " is not in scope at the splice.")))
         RequestUnknown -> reply (pure (Left ("The compiler can only give the facts of a name with a package and a module, or of a name in scope at the splice, and " <> name <> " is not such a name.")))
-    scopedName name scoped = listToMaybe (mapMaybe (`lookupName` scoped) (guessedNamespaces name))
+    -- A local variable has no facts, as a name not in scope.
+    scopedName name scoped = listToMaybe (mapMaybe (\namespace -> globalOf =<< lookupName namespace scoped) (guessedNamespaces name))
+    globalOf found =
+      case found of
+        ScopedGlobal global -> Just global
+        ScopedLocal -> Nothing
     reply ask = encodeReply <$> ask
     encodeReply answer =
       encodeTree . toGuest $ case answer of
