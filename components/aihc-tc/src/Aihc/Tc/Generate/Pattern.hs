@@ -24,7 +24,7 @@ module Aihc.Tc.Generate.Pattern
 where
 
 import Aihc.Resolve (Resolved (..), resolvedOf)
-import Aihc.Tc.Annotations (CastDirection (..), TcAnnotated (..), TcAnnotation (..), pendingAnnotation, pendingCast, pendingMatchArityCast)
+import Aihc.Tc.Annotations (CastDirection (..), TcAnnotated (..), TcAnnotation (..), pendingAnnotation, pendingCast, pendingMatchArityCast, pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynInfo (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -34,6 +34,7 @@ import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, freeTypeVars, freshKindMeta, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
+import Aihc.Tc.QuickLook (metaVariables, predicateMetaVariables)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (reduceTypeFamilies)
@@ -44,6 +45,7 @@ import Aihc.Tc.Syntax
     Decl (..),
     DoStmt (..),
     Expr (..),
+    ExprTc (ExprAbs),
     FloatType (..),
     ListMatch (..),
     Literal (..),
@@ -72,7 +74,7 @@ import Aihc.Tc.Syntax
     resolvedBinderEntity,
   )
 import Aihc.Tc.Types
-import Aihc.Tc.Zonk (zonkType)
+import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, when)
 import Control.Monad.Trans.Class (lift)
@@ -431,6 +433,42 @@ patternOwnSpan pat =
 
 -- | The span of a view pattern function. The parser gives spans to names
 -- and to annotated expressions only.
+-- | Whether a pattern is only a variable. Only a variable can have a
+-- polytype.
+isVariablePattern :: Pattern -> Bool
+isVariablePattern pat =
+  case pat of
+    PVar _ -> True
+    PAnn _ inner -> isVariablePattern inner
+    PParen inner -> isVariablePattern inner
+    _ -> False
+
+-- | Quantify the result type of a view function over the meta variables
+-- that the view made and that only the result mentions. The argument
+-- type and the wanted constraints of the view must not mention them, or
+-- the variable is not free to quantify. Each such meta variable becomes
+-- a skolem. The result is the polytype and the skolems, or 'Nothing' when
+-- no meta variable is free.
+generalizeViewResult :: Unique -> TcType -> TcType -> [Ct] -> TcM (Maybe (TcType, [TyVarId]))
+generalizeViewResult (Unique boundary) argumentTy resultTy wanteds = do
+  argument <- zonkType argumentTy
+  result <- zonkType resultTy
+  predicates <- mapM (zonkPred . ctPred) wanteds
+  let fixed = Set.fromList (metaVariables argument <> concatMap predicateMetaVariables predicates)
+      isNew (Unique key) = key >= boundary
+      free = List.nub [meta | meta <- metaVariables result, isNew meta, Set.notMember meta fixed]
+  if null free
+    then pure Nothing
+    else do
+      skolems <- mapM skolemFor (zip [0 :: Int ..] free)
+      mapM_ (\(meta, skolem) -> writeMetaTv meta (TcTyVar skolem)) (zip free skolems)
+      body <- zonkType result
+      pure (Just (foldr TcForAllTy body skolems, skolems))
+  where
+    skolemFor (index, meta) = do
+      kind <- zonkType =<< readMetaTvKind meta
+      freshSkolemTvOfKind (T.pack ("v" <> show index)) kind
+
 viewExprSpan :: Expr -> Maybe SourceSpan
 viewExprSpan expr =
   case expr of
@@ -500,6 +538,7 @@ checkPatternCore sp pat scrutTy =
     PList _ items -> checkListPattern sp items scrutTy
     PView viewExpr inner -> do
       let viewSpan = viewExprSpan viewExpr <|> sp
+      boundary <- getUniqueBoundary
       (viewExpr', viewTy, viewCts) <- inferExprAt viewSpan viewExpr
       innerTy <- freshMetaTv
       eqCt <- wantedEq viewSpan viewTy (TcFunTy scrutTy innerTy)
@@ -515,16 +554,36 @@ checkPatternCore sp pat scrutTy =
         case result of
           EqSolved -> pure True
           _ -> False <$ lift (put before)
-      innerCheck <- checkPattern sp inner innerTy
+      -- A signature has its foralls in prenex form. Thus @unF :: F ->
+      -- (forall a. a -> a)@ has the type @forall a. F -> a -> a@, and the
+      -- view instantiates @a@. GHC keeps the forall in the result, and a
+      -- variable pattern gets the polytype, as the argument of @pattern Q
+      -- :: (forall a. a -> a) -> F; pattern Q g <- (unF -> g)@ must. The
+      -- two types are the same, because @a@ does not occur in @F@. Thus a
+      -- meta variable of the view that only the result mentions becomes a
+      -- quantified variable of the result again.
+      generalized <-
+        if solved && isVariablePattern inner
+          then generalizeViewResult boundary scrutTy innerTy viewCts
+          else pure Nothing
+      let innerPatternTy = maybe innerTy fst generalized
+      innerCheck <- checkPattern sp inner innerPatternTy
       -- A given equality can be what proves the equality. With the given
       -- @M s ~ m@, the view result @Box (M s)@ gives the inner type @Box m@.
       -- Then FC needs the cast that the proof carries. The annotation is
       -- dropped again when the proof is reflexivity.
       let castViewExpr = annotateFunCast (TcFunTy scrutTy innerTy) (ctEvVar eqCt) viewExpr'
+          -- FC applies the view function under the type abstraction:
+          -- @g = /\a. unF \@a s@.
+          abstractedViewExpr =
+            case generalized of
+              Nothing -> castViewExpr
+              Just (_, skolems) ->
+                ETc (ExprAbs (fromTcAnnotation (pendingTypeLambdaAnnotation (foldr TcForAllTy (TcFunTy scrutTy innerTy) skolems) skolems []))) castViewExpr
       pure
         innerCheck
           { pcWantedCts = [eqCt | not solved] <> viewCts <> pcWantedCts innerCheck,
-            pcPatterns = [PView castViewExpr (checkedPattern innerCheck)]
+            pcPatterns = [PView abstractedViewExpr (checkedPattern innerCheck)]
           }
     PTuple flavor items -> checkTuplePattern sp flavor items scrutTy
     -- A prefix tuple constructor, @(,) a b@, checks like the @(a, b)@ form.

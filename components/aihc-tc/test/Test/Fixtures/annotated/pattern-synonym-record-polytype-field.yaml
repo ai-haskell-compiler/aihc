@@ -1,0 +1,24 @@
+annotated:
+- |-
+  {-# LANGUAGE PatternSynonyms, RankNTypes #-}
+  module Test where
+  newtype F = F (forall a. a -> a)
+          │   └─ type: (∀ a. a → a) → F
+          └─ type: Type
+  pattern R :: (forall a. a -> a) -> F
+  pattern R {appR} <- F appR
+  │                   │ └─ type: ∀ a. a → a
+  │                   └─ type: F
+  └─ type: (∀ a. a → a) → F
+extensions:
+- PatternSynonyms
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE PatternSynonyms, RankNTypes #-}
+  module Test where
+  newtype F = F (forall a. a -> a)
+  pattern R :: (forall a. a -> a) -> F
+  pattern R {appR} <- F appR
+reason: the selector of a record pattern synonym field with a polytype has the forall of the field in front
+status: pass
