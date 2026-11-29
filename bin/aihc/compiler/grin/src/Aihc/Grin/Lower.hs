@@ -58,7 +58,11 @@ data LowerEnv = LowerEnv
     -- constructor, and a recursive binding whose node is a value. Such a
     -- variable never points to a thunk or to an indirection. See
     -- 'strictOperand'.
-    lowerValueVars :: !(Set GrinVar)
+    lowerValueVars :: !(Set GrinVar),
+    -- | The type environment of the top level, without the binders of a
+    -- local scope. 'publicEntry' uses it, because an equality in a local
+    -- scope can change a representation.
+    lowerTopTypes :: !TypeOf.TypeEnv
   }
 
 -- | The function that another unit calls directly for a saturated use of a
@@ -155,7 +159,7 @@ lowerProgram primPackage program = do
       globals = globalNameTable types
       constructorArities = constructorArityTable types
       declaredValues = Set.fromList [Fc.valName declaration | Fc.DeclVal declaration <- Fc.programDecls program]
-      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty
+      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty types
       publicEntries =
         Map.fromList
           [ (Fc.valName declaration, entry)
@@ -379,8 +383,10 @@ publicEntry env name sourceType =
     _ -> Nothing
   where
     -- A type binder of an enclosing type lambda must not rename a binder of
-    -- the type.
-    (entryEnv, argumentTypes, resultType) = splitArrows env {lowerTypeSubstitution = Map.empty} sourceType
+    -- the type. An equality in the scope of a call site must not refine a
+    -- representation of the type: the declaring unit does not see it.
+    (entryEnv, argumentTypes, resultType) =
+      splitArrows env {lowerTypes = lowerTopTypes env, lowerTypeSubstitution = Map.empty} sourceType
     splitArrows current ty =
       case reduce current ty of
         Fc.TyForAll binder body -> splitArrows (extendTypeBinder current binder) body
