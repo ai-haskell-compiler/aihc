@@ -269,7 +269,7 @@ import Aihc.Tc.Types (TcAxiomKey (..), TyCon, kindsCharTyCon, kindsNaturalTyCon,
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
-import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, splicePackageId, spliceResultsPath)
+import Aihc.Th.Splices (PackageFile (..), RunSplice, ScopedName (..), SpliceRequest (..), expandSplices, firstSpliceLocals, moduleHasTypedSplice, moduleSplices, splicePackageId, spliceResultsPath)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
@@ -3355,12 +3355,20 @@ expandUnitSplices context runtimes unit availableExports sources modules =
                       key : _ -> Just (lookupModuleExport key availableExports >>= (`exportedFixity` global))
                       [] -> Nothing
               -- A name from @mkName@ is in the scope of the module as it is
-              -- at the splice, with the results of the splices above it.
+              -- at the splice, with the results of the splices above it. A
+              -- local variable around the splice hides a top-level name.
               expandWith runSplice =
                 expandSplices
                   (length splices)
                   ( \index prefix modu ->
-                      let lookupName = moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit {moduleUnitAst = modu}
+                      let topLevel = moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit {moduleUnitAst = modu}
+                          locals = firstSpliceLocals modu
+                          lookupName namespace name
+                            | namespace == ResolutionNamespaceTerm,
+                              Syntax.nameQualifier name == Nothing,
+                              Syntax.nameText name `Set.member` locals =
+                                Just ScopedLocal
+                            | otherwise = ScopedGlobal <$> topLevel namespace name
                        in runSplice index lookupName (facts prefix) (pure . fixities prefix)
                   )
                   bound

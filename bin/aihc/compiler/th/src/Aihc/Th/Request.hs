@@ -17,9 +17,10 @@ module Aihc.Th.Request
   )
 where
 
-import Aihc.Parser.Syntax (Extension (..), Name, extensionName)
+import Aihc.Parser.Syntax (Extension (..), Name (..), extensionName)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Th.Convert (nameFromTree)
+import Aihc.Th.Splices (ScopedName (..))
 import Aihc.Th.Wire (Tree (..))
 import Data.Char (isUpper)
 import Data.Text (Text)
@@ -104,15 +105,19 @@ requestName occurrence flavour =
       | space == "TcClsName" = Just ResolutionNamespaceType
       | otherwise = Nothing
 
--- | The @Maybe Name@ reply to 'RequestLookupName': the top-level entity
--- that the compiler found in the scope of the splice, bound to its package
--- and its module, or 'Nothing'. A term with a name that starts with an
--- upper-case letter or a colon is a data constructor.
-lookupNameReply :: Maybe GlobalName -> Tree
-lookupNameReply found =
+-- | The @Maybe Name@ reply to 'RequestLookupName' for the requested name:
+-- the top-level entity that the compiler found in the scope of the splice,
+-- bound to its package and its module, a local variable, or 'Nothing'. A
+-- term with a name that starts with an upper-case letter or a colon is a
+-- data constructor. A local variable is a name with no package, as from
+-- @mkName@: in the result of the splice, it refers to the variable.
+lookupNameReply :: Name -> Maybe ScopedName -> Tree
+lookupNameReply requested found =
   case found of
     Nothing -> TreeNode "Nothing" []
-    Just global ->
+    Just ScopedLocal ->
+      TreeNode "Just" [TreeNode "Name" [TreeNode "OccName" [TreeString (nameText requested)], TreeNode "NameS" []]]
+    Just (ScopedGlobal global) ->
       TreeNode
         "Just"
         [ TreeNode

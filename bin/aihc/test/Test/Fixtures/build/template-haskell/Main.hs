@@ -455,5 +455,11 @@ main = do
   -- A declaration from funD_doc, which adds its documentation with
   -- addModFinalizer.
   print documented
+  -- A splice finds a local variable around it with lookupValueName, as
+  -- the quasi-quoter of neat-interpolation does.
+  print (localLookup 5)
+
+localLookup :: Int -> Int
+localLookup local = $(do Just name <- lookupValueName "local"; varE name)
 
 $(fmap pure (funD_doc (mkName "documented") [clause [] (normalB [|7 :: Int|]) []] (Just "A documented value.") []))
