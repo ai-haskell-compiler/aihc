@@ -1,0 +1,16 @@
+extensions: [FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances #-}
+  module Test where
+  class C a where
+    pick :: a -> ()
+  instance {-# OVERLAPPABLE #-} C a where
+    pick _ = ()
+  instance C () where
+    pick _ = ()
+  call :: (a, a) -> ()
+  call x = pick x
+typechecks: [true]
+status: pass
+reason: A pair cannot match the unit instance.

@@ -1,0 +1,15 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data A = A
+  data B = B
+  type family F a where
+    F A = B
+    F a = B
+  use :: a -> F a
+  use _ = B
+typechecks: [true]
+status: xfail
+reason: The equations agree at their overlap, so the second equation can reduce F a.

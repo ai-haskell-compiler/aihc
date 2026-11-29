@@ -1,0 +1,10 @@
+extensions: [RoleAnnotations]
+modules:
+- |
+  {-# LANGUAGE RoleAnnotations #-}
+  module Test where
+  type role Box representational
+  data Box a = Box a
+typechecks: [true]
+status: pass
+reason: The stored field permits a representational role.

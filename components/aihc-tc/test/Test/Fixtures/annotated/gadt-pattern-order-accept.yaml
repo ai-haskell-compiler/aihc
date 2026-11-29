@@ -1,0 +1,12 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Tag a where
+    Unit :: Tag ()
+  use :: Tag a -> a -> ()
+  use Unit () = ()
+typechecks: [true]
+status: pass
+reason: Unit fixes the type of the next argument.

@@ -1,0 +1,12 @@
+extensions: [TypeFamilies, FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, FlexibleInstances #-}
+  module Test where
+  data Wrap a = Wrap a
+  class C a
+  type family F a
+  instance C (Wrap a)
+typechecks: [true]
+status: pass
+reason: The instance head contains a data type constructor.

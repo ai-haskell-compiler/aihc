@@ -1,0 +1,10 @@
+extensions: [FlexibleContexts]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts #-}
+  module Test where
+  class Root a
+  class C a => C a
+typechecks: [false]
+status: xfail
+reason: The superclass graph contains a cycle.

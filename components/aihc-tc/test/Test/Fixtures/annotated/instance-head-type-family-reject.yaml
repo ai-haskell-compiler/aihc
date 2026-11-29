@@ -1,0 +1,12 @@
+extensions: [TypeFamilies, FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, FlexibleInstances #-}
+  module Test where
+  data Wrap a = Wrap a
+  class C a
+  type family F a
+  instance C (F a)
+typechecks: [false]
+status: xfail
+reason: The instance head contains a type family application.

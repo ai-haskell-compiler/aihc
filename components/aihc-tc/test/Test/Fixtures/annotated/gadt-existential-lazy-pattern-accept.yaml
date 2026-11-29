@@ -1,0 +1,12 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Box where
+    Pack :: a -> (a -> ()) -> Box
+  use :: Box -> ()
+  use (Pack x f) = f x
+typechecks: [true]
+status: pass
+reason: The constructor pattern brings both fields into scope together.

@@ -1,0 +1,12 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data Wrap a = Wrap a
+  type family F a
+  type family G a
+  type instance F (G a) = ()
+typechecks: [false]
+status: xfail
+reason: A type family application cannot occur in a type family pattern.

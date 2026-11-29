@@ -1,0 +1,11 @@
+extensions: [FlexibleContexts, FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances #-}
+  module Test where
+  data Box a = Box a
+  class C a
+  instance C (Box a) => C (Box a)
+typechecks: [false]
+status: xfail
+reason: The constraint has the same size as the instance head.

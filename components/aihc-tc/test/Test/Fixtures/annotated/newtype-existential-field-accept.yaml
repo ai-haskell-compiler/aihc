@@ -1,0 +1,10 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Box a where
+    Box :: b -> Box a
+typechecks: [true]
+status: pass
+reason: A data constructor can introduce an existential field type.

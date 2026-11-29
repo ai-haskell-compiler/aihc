@@ -1,0 +1,11 @@
+extensions: [LinearTypes]
+modules:
+- |
+  {-# LANGUAGE LinearTypes #-}
+  module Test where
+  data Box a = Box a
+  use :: Box () %1 -> ()
+  use (Box _) = ()
+typechecks: [false]
+status: xfail
+reason: The wildcard discards a linear field.

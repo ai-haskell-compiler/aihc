@@ -1,0 +1,10 @@
+extensions: [FunctionalDependencies]
+modules:
+- |
+  {-# LANGUAGE FunctionalDependencies #-}
+  module Test where
+  class C a b | b -> a where
+    choose :: a -> ()
+typechecks: [false]
+status: xfail
+reason: The method argument does not determine the other class parameter.

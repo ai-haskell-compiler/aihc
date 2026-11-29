@@ -1,0 +1,12 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data Wrap a = Wrap a
+  type family F a
+  data Box f = Box (f ())
+  type T = Box F
+typechecks: [false]
+status: xfail
+reason: A type family must receive its declared argument.

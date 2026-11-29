@@ -1,0 +1,12 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Box where
+    Pack :: a -> (a -> ()) -> Box
+  use :: Box -> ()
+  use ~(Pack x f) = f x
+typechecks: [false]
+status: xfail
+reason: An irrefutable pattern cannot unpack the existential constructor.

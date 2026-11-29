@@ -1,0 +1,10 @@
+extensions: [LinearTypes]
+modules:
+- |
+  {-# LANGUAGE LinearTypes #-}
+  module Test where
+  dup :: a %1 -> (a, a)
+  dup x = (x, x)
+typechecks: [false]
+status: xfail
+reason: The pair contains the linear argument twice.

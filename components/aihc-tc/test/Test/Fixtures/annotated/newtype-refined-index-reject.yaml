@@ -1,0 +1,10 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  newtype Box a where
+    Box :: a -> Box (a, a)
+typechecks: [false]
+status: xfail
+reason: A newtype constructor cannot refine the result index to a pair.

@@ -1,0 +1,12 @@
+extensions: [DefaultSignatures]
+modules:
+- |
+  {-# LANGUAGE DefaultSignatures #-}
+  module Test where
+  class C a where
+    run :: a -> a
+    default run :: () -> ()
+    run x = x
+typechecks: [false]
+status: xfail
+reason: The default signature replaces the class parameter with unit.

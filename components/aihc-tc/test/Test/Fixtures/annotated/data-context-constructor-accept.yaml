@@ -1,0 +1,12 @@
+extensions: [DatatypeContexts]
+modules:
+- |
+  {-# LANGUAGE DatatypeContexts #-}
+  module Test where
+  class C a
+  data C a => Box a = Box a
+  pack :: C a => a -> Box a
+  pack x = Box x
+typechecks: [true]
+status: pass
+reason: The signature supplies the constructor constraint.

@@ -1,0 +1,12 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data A = A
+  data family D a
+  data instance D () = One
+  data instance D () = Two
+typechecks: [false]
+status: xfail
+reason: The data family instances have the same index.

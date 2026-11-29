@@ -1,0 +1,11 @@
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies #-}
+  module Test where
+  data Box a = Box a
+  type family F a = r | r -> a
+  type instance F (Box a) = ()
+typechecks: [false]
+status: xfail
+reason: The result omits the parameter of Box.

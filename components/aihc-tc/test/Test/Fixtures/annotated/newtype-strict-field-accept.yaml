@@ -1,0 +1,8 @@
+extensions: []
+modules:
+- |
+  module Test where
+  data Box a = Box !a
+typechecks: [true]
+status: pass
+reason: A data constructor can have a strict field.

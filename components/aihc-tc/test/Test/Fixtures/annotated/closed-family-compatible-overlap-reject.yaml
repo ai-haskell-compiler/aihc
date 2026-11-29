@@ -1,0 +1,15 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data A = A
+  data B = B
+  type family F a where
+    F A = A
+    F a = B
+  use :: a -> F a
+  use _ = B
+typechecks: [false]
+status: pass
+reason: The argument can match the first equation with a different result.

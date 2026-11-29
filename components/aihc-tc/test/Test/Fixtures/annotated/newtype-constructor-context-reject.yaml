@@ -1,0 +1,11 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  class C a
+  newtype Box a where
+    Box :: C a => a -> Box a
+typechecks: [false]
+status: xfail
+reason: A newtype constructor cannot require a class dictionary.

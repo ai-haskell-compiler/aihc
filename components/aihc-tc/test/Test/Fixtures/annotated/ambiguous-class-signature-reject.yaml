@@ -1,0 +1,10 @@
+extensions: []
+modules:
+- |
+  module Test where
+  class C a
+  consume :: C a => ()
+  consume = ()
+typechecks: [false]
+status: xfail
+reason: The class parameter cannot be determined from the result type.

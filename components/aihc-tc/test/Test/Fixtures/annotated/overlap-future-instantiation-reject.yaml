@@ -1,0 +1,16 @@
+extensions: [FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances #-}
+  module Test where
+  class C a where
+    pick :: a -> ()
+  instance {-# OVERLAPPABLE #-} C a where
+    pick _ = ()
+  instance C () where
+    pick _ = ()
+  call :: a -> ()
+  call x = pick x
+typechecks: [false]
+status: xfail
+reason: The argument can later become unit and select the other instance.
