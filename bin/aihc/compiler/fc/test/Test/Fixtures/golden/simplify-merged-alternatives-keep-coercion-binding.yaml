@@ -1,0 +1,90 @@
+extensions:
+- GADTs
+modules:
+- |
+  module Test (pick) where
+
+  import GHC.Types (Bool (..), Int (..))
+
+  data File a where
+    FileA :: File Int
+    FileB :: Int -> File Int
+    FileC :: Bool -> File Bool
+
+  newtype Method a = Method Int
+
+  intMethod :: Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> Method Int
+  intMethod a _ _ _ _ _ _ _ _ _ = Method a
+  {-# NOINLINE intMethod #-}
+
+  boolMethod :: Int -> Method Bool
+  boolMethod n = Method n
+  {-# NOINLINE boolMethod #-}
+
+  pick :: File a -> Int -> Method a
+  pick f n = case f of
+    FileA -> intMethod n n n n n n n n n n
+    FileB _ -> intMethod n n n n n n n n n n
+    FileC _ -> boolMethod n
+passes:
+- simplify: 1
+- simplify: 0
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cI#] 2.tInt :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tFile (a : sType) :: sType {
+    1.cFileA :: ∀(a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tInt) (tFile a);
+    1.cFileB :: ∀(a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tInt) (tInt → tFile a);
+    1.cFileC :: ∀(a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tBool) (tBool → tFile a)
+  }
+
+  type 1.tMethod (a : sType) :: sType {}
+
+  axiom 1.$ax$Method (a : sType) : tMethod a ~R tInt
+
+  val 1.vintMethod noinline :: tInt → tInt → tInt → tInt → tInt → tInt → tInt → tInt → tInt → tInt → tMethod tInt
+    = λ(x : tInt) (unused y : tInt) (unused z : tInt) (unused x1 : tInt) (unused x2 : tInt) (unused x3 : tInt)
+    (unused x4 : tInt) (unused x5 : tInt) (unused x6 : tInt) (unused x7 : tInt).
+      x ▷ sym (axiom-co $ax$Method @tInt)
+
+  val 1.vboolMethod noinline :: tInt → tMethod tBool
+    = λ(x : tInt).
+      x ▷ sym (axiom-co $ax$Method @tBool)
+
+  pub val 1.vpick :: ∀(a : sType). tFile a → tInt → tMethod a
+    = Λ(a : sType). λ(x : tFile a) (y : tInt).
+      case x of {
+        cFileC ($co : a ~ tBool) (unused _pat : tBool) →
+          (vboolMethod y) ▷ sym (tycon-co tMethod ($co));
+        _ →
+          let $co : a ~ tInt =
+            case x of {
+              cFileA ($co{1} : a ~ tInt) →
+                $co{1};
+              cFileB ($co{1} : a ~ tInt) (unused _pat : tInt) →
+                $co{1}
+            };
+          (vintMethod y y y y y y y y y y) ▷ sym (tycon-co tMethod ($co))
+      }
+status: pass
+lint: pass
+reason: A merge of alternatives binds a coercion to a case on the scrutinee. The cast uses that coercion, so the binding stays.
