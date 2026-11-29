@@ -5,6 +5,7 @@ module GHC.IO.FD.Position
   ( descriptorSeekable,
     descriptorSeek,
     descriptorSize,
+    descriptorSetSize,
   )
 where
 
@@ -23,3 +24,6 @@ descriptorSeek _ _ _ _ = ioe_unsupportedOperation
 
 descriptorSize :: String -> CInt -> IO Integer
 descriptorSize _ _ = ioe_unsupportedOperation
+
+descriptorSetSize :: String -> CInt -> Integer -> IO ()
+descriptorSetSize _ _ _ = ioe_unsupportedOperation

@@ -5,11 +5,12 @@ module GHC.IO.FD.Position
   ( descriptorSeekable,
     descriptorSeek,
     descriptorSize,
+    descriptorSetSize,
   )
 where
 
 import Data.Bool (Bool (..))
-import Foreign.C.Error (throwErrnoIfMinus1Retry)
+import Foreign.C.Error (throwErrnoIfMinus1Retry, throwErrnoIfMinus1Retry_)
 import Foreign.C.Types (CInt (..))
 import GHC.IO (IO)
 import GHC.Int (Int64)
@@ -47,6 +48,15 @@ descriptorSize location descriptor = do
   case size >= 0 of
     True -> return (toInteger size)
     False -> ioException (IOError Nothing InappropriateType location "not a regular file" Nothing Nothing)
+
+-- | Set the size of the file to @size@ bytes with one ftruncate call. The
+-- file gets zero bytes at its end when it becomes larger.
+descriptorSetSize :: String -> CInt -> Integer -> IO ()
+descriptorSetSize location descriptor size =
+  throwErrnoIfMinus1Retry_ location (c_ftruncate descriptor (fromIntegral size))
+
+foreign import capi unsafe "unistd.h ftruncate"
+  c_ftruncate :: CInt -> Int64 -> IO CInt
 
 foreign import capi unsafe "aihc_stat.h aihc_regular_file_size"
   c_regular_file_size :: CInt -> IO Int64

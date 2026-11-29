@@ -28,7 +28,7 @@ import GHC.IO (FilePath, IO (..))
 import GHC.IO.Buffer (newByteBuffer)
 import GHC.IO.BufferedIO (readBuf, readBufNonBlocking, writeBuf, writeBufNonBlocking)
 import GHC.IO.FD.Duplicate (descriptorDup, descriptorDup2)
-import GHC.IO.FD.Position (descriptorSeek, descriptorSeekable, descriptorSize)
+import GHC.IO.FD.Position (descriptorSeek, descriptorSeekable, descriptorSetSize, descriptorSize)
 import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.Runtime
   ( IOHandle,
@@ -220,6 +220,13 @@ instance IODevice FD where
         size <- runtimeSize "GHC.IO.FD.getSize" fd
         return (toInteger size)
       False -> descriptorSize "GHC.IO.FD.getSize" (fromIntegral descriptor)
+
+  -- A resource without a descriptor, such as a WASI stream, has no size to set.
+  setSize fd size = do
+    descriptor <- ioHandleDescriptor (fdHandle fd)
+    case descriptor < 0 of
+      True -> ioe_unsupportedOperation
+      False -> descriptorSetSize "GHC.IO.FD.setSize" (fromIntegral descriptor) size
 
   -- The new descriptor is a new runtime resource for the same open file.
   -- A resource without a descriptor has no duplicate.
