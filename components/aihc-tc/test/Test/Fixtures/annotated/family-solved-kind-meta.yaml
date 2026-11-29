@@ -1,0 +1,46 @@
+extensions:
+  - DataKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE DataKinds, TypeFamilies, KindSignatures, PolyKinds #-}
+    module Test where
+    import GHC.Types
+    type family Curry (xs :: [Type]) (y :: Type) :: Type where
+      Curry '[] y = y
+    newtype Re p i = Re { unRe :: p i -> p i }
+    g :: forall (p :: Type -> Type) i. Re p i -> Re p (Curry '[] i)
+    g (Re h) = Re h
+    re__ :: forall (p :: Type -> Type) i. p i -> p i
+    re__ = unRe (g (Re id))
+    id :: a -> a
+    id x = x
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, TypeFamilies, KindSignatures, PolyKinds #-}
+    module Test where
+    import GHC.Types
+    type family Curry (xs :: [Type]) (y :: Type) :: Type where
+                └─ type: [Type] → Type → Type
+      Curry '[] y = y
+    newtype Re p i = Re { unRe :: p i -> p i }
+            │        └─ type: ∀ k0 p i. (p i → p i) → Re p i
+            └─ type: (k0 → Type) → k0 → Type
+    g :: forall (p :: Type -> Type) i. Re p i -> Re p (Curry '[] i)
+    g (Re h) = Re h
+    │  │  │    └─ type: (p i → p i) → Re p i; type-args: Type, p, i
+    │  │  └─ type: p i → p i
+    │  └─ type: Re p i
+    └─ type: ∀ p i. Re p i → Re p (Curry 'GHC.Types.[] i)
+    re__ :: forall (p :: Type -> Type) i. p i -> p i
+    re__ = unRe (g (Re id))
+    │      │     │  │  └─ type: p i → p i; type-args: p i
+    │      │     │  └─ type: (p i → p i) → Re p i; type-args: Type, p, i
+    │      │     └─ type: Re p i → Re p (Curry 'GHC.Types.[] i); type-args: p, i
+    │      └─ type: Re p i → p i → p i; type-args: Type, p, i
+    └─ type: ∀ p i. p i → p i
+    id :: a -> a
+    id x = x
+    │  └─ type: a
+    └─ type: ∀ a. a → a
+status: pass
