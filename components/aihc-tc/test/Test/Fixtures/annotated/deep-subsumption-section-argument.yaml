@@ -1,0 +1,18 @@
+extensions: [RankNTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes, NoImplicitPrelude #-}
+  module Test where
+  data N = Z
+  class C a where
+    c0 :: a
+  instance C N where
+    c0 = Z
+  idN :: N -> N
+  idN x = x
+  apply :: ((forall d. C d => d) -> N) -> N -> N
+  apply f x = f c0
+  h :: N -> N
+  h = (idN `apply`)
+reason: "known gap in deep subsumption: GHC with Haskell2010 accepts the operator section (idN `apply`), where the first argument of apply has the type (forall d. C d => d) -> N. The aihc type checker does not eta expand the operand of a section. GHC2021 rejects this module."
+status: xfail
