@@ -1,0 +1,11 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Tag a where
+    First :: { field :: () } -> Tag ()
+    Second :: { field :: () } -> Tag ((), ())
+typechecks: [false]
+status: xfail
+reason: The constructors give the shared selector different result indices.

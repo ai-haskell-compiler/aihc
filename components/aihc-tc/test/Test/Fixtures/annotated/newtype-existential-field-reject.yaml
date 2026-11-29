@@ -1,0 +1,10 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  newtype Box a where
+    Box :: b -> Box a
+typechecks: [false]
+status: xfail
+reason: The field introduces an existential type variable.

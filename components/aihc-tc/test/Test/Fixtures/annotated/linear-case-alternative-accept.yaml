@@ -1,0 +1,13 @@
+extensions: [LinearTypes]
+modules:
+- |
+  {-# LANGUAGE LinearTypes #-}
+  module Test where
+  data Flag = On | Off
+  use :: Flag -> () %1 -> ()
+  use flag x = case flag of
+    On -> x
+    Off -> x
+typechecks: [true]
+status: pass
+reason: Each alternative uses the linear argument once.

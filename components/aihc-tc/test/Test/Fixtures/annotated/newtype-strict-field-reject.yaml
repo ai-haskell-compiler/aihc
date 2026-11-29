@@ -1,0 +1,8 @@
+extensions: []
+modules:
+- |
+  module Test where
+  newtype Box a = Box !a
+typechecks: [false]
+status: xfail
+reason: A newtype field cannot have a strictness annotation.

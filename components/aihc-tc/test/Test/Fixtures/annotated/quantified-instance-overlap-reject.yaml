@@ -1,0 +1,14 @@
+extensions: [AllowAmbiguousTypes, QuantifiedConstraints, FlexibleContexts, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes, QuantifiedConstraints, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  class A a
+  class B a
+  class C a where
+    run :: a -> ()
+  use :: (A a, forall b. A b => C b, forall b. B b => C b) => a -> ()
+  use x = run x
+typechecks: [false]
+status: xfail
+reason: Two quantified constraint heads match the required dictionary.

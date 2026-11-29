@@ -1,0 +1,10 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Box a where
+    Box :: a -> Box (a, a)
+typechecks: [true]
+status: pass
+reason: A data constructor can refine the result index to a pair.

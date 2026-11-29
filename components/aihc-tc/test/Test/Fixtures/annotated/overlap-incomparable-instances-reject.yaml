@@ -1,0 +1,15 @@
+extensions: [FlexibleInstances, MultiParamTypeClasses]
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances, MultiParamTypeClasses #-}
+  module Test where
+  class C a b where
+    pick :: a -> b -> ()
+  instance {-# OVERLAPPABLE #-} C () b where
+    pick _ _ = ()
+  instance {-# OVERLAPPABLE #-} C a () where
+    pick _ _ = ()
+  call = pick () ()
+typechecks: [false]
+status: xfail
+reason: Both instances match, and neither is more specific.

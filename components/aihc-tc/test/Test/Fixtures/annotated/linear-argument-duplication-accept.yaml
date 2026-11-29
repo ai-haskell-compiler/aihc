@@ -1,0 +1,10 @@
+extensions: [LinearTypes]
+modules:
+- |
+  {-# LANGUAGE LinearTypes #-}
+  module Test where
+  dup :: a -> (a, a)
+  dup x = (x, x)
+typechecks: [true]
+status: pass
+reason: An unrestricted argument can occur twice.
