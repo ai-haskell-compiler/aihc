@@ -2,8 +2,8 @@
 
 ## Summary
 
-- Total Extensions: 33
-- Supported: 33
+- Total Extensions: 34
+- Supported: 34
 - In Progress: 0
 
 ## Extension Status
@@ -36,9 +36,10 @@
 | ScopedTypeVariables       |   🟢    | 2/2           |
 | StandaloneDeriving        |   🟢    | 1/1           |
 | StandaloneKindSignatures  |   🟢    | 1/1           |
+| StaticPointers            |   🟢    | 1/1           |
 | TemplateHaskell           |   🟢    | 1/1           |
-| TemplateHaskellQuotes     |   🟢    | 2/2           |
-| TypeFamilies              |   🟢    | 10/10         |
+| TemplateHaskellQuotes     |   🟢    | 3/3           |
+| TypeFamilies              |   🟢    | 11/11         |
 | TypeOperators             |   🟢    | 10/10         |
 | UnboxedSums               |   🟢    | 1/1           |
 | UnboxedTuples             |   🟢    | 1/1           |
