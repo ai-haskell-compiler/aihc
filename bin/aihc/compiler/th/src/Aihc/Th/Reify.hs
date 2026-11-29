@@ -234,7 +234,7 @@ visibleParameters dataType =
 -- the variables of the constructor with the variables of the declaration.
 -- A constructor with no renaming gets the form of a GADT constructor.
 constructorTree :: (DataConInfo -> Maybe (Map (Unique, Text) TyVarId)) -> DataConInfo -> Either Text Tree
-constructorTree renamingOf constructor =
+constructorTree renamingOf given =
   case renamingOf constructor of
     Just renaming -> do
       let fields = map (substituteField renaming) (dciFields constructor)
@@ -249,6 +249,7 @@ constructorTree renamingOf constructor =
             | otherwise = node "GadtC" [list [name], list (map dropLabel fields), result]
       quantified (dciUnivTyVars constructor <> dciExTyVars constructor) (dciTheta constructor) body
   where
+    constructor = writtenForm given
     name = globalNameTree "DataName" (constructorGlobal constructor)
     plainConstructor fields =
       case (dciSourceForm constructor, fields) of
@@ -392,14 +393,59 @@ constructorGlobal constructor =
 -- | The type of a data constructor:
 -- @forall univ ex. theta => fields -> result@.
 dataConstructorType :: DataConInfo -> Either Text Tree
-dataConstructorType constructor =
-  schemeTree
+dataConstructorType given =
+  let constructor = writtenForm given
+   in schemeTree
     ( Scheme
         []
         (dciUnivTyVars constructor <> dciExTyVars constructor)
         (dciTheta constructor)
         (foldr (TcFunTy . dcfiType) (dciResTy constructor) (dciFields constructor))
     )
+
+-- | A constructor in the form that its declaration writes.
+--
+-- The type checker gives a GADT constructor a universal variable for each
+-- index that is not a new variable. An equality in the context relates
+-- that variable to the written index, as in
+-- @AtomicGet :: forall s m a. (a ~ s) => AtomicState s m a@. GHC gives the
+-- written form, @forall s m. AtomicState s m s@, and Template Haskell code
+-- reads the indices from the result type. Thus the equality goes back into
+-- the type. Such a variable is not one that the signature writes, and only
+-- a constructor with such a variable has 'dciVisibleTyVars'.
+writtenForm :: DataConInfo -> DataConInfo
+writtenForm constructor =
+  case dciVisibleTyVars constructor of
+    Nothing -> constructor
+    Just visible
+      | Map.null substitution -> constructor
+      | otherwise ->
+          let resultType = TcTypes.applySubst substitution (dciResTy constructor)
+              variables = filter (\variable -> Map.notMember (tvUnique variable) substitution) (dciUnivTyVars constructor <> dciExTyVars constructor)
+              (universals, existentials) = span' (`TcTypes.typeMentionsTyVar` resultType) variables
+           in constructor
+                { dciUnivTyVars = universals,
+                  dciExTyVars = existentials,
+                  dciTheta = map (TcTypes.applySubstPred substitution) (filter (not . refinement) (dciTheta constructor)),
+                  dciFields = [field {dcfiType = TcTypes.applySubst substitution (dcfiType field)} | field <- dciFields constructor],
+                  dciResTy = resultType
+                }
+      where
+        added variable =
+          variable `elem` dciUnivTyVars constructor
+            && tvUnique variable `notElem` map tvUnique visible
+        substitution =
+          Map.fromList
+            [ (tvUnique variable, index)
+            | EqPred (TcTyVar variable) index <- dciTheta constructor,
+              added variable,
+              not (TcTypes.typeMentionsTyVar variable index)
+            ]
+        refinement predicate =
+          case predicate of
+            EqPred (TcTyVar variable) _ -> Map.member (tvUnique variable) substitution
+            _ -> False
+        span' keep items = (filter keep items, filter (not . keep) items)
 
 -- | The type of a class method, with the class variables and the class
 -- constraint in front of the type of its signature.

@@ -15,7 +15,7 @@ import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, isMode, labelText, pathVariable, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
-import Lower (Fam (..), Mode (..), lowerFile)
+import Lower (Fam (..), Mode (..), Op (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -441,3 +441,14 @@ main = do
   -- The declarations of a declaration quote with a data declaration and a
   -- newtype declaration.
   print (coupleSum (Couple 2 3), Tally 4, coupleLeft (Couple 'a' 'b'))
+  -- The reify of a GADT constructor gives the result type that the
+  -- declaration writes, Op s s, with no equality in the context, as GHC
+  -- does. Template Haskell code reads the indices from the result type.
+  putStrLn $(do
+               DataConI _ constructorType _ <- reify 'Get
+               let (context, result) = case constructorType of
+                     ForallT _ predicates body -> (predicates, body)
+                     body -> ([], body)
+               case result of
+                 AppT (AppT _ first) second -> lift (show (first == second, length context))
+                 _ -> fail "Get has an unknown result type")
