@@ -60,6 +60,7 @@ main =
       testCase "backtracks to an older version when the newest conflicts" test_backtracksOnVersionConflict,
       testCase "backjumps past choices a failure does not blame" test_backjumpsPastIrrelevantChoices,
       testCase "learns a conflict once under a chain of dependents" test_learnsConflictUnderDependentChain,
+      testCase "keeps the default of a flag after a backjump past its package" test_flagKeepsDefaultAfterBackjump,
       testCase "plans the dependencies of a sub-library that a different package uses" test_subLibraryOfOtherPackage,
       testCase "tries deprecated versions last" test_deprecatedLast,
       testCase "keeps the preferred version of a lock" test_prefersLockedVersion,
@@ -492,6 +493,37 @@ test_learnsConflictUnderDependentChain = do
   pinned <- expectSolution (solveWith packages (configFor ["root"]) {configConstraints = [ConstraintVersion (mkPackageName "l") (range "==2.0")]})
   assertEqual "the chain is dropped" [("aihc-base", "4.21.2.0"), ("l", "2.0"), ("root", "0.1")] (chosen pinned)
   assertEqual "the flag is turned off" [("f", False)] (flagsOf pinned "root")
+
+-- The hakyll and citeproc case, reduced. p has an automatic flag f, off
+-- by default, and decides before q. The newest q needs z at 1, and z 1
+-- needs a package that does not exist. The conflict backjumps past the
+-- decision of p, but the term of its flag stays. The flag must wait for
+-- p and take its default again.
+test_flagKeepsDefaultAfterBackjump :: Assertion
+test_flagKeepsDefaultAfterBackjump = do
+  let packages =
+        universe
+          [ baseEntry,
+            ("root", "0.1", False, local, cabalFile "root" "0.1" [] ["build-depends: base, p, q"]),
+            ( "p",
+              "1.0",
+              False,
+              hackage,
+              cabalFile
+                "p"
+                "1.0"
+                ["flag f", "  default: False", "  manual: False"]
+                ["build-depends: base", "if flag(f)", "  build-depends: x"]
+            ),
+            ("x", "1.0", False, hackage, cabalFile "x" "1.0" [] ["build-depends: base"]),
+            ("q", "1.0", False, hackage, cabalFile "q" "1.0" [] ["build-depends: base"]),
+            ("q", "2.0", False, hackage, cabalFile "q" "2.0" [] ["build-depends: base, z ==1.0"]),
+            ("z", "1.0", False, hackage, cabalFile "z" "1.0" [] ["build-depends: base, missing"]),
+            ("z", "2.0", False, hackage, cabalFile "z" "2.0" [] ["build-depends: base"])
+          ]
+  solution <- expectSolution (solveWith packages (configFor ["root"]))
+  assertEqual "chosen versions" [("aihc-base", "4.21.2.0"), ("p", "1.0"), ("q", "1.0"), ("root", "0.1")] (chosen solution)
+  assertEqual "the flag keeps its default" [("f", False)] (flagsOf solution "p")
 
 -- The newest a needs c at 1, but b needs c at 2, so a goes back a version.
 test_backtracksOnVersionConflict :: Assertion

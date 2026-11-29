@@ -887,17 +887,25 @@ firstSatisfying history var term = go Nothing history
 -- of the choice of the package. A conflict between a flag at its default
 -- and a package decided later then changes the package, and the flag only
 -- when no version of the later packages helps.
+--
+-- A backjump can remove the decision of a package and keep a term of one
+-- of its flags. That flag waits until the package has a version again,
+-- since the default of the flag comes from that version.
 decide :: (Monad m) => SolverInputs m -> SolverConfig -> Solve m (Maybe Var)
 decide inputs config = do
   partial <- gets stPartial
   let pending =
-        [ ((isPackage var, Set.size allowed, var), var, allowed)
+        [ ((rank var, Set.size allowed, var), var, allowed)
         | (var, Positive allowed) <- Map.toAscList (partialTerms partial),
           not (Map.member var (partialDecisions partial))
         ]
-      isPackage var = case var of
-        VarPackage _ -> True
-        _ -> False
+      rank :: Var -> Int
+      rank var = case var of
+        VarPackage _ -> 1
+        VarFlag name _
+          | Map.member (VarPackage name) (partialDecisions partial) -> 0
+          | otherwise -> 2
+        VarRoot -> 0
   case sortOn (\(key, _, _) -> key) pending of
     [] -> pure Nothing
     (_, var, allowed) : _ -> do
