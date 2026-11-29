@@ -452,3 +452,8 @@ main = do
                case result of
                  AppT (AppT _ first) second -> lift (show (first == second, length context))
                  _ -> fail "Get has an unknown result type")
+  -- A declaration from funD_doc, which adds its documentation with
+  -- addModFinalizer.
+  print documented
+
+$(fmap pure (funD_doc (mkName "documented") [clause [] (normalB [|7 :: Int|]) []] (Just "A documented value.") []))
