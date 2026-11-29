@@ -1,0 +1,67 @@
+extensions: [TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE TypeFamilies #-}
+    module Test where
+    type family F a
+    type instance F Unit = Unit
+    type family G a
+    type instance G Unit = Unit
+    data Box a = Box (F a) (G a)
+    data Unit = Unit
+    use :: Box Unit
+    use = mk Unit
+      where
+        -- The inferred type is
+        -- forall a b. (F a ~ Unit, G a ~ Unit) => b -> Box a.
+        -- The type of the outer evidence lambda is a function type
+        -- whose argument is equality evidence. The representation
+        -- of that argument is TupleRep '[], but no type that the
+        -- program writes names TupleRep.
+        mk y = Box (const Unit y) (const Unit y)
+    const :: a -> b -> a
+    const a _ = a
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tF (a : sType) :: sType @N {}
+
+  axiom 1.$ax$F$Unit : tF tUnit ~N tUnit
+
+  pub type 1.tG (a : sType) :: sType @N {}
+
+  axiom 1.$ax$G$Unit : tG tUnit ~N tUnit
+
+  pub type 1.tBox (a : sType) :: sType {
+    pub 1.cBox :: ∀(a : sType). tF a → tG a → tBox a
+  }
+
+  pub type 1.tUnit :: sType {
+    pub 1.cUnit :: tUnit
+  }
+
+  pub val 1.vuse :: tBox tUnit
+    = (Λ(a : sType) (b : sType). λ($co : tG b ~ tUnit) ($co{1} : tF b ~ tUnit) (x : a).
+      cBox @b ((vconst @tUnit @a cUnit x) ▷ sym ($co{1})) ((vconst @tUnit @a cUnit x) ▷ sym ($co))) @tUnit @tUnit (coercion (refl tUnit)) (coercion (refl tUnit)) cUnit
+
+  pub val 1.vconst :: ∀(a : sType) (b : sType). a → b → a
+    = Λ(a : sType) (b : sType). λ(x : a) (unused y : b).
+      x

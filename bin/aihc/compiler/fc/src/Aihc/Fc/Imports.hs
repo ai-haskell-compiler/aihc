@@ -25,7 +25,7 @@ import Aihc.Fc.TypeOf
     typeHead,
     unionTypeEnv,
   )
-import Aihc.Fc.Wired (unboxedTupleArity, unboxedTupleDecl)
+import Aihc.Fc.Wired (equalityRep, unboxedTupleArity, unboxedTupleDecl)
 import Aihc.Resolve (PackageId)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -42,7 +42,7 @@ importsForProgramLookup primPackage lookupFact program = do
   let localProgram = program {programImports = emptyImports}
       localNames = namesInTypeEnv (typeEnvFromProgram primPackage localProgram)
       roots =
-        ( foldMap declReferences (programDecls program)
+        ( foldl' (declRefs (allWalksWithEquality (equalityRepNames primPackage))) Set.empty (programDecls program)
             <> referencesFromImports (programImports program)
         )
           `Set.difference` localNames
@@ -74,7 +74,8 @@ restrictProgramWith available keep program =
   where
     kept = filter keep (programDecls program)
     declared = Set.fromList (concatMap declaredNames kept)
-    roots = foldl' (declRefs topWalks) Set.empty kept `Set.difference` declared
+    walks = topWalksWithEquality (equalityRepNames (tePrimPackage available))
+    roots = foldl' (declRefs walks) Set.empty kept `Set.difference` declared
     needed = closeReferences available declared roots
     imports = mergeImports (programImports program) (importsForNames available needed)
 
@@ -186,7 +187,8 @@ unusedImports program =
   filter (`Set.notMember` usedNames) importNames
   where
     imports = programImports program
-    directReferences = foldMap declReferences (programDecls program)
+    walks = allWalksWithEquality (importedEqualityRepNames imports)
+    directReferences = foldl' (declRefs walks) Set.empty (programDecls program)
     importReferences = referencesFromImports imports
     referencedNames = directReferences <> importReferences
     usedNames = referencedNames <> familyEquations
@@ -272,8 +274,8 @@ data Walks = Walks
 -- Each use of 'walksWith' gets its own copy of the walks, with the
 -- function inlined.
 {-# INLINE walksWith #-}
-walksWith :: (Name -> References -> References) -> Walks
-walksWith insert = Walks axiomRefs binderRefs typeRefs exprRefs
+walksWith :: (References -> References) -> (Name -> References -> References) -> Walks
+walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
   where
     axiomRefs refs declaration =
       typeRefs (typeRefs (foldl' binderRefs refs (axiomBinders declaration)) (axiomLeft declaration)) (axiomRight declaration)
@@ -287,7 +289,7 @@ walksWith insert = Walks axiomRefs binderRefs typeRefs exprRefs
         TyApp function argument -> typeRefs (typeRefs refs function) argument
         TyFun r1 r2 argument result -> typeRefs (typeRefs (typeRefs (typeRefs refs r1) r2) argument) result
         TyForAll binder body -> typeRefs (binderRefs refs binder) body
-        TyEq left right -> typeRefs (typeRefs refs left) right
+        TyEq left right -> equality (typeRefs (typeRefs refs left) right)
         TyLit kindName _ -> insert kindName refs
 
     exprRefs !refs expr =
@@ -358,7 +360,33 @@ walksWith insert = Walks axiomRefs binderRefs typeRefs exprRefs
 
 -- | Every name: the top-level names and the local ones.
 allWalks :: Walks
-allWalks = walksWith insertNew
+allWalks = walksWith id insertNew
+
+-- | 'allWalks', and each equality type also adds the given names.
+allWalksWithEquality :: Set Name -> Walks
+allWalksWithEquality names = walksWith (Set.union names) insertNew
+
+-- | The names of 'equalityRep'.
+--
+-- A program does not always write the representation of equality
+-- evidence. A lambda that binds evidence has a function type with that
+-- representation, but only the lint makes that type. Thus a walk that
+-- finds the imports of a program adds these names at each equality type.
+equalityRepNames :: PackageId -> Set Name
+equalityRepNames = typeReferences . equalityRep
+
+-- | The names of 'equalityRep' that the imports hold. A program that is
+-- already desugared has these imports if it has equality types.
+importedEqualityRepNames :: Imports -> Set Name
+importedEqualityRepNames imports =
+  Set.filter isEqualityRepName (Map.keysSet (importHeaders imports))
+  where
+    isEqualityRepName name =
+      case nameOrigin name of
+        OriginTop package _ ->
+          nameText name `elem` ["TupleRep", "[]", "RuntimeRep"]
+            && Set.member name (equalityRepNames package)
+        OriginLocal {} -> False
 
 -- | Add a name to a set. A name that the set holds stays: an insert of an
 -- equal name would copy the path to it.
@@ -370,12 +398,17 @@ insertNew name refs
 -- | The top-level names only. A local name is never an import, so a walk
 -- that looks for imports does not put the local names in its set.
 topWalks :: Walks
-topWalks = walksWith insertTop
-  where
-    insertTop name refs =
-      case nameOrigin name of
-        OriginLocal {} -> refs
-        OriginTop {} -> insertNew name refs
+topWalks = walksWith id insertTop
+
+-- | 'topWalks', and each equality type also adds the given names.
+topWalksWithEquality :: Set Name -> Walks
+topWalksWithEquality names = walksWith (Set.union names) insertTop
+
+insertTop :: Name -> References -> References
+insertTop name refs =
+  case nameOrigin name of
+    OriginLocal {} -> refs
+    OriginTop {} -> insertNew name refs
 
 -- | Add the imports of each unboxed tuple that the declarations name and
 -- that the program neither imports nor declares. A pass can make an
@@ -401,7 +434,7 @@ addTupleImports program
       if null candidates
         then []
         else Set.toList (Set.fromList [found | name <- candidates, Set.notMember name declared, Just found <- [unboxedTupleArity name]])
-    tupleWalks = walksWith insertTuple
+    tupleWalks = walksWith id insertTuple
     insertTuple name refs =
       case nameSort name of
         SortTypeConstructor | isTuple name -> Set.insert name refs
@@ -427,7 +460,8 @@ pruneImports :: Program -> Program
 pruneImports program = program {programImports = imports'}
   where
     -- Only a top-level name can be an import.
-    direct = foldl' (declRefs topWalks) Set.empty (programDecls program)
+    walks = topWalksWithEquality (importedEqualityRepNames (programImports program))
+    direct = foldl' (declRefs walks) Set.empty (programDecls program)
     declared = Set.fromList (concatMap declaredNames (programDecls program))
     newTuples =
       Set.fromList
