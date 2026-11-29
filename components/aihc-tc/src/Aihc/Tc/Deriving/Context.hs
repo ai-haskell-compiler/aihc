@@ -504,6 +504,13 @@ forwardPredFamilies equations predicate =
 -- @AllNullary f allNullary | f -> allNullary@, for example. When the
 -- simplifier cannot solve such an obligation, the full solver tries it. If
 -- the full solver solves it, the obligation adds nothing to the context.
+--
+-- The full solver does not have the instances of the batch yet. Thus the
+-- check gives it each other plan whose context is known, as an instance
+-- with that context. A record of deriving-aeson needs this: its obligation
+-- needs a functional dependency, and a field can need an instance that the
+-- same module derives. A plan that is still blocked is not an instance, so
+-- a plan cannot stand on itself through the check.
 simplifyObligations :: TcKinds -> DerivingEnv -> TcDerivingPlan -> [Pred] -> TcM (Either Pred [Pred])
 simplifyObligations kinds environment owner obligations = do
   determined <- determineSignatureVariables environment owner obligations
@@ -514,7 +521,7 @@ simplifyObligations kinds environment owner obligations = do
       result <- simplifyPredicate kinds environment owner predicate
       case result of
         Left _ | null (predTyVars predicate) -> do
-          solved <- solvesWithoutResidue predicate
+          solved <- solvesWithoutResidue (batchInstances environment owner) predicate
           pure (if solved then Right context else Left predicate)
         _ -> pure ((context <>) <$> result)
 
@@ -559,12 +566,37 @@ determineSignatureVariables environment owner = go
         then Just substitution
         else Nothing
 
--- | Whether the full solver solves a predicate completely. The check
--- restores the type checker state, so it binds no evidence and reports no
--- error.
-solvesWithoutResidue :: Pred -> TcM Bool
-solvesWithoutResidue predicate = do
+-- | The other plans of the batch whose context is known, as instances with
+-- that context. The names of their dictionaries only exist in the check.
+batchInstances :: DerivingEnv -> TcDerivingPlan -> [InstanceInfo]
+batchInstances environment owner =
+  [ InstanceInfo
+      { iiClass = tcDerivingClassTyCon plan,
+        iiDictName = "$fDerivingTrial" <> T.pack (show index),
+        iiDictOrigin = ("", ""),
+        iiDictType = foldr TcForAllTy (TcQualTy context (TcTyCon (tcDerivingClassTyCon plan) (tcDerivingHeadTypes plan))) (tcDerivingTyVars plan),
+        iiTyVars = tcDerivingTyVars plan,
+        iiContext = context,
+        iiHead = tcDerivingHeadTypes plan,
+        iiIncoherent = False
+      }
+  | (index, plan) <- zip [0 :: Int ..] (concatMap snd (MonoidMap.toList (derivingEnvPlans environment))),
+    planKey plan /= planKey owner,
+    Right context <- [knownContext plan]
+  ]
+  where
+    knownContext plan =
+      case tcDerivingContext plan of
+        TcDerivingExplicitContext context -> Right context
+        TcDerivingInferContext -> Map.findWithDefault (Left (planPredicate plan)) (planKey plan) (derivingEnvContexts environment)
+
+-- | Whether the full solver solves a predicate completely, with the given
+-- instances added. The check restores the type checker state, so it binds
+-- no evidence, keeps no instance, and reports no error.
+solvesWithoutResidue :: [InstanceInfo] -> Pred -> TcM Bool
+solvesWithoutResidue extraInstances predicate = do
   saved <- lift get
+  mapM_ addInstance extraInstances
   errorsBefore <- currentErrorCount
   evidence <- freshEvVar
   result <- solveConstraints [mkWantedCt predicate evidence (InstOrigin "deriving") Nothing]
@@ -613,6 +645,13 @@ simplifyReducedPredicate kinds environment owner predicate
   | EqPred left right <- predicate,
     left == right =
       pure (Right [])
+  -- A constraint family can reduce to a constraint tuple, as
+  -- @NonEmptyString "_"@ of deriving-aeson reduces to @()@. The tuple holds
+  -- when each of its components holds, and the empty tuple always holds.
+  | IrredPred constraint@(TcTyCon tyCon _) <- predicate,
+    isConstraintTupleTyCon kinds tyCon,
+    Just components <- constraintTypeToPreds kinds constraint =
+      simplifyPredicates kinds environment owner components
   -- The solver knows a type-level literal, as the @KnownSymbol "RuleId"@
   -- that the 'Datatype' instance of Generic metadata needs. No instance
   -- head matches it.

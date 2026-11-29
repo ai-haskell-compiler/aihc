@@ -1,0 +1,81 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, TypeFamilies, ConstraintKinds, KindSignatures, UndecidableInstances, FlexibleContexts #-}
+  module Lib where
+  import GHC.Types (Constraint, Symbol)
+  class Impossible
+  └─ class methods:
+  -- The family reduces to the empty constraint tuple for a non-empty
+  -- symbol, as NonEmptyString of deriving-aeson does.
+  type family NonEmpty (s :: Symbol) :: Constraint where
+              └─ type: GHC.Types.Symbol → GHC.Types.Constraint
+    NonEmpty "" = Impossible
+    NonEmpty _ = ()
+  class C a where
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ a → a
+    c :: a -> a
+  newtype Via (s :: Symbol) a = Via a
+          │                     └─ type: ∀ s a. a → Via s a
+          └─ type: GHC.Types.Symbol → Type → Type
+  instance NonEmpty s => C (Via s a) where
+  └─ $fCViasa ∷ ∀ s a. (NonEmpty s) ⇒ C (Via s a)
+    c x = x
+    │ └─ type: Via s a
+    └─ c ∷ Via s a → Via s a
+  newtype ViaField (s :: Symbol) f a = ViaField a
+          │                            └─ type: ∀ s f a. a → ViaField s f a
+          └─ type: GHC.Types.Symbol → Type → Type → Type
+  instance (NonEmpty s, C f) => C (ViaField s f a) where
+  └─ $fCViaFieldsfa ∷ ∀ s f a. (NonEmpty s, C f) ⇒ C (ViaField s f a)
+    c x = x
+    │ └─ type: ViaField s f a
+    └─ c ∷ ViaField s f a → ViaField s f a
+- |-
+  {-# LANGUAGE DataKinds, DerivingVia, DerivingStrategies #-}
+  module Test where
+  import Lib (C (..), Via (..), ViaField (..))
+  data Repo = Repo
+  │    │      └─ type: Repo
+  │    └─ type: Type
+  └─ deriving plans: via Via "x" Repo C Repo [context: ()] [methods: c]
+    deriving C via Via "x" Repo
+             └─ $fCRepo ∷ () ⇒ C Repo
+  -- The context of this instance needs C Repo, an instance of the same
+  -- batch, after the empty constraint tuple.
+  data WithRepo = WithRepo Repo
+  │    │          └─ type: Repo → WithRepo
+  │    └─ type: Type
+  └─ deriving plans: via ViaField "x" Repo WithRepo C WithRepo [context: ()] [methods: c]
+    deriving C via ViaField "x" Repo WithRepo
+             └─ $fCWithRepo ∷ () ⇒ C WithRepo
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, TypeFamilies, ConstraintKinds, KindSignatures, UndecidableInstances, FlexibleContexts #-}
+  module Lib where
+  import GHC.Types (Constraint, Symbol)
+  class Impossible
+  -- The family reduces to the empty constraint tuple for a non-empty
+  -- symbol, as NonEmptyString of deriving-aeson does.
+  type family NonEmpty (s :: Symbol) :: Constraint where
+    NonEmpty "" = Impossible
+    NonEmpty _ = ()
+  class C a where
+    c :: a -> a
+  newtype Via (s :: Symbol) a = Via a
+  instance NonEmpty s => C (Via s a) where
+    c x = x
+  newtype ViaField (s :: Symbol) f a = ViaField a
+  instance (NonEmpty s, C f) => C (ViaField s f a) where
+    c x = x
+- |
+  {-# LANGUAGE DataKinds, DerivingVia, DerivingStrategies #-}
+  module Test where
+  import Lib (C (..), Via (..), ViaField (..))
+  data Repo = Repo
+    deriving C via Via "x" Repo
+  -- The context of this instance needs C Repo, an instance of the same
+  -- batch, after the empty constraint tuple.
+  data WithRepo = WithRepo Repo
+    deriving C via ViaField "x" Repo WithRepo
+status: pass
