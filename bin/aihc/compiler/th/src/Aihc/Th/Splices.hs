@@ -36,6 +36,7 @@ module Aihc.Th.Splices
     NameLookup,
     ScopedName (..),
     firstSpliceLocals,
+    spliceNameLookup,
     RunSplice,
     spliceModuleName,
     splicePackageName,
@@ -50,7 +51,7 @@ where
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve (OperatorFixity)
-import Aihc.Resolve.Types (GlobalName, ResolutionNamespace)
+import Aihc.Resolve.Types (GlobalName, ResolutionNamespace (..))
 import Aihc.Tc.Interface (TcInterface)
 import Aihc.Th.Quote (quoteAlias, quoteImports)
 import Aihc.Th.Wire (Tree)
@@ -60,7 +61,7 @@ import Control.Monad.Trans.State.Strict (State, evalState, execState, get, modif
 import Data.Char (isAlphaNum, toLower)
 import Data.Data (Data, gmapM, gmapQ)
 import Data.Map.Strict (Map)
-import Data.Maybe (isJust, maybeToList)
+import Data.Maybe (isJust, isNothing, maybeToList)
 import Data.Monoid (Any (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -575,6 +576,19 @@ spliceModuleText request =
         EAnn _ inner -> hasParentheses inner
         EParen _ -> True
         _ -> False
+
+-- | The names in the scope of the first splice of a module, from the
+-- top-level names of the module. A local variable around the splice hides
+-- a top-level name, as in GHC.
+spliceNameLookup :: (ResolutionNamespace -> Name -> Maybe GlobalName) -> Module -> NameLookup
+spliceNameLookup topLevel modu namespace name
+  | namespace == ResolutionNamespaceTerm,
+    isNothing (nameQualifier name),
+    nameText name `Set.member` locals =
+      Just ScopedLocal
+  | otherwise = ScopedGlobal <$> topLevel namespace name
+  where
+    locals = firstSpliceLocals modu
 
 -- | The local variables in scope at the first splice of 'moduleSplices':
 -- the variables that the patterns, the local declarations, and the

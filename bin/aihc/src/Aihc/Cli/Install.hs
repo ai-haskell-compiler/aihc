@@ -269,7 +269,7 @@ import Aihc.Tc.Types (TcAxiomKey (..), TyCon, kindsCharTyCon, kindsNaturalTyCon,
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
-import Aihc.Th.Splices (PackageFile (..), RunSplice, ScopedName (..), SpliceRequest (..), expandSplices, firstSpliceLocals, moduleHasTypedSplice, moduleSplices, splicePackageId, spliceResultsPath)
+import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceNameLookup, splicePackageId, spliceResultsPath)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
@@ -3362,14 +3362,7 @@ expandUnitSplices context runtimes unit availableExports sources modules =
                   (length splices)
                   ( \index prefix modu ->
                       let topLevel = moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit {moduleUnitAst = modu}
-                          locals = firstSpliceLocals modu
-                          lookupName namespace name
-                            | namespace == ResolutionNamespaceTerm,
-                              Syntax.nameQualifier name == Nothing,
-                              Syntax.nameText name `Set.member` locals =
-                                Just ScopedLocal
-                            | otherwise = ScopedGlobal <$> topLevel namespace name
-                       in runSplice index lookupName (facts prefix) (pure . fixities prefix)
+                       in runSplice index (spliceNameLookup topLevel modu) (facts prefix) (pure . fixities prefix)
                   )
                   bound
           expanded <- withMVar (taskSpliceLock context) (\() -> run request expandWith)
