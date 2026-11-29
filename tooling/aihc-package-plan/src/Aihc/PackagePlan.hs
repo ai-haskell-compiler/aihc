@@ -299,7 +299,7 @@ planPackages request = do
   (solution, solved) <- solveWithLock request inputs config localDirectories
   when (requestCheckBuildTools request) $
     checkBuildTools request inputs config solution
-  plans <- buildPlans request inputs solution
+  plans <- buildPlans request inputs (installDependencies config) solution
   when (solved && any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solution
   pure
@@ -313,11 +313,29 @@ planPackages request = do
     prim = mkPackageName "aihc-prim"
     stanzasOf name
       | Set.member name (requestWholePackages request) = noStanzas {stanzasTests = True, stanzasExecutables = Nothing}
-      | otherwise =
-          noStanzas
-            { stanzasTests = requestTestSuites request,
-              stanzasExecutables = Set.fromList . map T.pack <$> requestExecutables request
-            }
+      | otherwise = requestedStanzas
+    requestedStanzas =
+      noStanzas
+        { stanzasTests = requestTestSuites request,
+          stanzasExecutables = Set.fromList . map T.pack <$> requestExecutables request
+        }
+    -- The solver plans each component of a whole package, so that one
+    -- lock is correct for each command. The installation must not build
+    -- the dependencies of components that the command does not select.
+    -- Thus the plan of a whole package has only the dependencies of the
+    -- selected components.
+    installDependencies config name assignment gpd
+      | Set.member name (requestWholePackages request) =
+          Map.keys
+            ( candidateDependencies
+                (configPlatform config)
+                (configAliases config)
+                (assignmentFlags assignment)
+                (assignmentSubLibraries assignment)
+                (Just requestedStanzas)
+                gpd
+            )
+      | otherwise = Map.keys (assignmentDependencies assignment)
 
 -- | Take the plan from a valid lock, or solve and say so.
 solveWithLock :: PlanRequest -> SolverInputs IO -> SolverConfig -> [FilePath] -> IO (Solution, Bool)
@@ -587,9 +605,10 @@ solverInputs request descriptions localRoots localDirectories =
           pure parsed
 
 -- | Turn the solution into plan trees, one node per package, fetching the
--- Hackage releases it chose.
-buildPlans :: PlanRequest -> SolverInputs IO -> Solution -> IO (Map PackageName PackagePlan)
-buildPlans request inputs solution = do
+-- Hackage releases it chose. The function gives the dependencies that the
+-- plan of a package installs.
+buildPlans :: PlanRequest -> SolverInputs IO -> (PackageName -> Assignment -> Package -> [PackageName]) -> Solution -> IO (Map PackageName PackagePlan)
+buildPlans request inputs dependenciesOf solution = do
   built <- newIORef Map.empty
   forM_ (Map.keys solution) (build built [])
   readIORef built
@@ -603,7 +622,8 @@ buildPlans request inputs solution = do
             Just plan -> pure plan
             Nothing -> do
               let assignment = solution Map.! name
-              let dependencyNames = withImplicitPrimDependency name (Map.keys (assignmentDependencies assignment))
+              (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
+              let dependencyNames = withImplicitPrimDependency name (dependenciesOf name assignment gpd)
               dependencies <- mapM (build built (name : stack)) (sort dependencyNames)
               (sourcePath, origin) <-
                 case assignmentSource assignment of
@@ -618,7 +638,6 @@ buildPlans request inputs solution = do
                 case cabalFiles of
                   [] -> ioError (userError ("No .cabal file found under " <> sourcePath))
                   files -> pure (HackageUtil.chooseBestCabalFile sourcePath files)
-              (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
               let plan =
                     PackagePlan
                       { planName = name,
