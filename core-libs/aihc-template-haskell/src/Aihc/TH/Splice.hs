@@ -95,6 +95,7 @@ type SpliceClosure = IO ()
 runSplice :: (Data a) => Q a -> IO ()
 runSplice splice = do
   result <- spliceAction (runQ splice)
+  spliceAction runModFinalizers
   withArrayLen (encodeTree result []) (flip engineSend)
 
 -- | 'runSplice' for the body of an expression splice. The type makes sure
@@ -199,6 +200,30 @@ spliceDocs :: IORef [(DocLoc, String)]
 spliceDocs = unsafePerformIO (newIORef [])
 {-# NOINLINE spliceDocs #-}
 
+-- | The actions that the running splice added with 'qAddModFinalizer',
+-- with the last one first.
+modFinalizers :: IORef [Q ()]
+modFinalizers = unsafePerformIO (newIORef [])
+{-# NOINLINE modFinalizers #-}
+
+-- | Run the actions that the splice added with 'qAddModFinalizer', in the
+-- order of addition. An action can add more actions, and they run too.
+--
+-- GHC runs these actions after the type check of the module. The compiler
+-- runs the splices before the type check, so a splice and its actions see
+-- the same facts. Thus the actions run when the splice completes. The
+-- usual action is a 'qPutDoc'. An error of an action is an error of the
+-- splice.
+runModFinalizers :: Splice ()
+runModFinalizers = do
+  finalizers <- liftIO (readIORef modFinalizers)
+  case finalizers of
+    [] -> pure ()
+    _ -> do
+      liftIO (writeIORef modFinalizers [])
+      mapM_ runQ (reverse finalizers)
+      runModFinalizers
+
 -- | Give a report to the 'qRecover' that is in progress, or to the compiler.
 report :: Request -> IO ()
 report request = do
@@ -279,7 +304,7 @@ instance Quasi Splice where
   qAddTempFile _ = unsupported "addTempFile"
   qAddTopDecls _ = unsupported "addTopDecls"
   qAddForeignFilePath _ _ = unsupported "addForeignFilePath"
-  qAddModFinalizer _ = unsupported "addModFinalizer"
+  qAddModFinalizer action = Splice (modifyIORef' modFinalizers (action :))
   qAddCorePlugin _ = unsupported "addCorePlugin"
   qIsExtEnabled extension = Splice (elem extension <$> enabledExtensions)
   qExtsEnabled = Splice enabledExtensions
