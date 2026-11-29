@@ -3,23 +3,23 @@
 ## Summary
 
 - Total Extensions: 89
-- Supported: 58
-- In Progress: 31
-- Fixtures (eval): 724
-- Fixtures (fc): 596
+- Supported: 59
+- In Progress: 30
+- Fixtures (eval): 743
+- Fixtures (fc): 616
 
 ## Extension Status
 
 | Extension                  | Status | Tests Passing |
 |----------------------------|:------:|---------------|
-| AllowAmbiguousTypes        |   🔴    | 8/10          |
-| ApplicativeDo              |   🟢    | 1/1           |
+| AllowAmbiguousTypes        |   🟡    | 9/10          |
+| ApplicativeDo              |   🟢    | 2/2           |
 | Arrows                     |   🔴    | 0/1           |
-| BangPatterns               |   🟢    | 18/18         |
+| BangPatterns               |   🟢    | 19/19         |
 | BlockArguments             |   🟢    | 2/2           |
 | CApiFFI                    |   🟢    | 4/4           |
-| ConstraintKinds            |   🟢    | 30/30         |
-| DataKinds                  |   🟡    | 79/82         |
+| ConstraintKinds            |   🟢    | 31/31         |
+| DataKinds                  |   🟡    | 83/85         |
 | DefaultSignatures          |   🟢    | 11/11         |
 | DeriveAnyClass             |   🟢    | 7/7           |
 | DeriveDataTypeable         |   🟢    | 9/9           |
@@ -33,16 +33,16 @@
 | EmptyCase                  |   🟢    | 7/7           |
 | EmptyDataDecls             |   🔴    | 3/4           |
 | EmptyDataDeriving          |   🔴    | 0/1           |
-| ExistentialQuantification  |   🟢    | 15/15         |
-| ExplicitForAll             |   🔴    | 15/19         |
+| ExistentialQuantification  |   🟢    | 16/16         |
+| ExplicitForAll             |   🔴    | 16/19         |
 | ExplicitNamespaces         |   🟢    | 4/4           |
 | ExtendedDefaultRules       |   🔴    | 0/1           |
 | ExtendedLiterals           |   🟢    | 13/13         |
-| FlexibleContexts           |   🟢    | 37/37         |
-| FlexibleInstances          |   🟡    | 60/61         |
-| ForeignFunctionInterface   |   🟢    | 46/46         |
+| FlexibleContexts           |   🟢    | 38/38         |
+| FlexibleInstances          |   🟡    | 61/62         |
+| ForeignFunctionInterface   |   🟢    | 47/47         |
 | FunctionalDependencies     |   🟢    | 31/31         |
-| GADTs                      |   🟡    | 152/153       |
+| GADTs                      |   🟡    | 155/156       |
 | GADTSyntax                 |   🟢    | 2/2           |
 | GeneralizedNewtypeDeriving |   🟢    | 20/20         |
 | GHCForeignImportPrim       |   🔴    | 7/9           |
@@ -51,9 +51,9 @@
 | ImpredicativeTypes         |   🔴    | 0/1           |
 | InstanceSigs               |   🟢    | 3/3           |
 | InterruptibleFFI           |   🟢    | 1/1           |
-| KindSignatures             |   🟡    | 89/91         |
+| KindSignatures             |   🟡    | 92/93         |
 | LambdaCase                 |   🟢    | 6/6           |
-| MagicHash                  |   🟡    | 350/352       |
+| MagicHash                  |   🟡    | 359/361       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 50/50         |
@@ -62,20 +62,20 @@
 | NumDecimals                |   🟢    | 1/1           |
 | OrPatterns                 |   🔴    | 0/1           |
 | OverloadedLabels           |   🔴    | 0/1           |
-| OverloadedLists            |   🟢    | 6/6           |
-| OverloadedRecordDot        |   🔴    | 0/1           |
+| OverloadedLists            |   🟢    | 7/7           |
+| OverloadedRecordDot        |   🟢    | 3/3           |
 | OverloadedStrings          |   🟢    | 4/4           |
 | PackageImports             |   🟢    | 1/1           |
 | ParallelListComp           |   🟢    | 1/1           |
 | PartialTypeSignatures      |   🟢    | 2/2           |
 | PatternSynonyms            |   🟢    | 33/33         |
-| PolyKinds                  |   🟢    | 101/101       |
+| PolyKinds                  |   🟢    | 105/105       |
 | PostfixOperators           |   🟢    | 1/1           |
 | QualifiedDo                |   🔴    | 0/2           |
 | QuantifiedConstraints      |   🟢    | 5/5           |
 | QuasiQuotes                |   🟢    | 1/1           |
 | RankNTypes                 |   🟡    | 58/59         |
-| RebindableSyntax           |   🔴    | 21/24         |
+| RebindableSyntax           |   🟡    | 22/24         |
 | RecordWildCards            |   🟢    | 2/2           |
 | RecursiveDo                |   🟢    | 17/17         |
 | RequiredTypeArguments      |   🔴    | 0/1           |
@@ -90,14 +90,14 @@
 | TransformListComp          |   🟢    | 3/3           |
 | TypeAbstractions           |   🔴    | 0/1           |
 | TypeApplications           |   🟡    | 25/26         |
-| TypeFamilies               |   🟡    | 114/115       |
+| TypeFamilies               |   🟡    | 122/123       |
 | TypeFamilyDependencies     |   🟢    | 2/2           |
 | TypeOperators              |   🟢    | 129/129       |
-| UnboxedSums                |   🟢    | 11/11         |
-| UnboxedTuples              |   🟡    | 103/104       |
-| UndecidableInstances       |   🟢    | 29/29         |
+| UnboxedSums                |   🟢    | 12/12         |
+| UnboxedTuples              |   🟡    | 106/107       |
+| UndecidableInstances       |   🟢    | 30/30         |
 | UndecidableSuperClasses    |   🟢    | 5/5           |
 | UnliftedDatatypes          |   🟢    | 1/1           |
 | UnliftedFFITypes           |   🟢    | 2/2           |
 | UnliftedNewtypes           |   🟢    | 3/3           |
-| ViewPatterns               |   🔴    | 15/18         |
+| ViewPatterns               |   🔴    | 16/19         |
