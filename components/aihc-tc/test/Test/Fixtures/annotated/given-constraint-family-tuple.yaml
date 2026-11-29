@@ -1,0 +1,59 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, KindSignatures, ConstraintKinds, MultiParamTypeClasses, FlexibleContexts, UndecidableInstances #-}
+  module Lib where
+  import GHC.Types (Constraint, Type)
+  class Member (t :: Type) (r :: [Type]) where
+  └─ class methods: member ∷ ∀ t r proxy rows. (Member t r) ⇒ proxy t → rows r → ()
+    member :: proxy t -> rows r -> ()
+  -- As Members of polysemy: the family reduces to nested constraint tuples.
+  type family Members es r :: Constraint where
+              └─ type: [Type] → [Type] → GHC.Types.Constraint
+    Members '[] r = ()
+    Members (e ': es) r = (Member e r, Members es r)
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeOperators, FlexibleContexts #-}
+  module Test where
+  import Lib (Member (..), Members)
+  data Proxy t = Proxy
+       │         └─ type: ∀ k0 t. Proxy t
+       └─ type: k0 → Type
+  data A
+       └─ type: Type
+  data B
+       └─ type: Type
+  needsB :: Member B r => Proxy r -> ()
+  needsB r = member (Proxy :: Proxy B) r
+  │      │   │       └─ type: Proxy B; type-args: Type, B
+  │      │   └─ type: Proxy B → Proxy r → (); type-args: B, r, Proxy, Proxy; evidence: given Member B r
+  │      └─ type: Proxy r
+  └─ type: ∀ r. (Lib.Member B r) ⇒ Proxy r → ()
+  both :: Members [A, B] r => Proxy r -> ()
+  both r = needsB r
+  │    │   └─ type: Proxy r → (); type-args: r; evidence: super[0](super[1](given Members (': A (': B '[])) r))
+  │    └─ type: Proxy r
+  └─ type: ∀ r. (Lib.Members ('GHC.Types.: A ('GHC.Types.: B 'GHC.Types.[])) r) ⇒ Proxy r → ()
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, KindSignatures, ConstraintKinds, MultiParamTypeClasses, FlexibleContexts, UndecidableInstances #-}
+  module Lib where
+  import GHC.Types (Constraint, Type)
+  class Member (t :: Type) (r :: [Type]) where
+    member :: proxy t -> rows r -> ()
+  -- As Members of polysemy: the family reduces to nested constraint tuples.
+  type family Members es r :: Constraint where
+    Members '[] r = ()
+    Members (e ': es) r = (Member e r, Members es r)
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeOperators, FlexibleContexts #-}
+  module Test where
+  import Lib (Member (..), Members)
+  data Proxy t = Proxy
+  data A
+  data B
+  needsB :: Member B r => Proxy r -> ()
+  needsB r = member (Proxy :: Proxy B) r
+  both :: Members [A, B] r => Proxy r -> ()
+  both r = needsB r
+status: pass
