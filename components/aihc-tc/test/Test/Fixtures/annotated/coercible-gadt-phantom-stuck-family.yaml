@@ -1,0 +1,68 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, PolyKinds, DataKinds, KindSignatures, TypeFamilies, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  type family Stuck :: a
+              └─ type: a
+  type family Eval (e :: a -> Type) :: a
+              └─ type: (a → Type) → a
+  data Delay :: Type -> k -> Type
+       └─ type: Type → k → Type
+  data Unit = Unit
+       │      └─ type: ()
+       └─ type: Type
+  type Effect = (Type -> Type) -> Type -> Type
+       └─ type: Type
+  -- The parameters m and n have poly kinds, thus a partial application
+  -- of Strategy keeps its kind arguments. The parameter z is phantom.
+  data Strategy m f n z a where
+       └─ type: k0 → (Type → k1) → k2 → k3 → k1 → Type
+    GetInitialState :: Strategy m f n z (f Unit)
+    └─ type: ∀ k0 k1 k2 k3 m f n z a. (a ~ (f ())) ⇒ Strategy m f n z a
+  -- The parameter z is representational.
+  data Holds m z a where
+       └─ type: k0 → (k1 → Type) → k1 → Type
+    Holds :: z a -> Holds m z a
+    └─ type: ∀ k0 k1 m z a. z a → Holds m z a
+  data Sem (e :: Effect) = Sem
+       │                   └─ type: ∀ e. Sem e
+       └─ type: ((Type → Type) → Type → Type) → Type
+  firstOrder :: Coercible (e Stuck) (e (Eval (Delay Unit))) => Sem e -> Unit
+  firstOrder _ = Unit
+  │          └─ type: Sem e
+  └─ type: ∀ e. (GHC.Types.Coercible (e Stuck) (e (Eval (Delay ())))) ⇒ Sem e → ()
+  phantom :: Sem (Strategy m f n) -> Unit
+  phantom sem = firstOrder sem
+  │       │     └─ type: Sem (Strategy m f n) → (); type-args: Strategy m f n; evidence: coercible @Strategy m f n Stuck @Strategy m f n (Eval (Delay ()))
+  │       └─ type: Sem (Strategy m f n)
+  └─ type: ∀ k0 k1 m f n. Sem (Strategy m f n) → ()
+  representational :: Sem (Holds m) -> Unit
+  representational sem = firstOrder sem
+                         └─ error: unsolved constraint Coercible Holds m Stuck Holds m (Eval (Delay ()))
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, DataKinds, KindSignatures, TypeFamilies, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  type family Stuck :: a
+  type family Eval (e :: a -> Type) :: a
+  data Delay :: Type -> k -> Type
+  data Unit = Unit
+  type Effect = (Type -> Type) -> Type -> Type
+  -- The parameters m and n have poly kinds, thus a partial application
+  -- of Strategy keeps its kind arguments. The parameter z is phantom.
+  data Strategy m f n z a where
+    GetInitialState :: Strategy m f n z (f Unit)
+  -- The parameter z is representational.
+  data Holds m z a where
+    Holds :: z a -> Holds m z a
+  data Sem (e :: Effect) = Sem
+  firstOrder :: Coercible (e Stuck) (e (Eval (Delay Unit))) => Sem e -> Unit
+  firstOrder _ = Unit
+  phantom :: Sem (Strategy m f n) -> Unit
+  phantom sem = firstOrder sem
+  representational :: Sem (Holds m) -> Unit
+  representational sem = firstOrder sem
+status: pass

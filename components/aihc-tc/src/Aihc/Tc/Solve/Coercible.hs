@@ -117,19 +117,44 @@ solveCoercible coercibleClass givens solveNested wantedLeft wantedRight = do
                 leftArgument == rightArgument ->
                   go wait edges visited True leftFunction rightFunction
             _ -> pure False
-        decompose =
-          and
-            <$> sequence
-              [ do
-                  phantom <- isPhantomParameter solverRoleFacts left index
-                  representational <- Roles.isRepresentationParameter solverRoleFacts left index
-                  if
-                    | phantom -> phantomPair argument argument'
-                    | representational -> go wait edges visited True argument argument'
-                    | otherwise -> nominal argument argument'
-              | (index, (argument, argument')) <- zip [0 ..] (zip args args')
-              ]
-    shapes wait edges visited nested left right = do
+        decompose = decomposeArguments wait edges visited left args args'
+    -- A partial application of a poly-kinded type constructor keeps its
+    -- kind arguments, so it is an application spine, as @Strategy \@k m f n
+    -- z@. Its arguments have the roles of the parameters, as in a saturated
+    -- application. Thus a phantom parameter accepts any two arguments. A
+    -- failed decomposition does not keep its unifications, and the general
+    -- rules below try the pair.
+    shapes wait edges visited nested left right
+      | (TcKindedTyCon constructor kindArguments, arguments@(_ : _)) <- collectTypeApplications left,
+        (TcKindedTyCon constructor' kindArguments', arguments') <- collectTypeApplications right,
+        constructor == constructor',
+        not (isPromoted constructor),
+        length kindArguments == length kindArguments',
+        length arguments == length arguments' = do
+          saved <- lift get
+          kindsEqual <- and <$> zipWithM nominal kindArguments kindArguments'
+          decomposed <- if kindsEqual then decomposeArguments wait edges visited constructor arguments arguments' else pure False
+          if decomposed
+            then pure True
+            else do
+              lift (put saved)
+              general wait edges visited nested left right
+    shapes wait edges visited nested left right = general wait edges visited nested left right
+    -- Decompose two applications of a data type by the roles of its
+    -- parameters.
+    decomposeArguments wait edges visited constructor arguments arguments' =
+      and
+        <$> sequence
+          [ do
+              phantom <- isPhantomParameter solverRoleFacts constructor index
+              representational <- Roles.isRepresentationParameter solverRoleFacts constructor index
+              if
+                | phantom -> phantomPair argument argument'
+                | representational -> go wait edges visited True argument argument'
+                | otherwise -> nominal argument argument'
+          | (index, (argument, argument')) <- zip [0 ..] (zip arguments arguments')
+          ]
+    general wait edges visited nested left right = do
       leftRepresentation <- representation left
       rightRepresentation <- representation right
       case (leftRepresentation, rightRepresentation) of
