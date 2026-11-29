@@ -132,16 +132,33 @@ searchCoercion unwrap equations rawSource rawTarget = go [] (normalize rawSource
     -- @type instance Element (NonNull mono) = Element mono@. A closed
     -- equation is not used, because its match also needs an apartness check.
     -- Each reduction comes with the axiom that proves @ty ~ reduct@.
+    --
+    -- A family can have more arguments than its equations, as the @x@ of
+    -- @Rep (Client a) x@ for the class @Generic@. The equation then matches
+    -- the first arguments, and the reduct and the axiom get the others.
     familyReductions ty = do
       openEquations <- case ty of
         TcTyCon family _ -> filter (not . tfiiClosed) . Map.elems <$> getTypeFamilyEquations family
         _ -> pure []
       pure
-        [ (normalize (applySubst substitution (tfiiRight equation)), AxiomInstCo (typeFamilyAxiomKey equation) arguments)
+        [ ( normalize (foldl TcAppTy (applySubst substitution (tfiiRight equation)) extra),
+            foldl (\axiom argument -> AppCo axiom (Refl argument)) (AxiomInstCo (typeFamilyAxiomKey equation) arguments) extra
+          )
         | equation <- equations <> openEquations,
-          Just substitution <- [matchTypes [tfiiLeft equation] [ty]],
+          (applied, extra) <- [splitFamilyApplication (tfiiLeft equation) ty],
+          Just substitution <- [matchTypes [tfiiLeft equation] [applied]],
           let arguments = map (applySubst substitution . TcTyVar) (tfiiTyVars equation)
         ]
+
+    -- The part of a family application that an equation can match, and the
+    -- other arguments.
+    splitFamilyApplication left ty =
+      case (left, ty) of
+        (TcTyConApp _ _ leftArguments, TcTyConApp family kindArguments arguments)
+          | length arguments > length leftArguments ->
+              let (applied, extra) = splitAt (length leftArguments) arguments
+               in (TcTyConApp family kindArguments applied, extra)
+        _ -> (ty, [])
 
     -- A representation parameter carries an argument coercion. A nominal one
     -- gets a proof without newtype axioms. Type family equations can still
