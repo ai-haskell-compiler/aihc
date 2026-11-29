@@ -3793,6 +3793,35 @@ unused name = not . occurs
         ExCoercion coercion -> name `elem` coercionVariables coercion
         ExForeignCall _ _ arguments -> any occurs arguments
 
+-- | Whether the name occurs in a coercion of the expression.
+usedInCoercion :: Name -> Expr -> Bool
+usedInCoercion name = go
+  where
+    go expr =
+      case expr of
+        ExVar {} -> False
+        ExLit {} -> False
+        ExApp function argument -> go function || go argument
+        ExTyApp function _ -> go function
+        ExLam _ body -> go body
+        ExTyLam _ body -> go body
+        ExLet bind body -> go (bindRhs bind) || go body
+        ExRec binds body -> any (go . bindRhs) binds || go body
+        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body coercion -> go body || name `elem` coercionVariables coercion
+        ExCoercion coercion -> name `elem` coercionVariables coercion
+        ExForeignCall _ _ arguments -> any go arguments
+
+-- | Whether a substitution can put the expression in a coercion: a
+-- variable or a coercion.
+coercionValue :: Expr -> Bool
+coercionValue expr =
+  case expr of
+    ExVar {} -> True
+    ExCoercion {} -> True
+    _ -> False
+
 -- | How many more value arguments a value takes before it does work.
 --
 -- A lambda takes the arguments it binds. A partial application of a known
@@ -3962,6 +3991,12 @@ mkLet env bind body
     diverges (spEnv env) (spDiverging (spFixed env)) rhs,
     Just bodyType <- exprType (extendBinder (spEnv env) binder) body =
       pure (bottomAt (spEnv env) (spDiverging (spFixed env)) rhs bodyType)
+  -- A coercion can hold only a variable or a coercion. A use of the name in
+  -- a coercion cannot take another right-hand side, so the binding stays.
+  -- A merge of alternatives binds a coercion to a case on the scrutinee.
+  | not (coercionValue rhs),
+    usedInCoercion name body =
+      pure (ExLet bind body)
   | isTrivial rhs = simplifyExpr env (substExpr (Map.singleton name rhs) body)
   -- A let whose body is its own binder is its right-hand side. This is
   -- also correct for a strict binding, because the right-hand side is
