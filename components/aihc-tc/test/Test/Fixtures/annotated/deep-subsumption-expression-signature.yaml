@@ -1,0 +1,15 @@
+extensions: [RankNTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes, NoImplicitPrelude #-}
+  module Test where
+  data N = Z
+  class C a where
+    c0 :: a
+  instance C N where
+    c0 = Z
+  idN :: N -> N
+  idN x = x
+  h = (idN :: (forall d. C d => d) -> N)
+reason: "known gap in deep subsumption: GHC with Haskell2010 accepts the expression signature (idN :: (forall d. C d => d) -> N) for idN :: N -> N. The aihc type checker does not eta expand an expression under its signature. GHC2021 rejects this module."
+status: xfail
