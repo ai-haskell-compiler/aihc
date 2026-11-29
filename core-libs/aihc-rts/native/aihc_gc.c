@@ -3311,9 +3311,206 @@ static void *aihc_pinned_pool_take(size_t bytes) {
   return malloc((size_class + 1) * AIHC_PINNED_POOL_STEP);
 }
 
+/* An index of the pinned blocks that are C allocations. The IO layer finds
+   the byte array that holds a buffer address with it, and does not walk the
+   pinned lists. A walk for each read and write makes a program with many
+   live pinned blocks quadratic: each chunk of a lazy ByteString is one
+   block. A block in a region run needs no index: its run gives its header.
+
+   The index is an open-addressing table with linear probes. The key of a
+   block is the page of its header. A C allocation is smaller than
+   AIHC_LARGE_OBJECT_BYTES, so the block that holds an address starts in the
+   page of the address or in one of the pages before it. Several
+   capabilities allocate, and a collection frees, so the table takes a lock.
+   The lock is the last lock that a thread takes. */
+#define AIHC_PINNED_INDEX_PAGE_SHIFT 12
+#define AIHC_PINNED_INDEX_MINIMUM ((size_t)1024)
+
+static AihcPinnedBlock **aihc_pinned_index_slots;
+/* Zero or a power of two. */
+static size_t aihc_pinned_index_capacity;
+static size_t aihc_pinned_index_count;
+static int aihc_pinned_index_lock;
+
+static void aihc_pinned_index_acquire(void) {
+  while (__atomic_exchange_n(&aihc_pinned_index_lock, 1, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&aihc_pinned_index_lock, __ATOMIC_RELAXED)) {
+    }
+  }
+}
+
+static void aihc_pinned_index_release(void) {
+  __atomic_store_n(&aihc_pinned_index_lock, 0, __ATOMIC_RELEASE);
+}
+
+static uint64_t aihc_pinned_index_page(const void *address) {
+  return (uint64_t)(uintptr_t)address >> AIHC_PINNED_INDEX_PAGE_SHIFT;
+}
+
+/* The first slot of the probes for a page. The multiplier spreads
+   consecutive pages over the table. */
+static size_t aihc_pinned_index_home(uint64_t page, size_t mask) {
+  return (size_t)((page * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & mask;
+}
+
+static void aihc_pinned_index_place(AihcPinnedBlock **slots, size_t mask,
+                                    AihcPinnedBlock *block) {
+  size_t slot = aihc_pinned_index_home(aihc_pinned_index_page(block), mask);
+  while (slots[slot] != NULL) {
+    slot = (slot + 1) & mask;
+  }
+  slots[slot] = block;
+}
+
+/* Keep the load at or below one half. */
+static void aihc_pinned_index_grow_locked(void) {
+  size_t capacity = aihc_pinned_index_capacity == 0
+                        ? AIHC_PINNED_INDEX_MINIMUM
+                        : 2 * aihc_pinned_index_capacity;
+  if (capacity > SIZE_MAX / sizeof(AihcPinnedBlock *)) {
+    aihc_fail("pinned block index is too large");
+  }
+  AihcPinnedBlock **slots = calloc(capacity, sizeof(AihcPinnedBlock *));
+  if (slots == NULL) {
+    aihc_fail("out of memory for the pinned block index");
+  }
+  for (size_t index = 0; index < aihc_pinned_index_capacity; ++index) {
+    if (aihc_pinned_index_slots[index] != NULL) {
+      aihc_pinned_index_place(slots, capacity - 1,
+                              aihc_pinned_index_slots[index]);
+    }
+  }
+  free(aihc_pinned_index_slots);
+  aihc_pinned_index_slots = slots;
+  aihc_pinned_index_capacity = capacity;
+}
+
+static void aihc_pinned_index_insert(AihcPinnedBlock *block) {
+  aihc_pinned_index_acquire();
+  if (2 * (aihc_pinned_index_count + 1) > aihc_pinned_index_capacity) {
+    aihc_pinned_index_grow_locked();
+  }
+  aihc_pinned_index_place(aihc_pinned_index_slots,
+                          aihc_pinned_index_capacity - 1, block);
+  ++aihc_pinned_index_count;
+  aihc_pinned_index_release();
+}
+
+/* Remove a block. The removal moves each later entry of the probe sequence
+   back into the empty slot when its first slot is not after the empty
+   slot, so a lookup can stop at the first empty slot. */
+static void aihc_pinned_index_remove(AihcPinnedBlock *block) {
+  aihc_pinned_index_acquire();
+  if (aihc_pinned_index_capacity == 0) {
+    aihc_fail("pinned block is not in the pinned block index");
+  }
+  size_t mask = aihc_pinned_index_capacity - 1;
+  size_t empty = aihc_pinned_index_home(aihc_pinned_index_page(block), mask);
+  while (aihc_pinned_index_slots[empty] != block) {
+    if (aihc_pinned_index_slots[empty] == NULL) {
+      aihc_fail("pinned block is not in the pinned block index");
+    }
+    empty = (empty + 1) & mask;
+  }
+  aihc_pinned_index_slots[empty] = NULL;
+  for (size_t slot = (empty + 1) & mask; aihc_pinned_index_slots[slot] != NULL;
+       slot = (slot + 1) & mask) {
+    size_t home = aihc_pinned_index_home(
+        aihc_pinned_index_page(aihc_pinned_index_slots[slot]), mask);
+    if (((slot - home) & mask) >= ((slot - empty) & mask)) {
+      aihc_pinned_index_slots[empty] = aihc_pinned_index_slots[slot];
+      aihc_pinned_index_slots[slot] = NULL;
+      empty = slot;
+    }
+  }
+  --aihc_pinned_index_count;
+  aihc_pinned_index_release();
+}
+
+/* The byte array of a block when its payload holds an address. The address
+   can be the end of the payload. Another capability can initialize the
+   object of a new block at the same time, so the loads are atomic. A block
+   whose object has no header yet is not initialized, and its object is not
+   the buffer. */
+static AihcByteArray *aihc_block_array_at(AihcPinnedBlock *block,
+                                          uintptr_t address,
+                                          uintptr_t *start_out,
+                                          uint64_t *size_out) {
+  AihcValue *object = (AihcValue *)block->object;
+  AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_RELAXED);
+  if (header == 0 ||
+      ((const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK))
+              ->object_kind != AIHC_OBJECT_BYTE_ARRAY) {
+    return NULL;
+  }
+  AihcByteArray *array = (AihcByteArray *)object;
+  uintptr_t start = (uintptr_t)aihc_byte_array_payload(array);
+  uint64_t size = __atomic_load_n(&array->size, __ATOMIC_RELAXED);
+  if (address < start || address - start > size) {
+    return NULL;
+  }
+  *start_out = start;
+  *size_out = size;
+  return array;
+}
+
+AihcByteArray *aihc_pinned_array_containing(const void *buffer,
+                                            uintptr_t *start_out,
+                                            uint64_t *size_out) {
+  uintptr_t address = (uintptr_t)buffer;
+  /* The end of a payload can be the first address of the next run, so the
+     run of the byte before the address gives the block. */
+  const void *probe = (const void *)(address == 0 ? 0 : address - 1);
+  switch (aihc_region_kind(probe)) {
+  case AIHC_REGION_LARGE:
+  case AIHC_REGION_PINNED: {
+    uint8_t *base = aihc_region_run_base(probe);
+    if (base == NULL) {
+      return NULL;
+    }
+    /* The header of a large block is at the start of its run. An aligned
+       block is at an offset, and the run start records the offset. See
+       aihc_gc_allocate_pinned_block. */
+    AihcPinnedBlock *block = (AihcPinnedBlock *)base;
+    uint64_t bytes = __atomic_load_n(&block->bytes, __ATOMIC_RELAXED);
+    if ((bytes & AIHC_PINNED_ALIGNED) != 0) {
+      block = (AihcPinnedBlock *)(base + (bytes & AIHC_PINNED_BYTES_MASK));
+    }
+    return aihc_block_array_at(block, address, start_out, size_out);
+  }
+  case AIHC_REGION_OUTSIDE:
+    break;
+  default:
+    return NULL;
+  }
+  AihcByteArray *found = NULL;
+  aihc_pinned_index_acquire();
+  if (aihc_pinned_index_capacity != 0) {
+    size_t mask = aihc_pinned_index_capacity - 1;
+    uint64_t last = aihc_pinned_index_page(buffer);
+    uint64_t first = aihc_pinned_index_page(
+        (const void *)(address < AIHC_LARGE_OBJECT_BYTES
+                           ? 0
+                           : address - AIHC_LARGE_OBJECT_BYTES));
+    for (uint64_t page = first; page <= last && found == NULL; ++page) {
+      for (size_t slot = aihc_pinned_index_home(page, mask);
+           aihc_pinned_index_slots[slot] != NULL && found == NULL;
+           slot = (slot + 1) & mask) {
+        AihcPinnedBlock *block = aihc_pinned_index_slots[slot];
+        if (aihc_pinned_index_page(block) == page) {
+          found = aihc_block_array_at(block, address, start_out, size_out);
+        }
+      }
+    }
+  }
+  aihc_pinned_index_release();
+  return found;
+}
+
 void aihc_pinned_block_release(AihcPinnedBlock *block) {
   void *allocation = aihc_pinned_allocation(block);
   if (aihc_region_kind(block) == AIHC_REGION_OUTSIDE) {
+    aihc_pinned_index_remove(block);
     size_t bytes = (size_t)aihc_pinned_bytes(block);
     if ((block->bytes & AIHC_PINNED_ALIGNED) == 0 &&
         bytes <= AIHC_PINNED_POOL_LIMIT) {
@@ -5620,10 +5817,10 @@ static AihcValue *aihc_pinned_block_adopt_unlocked(AihcCapability *capability,
   }
   block->bytes = charge_bytes;
   aihc_pinned_set_owner(block, capability->index);
-  /* Another capability can walk the list before the caller initializes the
-     object. A zero header tells it to skip the object. The release store
-     of the list head publishes the block with its link and its header. See
-     aihc_io_request_buffer. */
+  /* Another capability can find the block, in the list or in the index,
+     before the caller initializes the object. A zero header tells it to
+     skip the object. The release store of the list head publishes the
+     block with its link and its header. See aihc_pinned_array_containing. */
   __atomic_store_n(&((AihcValue *)block->object)->header, 0, __ATOMIC_RELAXED);
   block->next = capability->young_pinned;
   __atomic_store_n(&capability->young_pinned, block, __ATOMIC_RELEASE);
@@ -5635,6 +5832,9 @@ static AihcValue *aihc_pinned_block_adopt_unlocked(AihcCapability *capability,
                      (uint64_t)charge_bytes, __ATOMIC_RELAXED);
   aihc_charge_fixed(capability, charge_bytes);
   capability->heap_allocated_bytes += charge_bytes;
+  if (aihc_region_kind(block) == AIHC_REGION_OUTSIDE) {
+    aihc_pinned_index_insert(block);
+  }
   return (AihcValue *)block->object;
 }
 
@@ -5818,6 +6018,16 @@ static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
   AihcPinnedBlock *block = (AihcPinnedBlock *)(allocation + offset);
   if (offset != 0) {
     aihc_pinned_record_alignment(block, alignment);
+    if (aihc_block_is_large(bytes)) {
+      /* The run start is in the zero space before the block. The second
+         word, where the header of a block at the run start keeps its
+         bytes, records the offset with the aligned bit, which a block at
+         the run start does not have. aihc_pinned_array_containing reads
+         it. The offset is at least 32 bytes, so the record and the
+         alignment in the word before the block do not overlap. */
+      uint64_t record = AIHC_PINNED_ALIGNED | offset;
+      memcpy(allocation + sizeof(AihcSlot), &record, sizeof(record));
+    }
   }
   AihcValue *object = aihc_pinned_block_adopt(capability, block, bytes);
   if (offset != 0) {

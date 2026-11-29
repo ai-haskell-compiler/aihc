@@ -439,6 +439,13 @@ AihcValue *aihc_gc_allocate_pinned_aligned(AihcCapability *capability,
 /* Give a block of the pinned list back: a region run to the region table, a
    C allocation to the C allocator. */
 void aihc_pinned_block_release(AihcPinnedBlock *block);
+/* The byte array of a fixed block whose payload holds an address, or NULL.
+   The address can be the end of the payload. The result gives the payload
+   address and the size as the test read them. The time does not depend on
+   the number of pinned blocks. */
+AihcByteArray *aihc_pinned_array_containing(const void *address,
+                                            uintptr_t *start_out,
+                                            uint64_t *size_out);
 
 /* Heap regions. Every managed allocation lives in a run of regions of
    AIHC_REGION_BYTES that the runtime takes from the host one mapping at a
