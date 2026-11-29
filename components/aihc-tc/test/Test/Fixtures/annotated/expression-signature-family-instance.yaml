@@ -1,0 +1,57 @@
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  newtype ST s a = ST (s -> (s, a))
+          │        └─ type: ∀ s a. (s → (s, a)) → ST s a
+          └─ type: Type → Type → Type
+  class PrimMonad m where
+  └─ class methods:
+    type PrimState m
+         └─ type: (Type → Type) → Type
+  instance PrimMonad (ST s) where
+  └─ $fPrimMonadSTs ∷ ∀ s. () ⇒ PrimMonad (ST s) [associated types: PrimState (ST s) = s]
+    type PrimState (ST s) = s
+  internal :: PrimMonad m => m a -> PrimState m -> (PrimState m, a)
+  internal = internal
+  │          └─ type: m a → PrimState m → (PrimState m, a); type-args: m, a; evidence: given PrimMonad m
+  └─ type: ∀ m a. (PrimMonad m) ⇒ m a → PrimState m → (PrimState m, a)
+  prim :: ST s ()
+  prim = prim
+  │      └─ type: ST s (); type-args: s
+  └─ type: ∀ s. ST s ()
+  run :: s -> s
+  run token = case internal (prim :: ST s ()) token of
+  │   │       │    │        └─ type: ST s (); type-args: s
+  │   │       │    │        └─ type: ∀ s. ST s ()
+  │   │       │    │        └─ type: ST s (); type-args: s
+  │   │       │    └─ type: ST s () → PrimState (ST s) → (PrimState (ST s), ()); type-args: ST s, (); evidence: $fPrimMonadSTs @s
+  │   │       └─ type: s
+  │   └─ type: s
+  └─ type: ∀ s. s → s
+    (token', ()) -> token'
+    ││       └─ type: ()
+    │└─ type: s
+    └─ type: (s, ())
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  newtype ST s a = ST (s -> (s, a))
+  class PrimMonad m where
+    type PrimState m
+  instance PrimMonad (ST s) where
+    type PrimState (ST s) = s
+  internal :: PrimMonad m => m a -> PrimState m -> (PrimState m, a)
+  internal = internal
+  prim :: ST s ()
+  prim = prim
+  run :: s -> s
+  run token = case internal (prim :: ST s ()) token of
+    (token', ()) -> token'
+status: pass
+reason: The expression signature ST s () quantifies s. The instantiation of s
+  must get the zonked kind Type. Then the family instance PrimState (ST s)
+  reduces PrimState (ST t0) to t0, and t0 ~ s is solved. Reduced from
+  setOffAddr# in Data.Mod of mod-0.2.2.0.
