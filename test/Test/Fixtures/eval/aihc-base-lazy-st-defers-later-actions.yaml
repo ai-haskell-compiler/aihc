@@ -1,0 +1,20 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Monad.ST.Lazy (runST, strictToLazyST)
+    import Data.STRef.Lazy (newSTRef, readSTRef, writeSTRef)
+
+    -- The action after the read fails. The result does not demand it.
+    result :: Bool
+    result = runST $ do
+      ref <- newSTRef False
+      writeSTRef ref True
+      value <- readSTRef ref
+      strictToLazyST (error "late action")
+      return value
+expression: result
+output: |
+  True
+status: pass
+reason: The lazy ST monad runs an action only when its result or its state is demanded, as GHC does.
