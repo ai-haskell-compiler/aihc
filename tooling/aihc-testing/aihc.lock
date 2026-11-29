@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-11-28T06:37:14Z"
+index-state = "2026-11-29T07:11:22Z"
 
 [platforms]
 linux-x86_64 = [
@@ -10,7 +10,7 @@ linux-x86_64 = [
   {name = "aeson", version = "2.3.3.0", source = "hackage", revision = 0},
   {name = "aihc-base", version = "4.21.2.0", source = "core"},
   {name = "aihc-internal", version = "9.1204.0", source = "core"},
-  {name = "aihc-parser", version = "7.1.0.0", source = "hackage", revision = 0},
+  {name = "aihc-parser", version = "7.1.0.1", source = "hackage", revision = 0},
   {name = "aihc-prim", version = "0.13.0", source = "core"},
   {name = "aihc-rts", version = "1.0.2", source = "core"},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core"},
@@ -120,7 +120,7 @@ osx-aarch64 = [
   {name = "aeson", version = "2.3.3.0", source = "hackage", revision = 0},
   {name = "aihc-base", version = "4.21.2.0", source = "core"},
   {name = "aihc-internal", version = "9.1204.0", source = "core"},
-  {name = "aihc-parser", version = "7.1.0.0", source = "hackage", revision = 0},
+  {name = "aihc-parser", version = "7.1.0.1", source = "hackage", revision = 0},
   {name = "aihc-prim", version = "0.13.0", source = "core"},
   {name = "aihc-rts", version = "1.0.2", source = "core"},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core"},
