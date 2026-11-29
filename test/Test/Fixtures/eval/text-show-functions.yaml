@@ -1,0 +1,18 @@
+modules:
+  - |
+    module Test where
+
+    import Text.Show.Functions ()
+
+    data Box = Box Int (Int -> Int)
+      deriving Show
+
+    result :: Bool
+    result =
+      show (Box 1 negate) == "Box 1 <function>"
+        && showsPrec 11 not "" == "<function>"
+expression: result
+output: |
+  True
+status: pass
+reason: Text.Show.Functions gives a Show instance for functions, and a derived Show instance can use it.
