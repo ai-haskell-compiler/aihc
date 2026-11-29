@@ -81,6 +81,7 @@ main =
       testCase "parses a project file" test_parsesProjectFile,
       testCase "plans the packages and targets of a project" test_plansProject,
       testCase "plans each component of a project package with tests: True" test_plansWholeProjectPackages,
+      testCase "installs only the selected components of a whole project package" test_installsSelectedComponents,
       testProperty "finds a plan exactly when one exists" prop_solvesExactlyWhenPlanExists
     ]
 
@@ -1224,43 +1225,73 @@ test_plansProject =
 test_plansWholeProjectPackages :: Assertion
 test_plansWholeProjectPackages =
   withTempDir "aihc-package-project-tests" $ \directory -> do
-    let root = directory </> "root"
-    forM_ ["root", "tooldep", "testdep"] $ \name -> createDirectoryIfMissing True (directory </> name)
-    writeFile
-      (root </> "root.cabal")
-      ( cabalFile "root" "0.1" [] ["build-depends: base"]
-          <> unlines ["executable tool", "  main-is: Main.hs", "  build-depends: base, tooldep"]
-          <> unlines ["test-suite checks", "  type: exitcode-stdio-1.0", "  main-is: Checks.hs", "  build-depends: base, testdep"]
-      )
-    forM_ ["tooldep", "testdep"] $ \name ->
-      writeFile (directory </> name </> (name <> ".cabal")) (cabalFile name "1.0" [] ["build-depends: base"])
-    let request =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Just [],
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Nothing,
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
-            }
-        plannedNames project = do
+    request <- writeWholeProjectFixture directory
+    let plannedNames project = do
           planned <- planPackages (withProject project request)
           pure [name | name <- ["tooldep", "testdep"], Map.member (mkPackageName name) (plannedSolution planned)]
-    writeFile (directory </> "cabal.project") "packages: root tooldep testdep\n"
     selected <- plannedNames =<< loadProject (directory </> "cabal.project")
     assertEqual "without tests, only what the command selects" [] selected
     writeFile (directory </> "cabal.project.local") "tests: True\n"
     whole <- plannedNames =<< loadProject (directory </> "cabal.project")
     assertEqual "with tests: True, each executable and test suite" ["tooldep", "testdep"] whole
+
+-- With @tests: True@, the solution has the dependencies of each component.
+-- But the installation follows the dependency plans of the root. These
+-- must have only the components that the command selects. Otherwise a
+-- build of one executable also builds the dependencies of the test suites.
+test_installsSelectedComponents :: Assertion
+test_installsSelectedComponents =
+  withTempDir "aihc-package-project-install" $ \directory -> do
+    request <- writeWholeProjectFixture directory
+    writeFile (directory </> "cabal.project.local") "tests: True\n"
+    project <- loadProject (directory </> "cabal.project")
+    let installedNames selection = do
+          planned <- planPackages (withProject project (selection request))
+          root <- case plannedRoots planned of
+            [plan] -> pure plan
+            plans -> assertFailure ("expected one root, got " <> show (length plans))
+          pure [name | name <- ["tooldep", "testdep"], mkPackageName name `elem` map planName (planDependencyPlans root)]
+    library <- installedNames id
+    assertEqual "the library only" [] library
+    tool <- installedNames (\r -> r {requestExecutables = Just ["tool"]})
+    assertEqual "the executable tool" ["tooldep"] tool
+    tests <- installedNames (\r -> r {requestTestSuites = True})
+    assertEqual "the test suites" ["testdep"] tests
+
+-- | A project with the package root and two local dependencies. The
+-- executable of root uses tooldep and its test suite uses testdep. The
+-- request selects no executable and no test suite.
+writeWholeProjectFixture :: FilePath -> IO PlanRequest
+writeWholeProjectFixture directory = do
+  let root = directory </> "root"
+  forM_ ["root", "tooldep", "testdep"] $ \name -> createDirectoryIfMissing True (directory </> name)
+  writeFile
+    (root </> "root.cabal")
+    ( cabalFile "root" "0.1" [] ["build-depends: base"]
+        <> unlines ["executable tool", "  main-is: Main.hs", "  build-depends: base, tooldep"]
+        <> unlines ["test-suite checks", "  type: exitcode-stdio-1.0", "  main-is: Checks.hs", "  build-depends: base, testdep"]
+    )
+  forM_ ["tooldep", "testdep"] $ \name ->
+    writeFile (directory </> name </> (name <> ".cabal")) (cabalFile name "1.0" [] ["build-depends: base"])
+  writeFile (directory </> "cabal.project") "packages: root tooldep testdep\n"
+  pure
+    PlanRequest
+      { requestRoots = [RootLocal root],
+        requestGoals = [],
+        requestExecutables = Just [],
+        requestTestSuites = False,
+        requestCheckBuildTools = True,
+        requestProjectPackages = Map.empty,
+        requestWholePackages = Set.empty,
+        requestWorkspaces = [],
+        requestHackage = Nothing,
+        requestPlatform = (Linux, X86_64),
+        requestConstraints = [],
+        requestLockFile = Nothing,
+        requestLockMode = LockNormal,
+        requestPkgConfigModules = Nothing,
+        requestVerbose = const (pure ())
+      }
 
 -- | A fresh directory under the system temporary directory, removed
 -- afterwards. The temporary file only reserves a unique name.
