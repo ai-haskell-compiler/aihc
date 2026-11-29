@@ -1,0 +1,28 @@
+modules:
+  - |
+    module Test where
+
+    import Foreign.C.String (withCString)
+    import System.IO
+    import System.Posix.Internals (c_unlink)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      (path, handle) <- openTempFile "/tmp" "aihc-set-file-size.txt"
+      hPutStr handle "hello, world"
+      hSetFileSize handle 5
+      smaller <- hFileSize handle
+      hSetFileSize handle 8
+      larger <- hFileSize handle
+      hClose handle
+      text <- readFile path
+      _ <- length text `seq` withCString path c_unlink
+      print (smaller, larger, text)
+stdout: |
+  (5,8,"hello\NUL\NUL\NUL")
+output: |
+  ()
+expression: main
+status: pass
+reason: hSetFileSize on a file handle makes the file smaller or larger, and a larger file gets zero bytes at its end
