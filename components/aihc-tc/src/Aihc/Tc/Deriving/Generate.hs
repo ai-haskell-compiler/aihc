@@ -29,7 +29,7 @@ import Aihc.Tc.Deriving.Functorial (FieldUse (..))
 import Aihc.Tc.Deriving.References
 import Aihc.Tc.Deriving.StockClass (StockClass (..), StockMethods (..), StockObligations (..), generatesStockMethods, lookupStockClass, stockClassMethodsOf, stockClassObligationsOf)
 import Aihc.Tc.Deriving.Strategy (isGeneratedStockClass)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), TyConFlavor (..), repHasUnpack)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), repHasUnpack)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (zonkKind)
 import Aihc.Tc.Monad
@@ -253,9 +253,10 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
           pure (Just (standaloneDerivingForall derivingDecl, standaloneDerivingContext derivingDecl, standaloneDerivingHead derivingDecl))
         _ -> do
           kindBinders <- openKindBinders plan context
+          writtenKinds <- familyArgumentKinds plan
           pure $ do
             surfaceContext <- mapM (surfacePred (genSpan gen)) context
-            headArguments <- mapM (surfaceType (genSpan gen)) (tcDerivingHeadTypes plan)
+            headArguments <- mapM (surfaceHeadType (genSpan gen) writtenKinds) (tcDerivingHeadTypes plan)
             let (forallBinders, kindContext) = kindBinders
             pure (forallBinders, surfaceContext <> kindContext, foldl TApp (TCon (tyConNameSyntax (genSpan gen) (tcDerivingClassTyCon plan)) Unpromoted) headArguments)
 
@@ -304,6 +305,50 @@ openKindBinders plan context = do
               Just kindType <- [kindVariable unique]
             ]
         )
+
+-- | The kinds that the header of a derived data family instance must write
+-- on its parameters.
+--
+-- The instance checker reads the rendered header again and infers the kind
+-- of each parameter from the family. A family is more general than its
+-- instance, as @Adaptation (t :: k)@ for the instance
+-- @Adaptation (t :: Mode)@. Without the kind, the instance checker
+-- generalizes @t@ to a new kind, and the derived instance does not agree
+-- with the axioms of the family instance. Thus each parameter that is an
+-- argument of the family gets its kind, if the kind has no meta variables.
+familyArgumentKinds :: TcDerivingPlan -> TcM [(TyVarId, TcType)]
+familyArgumentKinds plan =
+  case reverse (tcDerivingHeadTypes plan) of
+    TcTyCon family arguments : _ -> do
+      familyInfo <- lookupTyConByIdentity family
+      case tciFlavor <$> familyInfo of
+        Just DataFamilyTyCon ->
+          catMaybes
+            <$> sequence
+              [ do
+                  kind <- zonkKind (tvKind tyVar)
+                  pure (if null (kindMetas kind) then Just (tyVar, kind) else Nothing)
+              | TcTyVar tyVar <- arguments,
+                tyVar `elem` tcDerivingTyVars plan
+              ]
+        _ -> pure []
+    _ -> pure []
+
+-- | A head type as source syntax. Each family argument that
+-- 'familyArgumentKinds' names gets its kind.
+surfaceHeadType :: Maybe SourceSpan -> [(TyVarId, TcType)] -> TcType -> Maybe Type
+surfaceHeadType sp writtenKinds ty =
+  case ty of
+    TcTyCon tyCon arguments
+      | not (null writtenKinds),
+        tyConNamespace tyCon == ResolutionNamespaceType ->
+          foldl TApp (TCon (tyConNameSyntax sp tyCon) Unpromoted) <$> mapM argument arguments
+    _ -> surfaceType sp ty
+  where
+    argument (TcTyVar tyVar)
+      | Just kind <- lookup tyVar writtenKinds =
+          TKindSig (TVar (mkUnqualifiedName NameVarId (tvName tyVar))) <$> surfaceType sp kind
+    argument other = surfaceType sp other
 
 -- | The meta variables of a kind, in the order of their first occurrence.
 kindMetas :: TcType -> [Unique]
