@@ -1,0 +1,40 @@
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+  class C a where
+  └─ class methods: cast1 ∷ ∀ a f t. (C a) ⇒ (∀ d. (C d) ⇒ f (t d)) → Maybe (f a)
+    cast1 :: (forall d. C d => f (t d)) -> Maybe (f a)
+  data Box a = Box a
+       │       └─ type: ∀ a. a → Box a
+       └─ type: Type → Type
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+  gen :: f (t a) -> Maybe (f (u a))
+  gen _ = Nothing
+  │   │   └─ type: Maybe (f (u a)); type-args: f (u a)
+  │   └─ type: f (t a)
+  └─ type: ∀ f t a u. f (t a) → Maybe (f (u a))
+  instance C a => C (Box a) where
+  └─ $fCBoxa ∷ ∀ a. (C a) ⇒ C (Box a)
+    cast1 = gen
+    │       └─ type: (∀ d. (C d) ⇒ f (t d)) → Maybe (f (Box a)); type-args: a; evidence: given C a; term-args: ∀ d. (C d) ⇒ f (t d)
+    │       └─ type: f (t a) → Maybe (f (Box a)); type-args: f, t, a, Box
+    └─ cast1 ∷ ∀ f t. (∀ d. (C d) ⇒ f (t d)) → Maybe (f (Box a))
+extensions: [RankNTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+  class C a where
+    cast1 :: (forall d. C d => f (t d)) -> Maybe (f a)
+  data Box a = Box a
+  data Maybe a = Nothing | Just a
+  gen :: f (t a) -> Maybe (f (u a))
+  gen _ = Nothing
+  instance C a => C (Box a) where
+    cast1 = gen
+reason: "deep subsumption: a function with a monotype argument stands where a polytype argument is expected; the binder is instantiated, as for dataCast1 = gcast1 in Haskell2010 code; reduced from nonempty-containers Data.Set.NonEmpty.Internal"
+status: pass

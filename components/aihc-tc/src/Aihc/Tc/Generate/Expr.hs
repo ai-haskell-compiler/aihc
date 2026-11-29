@@ -15,7 +15,7 @@ module Aihc.Tc.Generate.Expr
 where
 
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
-import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), pendingAnnotation, pendingTypeLambdaAnnotation)
+import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcEtaArgument (..), TcEtaExpansion (..), TcOccurrence (..), TcRecStmt (..), pendingAnnotation, pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -80,7 +80,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (forM_, mfilter, when, zipWithM)
+import Control.Monad (forM, forM_, mfilter, when, zipWithM)
 import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
@@ -689,8 +689,8 @@ checkExpr expected expression = case expression of
     (declarations', body', ty, constraints) <- checkLocalDecls inferExpr expected declarations (checkExpr expected body)
     pure (ELetDecls declarations' body', ty, constraints)
   _
-    | isAnnotatedApplication expression -> checkApplicationAt Nothing expression
-    | otherwise -> inferExpr expression
+    | isAnnotatedApplication expression -> checkApplicationAt Nothing expression >>= etaExpandToExpected (exprSpan expression) expected
+    | otherwise -> inferExpr expression >>= etaExpandToExpected (exprSpan expression) expected
   where
     -- The annotations keep their source spans for the spine, as
     -- 'inferExprAt' keeps them.
@@ -716,6 +716,58 @@ checkExpr expected expression = case expression of
       EApp {} -> True
       ETypeApp {} -> True
       EInfix {} -> True
+      _ -> False
+
+-- | Make an expression fit an expected function type that has polytype
+-- arguments, where the expression takes monotype arguments. This is the
+-- deep subsumption of GHC, which Haskell98 and Haskell2010 turn on.
+--
+-- With @gcast1 :: c (t a) -> Maybe (c (t' a))@, the method equation
+-- @dataCast1 = gcast1@ has the expected type @(forall d. Data d => c (t
+-- d)) -> Maybe (c a)@. The expression becomes @\x -> gcast1 (x \@d0)@
+-- with a wanted @Data d0@. The 'ExprEta' wrapper holds the binders and
+-- their instantiations, and the desugarer makes the lambda.
+--
+-- An argument whose actual type is a polytype or a meta variable gets no
+-- instantiation. The equality of the two function types then relates
+-- that argument as before.
+etaExpandToExpected :: Maybe SourceSpan -> TcType -> (Expr, TcType, [Ct]) -> TcM (Expr, TcType, [Ct])
+etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
+  expectedZonked <- zonkType expected
+  let expectedArgs = arrowArguments expectedZonked
+  if not (any isPolyType expectedArgs)
+    then pure result
+    else do
+      actualZonked <- zonkType actualTy
+      let instantiates (expectedArg, actualArg) = isPolyType expectedArg && not (isPolyType actualArg) && not (isMetaType actualArg)
+          positions = [index | (index, pair) <- zip [1 :: Int ..] (zip expectedArgs (arrowArguments actualZonked)), instantiates pair]
+      case positions of
+        [] -> pure result
+        _ -> do
+          let count = maximum positions
+              binderTys = take count expectedArgs
+              restTy = dropArrows count expectedZonked
+          arguments <- forM (zip [1 :: Int ..] binderTys) $ \(index, binderTy) ->
+            if index `elem` positions
+              then do
+                (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
+                predicateCts <- mapM (predToCt sp "<eta>") predicates
+                pure (instanceTy, TcEtaArgument binderTy typeArgs (map (EvVarTerm . ctEvVar) predicateCts), predicateCts)
+              else pure (binderTy, TcEtaArgument binderTy [] [], [])
+          let targetTy = foldr (\(instanceTy, _, _) rest -> TcFunTy instanceTy rest) restTy arguments
+          equality <- wantedDoEq sp targetTy actualTy
+          let expansion = TcEtaExpansion expectedZonked [argument | (_, argument, _) <- arguments]
+              expr' = atSpan sp (ETc (ExprEta expansion) (annotateExprCast targetTy (ctEvVar equality) expr))
+          pure (expr', expectedZonked, cts <> concat [predicateCts | (_, _, predicateCts) <- arguments] <> [equality])
+  where
+    arrowArguments ty = case ty of
+      TcFunTy argument rest -> argument : arrowArguments rest
+      _ -> []
+    dropArrows count ty = case ty of
+      TcFunTy _ rest | count > 0 -> dropArrows (count - 1) rest
+      _ -> ty
+    isMetaType ty = case ty of
+      TcMetaTv {} -> True
       _ -> False
 
 -- | Give lambda parameters their expected types before the body check.
@@ -1761,6 +1813,7 @@ pendingTypeArgs expr =
       case info of
         ExprInst pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending)
         ExprAbs _ -> []
+        ExprEta _ -> []
         ExprCast _ -> pendingTypeArgs inner
     -- The name of a variable holds the annotation of the occurrence.
     EVar name -> maybe [] (\pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending)) (nameTc name)

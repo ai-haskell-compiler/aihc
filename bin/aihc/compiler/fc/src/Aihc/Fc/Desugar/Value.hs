@@ -66,6 +66,8 @@ import Aihc.Tc.Annotations
     TcCoercedInstance (..),
     TcCoercedMethod (..),
     TcDictBinderAnnotation (..),
+    TcEtaArgument (..),
+    TcEtaExpansion (..),
     TcForeignAbiType (..),
     TcForeignEffect (..),
     TcForeignImportAnnotation (..),
@@ -3679,6 +3681,7 @@ desugarExpr expression =
         withCoercion proof (pure . ExCast inner')
     Syn.ETc (Syn.ExprInst occurrence) inner -> desugarInstantiatedExpr occurrence inner
     Syn.ETc (Syn.ExprAbs abstraction) inner -> desugarAbstractedExpr abstraction inner
+    Syn.ETc (Syn.ExprEta expansion) inner -> desugarEtaExpandedExpr expansion inner
     Syn.ETc _ inner -> desugarExpr inner
     Syn.EIf resultType (Just method) condition thenExpression elseExpression
       | Just resolution <- syntaxResolved method ->
@@ -3834,6 +3837,21 @@ desugarAbstractedExpr abstraction inner = do
           desugarExpr inner
       typeBinders <- convertTypeBinders (tcAbsTypeBinders abstraction)
       pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders)
+
+-- | Desugar an expression that the type checker eta expanded: @\x1 ... xn
+-- -> e (x1 \@ts1 ds1) ... (xn \@tsn dsn)@. Each binder has its polytype,
+-- and the body applies it to its type arguments and its evidence.
+desugarEtaExpandedExpr :: TcEtaExpansion -> Syn.Expr -> ValueM Expr
+desugarEtaExpandedExpr expansion inner = do
+  inner' <- desugarExpr inner
+  binders <- mapM (freshBinder "eta" . tcEtaBinderType) (tcEtaArguments expansion)
+  arguments <- zipWithM instantiate binders (tcEtaArguments expansion)
+  pure (foldr ExLam (foldl ExApp inner' arguments) binders)
+  where
+    instantiate binder argument = do
+      types <- mapM convertCheckedType (tcEtaTypeArgs argument)
+      evidence <- mapM desugarEvidence (tcEtaEvidence argument)
+      pure (foldl ExApp (foldl ExTyApp (ExVar (binderName binder)) types) evidence)
 
 -- | Desugar an expression that the type checker instantiated: a variable,
 -- an application, or an expression with a signature.
@@ -7445,6 +7463,7 @@ infoExprType info =
     Syn.ExprCast (TcCastAnnotation _ target) -> Just target
     Syn.ExprInst annotation -> Just (tcOccType annotation)
     Syn.ExprAbs annotation -> Just (tcAbsType annotation)
+    Syn.ExprEta expansion -> Just (tcEtaType expansion)
 
 applicationResultType :: TcType -> Maybe TcType
 applicationResultType ty =
