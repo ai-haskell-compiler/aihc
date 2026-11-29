@@ -26,6 +26,7 @@ module System.Posix.Internals
     hostIsThreaded,
 
     -- * Descriptors
+    c_isatty,
     fdGetMode,
     setNonBlockingFD,
     setCloseOnExec,
@@ -180,6 +181,12 @@ setNonBlockingFD descriptor enabled = do
 setCloseOnExec :: FD -> IO ()
 setCloseOnExec descriptor =
   throwErrnoIfMinus1_ "setCloseOnExec" (c_fcntl_write descriptor const_f_setfd (fromIntegral const_fd_cloexec))
+
+-- | Return 1 if the descriptor refers to a terminal, and 0 if it does not.
+--
+-- WASI libc also has this call. Thus, one declaration serves each target.
+foreign import capi unsafe "unistd.h isatty"
+  c_isatty :: CInt -> IO CInt
 
 -- | The size of a @struct stat@, for the caller that allocates one.
 sizeof_stat :: Int
