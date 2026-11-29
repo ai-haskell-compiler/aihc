@@ -1,0 +1,12 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Tag a where
+    Unit :: Tag ()
+  use :: a -> Tag a -> ()
+  use () Unit = ()
+typechecks: [false]
+status: xfail
+reason: The first pattern requires an equality that only the second pattern supplies.

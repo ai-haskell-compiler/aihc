@@ -1,0 +1,13 @@
+extensions: [MonoLocalBinds, PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE MonoLocalBinds, PartialTypeSignatures #-}
+  module Test where
+  data Flag = Flag
+  pair x = (keep (), keep Flag)
+    where
+      keep :: _
+      keep y = (x, y)
+typechecks: [true]
+status: xfail
+reason: The partial signature permits generalization of the argument type of keep.

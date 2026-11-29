@@ -1,0 +1,12 @@
+extensions: [MonoLocalBinds, PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE MonoLocalBinds, PartialTypeSignatures #-}
+  module Test where
+  data Flag = Flag
+  pair x = (keep (), keep Flag)
+    where
+      keep y = (x, y)
+typechecks: [false]
+status: pass
+reason: The free variable x prevents generalization of keep. Its two calls require different argument types.

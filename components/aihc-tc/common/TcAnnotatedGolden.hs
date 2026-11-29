@@ -96,6 +96,7 @@ data TcAnnotatedCase = TcAnnotatedCase
     casePath :: !FilePath,
     caseExtensions :: ![Extension],
     caseModules :: ![Text],
+    caseTypechecks :: !(Maybe [Bool]),
     caseAnnotated :: !(Maybe [String]),
     casePrimitiveTerms :: !(Map Text (Text, Text, Text)),
     caseRestrictedPrimitiveTerms :: !(Maybe [(Text, Text, Text)]),
@@ -194,18 +195,24 @@ loadTcAnnotatedCase path = do
 
 parseTcAnnotatedFixture :: FilePath -> Y.Value -> Either String TcAnnotatedCase
 parseTcAnnotatedFixture path value = do
-  (extNames, modules, annotatedTexts, dependencies, primitiveTerms, restrictedPrimitiveTerms, statusText, reasonText) <-
+  (extNames, modules, annotatedTexts, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, statusText, reasonText) <-
     parseEither
       ( withObject "tc annotated fixture" $ \obj -> do
           exts <- obj .: "extensions"
           mods <- obj .: "modules" >>= parseModules
           annotated <- obj .:? "annotated" >>= traverse parseAnnotatedList
+          typechecks <- obj .:? "typechecks"
+          case typechecks of
+            Just results -> do
+              when (length results /= length mods) (fail "Supply one type check result for each module.")
+              when (annotated /= Nothing) (fail "Use only one of typechecks and annotated.")
+            Nothing -> pure ()
           dependencies <- obj .:? "dependencies"
           primitiveTerms <- obj .:? "primitive-terms" .!= Map.empty
           restrictedPrimitiveTerms <- obj .:? "restricted-primitive-terms"
           status <- obj .: "status"
           reason <- obj .:? "reason" .!= ""
-          pure (exts, mods, annotated, dependencies, primitiveTerms, restrictedPrimitiveTerms, status, reason)
+          pure (exts, mods, annotated, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, status, reason)
       )
       value
   exts <- validateExtensions path extNames
@@ -222,6 +229,7 @@ parseTcAnnotatedFixture path value = do
         caseExtensions = exts,
         caseModules = modules,
         caseAnnotated = annotated,
+        caseTypechecks = typechecks,
         caseDependencies = dependencies,
         casePrimitiveTerms = primitiveTerms,
         caseRestrictedPrimitiveTerms = restrictedPrimitiveTerms,
@@ -248,7 +256,7 @@ evaluateTcAnnotatedCase tc = do
   result <- try (evaluate (forceEvaluation (evaluateTcAnnotatedCasePure tc))) :: IO (Either ErrorCall (Outcome, String))
   pure $
     case result of
-      Left exception -> classifyFailure tc ("exception: " <> displayException exception)
+      Left exception -> classifyPipelineFailure tc ("exception: " <> displayException exception)
       Right outcome -> outcome
 
 forceEvaluation :: (Outcome, String) -> (Outcome, String)
@@ -256,23 +264,28 @@ forceEvaluation result@(outcome, details) = outcome `seq` length details `seq` r
 
 evaluateTcAnnotatedCasePure :: TcAnnotatedCase -> (Outcome, String)
 evaluateTcAnnotatedCasePure tc =
-  case renderTcAnnotatedCase tc of
-    Left errMsg -> classifyFailure tc errMsg
-    Right actual -> classifySuccess tc actual
+  case resolveAndCheckTcAnnotatedCase tc of
+    Left err -> classifyPipelineFailure tc err
+    Right (resolved, checked) ->
+      case mapM_ (checkDependencies (map resolvedModuleSyntax resolved)) (caseDependencies tc) of
+        Left err -> classifyPipelineFailure tc err
+        Right () -> checkResults checked
+  where
+    checkResults checked
+      | Just expected <- caseTypechecks tc =
+          let actual = map tcModuleSuccess checked
+           in if actual == expected
+                then classifySuccess tc []
+                else classifyFailure tc ("Expected type check results " <> show expected <> ", got " <> show actual <> ".\n" <> diagnostics checked)
+      | Just _ <- caseAnnotated tc = classifySuccess tc (renderAnnotatedTcResults (caseModules tc) checked)
+      | all tcModuleSuccess checked = classifySuccess tc []
+      | otherwise = classifyFailure tc ("Expected successful type checks.\n" <> diagnostics checked)
+    diagnostics checked = unlines [show diagnostic | modu <- checked, diagnostic <- tcModuleDiagnostics modu]
 
-renderTcAnnotatedCase :: TcAnnotatedCase -> Either String [String]
-renderTcAnnotatedCase tc = do
-  (resolved, checked) <- resolveAndCheckTcAnnotatedCase tc
-  mapM_ (checkDependencies (map resolvedModuleSyntax resolved)) (caseDependencies tc)
-  case caseAnnotated tc of
-    Just _ -> pure (renderAnnotatedTcResults (caseModules tc) checked)
-    Nothing
-      | all tcModuleSuccess checked -> pure []
-      | otherwise ->
-          Left
-            ( "Expected successful type checks.\n"
-                <> unlines [show diagnostic | modu <- checked, diagnostic <- tcModuleDiagnostics modu]
-            )
+classifyPipelineFailure :: TcAnnotatedCase -> String -> (Outcome, String)
+classifyPipelineFailure tc err
+  | Just _ <- caseTypechecks tc = (OutcomeFail, err)
+  | otherwise = classifyFailure tc err
 
 -- | Check declaration dependencies from source fixtures.
 -- | Check the dependencies that the type checker finds in the resolved
