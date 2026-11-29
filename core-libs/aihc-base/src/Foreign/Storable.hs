@@ -63,8 +63,11 @@ class Storable a where
   peek :: Ptr a -> IO a
   poke :: Ptr a -> a -> IO ()
 
-  peekElemOff address index = peek (address `plusPtr` (index * sizeOf (pointerElement address)))
-  pokeElemOff address index value = poke (address `plusPtr` (index * sizeOf value)) value
+  -- These defaults are the same as in GHC base. Each cycle of defaults
+  -- goes through the byte offset methods, thus an instance can define
+  -- only peekByteOff and pokeByteOff.
+  peekElemOff address index = peekByteOff address (index * sizeOf (pointerElement address))
+  pokeElemOff address index value = pokeByteOff address (index * sizeOf value) value
   peekByteOff address offset = peek (address `plusPtr` offset)
   pokeByteOff address offset = poke (address `plusPtr` offset)
   peek address = peekElemOff address 0
