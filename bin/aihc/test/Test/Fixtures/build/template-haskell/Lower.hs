@@ -1,9 +1,10 @@
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Mode (..), lowerFile, lowerValue) where
+module Lower (Fam (..), Mode (..), Op (..), lowerFile, lowerValue) where
 
 import Language.Haskell.TH
 
@@ -13,6 +14,11 @@ data Mode = Fast | Slow
 data family Fam a
 
 data instance Fam Int = FamInt Int Bool
+
+-- | A GADT constructor whose result type repeats a variable, for the
+-- reify of a splice in "Main".
+data Op s a where
+  Get :: Op s s
 
 $( pure
      [ SigD (mkName "lowerValue") (ConT ''Int),
