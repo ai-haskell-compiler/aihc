@@ -1,0 +1,69 @@
+extensions:
+  - DataKinds
+  - GeneralizedNewtypeDeriving
+  - KindSignatures
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE DataKinds, GeneralizedNewtypeDeriving, KindSignatures, PolyKinds, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data Mode = ModeA
+    class Same a where
+      same :: a -> a
+    instance Same Mode where
+      same m = m
+    data family Adaptation (t :: k) (it :: kt) e :: Type
+    newtype instance Adaptation (t :: Mode) (it :: kt) e = AdaptationMatrix Mode
+      deriving newtype (Same)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tMode :: sType {
+    pub 1.cModeA :: tMode
+  }
+
+  pub type 1.t$Dict$Same (a : sType) :: sType {
+    pub 1.c$Dict$Same :: ∀(a : sType). (a → a) → t$Dict$Same a
+  }
+
+  pub type 1.tAdaptation (k : sType) (kt : sType) (t : k) (it : kt) (e : sType) :: sType @N @N @N @N @N {}
+
+  type 1.t$R$Adaptation$AdaptationMatrix (kt : sType) (t : tMode) (it : kt) (e : sType) :: sType {}
+
+  axiom 1.$ax$R$Adaptation$AdaptationMatrix (kt : sType) (t : tMode) (it : kt) (e : sType) : t$R$Adaptation$AdaptationMatrix kt t it e ~R tMode
+
+  axiom 1.$ax$Adaptation$AdaptationMatrix (kt : sType) (t : tMode) (it : kt) (e : sType) : tAdaptation tMode kt t it e ~R t$R$Adaptation$AdaptationMatrix kt t it e
+
+  pub val 1.vsame :: ∀(a : sType). t$Dict$Same a → a → a
+    = Λ(a : sType). λ($dSame : t$Dict$Same a).
+      let! c$Dict$Same ($csame : a → a) = $dSame;
+      $csame
+
+  pub val 1.v$fSameMode :: t$Dict$Same tMode
+    = c$Dict$Same @tMode v$fSameMode$csame
+
+  val 1.v$fSameMode$csame :: tMode → tMode
+    = λ(x : tMode).
+      x
+
+  pub val 1.v$fSameAdaptationtite :: ∀(t : tMode) (kt : sType) (e : sType) (it : kt). t$Dict$Same (tAdaptation tMode kt t it e)
+    = Λ(t : tMode) (kt : sType) (e : sType) (it : kt).
+      v$fSameMode ▷ tycon-co t$Dict$Same (sym (trans (axiom-co $ax$Adaptation$AdaptationMatrix @kt @t @it @e) (axiom-co $ax$R$Adaptation$AdaptationMatrix @kt @t @it @e)))
+status: pass
+reason: The instance head gives t the kind Mode and gives it the kind variable kt. The family is more general. The derived Same instance must keep these kinds and bind kt. Before the fix, the derived instance generalized the kinds again, and its cast used a kt that it did not bind. The FC lint then failed with UnboundName kt.
