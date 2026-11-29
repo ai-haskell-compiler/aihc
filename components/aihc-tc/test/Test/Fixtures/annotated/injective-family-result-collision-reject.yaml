@@ -1,0 +1,13 @@
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies #-}
+  module Test where
+  data A = A
+  data B = B
+  type family F a = r | r -> a
+  type instance F A = A
+  type instance F B = A
+typechecks: [false]
+status: xfail
+reason: The same result type cannot identify two distinct arguments.

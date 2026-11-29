@@ -1,0 +1,11 @@
+extensions: [RankNTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+  use :: (forall a. a -> a) -> ()
+  use _ = ()
+  check x = use (\y -> y)
+typechecks: [true]
+status: pass
+reason: The function returns its argument at each type.

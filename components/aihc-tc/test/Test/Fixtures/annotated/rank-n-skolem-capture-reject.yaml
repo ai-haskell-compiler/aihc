@@ -1,0 +1,11 @@
+extensions: [RankNTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+  use :: (forall a. a -> a) -> ()
+  use _ = ()
+  check x = use (\y -> x)
+typechecks: [false]
+status: xfail
+reason: An outer variable cannot have the fresh type of each argument.

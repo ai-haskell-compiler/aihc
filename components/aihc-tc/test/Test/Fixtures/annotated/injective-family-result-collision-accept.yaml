@@ -1,0 +1,13 @@
+extensions: [TypeFamilyDependencies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilyDependencies #-}
+  module Test where
+  data A = A
+  data B = B
+  type family F a = r | r -> a
+  type instance F A = A
+  type instance F B = B
+typechecks: [true]
+status: pass
+reason: Distinct result types identify distinct arguments.

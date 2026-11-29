@@ -1,0 +1,11 @@
+extensions: [RoleAnnotations, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE RoleAnnotations, TypeFamilies #-}
+  module Test where
+  type family F a
+  type role Box nominal
+  data Box a = Box (F a)
+typechecks: [true]
+status: pass
+reason: A nominal role permits a type family to inspect the argument.

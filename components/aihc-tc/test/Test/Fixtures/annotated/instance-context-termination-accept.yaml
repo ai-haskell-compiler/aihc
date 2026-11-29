@@ -1,0 +1,11 @@
+extensions: [FlexibleContexts, FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances #-}
+  module Test where
+  data Box a = Box a
+  class C a
+  instance C a => C (Box a)
+typechecks: [true]
+status: pass
+reason: The constraint has fewer type constructors than the instance head.

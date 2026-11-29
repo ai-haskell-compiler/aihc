@@ -1,0 +1,10 @@
+extensions: [RoleAnnotations]
+modules:
+- |
+  {-# LANGUAGE RoleAnnotations #-}
+  module Test where
+  type role Box phantom
+  data Box a = Box a
+typechecks: [false]
+status: xfail
+reason: The stored field prevents a phantom role.
