@@ -688,15 +688,23 @@ solveNormalizedDict visited givens ct
             Just evidence -> pure (Just evidence)
             Nothing -> firstGivenOrSuperclassAsWritten visited' target rest
 
+    -- The search does not enter a class again, so that a cycle of
+    -- superclasses ends. A constraint tuple is the exception: its
+    -- superclasses are its arguments, which are smaller. A nested tuple, as
+    -- the reduct @(Member A r, (Member B r, ()))@ of the @Members@ family of
+    -- polysemy, gives each of its components.
     superclassEvidence classVisited solveVisited target sourceEvidence sourcePredicate =
       case sourcePredicate of
-        ClassPred sourceClass _
-          | sourceClass `elem` classVisited -> pure Nothing
-          | otherwise -> whenSuperClassCanGive sourceClass target $ do
+        ClassPred sourceClass _ -> do
+          kinds <- getKinds
+          let tuple = isConstraintTupleTyCon kinds sourceClass
+          if sourceClass `elem` classVisited && not tuple
+            then pure Nothing
+            else whenSuperClassCanGive sourceClass target $ do
               found <- normalizedSuperClasses sourcePredicate
               case found of
                 Just (origin, fieldTypes, normalized) ->
-                  searchSuperClasses (sourceClass : classVisited) solveVisited sourceEvidence origin sourcePredicate fieldTypes target 0 normalized
+                  searchSuperClasses (if tuple then classVisited else sourceClass : classVisited) solveVisited sourceEvidence origin sourcePredicate fieldTypes target 0 normalized
                 Nothing -> pure Nothing
         _ -> pure Nothing
 
