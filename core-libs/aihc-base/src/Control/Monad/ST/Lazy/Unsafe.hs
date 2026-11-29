@@ -1,6 +1,5 @@
--- | The unsafe entry points of the lazy 'ST' monad. The lazy 'ST' runs each
--- action in sequence, as 'Control.Monad.ST.Lazy' says, so each of these is
--- the strict function under the conversions between the two monads.
+-- | The unsafe entry points of the lazy 'ST' monad. Each of these is the
+-- strict function under the conversions between the two monads.
 module Control.Monad.ST.Lazy.Unsafe
   ( unsafeInterleaveST,
     unsafeIOToST,
