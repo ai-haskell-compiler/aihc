@@ -1,0 +1,16 @@
+extensions: [RankNTypes, ImpredicativeTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes, ImpredicativeTypes, NoImplicitPrelude #-}
+  module Test where
+  data N = Z
+  class C a where
+    c0 :: a
+  instance C N where
+    c0 = Z
+  idN :: N -> N
+  idN x = x
+  h :: ((forall d. C d => d) -> N, N)
+  h = (idN, Z)
+reason: "known gap in deep subsumption: GHC with Haskell2010 and ImpredicativeTypes accepts idN :: N -> N as a tuple component of the type (forall d. C d => d) -> N. The aihc type checker does not eta expand a tuple component. GHC2021 rejects this module."
+status: xfail
