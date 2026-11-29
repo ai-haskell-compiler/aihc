@@ -1,0 +1,12 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  type family F a
+  data Proxy a = Proxy
+  use :: F a -> Proxy a
+  use _ = Proxy
+typechecks: [true]
+status: pass
+reason: The result identifies the family argument.

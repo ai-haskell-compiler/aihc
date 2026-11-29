@@ -1,0 +1,12 @@
+extensions: [DefaultSignatures]
+modules:
+- |
+  {-# LANGUAGE DefaultSignatures #-}
+  module Test where
+  class C a where
+    run :: a -> a
+    default run :: a -> a
+    run x = x
+typechecks: [true]
+status: pass
+reason: The default signature preserves the class method type.

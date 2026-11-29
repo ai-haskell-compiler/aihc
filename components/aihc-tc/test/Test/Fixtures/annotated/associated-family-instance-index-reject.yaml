@@ -1,0 +1,13 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data Flag = Flag
+  class C a where
+    type F a
+  instance C () where
+    type F Flag = ()
+typechecks: [false]
+status: xfail
+reason: The family index differs from the class instance head.

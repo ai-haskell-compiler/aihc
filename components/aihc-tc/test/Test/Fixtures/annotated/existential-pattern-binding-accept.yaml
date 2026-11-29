@@ -1,0 +1,10 @@
+extensions: [ExistentialQuantification]
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification #-}
+  module Test where
+  data Box = forall a. Box a (a -> ())
+  use box = case box of Box x f -> f x
+typechecks: [true]
+status: pass
+reason: The case alternative keeps both fields within the existential scope.

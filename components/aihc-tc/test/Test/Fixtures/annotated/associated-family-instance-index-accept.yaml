@@ -1,0 +1,13 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  data Flag = Flag
+  class C a where
+    type F a
+  instance C () where
+    type F () = ()
+typechecks: [true]
+status: pass
+reason: The family index matches the class instance head.

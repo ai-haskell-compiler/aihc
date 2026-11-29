@@ -1,0 +1,10 @@
+extensions: [ExistentialQuantification]
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification #-}
+  module Test where
+  data Box = forall a. Box a (a -> ())
+  use box = let Box x f = box in f x
+typechecks: [false]
+status: xfail
+reason: A pattern binding cannot expose these existential fields.

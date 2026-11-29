@@ -1,0 +1,12 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  type family F a
+  data Proxy a = Proxy
+  use :: F a -> Proxy ()
+  use _ = Proxy
+typechecks: [false]
+status: xfail
+reason: The noninjective family cannot determine the argument.
