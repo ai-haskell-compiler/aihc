@@ -1,0 +1,46 @@
+expected: |-
+  scope 1 = "" Dependency
+
+  pub global 1.apply = (P1.$apply$p_p$x/2)
+
+  pub 1.$apply$p_p$x (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> forwarded =
+    function_whnf :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    apply @forwarded (function_whnf :: BoxedRep Lifted) (y :: BoxedRep Lifted)
+  scope 1 = "" Dependency
+
+  scope 2 = "" Target
+
+  scope 3 = "aihc-prim" GHC.Types
+
+  pub constructor 2.Same [[]]
+
+  extern 1.$apply$p_p$x [BoxedRep Lifted, BoxedRep Lifted] -> forwarded for 1.apply
+
+  pub global 2.use = (P2.$use$p_p$p/2)
+
+  pub 2.$use$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case_value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) 1.$apply$p_p$x (y :: BoxedRep Lifted) global-ref 3.True
+extensions:
+- GADTs
+- PolyKinds
+- RankNTypes
+- KindSignatures
+modules:
+- |
+  module Dependency where
+  import GHC.Types
+  apply :: forall r a (b :: TYPE r). (a -> b) -> a -> b
+  apply function argument = function argument
+- |
+  module Target where
+  import GHC.Types
+  import Dependency
+  data Same v b where
+    Same :: Same v v
+  use :: Same v b -> (Bool -> b) -> b
+  use Same function = apply function True
+reason: an equality in scope at the call site must not change the entry of an imported value
+status: pass
