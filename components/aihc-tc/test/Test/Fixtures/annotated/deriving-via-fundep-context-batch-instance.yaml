@@ -1,0 +1,93 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, KindSignatures, FunctionalDependencies, FlexibleInstances, FlexibleContexts, UndecidableInstances #-}
+  module Lib where
+  data Bool = False | True
+       │      │       └─ type: Bool
+       │      └─ type: Bool
+       └─ type: Type
+  class C a where
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ a → a
+    c :: a -> a
+  newtype Plain a = Plain a
+          │         └─ type: ∀ a. a → Plain a
+          └─ type: Type → Type
+  instance C (Plain a) where
+  └─ $fCPlaina ∷ ∀ a. () ⇒ C (Plain a)
+    c x = x
+    │ └─ type: Plain a
+    └─ c ∷ Plain a → Plain a
+  data Field a
+       └─ type: Type → Type
+  -- The dependency gives r, as IsRecord does for ConsFromJSON in aeson.
+  class IsRecord f (r :: Bool) | f -> r
+  └─ class methods:; fundeps: f → r
+  instance IsRecord (Field a) 'True
+  └─ $fIsRecordFieldaTrue ∷ ∀ a. () ⇒ IsRecord (Field a) 'True
+  class ConsFrom' f (r :: Bool)
+  └─ class methods:
+  instance C a => ConsFrom' (Field a) 'True
+  └─ $fConsFrom'FieldaTrue ∷ ∀ a. (C a) ⇒ ConsFrom' (Field a) 'True
+  class ConsFrom f
+  └─ class methods:
+  instance (IsRecord f r, ConsFrom' f r) => ConsFrom f
+  └─ $fConsFromf ∷ ∀ f r. (IsRecord f r, ConsFrom' f r) ⇒ ConsFrom f
+  newtype ViaField f a = ViaField a
+          │              └─ type: ∀ f a. a → ViaField f a
+          └─ type: Type → Type → Type
+  instance ConsFrom f => C (ViaField f a) where
+  └─ $fCViaFieldfa ∷ ∀ f a. (ConsFrom f) ⇒ C (ViaField f a)
+    c x = x
+    │ └─ type: ViaField f a
+    └─ c ∷ ViaField f a → ViaField f a
+- |-
+  {-# LANGUAGE DerivingVia, DerivingStrategies #-}
+  module Test where
+  import Lib (C (..), Field, Plain (..), ViaField (..))
+  data Repo = Repo
+  │    │      └─ type: Repo
+  │    └─ type: Type
+  └─ deriving plans: via Plain Repo C Repo [context: ()] [methods: c]
+    deriving C via Plain Repo
+             └─ $fCRepo ∷ () ⇒ C Repo
+  -- The context needs the dependency and then C Repo, an instance of the
+  -- same batch.
+  data WithRepo = WithRepo Repo
+  │    │          └─ type: Repo → WithRepo
+  │    └─ type: Type
+  └─ deriving plans: via ViaField (Field Repo) WithRepo C WithRepo [context: ()] [methods: c]
+    deriving C via ViaField (Field Repo) WithRepo
+             └─ $fCWithRepo ∷ () ⇒ C WithRepo
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, FunctionalDependencies, FlexibleInstances, FlexibleContexts, UndecidableInstances #-}
+  module Lib where
+  data Bool = False | True
+  class C a where
+    c :: a -> a
+  newtype Plain a = Plain a
+  instance C (Plain a) where
+    c x = x
+  data Field a
+  -- The dependency gives r, as IsRecord does for ConsFromJSON in aeson.
+  class IsRecord f (r :: Bool) | f -> r
+  instance IsRecord (Field a) 'True
+  class ConsFrom' f (r :: Bool)
+  instance C a => ConsFrom' (Field a) 'True
+  class ConsFrom f
+  instance (IsRecord f r, ConsFrom' f r) => ConsFrom f
+  newtype ViaField f a = ViaField a
+  instance ConsFrom f => C (ViaField f a) where
+    c x = x
+- |
+  {-# LANGUAGE DerivingVia, DerivingStrategies #-}
+  module Test where
+  import Lib (C (..), Field, Plain (..), ViaField (..))
+  data Repo = Repo
+    deriving C via Plain Repo
+  -- The context needs the dependency and then C Repo, an instance of the
+  -- same batch.
+  data WithRepo = WithRepo Repo
+    deriving C via ViaField (Field Repo) WithRepo
+status: pass
