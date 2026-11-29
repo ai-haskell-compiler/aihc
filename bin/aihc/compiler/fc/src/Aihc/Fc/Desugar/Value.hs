@@ -3832,9 +3832,13 @@ desugarAbstractedExpr abstraction inner = do
     then -- With no binder, the wrapper only gives the type of the expression.
       desugarInstantiatedExpr (TcOccurrence (tcAbsType abstraction) [] [] 0) inner
     else do
+      -- The body can use a type binder where the conversion must find
+      -- it in scope: the kind argument of @Any@ in @(f :: tag a -> tag
+      -- Any)@ is the kind variable that the signature quantifies.
       body <-
-        withAlternativeScope (not (null (tcAbsTypeBinders abstraction))) (zipWith Dictionary evidencePredicates evidenceBinders) $
-          desugarExpr inner
+        withTypeVariables (tcAbsTypeBinders abstraction) $
+          withAlternativeScope (not (null (tcAbsTypeBinders abstraction))) (zipWith Dictionary evidencePredicates evidenceBinders) $
+            desugarExpr inner
       typeBinders <- convertTypeBinders (tcAbsTypeBinders abstraction)
       pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders)
 
