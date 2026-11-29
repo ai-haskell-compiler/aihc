@@ -1,0 +1,45 @@
+extensions: []
+modules:
+- |
+  module GHC.Num where
+  class Num a where
+    negate :: a -> a
+- |
+  module Test where
+  import GHC.Num (Num (..))
+  infixl 9 !!
+  (!!) :: [a] -> b -> a
+  (!!) xs _ = case xs of
+    x : _ -> x
+  second :: Num a => [a] -> a
+  second xs = - xs !! ()
+annotated:
+- |-
+  module GHC.Num where
+  class Num a where
+  └─ class methods: negate ∷ ∀ a. (Num a) ⇒ a → a
+    negate :: a -> a
+- |-
+  module Test where
+  import GHC.Num (Num (..))
+  infixl 9 !!
+  (!!) :: [a] -> b -> a
+  (!!) xs _ = case xs of
+  │    │  │   └─ type: a
+  │    │  └─ type: b
+  │    └─ type: [a]
+  └─ type: ∀ a b. [a] → b → a
+    x : _ -> x
+    │ │ └─ type: [a]
+    │ └─ type: [a]
+    └─ type: a
+  second :: Num a => [a] -> a
+  second xs = - xs !! ()
+  │      │    ││    │  └─ type: ()
+  │      │    ││    └─ type: [a] → () → a; type-args: a, ()
+  │      │    └─ type: a
+  │      │    └─ type: a → a; type-args: a; evidence: given Num a
+  │      └─ type: [a]
+  └─ type: ∀ a. (GHC.Num.Num a) ⇒ [a] → a
+reason: prefix negation takes a following operator with a precedence above 6
+status: pass
