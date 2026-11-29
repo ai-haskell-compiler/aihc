@@ -1,0 +1,19 @@
+extensions: [RankNTypes, InstanceSigs]
+modules:
+- |
+  {-# LANGUAGE RankNTypes, NoImplicitPrelude, InstanceSigs #-}
+  module Test where
+  data N = Z
+  class C a where
+    c0 :: a
+  instance C N where
+    c0 = Z
+  idN :: N -> N
+  idN x = x
+  class E a where
+    e :: (forall d. C d => d) -> a
+  instance E N where
+    e :: N -> N
+    e = idN
+reason: "known gap in deep subsumption: GHC with Haskell2010 accepts the instance signature e :: N -> N for the class method type (forall d. C d => d) -> N. The aihc type checker compares the two types without deep subsumption. GHC2021 rejects this module."
+status: xfail
