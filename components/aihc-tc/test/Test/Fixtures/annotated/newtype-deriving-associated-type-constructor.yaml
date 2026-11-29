@@ -1,0 +1,60 @@
+annotated:
+- |-
+  {-# LANGUAGE DerivingStrategies, GeneralizedNewtypeDeriving, TypeFamilies, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  class Gen a where
+  └─ class methods: from ∷ ∀ a x. (Gen a) ⇒ a → Rep a x, to ∷ ∀ a x. (Gen a) ⇒ Rep a x → a
+    type Rep a :: Type -> Type
+         └─ type: Type → Type → Type
+    from :: a -> Rep a x
+    to :: Rep a x -> a
+  data Box a = Box a
+       │       └─ type: ∀ a. a → Box a
+       └─ type: Type → Type
+  data Wrap x = Wrap x
+       │        └─ type: ∀ x. x → Wrap x
+       └─ type: Type → Type
+  instance Gen (Box a) where
+  └─ $fGenBoxa ∷ ∀ a. () ⇒ Gen (Box a) [associated types: Rep (Box a) = Wrap]
+    type Rep (Box a) = Wrap
+    from (Box _) = undefined
+    │     │   │    └─ type: Wrap x; type-args: Wrap x
+    │     │   └─ type: a
+    │     └─ type: Box a
+    └─ from ∷ ∀ x. Box a → Rep (Box a) x
+    to _ = undefined
+    │  │   └─ type: Box a; type-args: Box a
+    │  └─ type: Rep (Box a) x
+    └─ to ∷ ∀ x. Rep (Box a) x → Box a
+  undefined :: a
+  undefined = undefined
+  │           └─ type: a; type-args: a
+  └─ type: ∀ a. a
+  newtype Client a = Client (Box a)
+  │       │          └─ type: ∀ a. Box a → Client a
+  │       └─ type: Type → Type
+  └─ deriving plans: newtype Gen (Client a) [context: ()] [methods: from, to]
+    deriving newtype (Gen)
+                      └─ $fGenClienta ∷ ∀ a. () ⇒ Gen (Client a) [associated types: Rep (Client a) = Rep (Box a)]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DerivingStrategies, GeneralizedNewtypeDeriving, TypeFamilies, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  class Gen a where
+    type Rep a :: Type -> Type
+    from :: a -> Rep a x
+    to :: Rep a x -> a
+  data Box a = Box a
+  data Wrap x = Wrap x
+  instance Gen (Box a) where
+    type Rep (Box a) = Wrap
+    from (Box _) = undefined
+    to _ = undefined
+  undefined :: a
+  undefined = undefined
+  newtype Client a = Client (Box a)
+    deriving newtype (Gen)
+status: pass
