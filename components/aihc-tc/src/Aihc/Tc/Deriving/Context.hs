@@ -613,6 +613,13 @@ simplifyReducedPredicate kinds environment owner predicate
   | EqPred left right <- predicate,
     left == right =
       pure (Right [])
+  -- A constraint family can reduce to a constraint tuple, as
+  -- @NonEmptyString "_"@ of deriving-aeson reduces to @()@. The tuple holds
+  -- when each of its components holds, and the empty tuple always holds.
+  | IrredPred constraint@(TcTyCon tyCon _) <- predicate,
+    isConstraintTupleTyCon kinds tyCon,
+    Just components <- constraintTypeToPreds kinds constraint =
+      simplifyPredicates kinds environment owner components
   -- The solver knows a type-level literal, as the @KnownSymbol "RuleId"@
   -- that the 'Datatype' instance of Generic metadata needs. No instance
   -- head matches it.
