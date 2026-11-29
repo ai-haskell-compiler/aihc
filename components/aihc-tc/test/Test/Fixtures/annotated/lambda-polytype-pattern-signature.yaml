@@ -1,0 +1,76 @@
+annotated:
+- |-
+  module GHC.Base where
+  ($) :: (a -> b) -> a -> b
+  ($) f x = f x
+  │   │ └─ type: a
+  │   └─ type: a → b
+  └─ type: ∀ a b. (a → b) → a → b
+  infixr 0 $
+- |-
+  {-# LANGUAGE RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Base (($))
+  data Nat = Z
+       │     └─ type: Nat
+       └─ type: Type
+  data Box x = Box x
+       │       └─ type: ∀ x. x → Box x
+       └─ type: Type → Type
+  data Id x = Id x
+       │      └─ type: ∀ x. x → Id x
+       └─ type: Type → Type
+  newtype Sem a = Sem (forall m. (forall x. Box x -> m x) -> m a)
+          │       └─ type: ∀ a. (∀ m. (∀ x. Box x → m x) → m a) → Sem a
+          └─ type: Type → Type
+  newtype Fixed a = Fixed ((forall x. Box x -> Id x) -> Id a)
+          │         └─ type: ∀ a. ((∀ x. Box x → Id x) → Id a) → Fixed a
+          └─ type: Type → Type
+  -- The signature of the lambda binder is the polytype of the argument.
+  fixed :: Fixed Nat
+  fixed = Fixed (\(k :: forall x. Box x -> Id x) -> k (Box Z))
+  │       │      │ └─ type: ∀ x. Box x → Id x       │  └─ type: Nat → Box Nat; type-args: Nat
+  │       │      │                                  └─ type: Box Nat → Id Nat; type-args: Nat
+  │       │      └─ type: (∀ x. Box x → Id x) → Id Nat
+  │       └─ type: ((∀ x. Box x → Id x) → Id Nat) → Fixed Nat; type-args: Nat
+  └─ type: Fixed Nat
+  -- The signature also binds the skolem m, as in polysemy.
+  bindsM :: Sem Nat
+  bindsM = Sem $ \(k :: forall x. Box x -> m x) -> k (Box Z)
+  │        │   │ ││ └─ type: ∀ x. Box x → m x       │  └─ type: Nat → Box Nat; type-args: Nat
+  │        │   │ ││                                 └─ type: Box Nat → m Nat; type-args: Nat
+  │        │   │ └─ type: (∀ x. Box x → m x) → m Nat
+  │        │   │ └─ type: ∀ m. (∀ x. Box x → m x) → m Nat
+  │        │   └─ type: ((∀ m. (∀ x. Box x → m x) → m Nat) → Sem Nat) → (∀ m. (∀ x. Box x → m x) → m Nat) → Sem Nat; type-args: ∀ m. (∀ x. Box x → m x) → m Nat, Sem Nat
+  │        └─ type: (∀ m. (∀ x. Box x → m x) → m Nat) → Sem Nat; type-args: Nat
+  └─ type: Sem Nat
+  -- A different polytype is an error.
+  different :: Fixed Nat
+  different = Fixed (\(k :: forall x. Box x -> Id Nat) -> k (Box Z))
+  └─ error: couldn't match x with Nat
+extensions: []
+modules:
+- |
+  module GHC.Base where
+  ($) :: (a -> b) -> a -> b
+  ($) f x = f x
+  infixr 0 $
+- |
+  {-# LANGUAGE RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Base (($))
+  data Nat = Z
+  data Box x = Box x
+  data Id x = Id x
+  newtype Sem a = Sem (forall m. (forall x. Box x -> m x) -> m a)
+  newtype Fixed a = Fixed ((forall x. Box x -> Id x) -> Id a)
+  -- The signature of the lambda binder is the polytype of the argument.
+  fixed :: Fixed Nat
+  fixed = Fixed (\(k :: forall x. Box x -> Id x) -> k (Box Z))
+  -- The signature also binds the skolem m, as in polysemy.
+  bindsM :: Sem Nat
+  bindsM = Sem $ \(k :: forall x. Box x -> m x) -> k (Box Z)
+  -- A different polytype is an error.
+  different :: Fixed Nat
+  different = Fixed (\(k :: forall x. Box x -> Id Nat) -> k (Box Z))
+status: pass

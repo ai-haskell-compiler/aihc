@@ -58,7 +58,7 @@ import Aihc.Tc.Syntax
     RecordField (..),
     SourceSpan,
     TupleFlavor (..),
-    Type,
+    Type (TAnn, TContext, TForall, TParen),
     UnqualifiedName (..),
     ValueDecl (..),
     addNameTc,
@@ -306,7 +306,20 @@ patternNeedsInstantiation pattern' = case pattern' of
   -- A bang forces the value as it is: @f !_ = ..@ for an argument of type
   -- @forall x. C x => x -> x@ needs no @C@ instance.
   PStrict inner -> patternNeedsInstantiation inner
+  -- A signature with a polytype, as @\\(k :: forall x. f x -> m x) -> ..@,
+  -- matches the polytype of the scrutinee, as in GHC. A monotype signature
+  -- matches an instance of it.
+  PTypeSig inner ty
+    | isSigmaSignature ty -> False
+    | otherwise -> patternNeedsInstantiation inner
   _ -> True
+  where
+    isSigmaSignature ty = case ty of
+      TAnn _ inner -> isSigmaSignature inner
+      TParen inner -> isSigmaSignature inner
+      TForall {} -> True
+      TContext {} -> True
+      _ -> False
 
 checkPatternWithoutResultType :: Maybe SourceSpan -> Pattern -> TcType -> TcM PatternCheck
 checkPatternWithoutResultType sp pat scrutTy =
