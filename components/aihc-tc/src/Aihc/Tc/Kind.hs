@@ -1744,7 +1744,8 @@ zonkKind kind = do
   if kindNeedsZonkIn state kind then rebuildZonkedKind kind else pure kind
 
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
--- meta-variable, or a type synonym to expand. The two walk the same shapes.
+-- meta-variable, a type synonym to expand, or an application that
+-- 'mkAppTy' normalises. The two walk the same shapes.
 kindNeedsZonkIn :: TcState -> TcType -> Bool
 kindNeedsZonkIn state = goKind
   where
@@ -1764,7 +1765,12 @@ kindNeedsZonkIn state = goKind
         TcFunTy argument result -> goKind argument || goKind result
         TcForAllTy tyVar body -> goKind (tvKind tyVar) || goKind body
         TcQualTy predicates body -> any goPred predicates || goKind body
-        TcAppTy function argument -> goKind function || goKind argument
+        TcAppTy function argument -> normalises function || goKind function || goKind argument
+    -- The shapes 'mkAppTy' rewrites rather than rebuilds.
+    normalises function = case function of
+      TcTyCon {} -> True
+      TcAppTy TcArrowTy _ -> True
+      _ -> False
     goPred predicate =
       case predicate of
         ClassPred _ arguments -> any goKind arguments
@@ -1810,7 +1816,10 @@ rebuildZonkedKind kind =
       kind' <- rebuildZonkedKind (tvKind tyVar)
       TcForAllTy (setTyVarKind kind' tyVar) <$> rebuildZonkedKind body
     TcQualTy predicates body -> TcQualTy <$> mapM zonkKindPred predicates <*> rebuildZonkedKind body
-    TcAppTy function argument -> TcAppTy <$> rebuildZonkedKind function <*> rebuildZonkedKind argument
+    -- A solved meta-variable can make the function a type constructor:
+    -- @f b@ with @f := []@ becomes @[b]@. 'mkAppTy' gives the same form as
+    -- a kind that has the constructor from the start.
+    TcAppTy function argument -> mkAppTy <$> rebuildZonkedKind function <*> rebuildZonkedKind argument
   where
     zonkKindPred predicate =
       case predicate of

@@ -1,0 +1,59 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, FunctionalDependencies, PolyKinds, TypeFamilies, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  data N = Z | S N
+       │   │   └─ type: N → N
+       │   └─ type: N
+       └─ type: Type
+  data Arr (s :: [N]) a = Arr a
+       │                  └─ type: ∀ s a. a → Arr s a
+       └─ type: [N] → Type → Type
+  class C t a | t -> a where
+  └─ class methods: un ∷ ∀ t a. (C t a) ⇒ t → a; fundeps: t → a
+    un :: t -> a
+  instance C (Arr s a) a where
+  └─ $fCArrsaa ∷ ∀ s a. () ⇒ C (Arr s a) a
+    un (Arr x) = x
+    │   │   └─ type: a
+    │   └─ type: Arr s a
+    └─ un ∷ Arr s a → a
+  type Exp a = a -> Type
+       └─ type: Type → Type
+  type family Eval (e :: Exp a) :: a
+              └─ type: (a → Type) → a
+  data Map :: (a -> Exp b) -> f a -> Exp (f b)
+       └─ type: (a → b → Type) → f a → f b → Type
+  data G :: N -> Exp N
+       └─ type: N → N → Type
+  f :: Arr (Eval (Map G ds)) a -> a
+  f x = un x
+  │ │   └─ type: Arr (Eval (Map G ds)) a → a; type-args: Arr (Eval (Map G ds)) a, a; evidence: $fCArrsaa @Eval (Map G ds) @a
+  │ └─ type: Arr (Eval (Map G ds)) a
+  └─ type: ∀ ds a. Arr (Eval (Map G ds)) a → a
+extensions:
+- DataKinds
+- FunctionalDependencies
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+modules:
+- |
+  {-# LANGUAGE DataKinds, FunctionalDependencies, PolyKinds, TypeFamilies, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  data N = Z | S N
+  data Arr (s :: [N]) a = Arr a
+  class C t a | t -> a where
+    un :: t -> a
+  instance C (Arr s a) a where
+    un (Arr x) = x
+  type Exp a = a -> Type
+  type family Eval (e :: Exp a) :: a
+  data Map :: (a -> Exp b) -> f a -> Exp (f b)
+  data G :: N -> Exp N
+  f :: Arr (Eval (Map G ds)) a -> a
+  f x = un x
+status: pass
+reason: The kind of Eval (Map G ds) is f b with the kind metas f := [] and b := N. The kind zonk kept f b as an application of [], thus it did not match the kind [N] of the instance variable s.
