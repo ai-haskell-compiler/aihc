@@ -59,9 +59,13 @@ module GHC.Arr
 where
 
 import GHC.Int (Int (..))
+import GHC.Internal.Base qualified as Base
 import GHC.Ix (Ix (..))
 import GHC.Prim
   ( Array#,
+    (+#),
+    (-#),
+    (==#),
     MutableArray#,
     indexArray#,
     newArray#,
@@ -95,14 +99,20 @@ instance Eq (STArray s i e) where
 arrEleBottom :: a
 arrEleBottom = errorWithoutStackTrace "(Array.!): undefined array element"
 
+-- The list functions of this module are good consumers and good
+-- producers, as in GHC. A consumer is a 'Base.foldr' and a producer is a
+-- 'Base.build'. They are INLINE, thus the fusion rules remove the list
+-- between an array and the code that makes or reads its elements.
+
 array :: (Ix i) => (i, i) -> [(i, e)] -> Array i e
 array bounds' associations =
-  unsafeArray' bounds' size (indexedAssociations bounds' size associations)
-  where
-    size = safeRangeSize bounds'
+  let size = safeRangeSize bounds'
+   in unsafeArray' bounds' size (indexAssociations bounds' size associations)
+{-# INLINE array #-}
 
 unsafeArray :: (Ix i) => (i, i) -> [(Int, e)] -> Array i e
 unsafeArray bounds' = unsafeArray' bounds' (rangeSize bounds')
+{-# INLINE unsafeArray #-}
 
 unsafeArray' :: (i, i) -> Int -> [(Int, e)] -> Array i e
 unsafeArray' (lower, upper) size@(I# size#) associations =
@@ -111,28 +121,53 @@ unsafeArray' (lower, upper) size@(I# size#) associations =
         ( \state ->
             case newArray# size# arrEleBottom state of
               (# nextState, mutable# #) ->
-                foldrList (fill mutable#) (done lower upper size mutable#) associations nextState
+                Base.foldr (fill mutable#) (done lower upper size mutable#) associations nextState
         )
     )
+{-# INLINE unsafeArray' #-}
 
 fill :: MutableArray# s e -> (Int, e) -> STRep s a -> STRep s a
 fill mutable# (I# index#, value) next state =
   case writeArray# mutable# index# value state of
     nextState -> next nextState
+{-# INLINE fill #-}
 
 done :: i -> i -> Int -> MutableArray# s e -> STRep s (Array i e)
 done lower upper size mutable# state =
   case unsafeFreezeArray# mutable# state of
     (# nextState, immutable# #) -> (# nextState, Array lower upper size immutable# #)
+{-# INLINE done #-}
 
+-- | The elements go to the slots in order. The list can be longer than
+-- the array. Then the elements after the last slot are not used.
 listArray :: (Ix i) => (i, i) -> [e] -> Array i e
-listArray bounds' values = unsafeArray' bounds' size (numberValues 0 size values)
-  where
-    size = safeRangeSize bounds'
+listArray (lower, upper) values =
+  runST
+    ( ST
+        ( \state ->
+            case safeRangeSize (lower, upper) of
+              size@(I# size#) ->
+                case newArray# size# arrEleBottom state of
+                  (# nextState, mutable# #) ->
+                    let step value next index# current =
+                          case writeArray# mutable# index# value current of
+                            written ->
+                              case index# ==# (size# -# 1#) of
+                                1# -> written
+                                _ -> next (index# +# 1#) written
+                        filled =
+                          case size# of
+                            0# -> nextState
+                            _ -> Base.foldr step (\_ current -> current) values 0# nextState
+                     in done lower upper size mutable# filled
+        )
+    )
+{-# INLINE listArray #-}
 
 (!) :: (Ix i) => Array i e -> i -> e
 array'@(Array lower upper size _) ! index' =
   unsafeAt array' (safeIndex (lower, upper) size index')
+{-# INLINE (!) #-}
 
 safeRangeSize :: (Ix i) => (i, i) -> Int
 safeRangeSize bounds' =
@@ -165,6 +200,7 @@ badSafeIndex offset size =
 
 unsafeAt :: Array i e -> Int -> e
 unsafeAt (Array _ _ _ immutable#) (I# index#) = case indexArray# immutable# index# of (# element #) -> element
+{-# INLINE unsafeAt #-}
 
 bounds :: Array i e -> (i, i)
 bounds (Array lower upper _ _) = (lower, upper)
@@ -174,22 +210,38 @@ numElements (Array _ _ size _) = size
 
 indices :: (Ix i) => Array i e -> [i]
 indices (Array lower upper _ _) = range (lower, upper)
+{-# INLINE indices #-}
 
+-- | The read of a slot does not evaluate the element. Thus the list
+-- holds the element itself and not a thunk of the read.
 elems :: Array i e -> [e]
-elems array' = elementsFrom 0 (numElements array') array'
+elems (Array _ _ (I# size#) immutable#) =
+  Base.build
+    ( \cons nil ->
+        let go index# =
+              case index# ==# size# of
+                1# -> nil
+                _ -> case indexArray# immutable# index# of
+                  (# element #) -> cons element (go (index# +# 1#))
+         in go 0#
+    )
+{-# INLINE elems #-}
 
 assocs :: (Ix i) => Array i e -> [(i, e)]
-assocs array' = associateIndices (indices array') (elems array')
+assocs array'@(Array lower upper _ _) =
+  Base.build (\cons nil -> Base.foldr (\index' rest -> cons (index', array' ! index') rest) nil (range (lower, upper)))
+{-# INLINE assocs #-}
 
 accumArray :: (Ix i) => (e -> a -> e) -> e -> (i, i) -> [(i, a)] -> Array i e
 accumArray combine initial bounds' associations =
-  unsafeAccumArray' combine initial bounds' size (indexedAssociations bounds' size associations)
-  where
-    size = safeRangeSize bounds'
+  let size = safeRangeSize bounds'
+   in unsafeAccumArray' combine initial bounds' size (indexAssociations bounds' size associations)
+{-# INLINE accumArray #-}
 
 unsafeAccumArray :: (Ix i) => (e -> a -> e) -> e -> (i, i) -> [(Int, a)] -> Array i e
 unsafeAccumArray combine initial bounds' =
   unsafeAccumArray' combine initial bounds' (rangeSize bounds')
+{-# INLINE unsafeAccumArray #-}
 
 unsafeAccumArray' :: (e -> a -> e) -> e -> (i, i) -> Int -> [(Int, a)] -> Array i e
 unsafeAccumArray' combine initial (lower, upper) size@(I# size#) associations =
@@ -198,9 +250,10 @@ unsafeAccumArray' combine initial (lower, upper) size@(I# size#) associations =
         ( \state ->
             case newArray# size# initial state of
               (# nextState, mutable# #) ->
-                foldrList (adjust' combine mutable#) (done lower upper size mutable#) associations nextState
+                Base.foldr (adjust' combine mutable#) (done lower upper size mutable#) associations nextState
         )
     )
+{-# INLINE unsafeAccumArray' #-}
 
 adjust :: (e -> a -> e) -> MutableArray# s e -> (Int, a) -> STRep s b -> STRep s b
 adjust combine mutable# (I# index#, value) next state =
@@ -217,6 +270,7 @@ adjust' combine mutable# (I# index#, value) next state =
         combined ->
           case writeArray# mutable# index# combined readState of
             writeState -> next writeState
+{-# INLINE adjust' #-}
 
 (//) :: (Ix i) => Array i e -> [(i, e)] -> Array i e
 array'@(Array lower upper size _) // associations =
@@ -429,29 +483,17 @@ foldr1Elems combine array' =
 emptyFold :: a
 emptyFold = errorWithoutStackTrace "foldr1: empty Array"
 
+-- | The associations with the offset of each index, as a good producer
+-- and a good consumer.
+indexAssociations :: (Ix i) => (i, i) -> Int -> [(i, a)] -> [(Int, a)]
+indexAssociations bounds' size associations =
+  Base.build (\cons nil -> Base.foldr (\(index', value) rest -> cons (safeIndex bounds' size index', value) rest) nil associations)
+{-# INLINE indexAssociations #-}
+
 indexedAssociations :: (Ix i) => (i, i) -> Int -> [(i, a)] -> [(Int, a)]
 indexedAssociations _ _ [] = []
 indexedAssociations bounds' size ((index', value) : rest) =
   (safeIndex bounds' size index', value) : indexedAssociations bounds' size rest
-
-numberValues :: Int -> Int -> [a] -> [(Int, a)]
-numberValues _ _ [] = []
-numberValues index' size (value : rest) =
-  case index' == size of
-    True -> []
-    False -> (index', value) : numberValues (index' + 1) size rest
-
-elementsFrom :: Int -> Int -> Array i e -> [e]
-elementsFrom index' size array' =
-  case index' == size of
-    True -> []
-    False -> unsafeAt array' index' : elementsFrom (index' + 1) size array'
-
-associateIndices :: [i] -> [e] -> [(i, e)]
-associateIndices [] _ = []
-associateIndices _ [] = []
-associateIndices (index' : restIndices) (value : restValues) =
-  (index', value) : associateIndices restIndices restValues
 
 mapElements :: Int -> (a -> b) -> Array i a -> [(Int, b)]
 mapElements index' function array' =
@@ -528,10 +570,6 @@ copyImmutable index' size source destination = do
     False -> do
       unsafeWriteSTArray destination index' (unsafeAt source index')
       copyImmutable (index' + 1) size source destination
-
-foldrList :: (a -> b -> b) -> b -> [a] -> b
-foldrList _ initial [] = initial
-foldrList combine initial (value : rest) = combine value (foldrList combine initial rest)
 
 foldRightFrom :: Int -> Int -> (a -> b -> b) -> b -> Array i a -> b
 foldRightFrom index' size combine initial array' =

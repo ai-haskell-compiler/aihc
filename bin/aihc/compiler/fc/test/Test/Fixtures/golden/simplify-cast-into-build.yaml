@@ -1,0 +1,102 @@
+---
+extensions:
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module GHC.Base (build, foldr) where
+  build :: (forall b. (a -> b -> b) -> b -> b) -> [a]
+  build g = g (:) []
+  {-# INLINE [1] build #-}
+  foldr :: (a -> b -> b) -> b -> [a] -> b
+  foldr k z xs = go xs
+    where
+      go [] = z
+      go (y : ys) = k y (go ys)
+  {-# INLINE [1] foldr #-}
+  {-# RULES
+  "fold/build" forall k z (g :: forall b. (a -> b -> b) -> b -> b). foldr k z (build g) = g k z
+    #-}
+- |
+  {-# LANGUAGE GADTs #-}
+  {-# LANGUAGE ScopedTypeVariables #-}
+  module Test (count) where
+  import GHC.Base (build, foldr)
+  data Nat = Z | S Nat
+  data Same a b where
+    Same :: Same a a
+  pair :: Nat -> Nat -> [Nat]
+  pair x y = build (\c n -> c x (c y n))
+  -- The equality casts the list that 'pair' makes.
+  count :: forall b. Same Nat b -> Nat -> Nat -> (b -> Nat -> Nat) -> Nat
+  count Same x y step =
+    let values :: [b]
+        values = pair x y
+     in foldr step Z values
+passes:
+- eta
+- inline: shrink
+- inline: grow
+- eta
+- simplify
+expected: |-
+  scope 1 = "" GHC.Base
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vbuild inline [1] :: ∀(a : sType). (∀(b : sType). (a → b → b) → b → b) → t[] a
+    = Λ(a : sType). λ(x : ∀(b : sType). (a → b → b) → b → b).
+      x @(t[] a) (c: @a) (c[] @a)
+
+  pub val 1.vfoldr inline [1] :: ∀(a : sType) (b : sType). (a → b → b) → b → t[] a → b
+    = Λ(a : sType) (b : sType). λ(x : a → b → b) (y : b) (z : t[] a).
+      rec {
+        go : t[] a → b =
+          λ(x{1} : t[] a).
+            case x{1} of {
+              c[] →
+                y;
+              c: (y{1} : a) (ys : t[] a) →
+                x y{1} (go ys)
+            }
+      } in
+      go z
+
+  rule "fold/build" Λ(a : sType). Λ(b : sType). λ(k : a → b → b). λ(z : b). λ(g : ∀(b{1} : sType). (a → b{1} → b{1}) → b{1} → b{1}).
+    vfoldr @a @b k z (vbuild @a (Λ(b{1} : sType).
+      g @b{1}))
+   = g @b k z
+   :: b
+
+  type 2.tNat :: sType {
+    2.cZ :: tNat;
+    2.cS :: tNat → tNat
+  }
+
+  type 2.tSame (a : sType) (b : sType) :: sType {
+    2.cSame :: ∀(a : sType) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tSame a b)
+  }
+
+  pub val 2.vcount :: ∀(b : sType). tSame tNat b → tNat → tNat → (b → tNat → tNat) → tNat
+    = Λ(b : sType). λ(x : tSame tNat b) (y : tNat) (z : tNat) (x1 : b → tNat → tNat).
+      let! cSame ($co : b ~ tNat) = x;
+      x1 (y ▷ sym ($co)) (x1 (z ▷ sym ($co)) cZ)
+status: pass
+reason: The equality casts the list of 'pair', and the cast hides the 'build' from the fold/build rule. The simplifier moves the cast into the 'build', and each element gets the cast. Then the rule fires, and no list is made.

@@ -762,26 +762,32 @@ demandApplication env ty (function, arguments) = do
   (function', headStrict) <- demandExpr env (headType env function) function
   let (argumentTypes, computedResult) = argumentTypesOf env (headType env function) arguments
       values = rights arguments
-      demands = case fst (castedSpine function) of
+      -- A cast can be between the head and some of its arguments, as in
+      -- @((go y) ▷ co) stack@. The arguments under the cast come first in
+      -- the call. Thus the demands of the arguments here start after them.
+      (callee, innerArguments) = castedSpine function
+      innerValues = rights innerArguments
+      allValues = innerValues <> values
+      demands = case callee of
         ExVar name
           | Just signature <- Map.lookup name (envSignatures env),
-            length values >= length (signatureDemands signature) ->
-              signatureDemands signature <> repeat Lazy
+            length allValues >= length (signatureDemands signature) ->
+              drop (length innerValues) (signatureDemands signature) <> repeat Lazy
         _ -> repeat Lazy
       result = computedResult <|> ty
       -- The free variables that a saturated call of a local function
       -- evaluates. The FC has no shadowed binder, thus each name is the
       -- variable that the function body names.
-      bodyStrict = case fst (castedSpine function) of
+      bodyStrict = case callee of
         ExVar name
           | Just (arity, evaluates) <- Map.lookup name (envEvaluates env),
-            length values >= arity ->
-              fromMaybe evaluates (refinedEvaluates env name values)
+            length allValues >= arity ->
+              fromMaybe evaluates (refinedEvaluates env name allValues)
         _ -> Set.empty
   let argumentsAllowed = case envRewrites env of
         StrictLetsOnly -> False
         StrictLetsAndArguments -> True
-        StrictLetsAndLoopArguments -> case fst (castedSpine function) of
+        StrictLetsAndLoopArguments -> case callee of
           ExVar name -> Set.member name (envLoops env)
           _ -> False
   (arguments', strictSets, wraps) <- walkArguments env argumentsAllowed result (zip3 arguments argumentTypes (demandsByArgument arguments demands))
