@@ -470,10 +470,15 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
           | fixesOpenKind equation ->
               if tfiiClosed equation then Nothing else firstEquation family kindOf bareKindArguments openKindPositions targetKinds rest arguments viewedArguments argumentKinds extraArguments
         Just patterns
-          | Just patternKinds <- traverse kindOf patterns,
+          -- The structural match comes first. It is cheap, and it rejects
+          -- almost every equation of a large open family such as @Eval@
+          -- of @first-class-families@. The kinds of the patterns are
+          -- costly, so they are computed only for an equation that matches.
+          | Just argumentSubstitution <- matchTypes patterns arguments,
+            Just patternKinds <- traverse kindOf patterns,
             Just kindSubstitution <- matchTypes patternKinds argumentKinds,
             Just targetKindSubstitution <- matchTargetKinds equation,
-            Just substitution <- (targetKindSubstitution <>) <$> matchTypes patterns arguments,
+            let substitution = targetKindSubstitution <> argumentSubstitution,
             Just variableSubstitution <- variableKinds equation (fromMaybe substitution (matchTypes patterns viewedArguments)),
             Just resultSubstitution <- matchResultKinds equation (substitution <> kindSubstitution <> variableSubstitution) ->
               let fullSubstitution = substitution <> kindSubstitution <> variableSubstitution <> resultSubstitution

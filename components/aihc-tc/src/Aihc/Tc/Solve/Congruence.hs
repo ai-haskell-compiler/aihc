@@ -112,7 +112,8 @@ proveFromEqualitiesDirect equalities left right
               isVariable ty = case ty of
                 TcTyVar _ -> True
                 _ -> False
-          reductions <- concat <$> traverse (reduceRewritten (equalities <> derived)) vertices
+          reduceVertex <- reduceRewritten (equalities <> derived)
+          reductions <- concat <$> traverse reduceVertex vertices
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
               expandedPairs = [(a, b) | a : rest <- List.tails expandedVertices, b <- rest]
@@ -168,16 +169,23 @@ proveFromEqualitiesDirect equalities left right
 --   Congruence proves these types equal from the given. Thus the search
 --   uses only the other rewrites. One rewrite of any rule still links the
 --   type to a reduced form.
-reduceRewritten :: [(TcType, TcType, Coercion)] -> TcType -> TcM [(TcType, TcType, Coercion)]
-reduceRewritten equalities ty = do
+--
+-- The result is a function for each type. The rules that the search uses
+-- are the same for each type, and their selection reduces each side of
+-- the equalities. Thus the caller prepares the rules once for all the
+-- types: a large stuck given, as @s ~ Eval (IncAt 0 st)@ of @harpie@,
+-- otherwise reduces again for each subterm of the givens.
+reduceRewritten :: [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
+reduceRewritten equalities = do
   family <- isTypeFamilyTyCon
-  if not (any (mentionsFamily family) (ty : sides))
-    then pure []
-    else do
-      first <- firstReduction rules
-      searchRules <- filterM (notIntoStuckFamily family) rules
-      rest <- go (relevantRules family searchRules) rewriteDepth [ty] [(ty, Nothing)]
-      pure (first <> rest)
+  searchRules <- filterM (notIntoStuckFamily family) rules
+  pure $ \ty ->
+    if not (any (mentionsFamily family) (ty : sides))
+      then pure []
+      else do
+        first <- firstReduction ty rules
+        rest <- go ty (relevantRules family searchRules) rewriteDepth [ty] [(ty, Nothing)]
+        pure (first <> rest)
   where
     sides = concat [[a, b] | (a, b, _) <- equalities]
     -- A rule from a side without a family to a stuck family application
@@ -194,15 +202,15 @@ reduceRewritten equalities ty = do
       | rule@(from, to, _) <- candidates,
         mentionsFamily family from || mentionsFamily family to || occursInFamilyArgument family from current
       ]
-    firstReduction [] = pure []
-    firstReduction (rule : rest) = do
+    firstReduction _ [] = pure []
+    firstReduction ty (rule : rest) = do
       step <- reduceOne ty Nothing rule
       case step of
         Just (_, Just reduced, proof) -> pure [(ty, reduced, proof)]
-        _ -> firstReduction rest
+        _ -> firstReduction ty rest
     rules = equalities <> [(b, a, Sym proof) | (a, b, proof) <- equalities]
-    go :: (TcType -> [(TcType, TcType, Coercion)]) -> Int -> [TcType] -> [(TcType, Maybe Coercion)] -> TcM [(TcType, TcType, Coercion)]
-    go rulesFor depth seen frontier
+    go :: TcType -> (TcType -> [(TcType, TcType, Coercion)]) -> Int -> [TcType] -> [(TcType, Maybe Coercion)] -> TcM [(TcType, TcType, Coercion)]
+    go ty rulesFor depth seen frontier
       | depth <= 0 || null frontier = pure []
       | otherwise = do
           steps <- concat <$> traverse (\(current, before) -> traverse (reduceOne current before) (rulesFor current)) frontier
@@ -214,7 +222,7 @@ reduceRewritten equalities ty = do
               -- the second given lets @PRes f@ reduce to @PRes BF@.
               reducedFrontier = [(reduced, Just proof) | Just (_, Just reduced, proof) <- steps]
               next = unique seen (stuck <> reducedFrontier)
-          rest <- go rulesFor (depth - 1) (seen <> map fst next) next
+          rest <- go ty rulesFor (depth - 1) (seen <> map fst next) next
           pure (found <> rest)
     unique _ [] = []
     unique seen ((candidate, proof) : rest)
@@ -346,16 +354,17 @@ allGivenEqualities predicates = do
     then pure equalities
     else do
       kinds <- getKinds
-      derived <- concat <$> traverse (rewrittenEqualities kinds equalities) stuck
+      reduceConstraint <- reduceRewritten equalities
+      derived <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint) stuck
       pure (equalities <> derived)
   where
-    rewrittenEqualities kinds equalities (constraint, evidence) = do
+    rewrittenEqualities kinds reduceConstraint (constraint, evidence) = do
       -- A given such as @SameShapeAs '[] ys@ can also reduce as it
       -- stands, without a rewrite. The System FC lint compares the types
       -- up to the same reductions, so the evidence needs no cast.
       direct <- reduceTypeFamilies constraint
       let directReductions = [(constraint, direct, Refl constraint) | not (sameType direct constraint)]
-      rewritten <- reduceRewritten equalities constraint
+      rewritten <- reduceConstraint constraint
       concat
         <$> traverse
           ( \(_, reduced, proof) ->
