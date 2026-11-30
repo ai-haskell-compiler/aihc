@@ -450,13 +450,25 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
         case bodyFirst of
           Just result -> pure result
           Nothing -> do
+            -- The equalities of the group without givens are solved now.
+            -- A GADT branch of the body can then not fix a meta variable
+            -- of a binder through its givens. In @f t value | Just Refl
+            -- <- isA t = withHead x where withHead h = keep value@, the
+            -- given @s ~ A@ would otherwise fix the result of @withHead@
+            -- to @A@, not to @s@.
+            let (groupEqualities, otherGroupCts) = partition plainEquality bindingCts
+                plainEquality ct = case ctPred ct of
+                  EqPred {} -> null (ctBranchGivens ct)
+                  _ -> False
+            solvedGroup <- solveConstraints groupEqualities
+            let groupCts = srResidual solvedGroup <> inertDicts (srInerts solvedGroup) <> otherGroupCts
             monoBinders <- traverse (monomorphicBinder binderSchemes placeholderMap) binders
             decls' <- annotateLocalBindingDecls Set.empty monoBinders (concatMap (renderGroup . fst) groupResults)
             -- The body sees the placeholders of the other binders.
             polymorphicPatternBinders <- filterM (fmap (`Map.member` patternSchemes) . resolvedLocalTermKey . fst) monoBinders
             withReboundLocalBinders polymorphicPatternBinders $ do
               (bodyResult, bodyTy, bodyCts) <- body
-              pure (decls', bodyResult, bodyTy, bindingCts ++ bodyCts)
+              pure (decls', bodyResult, bodyTy, groupCts ++ bodyCts)
 
 isImplicitParamDecl :: Decl -> Bool
 isImplicitParamDecl decl =
