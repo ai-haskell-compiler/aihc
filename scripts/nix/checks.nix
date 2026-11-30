@@ -1314,41 +1314,49 @@
         fi
       done < <(find "$out" -path '*/link/inputs/*' -type f -print0 | sort -z)
     '';
-  # The test suites of the project packages, built by aihc and not by GHC.
-  # They are packages and not checks for now: see aihc-test-suites.nix.
+  # The test suites of the project packages, built by the released aihc and
+  # not by GHC. See aihc-test-suites.nix. The set is empty on a system
+  # without a release.
   aihcTestSuites = import ./aihc-test-suites.nix {
     inherit pkgs;
-    inherit (hsPkgs) aihc;
+    aihc = import ./aihc-release.nix pkgs;
     planSource = sources.projectPlanSrc pkgs;
     testSource = sources.projectTestSrc pkgs;
-    testSetup = ''
-      ${aihcTestSetup}
-      export AIHC_PREBUILT_STORE=${specSeedStore}
-      export AIHC_PLAY_STORE=${specSeedStore}/core
-    '';
   };
+  # On a system with a release, the released aihc runs these test suites,
+  # and GHC does not build them. Another system keeps the GHC builds.
+  ghcTestSuites =
+    if aihcTestSuites ? aihc-test-suites
+    then {}
+    else {
+      resolve-tests = resolveTests;
+      tc-tests = tcTests;
+      testing-tests = testingTests;
+    };
 in {
-  checks = {
-    vscode-lir = mkLirExtension pkgs;
-    aihc-grammars = editorGrammars;
-    resolve-tests = resolveTests;
-    tc-tests = tcTests;
-    testing-tests = testingTests;
-    aihc-tests = aihcTests;
-    play-tests = playTests;
-    haddock-tests = haddockTests;
-    unicode-generated = unicodeGenerated;
-    nix-lint = nixLint;
-    nix-format = nixFormat;
-    c-lint = cLint;
-    c-format = cFormat;
-    wit-bindings = witBindings;
-    cabal-format = cabalFormat;
-    core-libraries-install = coreLibrariesInstall;
-    examples-tests = examplesTests;
-    wasip3-example-test = wasip3ExampleTest;
-    inherit manual guide;
-  };
+  checks =
+    {
+      vscode-lir = mkLirExtension pkgs;
+      aihc-grammars = editorGrammars;
+      aihc-tests = aihcTests;
+      play-tests = playTests;
+      haddock-tests = haddockTests;
+      unicode-generated = unicodeGenerated;
+      nix-lint = nixLint;
+      nix-format = nixFormat;
+      c-lint = cLint;
+      c-format = cFormat;
+      wit-bindings = witBindings;
+      cabal-format = cabalFormat;
+      core-libraries-install = coreLibrariesInstall;
+      examples-tests = examplesTests;
+      wasip3-example-test = wasip3ExampleTest;
+      inherit manual guide;
+    }
+    // ghcTestSuites
+    // pkgs.lib.optionalAttrs (aihcTestSuites ? aihc-test-suites) {
+      inherit (aihcTestSuites) aihc-test-suites;
+    };
   packages =
     {
       inherit manual guide pipelineExamples;

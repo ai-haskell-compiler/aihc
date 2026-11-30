@@ -1,5 +1,5 @@
-# Build and run the test suites of the project packages with aihc, not
-# with GHC. This is the first step to replace GHC in the checks.
+# Build and run the test suites of the project packages with a released
+# aihc, not with GHC.
 #
 # Two derivations do the work:
 #
@@ -17,14 +17,13 @@
 # build the sources, and copy the hash that Nix reports.
 {
   pkgs,
-  # The aihc executable that builds the test suites.
+  # The released aihc that builds the test suites, or null on a system
+  # without a release.
   aihc,
   # cabal.project, the cabal files, and the aihc.lock files.
   planSource,
   # The sources of the project packages and their test fixtures.
   testSource,
-  # Shell text that sets the environment of the test suites.
-  testSetup,
 }: let
   inherit (pkgs.stdenv.hostPlatform) system;
 
@@ -36,8 +35,8 @@
 
   # The hash of the Hackage sources of the plans of each system.
   sourcesHashes = {
-    aarch64-darwin = "sha256-MJJRG2wyxe91MTFmCfl06JGRwyCli9CdEZURdU06jLw=";
-    x86_64-linux = "sha256-d4vM5hwgiZ09bl/xB+m7oB8MWSkgS62TkQJlpIySdRM=";
+    aarch64-darwin = "";
+    x86_64-linux = "";
   };
 
   # The project packages that have a test suite and a plan with Hackage
@@ -54,16 +53,12 @@
     "aihc"
   ];
 
-  target = targets.${system} or null;
+  # The packages whose test suites run. A splice build of aihc asks Hackage
+  # for version lists, because it does not take its plan from the outer
+  # build. Thus aihc cannot test the aihc package with no network yet.
+  testedPackages = pkgs.lib.subtractLists ["aihc"] packages;
 
-  # The test threads of a package, when they are not 4. The aihc-play suite
-  # sometimes stops with a segmentation fault when its tests run on more
-  # than one thread (about one run in five on aarch64-darwin). With one
-  # thread it does not. This is a defect of aihc, which this setting does
-  # not correct.
-  testThreads = {
-    aihc-play = 1;
-  };
+  target = targets.${system} or null;
 
   # The C libraries that the packages of the plans link: libffi for
   # aihc-testing, zlib for zlib, and curses for terminfo.
@@ -97,11 +92,21 @@
 
   testSuites =
     pkgs.runCommandCC "aihc-test-suites" {
-      # Some Hackage dependencies have Happy or Alex sources, as the grammar
-      # of pretty-show, a dependency of hedgehog.
-      nativeBuildInputs = [aihc pkgs.coreutils pkgs.haskellPackages.happy pkgs.haskellPackages.alex];
+      # aihc compiles C with clang and archives with the LLVM tools. Some
+      # Hackage dependencies have Happy or Alex sources, as the grammar of
+      # pretty-show, a dependency of hedgehog.
+      nativeBuildInputs = [
+        aihc
+        pkgs.coreutils
+        pkgs.llvmPackages.bintools
+        pkgs.llvmPackages.clang
+        pkgs.haskellPackages.happy
+        pkgs.haskellPackages.alex
+      ];
     } ''
-      ${testSetup}
+      export LANG=C.UTF-8
+      export LC_ALL=C.UTF-8
+      export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
       export HOME="$TMPDIR"
       export XDG_CACHE_HOME="$TMPDIR/cache"
       mkdir -p "$XDG_CACHE_HOME/aihc"
@@ -114,14 +119,15 @@
       # The C libraries of the packages.
       export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" systemLibraries}''${CPATH:+:$CPATH}"
       export LIBRARY_PATH="${pkgs.lib.makeLibraryPath systemLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+      export AIHC_CORE_LIBS_ROOT="$PWD"
       ${pkgs.lib.concatMapStrings (package: ''
           echo "Testing ${package}"
           time timeout 1800 aihc test ${package} --locked --offline \
             --store "$TMPDIR/store" --build-root "$TMPDIR/build" -O0 \
             --test-option=--hide-successes --test-option=--hide-progress \
-            --test-option=--num-threads --test-option=${toString (testThreads.${package} or 4)}
+            --test-option=--num-threads --test-option=4
         '')
-        packages}
+        testedPackages}
       touch "$out"
     '';
 in
