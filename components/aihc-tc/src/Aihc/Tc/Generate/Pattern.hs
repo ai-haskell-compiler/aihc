@@ -30,6 +30,7 @@ import Aihc.Tc.Env (DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo 
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..))
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (inferExprAt)
+import Aihc.Tc.Generalize (environmentMetaVars)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, freeTypeVars, freshKindMeta, tcTypeKind, unboxedSumType)
@@ -445,8 +446,11 @@ isVariablePattern pat =
 
 -- | Quantify the result type of a view function over the meta variables
 -- that the view made and that only the result mentions. The argument
--- type and the wanted constraints of the view must not mention them, or
--- the variable is not free to quantify. Each such meta variable becomes
+-- type, the wanted constraints of the view, and the environment must not
+-- mention them, or the variable is not free to quantify. For example, in
+-- @changed property (property -> new) = ...@, the view unifies the type
+-- of the argument @property@ with the view type. Thus the result meta
+-- variable is in the environment and is not free. Each such meta variable becomes
 -- a skolem. The result is the polytype and the skolems, or 'Nothing' when
 -- no meta variable is free.
 generalizeViewResult :: Unique -> TcType -> TcType -> [Ct] -> TcM (Maybe (TcType, [TyVarId]))
@@ -454,7 +458,8 @@ generalizeViewResult (Unique boundary) argumentTy resultTy wanteds = do
   argument <- zonkType argumentTy
   result <- zonkType resultTy
   predicates <- mapM (zonkPred . ctPred) wanteds
-  let fixed = Set.fromList (metaVariables argument <> concatMap predicateMetaVariables predicates)
+  envMetas <- environmentMetaVars Set.empty
+  let fixed = Set.fromList (metaVariables argument <> concatMap predicateMetaVariables predicates <> envMetas)
       isNew (Unique key) = key >= boundary
       free = List.nub [meta | meta <- metaVariables result, isNew meta, Set.notMember meta fixed]
   if null free

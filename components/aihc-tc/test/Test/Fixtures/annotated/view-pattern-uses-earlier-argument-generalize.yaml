@@ -1,0 +1,106 @@
+annotated:
+- |-
+  {-# LANGUAGE ViewPatterns #-}
+  module Test where
+
+  data Bool = False | True
+       │      │       └─ type: Bool
+       │      └─ type: Bool
+       └─ type: Type
+  data Unit = Unit
+       │      └─ type: ()
+       └─ type: Type
+  data T = T Bool Unit
+       │   └─ type: Bool → () → T
+       └─ type: Type
+
+  class Eq a where
+  └─ class methods: /= ∷ ∀ a. (Eq a) ⇒ a → a → Bool
+    (/=) :: a -> a -> Bool
+
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+
+  instance Eq a => Eq (Maybe a) where
+  └─ $fEqMaybea ∷ ∀ a. (Eq a) ⇒ Eq (Maybe a)
+    _ /= _ = True
+    ││    └─ type: Maybe a
+    └─ type: Maybe a
+    └─ /= ∷ Maybe a → Maybe a → Bool
+  instance Eq Bool where
+  └─ $fEqBool ∷ () ⇒ Eq Bool
+    _ /= _ = True
+    ││    └─ type: Bool
+    └─ type: Bool
+    └─ /= ∷ Bool → Bool → Bool
+  instance Eq Unit where
+  └─ $fEqUnit ∷ () ⇒ Eq ()
+    _ /= _ = True
+    ││    └─ type: ()
+    └─ type: ()
+    └─ /= ∷ () → () → Bool
+
+  fb :: T -> Bool
+  fb (T b _) = b
+  │   │ │ └─ type: ()
+  │   │ └─ type: Bool
+  │   └─ type: T
+  └─ type: T → Bool
+  fu :: T -> Unit
+  fu (T _ u) = u
+  │   │ │ └─ type: ()
+  │   │ └─ type: Bool
+  │   └─ type: T
+  └─ type: T → ()
+
+  both :: T -> (Bool, Bool)
+  both t = (changed fb t, changed fu t)
+  │    │   ││             └─ type: (T → ()) → T → Bool; type-args: (); evidence: $fEqMaybea @() ($fEqUnit)
+  │    │   │└─ type: (T → Bool) → T → Bool; type-args: Bool; evidence: $fEqMaybea @Bool ($fEqBool)
+  │    │   └─ type: (Bool, Bool); type-args: Bool, Bool
+  │    └─ type: T
+  └─ type: T → (Bool, Bool)
+    where
+      changed property (property -> new) = (/= Just new) (Just (property t))
+      │       │         └─ type: T  │      ││  │          └─ type: a → Maybe a; type-args: a
+      │       └─ type: T → a        │      ││  └─ type: a → Maybe a; type-args: a
+      │                             │      │└─ type: Maybe a → Maybe a → Bool; type-args: Maybe a; evidence: given Eq Maybe a
+      │                             │      └─ type: Maybe a → Bool; term-args: Maybe a
+      │                             └─ type: a
+      └─ type: ∀ a. (Eq (Maybe a)) ⇒ (T → a) → T → Bool
+extensions:
+- ViewPatterns
+modules:
+- |
+  {-# LANGUAGE ViewPatterns #-}
+  module Test where
+
+  data Bool = False | True
+  data Unit = Unit
+  data T = T Bool Unit
+
+  class Eq a where
+    (/=) :: a -> a -> Bool
+
+  data Maybe a = Nothing | Just a
+
+  instance Eq a => Eq (Maybe a) where
+    _ /= _ = True
+  instance Eq Bool where
+    _ /= _ = True
+  instance Eq Unit where
+    _ /= _ = True
+
+  fb :: T -> Bool
+  fb (T b _) = b
+  fu :: T -> Unit
+  fu (T _ u) = u
+
+  both :: T -> (Bool, Bool)
+  both t = (changed fb t, changed fu t)
+    where
+      changed property (property -> new) = (/= Just new) (Just (property t))
+reason: a local function whose view pattern applies an earlier argument is generalized, because the view result type is in the type of that argument
+status: pass
