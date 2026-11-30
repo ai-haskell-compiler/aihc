@@ -180,6 +180,7 @@ passName pass =
     PassDemand StrictLetsAndLoopArguments -> "demand loop arguments"
     PassWorkerWrapper SplitAllFunctions -> "worker/wrapper"
     PassWorkerWrapper SplitLateFunctions -> "worker/wrapper late"
+    PassWorkerWrapper SplitLocalFunctions -> "worker/wrapper local"
     PassSuperSpecialise -> "super-specialise"
     PassTopSpecialise -> "specialise top"
     PassSpecialise -> "specialise"
