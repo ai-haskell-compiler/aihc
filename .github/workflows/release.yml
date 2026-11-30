@@ -306,8 +306,10 @@ jobs:
             'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/*.deb >/dev/null'
           test_package docker.io/library/ubuntu:24.04 \
             'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/*.deb >/dev/null'
+          # The Fedora base image does not have cmp. The test needs
+          # diffutils for cmp, but aihc does not need it.
           test_package registry.fedoraproject.org/fedora:43 \
-            'dnf install -y -q /packages/*.rpm >/dev/null'
+            'dnf install -y -q diffutils /packages/*.rpm >/dev/null'
 
       - name: Upload the Linux packages
         if: runner.os == 'Linux'
