@@ -1616,8 +1616,15 @@ typeApplicationKindsWith kinds lookupKind tyCon arguments expectedKind = do
     skippedArgument position reason =
       "argument " <> show (position + 1 :: Int) <> " has no usable kind: " <> reason
 
+    -- A variable binds the actual type, and its kind binds the kind of the
+    -- actual type: the @k@ of @SWrappedSing :: forall k (a :: k).
+    -- WrappedSing a -> Type@ is only in the kind of @a@.
     matchKind quantifiedUniques (TcTyVar tyVar) actual
-      | tvUnique tyVar `elem` quantifiedUniques = Map.singleton (tvUnique tyVar) actual
+      | tvUnique tyVar `elem` quantifiedUniques =
+          Map.insert (tvUnique tyVar) actual $
+            case typeKindWith kinds lookupKind actual of
+              Right actualKind -> matchKind (filter (/= tvUnique tyVar) quantifiedUniques) (tvKind tyVar) actualKind
+              Left _ -> Map.empty
     matchKind quantifiedUniques (KTYPE (TcTyVar tyVar)) (KTYPE runtimeRep)
       | tvUnique tyVar `elem` quantifiedUniques = Map.singleton (tvUnique tyVar) runtimeRep
     matchKind quantifiedUniques (KFun left right) (KFun left' right') =

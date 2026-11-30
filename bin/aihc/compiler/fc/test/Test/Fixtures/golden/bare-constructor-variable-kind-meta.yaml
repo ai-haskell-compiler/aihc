@@ -1,0 +1,68 @@
+extensions: [GADTs, DataKinds, PolyKinds, TypeFamilies, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables, FlexibleInstances]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables, FlexibleInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  type WrappedSing :: k -> Type
+  newtype WrappedSing :: forall k. k -> Type where
+    WrapSing :: forall k (a :: k). Sing a -> WrappedSing a
+  type SWrappedSing :: forall k (a :: k). WrappedSing a -> Type
+  newtype SWrappedSing :: forall k (a :: k). WrappedSing a -> Type where
+    SWrapSing :: forall k (a :: k) (ws :: WrappedSing a). Sing a -> SWrappedSing ws
+  -- The kinds of SWrappedSing come from the left side: k0 and a.
+  type instance Sing @(WrappedSing a) = SWrappedSing
+  class SingI a where
+    sing :: Sing a
+  instance forall a (s :: Sing a). SingI a => SingI ('WrapSing s) where
+    sing = SWrapSing sing
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    1.cWrapSing :: ∀(k : sType) (a : k). tSing k a → tWrappedSing k a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tSing (k : sType) :: k → sType @N {}
+
+  pub type 1.tWrappedSing (k : sType) (a : k) :: sType {}
+
+  axiom 1.$ax$WrappedSing (k : sType) (a : k) : tWrappedSing k a ~R tSing k a
+
+  pub type 1.tSWrappedSing (k : sType) (a : k) (ws : tWrappedSing k a) :: sType {}
+
+  axiom 1.$ax$SWrappedSing (k : sType) (a : k) (ws : tWrappedSing k a) : tSWrappedSing k a ws ~R tSing k a
+
+  axiom 1.$ax$Sing$WrappedSing$a (k0 : sType) (a : k0) : tSing (tWrappedSing k0 a) ~N tSWrappedSing k0 a
+
+  pub type 1.t$Dict$SingI (k0 : sType) (a : k0) :: sType {
+    pub 1.c$Dict$SingI :: ∀(k0 : sType) (a : k0). tSing k0 a → t$Dict$SingI k0 a
+  }
+
+  pub val 1.vsing :: ∀(k0 : sType) (a : k0). t$Dict$SingI k0 a → tSing k0 a
+    = Λ(k0 : sType) (a : k0). λ($dSingI : t$Dict$SingI k0 a).
+      let! c$Dict$SingI ($csing : tSing k0 a) = $dSingI;
+      $csing
+
+  pub val 1.v$fSingIWrapSings :: ∀(k0 : sType) (a : k0) (s : tSing k0 a). t$Dict$SingI k0 a → t$Dict$SingI (tWrappedSing k0 a) (cWrapSing k0 a s)
+    = Λ(k0 : sType) (a : k0) (s : tSing k0 a). λ($dSingI : t$Dict$SingI k0 a).
+      c$Dict$SingI @(tWrappedSing k0 a) @(cWrapSing k0 a s) (v$fSingIWrapSings$csing @k0 @a @s $dSingI)
+
+  val 1.v$fSingIWrapSings$csing :: ∀(k0 : sType) (a : k0) (s : tSing k0 a). t$Dict$SingI k0 a → tSing (tWrappedSing k0 a) (cWrapSing k0 a s)
+    = Λ(k0 : sType) (a : k0) (s : tSing k0 a). λ($dSingI : t$Dict$SingI k0 a).
+      (vsing @k0 @a $dSingI) ▷ sym (axiom-co $ax$SWrappedSing @k0 @a @(cWrapSing k0 a s))
+status: pass
+reason: The bare SWrappedSing on the right side gets a kind meta variable for a, whose kind is a meta variable for k. Its solution a gives k too, so the axiom and the instance use k0 and not Type.

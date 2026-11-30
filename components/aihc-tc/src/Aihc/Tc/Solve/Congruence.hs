@@ -313,8 +313,17 @@ rewriteApplicationPrefix rules constructor kindArguments arguments =
       | count <- [0 .. length arguments - 1],
         let prefix = TcTyConApp constructor kindArguments (take count arguments),
         (from, to, proof) <- rules,
-        sameType from prefix
+        sameType from prefix,
+        sameHeadKinds from prefix
       ]
+    -- 'sameType' takes a bare constructor at each kind. A rule for
+    -- @ApplyTyCon \@k \@Type \@Type@ must not rewrite @ApplyTyCon \@k
+    -- \@Type \@r f@, so the kind arguments agree when both have them.
+    sameHeadKinds from prefix =
+      case (from, prefix) of
+        (TcTyConApp _ fromKinds _, TcTyConApp _ prefixKinds _) ->
+          all (uncurry sameType) (pairedKindArguments fromKinds prefixKinds)
+        _ -> True
 
 -- | The largest number of given rewrites in one chain of
 -- 'reduceRewritten'.

@@ -1,0 +1,89 @@
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Base where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  type SLambda :: (k1 ~> k2) -> Type
+  newtype SLambda f = SLambda ()
+  -- The left side has no visible argument: Sing @(k1 ~> k2).
+  type instance Sing @(k1 ~> k2) = SLambda
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  import Base
+  data Sym :: Type ~> Type
+  f :: SLambda Sym -> Sing Sym
+  f x = x
+expected: |-
+  scope 1 = "" Base
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tSing (k : sType) :: k → sType @N {}
+
+  pub type 1.tTyFun ($parameter : sType) ($parameter{1} : sType) :: sType {}
+
+  pub type 1.s~> (a : sType) (b : sType) :: sType =
+    tTyFun a b → sType
+
+  pub type 1.tSLambda (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) :: sType {}
+
+  axiom 1.$ax$SLambda (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) : tSLambda k1 k2 f ~R tUnit
+
+  axiom 1.$ax$Sing$k1$~>$k2 (k1 : sType) (k2 : sType) : tSing (tTyFun k1 k2 → sType) ~N tSLambda k1 k2
+  scope 1 = "" Base
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    1.tSLambda :: ∀(k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType). sType;
+    1.tSing :: ∀(k : sType). k → sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    1.tTyFun :: ∀($parameter : sType) ($parameter{1} : sType). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  import axioms
+    1.$ax$Sing$k1$~>$k2 (k1 : sType) (k2 : sType) : tSing (tTyFun k1 k2 → sType) ~N tSLambda k1 k2
+
+  pub type 2.tSym ($parameter : tTyFun sType sType) :: sType {}
+
+  pub val 2.vf :: tSLambda sType sType tSym → tSing (tTyFun sType sType → sType) tSym
+    = λ(x : tSLambda sType sType tSym).
+      x
+status: pass
+reason: An imported family with no visible binder has an equation with a bare kinded left side. FC imports the equation, and the lint reduces Sing Sym to SLambda Sym.

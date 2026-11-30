@@ -1,0 +1,55 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+              └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  type ApplyTyCon :: (k1 -> k2) -> (k1 ~> r)
+  type family ApplyTyCon @k1 @k2 @r :: (k1 -> k2) -> (k1 ~> r)
+              └─ type: (k1 → k2) → TyFun k1 r → Type
+  type Aux :: (k1 -> k2) -> (k1 ~> k2)
+  data Aux :: (k1 -> k2) -> (k1 ~> k2)
+       └─ type: (k1 → k2) → TyFun k1 k2 → Type
+  type instance Apply (Aux f) x = f x
+  data Proxy (a :: k) = Proxy
+       │                └─ type: ∀ k a. Proxy a
+       └─ type: k → Type
+  -- The given is at the result kind Type. The application has the result
+  -- kind r, which the signature generalizes. GHC rejects this program.
+  g :: forall k (f :: k -> Type) (t :: k). (ApplyTyCon :: (k -> Type) -> (k ~> Type)) ~ Aux => Proxy (Apply (ApplyTyCon f) t) -> Proxy (f t)
+  g x = x
+        └─ error: unsolved constraint Proxy (Apply (ApplyTyCon f) t) ~ Proxy (f t)
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type ApplyTyCon :: (k1 -> k2) -> (k1 ~> r)
+  type family ApplyTyCon @k1 @k2 @r :: (k1 -> k2) -> (k1 ~> r)
+  type Aux :: (k1 -> k2) -> (k1 ~> k2)
+  data Aux :: (k1 -> k2) -> (k1 ~> k2)
+  type instance Apply (Aux f) x = f x
+  data Proxy (a :: k) = Proxy
+  -- The given is at the result kind Type. The application has the result
+  -- kind r, which the signature generalizes. GHC rejects this program.
+  g :: forall k (f :: k -> Type) (t :: k). (ApplyTyCon :: (k -> Type) -> (k ~> Type)) ~ Aux => Proxy (Apply (ApplyTyCon f) t) -> Proxy (f t)
+  g x = x
+reason: a given equality at one kind of a family does not rewrite an application of the family at another kind
+status: pass
