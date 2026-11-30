@@ -425,6 +425,7 @@ takenApart env0 name con = go env0 (Set.singleton name)
 -- but computed only when a call of the function needs them.
 lazySignature :: Env -> Binder -> Expr -> Env
 lazySignature env binder rhs
+  | Just alias <- aliasedFunction rhs = bindAlias env binder alias
   | null (fst (collectLambdas rhs)) = env
   | otherwise = env {envSignatures = LazyMap.insert (binderName binder) (lambdaSignature env rhs) (envSignatures env)}
 
@@ -558,6 +559,7 @@ fixSignatures env members = loop (0 :: Int) optimistic
 -- function adds one, and the free variables that its body evaluates.
 bindSignature :: Env -> Binder -> Expr -> Env
 bindSignature env binder rhs
+  | Just alias <- aliasedFunction rhs = bindAlias env binder alias
   | null binders = env
   | otherwise =
       env
@@ -569,6 +571,28 @@ bindSignature env binder rhs
     name = binderName binder
     binders = fst (collectLambdas rhs)
     (signature, evaluates) = lambdaStrictness env rhs
+
+-- | The function that a let names, if its right-hand side is only a
+-- variable with type arguments. Full laziness leaves such a let when it
+-- moves a local function to the top level.
+aliasedFunction :: Expr -> Maybe Name
+aliasedFunction expr =
+  case expr of
+    ExVar name -> Just name
+    ExTyApp inner _ -> aliasedFunction inner
+    _ -> Nothing
+
+-- | A let of another name for a function gets what is known of that
+-- function: its signature, what a call of it evaluates, and its body.
+bindAlias :: Env -> Binder -> Name -> Env
+bindAlias env binder alias =
+  env
+    { envSignatures = maybe id (LazyMap.insert name) (LazyMap.lookup alias (envSignatures env)) (envSignatures env),
+      envEvaluates = maybe id (LazyMap.insert name) (LazyMap.lookup alias (envEvaluates env)) (envEvaluates env),
+      envBodies = maybe id (LazyMap.insert name) (LazyMap.lookup alias (envBodies env)) (envBodies env)
+    }
+  where
+    name = binderName binder
 
 -- | The signatures in scope under a recursive group, and the free
 -- variables that the body of each member evaluates.
