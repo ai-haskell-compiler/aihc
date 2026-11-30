@@ -3321,18 +3321,26 @@ expandUnitSplices context runtimes unit availableExports sources modules =
                         (nub (spliceRequestDependencies template <> concat [packageFileDependencies file | below <- usedOwnModules, Just file <- [Map.lookup (sourceModulePath below) (spliceRequestPackageFiles template)]]))
                   }
           prefixFacts <- newIORef Map.empty
-          let facts prefix answer global
+          let prefixInterface prefix = do
+                known <- Map.lookup (length prefix) <$> readIORef prefixFacts
+                case known of
+                  Just result -> pure result
+                  Nothing -> do
+                    exactTyped <- unitExactTypedFacts context runtimes (exactModuleKeys resolvePackage [sourceModuleName source] (parsedExactNames prefix))
+                    let types = mergeTcInterfaces TrustMergedFacts (importedTypes : map (typedModuleInterface . snd) exactTyped)
+                    result <- evaluate (checkPrefix types moduleUnit bound prefix)
+                    modifyIORef' prefixFacts (Map.insert (length prefix) result)
+                    pure result
+              facts prefix answer global
                 | globalNamePackage global == ownPackage && globalNameModule global == sourceModuleName source = do
-                    known <- Map.lookup (length prefix) <$> readIORef prefixFacts
-                    checked <- case known of
-                      Just result -> pure result
-                      Nothing -> do
-                        exactTyped <- unitExactTypedFacts context runtimes (exactModuleKeys resolvePackage [sourceModuleName source] (parsedExactNames prefix))
-                        let types = mergeTcInterfaces TrustMergedFacts (importedTypes : map (typedModuleInterface . snd) exactTyped)
-                        result <- evaluate (checkPrefix types moduleUnit bound prefix)
-                        modifyIORef' prefixFacts (Map.insert (length prefix) result)
-                        pure result
+                    checked <- prefixInterface prefix
                     pure (Just (checked >>= \interface -> answer interface global))
+                -- As in GHC, the instances of a class include the instances
+                -- that the declarations above the splice declare.
+                | Map.member global (tcInterfaceClassMap importedTypes),
+                  declaresInstances prefix = do
+                    checked <- prefixInterface prefix
+                    pure (Just (checked >>= \interface -> answer (mergeTcInterfaces TrustMergedFacts [importedTypes, interface]) global))
                 | otherwise =
                     pure $ case answer importedTypes global of
                       Right info -> Just (Right info)
@@ -3367,6 +3375,20 @@ expandUnitSplices context runtimes unit availableExports sources modules =
                   bound
           expanded <- withMVar (taskSpliceLock context) (\() -> run request expandWith)
           pure moduleUnit {moduleUnitAst = expanded}
+    -- True when the declarations can declare an instance: with an
+    -- instance declaration, a standalone deriving declaration, or a
+    -- deriving clause.
+    -- The search does not go into expressions, because they cannot
+    -- declare an instance.
+    declaresInstances :: [Syntax.Decl] -> Bool
+    declaresInstances = any instanceSyntax
+    instanceSyntax :: forall value. (Data value) => value -> Bool
+    instanceSyntax value
+      | isJust (eqT @value @Syntax.InstanceDecl) = True
+      | isJust (eqT @value @Syntax.StandaloneDerivingDecl) = True
+      | isJust (eqT @value @Syntax.DerivingClause) = True
+      | isJust (eqT @value @Syntax.Expr) = False
+      | otherwise = or (gmapQ instanceSyntax value)
     -- The declarations above a splice as a module of their own, with no
     -- export list: the export list can name a declaration below.
     prefixModuleUnit moduleUnit modu prefix =

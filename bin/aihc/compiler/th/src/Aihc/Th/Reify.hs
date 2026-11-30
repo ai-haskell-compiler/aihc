@@ -149,6 +149,9 @@ dataConstructorWithType interface global =
 
 typeInfo :: TcInterface -> GlobalName -> Either Text Tree
 typeInfo interface global
+  | Just dataType <- Map.lookup global (tcInterfaceDataTypeMap interface),
+    primitiveDataType dataType =
+      Right (primitive (tyConArity (dtiTyCon dataType)))
   | Just dataType <- Map.lookup global (tcInterfaceDataTypeMap interface) = node "TyConI" . pure <$> dataDeclaration dataType
   | Just classInfo <- Map.lookup global (tcInterfaceClassMap interface) = classDeclaration global classInfo (classInstances interface global)
   | Just tyCon <- Map.lookup global (tcInterfaceTyConMap interface) =
@@ -160,6 +163,11 @@ typeInfo interface global
         (flavor, Nothing) -> Left ("The compiler cannot give the facts of " <> describe flavor <> " " <> globalNameText global <> ".")
   | otherwise = Left (notDeclared global)
   where
+    -- The core library declares the primitive types of GHC, such as
+    -- @Int#@ and @RealWorld@, as data types with no constructors in
+    -- @GHC.Prim@. GHC gives them as primitive type constructors.
+    primitiveDataType dataType =
+      globalNameModule global == "GHC.Prim" && null (dtiConstructors dataType)
     primitive arity =
       node "PrimTyConI" [globalNameTree "TcClsName" global, TreeInteger (fromIntegral arity), bool ("#" `T.isSuffixOf` globalNameText global)]
     describe flavor =

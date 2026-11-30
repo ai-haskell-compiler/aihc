@@ -1,4 +1,8 @@
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 
 -- | Convert the result of a splice to the surface syntax.
 --
@@ -25,19 +29,23 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Th.Wire (Tree (..))
 import Control.Monad ((>=>))
-import Data.Char (isAlpha, isUpper)
+import Data.Char (isAlpha, isDigit, isUpper)
+import Data.Data (Data, gmapQ, gmapT)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Typeable (eqT, (:~:) (Refl))
 
 -- | The expression of an @Exp@ tree.
 expressionFromTree :: Tree -> Either Text Expr
-expressionFromTree = fmap addExprParens . expression
+expressionFromTree = fmap (addExprParens . captureTypeVariables) . expression
 
 -- | The type of a @Type@ tree, the result of a type splice.
 typeResultFromTree :: Tree -> Either Text Type
-typeResultFromTree = fmap addTypeParens . typeFromTree
+typeResultFromTree = fmap (addTypeParens . captureTypeVariables) . typeFromTree
 
 -- | The pattern of a @Pat@ tree, for the position of a pattern splice.
 patternResultFromTree :: Tree -> Either Text Pattern
@@ -45,7 +53,7 @@ patternResultFromTree = fmap addPatternParens . patternFromTree
 
 -- | The declarations of a list of @Dec@ trees.
 declarationsFromTree :: Tree -> Either Text [Decl]
-declarationsFromTree tree = map addDeclParens <$> declarations tree
+declarationsFromTree tree = map (addDeclParens . captureTypeVariables) <$> declarations tree
 
 -- | A pragma, such as @INLINE@ or @SPECIALISE@, does not change the
 -- meaning of the declarations. The conversion leaves it out.
@@ -388,7 +396,12 @@ expression tree =
         (Nothing, Nothing) -> EVar name
     TreeNode "ParensE" [inner] -> EParen <$> expression inner
     TreeNode "LamE" [patterns, body] -> ELambdaPats <$> (list patterns >>= mapM patternFromTree) <*> expression body
-    TreeNode "TupE" [fields] -> ETuple Boxed <$> (list fields >>= mapM (optional expression))
+    -- As in GHC, a boxed tuple with one element is the element in
+    -- parentheses.
+    TreeNode "TupE" [fields] ->
+      list fields >>= \case
+        [TreeNode "Just" [element]] -> EParen <$> expression element
+        elements -> ETuple Boxed <$> mapM (optional expression) elements
     TreeNode "CondE" [condition, whenTrue, whenFalse] -> EIf <$> expression condition <*> expression whenTrue <*> expression whenFalse
     TreeNode "ListE" [elements] -> EList <$> (list elements >>= mapM expression)
     TreeNode "CaseE" [scrutinee, matches] -> ECase <$> expression scrutinee <*> (list matches >>= mapM alternative)
@@ -566,7 +579,10 @@ patternFromTree tree =
       if null typeArguments'
         then PCon <$> nameFromTree name <*> pure [] <*> (list fields >>= mapM patternFromTree)
         else unsupported "pattern with type arguments" tree
-    TreeNode "TupP" [fields] -> PTuple Boxed <$> (list fields >>= mapM patternFromTree)
+    TreeNode "TupP" [fields] ->
+      list fields >>= \case
+        [element] -> PParen <$> patternFromTree element
+        elements -> PTuple Boxed <$> mapM patternFromTree elements
     TreeNode "InfixP" [left, name, right] -> PInfix <$> patternFromTree left <*> nameFromTree name <*> patternFromTree right
     TreeNode "ParensP" [inner] -> PParen <$> patternFromTree inner
     TreeNode "AsP" [name, inner] -> PAs <$> binderFromTree name <*> patternFromTree inner
@@ -701,3 +717,81 @@ unsupported kind tree =
         TreeChar _ -> "character"
         TreeString _ -> "string"
         TreeRatio _ -> "ratio"
+
+-- | Give a type variable with no unique number the text of a unique type
+-- variable that binds the same occurrence name around it.
+--
+-- GHC finds a local binder by its occurrence name, also when the binder
+-- has a unique name from @newName@ or from @reify@. Thus a binder
+-- @a_123@ captures an occurrence @mkName "a"@. For example, the package
+-- store makes an instance head from the reified type variables of an
+-- instance and a method signature from @mkName@ variables. The text of a
+-- unique name has its number, so this pass gives the captured occurrence
+-- the same text.
+--
+-- These forms bind type variables: the type variables of an instance head
+-- and of its context bind over the instance, the binders of a declaration
+-- head bind over the declaration, and the binders of a @forall@ bind over
+-- its body. A binder with no unique number hides a unique binder of the
+-- same occurrence name.
+captureTypeVariables :: (Data syntax) => syntax -> syntax
+captureTypeVariables = capture Map.empty
+
+capture :: forall syntax. (Data syntax) => Map Text Text -> syntax -> syntax
+capture scope value
+  | Just Refl <- eqT @syntax @Type =
+      case value of
+        TVar name
+          | Just unique <- Map.lookup (unqualifiedNameText name) scope -> TVar name {unqualifiedNameText = unique}
+        TForall telescope body ->
+          let inner = bindTypeVariables (map tyVarBinderName (forallTelescopeBinders telescope)) scope
+           in TForall (capture inner telescope) (capture inner body)
+        _ -> descend scope
+  | Just Refl <- eqT @syntax @InstanceDecl =
+      let bound =
+            map tyVarBinderName (instanceDeclForall value)
+              <> typeVariableNames (instanceDeclContext value)
+              <> typeVariableNames (instanceDeclHead value)
+       in gmapT (capture (bindTypeVariables bound scope)) value
+  | Just Refl <- eqT @syntax @DataDecl = withHead (dataDeclHead value)
+  | Just Refl <- eqT @syntax @NewtypeDecl = withHead (newtypeDeclHead value)
+  | Just Refl <- eqT @syntax @ClassDecl = withHead (classDeclHead value)
+  | Just Refl <- eqT @syntax @TypeSynDecl = withHead (typeSynHead value)
+  | otherwise = descend scope
+  where
+    descend :: Map Text Text -> syntax
+    descend scope' = gmapT (capture scope') value
+    withHead head' = descend (bindTypeVariables (map tyVarBinderName (headBinders head')) scope)
+    headBinders head' =
+      case head' of
+        PrefixBinderHead _ binders -> binders
+        InfixBinderHead left _ right rest -> left : right : rest
+
+-- | The scope after binders with these texts.
+bindTypeVariables :: [Text] -> Map Text Text -> Map Text Text
+bindTypeVariables names scope = foldl bind scope names
+  where
+    bind current name =
+      case uniqueOccurrence name of
+        Just occurrence -> Map.insert occurrence name current
+        Nothing -> Map.delete name current
+
+-- | The texts of the type variables in a syntax tree.
+typeVariableNames :: forall syntax. (Data syntax) => syntax -> [Text]
+typeVariableNames syntax
+  | Just Refl <- eqT @syntax @Type,
+    TVar name <- syntax =
+      [unqualifiedNameText name]
+  | otherwise = concat (gmapQ typeVariableNames syntax)
+
+-- | The occurrence name of the text of a unique name, as 'nameFromTree'
+-- makes it.
+uniqueOccurrence :: Text -> Maybe Text
+uniqueOccurrence name =
+  case T.breakOnEnd "#u" name of
+    (prefix, number)
+      | T.length prefix > 2,
+        not (T.null number),
+        T.all isDigit number ->
+          Just (T.dropEnd 2 prefix)
+    _ -> Nothing

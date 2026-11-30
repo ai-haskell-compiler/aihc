@@ -1,6 +1,8 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE KindSignatures #-}
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeApplications #-}
@@ -13,6 +15,7 @@ import qualified Data.Kind as Kind
 import qualified GHC.Exts as Exts
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
+import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, isMode, labelText, pathVariable, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Lower (Fam (..), Mode (..), Op (..), lowerFile)
@@ -268,6 +271,24 @@ $( do
        ]
  )
 
+newtype Wrapped a = Wrapped a
+
+-- A declaration splice makes an instance with a type variable from
+-- newName in the head and a type variable from mkName in a method. As in
+-- GHC, the binder in the head captures the variable of the same
+-- occurrence name, as the instances of the package store need.
+$( do
+     a <- newName "a"
+     let x = mkName "x"
+     pure
+       [ InstanceD
+           Nothing
+           [AppT (ConT ''Show) (VarT a)]
+           (AppT (ConT ''Show) (AppT (ConT ''Wrapped) (VarT a)))
+           [FunD 'show [Clause [ConP 'Wrapped [] [VarP x]] (NormalB (AppE (VarE 'show) (SigE (VarE x) (VarT (mkName "a"))))) []]]
+       ]
+ )
+
 main :: IO ()
 main = do
   -- Splices that build the syntax tree with functions.
@@ -458,6 +479,17 @@ main = do
   -- A splice finds a local variable around it with lookupValueName, as
   -- the quasi-quoter of neat-interpolation does.
   print (localLookup 5)
+  -- The reify of an imported class gives the instances that the
+  -- declarations above the splice derive, as GHC does.
+  putStrLn $(do ClassI _ instances <- reify ''Show; lift (show (or [name == ''Shape | InstanceD _ _ (AppT _ (ConT name)) _ <- instances])))
+  -- The reify of a primitive type gives a primitive type constructor.
+  putStrLn $(do info <- reify ''Exts.Int#; lift (case info of PrimTyConI _ arity unlifted -> show (arity, unlifted); _ -> "not primitive"))
+  -- The types of Template Haskell have Generic instances, as in GHC.
+  putStrLn (datatypeName (from (mkName "x")))
+  putStrLn (show (Wrapped 'w'))
+  -- A boxed tuple with one element is the element in parentheses, as in
+  -- GHC. The package store makes such tuples and tuple patterns.
+  print ($(lamE [tupP [varP (mkName "v")]] (tupE [[|v + 1|]])) (4 :: Int))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
