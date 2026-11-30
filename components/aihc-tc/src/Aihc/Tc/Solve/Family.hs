@@ -24,7 +24,7 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupTyConByIdentity, readMetaTvKind, stateTyCon, trackKindMeta)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupTyConByIdentity, readMetaTv, readMetaTvKind, stateTyCon, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (TypeLitValue (..), evaluateTypeLitFamily, simplifyTypeLitFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
@@ -352,10 +352,24 @@ reduceHead ty =
 metasAsVariables :: TcType -> TcM TcType
 metasAsVariables ty =
   case ty of
-    TcMetaTv unique -> TcTyVar . mkTyVarId (T.pack "meta") unique <$> readMetaTvKind unique
+    TcMetaTv unique -> TcTyVar . mkTyVarId (T.pack "meta") unique <$> (readMetaTvKind unique >>= substituteSolvedMetas)
     TcTyCon tyCon arguments -> TcTyCon tyCon <$> mapM metasAsVariables arguments
     TcAppTy function argument -> TcAppTy <$> metasAsVariables function <*> metasAsVariables argument
     TcFunTy argument result -> TcFunTy <$> metasAsVariables argument <*> metasAsVariables result
+    _ -> pure ty
+
+-- | The type with each solved meta variable replaced by its solution.
+-- The kind of a meta variable is stored as it was when the meta variable
+-- was made. A kind meta variable in it can be solved later, so the stored
+-- kind is not up to date. This module cannot use 'Aihc.Tc.Kind.zonkKind',
+-- because that module imports this one.
+substituteSolvedMetas :: TcType -> TcM TcType
+substituteSolvedMetas ty =
+  case ty of
+    TcMetaTv unique -> maybe (pure ty) substituteSolvedMetas =<< readMetaTv unique
+    TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon <$> mapM substituteSolvedMetas kindArguments <*> mapM substituteSolvedMetas arguments
+    TcAppTy function argument -> TcAppTy <$> substituteSolvedMetas function <*> substituteSolvedMetas argument
+    TcFunTy argument result -> TcFunTy <$> substituteSolvedMetas argument <*> substituteSolvedMetas result
     _ -> pure ty
 
 -- | Give each equation variable that the match left without a value a
