@@ -1900,6 +1900,17 @@ matchTypeQuantified quantified substitution (TcFunTy argument result, TcFunTy ta
 matchTypeQuantified quantified substitution (TcAppTy function argument, TcAppTy targetFunction targetArgument) =
   matchTypeQuantified quantified substitution (function, targetFunction)
     >>= \substitution' -> matchTypeQuantified quantified substitution' (argument, targetArgument)
+-- An application of a variable matches a constructor application: @sing
+-- z@ matches @Sing \@k a@ with @sing := Sing \@k@ and @z := a@, as in
+-- the superclass @forall sing. sing ~ Sing => Show (sing z)@ of
+-- @ShowSing'@ in @singletons@.
+matchTypeQuantified quantified substitution (TcAppTy function argument, TcTyConApp targetTyCon targetKindArguments targetArguments@(_ : _)) =
+  let remaining = init targetArguments
+      targetFunction
+        | null remaining = kindedTyCon targetTyCon targetKindArguments
+        | otherwise = TcTyConApp targetTyCon targetKindArguments remaining
+   in matchTypeQuantified quantified substitution (function, targetFunction)
+        >>= \substitution' -> matchTypeQuantified quantified substitution' (argument, last targetArguments)
 matchTypeQuantified _ substitution (patternType, targetType)
   | patternType == targetType = Just substitution
   | otherwise = Nothing

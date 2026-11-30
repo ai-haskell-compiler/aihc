@@ -9,7 +9,7 @@ annotated:
               └─ type: k → Type
   data instance Sing (x :: [k]) where
     Cons :: (k ~ [k]) => Sing (x :: k) -> Sing (x ': xs)
-    └─ type: ∀ k x k x xs. ([k] ~ [k], x ~ ('GHC.Types.: x xs), k ~ [k]) ⇒ Sing x → Sing x
+    └─ type: ∀ k x x xs. (x ~ ('GHC.Types.: x xs), k ~ [k]) ⇒ Sing x → Sing x
   class (kparam ~ 'KProxy) => SingKind (kparam :: KProxy k) where
   └─ class methods: fromSing ∷ ∀ k kparam a. (SingKind kparam) ⇒ Sing a → ()
     fromSing :: Sing (a :: k) -> ()
