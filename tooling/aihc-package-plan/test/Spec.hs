@@ -83,6 +83,7 @@ main =
       testCase "plans the packages and targets of a project" test_plansProject,
       testCase "plans each component of a project package with tests: True" test_plansWholeProjectPackages,
       testCase "installs only the selected components of a whole project package" test_installsSelectedComponents,
+      testCase "plans a project package that a root depends on as its library" test_plansWholeProjectDependency,
       testProperty "finds a plan exactly when one exists" prop_solvesExactlyWhenPlanExists
     ]
 
@@ -1289,6 +1290,50 @@ test_installsSelectedComponents =
     assertEqual "the executable tool" ["tooldep"] tool
     tests <- installedNames (\r -> r {requestTestSuites = True})
     assertEqual "the test suites" ["testdep"] tests
+
+-- With @tests: True@, each project package is a whole package. Only a
+-- root has the components that the command selects. A project package that
+-- a root depends on gives its library, so its plan has the dependencies of
+-- the library only. Before, its plan also had the dependencies of its
+-- executables, which the solution does not have, and the plan stopped at a
+-- missing key.
+test_plansWholeProjectDependency :: Assertion
+test_plansWholeProjectDependency =
+  withTempDir "aihc-package-project-dependency" $ \directory -> do
+    forM_ ["app", "lib", "libtooldep"] $ \name -> createDirectoryIfMissing True (directory </> name)
+    writeFile (directory </> "app" </> "app.cabal") (cabalFile "app" "0.1" [] ["build-depends: base, lib"])
+    writeFile
+      (directory </> "lib" </> "lib.cabal")
+      ( cabalFile "lib" "1.0" [] ["build-depends: base"]
+          <> unlines ["executable libtool", "  main-is: Main.hs", "  build-depends: base, libtooldep"]
+      )
+    writeFile (directory </> "libtooldep" </> "libtooldep.cabal") (cabalFile "libtooldep" "1.0" [] ["build-depends: base"])
+    writeFile (directory </> "cabal.project") "packages: app lib libtooldep\ntests: True\n"
+    project <- loadProject (directory </> "cabal.project")
+    let request =
+          PlanRequest
+            { requestRoots = [RootLocal (directory </> "app")],
+              requestGoals = [],
+              requestExecutables = Nothing,
+              requestTestSuites = False,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Nothing,
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestLockFile = Nothing,
+              requestLockMode = LockNormal,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
+            }
+    planned <- planPackages (withProject project request)
+    libPlan <- maybe (assertFailure "the plan has no lib") pure (Map.lookup (mkPackageName "lib") (plannedPlans planned))
+    assertEqual
+      "the dependencies of the library of lib"
+      ["aihc-base", "aihc-prim"]
+      (map (unPackageName . planName) (planDependencyPlans libPlan))
 
 -- | A project with the package root and two local dependencies. The
 -- executable of root uses tooldep and its test suite uses testdep. The
