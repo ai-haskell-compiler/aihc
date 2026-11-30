@@ -217,13 +217,20 @@ factIndex kinds primPackage interface =
           (flip (<>))
           [ (tyConKey family, [info])
           | info <- tcInterfaceTypeFamilyInstances interface,
-            TcTyCon family _ <- [tfiiLeft info]
+            Just family <- [equationFamily (tfiiLeft info)]
           ],
       ixBindings = bindingsFromInterface interface,
       ixHeaders = headerIndex nameEnv interface,
       ixValues = prepareValueInterface interface
     }
   where
+    -- A family with no visible binder, as @Sing \@k@, has a bare kinded
+    -- left side: @Sing \@(k1 ~> k2) = SLambda@.
+    equationFamily left =
+      case left of
+        TcTyCon family _ -> Just family
+        TcKindedTyCon family _ -> Just family
+        _ -> Nothing
     classTyCons = Set.fromList (map (tyConKey . ciTyCon) (tcInterfaceClasses interface))
     synonymTyCons = Set.fromList [tyConKey (tciTyCon info) | info <- tcInterfaceTyCons interface, tciFlavor info == SynonymTyCon]
     -- The name of a type constructor of this interface depends only on

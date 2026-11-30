@@ -1254,6 +1254,25 @@ defaultGlobalKindMetas initialKeys = do
             Just (ForAll variables _ _) -> not (null variables)
             Nothing -> False
       when (polyKinds || hasKindVariables) (generalizeTyVarKinds (tfiiTyVars info))
+      -- A promoted constructor on the left side can leave a type variable
+      -- of a variable kind open. In @UnwrapSing ('WrapSing s) = s@ with
+      -- @WrapSing :: forall k (a :: k). Sing a -> WrappedSing a@, the kind
+      -- of @s@ is @Sing \@k a0@ with a meta variable @a0 :: k@. The
+      -- equation binds it, as GHC does.
+      dependentVariables <-
+        if polyKinds || hasKindVariables
+          then do
+            binderKinds <- mapM (zonkKind . tvKind) (tfiiTyVars info)
+            fmap concat . forM (nub (concatMap collectMetaVars binderKinds)) $ \meta -> do
+              solved <- readMetaTv meta
+              metaKind <- readMetaTvKind meta >>= zonkKind
+              case (solved, metaKind) of
+                (Nothing, TcTyVar _) -> do
+                  variable <- freshSkolemTvOfKind "a" metaKind
+                  writeMetaTv meta (TcTyVar variable)
+                  pure [variable]
+                _ -> pure []
+          else pure []
       -- A kind argument of the left side can name a kind that no variable
       -- kind names. In @type instance Apply (ApplyTyConAux2 f) x = TyCon (f
       -- x)@ with @ApplyTyConAux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)@, only the
@@ -1265,7 +1284,7 @@ defaultGlobalKindMetas initialKeys = do
             zonkedLeft <- zonkType (tfiiLeft info)
             generalizeMetasOfKinds [] DeclarationKindMetas (typeKindArguments zonkedLeft)
           else pure []
-      tyVars <- mapM defaultTyVarKinds (tfiiTyVars info <> kindArgumentVariables)
+      tyVars <- mapM defaultTyVarKinds (tfiiTyVars info <> dependentVariables <> kindArgumentVariables)
       -- A kind meta-variable can stand in a type position of a side. The
       -- synonym @type Arity (ty :: k) = Arity' k@ uses its kind variable as
       -- a type, and its expansion in @F x = Proxy (Arity x)@ gives @Arity'

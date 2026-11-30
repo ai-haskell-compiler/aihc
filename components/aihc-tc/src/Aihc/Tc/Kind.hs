@@ -1707,7 +1707,21 @@ bindKindMetaAt :: Maybe SourceSpan -> Unique -> TcType -> TcM ()
 bindKindMetaAt sp u kind
   | kind == TcMetaTv u = pure ()
   | occursInKind u kind = emitError sp (KindMismatch (KMeta u) kind)
-  | otherwise = writeMetaTv u kind
+  | otherwise = do
+      -- A meta variable of a variable kind, as the @a0 :: k0@ that a bare
+      -- @SWrappedSing \@k0 \@a0@ gets, has a kind that only its solution
+      -- gives. The two kinds unify, as in GHC. Only a kind that is a
+      -- variable or an open meta variable takes part. Other kind metas
+      -- keep their present rules.
+      metaKind <- readMetaTvKind u >>= zonkKind
+      writeMetaTv u kind
+      let variableKind = case metaKind of
+            TcTyVar {} -> True
+            TcMetaTv {} -> True
+            _ -> False
+      when variableKind $ do
+        actualKind <- tcTypeKind kind >>= zonkKind
+        unifyKindsAt sp metaKind actualKind
 
 -- | Zonk a kind, giving back the kind itself when nothing in it changes.
 --
