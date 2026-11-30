@@ -57,7 +57,7 @@ import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeSynonymInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (normalizeFamilyPred, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( BuiltinCon (..),
     ForallTelescope (..),
@@ -1706,7 +1706,14 @@ bindKindMeta = bindKindMetaAt Nothing
 bindKindMetaAt :: Maybe SourceSpan -> Unique -> TcType -> TcM ()
 bindKindMetaAt sp u kind
   | kind == TcMetaTv u = pure ()
-  | occursInKind u kind = emitError sp (KindMismatch (KMeta u) kind)
+  | occursInKind u kind = do
+      -- An occurrence only under a family application does not make the
+      -- equality insoluble, as in GHC: in @SndSigma (_ ':&: b) = b@ of
+      -- @singletons@, @a0 ~ FstSigma (_ ':&: b)@ with @b :: t @@ a0@
+      -- reduces to @a0 ~ a0@ once the kinds are known. The meta variable
+      -- stays open.
+      outside <- occursOutsideFamilies
+      when (outside u kind) (emitError sp (KindMismatch (KMeta u) kind))
   | otherwise = do
       -- A meta variable of a variable kind, as the @a0 :: k0@ that a bare
       -- @SWrappedSing \@k0 \@a0@ gets, has a kind that only its solution

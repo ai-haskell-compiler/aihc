@@ -1,0 +1,50 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, QuantifiedConstraints, StandaloneKindSignatures, TypeAbstractions, FlexibleContexts, UndecidableInstances, ScopedTypeVariables, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+  class C a where
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ a → ()
+    c :: a -> ()
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+              └─ type: k → Type
+  type ShowSing' :: k -> Constraint
+  class (forall (sing :: k -> Type). sing ~ Sing => C (sing z)) => ShowSing' (z :: k)
+  └─ class methods:
+  type ShowSing :: Type -> Constraint
+  class (forall (z :: k). ShowSing' z) => ShowSing (k :: Type)
+  └─ class methods:
+  f :: forall k (a :: k). ShowSing k => Sing a -> ()
+  f s = c s
+  │ │   └─ type: Sing a → (); type-args: Sing a; evidence: ((super[0]((super[0](given ShowSing k)) @a)) @Sing) (refl Sing)
+  │ └─ type: Sing a
+  └─ type: ∀ k a. (ShowSing k) ⇒ Sing a → ()
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- QuantifiedConstraints
+- StandaloneKindSignatures
+- TypeAbstractions
+- FlexibleContexts
+- UndecidableInstances
+- ScopedTypeVariables
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, QuantifiedConstraints, StandaloneKindSignatures, TypeAbstractions, FlexibleContexts, UndecidableInstances, ScopedTypeVariables, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type, Constraint)
+  class C a where
+    c :: a -> ()
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  type ShowSing' :: k -> Constraint
+  class (forall (sing :: k -> Type). sing ~ Sing => C (sing z)) => ShowSing' (z :: k)
+  type ShowSing :: Type -> Constraint
+  class (forall (z :: k). ShowSing' z) => ShowSing (k :: Type)
+  f :: forall k (a :: k). ShowSing k => Sing a -> ()
+  f s = c s
+reason: the head of a quantified superclass, an application of a variable, matches a constructor application
+status: pass
