@@ -1160,7 +1160,7 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
       -- A case that only evaluates a constructor application or a lambda
       -- evaluates nothing: it is a let of that value.
       | [Alt AltDefault [] [] rhs] <- alternatives,
-        isHeadNormal scrutinee,
+        isHeadNormal (spEnv env) scrutinee,
         maybe True (isLiftedBinder (spEnv env)) binder ->
           case binder of
             Nothing -> simplifyExpr env rhs
@@ -1610,15 +1610,37 @@ impliedSizeLimit = 60
 
 -- | Whether an expression is a constructor application or a lambda,
 -- under casts and type applications. Such an expression is a value, and
--- it is not a variable.
-isHeadNormal :: Expr -> Bool
-isHeadNormal expr =
+-- it is not a variable. A constructor application is a value only when
+-- 'constructorArgumentsReady' holds for its arguments.
+isHeadNormal :: TypeEnv -> Expr -> Bool
+isHeadNormal types expr =
   case fst (peelCasts expr) of
     ExLam {} -> True
     ExTyLam {} -> True
     core ->
       case collectSpine core of
-        (ExVar name, _ : _) -> isConstructorName name
+        (ExVar name, arguments@(_ : _)) -> isConstructorName name && constructorArgumentsReady types arguments
+        _ -> False
+
+-- | Whether building a constructor application evaluates nothing. A
+-- constructor builds an unlifted field at once, so a field that is a call,
+-- as the field of @I# (listLengthFrom xs 0#)@, runs when the application is
+-- built, and the call can fail. Thus each argument of an unlifted type must
+-- be an atom. A lifted argument only becomes a thunk. An argument whose type
+-- is not known counts as unlifted.
+constructorArgumentsReady :: TypeEnv -> [Arg] -> Bool
+constructorArgumentsReady types = all ready
+  where
+    ready argument =
+      case argument of
+        Left _ -> True
+        Right value -> isAtom value || maybe False (isLiftedType types) (exprType types value)
+    isAtom value =
+      case fst (peelCasts value) of
+        ExVar _ -> True
+        ExLit {} -> True
+        ExCoercion {} -> True
+        ExTyApp inner _ -> isAtom inner
         _ -> False
 
 -- | The constructor, the field types and the field names of a case that
@@ -2733,7 +2755,7 @@ isValue env expr =
     ExRec _ body -> isValue env body
     ExApp {} ->
       case collectSpine expr of
-        (ExVar name, _) -> isConstructorName name
+        (ExVar name, arguments) -> isConstructorName name && constructorArgumentsReady (spEnv env) arguments
         _ -> False
     _ -> False
 
@@ -5298,6 +5320,14 @@ caseOfKnown env scrutinee binder alternatives
 caseOfKnownConstructor :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe Expr)
 caseOfKnownConstructor env scrutinee binder alternatives = do
   known <- knownConstructor env scrutinee
+  -- The case built the application, and building it evaluates each
+  -- unlifted field that is not an atom, such as the call in @I#
+  -- (listLengthFrom xs 0#)@. A default alternative drops the fields, so
+  -- such a field keeps a strict let of its own. A field whose type is not
+  -- known keeps the case.
+  evaluations <- case known of
+    Just (_, _, _, fields) -> mapM evaluatedField fields
+    Nothing -> pure []
   pure $ do
     (binds, con, types, fields) <- known
     alternative <- List.find ((== AltData con) . altCon) alternatives <|> List.find ((== AltDefault) . altCon) alternatives
@@ -5338,8 +5368,11 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
             | otherwise -> Nothing
     case altCon alternative of
       AltDefault -> do
-        caseBinds <- caseBinderBind True fields
-        Just (foldr ExLet rhs (binds <> caseBinds))
+        evaluated <- sequence evaluations
+        let fieldLets = [Bind named field | (Just named, field) <- zip evaluated fields]
+            fieldValues = zipWith (\named field -> maybe field (ExVar . binderName) named) evaluated fields
+        caseBinds <- caseBinderBind True fieldValues
+        Just (foldr ExLet rhs (binds <> fieldLets <> caseBinds))
       _ -> do
         existentials <- existentialTypes (spEnv env) con types
         if length existentials /= length (altTypeBinders alternative) || length fields /= length (altBinders alternative)
@@ -5362,6 +5395,17 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
                 -- binder is the constructor applied to the field binders.
                 caseBinds <- caseBinderBind False (map (ExVar . binderName) fieldBinders)
                 Just (foldr ExLet body (binds <> fieldBinds <> caseBinds))
+
+  where
+    -- 'Nothing' when the type of a field that needs a let is not known.
+    -- Otherwise the binder of the let, or 'Nothing' inside for a field
+    -- that building the application does not evaluate.
+    evaluatedField field
+      | constructorArgumentsReady (spEnv env) [Right field] = pure (Just Nothing)
+      | Just ty <- exprType (spEnv env) field = do
+          name <- freshLocal (Name "field" SortValue (OriginLocal (Unique 0)))
+          pure (Just (Just (Binder name ty)))
+      | otherwise = pure Nothing
 
 -- | Whether a scrutinee names a top-level value, under casts and type
 -- arguments. Each use of such a value shares its fields.
