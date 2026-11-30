@@ -58,6 +58,7 @@ main =
     [ testCase "flips an automatic flag when its default branch cannot be satisfied" test_flipsFlagUnderConflict,
       testCase "turns off an automatic flag that needs a missing pkg-config module" test_pkgConfigFlag,
       testCase "rejects a version whose library is not buildable on the target" test_rejectsUnbuildableLibrary,
+      testCase "ignores the version range of a ghc-prim dependency" test_ignoresGhcPrimRange,
       testCase "backtracks to an older version when the newest conflicts" test_backtracksOnVersionConflict,
       testCase "backjumps past choices a failure does not blame" test_backjumpsPastIrrelevantChoices,
       testCase "learns a conflict once under a chain of dependents" test_learnsConflictUnderDependentChain,
@@ -401,6 +402,21 @@ test_rejectsUnbuildableLibrary = do
           ]
   solution <- expectSolution (solveWith packages (configFor ["root"]))
   assertEqual "chosen versions" [("aihc-base", "4.21.2.0"), ("root", "0.1"), ("store", "0.1")] (chosen solution)
+
+-- The ghc-bignum case: ghc-bignum-1.3 needs ghc-prim below 0.10, and
+-- aihc-prim is 0.13.0. Each ghc-prim dependency is a dependency on
+-- aihc-prim, whatever its range.
+test_ignoresGhcPrimRange :: Assertion
+test_ignoresGhcPrimRange = do
+  let packages =
+        universe
+          [ baseEntry,
+            ("aihc-prim", "0.13.0", False, core, cabalFile "aihc-prim" "0.13.0" [] []),
+            ("root", "0.1", False, local, cabalFile "root" "0.1" [] ["build-depends: base, ghc-prim >= 0.5.1.0 && < 0.10"])
+          ]
+      config = (configFor ["root"]) {configAliases = Map.fromList [(mkPackageName "base", mkPackageName "aihc-base"), (mkPackageName "ghc-prim", mkPackageName "aihc-prim")]}
+  solution <- expectSolution (solveWith packages config)
+  assertEqual "chosen versions" [("aihc-base", "4.21.2.0"), ("aihc-prim", "0.13.0"), ("root", "0.1")] (chosen solution)
 
 -- The process case: the root's automatic os-string flag defaults to off,
 -- its default branch pins filepath below 1.5, and directory needs 1.5 or
