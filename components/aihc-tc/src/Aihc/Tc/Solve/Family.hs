@@ -488,7 +488,7 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
                in Just (reduced, unmatched)
           | tfiiClosed equation,
             couldUnifyAll family patterns arguments,
-            couldUnifyAll family (kindPatterns equation) (pairedTargetKinds equation),
+            couldUnifyAll family (equationKindPatterns equation) (pairedTargetKinds equation),
             maybe True (and . zipWith (couldUnify family) argumentKinds) (traverse kindOf patterns) ->
               Nothing
         _ -> firstEquation family kindOf bareKindArguments openKindPositions targetKinds rest arguments viewedArguments argumentKinds extraArguments
@@ -496,14 +496,14 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
     -- The kind patterns of an equation, as the @\@k1 \@(k2 -> k3) \@r@ of
     -- @ApplyTyCon@, against the kind arguments of the target. A target
     -- without kind arguments gets its kinds from its arguments only.
-    kindPatterns equation =
+    equationKindPatterns equation =
       case tfiiLeft equation of
         TcTyConApp _ patterns _ | not (null targetKinds) -> patterns
         _ -> []
-    pairedTargetKinds equation = take (length (kindPatterns equation)) targetKinds
+    pairedTargetKinds equation = take (length (equationKindPatterns equation)) targetKinds
     matchTargetKinds equation
-      | null (kindPatterns equation) || length (kindPatterns equation) /= length targetKinds = Just Map.empty
-      | otherwise = matchTypes (kindPatterns equation) targetKinds
+      | null (equationKindPatterns equation) || length (equationKindPatterns equation) /= length targetKinds = Just Map.empty
+      | otherwise = matchTypes (equationKindPatterns equation) targetKinds
     fixesOpenKind equation =
       case tfiiLeft equation of
         TcTyConApp _ kindPatterns _ ->
