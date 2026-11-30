@@ -1254,7 +1254,18 @@ defaultGlobalKindMetas initialKeys = do
             Just (ForAll variables _ _) -> not (null variables)
             Nothing -> False
       when (polyKinds || hasKindVariables) (generalizeTyVarKinds (tfiiTyVars info))
-      tyVars <- mapM defaultTyVarKinds (tfiiTyVars info)
+      -- A kind argument of the left side can name a kind that no variable
+      -- kind names. In @type instance Apply (ApplyTyConAux2 f) x = TyCon (f
+      -- x)@ with @ApplyTyConAux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)@, only the
+      -- kind arguments of @ApplyTyConAux2@ name @r@. The equation binds it,
+      -- as GHC does, and does not default it.
+      kindArgumentVariables <-
+        if polyKinds || hasKindVariables
+          then do
+            zonkedLeft <- zonkType (tfiiLeft info)
+            generalizeMetasOfKinds [] DeclarationKindMetas (typeKindArguments zonkedLeft)
+          else pure []
+      tyVars <- mapM defaultTyVarKinds (tfiiTyVars info <> kindArgumentVariables)
       -- A kind meta-variable can stand in a type position of a side. The
       -- synonym @type Arity (ty :: k) = Arity' k@ uses its kind variable as
       -- a type, and its expansion in @F x = Proxy (Arity x)@ gives @Arity'
@@ -1315,6 +1326,15 @@ defaultGlobalKindMetas initialKeys = do
             tfiiLeft = left,
             tfiiRight = right
           }
+
+-- | The kind arguments of each constructor application in a type.
+typeKindArguments :: TcType -> [TcType]
+typeKindArguments ty =
+  case ty of
+    TcTyConApp _ kindArguments arguments -> kindArguments <> concatMap typeKindArguments arguments
+    TcAppTy function argument -> typeKindArguments function <> typeKindArguments argument
+    TcFunTy argument result -> typeKindArguments argument <> typeKindArguments result
+    _ -> []
 
 data TcDeclGroupResult = TcDeclGroupResult
   { tcGroupId :: !Int,
@@ -6079,7 +6099,10 @@ registerNewtypeConstructor origin newtypeDecl = do
 -- writes. The result also gives all parameters of the newtype.
 alignNewtypeConstructor :: [TyVarId] -> [TyVarId] -> TcBindingResult -> TcM (TcBindingResult, [TyVarId])
 alignNewtypeConstructor implicitTyVars writtenTyVars result = do
-  maybeBinder <- lookupTermKey (tbKey result)
+  -- The renaming below does not enter a meta variable. A kind argument of
+  -- a field, as the @k@ of @Sing \@k a@, can still be a solved meta
+  -- variable. Thus the binder is zonked first.
+  maybeBinder <- lookupTermKey (tbKey result) >>= traverse zonkBinder
   case maybeBinder of
     Just (TcIdBinder (Scheme inferred specified predicates body) closedness)
       | (_, resultType) <- splitFunctionType body,
@@ -6118,24 +6141,37 @@ alignNewtypeConstructor implicitTyVars writtenTyVars result = do
               pure (result {tbType = zonkedType}, headTyVars)
     _ -> pure (result, unnamedHeadTyVars)
   where
+    zonkBinder binder = case binder of
+      TcIdBinder (Scheme inferred specified predicates body) closedness -> do
+        predicates' <- mapM zonkPred predicates
+        body' <- zonkType body
+        pure (TcIdBinder (Scheme inferred specified predicates' body') closedness)
+      _ -> pure binder
     unnamedHeadTyVars = writtenTyVars <> implicitTyVars
     asTyVar argument = case argument of
       TcTyVar tyVar -> Just tyVar
       _ -> Nothing
     -- The variables of the constructor kind at the positions of variables of
     -- the header kind.
+    -- A variable also pairs the variables of its kind. In @SWrapSing ::
+    -- forall k (a :: k) (ws :: WrappedSing a)@, only the kind of @a@ names
+    -- @k@, and a kind argument of a field can name it too.
     matchKindVariables constructorKind headKind =
       case (constructorKind, headKind) of
-        (TcTyVar constructorTyVar, TcTyVar headTyVar) -> [(constructorTyVar, headTyVar)]
-        (TcTyCon left leftArguments, TcTyCon right rightArguments)
+        (TcTyVar constructorTyVar, TcTyVar headTyVar) ->
+          (constructorTyVar, headTyVar) : matchKindVariables (tvKind constructorTyVar) (tvKind headTyVar)
+        (TcTyConApp left leftKinds leftArguments, TcTyConApp right rightKinds rightArguments)
           | left == right,
             length leftArguments == length rightArguments ->
-              concat (zipWith matchKindVariables leftArguments rightArguments)
+              concat (zipWith matchKindVariables (pairedLeft leftKinds rightKinds) (pairedRight leftKinds rightKinds))
+                <> concat (zipWith matchKindVariables leftArguments rightArguments)
         (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
           matchKindVariables leftArgument rightArgument <> matchKindVariables leftResult rightResult
         (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
           matchKindVariables leftFunction rightFunction <> matchKindVariables leftArgument rightArgument
         _ -> []
+    pairedLeft leftKinds rightKinds = map fst (pairedKindArguments leftKinds rightKinds)
+    pairedRight leftKinds rightKinds = map snd (pairedKindArguments leftKinds rightKinds)
 
 -- | The source span of a newtype's constructor, if the parser gave one.
 newtypeConstructorSpan :: NewtypeDecl -> Maybe SourceSpan

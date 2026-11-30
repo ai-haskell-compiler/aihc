@@ -1,0 +1,60 @@
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  -- No visible argument of F gives r.
+  type F :: (k1 -> k2) -> (k1 ~> r)
+  type family F @k1 @k2 @r :: (k1 -> k2) -> (k1 ~> r)
+  data Proxy (a :: k) = Proxy
+  g :: forall k (f :: k -> Type) (t :: k). Proxy (Apply (F f) t) -> ()
+  g _ = ()
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tTyFun ($parameter : sType) ($parameter{1} : sType) :: sType {}
+
+  pub type 1.s~> (a : sType) (b : sType) :: sType =
+    tTyFun a b → sType
+
+  pub type 1.tApply (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) (x : k1) :: k2 @N @N @N @N {}
+
+  pub type 1.tF (k1 : sType) (k2 : sType) (r : sType) :: (k1 → k2) → tTyFun k1 r → sType @N @N @N {}
+
+  pub type 1.tProxy (k : sType) (a : k) :: sType {
+    pub 1.cProxy :: ∀(k : sType) (a : k). tProxy k a
+  }
+
+  pub val 1.vg :: ∀(k0 : sType) (k : sType) (f : k → sType) (t : k). tProxy k0 (tApply k k0 (tF k sType k0 f) t) → tUnit
+    = Λ(k0 : sType) (k : sType) (f : k → sType) (t : k). λ(unused x : tProxy k0 (tApply k k0 (tF k sType k0 f) t)).
+      c()
+status: pass
+reason: The type checker keeps the kind arguments of a type family application whose visible arguments do not give them. FC reads the result kind r of F from them.

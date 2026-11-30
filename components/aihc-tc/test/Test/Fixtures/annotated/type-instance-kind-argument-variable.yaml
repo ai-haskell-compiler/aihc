@@ -1,0 +1,53 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+              └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  type TyCon :: (k1 -> k2) -> r
+  data family TyCon :: (k1 -> k2) -> r
+              └─ type: (k1 → k2) → r
+  type Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+  data Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+       └─ type: (k1 → k2 → k3) → TyFun k1 r → Type
+  -- Only the kind arguments of Aux2 name r. The equation binds r.
+  type instance Apply (Aux2 f) x = TyCon (f x)
+  data Proxy (a :: k) = Proxy
+       │                └─ type: ∀ k a. Proxy a
+       └─ type: k → Type
+  g :: forall k1 k2 k3 (f :: k1 -> k2 -> k3) (t :: k1). Proxy (Apply (Aux2 f :: k1 ~> (k2 ~> k3)) t) -> Proxy (TyCon (f t) :: k2 ~> k3)
+  g x = x
+  │ └─ type: Proxy (Apply (Aux2 f) t)
+  └─ type: ∀ k1 k2 k3 f t. Proxy (Apply (Aux2 f) t) → Proxy (TyCon (f t))
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type TyCon :: (k1 -> k2) -> r
+  data family TyCon :: (k1 -> k2) -> r
+  type Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+  data Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+  -- Only the kind arguments of Aux2 name r. The equation binds r.
+  type instance Apply (Aux2 f) x = TyCon (f x)
+  data Proxy (a :: k) = Proxy
+  g :: forall k1 k2 k3 (f :: k1 -> k2 -> k3) (t :: k1). Proxy (Apply (Aux2 f :: k1 ~> (k2 ~> k3)) t) -> Proxy (TyCon (f t) :: k2 ~> k3)
+  g x = x
+reason: a type instance binds a kind variable that only a kind argument of its left side names
+status: pass

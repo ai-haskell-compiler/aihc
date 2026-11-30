@@ -1182,14 +1182,15 @@ kindedTyConUse info = do
       -- thus each application of this use keeps the kind arguments (see
       -- 'mkAppTy').
       --
-      -- Only a data type, a newtype, or a data family keeps them now. A
-      -- type synonym family and a promoted data constructor still get
-      -- their kinds from the place of the use. Their equations and their
-      -- matching read the bare kinded form. See
-      -- @docs/design/tc-kind-arguments.md@.
+      -- A data type, a newtype, a data family, or a type synonym family
+      -- keeps them. A type family needs them for a kind that only its
+      -- result kind gives, as the @r@ of @ApplyTyCon \@k1 \@k2 \@r f@ in
+      -- @singletons@. Equation matching reads them (see 'firstEquation').
+      -- A promoted data constructor still gets its kinds from the place of
+      -- the use. See @docs/design/tc-kind-arguments.md@.
       keeps =
         not (null kindArguments)
-          && tciFlavor info `elem` [DataTyCon, NewtypeTyCon, DataFamilyTyCon]
+          && tciFlavor info `elem` [DataTyCon, NewtypeTyCon, DataFamilyTyCon, TypeFamilyTyCon]
           && tyConNamespace (tciTyCon info) == ResolutionNamespaceType
           && hasResultOnlyKindVariable (tciKindScheme info) (tciArity info)
       tyCon = setTyConKeepsKindArguments keeps (tciTyCon info)

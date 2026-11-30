@@ -47,7 +47,7 @@ annotated:
   newtype SWrappedSing :: forall k (a :: k). WrappedSing a -> Type where
           └─ type: WrappedSing a → Type
     SWrapSing :: forall k (a :: k) (ws :: WrappedSing a). Sing a -> SWrappedSing ws
-    └─ type: ∀ k k a ws. Sing a → SWrappedSing ws
+    └─ type: ∀ k a ws. Sing a → SWrappedSing ws
   type instance Sing @(WrappedSing a) = SWrappedSing
   data TyFun :: Type -> Type -> Type
        └─ type: Type → Type → Type
