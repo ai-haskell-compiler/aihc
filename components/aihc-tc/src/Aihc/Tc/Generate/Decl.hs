@@ -173,7 +173,7 @@ import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
 import qualified Aihc.Tc.Zonk as Zonk
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, foldM_, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.Char (isAlpha, isAlphaNum, isSpace, ord)
