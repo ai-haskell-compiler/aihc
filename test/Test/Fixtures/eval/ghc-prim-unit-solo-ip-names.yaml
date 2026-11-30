@@ -1,0 +1,29 @@
+extensions:
+- AllowAmbiguousTypes
+- DataKinds
+- MagicHash
+- TypeApplications
+- UnboxedTuples
+modules:
+- |
+  module Test where
+  import GHC.Classes (IP (..))
+  import GHC.Types (Solo#, Unit#)
+  data Flag = Off | On
+  unsolo :: Solo# Flag -> Flag
+  unsolo (# x #) = x
+  ununit :: Unit# -> Flag
+  ununit (# #) = Off
+  given :: IP "flag" Flag => Flag
+  given = ip @"flag"
+  result = case ununit (# #) of
+    Off -> unsolo (# On #)
+    On -> Off
+expression: result
+output: |
+  On
+status: pass
+reason: GHC.Types exports Unit# and Solo#, and GHC.Classes exports IP and ip, as GHC does.
+
+evaluators:
+- grin

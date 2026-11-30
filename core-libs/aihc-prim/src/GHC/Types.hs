@@ -105,6 +105,8 @@ module GHC.Types
     Sum62# (..),
     Sum63# (..),
     Tuple0# (..),
+    Unit#,
+    Solo#,
     Tuple1# (..),
     Tuple2# (..),
     Tuple3# (..),
@@ -318,6 +320,11 @@ data Tuple0# = (# #)
 
 type Tuple1# :: TYPE r1 -> TYPE ('TupleRep '[r1])
 data Tuple1# (a1 :: TYPE r1) = (# a1 #)
+
+-- | GHC gives the unboxed 0-tuple and 1-tuple types these names.
+type Unit# = Tuple0#
+
+type Solo# = Tuple1#
 
 type Tuple2# :: TYPE r1 -> TYPE r2 -> TYPE ('TupleRep '[r1, r2])
 data Tuple2# (a1 :: TYPE r1) (a2 :: TYPE r2) = (# a1, a2 #)

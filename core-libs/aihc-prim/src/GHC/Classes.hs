@@ -1,5 +1,8 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE FunctionalDependencies #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# LANGUAGE UndecidableSuperClasses #-}
@@ -70,6 +73,7 @@ module GHC.Classes
     CTuple63,
     CTuple64,
     Eq (..),
+    IP (..),
     Ord (..),
     (&&),
     (||),
@@ -77,7 +81,13 @@ module GHC.Classes
   )
 where
 
-import GHC.Types (Bool (..), Constraint, Ordering (..))
+import GHC.Types (Bool (..), Constraint, Ordering (..), Symbol)
+
+-- | The class that GHC uses for the implicit parameter @?x :: a@.
+-- The type checker of aihc does not use this class for @?x@.
+-- Template Haskell code can refer to the names @IP@ and @ip@.
+class IP (x :: Symbol) a | x -> a where
+  ip :: a
 
 -- | The empty constraint tuple: what @()@ means at kind @Constraint@,
 -- as opposed to the unit type @()@ at kind @Type@. A type family whose
