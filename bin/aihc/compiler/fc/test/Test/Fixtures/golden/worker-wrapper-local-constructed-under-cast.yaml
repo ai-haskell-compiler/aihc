@@ -1,0 +1,131 @@
+---
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (run, both) where
+
+  import GHC.Prim ((+#), (==#))
+  import GHC.Types (Bool (..), Int (..))
+
+  data Pair = Pair Bool Int
+
+  -- The worker returns the fields in an unboxed pair, which this value
+  -- declares.
+  both :: Int -> (# Int, Int #)
+  both n = (# n, n #)
+
+  newtype Step = Step (Int -> Pair)
+
+  -- 'check' is not recursive, and 'go' is. Both show their last lambda
+  -- under the cast of the newtype. A tail of 'go' is a call of 'check',
+  -- a recursive call, the constructor, or the binder of a case on the
+  -- constructor.
+  run :: [Int] -> Int -> Bool
+  run xs start =
+    let check x = Step (\s -> case s of
+          I# a -> case x of
+            I# b -> case a ==# b of
+              1# -> Pair True (I# (a +# 1#))
+              _ -> Pair False s)
+        go ys = Step (\s -> case ys of
+          [] -> Pair True s
+          [y] -> case check y of
+            Step f -> f s
+          y : rest -> case (case check y of Step f -> f s) of
+            r@(Pair ok next) -> case ok of
+              True -> case go rest of
+                Step f -> f next
+              False -> r)
+     in case (case go xs of Step f -> f start) of
+          Pair ok _ -> ok
+passes:
+- worker-wrapper:
+    local
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    ==# = 2.v==# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tPair :: sType {
+    pub 1.cPair :: tBool → tInt → tPair
+  }
+
+  type 1.tStep :: sType {}
+
+  axiom 1.$ax$Step : tStep ~R tInt → tPair
+
+  pub val 1.vboth :: FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt)
+    = λ(x : tInt).
+      cTuple2# @sLiftedRep @sLiftedRep @tInt @tInt x x
+
+  pub val 1.vrun :: t[] tInt → tInt → tBool
+    = λ(x : t[] tInt) (y : tInt).
+      let $wcheck : FUN @cIntRep @sLiftedRep tInt# (FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tBool tInt)) =
+        λ(x{1} : tInt#) (s : tInt).
+          let! cI# (a : tInt#) = s;
+          case prim ==# a x{1} of {
+            1#cIntRep →
+              cTuple2# @sLiftedRep @sLiftedRep @tBool @tInt cTrue (cI# (prim +# a lit (1#cIntRep) :: tInt#));
+            _ →
+              cTuple2# @sLiftedRep @sLiftedRep @tBool @tInt cFalse s
+          };
+      rec {
+        $wgo : t[] tInt → FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tBool tInt) =
+          λ(x{1} : t[] tInt) (s : tInt).
+            case x{1} of {
+              c[] →
+                cTuple2# @sLiftedRep @sLiftedRep @tBool @tInt cTrue s;
+              c: (y{1} : tInt) (_pat : t[] tInt) →
+                case _pat of {
+                  c[] →
+                    let! cI# (x{2} : tInt#) = y{1};
+                    $wcheck x{2} s;
+                  _ →
+                    let! cI# (x{2} : tInt#) = y{1};
+                    let! cTuple2# (field : tBool) (field{1} : tInt) = $wcheck x{2} s;
+                    case field of {
+                      cTrue →
+                        $wgo _pat field{1};
+                      cFalse →
+                        cTuple2# @sLiftedRep @sLiftedRep @tBool @tInt field field{1}
+                    }
+                }
+            }
+      } in
+      let! cTuple2# (field : tBool) (unused field{1} : tInt) = $wgo x y;
+      field
+status: pass
+reason: The local split gives a constructed result to a function whose last lambda stands under the cast of a newtype. 'check' is not recursive, and each tail is the constructor, thus it splits. Then a tail of 'go' that calls 'check' is a constructed tail, as the binder of a case on the constructor is. Thus 'go' splits too, and the two workers return an unboxed pair. No Pair is built.
