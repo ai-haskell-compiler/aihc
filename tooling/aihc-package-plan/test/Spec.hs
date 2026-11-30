@@ -57,6 +57,7 @@ main =
   defaultMain . testGroup "aihc-package-plan" $
     [ testCase "flips an automatic flag when its default branch cannot be satisfied" test_flipsFlagUnderConflict,
       testCase "turns off an automatic flag that needs a missing pkg-config module" test_pkgConfigFlag,
+      testCase "rejects a version whose library is not buildable on the target" test_rejectsUnbuildableLibrary,
       testCase "backtracks to an older version when the newest conflicts" test_backtracksOnVersionConflict,
       testCase "backjumps past choices a failure does not blame" test_backjumpsPastIrrelevantChoices,
       testCase "learns a conflict once under a chain of dependents" test_learnsConflictUnderDependentChain,
@@ -384,6 +385,22 @@ test_pkgConfigFlag = do
   assertEqual "the flag keeps its default" [] (flagsOf present "zlib")
   blocked <- expectSolution (solveWith (packages (Just "unknown-package")) (withModules []))
   assertEqual "the other branch cannot be satisfied" [("pkg-config", True)] (flagsOf blocked "zlib")
+
+-- The store case: store-0.2.1.2 has "buildable: False" on each
+-- architecture other than x86. A dependency on that version gives a library
+-- without modules. Thus the solver must select an older version whose
+-- library is buildable on the target.
+test_rejectsUnbuildableLibrary :: Assertion
+test_rejectsUnbuildableLibrary = do
+  let packages =
+        universe
+          [ baseEntry,
+            ("root", "0.1", False, local, cabalFile "root" "0.1" [] ["build-depends: base, store"]),
+            ("store", "0.1", False, hackage, cabalFile "store" "0.1" [] ["build-depends: base"]),
+            ("store", "0.2", False, hackage, cabalFile "store" "0.2" [] ["build-depends: base", "if arch(x86_64)", "  buildable: False"])
+          ]
+  solution <- expectSolution (solveWith packages (configFor ["root"]))
+  assertEqual "chosen versions" [("aihc-base", "4.21.2.0"), ("root", "0.1"), ("store", "0.1")] (chosen solution)
 
 -- The process case: the root's automatic os-string flag defaults to off,
 -- its default branch pins filepath below 1.5, and directory needs 1.5 or

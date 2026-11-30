@@ -132,7 +132,7 @@ import Data.List (intercalate, nub, sortOn)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -375,6 +375,9 @@ data Kind
     KindDependency !PackageName !VersionRange !Bool
   | -- | A version of a package has a searchable flag.
     KindFlag !PackageName !FlagName
+  | -- | The library of a version of a package is not buildable on the
+    -- target, with the flags of the terms.
+    KindUnbuildable !PackageName
   | KindDerived !IncompatId !IncompatId
   deriving (Eq, Show)
 
@@ -996,11 +999,26 @@ expandPackage inputs config name version = do
       self = (VarPackage name, Positive (Set.singleton version))
   forM_ (setupSearched setup) $ \flag ->
     addIncompat (Incompat (Map.fromList [self, (VarFlag name flag, Negative flagVersions)]) (KindFlag name flag))
+  let assignments = sequence [[(flag, False), (flag, True)] | flag <- setupSearched setup]
+  -- A different package uses the library of a package that is not a root.
+  -- Thus the version is not possible when that library is not buildable on
+  -- the target. Cabal also rejects such a version. Without this, the plan
+  -- has a library without modules, and an import of its modules fails.
+  when (isNothing root) $
+    forM_ assignments $ \flags ->
+      case unbuildableLibraries (configPlatform config) (completeFlags setup flags) (demandedSubLibraries config name) gpd of
+        [] -> pure ()
+        _ ->
+          void $
+            addIncompat
+              ( Incompat
+                  (Map.fromList (self : [(VarFlag name flag, Positive (Set.singleton (flagVersion value))) | (flag, value) <- flags]))
+                  (KindUnbuildable name)
+              )
   -- The dependencies under every assignment of the searched flags, grouped
   -- by dependency and range. A flag that no assignment of the group
   -- depends on is left out of its terms.
-  let assignments = sequence [[(flag, False), (flag, True)] | flag <- setupSearched setup]
-      grouped =
+  let grouped =
         Map.fromListWith
           (\(range, new) (_, old) -> (range, old <> new))
           [ ((dependency, showVersionRange range), (range, [Map.fromList flags]))
@@ -1205,6 +1223,7 @@ explain proof =
         KindConstraint dependency range -> "a constraint needs " <> dependencyText dependency range
         KindDependency dependency range unknown -> dependentsText inc <> " needs " <> dependencyText dependency range <> noneSuffix inc dependency unknown
         KindFlag _ flag -> dependentsText inc <> " has the automatic flag " <> unFlagName flag
+        KindUnbuildable _ -> dependentsText inc <> " has a library that is not buildable on the target"
         KindDerived _ _ -> describe proof inc
 
     dependencyText dependency range
@@ -1413,6 +1432,22 @@ contributingBuildInfos (os, arch) flags demanded root gpd =
   where
     evalCond = conditionEvaluatorIn (BuildContext os arch flags demanded) gpd
     merged = collectMergedBuildInfo evalCond
+
+-- | The libraries of a package that a different package uses, and that are
+-- not buildable under one flag assignment. These are the main library and
+-- the sub-libraries that the set gives. 'Nothing' is the main library.
+unbuildableLibraries :: (OS, Arch) -> FlagAssignment -> Set Text -> Package -> [Maybe Text]
+unbuildableLibraries (os, arch) flags demanded gpd =
+  [ library
+  | Component (Library libraryName) tree <- packageComponents gpd,
+    let library = case libraryName of
+          MainLibrary -> Nothing
+          NamedLibrary named -> Just named,
+    maybe True (`Set.member` demanded) library,
+    not (isBuildable (collectMergedBuildInfo evalCond tree))
+  ]
+  where
+    evalCond = conditionEvaluatorIn (BuildContext os arch flags demanded) gpd
 
 -- | The packages a candidate needs under one flag assignment, after
 -- aliasing, each with the intersection of the ranges the components
