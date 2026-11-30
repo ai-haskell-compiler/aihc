@@ -1,0 +1,35 @@
+annotated:
+- |-
+  {-# LANGUAGE PatternSynonyms, ViewPatterns, RankNTypes #-}
+  module Test where
+  newtype F = F (forall a. a -> a)
+          │   └─ type: (∀ a. a → a) → F
+          └─ type: Type
+  unF :: F -> (forall a. a -> a)
+  unF (F f) = f
+  │    │ │    └─ type: a → a; type-args: a
+  │    │ └─ type: ∀ a. a → a
+  │    └─ type: F
+  └─ type: ∀ a. F → a → a
+  pattern Q :: (forall a. a -> a) -> F
+  pattern Q g <- (unF -> g)
+  │               │││      └─ type: ∀ v0. v0 → v0
+  │               └─ type: ∀ v0. F → v0 → v0
+  │               └─ type: F
+  │               └─ type: F → v0 → v0; type-args: v0
+  └─ type: (∀ a. a → a) → F
+extensions:
+- PatternSynonyms
+- ViewPatterns
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE PatternSynonyms, ViewPatterns, RankNTypes #-}
+  module Test where
+  newtype F = F (forall a. a -> a)
+  unF :: F -> (forall a. a -> a)
+  unF (F f) = f
+  pattern Q :: (forall a. a -> a) -> F
+  pattern Q g <- (unF -> g)
+reason: a view pattern gives a pattern synonym argument its higher-rank type
+status: pass

@@ -3863,7 +3863,10 @@ tcPatSynRecordSelectors sigs package moduleName' nameSpan layout args pat argBin
           pure ([], [])
       | otherwise = do
           let key = GlobalTerm package moduleName' field
-              scheme = specifiedScheme (patSynLayoutUniversals layout) (patSynLayoutRequired layout) (TcFunTy (patSynLayoutResultType layout) argType)
+              -- A field with a polytype, as @appP :: F -> (forall a. a ->
+              -- a)@, gets its foralls in front, as a signature does.
+              (floatedTyVars, floatedPredicates, selectorBody) = floatResultQuantifiers (TcFunTy (patSynLayoutResultType layout) argType)
+              scheme = specifiedScheme (patSynLayoutUniversals layout <> floatedTyVars) (patSynLayoutRequired layout <> floatedPredicates) selectorBody
           sig <- case Map.lookup key sigs of
             Just userSig -> pure userSig
             Nothing -> do

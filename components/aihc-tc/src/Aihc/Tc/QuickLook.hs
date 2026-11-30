@@ -14,6 +14,7 @@
 module Aihc.Tc.QuickLook
   ( quickLookUnify,
     metaVariables,
+    predicateMetaVariables,
   )
 where
 

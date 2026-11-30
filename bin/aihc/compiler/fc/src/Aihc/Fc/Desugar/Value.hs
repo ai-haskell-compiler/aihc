@@ -2389,16 +2389,37 @@ desugarViewPattern resultType fallback argument arguments argumentTypes (match, 
   -- bind, which the row has collected. Its type does too: a view function
   -- that is only such a variable, as @f@ in @g f (f -> x)@, has the type of
   -- that local.
-  (function, innerType) <-
+  (applied, innerType) <-
     withLocals (matchLocalBinders locals) $
-      (,) <$> desugarExpr viewFunction <*> viewPatternResultType viewFunction
+      desugarViewApplication viewFunction argument
   viewBinder <- freshPatternBinder inner innerType
   extra <- patternMatchBindings viewPattern argument ty
   let match' = match {Syn.matchPats = inner : drop 1 (Syn.matchPats match)}
   body <-
     shareFailure resultType failure $ \shared ->
       desugarMatchArguments resultType shared (viewBinder : arguments) (innerType : restTypes) [(match', locals <> matchBinderLocals extra)]
-  pure (ExLet (Bind viewBinder (ExApp function (ExVar (binderName argument)))) body)
+  pure (ExLet (Bind viewBinder applied) body)
+
+-- | Apply a checked view function to its argument, and give the type of
+-- the result. The type checker can quantify the result of the view over
+-- the type variables that only the result mentions. Then the view
+-- function has a type abstraction, and the application goes under it:
+-- @/\a. unF \@a x@ has the type @forall a. a -> a@.
+desugarViewApplication :: Syn.Expr -> Binder -> ValueM (Expr, TcType)
+desugarViewApplication viewFunction argument =
+  case viewFunction of
+    Syn.ETc (Syn.ExprAbs abstraction) inner
+      | variables@(_ : _) <- tcAbsTypeBinders abstraction,
+        null (tcAbsEvidenceBinders abstraction) -> do
+          (function, result) <-
+            withTypeVariables variables $
+              (,) <$> desugarExpr inner <*> viewPatternResultType inner
+          typeBinders <- convertTypeBinders variables
+          pure (foldr ExTyLam (ExApp function (ExVar (binderName argument))) typeBinders, foldr TcForAllTy result variables)
+    _ -> do
+      function <- desugarExpr viewFunction
+      result <- viewPatternResultType viewFunction
+      pure (ExApp function (ExVar (binderName argument)), result)
 
 -- | Read the result type of the checked view function.
 viewPatternResultType :: Syn.Expr -> ValueM TcType
@@ -5882,11 +5903,10 @@ desugarExpandedPatternWithFailure resultType binder ty pattern' success failure 
       locals <- binderEntry name binder ty
       withLocals locals (desugarPatternWithFailure resultType binder ty inner success failure)
     Syn.PView viewFunction inner -> do
-      function <- desugarExpr viewFunction
-      innerType <- viewPatternResultType viewFunction
+      (applied, innerType) <- desugarViewApplication viewFunction binder
       viewBinder <- freshPatternBinder inner innerType
       body <- desugarPatternWithFailure resultType viewBinder innerType inner success failure
-      pure (ExLet (Bind viewBinder (ExApp function (ExVar (binderName binder)))) body)
+      pure (ExLet (Bind viewBinder applied) body)
     _ -> do
       -- The wrappers above are peeled off, so the pattern can have lost
       -- its checked type. A list pattern needs it for its synthesized

@@ -1,0 +1,27 @@
+extensions:
+  - PatternSynonyms
+  - RankNTypes
+  - ViewPatterns
+modules:
+  - |
+    {-# LANGUAGE PatternSynonyms, RankNTypes, ViewPatterns #-}
+    module Test where
+    import Prelude
+    newtype F = F (forall a. a -> a)
+    unF :: F -> (forall a. a -> a)
+    unF (F f) = f
+    pattern Q :: (forall a. a -> a) -> F
+    pattern Q {appQ} <- (unF -> appQ)
+      where Q g = F g
+    viaSynonym :: F -> (Bool, Char)
+    viaSynonym (Q g) = (g True, g 'c')
+    viaView :: F -> (Bool, Char)
+    viaView (unF -> g) = (g False, g 'd')
+    result :: Bool
+    result = viaSynonym (Q id) == (True, 'c') && viaView (F id) == (False, 'd') && appQ (Q id) 'e' == 'e'
+output: |
+  True
+expression: |
+  result
+status: pass
+reason: A view pattern gives a variable the polytype of the view result, as the argument of a pattern synonym with a higher-rank type needs. The record field selector has the polytype too.
