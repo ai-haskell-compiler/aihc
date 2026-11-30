@@ -1360,19 +1360,22 @@ withPatternScope patCheck action =
 -- | Whether a pattern can fail to match. A variable, a wildcard, a lazy
 -- pattern, and a tuple of such patterns cannot fail. A constructor pattern
 -- cannot fail when its type has one constructor and its fields cannot
--- fail. A pattern synonym, a list, a literal, and an unboxed sum can fail.
--- A @do@ bind with a pattern that can fail calls @fail@ in its default
--- alternative.
-patternCanFail :: Pattern -> TcM Bool
-patternCanFail pat =
+-- fail. A pattern synonym cannot fail when a @COMPLETE@ pragma names it
+-- alone for the scrutinee type and its fields cannot fail, as in GHC.
+-- Other pattern synonyms, a list, a literal, and an unboxed sum
+-- can fail. A @do@ bind with a pattern that can fail calls @fail@ in its
+-- default alternative. The scrutinee type is known only for the outer
+-- pattern.
+patternCanFail :: Maybe TcType -> Pattern -> TcM Bool
+patternCanFail scrutineeType pat =
   case pat of
-    PAnn _ inner -> patternCanFail inner
-    PTc _ inner -> patternCanFail inner
-    PParen inner -> patternCanFail inner
-    PAs _ inner -> patternCanFail inner
-    PStrict inner -> patternCanFail inner
-    PTypeSig inner _ -> patternCanFail inner
-    PView _ inner -> patternCanFail inner
+    PAnn _ inner -> patternCanFail scrutineeType inner
+    PTc _ inner -> patternCanFail scrutineeType inner
+    PParen inner -> patternCanFail scrutineeType inner
+    PAs _ inner -> patternCanFail scrutineeType inner
+    PStrict inner -> patternCanFail scrutineeType inner
+    PTypeSig inner _ -> patternCanFail scrutineeType inner
+    PView _ inner -> patternCanFail Nothing inner
     PVar {} -> pure False
     PWildcard -> pure False
     PIrrefutable {} -> pure False
@@ -1387,7 +1390,7 @@ patternCanFail pat =
   where
     anyCanFail [] = pure False
     anyCanFail (item : items) = do
-      itemCanFail <- patternCanFail item
+      itemCanFail <- patternCanFail Nothing item
       if itemCanFail then pure True else anyCanFail items
 
     constructorCanFail conSyntax subPats = do
@@ -1395,9 +1398,12 @@ patternCanFail pat =
       mBinder <- lookupResolvedTerm (patternNameText conSyntax) target
       mPatSyn <- lookupPatSynTarget target
       case mBinder of
+        _
+          | Just info <- mPatSyn -> do
+              complete <- patSynIsComplete info
+              if complete then anyCanFail subPats else pure True
         Just (TcIdBinder (Scheme _ _ _ conTy) _)
-          | Nothing <- mPatSyn,
-            TcTyCon tyCon _ <- functionResultType conTy -> do
+          | TcTyCon tyCon _ <- functionResultType conTy -> do
               mDataType <- lookupDataType tyCon
               case mDataType of
                 Just info -> siblingsCanFail (dtiConstructors info) subPats
@@ -1422,6 +1428,17 @@ patternCanFail pat =
       case constructors of
         [_] -> anyCanFail subPats
         _ -> pure True
+
+    -- A pragma without a type fits each scrutinee. A pragma with a type
+    -- fits a scrutinee of that type.
+    patSynIsComplete info = do
+      scrutinee <- traverse zonkType scrutineeType
+      let fits typeKey =
+            case (typeKey, scrutinee) of
+              (Nothing, _) -> True
+              (Just key, Just (TcTyCon tyCon _)) -> key == EntityGlobal (tyConKey tyCon)
+              _ -> False
+      pure (any fits (psiCompleteAt info))
 
     functionResultType ty =
       case ty of

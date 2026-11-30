@@ -2760,7 +2760,7 @@ inferResolvedDoBind end expected ambient method resolution failMethod pat action
     case failMethod of
       Nothing -> pure Nothing
       Just (failName, failResolution) -> do
-        canFail <- patternCanFail pat
+        canFail <- patternCanFail (Just itemTy) pat
         if canFail
           then do
             messageTy <- stringType

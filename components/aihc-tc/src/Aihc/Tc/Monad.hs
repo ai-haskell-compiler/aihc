@@ -95,6 +95,8 @@ module Aihc.Tc.Monad
     addDataType,
     addPatSyn,
     addDeclaredRecordPatSyn,
+    addDeclaredCompletePatSyn,
+    declaredCompletePatSyn,
     declaredRecordPatSynOwners,
     recordPatSynHeads,
     getPatSyns,
@@ -636,6 +638,10 @@ data TcState = TcState
     -- a record update needs to expand: the labels give it a field order,
     -- and the expansion checks against the pattern synonym itself.
     tcsDeclaredRecordPatSyns :: !(Map Entity RecordHead),
+    -- | The @COMPLETE@ pragmas of the component that name one pattern
+    -- synonym alone, by the key of the pattern synonym. Each item is the
+    -- type that the pragma gives, if it gives one.
+    tcsDeclaredCompletePatSyns :: !(Map Entity [Maybe Entity]),
     -- | The checked calling convention of each foreign import in scope.
     tcsForeignImports :: !(Map Entity TcForeignImportInfo),
     -- | Kind meta-variables a generalization left open on purpose.
@@ -674,6 +680,7 @@ initTcState =
       tcsDataTypes = Map.empty,
       tcsPatSyns = Map.empty,
       tcsDeclaredRecordPatSyns = Map.empty,
+      tcsDeclaredCompletePatSyns = Map.empty,
       tcsClasses = Map.empty,
       tcsInstances = emptyInstanceEnv,
       tcsDataFamilyInstances = Map.empty,
@@ -1188,6 +1195,19 @@ addDeclaredRecordPatSyn :: Entity -> RecordHead -> TcM ()
 addDeclaredRecordPatSyn key head' =
   lift $ modify' $ \state ->
     state {tcsDeclaredRecordPatSyns = Map.insert key head' (tcsDeclaredRecordPatSyns state)}
+
+-- | Register a @COMPLETE@ pragma of the component that names one pattern
+-- synonym alone, before the pattern synonym is checked.
+addDeclaredCompletePatSyn :: Entity -> Maybe Entity -> TcM ()
+addDeclaredCompletePatSyn key typeKey =
+  lift $ modify' $ \state ->
+    state {tcsDeclaredCompletePatSyns = Map.insertWith (<>) key [typeKey] (tcsDeclaredCompletePatSyns state)}
+
+-- | The types of the @COMPLETE@ pragmas of the component that name this
+-- pattern synonym alone.
+declaredCompletePatSyn :: Entity -> TcM [Maybe Entity]
+declaredCompletePatSyn key =
+  lift $ gets (Map.findWithDefault [] key . tcsDeclaredCompletePatSyns)
 
 -- | The keys of the declared record pattern synonyms that own the given
 -- field labels. Dependency analysis uses them: a record update that names

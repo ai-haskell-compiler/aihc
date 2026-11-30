@@ -291,6 +291,7 @@ instance FromResolved R.Decl where
       R.DeclDataFamilyInst x1 -> DeclDataFamilyInst (fromResolved x1)
       R.DeclPragma x1 -> DeclPragma (fromResolved x1)
       R.DeclRules x1 -> DeclRules (fromResolved x1)
+      R.DeclComplete x1 x2 -> DeclComplete (fromResolved x1) (fromResolved x2)
 
 instance FromResolved R.RuleDecl where
   type ToTc R.RuleDecl = RuleDecl
