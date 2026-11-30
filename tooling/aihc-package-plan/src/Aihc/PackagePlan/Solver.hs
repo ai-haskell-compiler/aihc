@@ -1459,7 +1459,7 @@ candidateDependencies platform aliases flags demanded root gpd =
     simplifyVersionRange
     ( Map.fromListWith
         intersectVersionRanges
-        [ (resolved, range)
+        [ (resolved, if name == ghcPrim then anyVersion else range)
         | build <- contributingBuildInfos platform flags demanded root gpd,
           Dependency packageName range _ <- dependencies build,
           let name = mkPackageName (T.unpack packageName)
@@ -1469,6 +1469,10 @@ candidateDependencies platform aliases flags demanded root gpd =
     )
   where
     self = fromMaybe (packageNameOf gpd) (Map.lookup (packageNameOf gpd) aliases)
+    -- Each dependency on ghc-prim is a dependency on aihc-prim, whatever
+    -- the range. The bounds on ghc-prim follow the GHC releases, and aihc
+    -- has one ghc-prim for each of them.
+    ghcPrim = mkPackageName "ghc-prim"
 
 -- | The sub-libraries of other packages that a candidate depends on under
 -- one flag assignment, after aliasing.
