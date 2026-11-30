@@ -299,7 +299,7 @@ planPackages request = do
   (solution, solved) <- solveWithLock request inputs config localDirectories
   when (requestCheckBuildTools request) $
     checkBuildTools request inputs config solution
-  plans <- buildPlans request inputs (installDependencies config) solution
+  plans <- buildPlans request inputs (installDependencies config (Set.fromList (map fst roots))) solution
   when (solved && any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solution
   pure
@@ -323,9 +323,12 @@ planPackages request = do
     -- lock is correct for each command. The installation must not build
     -- the dependencies of components that the command does not select.
     -- Thus the plan of a whole package has only the dependencies of the
-    -- selected components.
-    installDependencies config name assignment gpd
-      | Set.member name (requestWholePackages request) =
+    -- selected components. Only a root has selected components. A whole
+    -- package that is a dependency of a root gives its library, and the
+    -- solver planned only the dependencies of that library.
+    installDependencies config rootNames name assignment gpd
+      | Set.member name rootNames,
+        Set.member name (requestWholePackages request) =
           Map.keys
             ( candidateDependencies
                 (configPlatform config)
