@@ -42,7 +42,7 @@ import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring)
 import Aihc.Tc.Wiring (TcWiring (..))
-import Aihc.Tc.Zonk (zonkPred, zonkType)
+import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, foldM_, guard, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Control.Monad.Trans.Class (lift)
@@ -192,8 +192,16 @@ solveNormalizedDict visited givens ct
       case ctPred ct of
         ClassPred className args -> do
           args' <- mapM (reduceTypeFamilies <=< zonkType) args
-          givens' <- mapM zonkGivenPred givens
-          solveClassCached className args' givens'
+          kinds <- getKinds
+          case implicitParamClassPred kinds className args' of
+            -- A wanted @IP "x" a@, as from @ip \@"x"@, is the implicit
+            -- parameter @?x :: a@. Its evidence is the value of the
+            -- parameter.
+            Just implicitParam ->
+              solveNormalizedDict visited givens ct {ctPred = implicitParam}
+            Nothing -> do
+              givens' <- mapM zonkGivenPred givens
+              solveClassCached className args' givens'
         IrredPred constraint -> do
           -- A stuck constraint says nothing until its families reduce. Once
           -- they do it is an ordinary constraint -- a class, an equality, or
@@ -2068,4 +2076,4 @@ typeableKindMetadata variables kind =
 -- irreducible when the class variable @q@ is a meta variable; once @q@ is
 -- @Eq@, the given has to compare equal to the wanted @Eq b@.
 zonkGivenPred :: Pred -> TcM Pred
-zonkGivenPred = zonkPred >=> reclassifyIrreduciblePred
+zonkGivenPred = zonkPred >=> reclassifyIrreduciblePred >=> zonkImplicitParamPred

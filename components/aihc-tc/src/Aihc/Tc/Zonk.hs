@@ -6,6 +6,7 @@
 module Aihc.Tc.Zonk
   ( zonkType,
     zonkPred,
+    zonkImplicitParamPred,
     defaultTypeKinds,
     defaultTypeSchemeKinds,
     defaultTyConKindScheme,
@@ -27,6 +28,19 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.IntMap.Strict qualified as IntMap
 import Data.Text qualified as T
+
+-- | Zonk the arguments of a class constraint @IP n a@, and give the
+-- implicit parameter @?n :: a@ when @n@ is a literal name. A
+-- substitution, such as the one of @bindIP \@"x"@, can make this name a
+-- literal. Other predicates do not change.
+zonkImplicitParamPred :: Pred -> TcM Pred
+zonkImplicitParamPred predicate = do
+  kinds <- getKinds
+  case predicate of
+    ClassPred tyCon arguments
+      | isImplicitParamClass kinds tyCon ->
+          classPredOrImplicitParam kinds tyCon <$> mapM zonkType arguments
+    _ -> pure predicate
 
 -- | Zonk a type: chase meta-variable solutions to their final values.
 --

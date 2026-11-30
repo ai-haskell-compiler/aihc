@@ -83,9 +83,9 @@ where
 
 import GHC.Types (Bool (..), Constraint, Ordering (..), Symbol)
 
--- | The class that GHC uses for the implicit parameter @?x :: a@.
--- The type checker of aihc does not use this class for @?x@.
--- Template Haskell code can refer to the names @IP@ and @ip@.
+-- | The class of the implicit parameter @?x :: a@, which is the
+-- constraint @IP "x" a@. The dictionary is the value of the parameter,
+-- as for a newtype class in GHC. Do not write instances of this class.
 class IP (x :: Symbol) a | x -> a where
   ip :: a
 

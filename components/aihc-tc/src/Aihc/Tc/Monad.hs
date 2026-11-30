@@ -206,11 +206,13 @@ import Data.IntSet qualified as IntSet
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
 
 -- | The type checker monad.
 --
@@ -439,13 +441,14 @@ listTyConOfWiring = do
 
 -- | The constraint type for one implicit parameter, such as @?x :: Int@.
 --
--- Each parameter name gets its own type constructor of kind @Type -> Constraint@.
+-- This type is @IP "x" Int@, as in GHC. The name keeps its @?@ prefix.
 implicitParamType :: Text -> TcType -> TcM TcType
 implicitParamType name payload = do
   wiring <- getWiring
   kinds <- getKinds
-  tyCon <- mkWiredTyCon (tcWiringImplicitParamTyCon wiring name) (KFun (typeKind kinds) (constraintKind kinds))
-  pure (TcTyCon tyCon [payload])
+  let symbolKind = TcTyCon (kindsSymbolTyCon kinds) []
+  tyCon <- mkWiredTyCon (tcWiringImplicitParamClass wiring) (KFun symbolKind (KFun (typeKind kinds) (constraintKind kinds)))
+  pure (TcTyCon tyCon [TcTyLit (TyLitSymbol (fromMaybe name (T.stripPrefix "?" name))), payload])
 
 -- | Register the kind of a type constructor whose identity is already
 -- known, such as one that comes from the wiring tables. An identity that

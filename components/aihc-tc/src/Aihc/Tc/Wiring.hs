@@ -94,9 +94,9 @@ data TcWiring = TcWiring
     -- | The representational equality class @Coercible@.
     tcWiringCoercibleTyCon :: TyCon,
     tcWiringWithDictTyCon :: TyCon,
-    -- | The constraint constructor of one implicit parameter, such as
-    -- @?x :: Int@. Each parameter name gets its own constructor.
-    tcWiringImplicitParamTyCon :: Text -> TyCon,
+    -- | The class @GHC.Classes.IP@. The implicit parameter @?x :: Int@ is
+    -- the constraint @IP "x" Int@, as in GHC.
+    tcWiringImplicitParamClass :: TyCon,
     -- | An unlifted primitive type of one name, such as @Int#@. A foreign
     -- declaration marshals through these.
     tcWiringPrimitiveTyCon :: Text -> TyCon,
@@ -141,6 +141,7 @@ mkTcKinds wiring =
     { kindsTyCon = tcWiringKindTyCon wiring,
       kindsDataCon = tcWiringKindDataCon wiring,
       kindsEqualityTyCon = tcWiringEqualityTyCon wiring,
+      kindsImplicitParamClass = tcWiringImplicitParamClass wiring,
       kindsConstraintTupleTyCon = tcWiringConstraintTupleTyCon wiring,
       kindsBoxedTupleTyCon = tcWiringBoxedTupleTyCon wiring,
       kindsArrowTyCon = tcWiringArrowTyCon wiring,

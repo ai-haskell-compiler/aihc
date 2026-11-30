@@ -102,8 +102,7 @@ primTcWiring prim =
       tcWiringEqualityTyCon = types ResolutionNamespaceType "~" 2,
       tcWiringCoercibleTyCon = types ResolutionNamespaceType "Coercible" 2,
       tcWiringWithDictTyCon = tyCon ResolutionNamespaceType "GHC.Magic.Dict" "WithDict" 2,
-      tcWiringImplicitParamTyCon = \name ->
-        tyCon ResolutionNamespaceType "GHC.Classes" name 1,
+      tcWiringImplicitParamClass = tyCon ResolutionNamespaceType "GHC.Classes" "IP" 2,
       tcWiringPrimitiveTyCon = \name ->
         tyCon ResolutionNamespaceType "GHC.Prim" name 0,
       tcWiringPrimitiveTerm = (prim,"GHC.Prim",),

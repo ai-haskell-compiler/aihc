@@ -369,9 +369,10 @@ convertTypeWithExpectedKind env expectedKind ty =
     -- A kind is also a type argument: @Proxy \@(Type -> Constraint)@. A
     -- constraint erases to 'Type' there, as it does in 'convertKind'.
     KConstraint -> Right (typeSynonym (cePrimPackage env))
-    -- The constraint type of an implicit parameter is the type of its value.
-    TcTyCon tyCon [payload]
-      | Tc.isImplicitParamTyConName (Tc.tyConName tyCon) -> convertType env payload
+    -- The constraint type @IP x a@ of an implicit parameter is the type
+    -- of its value, as in GHC, where @IP@ is a newtype class.
+    TcTyCon tyCon [_, payload]
+      | Tc.isImplicitParamClass (ceKinds env) tyCon -> convertType env payload
     TcTyCon tyCon [left, right]
       | Tc.isEqualityTyCon (ceKinds env) tyCon -> convertPred env (EqPred left right)
     -- The type checker kept the kind arguments of this application,
@@ -452,6 +453,12 @@ convertTyLit literal =
 convertPred :: ConvertEnv -> Pred -> Either String Type
 convertPred env predicate =
   case predicate of
+    -- The dictionary of @IP x a@ is the value of the implicit parameter.
+    -- An @IP@ dictionary with a name that is not a literal has this
+    -- representation too, so a function of type @IP x a => r@ is a
+    -- function of type @a -> r@, as in GHC.
+    ClassPred tyCon [_, payload]
+      | Tc.isImplicitParamClass (ceKinds env) tyCon -> convertType env payload
     ClassPred tyCon arguments -> do
       kindArguments <- invisibleKindArgs env tyCon arguments Nothing
       argumentKinds <- visibleArgumentKinds env tyCon arguments Nothing
