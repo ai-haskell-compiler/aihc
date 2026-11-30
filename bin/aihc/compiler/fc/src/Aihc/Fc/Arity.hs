@@ -929,65 +929,105 @@ occurrenceViolations env arities candidates rejected self parameter body =
       Inner -> False
     -- Whether each path applies the binder at most once, and every use
     -- applies it, with the parameters that such a use gives the binder to.
-    appliedOnce needed position binder inner =
-      let Occ count applied asked = occurrences needed position binder inner (Occ Zero True Set.empty)
+    appliedOnce = appliedOnceWith True
+    -- With 'False', a let in the walk does not ask whether its own binder
+    -- is applied once. This keeps the walk of nested lets from growing
+    -- with the depth of the nesting.
+    appliedOnceWith deep needed position binder inner =
+      let Occ count applied asked = occurrences deep (Map.singleton binder needed) position inner (Occ Zero True Set.empty)
        in (count <= One && applied, asked)
-    -- The occurrences of the binder, added to the count, the flag and the
-    -- parameters in hand. The count of a part that a case alternative or a
-    -- lambda bounds starts from zero, so that the part can set it.
-    occurrences needed position binder expr acc@(Occ countIn appliedIn askedIn) =
+    -- The occurrences of the targets, added to the count, the flag and the
+    -- parameters in hand. Each target has the number of arguments that a
+    -- use must give it outside a result tail. The count of a part that a
+    -- case alternative or a lambda bounds starts from zero, so that the
+    -- part can set it.
+    occurrences deep targets position expr acc@(Occ countIn appliedIn askedIn) =
       case spine expr of
         (ExVar name, arguments)
-          | name == binder ->
-              let Occ count applied asked = occurrencesAll needed binder (rights arguments) acc
+          | Just needed <- Map.lookup name targets ->
+              let Occ count applied asked = occurrencesAll deep targets (rights arguments) acc
                   -- A use in a result tail gives the binder to a caller
                   -- that applies the result at most once.
                   used = valueCount arguments >= needed || isResultTail position
                in Occ (addCount One count) (applied && used) asked
         (ExVar name, arguments) -> List.foldl' (\current (index, argument) -> given name (valueCount arguments) index argument current) acc (zip [0 ..] (rights arguments))
-        (function, arguments@(_ : _)) -> occurrencesAll needed binder (rights arguments) (occurrences needed Inner binder function acc)
+        (function, arguments@(_ : _)) -> occurrencesAll deep targets (rights arguments) (occurrences deep targets Inner function acc)
         _ -> case expr of
-          ExLet bind inner
-            | binderName (bindBinder bind) == binder -> occurrences needed Inner binder (bindRhs bind) acc
-            | Just (joinBody', over) <- joinBody (binderName (bindBinder bind)) (bindRhs bind) inner ->
-                occurrences needed position binder inner (occurrences needed (if over then Applied else position) binder joinBody' acc)
-            | otherwise -> occurrences needed position binder inner (occurrences needed Inner binder (bindRhs bind) acc)
-          ExRec binds inner
-            | any ((== binder) . binderName . bindBinder) binds -> acc
-            | otherwise ->
-                let Occ count applied asked = occurrencesAll needed binder (map bindRhs binds) (Occ Zero True askedIn)
-                 in occurrences needed position binder inner (Occ (addCount countIn (if count == Zero then Zero else Many)) (appliedIn && applied) asked)
-          ExCase scrutinee caseBinder alternatives
-            | any ((== binder) . binderName) caseBinder -> occurrences needed Inner binder scrutinee acc
-            | otherwise ->
-                let Occ count0 applied0 asked0 = occurrences needed Inner binder scrutinee acc
-                    branch (Occ best appliedAll asked) alternative =
-                      let Occ count applied asked' = occurrences needed position binder (altRhs alternative) (Occ Zero True asked)
-                       in Occ (max best count) (appliedAll && applied) asked'
-                    Occ count1 applied1 asked1 = List.foldl' branch (Occ Zero True asked0) [alternative | alternative <- NE.toList alternatives, binder `notElem` map binderName (altBinders alternative)]
-                 in Occ (addCount count0 count1) (applied0 && applied1) asked1
-          ExCast inner _ -> occurrences needed position binder inner acc
-          ExTyLam _ inner -> occurrences needed position binder inner acc
-          ExLam lambda inner
-            | binderName lambda == binder -> acc
-            | otherwise ->
-                let Occ count applied asked = occurrences needed Inner binder inner (Occ Zero True askedIn)
-                 in Occ (addCount countIn (if isResultTail position || count == Zero then count else Many)) (appliedIn && applied) asked
-          ExAbsurd scrutinee _ -> occurrences needed Inner binder scrutinee acc
-          ExForeignCall _ _ arguments -> occurrencesAll needed binder arguments acc
+          ExLet bind inner ->
+            let binder = binderName (bindBinder bind)
+                rhs = bindRhs bind
+                visible = Map.delete binder targets
+             in case joinBody binder rhs inner of
+                  Just (joinBody', over) ->
+                    occurrences deep visible position inner (occurrences deep targets (if over then Applied else position) joinBody' acc)
+                  Nothing
+                    -- A value that the body applies at most once gives
+                    -- each closure of a tail of its right side to one
+                    -- application, as in 'walk'.
+                    | not deep || Map.member binder targets || not (mentionsTargets [rhs]) -> occurrences deep visible position inner (occurrences deep targets Inner rhs acc)
+                    | (True, asked) <- appliedOnceWith False 1 position binder inner ->
+                        let Occ count applied asked' = occurrences deep targets Applied rhs acc
+                         in occurrences deep visible position inner (Occ count applied (Set.union asked asked'))
+                    | otherwise -> occurrences deep visible position inner (occurrences deep targets Inner rhs acc)
+          ExRec binds inner ->
+            let visible = List.foldl' (flip (Map.delete . binderName . bindBinder)) targets binds
+                Occ count applied asked = occurrencesAll deep visible (map bindRhs binds) (Occ Zero True askedIn)
+             in if count == Zero
+                  then occurrences deep visible position inner (Occ countIn (appliedIn && applied) asked)
+                  else case linearGroup deep visible binds askedIn of
+                    Just (members, asked') -> occurrences deep (Map.union visible members) position inner (Occ countIn appliedIn asked')
+                    Nothing -> occurrences deep visible position inner (Occ (addCount countIn Many) (appliedIn && applied) asked)
+          ExCase scrutinee caseBinder alternatives ->
+            let visible = maybe targets (\named -> Map.delete (binderName named) targets) caseBinder
+                Occ count0 applied0 asked0 = occurrences deep targets Inner scrutinee acc
+                branch (Occ best appliedAll asked) alternative =
+                  let Occ count applied asked' = occurrences deep (List.foldl' (flip (Map.delete . binderName)) visible (altBinders alternative)) position (altRhs alternative) (Occ Zero True asked)
+                   in Occ (max best count) (appliedAll && applied) asked'
+                Occ count1 applied1 asked1 = List.foldl' branch (Occ Zero True asked0) (NE.toList alternatives)
+             in Occ (addCount count0 count1) (applied0 && applied1) asked1
+          ExCast inner _ -> occurrences deep targets position inner acc
+          ExTyLam _ inner -> occurrences deep targets position inner acc
+          ExLam lambda inner ->
+            let Occ count applied asked = occurrences deep (Map.delete (binderName lambda) targets) Inner inner (Occ Zero True askedIn)
+             in Occ (addCount countIn (if isResultTail position || count == Zero then count else Many)) (appliedIn && applied) asked
+          ExAbsurd scrutinee _ -> occurrences deep targets Inner scrutinee acc
+          ExForeignCall _ _ arguments -> occurrencesAll deep targets arguments acc
           _ -> acc
       where
-        -- The binder itself as an argument of a call of a top-level
+        mentionsTargets = any (exprMentionsAny (Map.keysSet targets))
+        -- A target itself as an argument of a call of a top-level
         -- function with its manifest arguments is one use, when the
         -- function applies its parameter at most once.
         given function count index argument current@(Occ countNow appliedNow askedNow)
-          | needed == 1,
-            ExVar name <- uncast argument,
-            name == binder,
+          | ExVar name <- uncast argument,
+            Map.lookup name targets == Just 1,
             Just asked <- closureParameter function count index =
               Occ (addCount countNow One) (appliedNow && accepted asked) (Set.insert asked askedNow)
-          | otherwise = occurrences needed Inner binder argument current
-    occurrencesAll needed binder exprs acc = List.foldl' (flip (occurrences needed Inner binder)) acc exprs
+          | otherwise = occurrences deep targets Inner argument current
+    occurrencesAll deep targets exprs acc = List.foldl' (flip (occurrences deep targets Inner)) acc exprs
+    -- A recursive group of local functions with one-shot results, whose
+    -- right sides use the targets only in a chain. On each path of a right
+    -- side, the result closure applies at most one target or calls at most
+    -- one function of the group, and only in its tail:
+    --
+    -- > let rest = ... in rec { go = λx. let next = case .. of { 0 → go (x + 1); _ → rest } in λacc. next acc } in go 0
+    --
+    -- Then each application of a result of the group applies the targets
+    -- at most once, and each use of a function of the group in the body of
+    -- the group is a use of the targets. The result has the functions of
+    -- the group as new targets, with the parameters that the walk asks
+    -- about.
+    linearGroup deep targets binds askedIn
+      | all (isLocalCandidate env) binds,
+        all (accepted . localKey) binds =
+          let members = Map.fromList [(binderName (bindBinder bind), manifestArity env (bindRhs bind) + 1) | bind <- binds]
+              chained = Map.union targets members
+              check (Just asked) bind =
+                let Occ count applied asked' = occurrences deep chained (Tail (localKey bind)) (afterManifest (bindRhs bind)) (Occ Zero True asked)
+                 in if count <= One && applied then Just asked' else Nothing
+              check Nothing _ = Nothing
+           in (,) members <$> List.foldl' check (Just askedIn) binds
+      | otherwise = Nothing
     -- The parameter that a call of a top-level function with its manifest
     -- arguments gives a closure to.
     closureParameter function count index
@@ -1051,7 +1091,7 @@ occurrenceViolations env arities candidates rejected self parameter body =
 -- that the set does not accept, and the parameters the walk asks about.
 data Found = Found !(Set OneShotKey) !(Set OneShotKey)
 
--- | The occurrences of one binder so far: the count, whether every use
+-- | The occurrences of the targets so far: the count, whether every use
 -- applies it, and the parameters the walk asks about.
 data Occ = Occ !Count !Bool !(Set OneShotKey)
 
