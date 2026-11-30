@@ -398,6 +398,16 @@ jobs:
           path: archives
           merge-multiple: true
 
+      # The README links to releases/latest/download/aihc-TARGET.tar.gz.
+      # That link needs a file name without the version.
+      - name: Copy the binary archives to names without the version
+        run: |
+          set -euo pipefail
+          cd archives
+          for target in apple-arm64 linux-amd64; do
+            cp "aihc-$VERSION-$target.tar.gz" "aihc-$target.tar.gz"
+          done
+
       - name: Write the checksums
         run: |
           set -euo pipefail
