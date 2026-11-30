@@ -215,6 +215,8 @@ runFrontend options = do
             compileSplices = Nothing,
             compileNativeSplicePackages = [],
             compileNativeSplices = False,
+            compileSpliceOrigin = Nothing,
+            compileQuotePackageId = Nothing,
             compileProviderCache = Nothing
           }
   (_, totals) <-

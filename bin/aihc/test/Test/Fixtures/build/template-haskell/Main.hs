@@ -492,6 +492,13 @@ main = do
   print ($(lamE [tupP [varP (mkName "v")]] (tupE [[|v + 1|]])) (4 :: Int))
   -- A quote with pattern splices.
   print $(patternSplices True)
+  -- The package of a name of the program: from a name quote, from reify,
+  -- and from a quote of a different module of the program. A splice can
+  -- keep such a name in the code that it makes, as deriveLift does.
+  print $(do
+            TyConI (DataD _ _ _ _ [RecC constructor _] _) <- reify ''Size
+            InfixE (Just (VarE helper)) _ _ <- plusHelper 1
+            lift (map namePackage ['Size, constructor, helper]))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)

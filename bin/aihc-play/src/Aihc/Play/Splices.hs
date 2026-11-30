@@ -91,7 +91,7 @@ expandUserSplices session host package modu extensions
     scope = builtins package visible builtinFunctionModules
     ownModule = maybe "Main" (\header -> moduleHeadName header) (moduleHead modu)
     template = spliceRequestFor package ownModule modu extensions
-    prepared = prepareSplices scope visible unit (packageId package) (splicePackageId template) (moduleImports modu)
+    prepared = prepareSplices scope visible unit (moduleImports modu)
     request =
       template
         { spliceRequestSplices = preparedSplices prepared,

@@ -164,7 +164,7 @@ withQuoteImports modu
 -- gives the module with the resolutions that succeeded.
 resolveUserModule :: Session -> Module -> [Extension] -> ([Problem], [ResolvedModule])
 resolveUserModule session modu extensions =
-  case resolveUnitQuotes scope visible units of
+  case resolveUnitQuotes Nothing scope visible units of
     Right (ResolvedUnit result) -> ([], result)
     Left failure -> (map resolveProblem (failureErrors failure), failureModules failure)
   where
@@ -196,7 +196,7 @@ checkModules session package modules = do
   let units = modulesInPackage package modules
       visible = collectModuleExportsWithDeps (sessionExports session) units <> sessionExports session
       scope = builtins package visible builtinFunctionModules
-  resolved <- case resolveUnitQuotes scope visible units of
+  resolved <- case resolveUnitQuotes Nothing scope visible units of
     Left failure -> Left (map resolveProblem (failureErrors failure))
     Right (ResolvedUnit result) -> Right result
   let (checked, interface) = typecheckModulesWithInterface (primTcConfig (sessionPrim session)) (sessionInterface session) resolved

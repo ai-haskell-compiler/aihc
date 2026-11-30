@@ -138,7 +138,10 @@ spliceConfig :: SpliceSettings -> Maybe SpliceOrigin -> ModuleCompileConfig -> M
 spliceConfig settings origin config =
   config
     { compileSplices = Just (runSplicesFor settings origin),
-      compileNativeSplicePackages = settingsNativePackages settings
+      compileNativeSplicePackages = settingsNativePackages settings,
+      -- The quotes of the copies give the names the id of the original
+      -- package, as the splices of the original package see them.
+      compileSpliceOrigin = (\found -> (originSplicePackage found, originPackageId found)) <$> origin
     }
 
 -- | Prepare the splices of a request, and give a function that runs one
