@@ -346,7 +346,13 @@ reduceHead ty =
                   -- A meta variable stands for a variable of its kind here
                   -- too, but only its kind is used.
                   extraKindViews <- mapM metasAsVariables extraArguments
-                  case argumentKinds >>= \actualKinds -> firstEquation family kindOf bareKindArguments openKindPositions equations familyArguments viewedArguments actualKinds extraKindViews of
+                  -- An application that keeps its kind arguments gives the
+                  -- kinds that no argument gives, as the @r@ of @ApplyTyCon
+                  -- \@k1 \@k2 \@r f@.
+                  let targetKinds = case ty of
+                        TcTyConApp _ kindArguments _ -> kindArguments
+                        _ -> []
+                  case argumentKinds >>= \actualKinds -> firstEquation family kindOf bareKindArguments openKindPositions targetKinds equations familyArguments viewedArguments actualKinds extraKindViews of
                     Just (reduced, unmatched) -> do
                       instantiated <- instantiateUnmatched unmatched reduced
                       reduceTypeFamilies (foldl mkAppTy instantiated extraArguments)
@@ -454,19 +460,20 @@ familyEquations tyCon = sortOn (typeFamilyAxiomIndex . tfiiAxiomName) . Map.elem
 -- The viewed arguments are the arguments with each meta variable replaced
 -- by a variable of its kind. They give the kinds of the types that the
 -- equation variables match.
-firstEquation :: (TyCon -> Bool) -> (TcType -> Maybe TcType) -> (TyCon -> TcType -> Maybe [TcType]) -> [Int] -> [TypeFamilyInstanceInfo] -> [TcType] -> [TcType] -> [TcType] -> [TcType] -> Maybe (TcType, [TyVarId])
-firstEquation family kindOf bareKindArguments openKindPositions equations arguments viewedArguments argumentKinds extraArguments =
+firstEquation :: (TyCon -> Bool) -> (TcType -> Maybe TcType) -> (TyCon -> TcType -> Maybe [TcType]) -> [Int] -> [TcType] -> [TypeFamilyInstanceInfo] -> [TcType] -> [TcType] -> [TcType] -> [TcType] -> Maybe (TcType, [TyVarId])
+firstEquation family kindOf bareKindArguments openKindPositions targetKinds equations arguments viewedArguments argumentKinds extraArguments =
   case equations of
     [] -> Nothing
     equation : rest ->
       case equationArguments equation of
         Just _
           | fixesOpenKind equation ->
-              if tfiiClosed equation then Nothing else firstEquation family kindOf bareKindArguments openKindPositions rest arguments viewedArguments argumentKinds extraArguments
+              if tfiiClosed equation then Nothing else firstEquation family kindOf bareKindArguments openKindPositions targetKinds rest arguments viewedArguments argumentKinds extraArguments
         Just patterns
           | Just patternKinds <- traverse kindOf patterns,
             Just kindSubstitution <- matchTypes patternKinds argumentKinds,
-            Just substitution <- matchTypes patterns arguments,
+            Just targetKindSubstitution <- matchTargetKinds equation,
+            Just substitution <- (targetKindSubstitution <>) <$> matchTypes patterns arguments,
             Just variableSubstitution <- variableKinds equation (fromMaybe substitution (matchTypes patterns viewedArguments)),
             Just resultSubstitution <- matchResultKinds equation (substitution <> kindSubstitution <> variableSubstitution) ->
               let fullSubstitution = substitution <> kindSubstitution <> variableSubstitution <> resultSubstitution
@@ -481,10 +488,22 @@ firstEquation family kindOf bareKindArguments openKindPositions equations argume
                in Just (reduced, unmatched)
           | tfiiClosed equation,
             couldUnifyAll family patterns arguments,
+            couldUnifyAll family (kindPatterns equation) (pairedTargetKinds equation),
             maybe True (and . zipWith (couldUnify family) argumentKinds) (traverse kindOf patterns) ->
               Nothing
-        _ -> firstEquation family kindOf bareKindArguments openKindPositions rest arguments viewedArguments argumentKinds extraArguments
+        _ -> firstEquation family kindOf bareKindArguments openKindPositions targetKinds rest arguments viewedArguments argumentKinds extraArguments
   where
+    -- The kind patterns of an equation, as the @\@k1 \@(k2 -> k3) \@r@ of
+    -- @ApplyTyCon@, against the kind arguments of the target. A target
+    -- without kind arguments gets its kinds from its arguments only.
+    kindPatterns equation =
+      case tfiiLeft equation of
+        TcTyConApp _ patterns _ | not (null targetKinds) -> patterns
+        _ -> []
+    pairedTargetKinds equation = take (length (kindPatterns equation)) targetKinds
+    matchTargetKinds equation
+      | null (kindPatterns equation) || length (kindPatterns equation) /= length targetKinds = Just Map.empty
+      | otherwise = matchTypes (kindPatterns equation) targetKinds
     fixesOpenKind equation =
       case tfiiLeft equation of
         TcTyConApp _ kindPatterns _ ->

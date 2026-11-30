@@ -23,7 +23,7 @@ annotated:
   class C (a :: k) where
   └─ class methods: c ∷ ∀ k a. (C a) ⇒ Proxy a
     c :: Proxy a
-  g :: forall k (f :: k -> Type) (t :: k). (forall a. C (f a), (ApplyTyCon :: (k -> Type) -> (k ~> Type)) ~ Aux) => Proxy (Apply (ApplyTyCon f) t)
+  g :: forall k (f :: k -> Type) (t :: k). (forall a. C (f a), (ApplyTyCon :: (k -> Type) -> (k ~> Type)) ~ Aux) => Proxy (Apply (ApplyTyCon f :: k ~> Type) t)
   g = c
   │   └─ type: Proxy (Apply (ApplyTyCon f) t); type-args: Type, Apply (ApplyTyCon f) t; evidence: cast((given forall a. C f a) @t, sym (C Apply app (given ApplyTyCon ~ Aux) (refl f) refl t))
   └─ type: ∀ k f t. (∀ a. C (f a), ApplyTyCon ~ Aux) ⇒ Proxy (Apply (ApplyTyCon f) t)
@@ -53,7 +53,7 @@ modules:
   data Proxy (a :: k) = Proxy
   class C (a :: k) where
     c :: Proxy a
-  g :: forall k (f :: k -> Type) (t :: k). (forall a. C (f a), (ApplyTyCon :: (k -> Type) -> (k ~> Type)) ~ Aux) => Proxy (Apply (ApplyTyCon f) t)
+  g :: forall k (f :: k -> Type) (t :: k). (forall a. C (f a), (ApplyTyCon :: (k -> Type) -> (k ~> Type)) ~ Aux) => Proxy (Apply (ApplyTyCon f :: k ~> Type) t)
   g = c
 reason: a given equality with a bare kinded family on one side rewrites an application of that family in a class wanted
 status: pass

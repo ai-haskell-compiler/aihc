@@ -1,0 +1,65 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+              └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  type Aux1 :: (k1 -> k2) -> (k1 ~> k2)
+  data Aux1 :: (k1 -> k2) -> (k1 ~> k2)
+       └─ type: (k1 → k2) → TyFun k1 k2 → Type
+  type Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+  data Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+       └─ type: (k1 → k2 → k3) → TyFun k1 r → Type
+  type instance Apply (Aux1 f) x = f x
+  -- Only the kind arguments select the equation. The first equation is
+  -- apart from the kinds Type, Type, and Type.
+  type ApplyTyCon :: (k1 -> k2) -> (k1 ~> r)
+  type family ApplyTyCon @k1 @k2 @r :: (k1 -> k2) -> (k1 ~> r) where
+              └─ type: (k1 → k2) → TyFun k1 r → Type
+    ApplyTyCon @k1 @(k2 -> k3) @r = Aux2
+    ApplyTyCon @k1 @k2 @k2 = Aux1
+  data Proxy (a :: k) = Proxy
+       │                └─ type: ∀ k a. Proxy a
+       └─ type: k → Type
+  g :: forall (f :: Type -> Type) t. Proxy (Apply (ApplyTyCon f :: Type ~> Type) t) -> Proxy (f t)
+  g x = x
+  │ └─ type: Proxy (Apply (ApplyTyCon f) t)
+  └─ type: ∀ f t. Proxy (Apply (ApplyTyCon f) t) → Proxy (f t)
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type Aux1 :: (k1 -> k2) -> (k1 ~> k2)
+  data Aux1 :: (k1 -> k2) -> (k1 ~> k2)
+  type Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+  data Aux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)
+  type instance Apply (Aux1 f) x = f x
+  -- Only the kind arguments select the equation. The first equation is
+  -- apart from the kinds Type, Type, and Type.
+  type ApplyTyCon :: (k1 -> k2) -> (k1 ~> r)
+  type family ApplyTyCon @k1 @k2 @r :: (k1 -> k2) -> (k1 ~> r) where
+    ApplyTyCon @k1 @(k2 -> k3) @r = Aux2
+    ApplyTyCon @k1 @k2 @k2 = Aux1
+  data Proxy (a :: k) = Proxy
+  g :: forall (f :: Type -> Type) t. Proxy (Apply (ApplyTyCon f :: Type ~> Type) t) -> Proxy (f t)
+  g x = x
+reason: a closed family with no visible binder skips an equation whose kind patterns are apart from the kind arguments of the application
+status: pass
