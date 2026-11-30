@@ -1108,8 +1108,16 @@ typeKindWith kinds lookupKind = go
 
     matchKinds quantified argumentQuantified formal actual =
       case (formal, actual) of
+        -- A variable also binds the variables of its kind, from the kind
+        -- of the actual type: the @s@ of @(:&:) :: forall s t (fst :: s).
+        -- Sing fst -> ...@ is only in the kind of @fst@.
         (TcTyVar tyVar, _)
-          | tvUnique tyVar `elem` quantified -> Right (Map.singleton (tvUnique tyVar) actual)
+          | tvUnique tyVar `elem` quantified ->
+              Right . Map.insert (tvUnique tyVar) actual $
+                case go actual of
+                  Right actualKind
+                    | Right found <- matchKinds (filter (/= tvUnique tyVar) quantified) argumentQuantified (tvKind tyVar) actualKind -> found
+                  _ -> Map.empty
         (_, TcTyVar tyVar)
           | tvUnique tyVar `elem` argumentQuantified -> Right Map.empty
         (KTYPE formalRep, KTYPE actualRep) -> recur formalRep actualRep

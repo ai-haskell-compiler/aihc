@@ -592,15 +592,24 @@ tyConNameFc env tyCon
 
 -- | Invisible kind parameters that the type constructor quantifies before visible arguments.
 extraKindVars :: ConvertEnv -> TyCon -> [TyVarId] -> Either String [TyVarId]
-extraKindVars env tyCon visible = do
+extraKindVars env tyCon visible = extraKindVarsCovering env tyCon (length visible) visible
+
+-- | The invisible kind variables of a type constructor whose first visible
+-- arguments the count gives. A visible dependent binder, as the @s@ of
+-- @Sigma :: forall s -> (s ~> Type) -> Type@, is a visible argument when
+-- an argument is at its position. Otherwise, as for a bare @Sigma@ or the
+-- synonym @type Σ = Sigma@, it is an invisible kind argument.
+extraKindVarsCovering :: ConvertEnv -> TyCon -> Int -> [TyVarId] -> Either String [TyVarId]
+extraKindVarsCovering env tyCon count visible = do
   scheme <- kindScheme env tyCon
   let ForAll vars _ _ = scheme
-  let seen = map tvUnique visible
+      covered = [tvUnique binder | (position, binder) <- Tc.visibleDependentBinders scheme, position < count]
+      seen = map tvUnique visible <> covered
   pure (filter (\tyVar -> tvUnique tyVar `notElem` seen) vars)
 
 invisibleKindArgs :: ConvertEnv -> TyCon -> [TcType] -> Maybe TcType -> Either String [Type]
 invisibleKindArgs env tyCon arguments expectedKind = do
-  variables <- extraKindVars env tyCon []
+  variables <- extraKindVarsCovering env tyCon (length arguments) []
   mapM (kindVarToType env tyCon arguments expectedKind) variables
 
 -- | The type of one invisible kind argument. Inside the declaration of

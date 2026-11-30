@@ -989,12 +989,29 @@ generalizeDeclarationKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
 generalizeDeclarationKinds polyKindOrigins keys = do
   state <- lift get
   let constructors = Map.filter (\info -> tciFlavor info `elem` [DataTyCon, NewtypeTyCon, SynonymTyCon, ClassTyCon, TypeFamilyTyCon, DataFamilyTyCon] && (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
-  generalized <- traverse generalizeDataKindInfo constructors
+  generalizedKinds <- traverse generalizeDataKindInfo constructors
+  -- A class parameter that the kind of a later parameter names, as the @f@
+  -- and @x@ of @class ShowSingApply' (f :: a ~> Type) (x :: a) (z :: Apply f
+  -- x)@, is a variable of the generalized kind. It is a visible dependent
+  -- binder, not also a kind variable of the class.
+  let classes = tcsClasses state
+      classParams key = maybe [] ciTyVars (Map.lookup key classes)
+      markDependent key info =
+        case tciKindScheme info of
+          scheme@(Scheme inferred specified predicates body)
+            | tciFlavor info == ClassTyCon,
+              let variables = inferred <> specified
+                  dependent = [(position, param) | (position, param) <- zip [0 ..] (classParams key), tvUnique param `elem` map tvUnique variables],
+              not (null dependent),
+              null (visibleDependentBinders scheme) ->
+                info {tciKindScheme = Scheme inferred specified (predicates <> map (uncurry visibleDependentPred) dependent) body}
+          _ -> info
+      generalized = Map.mapWithKey markDependent generalizedKinds
   -- Only the classes among the generalized constructors change. A map
   -- over every class would read every imported class, and an imported
   -- interface can hold them as facts that decode on demand.
-  let updateClass constructor info = info {ciKindTyVars = case tciKindScheme constructor of ForAll variables _ _ -> variables}
-      updateClasses classes = Map.foldrWithKey (\key constructor -> Map.adjust (updateClass constructor) key) classes generalized
+  let updateClass constructor info = info {ciKindTyVars = case tciKindScheme constructor of ForAll variables _ _ -> filter ((`notElem` map tvUnique (ciTyVars info)) . tvUnique) variables}
+      updateClasses classes' = Map.foldrWithKey (\key constructor -> Map.adjust (updateClass constructor) key) classes' generalized
   lift $ modify' (\current -> current {tcsGlobalTyCons = generalized `Map.union` tcsGlobalTyCons current, tcsClasses = updateClasses (tcsClasses current)})
 
 generalizeDataKindInfo :: TyConInfo -> TcM TyConInfo
@@ -1266,23 +1283,34 @@ defaultGlobalKindMetas initialKeys = do
         if polyKinds || hasKindVariables
           then do
             binderKinds <- mapM (zonkKind . tvKind) (tfiiTyVars info)
-            fmap concat . forM (nub (concatMap collectMetaVars binderKinds)) $ \meta -> do
-              solved <- readMetaTv meta
-              metaKind <- readMetaTvKind meta >>= zonkKind
-              -- A runtime representation or a levity keeps its default.
-              -- Another open meta variable is a type of the equation, as
-              -- the @t0 :: s ~> Type@ of @FstSigma ((_ :: Sing fst) ':&:
-              -- _)@.
-              let representation = case metaKind of
-                    KRuntimeRep -> True
-                    KLevity -> True
-                    _ -> False
-              case solved of
-                Nothing | not representation -> do
-                  variable <- freshSkolemTvOfKind "a" metaKind
-                  writeMetaTv meta (TcTyVar variable)
-                  pure [variable]
-                _ -> pure []
+            -- The kind of a new variable can have an open meta variable
+            -- too, as the @s0@ of @a1 :: s0@ in @SndSigma (_ ':&: b) = b@.
+            -- Thus the kinds are searched again until no open meta is left.
+            let bindOpenMetas done pending =
+                  case pending of
+                    [] -> pure []
+                    meta : rest
+                      | meta `elem` done -> bindOpenMetas done rest
+                      | otherwise -> do
+                          solved <- readMetaTv meta
+                          metaKind <- readMetaTvKind meta >>= zonkKind
+                          -- A runtime representation or a levity keeps its
+                          -- default. Another open meta variable is a type of
+                          -- the equation, as the @t0 :: s ~> Type@ of
+                          -- @FstSigma ((_ :: Sing fst) ':&: _)@.
+                          let representation = case metaKind of
+                                KRuntimeRep -> True
+                                KLevity -> True
+                                _ -> False
+                          case solved of
+                            Nothing | not representation -> do
+                              kindVariables <- bindOpenMetas (meta : done) (collectMetaVars metaKind)
+                              metaKind' <- zonkKind metaKind
+                              variable <- freshSkolemTvOfKind "a" metaKind'
+                              writeMetaTv meta (TcTyVar variable)
+                              (kindVariables <>) . (variable :) <$> bindOpenMetas (meta : done) rest
+                            _ -> bindOpenMetas (meta : done) rest
+            bindOpenMetas [] (nub (concatMap collectMetaVars binderKinds))
           else pure []
       -- A kind argument of the left side can name a kind that no variable
       -- kind names. In @type instance Apply (ApplyTyConAux2 f) x = TyCon (f
@@ -1332,11 +1360,16 @@ defaultGlobalKindMetas initialKeys = do
                     let (parameters, result) = splitKindArrows (tyConArity (tciTyCon tyConInfo)) body
                         parameterVariables = map tvUnique (concatMap freeKindVariables parameters)
                         resultVariables = map tvUnique (freeKindVariables result)
+                        -- A visible dependent binder, as the @sig@ of
+                        -- @SndSigma :: forall s t. forall (sig :: Sigma s t)
+                        -- -> t @@ FstSigma sig@, is the visible argument.
+                        dependentVariables' = map (tvUnique . snd) (visibleDependentBinders (tciKindScheme tyConInfo))
                         candidates =
                           [ variable
                           | variable <- variables,
                             tvUnique variable `elem` resultVariables,
                             tvUnique variable `notElem` parameterVariables,
+                            tvUnique variable `notElem` dependentVariables',
                             tvUnique variable `notElem` bound
                           ]
                      in case familyEquationRightKindWith kinds kindEnv (closeKindVariables tyVars <> candidates) right of
@@ -6050,7 +6083,16 @@ registerDataConstructors origin dataDecl = do
       -- shares the @x@ of the declared kind.
       declaredResultKind <- case tciKindScheme info of
         ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars))
-        ForAll _ _ body -> snd . splitKindArrows (length writtenTyVars) <$> zonkKind body
+        -- The result kind can name a visible dependent binder. The written
+        -- parameter at its position stands for it.
+        scheme@(ForAll _ _ body) ->
+          let dependent =
+                Map.fromList
+                  [ (tvUnique binder, TcTyVar tyVar)
+                  | (position, binder) <- visibleDependentBinders scheme,
+                    tyVar <- take 1 (drop position writtenTyVars)
+                  ]
+           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> zonkKind body
       (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
       -- The constructors get the parameters that only the kind gives, so a
       -- GADT result such as @T Bool@ refines the index of @data T :: Type -> Type@.

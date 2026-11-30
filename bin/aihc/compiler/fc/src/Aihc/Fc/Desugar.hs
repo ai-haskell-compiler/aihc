@@ -89,13 +89,14 @@ import Aihc.Tc.Types
     tyConPackageId,
     typeKind,
     typeSchemeBody,
+    visibleDependentBinders,
+    visibleDependentPred,
     pattern BoxedRep,
     pattern KConstraint,
     pattern KFun,
     pattern KTYPE,
   )
 import Control.Applicative ((<|>))
-import Control.Monad (zipWithM)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -336,12 +337,30 @@ convertInstanceHeader env info = do
   pure (Name (iiDictName info) SortValue (OriginTop (PackageId package) moduleName'), converted)
 
 convertKindScheme :: ConvertEnv -> TypeScheme -> Either String Type
-convertKindScheme env (ForAll tyVars predicates body) = do
-  let bindersEnv = withTyVars tyVars env
-  binders <- mapM (tyVarBinder bindersEnv) tyVars
-  convertedPredicates <- mapM (convertPred bindersEnv) predicates
-  convertedBody <- convertKind bindersEnv body
+convertKindScheme env scheme@(ForAll tyVars predicates body) = do
+  -- A visible dependent binder takes its argument at its position, as a
+  -- binder of the kind there, and not as an arrow. Its mark is not
+  -- evidence.
+  let dependent = visibleDependentBinders scheme
+      dependentUniques = map (tvUnique . snd) dependent
+      marks = [visibleDependentPred position binder | (position, binder) <- dependent]
+      invisible = filter ((`notElem` dependentUniques) . tvUnique) tyVars
+      bindersEnv = withTyVars tyVars env
+  convertedPredicates <- mapM (convertPred bindersEnv) (filter (`notElem` marks) predicates)
+  binders <- mapM (tyVarBinder bindersEnv) invisible
+  convertedBody <- dependentKind bindersEnv dependent 0 body
   pure (foldr TyForAll (evidenceArrows bindersEnv body convertedPredicates convertedBody) binders)
+  where
+    dependentKind bindersEnv dependent position kind =
+      case (lookup position dependent, kind) of
+        (Just binder, KFun _ result) -> do
+          converted <- tyVarBinder bindersEnv binder
+          TyForAll converted <$> dependentKind bindersEnv dependent (position + 1) result
+        (Nothing, KFun argument result)
+          | not (null [() | (later, _) <- dependent, later > position]) -> do
+              argument' <- convertKind bindersEnv argument
+              funType bindersEnv argument' <$> dependentKind bindersEnv dependent (position + 1) result
+        _ -> convertKind bindersEnv kind
 
 convertTypeScheme :: ConvertEnv -> TypeScheme -> Either String Type
 convertTypeScheme env (ForAll tyVars predicates body) = do
@@ -873,8 +892,16 @@ convertEmptyFamily env paramNames roles info = do
         if length paramNames == length argKinds
           then paramNames
           else ["a" <> T.pack (show index) | index <- [1 .. length argKinds]]
-  kindBinders <- mapM (tyVarBinder bindersEnv) kindTyVars
-  argBinders <- zipWithM (kindBinder bindersEnv) names argKinds
+      -- A visible dependent binder is the argument at its position. The
+      -- later kinds name it.
+      dependent = visibleDependentBinders (tciKindScheme info)
+      dependentUniques = map (tvUnique . snd) dependent
+      argBinder (position, name, kind) =
+        case lookup position dependent of
+          Just binder -> tyVarBinder bindersEnv binder
+          Nothing -> kindBinder bindersEnv name kind
+  kindBinders <- mapM (tyVarBinder bindersEnv) (filter ((`notElem` dependentUniques) . tvUnique) kindTyVars)
+  argBinders <- mapM argBinder (zip3 [0 :: Int ..] names argKinds)
   result <- convertKind bindersEnv (dropKindParams (length argBinders) constructorKind)
   let binders = kindBinders <> argBinders
   pure
@@ -1222,12 +1249,19 @@ synonymResult env scheme params =
 
 synonymResultKind :: TypeScheme -> [TyVarId] -> TcType
 synonymResultKind scheme params =
-  dropParams (length params) (typeSchemeBody scheme)
+  dropDependent (length params) (dropParams (length params) (typeSchemeBody scheme))
   where
     dropParams remaining kind
       | remaining <= 0 = kind
     dropParams remaining (KFun _ result) = dropParams (remaining - 1) result
     dropParams _ kind = kind
+    -- A visible dependent binder that no parameter covers is a kind binder
+    -- of the synonym, as the @s@ of @type Σ = Sigma@. Its arrow goes.
+    dependentPositions = map fst (visibleDependentBinders scheme)
+    dropDependent position kind =
+      case kind of
+        KFun _ result | position `elem` dependentPositions -> dropDependent (position + 1) result
+        _ -> kind
 
 resolvedModuleOrigin :: Module -> (PackageId, Text)
 resolvedModuleOrigin checked =
