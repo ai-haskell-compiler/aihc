@@ -1,0 +1,241 @@
+extensions: [QuantifiedConstraints, FlexibleInstances, UndecidableInstances, UndecidableSuperClasses, FlexibleContexts, GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes]
+modules:
+- |
+  {-# LANGUAGE ScopedTypeVariables, QuantifiedConstraints, FlexibleInstances, UndecidableInstances, UndecidableSuperClasses, FlexibleContexts, GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes #-}
+  module Base where
+  import GHC.Types (Type, Constraint)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  infixr 0 ~>
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type Sigma :: forall s -> (s ~> Type) -> Type
+  data Sigma (s :: Type) :: (s ~> Type) -> Type where
+    (:&:) :: forall s t fst. Sing (fst :: s) -> Apply t fst -> Sigma s t
+  projSigma1 :: (forall (fst :: s). Sing fst -> r) -> Sigma s t -> r
+  projSigma1 f (a :&: _) = f a
+  type WrappedSing :: k -> Type
+  newtype WrappedSing :: forall k. k -> Type where
+    WrapSing :: forall k (a :: k). Sing a -> WrappedSing a
+  type SSigma :: Sigma s t -> Type
+  data SSigma :: forall s t. Sigma s t -> Type where
+    (:%&:) :: forall s t (fst :: s) (sfst :: Sing fst) (snd :: Apply t fst).
+              Sing ('WrapSing sfst) -> Sing snd -> SSigma (sfst ':&: snd :: Sigma s t)
+  type instance Sing @(Sigma s t) = SSigma
+  type FstSigma :: Sigma s t -> s
+  type family FstSigma (sig :: Sigma s t) :: s where
+    FstSigma ((_ :: Sing fst) ':&: _) = fst
+  type SndSigma :: forall s t. forall (sig :: Sigma s t) -> Apply t (FstSigma sig)
+  type family SndSigma (sig :: Sigma s t) :: Apply t (FstSigma sig) where
+    SndSigma (_ ':&: b) = b
+  type Σ :: forall s -> (s ~> Type) -> Type
+  type Σ = Sigma
+  class C a where
+    c :: a -> ()
+  type ShowSingApply :: (a ~> Type) -> Constraint
+  class    (forall (x :: a) (z :: Apply f x). ShowSingApply' f x z) => ShowSingApply (f :: a ~> Type)
+  instance (forall (x :: a) (z :: Apply f x). ShowSingApply' f x z) => ShowSingApply (f :: a ~> Type)
+  type ShowSingApply' :: forall a. forall (f :: a ~> Type) (x :: a) -> Apply f x -> Constraint
+  class    C (Sing z) => ShowSingApply' (f :: a ~> Type) (x :: a) (z :: Apply f x)
+  instance C (Sing z) => ShowSingApply' (f :: a ~> Type) (x :: a) (z :: Apply f x)
+  type ShowSing' :: k -> Constraint
+  class (forall (sing :: k -> Type). sing ~ Sing => C (sing z)) => ShowSing' (z :: k)
+  instance C (Sing z) => ShowSing' (z :: k)
+  type ShowSing :: Type -> Constraint
+  class (forall (z :: k). ShowSing' z) => ShowSing (k :: Type)
+  instance (forall (z :: k). ShowSing' z) => ShowSing (k :: Type)
+  type SWrappedSing :: forall k (a :: k). WrappedSing a -> Type
+  newtype SWrappedSing :: forall k (a :: k). WrappedSing a -> Type where
+    SWrapSing :: forall k (a :: k) (ws :: WrappedSing a). Sing a -> SWrappedSing ws
+  type instance Sing @(WrappedSing a) = SWrappedSing
+  instance ShowSing k => C (SWrappedSing (ws :: WrappedSing (a :: k))) where
+    c (SWrapSing s) = c s
+  instance forall s (t :: s ~> Type) (sig :: Sigma s t). (ShowSing s, ShowSingApply t) => C (SSigma sig) where
+    c ((sa :: Sing ('WrapSing (sfst :: Sing fst))) :%&: (sb :: Sing snd)) = case c sa of () -> (c sb :: ShowSingApply' t fst snd => ())
+- |
+  {-# LANGUAGE ScopedTypeVariables, QuantifiedConstraints, FlexibleInstances, UndecidableInstances, UndecidableSuperClasses, FlexibleContexts, GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+  import Base
+  proj :: (forall (fst :: s). Sing fst -> r) -> Sigma s t -> r
+  proj f x = projSigma1 f x
+expected: |-
+  scope 1 = "" Base
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    1.cWrapSing :: ∀(k : sType) (a : k). tSing k a → tWrappedSing k a;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tSing (k : sType) :: k → sType @N {}
+
+  pub type 1.tTyFun ($parameter : sType) ($parameter{1} : sType) :: sType {}
+
+  pub type 1.s~> (a : sType) (b : sType) :: sType =
+    tTyFun a b → sType
+
+  pub type 1.tApply (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) (x : k1) :: k2 @N @N @N @N {}
+
+  pub type 1.tSigma (s : sType) ($parameter : tTyFun s sType → sType) :: sType {
+    pub 1.c:&: :: ∀(s : sType) (t : tTyFun s sType → sType) (fst : s). tSing s fst → tApply s sType t fst → tSigma s t
+  }
+
+  pub type 1.tWrappedSing (k : sType) (a : k) :: sType {}
+
+  axiom 1.$ax$WrappedSing (k : sType) (a : k) : tWrappedSing k a ~R tSing k a
+
+  pub type 1.tSSigma (s : sType) (t : tTyFun s sType → sType) ($parameter : tSigma s t) :: sType {
+    pub 1.c:%&: :: ∀(s : sType) (t : tTyFun s sType → sType) ($parameter : tSigma s t) (fst : s) (sfst : tSing s fst) (snd : tApply s sType t fst). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep ($parameter ~ c:&: s t fst sfst snd) (tSing (tWrappedSing s fst) (cWrapSing s fst sfst) → tSing (tApply s sType t fst) snd → tSSigma s t $parameter)
+  }
+
+  axiom 1.$ax$Sing$Sigma$s$t (s : sType) (t : tTyFun s sType → sType) : tSing (tSigma s t) ~N tSSigma s t
+
+  pub type 1.tFstSigma (s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t) :: s @N @N @N {}
+
+  axiom 1.$ax$FstSigma$1 (k0 : sType) (fst : k0) (a : tTyFun k0 sType → sType) (_ : tSing k0 fst) (_{1} : tApply k0 sType a fst) : tFstSigma k0 a (c:&: k0 a fst _ _{1}) ~N fst
+
+  pub type 1.tSndSigma (s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t) :: tApply s sType t (tFstSigma s t sig) @N @N @N {}
+
+  axiom 1.$ax$SndSigma$2 (a : sType) (a{1} : tTyFun a sType → sType) (a{2} : a) (b : tApply a sType a{1} a{2}) (_ : tSing a a{2}) : tSndSigma a a{1} (c:&: a a{1} a{2} _ b) ~N b
+
+  pub type 1.sΣ (s : sType) :: ∀(eta0 : tTyFun s sType → sType). sType =
+    tSigma s
+
+  pub type 1.t$Dict$C (a : sType) :: sType {
+    pub 1.c$Dict$C :: ∀(a : sType). (a → tUnit) → t$Dict$C a
+  }
+
+  pub type 1.t$Dict$ShowSingApply (a : sType) (f : tTyFun a sType → sType) :: sType {
+    pub 1.c$Dict$ShowSingApply :: ∀(a : sType) (f : tTyFun a sType → sType). (∀(x : a) (z : tApply a sType f x). t$Dict$ShowSingApply' a f x z) → t$Dict$ShowSingApply a f
+  }
+
+  pub type 1.t$Dict$ShowSingApply' (a : sType) (f : tTyFun a sType → sType) (x : a) (z : tApply a sType f x) :: sType {
+    pub 1.c$Dict$ShowSingApply' :: ∀(a : sType) (f : tTyFun a sType → sType) (x : a) (z : tApply a sType f x). t$Dict$C (tSing (tApply a sType f x) z) → t$Dict$ShowSingApply' a f x z
+  }
+
+  pub type 1.t$Dict$ShowSing' (k : sType) (z : k) :: sType {
+    pub 1.c$Dict$ShowSing' :: ∀(k : sType) (z : k). (∀(sing : k → sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (sing ~ tSing k) (t$Dict$C (sing z))) → t$Dict$ShowSing' k z
+  }
+
+  pub type 1.t$Dict$ShowSing (k : sType) :: sType {
+    pub 1.c$Dict$ShowSing :: ∀(k : sType). (∀(z : k). t$Dict$ShowSing' k z) → t$Dict$ShowSing k
+  }
+
+  pub type 1.tSWrappedSing (k : sType) (a : k) (ws : tWrappedSing k a) :: sType {}
+
+  axiom 1.$ax$SWrappedSing (k : sType) (a : k) (ws : tWrappedSing k a) : tSWrappedSing k a ws ~R tSing k a
+
+  axiom 1.$ax$Sing$WrappedSing$a (k0 : sType) (a : k0) : tSing (tWrappedSing k0 a) ~N tSWrappedSing k0 a
+
+  pub val 1.vc :: ∀(a : sType). t$Dict$C a → a → tUnit
+    = Λ(a : sType). λ($dC : t$Dict$C a).
+      let! c$Dict$C ($cc : a → tUnit) = $dC;
+      $cc
+
+  pub val 1.v$fShowSingApplyf :: ∀(a : sType) (f : tTyFun a sType → sType). (∀(x : a) (z : tApply a sType f x). t$Dict$ShowSingApply' a f x z) → t$Dict$ShowSingApply a f
+    = Λ(a : sType) (f : tTyFun a sType → sType).
+    λ($dShowSingApply' : ∀(x : a) (z : tApply a sType f x). t$Dict$ShowSingApply' a f x z).
+      c$Dict$ShowSingApply @a @f (Λ(x : a) (z : tApply a sType f x).
+        $dShowSingApply' @x @z)
+
+  pub val 1.v$fShowSingApply'fxz :: ∀(a : sType) (f : tTyFun a sType → sType) (x : a) (z : tApply a sType f x). t$Dict$C (tSing (tApply a sType f x) z) → t$Dict$ShowSingApply' a f x z
+    = Λ(a : sType) (f : tTyFun a sType → sType) (x : a) (z : tApply a sType f x).
+    λ($dC : t$Dict$C (tSing (tApply a sType f x) z)).
+      c$Dict$ShowSingApply' @a @f @x @z $dC
+
+  pub val 1.v$fShowSing'z :: ∀(k : sType) (z : k). t$Dict$C (tSing k z) → t$Dict$ShowSing' k z
+    = Λ(k : sType) (z : k). λ($dC : t$Dict$C (tSing k z)).
+      c$Dict$ShowSing' @k @z (Λ(sing : k → sType). λ($co : sing ~ tSing k).
+        $dC ▷ tycon-co t$Dict$C (app-co (sym ($co)) (refl z)))
+
+  pub val 1.v$fShowSingk :: ∀(k : sType). (∀(z : k). t$Dict$ShowSing' k z) → t$Dict$ShowSing k
+    = Λ(k : sType). λ($dShowSing' : ∀(z : k). t$Dict$ShowSing' k z).
+      c$Dict$ShowSing @k (Λ(z : k).
+        $dShowSing' @z)
+
+  pub val 1.v$fCSWrappedSingws :: ∀(k : sType) (a : k) (ws : tWrappedSing k a). t$Dict$ShowSing k → t$Dict$C (tSWrappedSing k a ws)
+    = Λ(k : sType) (a : k) (ws : tWrappedSing k a). λ($dShowSing : t$Dict$ShowSing k).
+      c$Dict$C @(tSWrappedSing k a ws) (v$fCSWrappedSingws$cc @k @a @ws $dShowSing)
+
+  val 1.v$fCSWrappedSingws$cc :: ∀(k : sType) (a : k) (ws : tWrappedSing k a). t$Dict$ShowSing k → tSWrappedSing k a ws → tUnit
+    = Λ(k : sType) (a : k) (ws : tWrappedSing k a). λ($dShowSing : t$Dict$ShowSing k) (x : tSWrappedSing k a ws).
+      vc @(tSing k a) ((let! c$Dict$ShowSing' ($dC : ∀(sing : k → sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (sing ~ tSing k) (t$Dict$C (sing a))) =
+        (let! c$Dict$ShowSing ($dShowSing' : ∀(z : k). t$Dict$ShowSing' k z) = $dShowSing;
+        $dShowSing') @a;
+      $dC) @(tSing k) (coercion (refl (tSing k)))) (x ▷ axiom-co $ax$SWrappedSing @k @a @ws)
+
+  pub val 1.v$fCSSigmasig :: ∀(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). t$Dict$ShowSing s → t$Dict$ShowSingApply s t → t$Dict$C (tSSigma s t sig)
+    = Λ(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). λ($dShowSing : t$Dict$ShowSing s)
+    ($dShowSingApply : t$Dict$ShowSingApply s t).
+      c$Dict$C @(tSSigma s t sig) (v$fCSSigmasig$cc @s @t @sig $dShowSing $dShowSingApply)
+
+  val 1.v$fCSSigmasig$cc :: ∀(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). t$Dict$ShowSing s → t$Dict$ShowSingApply s t → tSSigma s t sig → tUnit
+    = Λ(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). λ($dShowSing : t$Dict$ShowSing s)
+    ($dShowSingApply : t$Dict$ShowSingApply s t) (x : tSSigma s t sig).
+      let! c:%&: @(fst : s) @(sfst : tSing s fst) @(snd : tApply s sType t fst) (unused $co : sig ~ c:&: s t fst sfst snd) (_pat : tSing (tWrappedSing s fst) (cWrapSing s fst sfst)) (_pat{1} : tSing (tApply s sType t fst) snd) =
+        x;
+      let! c() =
+        vc @(tSWrappedSing s fst (cWrapSing s fst sfst)) (v$fCSWrappedSingws @s @fst @(cWrapSing s fst sfst) $dShowSing) _pat;
+      (λ($dShowSingApply' : t$Dict$ShowSingApply' s t fst snd).
+        vc @(tSing (tApply s sType t fst) snd) (let! c$Dict$ShowSingApply' ($dC : t$Dict$C (tSing (tApply s sType t fst) snd)) =
+          $dShowSingApply';
+        $dC) _pat{1}) ((let! c$Dict$ShowSingApply ($dShowSingApply' : ∀(x{1} : s) (z : tApply s sType t x{1}). t$Dict$ShowSingApply' s t x{1} z) =
+        $dShowSingApply;
+      $dShowSingApply') @fst @snd)
+
+  pub val 1.vprojSigma1 :: ∀(s : sType) (r : sType) (t : tTyFun s sType → sType). (∀(fst : s). tSing s fst → r) → tSigma s t → r
+    = Λ(s : sType) (r : sType) (t : tTyFun s sType → sType). λ(x : ∀(fst : s). tSing s fst → r) (y : tSigma s t).
+      let! c:&: @(fst : s) (a : tSing s fst) (unused _pat : tApply s sType t fst) = y;
+      x @fst a
+  scope 1 = "" Base
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    constructors [1.c:%&:] 1.tSSigma :: ∀(s : sType) (t : tTyFun s sType → sType) ($parameter : tSigma s t). sType;
+    1.tSWrappedSing :: ∀(k : sType) (a : k) (ws : tWrappedSing k a). sType;
+    constructors [1.c:&:] 1.tSigma :: ∀(s : sType) ($parameter : tTyFun s sType → sType). sType;
+    1.tSing :: ∀(k : sType). k → sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    1.tTyFun :: ∀($parameter : sType) ($parameter{1} : sType). sType;
+    3.sType :: sType;
+    1.tWrappedSing :: ∀(k : sType) (a : k). sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    1.vprojSigma1 :: ∀(s : sType) (r : sType) (t : tTyFun s sType → sType). (∀(fst : s). tSing s fst → r) → tSigma s t → r
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  import axioms
+    1.$ax$Sing$Sigma$s$t (s : sType) (t : tTyFun s sType → sType) : tSing (tSigma s t) ~N tSSigma s t;
+    1.$ax$Sing$WrappedSing$a (k0 : sType) (a : k0) : tSing (tWrappedSing k0 a) ~N tSWrappedSing k0 a
+
+  pub val 2.vproj :: ∀(s : sType) (r : sType) (t : tTyFun s sType → sType). (∀(fst : s). tSing s fst → r) → tSigma s t → r
+    = Λ(s : sType) (r : sType) (t : tTyFun s sType → sType). λ(x : ∀(fst : s). tSing s fst → r) (y : tSigma s t).
+      vprojSigma1 @s @r @t (Λ(fst : s).
+        x @fst) y
+status: pass
+reason: A visible dependent binder of a data type, a type family, a type synonym, and a class is a visible argument in System FC. The second module reads the kind headers of the first module.

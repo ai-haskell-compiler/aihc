@@ -20,13 +20,27 @@ import Data.Map.Strict qualified as Map
 -- something forces it, and choosing the instance is what forces it.
 matchInstanceKinds :: [TyVarId] -> Map Unique TcType -> TcM (Maybe (Map Unique TcType))
 matchInstanceKinds variables substitution = do
-  matched <- foldM extend (Just (substitution, [])) variables
+  matched <- passes (length variables) (Just (substitution, []))
   case matched of
     Nothing -> pure Nothing
     Just (final, kindMetas) -> do
       mapM_ (uncurry bindKindMeta) kindMetas
       pure (Just final)
   where
+    -- A later variable can bind an earlier one through its kind: in
+    -- @instance C (SWrappedSing (ws :: WrappedSing (a :: k)))@ the kind of
+    -- @ws@ binds @a@, and only then the kind of @a@ binds @k@. Thus the
+    -- pass repeats while it binds more variables. Each pass matches the
+    -- kind of each bound variable again, so the metas of the last pass
+    -- are the complete list.
+    passes remaining start = do
+      result <- foldM extend (fmap (\(current, _) -> (current, [])) start) variables
+      case (result, start) of
+        (Just (next, _), Just (previous, _))
+          | remaining > 1,
+            Map.size next > Map.size previous ->
+              passes (remaining - 1 :: Int) result
+        _ -> pure result
     extend Nothing _ = pure Nothing
     extend (Just (current, kindMetas)) variable = case Map.lookup (tvUnique variable) current of
       Nothing -> pure (Just (current, kindMetas))
