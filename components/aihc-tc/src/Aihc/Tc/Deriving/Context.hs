@@ -52,6 +52,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
 import Aihc.Tc.Solve.Dict (matchInstanceKinds)
 import Aihc.Tc.Solve.Family (reducePredFamilies)
+import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
   ( DataDecl (..),
@@ -63,8 +64,9 @@ import Aihc.Tc.Syntax
     StandaloneDerivingDecl (..),
   )
 import Aihc.Tc.Types
+import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, unless)
+import Control.Monad (foldM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List (find, nub)
@@ -689,8 +691,9 @@ simplifyReducedPredicate kinds environment owner predicate
     -- in @instance (Typeable k, Typeable (a :: k)) => Data (Fixed a)@.
     withInstanceKinds (instanceInfo, substitution) =
       maybe [] (\kinded -> [(instanceInfo, kinded)]) <$> matchInstanceKinds (iiTyVars instanceInfo) substitution
-    simplifyExisting (instanceInfo, substitution) =
-      simplifyPredicates kinds guardedEnvironment owner (map (applySubstPred substitution) (iiContext instanceInfo))
+    simplifyExisting (instanceInfo, substitution) = do
+      context <- improveContextVariables instanceInfo substitution
+      simplifyPredicates kinds guardedEnvironment owner context
     guardedEnvironment =
       case derivingEnvGuardedContexts environment of
         Nothing -> environment
@@ -706,6 +709,44 @@ simplifyReducedPredicate kinds environment owner predicate
           case Map.lookup (planKey candidate) (derivingEnvContexts environment) of
             Just context -> context
             Nothing -> Left predicate
+
+-- | The context of a matched instance. The head match binds only the
+-- variables of the head. A variable of the context that the head does not
+-- bind can be determined by a functional dependency, as the @isRecord@
+-- variable of the aeson instance @(IsRecord f isRecord, ConsToJSON' enc
+-- arity f isRecord) => ConsToJSON enc arity f@. GHC finds such a variable
+-- by improvement, and then selects the instance of the next predicate with
+-- it. Thus each such variable gets the type that the improvement of the
+-- solver gives. A variable that the improvement does not determine stays.
+-- The improvement restores the type checker state, so it keeps no meta
+-- variable.
+improveContextVariables :: InstanceInfo -> Map Unique TcType -> TcM [Pred]
+improveContextVariables instanceInfo substitution
+  | null unbound = pure context
+  | otherwise = do
+      saved <- lift get
+      metas <- mapM (freshMetaTvOfKind . applySubst substitution . tvKind) unbound
+      let withMetas = Map.fromList (zip (map tvUnique unbound) metas) `Map.union` substitution
+          wanteds = map (applySubstPred withMetas) (iiContext instanceInfo)
+      constraints <- mapM (\predicate -> (\evidence -> mkWantedCt predicate evidence (InstOrigin "deriving") Nothing) <$> freshEvVar) wanteds
+      let improve rounds = do
+            changed <- improveFunDeps [] constraints
+            when (changed && rounds > (1 :: Int)) (improve (rounds - 1))
+      improve improvementRounds
+      solved <- mapM zonkType metas
+      lift (put saved)
+      let determined =
+            Map.fromList
+              [ (tvUnique variable, ty)
+              | (variable, ty) <- zip unbound solved,
+                not (typeMentionsMeta ty)
+              ]
+      pure (map (applySubstPred (determined `Map.union` substitution)) (iiContext instanceInfo))
+  where
+    context = map (applySubstPred substitution) (iiContext instanceInfo)
+    unbound = [variable | variable <- iiTyVars instanceInfo, tvUnique variable `Map.notMember` substitution, any ((variable `elem`) . predTyVars) (iiContext instanceInfo)]
+    -- Each round can determine a variable that the next round needs.
+    improvementRounds = length unbound + 1
 
 -- | Whether the solver gives the class for the literal, as it does for
 -- @KnownNat 3@, @KnownSymbol "name"@, and @KnownChar 'c'@.
