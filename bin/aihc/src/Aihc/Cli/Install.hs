@@ -35,6 +35,7 @@ module Aihc.Cli.Install
     newModuleCompileConfig,
     parsePackageTarget,
     planProgressItem,
+    inProgressItem,
     planProgressItems,
     planRequestFor,
     runInstall,
@@ -277,7 +278,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (NFData (..), force)
-import Control.Exception (SomeAsyncException, SomeException, bracket_, evaluate, finally, fromException, throwIO, try, tryJust)
+import Control.Exception (ErrorCall (..), Handler (..), SomeAsyncException, SomeException, bracket_, catches, evaluate, finally, fromException, throwIO, try, tryJust)
 import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
@@ -287,7 +288,7 @@ import Data.Data (Data, gmapQ)
 import Data.Either (fromRight)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (intercalate, isSuffixOf, nub, partition, sortOn)
+import Data.List (intercalate, isPrefixOf, isSuffixOf, nub, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
@@ -313,7 +314,7 @@ import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isRelative, makeRelative, normalise, pathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, hPutStrLn, openBinaryTempFile, openFile, stderr, stdout)
-import System.IO.Error (isAlreadyInUseError, modifyIOError)
+import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
 
 data InstallResult = InstallResult
@@ -1292,14 +1293,14 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.empty,
-              taskAction = configureSlot shared slot
+              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot)
             },
           Task
             { taskId = slotPrepareTask slot,
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.fromList (slotConfigureTask slot : map slotPrepareTask dependencies),
-              taskAction = preparePackage shared graph slot
+              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot)
             }
         ]
       pure slot
@@ -1367,7 +1368,7 @@ executableSlot shared graph order (component, dependencies) = do
           taskKind = TaskPackage,
           taskOrder = order,
           taskDependencies = Set.fromList (map slotPrepareTask closure),
-          taskAction = prepareExecutable shared graph slot
+          taskAction = inProgressItem (componentItem component) (prepareExecutable shared graph slot)
         }
     ]
   pure slot
@@ -2150,6 +2151,7 @@ addModuleBuild graph shared build = do
   compileVerbose config ("Parse " <> show (length files) <> " modules")
   progressReport (compileProgress config) (ProgressBuild (moduleBuildItem build) (length files))
   sourceSlots <- mapM (const newEmptyTMVarIO) files
+  let inItem = inProgressItem (moduleBuildItem build)
   parseBase <- allocateTaskIds graph (length files)
   let parseTasks =
         [ Task
@@ -2157,7 +2159,7 @@ addModuleBuild graph shared build = do
               taskKind = TaskParse,
               taskOrder = order,
               taskDependencies = Set.empty,
-              taskAction = do
+              taskAction = inItem $ do
                 parsedSource <- parseSource (compileHeaderDirectory config) (moduleBuildPackageRoot build) (moduleBuildVersions build) file
                 quoted <- addQuoteImports (moduleBuildQuoteLibrary build) parsedSource
                 spliceRequest <- moduleSpliceRequest shared build file quoted
@@ -2178,7 +2180,7 @@ addModuleBuild graph shared build = do
             taskKind = TaskPackage,
             taskOrder = order,
             taskDependencies = Set.fromList (map taskId parseTasks <> moduleBuildPartitionAfter build),
-            taskAction = partitionModules graph shared build sourceSlots
+            taskAction = inItem (partitionModules graph shared build sourceSlots)
           }
   addTasks graph (parseTasks <> [partitionTask])
 
@@ -2391,7 +2393,7 @@ partitionModules graph shared build sourceSlots = do
       -- A failure of a unit names the package or component of the unit:
       -- an install compiles many packages, and the message of a lint
       -- failure names only the module.
-      inItem = modifyIOError (prefixIOError (renderProgressItem (moduleBuildItem build)))
+      inItem = inProgressItem (moduleBuildItem build)
       unitTasks runtime =
         let unit = runtimeUnit runtime
             unitOrder = order * 1000000 + sourceUnitOrder unit
@@ -2432,15 +2434,33 @@ partitionModules graph shared build sourceSlots = do
                 ( concat [runtimeTypeTask runtime : [runtimeBackendTask runtime | not noCode] | runtime <- runtimes]
                     <> moduleBuildFinishAfter build
                 ),
-            taskAction = finishModules build runtimes parsed >>= moduleBuildFinished build
+            taskAction = inItem (finishModules build runtimes parsed >>= moduleBuildFinished build)
           }
   addTasks graph (concatMap unitTasks runtimes <> [finishTask])
   moduleBuildPartitioned build (Map.fromList [(sourceName source, runtime) | runtime <- runtimes, source <- sourceUnitSources (runtimeUnit runtime)])
 
 -- | Put the name of a package or component in front of the message of an
--- error.
+-- error of the action. An install compiles many packages, and the message
+-- of a failure often names only a module or a file. A call to 'error'
+-- becomes an IO error, so that the CLI shows it with the name. An
+-- asynchronous exception stays as it is.
+inProgressItem :: ProgressItem -> IO a -> IO a
+inProgressItem item action =
+  action
+    `catches` [ Handler (\failure -> throwIO (prefixIOError name failure)),
+                Handler (\(ErrorCall message) -> throwIO (prefixIOError name (userError message)))
+              ]
+  where
+    name = renderProgressItem item
+
+-- | Put the name in front of the message of an error, if the message does
+-- not start with it already.
 prefixIOError :: String -> IOException -> IOException
-prefixIOError item failure = failure {ioe_description = "In " <> item <> ": " <> ioe_description failure}
+prefixIOError item failure
+  | prefix `isPrefixOf` ioe_description failure = failure
+  | otherwise = failure {ioe_description = prefix <> ioe_description failure}
+  where
+    prefix = "In " <> item <> ": "
 
 -- | Collect the results of the units of a module build: report the
 -- diagnostics, and write the digests a consumer reads.

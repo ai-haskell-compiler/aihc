@@ -42,6 +42,7 @@ import Aihc.Cli.Install
     cabalPlatformForTarget,
     defaultBuildRoot,
     dependencyPlans,
+    inProgressItem,
     installExecutables,
     installPlans,
     installTargetRoot,
@@ -203,7 +204,8 @@ linkPrograms reporter options adjust targetsOf = do
           let output = executableOutput executable
               component = executableComponent executable
           report (ProgressLink (componentItem component))
-          linkCompiledExecutable config (positionIndependence options) (buildWasmImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
+          inProgressItem (componentItem component) $
+            linkCompiledExecutable config (positionIndependence options) (buildWasmImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
           report (ProgressDone (componentItem component))
           pure (BuiltProgram (executableName executable) (componentSourceRoot component) output)
 

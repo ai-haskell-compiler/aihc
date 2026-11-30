@@ -21,7 +21,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar)
 import Control.DeepSeq (force)
-import Control.Exception (bracket, evaluate)
+import Control.Exception (SomeException, evaluate, mask, throwIO, try)
 import Control.Monad (forever, unless, void)
 import Data.Foldable (fold)
 import Data.List (intercalate, sortOn)
@@ -332,16 +332,26 @@ withLiveProgress handle color action = do
         hPutStr handle hideCursor
         hFlush handle
         pure buffering
-      teardown buffering = do
+      -- After a failure the last frame stays on the screen, above the
+      -- message of the failure: it tells how far the command got.
+      teardown failed buffering = do
         modifyMVar_ liveVar $ \live -> do
+          now' <- getMonotonicTimeNSec
+          (width, height) <- terminalSize handle
           let pending = reverse (livePending live)
-          hPutStr handle (eraseFrame (liveFrameLines live) <> concatMap (<> "\n") pending <> showCursor)
+              frame = if failed then renderFrame color width height now' (liveTick live) (liveProgress live) else []
+          hPutStr handle (eraseFrame (liveFrameLines live) <> concatMap (<> "\n") (pending <> frame) <> showCursor)
           hFlush handle
           pure live {livePending = [], liveFrameLines = 0}
         hSetBuffering handle buffering
-  bracket setup teardown $ \_ ->
-    withAsync (forever (threadDelay 100000 >> redrawLive handle color liveVar)) $ \_ ->
-      action reporter
+  mask $ \restore -> do
+    buffering <- setup
+    result <-
+      try . restore $
+        withAsync (forever (threadDelay 100000 >> redrawLive handle color liveVar)) $ \_ ->
+          action reporter
+    teardown (either (const True) (const False) result) buffering
+    either (throwIO :: SomeException -> IO a) pure result
 
 redrawLive :: Handle -> Bool -> MVar LiveState -> IO ()
 redrawLive handle color liveVar =
