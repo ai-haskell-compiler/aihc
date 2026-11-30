@@ -189,15 +189,23 @@ isTypeFamilyTyCon = do
 
 -- | Whether a type is a saturated application of a type family that no
 -- equation reduces yet. The equality solver waits for such a type.
+--
+-- A family with no visible binder, as @type family ApplyTyCon \@k1 \@k2
+-- \@r :: (k1 -> k2) -> (k1 ~> r)@, is saturated with its kind arguments
+-- alone. Thus the bare kinded @ApplyTyCon \@k1 \@kr \@kr@ of a given
+-- equality is a family application too.
 isTypeFamilyApplication :: TcType -> TcM Bool
 isTypeFamilyApplication ty =
   case ty of
-    TcTyCon tyCon arguments -> do
+    TcTyCon tyCon arguments -> saturatedFamily tyCon (length arguments)
+    TcKindedTyCon tyCon _ -> saturatedFamily tyCon 0
+    _ -> pure False
+  where
+    saturatedFamily tyCon count = do
       maybeInfo <- lookupTyConByIdentity tyCon
       pure $ case maybeInfo of
-        Just info -> tciFlavor info == TypeFamilyTyCon && length arguments == tciArity info
+        Just info -> tciFlavor info == TypeFamilyTyCon && count == tciArity info
         Nothing -> False
-    _ -> pure False
 
 -- | Whether a meta variable occurs in a type outside every saturated type
 -- family application.
@@ -349,11 +357,15 @@ reduceHead ty =
 -- | The type with each meta variable replaced by a variable of the same
 -- unique and the kind of the meta variable. Only the kind of the result
 -- is used.
+--
+-- An application keeps its kind arguments. A data family with a variable
+-- in its result kind only, as @TyCon :: (k1 -> k2) -> r@, gets its result
+-- kind from them.
 metasAsVariables :: TcType -> TcM TcType
 metasAsVariables ty =
   case ty of
     TcMetaTv unique -> TcTyVar . mkTyVarId (T.pack "meta") unique <$> (readMetaTvKind unique >>= substituteSolvedMetas)
-    TcTyCon tyCon arguments -> TcTyCon tyCon <$> mapM metasAsVariables arguments
+    TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon <$> mapM metasAsVariables kindArguments <*> mapM metasAsVariables arguments
     TcAppTy function argument -> TcAppTy <$> metasAsVariables function <*> metasAsVariables argument
     TcFunTy argument result -> TcFunTy <$> metasAsVariables argument <*> metasAsVariables result
     _ -> pure ty
