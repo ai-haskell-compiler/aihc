@@ -1,4 +1,7 @@
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 
 -- | Prepare the splices of a module for its splice module, and resolve a
 -- unit that has quotes.
@@ -17,7 +20,7 @@ module Aihc.Th.Prepare
   )
 where
 
-import Aihc.Parser.Syntax (Expr, ImportDecl (..), Module (..), SourceSpan)
+import Aihc.Parser.Syntax (Expr, ImportDecl (..), Module (..), Name (..), SourceSpan, fromAnnotation, mkAnnotation)
 import Aihc.Resolve
   ( Builtins,
     ModuleExports,
@@ -30,9 +33,12 @@ import Aihc.Resolve
     resolveUnit,
     spliceBodyImports,
   )
+import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..))
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteImports, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), moduleSpliceSpans, moduleSplices)
+import Data.Data (Data, gmapT)
 import Data.Text (Text)
+import Data.Typeable (eqT, (:~:) (Refl))
 
 -- | The splices of a module, ready for its splice module.
 data PreparedSplices = PreparedSplices
@@ -113,7 +119,7 @@ withBody splice body =
 -- the id of the original package, as the splices of the original package
 -- see it.
 resolveUnitQuotes :: Maybe (Text, Text) -> Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
-resolveUnitQuotes quotePackage builtinScope exports modules =
+resolveUnitQuotes quotePackage builtinScope exports parsedModules =
   case resolveUnit builtinScope exports modules of
     Right (ResolvedUnit resolved)
       | any (hasQuoteImports . moduleUnitAst) modules ->
@@ -121,4 +127,26 @@ resolveUnitQuotes quotePackage builtinScope exports modules =
     result -> result
   where
     renamed = maybe id (uncurry renameQuotedPackage) quotePackage
+    -- A splice result can name an entity of the original package, because
+    -- the quotes give that id. In the splice package, the entity is in a
+    -- copy, which has the id of the splice package.
+    modules = [unit {moduleUnitAst = maybe id (\(own, original) -> renameExactPackage original own) quotePackage (moduleUnitAst unit)} | unit <- parsedModules]
     hasQuoteImports modu = any ((`elem` map importDeclModule quoteImports) . importDeclModule) (moduleImports modu) && moduleHasQuote modu
+
+-- | Change the package of each name that has an 'ExactTerm' or an
+-- 'ExactType' mark, from the first package id to the second package id.
+renameExactPackage :: (Data syntax) => Text -> Text -> syntax -> syntax
+renameExactPackage from to = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value =
+      case eqT @value @Name of
+        Just Refl -> value {nameAnns = map renameAnnotation (nameAnns value)}
+        Nothing -> gmapT go value
+    renameAnnotation annotation
+      | Just (ExactTerm global) <- fromAnnotation annotation = mkAnnotation (ExactTerm (renamedGlobal global))
+      | Just (ExactType global) <- fromAnnotation annotation = mkAnnotation (ExactType (renamedGlobal global))
+      | otherwise = annotation
+    renamedGlobal global
+      | globalNamePackage global == PackageId from = global {globalNamePackage = PackageId to}
+      | otherwise = global

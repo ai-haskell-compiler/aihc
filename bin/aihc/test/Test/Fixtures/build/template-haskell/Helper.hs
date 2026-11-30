@@ -4,7 +4,7 @@
 {-# LANGUAGE TemplateHaskell #-}
 
 -- | A module of the program that the splices of "Main" use.
-module Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType) where
+module Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType) where
 
 import Data.Proxy (Proxy)
 import Data.Ratio ((%))
@@ -31,6 +31,10 @@ privateTwice n = n * 2
 -- | A quote that names a function that this module does not export.
 twiceHelper :: Q Exp
 twiceHelper = [|privateTwice|]
+
+-- | A splice that a splice in the body of a splice of "Main" names.
+sixtySix :: Q Exp
+sixtySix = litE (integerL 66)
 
 -- | A quote with pattern splices: the binder of a let, the argument of a
 -- constructor pattern, and the pattern of a case alternative. The quote
