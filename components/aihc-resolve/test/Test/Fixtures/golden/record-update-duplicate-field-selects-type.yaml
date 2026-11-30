@@ -1,0 +1,46 @@
+extensions:
+  - DuplicateRecordFields
+modules:
+  - |
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module A where
+    data N = N
+    data NetAddr = NetAddr { time :: N, services :: N }
+  - |
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module B where
+    import A (N)
+    data BlockInfo = BlockInfo { time :: N }
+  - |
+    module Test where
+    import A (NetAddr (..))
+    import B
+    set n a = a { services = n, time = n }
+annotated:
+  - |-
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module A where
+    data N = N
+         │   └─ v A
+         └─ t A
+    data NetAddr = NetAddr { time :: N, services :: N }
+         └─ t A    └─ v A    └─ v A  │  └─ v A      └─ t A
+                                     └─ t A
+  - |-
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module B where
+    import A (N)
+    data BlockInfo = BlockInfo { time :: N }
+         └─ t B      └─ v B      └─ v B  └─ t A
+  - |-
+    module Test where
+    import A (NetAddr (..))
+    import B
+    set n a = a { services = n, time = n }
+    │   │ │   │   └─ v A     │  └─ v A └─ v 0
+    │   │ │   └─ v 1         └─ v 0
+    │   │ └─ v 1
+    │   └─ v 0
+    └─ v Test
+status: pass
+reason: A record update selects the fields of the one type that has all its labels. Each type declares its fields with NoFieldSelectors. Reduced from haskoin-core Relay.

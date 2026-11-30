@@ -396,6 +396,7 @@ instance Walkable Decl where
     DeclDataFamilyInst familyInst -> DeclDataFamilyInst <$> walk w familyInst
     DeclPragma pragma -> pure (DeclPragma pragma)
     DeclRules rules -> DeclRules <$> walk w rules
+    DeclComplete names typeName -> DeclComplete <$> walk w names <*> walk w typeName
 
 instance Walkable RuleDecl where
   walk w rule =

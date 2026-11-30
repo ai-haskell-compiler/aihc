@@ -80,7 +80,7 @@ import Aihc.Resolve.Syntax.Traverse (Walkable, collectResolutions)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, mapAndUnzipM)
-import Data.Char (isAlpha)
+import Data.Char (isAlpha, isUpper)
 import Data.Either (partitionEithers)
 import Data.List (find, mapAccumL)
 import Data.List qualified as List
@@ -535,6 +535,8 @@ resolveDeclCore termDefinition decl =
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceType (lookupType rendered scope) name
       pure (R.DeclRoleAnnotation (R.RoleAnnotation name' (roleAnnotationRoles roleAnnotation)))
     DeclPragma pragma
+      | Just (names, typeName) <- completePragmaNames (pragmaType pragma) ->
+          R.DeclComplete <$> mapM resolveTermUseAtName names <*> traverse resolveTypeUseAtName typeName
       | ignoredPragma (pragmaType pragma) -> pure (fromParserPragmaDecl pragma)
       | otherwise -> R.DeclError <$> unhandledSyntax ResolutionNamespaceTerm "DeclPragma" <*> pure (fromParserPragmaDecl pragma)
     DeclRules rules ->
@@ -669,6 +671,45 @@ ignoredPragma pragma =
         keyword : _ -> T.takeWhile (/= '[') keyword `elem` ignoredPragmaKeywords
         [] -> False
     _ -> False
+
+-- | The names of a @COMPLETE@ pragma, such as @{-# COMPLETE P, (:>) :: T #-}@:
+-- the constructors and pattern synonyms of the set, and the type if the
+-- pragma gives one. The parser keeps the pragma as its source text. A
+-- pragma that does not have this shape gives 'Nothing'.
+completePragmaNames :: PragmaType -> Maybe ([Name], Maybe Name)
+completePragmaNames pragma =
+  case pragma of
+    PragmaUnknown rawText -> do
+      body <- T.stripSuffix "#-}" (T.strip rawText) >>= T.stripPrefix "{-#"
+      rest <- T.stripPrefix "COMPLETE" (T.strip body)
+      let (namesText, typeText) = T.breakOn "::" rest
+      names <- mapM conLikeName (T.splitOn "," namesText)
+      typeName <-
+        case T.stripPrefix "::" typeText of
+          Nothing -> pure Nothing
+          Just text -> Just <$> conLikeName text
+      if null names then Nothing else Just (names, typeName)
+    _ -> Nothing
+  where
+    conLikeName text =
+      let trimmed = T.strip text
+          unparenthesized = fromMaybe trimmed (T.stripPrefix "(" trimmed >>= T.stripSuffix ")")
+          name = T.strip unparenthesized
+          (qualifier, local) = splitQualifier name
+       in case T.uncons local of
+            Just (first, _)
+              | first == ':' -> Just (mkName qualifier NameConSym local)
+              | isUpper first -> Just (mkName qualifier NameConId local)
+            _ -> Nothing
+    -- A qualified name such as @M.P@ has a qualifier of capitalized words.
+    splitQualifier name =
+      let parts = T.splitOn "." name
+       in case reverse parts of
+            local : qualifierParts@(_ : _)
+              | not (T.null local),
+                all (maybe False (isUpper . fst) . T.uncons) qualifierParts ->
+                  (Just (T.intercalate "." (reverse qualifierParts)), local)
+            _ -> (Nothing, name)
 
 -- | Keywords of hint pragmas that do not change name resolution. The
 -- file-header keywords are here because GHC ignores such a pragma between
@@ -1738,14 +1779,40 @@ recordFieldPunValue field
 -- field with the same name, and then only the resolution separates them.
 -- A field that a module declares with NoFieldSelectors is not a term, so
 -- its label is looked up as a field first.
+--
+-- Two data types can declare fields with the same label, and each type
+-- can declare its fields with NoFieldSelectors. Then a label alone does
+-- not select a field. The update selects the fields of the one data type
+-- that has a field for each label of the update, as GHC does.
 resolveRecordUpdateFields :: [RecordField Expr] -> ResolveM [R.RecordField R.Expr]
-resolveRecordUpdateFields =
+resolveRecordUpdateFields fields = do
+  scope <- currentScope
+  let candidates = map (fieldOnlyCandidates scope . recordFieldName) fields
+      ownerSets = [map fieldOwner items | items <- candidates, not (null items)]
+      commonOwners =
+        case ownerSets of
+          [] -> []
+          first : rest -> List.nub [owner | owner <- first, all (owner `elem`) rest]
   mapM
-    ( \field -> do
-        name' <- resolveFieldLabelAtName (recordFieldName field)
+    ( \(field, items) -> do
+        let selected =
+              case commonOwners of
+                [owner] -> [entity | item@(_, entity) <- items, fieldOwner item == owner]
+                _ -> []
+        name' <- case selected of
+          entity : _ -> resolveFieldEntityAtName (recordFieldName field) entity
+          [] -> resolveFieldLabelAtName (recordFieldName field)
         value' <- resolveExpr (recordFieldPunValue field)
         pure (R.RecordField name' value' (recordFieldPun field))
     )
+    (zip fields candidates)
+  where
+    -- The data type that owns a field: the module that declares the field
+    -- and the first constructor of the declaration.
+    fieldOwner (constructor, entity) =
+      case entity of
+        EntityGlobal global -> (Just (globalNamePackage global, globalNameModule global), constructor)
+        _ -> (Nothing, constructor)
 
 -- | A record wildcard in a construction fills each remaining field with the
 -- variable that has the field name. The construction lists these fields as
@@ -2952,16 +3019,24 @@ resolveTermUseAtName name = do
 resolveFieldLabelAtName :: Name -> ResolveM R.Name
 resolveFieldLabelAtName name = do
   scope <- currentScope
-  let fieldScope =
-        case nameQualifier name of
-          Nothing -> Just scope
-          Just qualifier -> Map.lookup qualifier (scopeQualifiedModules scope)
-  case fieldScope >>= lookupFieldOnly (nameText name) of
-    Nothing -> resolveTermUseAtName name
-    Just entity -> do
-      sp <- currentSpan
-      let nameSpan = sourceSpanFromAnns (nameAnns name) <|> spanStartNameSpan sp (nameText name)
-      resolveNameTo nameSpan ResolutionNamespaceTerm (Found entity) name
+  case fieldOnlyCandidates scope name of
+    [] -> resolveTermUseAtName name
+    (_, entity) : _ -> resolveFieldEntityAtName name entity
+
+-- | The fields with the label of a name that modules declare with
+-- NoFieldSelectors. A qualified name looks in the scope of its qualifier.
+fieldOnlyCandidates :: Scope -> Name -> [(Text, Entity)]
+fieldOnlyCandidates scope name =
+  case nameQualifier name of
+    Nothing -> lookupFieldOnlyCandidates (nameText name) scope
+    Just qualifier -> maybe [] (lookupFieldOnlyCandidates (nameText name)) (Map.lookup qualifier (scopeQualifiedModules scope))
+
+-- | Resolve a record field label to a field that the scope gives.
+resolveFieldEntityAtName :: Name -> Entity -> ResolveM R.Name
+resolveFieldEntityAtName name entity = do
+  sp <- currentSpan
+  let nameSpan = sourceSpanFromAnns (nameAnns name) <|> spanStartNameSpan sp (nameText name)
+  resolveNameTo nameSpan ResolutionNamespaceTerm (Found entity) name
 
 resolveInfixExpr :: Expr -> ResolveM R.Expr
 resolveInfixExpr expr = do

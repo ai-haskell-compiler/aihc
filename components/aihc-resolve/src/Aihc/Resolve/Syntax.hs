@@ -699,6 +699,10 @@ data Decl
     DeclPragma Pragma
   | -- | @{-# RULES "map/map" forall f g xs. map f (map g xs) = map (f . g) xs #-}@
     DeclRules [RuleDecl]
+  | -- | @{-# COMPLETE P, Q :: T #-}@: the constructors and pattern
+    -- synonyms of one complete set, and the type of the set if the pragma
+    -- gives one.
+    DeclComplete [Name] (Maybe Name)
   deriving (Eq, Show, Generic)
 
 -- | One rewrite rule of a @RULES@ pragma.

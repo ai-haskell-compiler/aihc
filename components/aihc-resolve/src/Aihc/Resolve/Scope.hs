@@ -53,7 +53,7 @@ module Aihc.Resolve.Scope
     fieldSelectorName,
     isFieldSelectorOf,
     fieldOnlyName,
-    lookupFieldOnly,
+    lookupFieldOnlyCandidates,
     duplicateFieldSelectors,
     declarationFirstConstructor,
   )
@@ -1011,14 +1011,16 @@ fieldSelectorName label constructor = "$sel:" <> label <> ":" <> constructor
 fieldOnlyName :: Text -> Text -> Text
 fieldOnlyName label constructor = "$fld:" <> label <> ":" <> constructor
 
--- | The record field with this label that a module declares with
--- NoFieldSelectors, if a scope has one. A record update finds the field
--- with it.
-lookupFieldOnly :: Text -> Scope -> Maybe Entity
-lookupFieldOnly label scope =
-  case Map.lookupGT prefix (scopeTerms scope) of
-    Just (name, entity) | prefix `T.isPrefixOf` name -> Just entity
-    _ -> Nothing
+-- | Each record field with this label that a module declares with
+-- NoFieldSelectors, if a scope has one. Each item has the first
+-- constructor of the declaration that owns the field. Two data types can
+-- declare fields with the same label, and then the scope has more than
+-- one item.
+lookupFieldOnlyCandidates :: Text -> Scope -> [(Text, Entity)]
+lookupFieldOnlyCandidates label scope =
+  [ (T.drop (T.length prefix) name, entity)
+  | (name, entity) <- Map.toAscList (Map.takeWhileAntitone (prefix `T.isPrefixOf`) (snd (Map.split prefix (scopeTerms scope))))
+  ]
   where
     prefix = "$fld:" <> label <> ":"
 

@@ -406,7 +406,7 @@ getForeignAbiType = do
 
 putPatSynInfo :: PartIndex -> PatSynInfo -> Builder.Builder
 putPatSynInfo table info =
-  cborArray 8
+  cborArray 9
     <> cborText (psiName info)
     <> putOrigin (psiOrigin info)
     <> cborWord (fromIntegral (psiArity info))
@@ -415,10 +415,11 @@ putPatSynInfo table info =
     <> putTypeScheme table (psiScheme info)
     <> encodeList (putPred table) (psiReqTheta info)
     <> encodeList (putPred table) (psiProvTheta info)
+    <> encodeList (putMaybe putTermKey) (psiCompleteAt info)
 
 getPatSynInfo :: PartTable -> Get.Get PatSynInfo
 getPatSynInfo table = do
-  expectArray 8
+  expectArray 9
   psiName <- getText
   psiOrigin <- getOrigin
   psiArity <- fromIntegral <$!> getWord
@@ -427,7 +428,8 @@ getPatSynInfo table = do
   psiScheme <- getTypeScheme table
   psiReqTheta <- getList (getPred table)
   psiProvTheta <- getList (getPred table)
-  pure PatSynInfo {psiName, psiOrigin, psiArity, psiFields, psiDirection, psiScheme, psiReqTheta, psiProvTheta}
+  psiCompleteAt <- getList (getMaybe getTermKey)
+  pure PatSynInfo {psiName, psiOrigin, psiArity, psiFields, psiDirection, psiScheme, psiReqTheta, psiProvTheta, psiCompleteAt}
 
 putPatSynDirection :: PatSynDirection -> Builder.Builder
 putPatSynDirection direction =

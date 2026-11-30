@@ -5778,4 +5778,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-65"
+packageArtifactFormatVersion = "aihc-artifacts-66"

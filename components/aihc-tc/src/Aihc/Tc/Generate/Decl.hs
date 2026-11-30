@@ -159,6 +159,7 @@ import Aihc.Tc.Syntax
     recordSelectorNames,
     setDataConTc,
     termResolved,
+    typeResolved,
     tyVarBinderKind,
     tyVarBinderName,
     unqualifiedNameAnns,
@@ -354,6 +355,7 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   mapM_ (atDecl (predeclareTypeConstructor Nothing)) declarations
   mapM_ (atDecl predeclareTypeLevelDataConstructors) declarations
   mapM_ (atDecl registerDeclaredRecordPatSyn) declarations
+  mapM_ (atDecl registerCompletePatSyn) declarations
   standaloneKindSchemes <- convertStandaloneKindSignatures declarations standaloneKindSignatures
   mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses standaloneKindSchemes)) declarations
   let structuralDeclarations =
@@ -3520,6 +3522,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
     case key of
       EntityGlobal global -> pure (globalNamePackage global, globalNameModule global)
       _ -> abortTc ("pattern synonym " <> T.unpack name <> " is not a top-level binder")
+  completeAt <- declaredCompletePatSyn key
   case mapM (`patternVarBinder` pat) argNames of
     Nothing -> do
       emitError nameSpan (OtherError ("pattern synonym " <> T.unpack name <> " has an argument that its pattern does not bind"))
@@ -3601,7 +3604,8 @@ tcPatSynDecl sigs groupId decl patSyn = do
                             psiDirection = direction,
                             psiScheme = scheme,
                             psiReqTheta = patSynLayoutRequired layout,
-                            psiProvTheta = patSynLayoutProvided layout
+                            psiProvTheta = patSynLayoutProvided layout,
+                            psiCompleteAt = completeAt
                           }
                       (selectorMatches, selectorResults) <-
                         tcPatSynRecordSelectors sigs package moduleName' nameSpan layout (patSynDeclArgs patSyn) (patSynUse key name argBinders) argBinders
@@ -3862,6 +3866,17 @@ registerDeclaredRecordPatSyn decl =
                     rhStrictFields = map (const False) fields
                   }
             _ -> pure ()
+    _ -> pure ()
+
+-- | Register a @COMPLETE@ pragma that names one pattern synonym alone. A
+-- set of more than one name does not make one pattern irrefutable, so
+-- only a set of one name is registered.
+registerCompletePatSyn :: Decl -> TcM ()
+registerCompletePatSyn decl =
+  case peelDeclAnn decl of
+    DeclComplete [name] typeName
+      | Just resolution <- termResolved name ->
+          addDeclaredCompletePatSyn (resolutionTarget resolution) (resolutionTarget <$> (typeResolved =<< typeName))
     _ -> pure ()
 
 -- | The field labels of a record pattern synonym. Other forms have none.

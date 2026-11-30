@@ -313,7 +313,12 @@ data PatSynInfo = PatSynInfo
     -- | Constraints that a match requires from its context.
     psiReqTheta :: ![Pred],
     -- | Constraints that a match provides to its branch.
-    psiProvTheta :: ![Pred]
+    psiProvTheta :: ![Pred],
+    -- | One item for each @COMPLETE@ pragma of the defining module that
+    -- names this pattern synonym alone. The item is the type that the
+    -- pragma gives, or 'Nothing' for a pragma without a type. A match on
+    -- the pattern synonym cannot fail when an item fits the scrutinee.
+    psiCompleteAt :: ![Maybe Entity]
   }
   deriving (Eq, Show, Read, Generic)
 
