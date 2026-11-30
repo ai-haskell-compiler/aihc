@@ -269,7 +269,7 @@ import Aihc.Tc.Types (TcAxiomKey (..), TyCon, kindsCharTyCon, kindsNaturalTyCon,
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
-import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceNameLookup, splicePackageId, spliceResultsPath)
+import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceNameLookup, spliceResultsPath)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
@@ -595,6 +595,14 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- store key of its own. 'slotConfig' sets it from
     -- 'compileNativeSplicePackages'.
     compileNativeSplices :: !Bool,
+    -- | The name of a splice package and the package id of its original
+    -- package. "Aihc.Cli.Splice" sets it for the build of a splice package.
+    compileSpliceOrigin :: !(Maybe (Text, Text)),
+    -- | The package id that the quotes of this package give to the names of
+    -- the package. A splice package gives the id of its original package,
+    -- because its modules are copies of the modules of that package.
+    -- 'slotConfig' sets it from 'compileSpliceOrigin'.
+    compileQuotePackageId :: !(Maybe Text),
     -- | The cache of the store facts for each install of this config. A
     -- long session, such as @aihc repl@, gives one cache to all of its
     -- installs, so each install does not decode the same facts again.
@@ -848,6 +856,8 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileSplices = Nothing,
         compileNativeSplicePackages = [],
         compileNativeSplices = False,
+        compileSpliceOrigin = Nothing,
+        compileQuotePackageId = Nothing,
         compileProviderCache = Nothing
       }
 
@@ -1225,7 +1235,7 @@ installGraph config locations plans components = do
 -- | The config a package of the graph compiles with.
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
-  selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
+  selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
     if slotRoot slot
       then sharedConfig shared
       else dependencyCompileConfig (sharedConfig shared)
@@ -1240,6 +1250,17 @@ selectNativeSplices name version config =
   config {compileNativeSplices = any selects (compileNativeSplicePackages config)}
   where
     selects (selected, selectedVersion) = selected == name && maybe True ((== version) . Just) selectedVersion
+
+-- | Set 'compileQuotePackageId' for the package with the name. Only a
+-- splice package has an id that is different from its own id.
+selectQuotePackageId :: PackageName -> ModuleCompileConfig -> ModuleCompileConfig
+selectQuotePackageId name config =
+  config
+    { compileQuotePackageId =
+        case compileSpliceOrigin config of
+          Just (splicePackage, original) | splicePackage == T.pack (unPackageName name) -> Just original
+          _ -> Nothing
+    }
 
 -- | The slot of a package, made after the slots of its dependencies, with
 -- its prepare task in the graph.
@@ -1363,7 +1384,7 @@ prepareExecutable shared graph slot = do
         ItemExecutable name -> name
         ItemTestSuite name -> name
         ItemPackage name -> name
-      config = selectNativeSplices (mkPackageName (T.unpack executableName)) Nothing (sharedConfig shared)
+      config = selectQuotePackageId (mkPackageName (T.unpack executableName)) (selectNativeSplices (mkPackageName (T.unpack executableName)) Nothing (sharedConfig shared))
       closure = executableSlotClosure slot
       package = componentPackage component
       outputRoot = componentOutputRoot component
@@ -2644,7 +2665,7 @@ buildEnvironmentIdentity target = do
 -- that add or drop outputs, such as @--keep-core@, or that only check,
 -- such as @--lint@, are recorded in the manifest instead.
 packageOptionsKey :: ModuleCompileConfig -> String
-packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config)
+packageOptionsKey config = stableHash (compilerKeyParts config <> optimizationKeyParts config <> ltoKeyParts config <> checkPrimBoundsKeyParts config <> codeModelKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config)
 
 -- | The compiler and the target.
 compilerKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
@@ -2690,12 +2711,22 @@ codeModelKeyParts config = ["position-independent" | compileCodeModel config == 
 nativeSplicesKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
 nativeSplicesKeyParts config = ["native-splices" | compileNativeSplices config]
 
+-- | The package ids that 'resolveUnitQuotes' changes in the quotes of a
+-- package: the id of the package, then the id that its quotes give.
+quotePackageRename :: ModuleCompileConfig -> Package -> Maybe (Text, Text)
+quotePackageRename config package = (packageIdText (packageId package),) <$> compileQuotePackageId config
+
+-- | The key part of a package whose quotes give its names a different
+-- package id. The quotes of the package then make different code.
+quotePackageKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
+quotePackageKeyParts config = ["quote-package " <> TE.encodeUtf8 identity | Just identity <- [compileQuotePackageId config]]
+
 -- | The part of the configuration the type interfaces depend on. The level
 -- changes only C and LLVM objects, so a local package that changes its
 -- level keeps its interfaces. The results of splices change the modules,
 -- so the splice mode is a part.
 frontendOptionsKey :: ModuleCompileConfig -> String
-frontendOptionsKey config = stableHash (compilerKeyParts config <> nativeSplicesKeyParts config)
+frontendOptionsKey config = stableHash (compilerKeyParts config <> nativeSplicesKeyParts config <> quotePackageKeyParts config)
 
 -- | The part of the configuration the backend outputs depend on.
 backendOptionsKey :: ModuleCompileConfig -> String
@@ -2710,6 +2741,7 @@ backendOptionsKey config =
         <> checkPrimBoundsKeyParts config
         <> codeModelKeyParts config
         <> nativeSplicesKeyParts config
+        <> quotePackageKeyParts config
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["profile-time" | compileProfileTime config]
     )
@@ -3200,7 +3232,7 @@ runResolveUnit context runtimes runtime = do
           visibleExports = localReexportExports context (unitExports <> availableExports)
           builtinScope = builtinFunctionScope resolvePackage visibleExports
           (resolved, errors) =
-            case resolveUnitQuotes builtinScope visibleExports packageModules of
+            case resolveUnitQuotes (quotePackageRename config resolvePackage) builtinScope visibleExports packageModules of
               Right resolvedUnit' -> (resolvedUnit', [])
               Left failure -> (ResolvedUnit (failureModules failure), failureErrors failure)
           success = parseSuccess && dependenciesSucceeded && null errors
@@ -3297,8 +3329,6 @@ expandUnitSplices context runtimes unit availableExports sources modules =
                   (builtinFunctionScope resolvePackage availableExports)
                   availableExports
                   moduleUnit
-                  ownPackage
-                  (splicePackageId template)
                   (spliceRequestImports template)
               bound = preparedModule prepared
               splices = preparedSplices prepared
@@ -3397,7 +3427,7 @@ expandUnitSplices context runtimes unit availableExports sources modules =
       let prefixUnit = prefixModuleUnit moduleUnit modu prefix
           unitExports = collectUnitExports context availableExports [prefixUnit]
           visibleExports = localReexportExports context (unitExports <> availableExports)
-       in case resolveUnitQuotes (builtinFunctionScope resolvePackage visibleExports) visibleExports [prefixUnit] of
+       in case resolveUnitQuotes (quotePackageRename config resolvePackage) (builtinFunctionScope resolvePackage visibleExports) visibleExports [prefixUnit] of
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))
             Right resolved ->
               let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes (resolvedModules resolved)
@@ -3682,7 +3712,7 @@ runTypeUnit context runtimes runtime = do
                   let visibleExports = localReexportExports context (collectUnitExports context availableExports packageModules <> availableExports)
                    in -- The unit resolved when its artifacts were written, and the
                       -- same inputs resolve the same way.
-                      fromRight (ResolvedUnit []) (resolveUnitQuotes (builtinFunctionScope resolvePackage visibleExports) visibleExports packageModules)
+                      fromRight (ResolvedUnit []) (resolveUnitQuotes (quotePackageRename config resolvePackage) (builtinFunctionScope resolvePackage visibleExports) visibleExports packageModules)
             checked =
               typecheckModuleSccWithFacts
                 (primTcConfig primIdentity)
@@ -3814,7 +3844,7 @@ runTypeUnit context runtimes runtime = do
                 quotedNames =
                   Map.fromListWith
                     Set.union
-                    [ (home, quotedModuleNames (packageIdText (packageId resolvePackage)) home checked)
+                    [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
                     | checked <- checkedModules,
                       let home = fromMaybe "Main" (TcSyntax.moduleName checked)
                     ]

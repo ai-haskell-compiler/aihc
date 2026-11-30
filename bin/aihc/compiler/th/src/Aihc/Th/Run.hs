@@ -9,10 +9,12 @@
 -- different host can use the same code.
 --
 -- The body of a splice can use the modules of its own package. The splice
--- package has a copy of these modules, and the names of the copies have
--- the package id of the splice package. Thus, the compiler changes that
--- package id to the package id of the original package in each message
--- from the splice, and back in each reply.
+-- package has a copy of these modules. The quotes of the copies give their
+-- names the package id of the original package, and each reply gives a
+-- name with that id. Thus, a name that a splice keeps in the code that it
+-- makes is correct in the original package. The compiler also changes the
+-- id of the splice package to the id of the original package in each
+-- message from the splice.
 module Aihc.Th.Run
   ( SpliceEnvironment (..),
     runSpliceClosure,
@@ -78,7 +80,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
       fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
   requests <- newIORef []
   let location = spliceLocation request (join (lookup index (zip [0 ..] (spliceRequestSpans request))))
-  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity request location requests))
+  outcome <- try (runClosure (answerRequest fromGuest lookupName reify fixity request location requests))
   made <- reverse <$> readIORef requests
   forM_ [message | RequestReport False message <- made] (spliceEnvironmentWarn environment)
   -- A report of an error is the cause of a failure of the closure, so the
@@ -95,7 +97,6 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
     request = spliceEnvironmentRequest environment
     packageIds = spliceEnvironmentPackageIds environment
     fromGuest = fromSplice packageIds (spliceEnvironmentPrimPackage environment)
-    toGuest = toSplice packageIds
 
 -- | The splice at a position of the request.
 spliceAt :: SpliceRequest -> Int -> IO Splice
@@ -134,11 +135,6 @@ resultTrees tree =
 fromSplice :: (Text, Text) -> Maybe PackageId -> Tree -> Tree
 fromSplice (splice, original) prim =
   maybe id (renamePackageId "ghc-prim" . packageIdText) prim . renamePackageId splice original
-
--- | Change the package id of the original package to the package id of the
--- splice package, in each name of a tree to the splice.
-toSplice :: (Text, Text) -> Tree -> Tree
-toSplice (splice, original) = renamePackageId original splice
 
 -- | Change a package id to a different package id, in each name of a tree.
 renamePackageId :: Text -> Text -> Tree -> Tree
@@ -185,8 +181,8 @@ describeRequests made =
 -- 'Nothing'. The reply to @location@ is the @Loc@ value of the splice.
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
 -- extension that is on in the module of the request.
-answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
-answerRequest fromGuest toGuest lookupName reify fixity request location requests bytes =
+answerRequest :: (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
+answerRequest fromGuest lookupName reify fixity request location requests bytes =
   case decodeTree bytes >>= requestFromTree . fromGuest of
     Right made -> do
       modifyIORef' requests (made :)
@@ -204,7 +200,7 @@ answerRequest fromGuest toGuest lookupName reify fixity request location request
         RequestLocation -> pure (encodeTree location)
         RequestLookupName isType scoped ->
           let namespace = if isType then ResolutionNamespaceType else ResolutionNamespaceTerm
-           in pure (encodeTree (toGuest (lookupNameReply scoped (lookupName namespace scoped))))
+           in pure (encodeTree (lookupNameReply scoped (lookupName namespace scoped)))
         RequestExtensions -> pure (encodeTree (extensionsReply (spliceRequestEnabledExtensions request)))
     Left message -> ioError (userError (T.unpack message))
   where
@@ -224,7 +220,7 @@ answerRequest fromGuest toGuest lookupName reify fixity request location request
         ScopedLocal -> Nothing
     reply ask = encodeReply <$> ask
     encodeReply answer =
-      encodeTree . toGuest $ case answer of
+      encodeTree $ case answer of
         Right value -> TreeNode "Right" [value]
         Left message -> TreeNode "Left" [TreeString message]
 

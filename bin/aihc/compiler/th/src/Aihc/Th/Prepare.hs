@@ -30,7 +30,6 @@ import Aihc.Resolve
     resolveUnit,
     spliceBodyImports,
   )
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..))
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteImports, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), moduleSpliceSpans, moduleSplices)
 import Data.Text (Text)
@@ -50,16 +49,17 @@ data PreparedSplices = PreparedSplices
   }
 
 -- | Prepare the splices of a module unit. The arguments are the scope of
--- the unit, the package id of the module, the package id of its splice
--- package, and the imports that the splice module can have.
+-- the unit and the imports that the splice module can have.
 --
 -- A name quote in a splice body gets its package and its module from the
--- scope of the module. A name of the package of the module gets the
--- package id of the splice package. The names of the copies of the
+-- scope of the module. A name of the package of the module keeps the
+-- package id of the module, as in GHC. The names of the copies of the
 -- modules of the package and the facts that @reify@ gives in the splice
--- have the same id.
-prepareSplices :: Builtins -> ModuleExports -> ModuleUnit -> PackageId -> Text -> [ImportDecl] -> PreparedSplices
-prepareSplices builtinScope exports unit ownPackage splicePackage imports =
+-- have the same id. A splice can keep a name in the code that it makes,
+-- as @deriveLift@ does. Thus, the id must not be the id of a splice
+-- package.
+prepareSplices :: Builtins -> ModuleExports -> ModuleUnit -> [ImportDecl] -> PreparedSplices
+prepareSplices builtinScope exports unit imports =
   PreparedSplices
     { preparedModule = bound,
       preparedSplices = desugared,
@@ -71,11 +71,8 @@ prepareSplices builtinScope exports unit ownPackage splicePackage imports =
     }
   where
     original = moduleUnitAst unit
-    inSplicePackage global
-      | globalNamePackage global == ownPackage = global {globalNamePackage = PackageId splicePackage}
-      | otherwise = global
     localNames = localBinderNames original
-    bound = bindSpliceNameQuotes localNames (\namespace -> fmap inSplicePackage . moduleTopLevelName builtinScope exports unit namespace) original
+    bound = bindSpliceNameQuotes localNames (moduleTopLevelName builtinScope exports unit) original
     boundUnit = unit {moduleUnitAst = bound}
     splices = moduleSplices bound
     -- A quote in a splice body names what it names at the splice: the
@@ -84,7 +81,7 @@ prepareSplices builtinScope exports unit ownPackage splicePackage imports =
     resolvedBodies = resolveSpliceBodies builtinScope exports boundUnit (map spliceBody splices)
     desugared =
       zipWith
-        (\splice resolved -> withBody splice (renameQuotedPackage (packageIdText ownPackage) splicePackage (desugarSpliceBody localNames (spliceBody splice) resolved)))
+        (\splice resolved -> withBody splice (desugarSpliceBody localNames (spliceBody splice) resolved))
         splices
         resolvedBodies
 
@@ -109,12 +106,19 @@ withBody splice body =
 -- names that are not resolved. Thus, a unit with a quote resolves two
 -- times. The second time starts from the parsed modules, with the new
 -- expressions in the positions of the quotes.
-resolveUnitQuotes :: Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
-resolveUnitQuotes builtinScope exports modules =
+--
+-- A splice package has copies of the modules of a different package. The
+-- optional pair has the package id of the splice package and the package
+-- id of that original package. A name of the copies in a quote then gets
+-- the id of the original package, as the splices of the original package
+-- see it.
+resolveUnitQuotes :: Maybe (Text, Text) -> Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
+resolveUnitQuotes quotePackage builtinScope exports modules =
   case resolveUnit builtinScope exports modules of
     Right (ResolvedUnit resolved)
       | any (hasQuoteImports . moduleUnitAst) modules ->
-          resolveUnit builtinScope exports [parsed {moduleUnitAst = desugarModuleQuotes (moduleUnitAst parsed) (resolvedModuleSyntax modu)} | (parsed, modu) <- zip modules resolved]
+          resolveUnit builtinScope exports [parsed {moduleUnitAst = renamed (desugarModuleQuotes (moduleUnitAst parsed) (resolvedModuleSyntax modu))} | (parsed, modu) <- zip modules resolved]
     result -> result
   where
+    renamed = maybe id (uncurry renameQuotedPackage) quotePackage
     hasQuoteImports modu = any ((`elem` map importDeclModule quoteImports) . importDeclModule) (moduleImports modu) && moduleHasQuote modu

@@ -195,7 +195,7 @@ localBinderNames modu =
 
 -- | Change the package of each bound name that a changed quote makes, from
 -- the first package id to the second package id.
-renameQuotedPackage :: Text -> Text -> Expr -> Expr
+renameQuotedPackage :: (Data syntax) => Text -> Text -> syntax -> syntax
 renameQuotedPackage from to = runIdentity . go
   where
     go :: forall value. (Data value) => value -> Identity value
