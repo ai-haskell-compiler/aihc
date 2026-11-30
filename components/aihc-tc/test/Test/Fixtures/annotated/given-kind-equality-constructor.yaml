@@ -16,7 +16,7 @@ annotated:
     RCon :: Rep a
     └─ type: ∀ k a. Rep a
     RApp :: forall k1 k2 (f :: k1 -> k2) (x :: k1). Rep f -> Rep x -> Rep (f x)
-    └─ type: ∀ k a k1 k2 f x. (k ~ k2, a ~ (f x)) ⇒ Rep f → Rep x → Rep a
+    └─ type: ∀ k a k1 f x. (a ~ (f x)) ⇒ Rep f → Rep x → Rep a
   eqRep :: Rep a -> Rep b -> Maybe (HEq a b)
   eqRep _ _ = Nothing
   │     │ │   └─ type: Maybe (HEq a b); type-args: HEq a b
@@ -38,14 +38,14 @@ annotated:
   └─ type: ∀ t. Rep t → ()
     RApp (RApp (tup :: Rep tup) (left :: Rep l)) (right :: Rep r) -> case eqRep tup (RCon :: Rep (,)) of
     │     │     └─ type: Rep f   └─ type: Rep x   └─ type: Rep x     │    │          └─ type: Rep GHC.Tuple.Tuple2; type-args: Type → Type → Type, Tuple2
-    │     │                                                          │    └─ type: Rep f → Rep GHC.Tuple.Tuple2 → Maybe (HEq f GHC.Tuple.Tuple2); type-args: k1 → k2, Type → Type → Type, f, Tuple2
+    │     │                                                          │    └─ type: Rep f → Rep GHC.Tuple.Tuple2 → Maybe (HEq f GHC.Tuple.Tuple2); type-args: k1 → k1 → Type, Type → Type → Type, f, Tuple2
     │     │                                                          └─ type: ()
-    │     └─ type: Rep f → Rep x → Rep f; type-args: k1 → k2, f, k1, k2, f, x; evidence: given k1 → k2 ~ k2, given f ~ f x
-    └─ type: Rep f → Rep x → Rep t; type-args: Type, t, k1, k2, f, x; evidence: given Type ~ k2, given t ~ f x
+    │     └─ type: Rep f → Rep x → Rep f; type-args: k1 → Type, f, k1, f, x; evidence: given f ~ f x
+    └─ type: Rep f → Rep x → Rep t; type-args: Type, t, k1, f, x; evidence: given t ~ f x
       Just HRefl -> case (Box :: Box l) of
       │    │        │     └─ type: Box x; type-args: x
       │    │        └─ type: ()
-      │    └─ type: HEq f GHC.Tuple.Tuple2; type-args: k1 → k2, f, Type → Type → Type, Tuple2; evidence: given Type → Type → Type ~ k1 → k2, given Tuple2 ~ f
+      │    └─ type: HEq f GHC.Tuple.Tuple2; type-args: k1 → k1 → Type, f, Type → Type → Type, Tuple2; evidence: given Type → Type → Type ~ k1 → k1 → Type, given Tuple2 ~ f
       └─ type: Maybe (HEq f GHC.Tuple.Tuple2)
         _ -> boxed (Box :: Box (l -> ()))
         │    │      └─ type: Box (x → ()); type-args: x → ()

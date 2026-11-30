@@ -131,8 +131,10 @@ optimizationPlan lto level =
     -- worker/wrapper split left boxed, because the loop does not always
     -- evaluate it. Its simplifying walks copy a local function at a call
     -- that the copy of a loop gives a constructor, within the site limit
-    -- of the growing policy.
-    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline Fc.growPolicy rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions, Fc.PassInline Fc.growPolicy 1 0, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0, Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
+    -- of the growing policy. A local split after the last round of the
+    -- growing inliner splits the local functions that this round made,
+    -- such as a fold whose result is a strict pair.
+    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline Fc.growPolicy rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions, Fc.PassInline Fc.growPolicy 1 0, Fc.PassWorkerWrapper Fc.SplitLocalFunctions, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0, Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
     -- The specialization of -Os. A specialized copy replaces the calls
     -- that give a known dictionary, and the shrinking inliner then
     -- removes the dictionary selections in it. On the -Os benchmarks this

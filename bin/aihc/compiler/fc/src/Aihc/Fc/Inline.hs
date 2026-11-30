@@ -419,6 +419,8 @@ data Inliner = Inliner
     -- | The values that the left-hand side of a rule names. The rules do
     -- not change in a pass, so the pass collects these names one time.
     inRuleLhsNames :: !(Set Name),
+    -- | The library 'build'. See 'castIntoBuild'.
+    inListBuild :: !(Maybe Name),
     -- | The values that a side of a rule names.
     inRuleNames :: !(Set Name),
     -- | The demand signatures of the values, from their bodies when the
@@ -469,6 +471,7 @@ initialInliner config env decls supply =
       inKept = Set.filter (`Map.member` declarations) ruleReferences <> Set.difference roots (inlineImported config),
       inRules = rules,
       inRuleLhsNames = lhsNames,
+      inListBuild = listBuildName decls,
       inRuleNames = lhsNames <> Set.unions [exprValueNames (ruleRhs rule) | entries <- Map.elems rules, rule <- entries],
       inSignatures = topLevelSignatures env decls,
       inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
@@ -837,7 +840,7 @@ simplifyValue config known knownVersions diverging blocked reducing inTemplates 
                                 spLocalCandidates = Map.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
-                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name, spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st}
+                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name, spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st}
                               }
                           (body', simplState) =
                             runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)

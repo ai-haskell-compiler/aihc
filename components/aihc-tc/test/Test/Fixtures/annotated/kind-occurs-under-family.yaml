@@ -1,0 +1,69 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+              └─ type: k → Type
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+  infixr 0 ~>
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+              └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  type (@@) :: (k1 ~> k2) -> k1 -> k2
+  type a @@ b = Apply a b
+         └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  infixl 9 @@
+  type Sigma :: forall s -> (s ~> Type) -> Type
+  data Sigma (s :: Type) :: (s ~> Type) -> Type where
+       └─ type: Type → (TyFun s Type → Type) → Type
+    (:&:) :: forall s t fst. Sing (fst :: s) -> t @@ fst -> Sigma s t
+    └─ type: ∀ s t fst. Sing fst → Apply t fst → Sigma s t
+  type FstSigma :: Sigma s t -> s
+  type family FstSigma (sig :: Sigma s t) :: s where
+              └─ type: Sigma s t → s
+    FstSigma ((_ :: Sing fst) ':&: _) = fst
+  type SndSigma :: forall s t. forall (sig :: Sigma s t) -> t @@ FstSigma sig
+  type family SndSigma (sig :: Sigma s t) :: t @@ FstSigma sig where
+              └─ type: Sigma s t → Apply t (FstSigma sig)
+    SndSigma (_ ':&: b) = b
+extensions:
+- GADTs
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+- RankNTypes
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  infixr 0 ~>
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type (@@) :: (k1 ~> k2) -> k1 -> k2
+  type a @@ b = Apply a b
+  infixl 9 @@
+  type Sigma :: forall s -> (s ~> Type) -> Type
+  data Sigma (s :: Type) :: (s ~> Type) -> Type where
+    (:&:) :: forall s t fst. Sing (fst :: s) -> t @@ fst -> Sigma s t
+  type FstSigma :: Sigma s t -> s
+  type family FstSigma (sig :: Sigma s t) :: s where
+    FstSigma ((_ :: Sing fst) ':&: _) = fst
+  type SndSigma :: forall s t. forall (sig :: Sigma s t) -> t @@ FstSigma sig
+  type family SndSigma (sig :: Sigma s t) :: t @@ FstSigma sig where
+    SndSigma (_ ':&: b) = b
+reason: a kind meta variable that occurs only under a family application is not an occurs check error
+status: pass

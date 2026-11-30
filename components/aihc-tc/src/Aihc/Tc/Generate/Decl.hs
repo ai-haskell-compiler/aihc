@@ -170,9 +170,10 @@ import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Types
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
+import qualified Aihc.Tc.Zonk as Zonk
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, foldM_, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.Char (isAlpha, isAlphaNum, isSpace, ord)
@@ -1266,8 +1267,16 @@ defaultGlobalKindMetas initialKeys = do
             fmap concat . forM (nub (concatMap collectMetaVars binderKinds)) $ \meta -> do
               solved <- readMetaTv meta
               metaKind <- readMetaTvKind meta >>= zonkKind
-              case (solved, metaKind) of
-                (Nothing, TcTyVar _) -> do
+              -- A runtime representation or a levity keeps its default.
+              -- Another open meta variable is a type of the equation, as
+              -- the @t0 :: s ~> Type@ of @FstSigma ((_ :: Sing fst) ':&:
+              -- _)@.
+              let representation = case metaKind of
+                    KRuntimeRep -> True
+                    KLevity -> True
+                    _ -> False
+              case solved of
+                Nothing | not representation -> do
                   variable <- freshSkolemTvOfKind "a" metaKind
                   writeMetaTv meta (TcTyVar variable)
                   pure [variable]
@@ -5849,8 +5858,18 @@ typeDeclParamInfos maybeKindScheme params =
     Just scheme@(ForAll kindTyVars _ _) -> do
       let kindParams = map kindParam kindTyVars
           kindEnv = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- kindParams]
-          expectedKinds = takeVisibleArgumentKinds (length params) (typeSchemeBody scheme)
       paramInfos <- makeParamEnvWith kindEnv params
+      -- A visible dependent binder of the kind, as the @s@ of @data P (s ::
+      -- Type) (t :: s -> Type)@ with the kind @forall s -> (s -> Type) ->
+      -- Type@, is the parameter at its position. The later argument kinds
+      -- name that parameter.
+      let dependent =
+            Map.fromList
+              [ (tvUnique binder, TcTyVar (paramTyVar param))
+              | (position, binder) <- visibleDependentBinders scheme,
+                param <- take 1 (drop position paramInfos)
+              ]
+          expectedKinds = map (applySubst dependent) (takeVisibleArgumentKinds (length params) (typeSchemeBody scheme))
       if length expectedKinds == length params
         then do
           zipWithM_ (unifyKinds . paramKind) paramInfos expectedKinds
@@ -5960,14 +5979,20 @@ registerDataDeclHeader maybeKindScheme dd = do
   -- parameters too, as in a standalone kind signature.
   (nestedTyVars, inferredKind) <- prenexKindForalls <$> tyConKindFromParamsWith kindEnv paramInfos (dataDeclKind dd)
   tc <- mkDeclaredTyCon tyBinder tyName arity
+  -- Without a signature, a parameter that a later parameter kind uses is a
+  -- visible dependent binder: @data P (s :: Type) (t :: s -> Type)@ has
+  -- the kind @forall s -> (s -> Type) -> Type@, as in GHC.
+  dependent <- case maybeKindScheme of
+    Just _ -> pure []
+    Nothing -> dependentParams paramInfos inferredKind
   let declaredKind = maybe inferredKind typeSchemeBody maybeKindScheme
-      kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme
+      kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme <> map snd dependent
   storeTyConInfo
     TyConInfo
       { tciName = tyName,
         tciArity = arity,
         tciTyCon = tc,
-        tciKindScheme = specifiedScheme kindTyVars [] declaredKind,
+        tciKindScheme = specifiedScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
         tciFlavor = DataTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing
@@ -5975,6 +6000,21 @@ registerDataDeclHeader maybeKindScheme dd = do
   -- The parameter kinds stay open until the constructor fields of the whole
   -- declaration group are checked; 'defaultGlobalKindMetas' closes them.
   pure ()
+
+-- | The parameters, by position, that a later parameter kind or the result
+-- kind uses.
+dependentParams :: [ParamInfo] -> TcType -> TcM [(Int, TyVarId)]
+dependentParams paramInfos kind = do
+  let laterKinds = drop 1 (takeVisibleArgumentKinds (length paramInfos) kind)
+      resultKind = snd (splitKindArrows (length paramInfos) kind)
+  laterKinds' <- mapM zonkKind laterKinds
+  resultKind' <- zonkKind resultKind
+  pure
+    [ (position, tyVar)
+    | (position, param) <- zip [0 ..] paramInfos,
+      let tyVar = paramTyVar param,
+      any (typeMentionsTyVar tyVar) (drop position laterKinds' <> [resultKind'])
+    ]
 
 registerDataConstructors :: (Text, Text) -> DataDecl -> TcM [TcBindingResult]
 registerDataConstructors origin dataDecl = do
@@ -5984,7 +6024,11 @@ registerDataConstructors origin dataDecl = do
   case maybeInfo of
     Nothing -> missingTypeInfo ("data type " <> T.unpack tyName)
     Just info -> do
-      (kindParams, paramInfos) <- dataDeclParamInfos (Just (tciKindScheme info)) dataDecl
+      (allKindParams, paramInfos) <- dataDeclParamInfos (Just (tciKindScheme info)) dataDecl
+      -- A visible dependent binder of the kind is a parameter of the
+      -- constructors, not a kind parameter.
+      let dependentBinders = map (tvUnique . snd) (visibleDependentBinders (tciKindScheme info))
+          kindParams = filter (\param -> tvUnique (paramTyVar param) `notElem` dependentBinders) allKindParams
       let writtenTyVars = map paramTyVar paramInfos
       -- Do not instantiate the kind parameters of the scheme. They are in
       -- scope in the constructors, so an implicit parameter of kind @[x]@
@@ -6491,7 +6535,7 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
             | param <- constructorParams
             ]
             <> gadtVisibleEnv
-        constructorTyVars = map paramTyVar constructorParams
+        rawConstructorTyVars = map paramTyVar constructorParams
     let resultSurfTy = gadtBodyResultType body
         argSurfTys = gadtBodyArgTypes body
     -- The written result is the declared type, so its kind follows from
@@ -6500,10 +6544,22 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
     -- variables of the result are the constructor's own variables, as the
     -- @r@ of @Maybe# :: forall r (a :: TYPE r). (# (# #) | a #) -> Maybe# a@.
     writtenResultKind <- freshKindMeta
-    gadtResTy <- checkSurfaceType constructorEnv resultSurfTy writtenResultKind
-    gadtArgTys <- mapM (checkRuntimeType constructorEnv) argSurfTys
-    writtenPredicates <- surfaceContextToPreds constructorEnv context
-    claimResultKinds resTy gadtResTy
+    rawGadtResTy <- checkSurfaceType constructorEnv resultSurfTy writtenResultKind
+    rawGadtArgTys <- mapM (checkRuntimeType constructorEnv) argSurfTys
+    rawPredicates <- surfaceContextToPreds constructorEnv context
+    renaming <- claimResultKinds rawConstructorTyVars resTy rawGadtResTy
+    -- The renaming does not enter a solved meta variable, as the kind
+    -- argument of @Sing \@k a@ in a field. Thus the parts are zonked first.
+    zonkedResTy <- zonkType rawGadtResTy
+    zonkedArgTys <- mapM zonkType rawGadtArgTys
+    zonkedPredicates <- mapM Zonk.zonkPred rawPredicates
+    constructorTyVars <-
+      forM [tyVar | tyVar <- rawConstructorTyVars, tvUnique tyVar `Map.notMember` renaming] $ \tyVar -> do
+        kind <- zonkKind (tvKind tyVar)
+        pure (setTyVarKind (applySubst renaming kind) tyVar)
+    let gadtResTy = applySubst renaming zonkedResTy
+        gadtArgTys = map (applySubst renaming) zonkedArgTys
+        writtenPredicates = map (applySubstPred renaming) zonkedPredicates
     -- Under PolyKinds, the signature can leave the kind of a variable open.
     -- An example is @GEQ :: GOrdering t t@ for
     -- @type GOrdering :: k -> k -> Type@. GHC quantifies such a kind as an
@@ -6623,25 +6679,44 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
 -- kind variable is taken one time. In @HRefl :: a :~~: a@ for @data (a ::
 -- k1) :~~: (b :: k2)@, the first @a@ takes @k1@. The second position then
 -- has the kind @k1@, not a meta, and the kind equality @k2 ~ k1@ stays.
-claimResultKinds :: TcType -> TcType -> TcM ()
-claimResultKinds declaredResTy writtenResTy =
+--
+-- A variable of the constructor's own signature takes a declared kind
+-- variable in the same way, as the @s@ and @t@ of @(:%&:) :: forall s t
+-- ... . SSigma (sfst ':&: snd :: Sigma s t)@ for @data SSigma :: forall s
+-- t. Sigma s t -> Type@. The result renames such a variable to the
+-- declared one. Otherwise a match gives the kind equality @Sigma s t ~
+-- Sigma s1 t1@ that no given states.
+claimResultKinds :: [TyVarId] -> TcType -> TcType -> TcM (Map.Map Unique TcType)
+claimResultKinds constructorTyVars declaredResTy writtenResTy =
   case (declaredResTy, writtenResTy) of
     (TcTyCon declaredCon declaredArgs, TcTyCon writtenCon writtenArgs)
       | declaredCon == writtenCon,
         length declaredArgs == length writtenArgs ->
-          foldM_ claimArgument Set.empty (zip declaredArgs writtenArgs)
-    _ -> pure ()
+          snd <$> foldM claimArgument (Set.empty, Map.empty) (zip declaredArgs writtenArgs)
+    _ -> pure Map.empty
   where
+    constructorUniques = Set.fromList (map tvUnique constructorTyVars)
     claimArgument claimed (declaredArg, writtenArg) = do
       declaredKind <- tcTypeKind declaredArg >>= zonkKind
       writtenKind <- tcTypeKind writtenArg >>= zonkKind
-      claimKind claimed declaredKind writtenKind
-    claimKind claimed declared written =
+      claimKind claimed declaredKind (applySubst (snd claimed) writtenKind)
+    claimKind claimed@(taken, renaming) declared written =
       case (declared, written) of
         (TcTyVar kindVariable, TcMetaTv meta)
-          | tvUnique kindVariable `Set.notMember` claimed -> do
+          | tvUnique kindVariable `Set.notMember` taken -> do
               writeMetaTv meta declared
-              pure (Set.insert (tvUnique kindVariable) claimed)
+              pure (Set.insert (tvUnique kindVariable) taken, renaming)
+        (TcTyVar kindVariable, TcTyVar constructorVariable)
+          | tvUnique kindVariable `Set.notMember` taken,
+            tvUnique constructorVariable `Set.member` constructorUniques,
+            tvUnique constructorVariable `Map.notMember` renaming,
+            tvUnique constructorVariable /= tvUnique kindVariable -> do
+              -- The kinds of the two variables pair too: the @k@ of @(a ::
+              -- k)@ in @SWrapSing@ is the declared @k@.
+              let renamed = (Set.insert (tvUnique kindVariable) taken, Map.insert (tvUnique constructorVariable) declared renaming)
+              declaredKind <- zonkKind (tvKind kindVariable)
+              writtenKind <- zonkKind (tvKind constructorVariable)
+              claimKind renamed declaredKind (applySubst (snd renamed) writtenKind)
         (TcTyCon left leftArgs, TcTyCon right rightArgs)
           | left == right,
             length leftArgs == length rightArgs ->

@@ -1,0 +1,26 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  data P (s :: Type) (t :: s -> Type) = P
+       │                                └─ type: ∀ s t. P s t
+       └─ type: Type → (s → Type) → Type
+extensions:
+- GADTs
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+- RankNTypes
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  data P (s :: Type) (t :: s -> Type) = P
+reason: a data parameter that a later parameter kind uses is a visible dependent binder of the inferred kind
+status: pass

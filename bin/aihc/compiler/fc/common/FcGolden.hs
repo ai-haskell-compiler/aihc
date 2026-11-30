@@ -243,6 +243,7 @@ parsePass value =
     Y.String "eta" -> pure PassEtaExpand
     Y.String "worker-wrapper" -> pure (PassWorkerWrapper SplitAllFunctions)
     Y.Object obj | Just (Y.String "late") <- KeyMap.lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLateFunctions)
+    Y.Object obj | Just (Y.String "local") <- KeyMap.lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLocalFunctions)
     Y.String "super-specialise" -> pure PassSuperSpecialise
     Y.String "specialise" -> pure PassSpecialise
     Y.String "list-producers" -> pure PassListFusion

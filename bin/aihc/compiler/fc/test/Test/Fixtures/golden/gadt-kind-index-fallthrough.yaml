@@ -58,7 +58,7 @@ expected: |-
     3.sType = tTYPE sLiftedRep
 
   pub type 1.t:~~: (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
-    pub 1.cHRefl :: ∀(k : sType) (a : k) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (t:~~: k k2 a b))
+    pub 1.cHRefl :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (t:~~: k1 k2 a b))
   }
 
   pub type 1.tMaybe (a : sType) :: sType {
@@ -76,7 +76,7 @@ expected: |-
 
   pub type 1.tAppView (k : sType) (a : k) :: sType {
     pub 1.cIsCon :: ∀(k : sType) (a : k). 1.tUnit → tAppView k a;
-    pub 1.cIsApp :: ∀(k2 : sType) (t : k2) (k1 : sType) (f : k1 → k2) (x : k1). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t ~ f x) (tTypeRep (k1 → k2) f → tTypeRep k1 x → tAppView k2 t)
+    pub 1.cIsApp :: ∀(k : sType) (t : k) (k1 : sType) (f : k1 → k) (x : k1). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t ~ f x) (tTypeRep (k1 → k) f → tTypeRep k1 x → tAppView k t)
   }
 
   pub val 1.v$mCon' :: ∀(k : sType) (a : k) (rep : tRuntimeRep) (r : tTYPE rep). tTypeRep k a → (FUN @sLiftedRep @rep 1.tUnit r) → FUN @sLiftedRep @rep (FUN @sLiftedRep @rep 2.tUnit r) r

@@ -1,0 +1,60 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+              └─ type: k → Type
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+  infixr 0 ~>
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+              └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  type (@@) :: (k1 ~> k2) -> k1 -> k2
+  type a @@ b = Apply a b
+         └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  infixl 9 @@
+  type Sigma :: forall s -> (s ~> Type) -> Type
+  data Sigma (s :: Type) :: (s ~> Type) -> Type where
+       └─ type: Type → (TyFun s Type → Type) → Type
+    (:&:) :: forall s t fst. Sing (fst :: s) -> t @@ fst -> Sigma s t
+    └─ type: ∀ s t fst. Sing fst → Apply t fst → Sigma s t
+  type X :: forall s (t :: s ~> Type) (fst :: s). Sing fst -> t @@ fst -> Sigma s t
+  type X sfst snd = sfst ':&: snd
+       └─ type: Sing fst → Apply t fst → Sigma s t
+extensions:
+- GADTs
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+- RankNTypes
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  infixr 0 ~>
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type (@@) :: (k1 ~> k2) -> k1 -> k2
+  type a @@ b = Apply a b
+  infixl 9 @@
+  type Sigma :: forall s -> (s ~> Type) -> Type
+  data Sigma (s :: Type) :: (s ~> Type) -> Type where
+    (:&:) :: forall s t fst. Sing (fst :: s) -> t @@ fst -> Sigma s t
+  type X :: forall s (t :: s ~> Type) (fst :: s). Sing fst -> t @@ fst -> Sigma s t
+  type X sfst snd = sfst ':&: snd
+reason: a use of a promoted constructor instantiates the kind arguments in its field kinds
+status: pass

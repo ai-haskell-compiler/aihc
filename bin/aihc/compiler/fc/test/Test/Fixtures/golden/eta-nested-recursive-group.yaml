@@ -1,0 +1,95 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (grid) where
+
+  import GHC.Prim (Int#, RealWorld, State#, (+#), (>=#))
+
+  newtype Eff = Eff (State# RealWorld -> State# RealWorld)
+
+  run :: Eff -> State# RealWorld -> State# RealWorld
+  run (Eff f) = f
+
+  grid :: Int# -> Eff
+  grid n = liner 0#
+    where
+      liner y = case y >=# n of
+        1# -> Eff (\s -> s)
+        _ ->
+          let columner x = case x >=# n of
+                1# -> liner (y +# 1#)
+                _ -> Eff (\s -> run (columner (x +# 1#)) s)
+           in columner 0#
+passes:
+- eta
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    >=# = 2.v>=# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    2.tRealWorld :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tEff :: sType {}
+
+  axiom 1.$ax$Eff : tEff ~R FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c[] tRuntimeRep)) (tState# tRealWorld) (tState# tRealWorld)
+
+  val 1.vrun :: tEff → FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c[] tRuntimeRep)) (tState# tRealWorld) (tState# tRealWorld)
+    = λ(x : tEff).
+      x ▷ axiom-co $ax$Eff
+
+  pub val 1.vgrid :: FUN @cIntRep @sLiftedRep tInt# tEff
+    = λ(x : tInt#).
+      (λ(eta{5} : tState# tRealWorld).
+        rec {
+          liner : FUN @cIntRep @sLiftedRep tInt# tEff =
+            λ(x{1} : tInt#).
+              (λ(eta{4} : tState# tRealWorld).
+                let _case : tInt# =
+                  prim >=# x{1} x;
+                case _case of {
+                  1#cIntRep →
+                    eta{4};
+                  _ →
+                    rec {
+                      columner : FUN @cIntRep @sLiftedRep tInt# tEff =
+                        λ(x{2} : tInt#).
+                          (λ(eta{3} : tState# tRealWorld).
+                            let _case{1} : tInt# =
+                              prim >=# x{2} x;
+                            case _case{1} of {
+                              1#cIntRep →
+                                ((liner (prim +# x{1} lit (1#cIntRep) :: tInt#)) ▷ axiom-co $ax$Eff) eta{3};
+                              _ →
+                                vrun (columner (prim +# x{2} lit (1#cIntRep) :: tInt#)) eta{3}
+                            }) ▷ sym (axiom-co $ax$Eff)
+                    } in
+                    ((columner lit (0#cIntRep) :: tInt#) ▷ axiom-co $ax$Eff) eta{4}
+                }) ▷ sym (axiom-co $ax$Eff)
+        } in
+        ((liner lit (0#cIntRep) :: tInt#) ▷ axiom-co $ax$Eff) eta{5}) ▷ sym (axiom-co $ax$Eff)
+status: pass
+reason: A loop nested in a loop, as JuicyPixels' rasterMap builds it. 'columner' tail-calls the enclosing 'liner', so the arity of each group depends on the other. Both take the state token, and no step builds a closure.

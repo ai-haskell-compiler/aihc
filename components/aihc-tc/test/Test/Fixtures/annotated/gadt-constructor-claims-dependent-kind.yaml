@@ -1,0 +1,99 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+              └─ type: k → Type
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+  infixr 0 ~>
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+              └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  type (@@) :: (k1 ~> k2) -> k1 -> k2
+  type a @@ b = Apply a b
+         └─ type: (TyFun k1 k2 → Type) → k1 → k2
+  infixl 9 @@
+  type Sigma :: forall s -> (s ~> Type) -> Type
+  data Sigma (s :: Type) :: (s ~> Type) -> Type where
+       └─ type: Type → (TyFun s Type → Type) → Type
+    (:&:) :: forall s t fst. Sing (fst :: s) -> t @@ fst -> Sigma s t
+    └─ type: ∀ s t fst. Sing fst → Apply t fst → Sigma s t
+  type WrappedSing :: k -> Type
+  newtype WrappedSing :: forall k. k -> Type where
+          └─ type: k → Type
+    WrapSing :: forall k (a :: k). Sing a -> WrappedSing a
+    └─ type: ∀ k a. Sing a → WrappedSing a
+  type SSigma :: Sigma s t -> Type
+  data SSigma :: forall s t. Sigma s t -> Type where
+       └─ type: Sigma s t → Type
+    (:%&:) :: forall s t (fst :: s) (sfst :: Sing fst) (snd :: t @@ fst).
+    └─ type: ∀ s t $parameter fst sfst snd. ($parameter ~ (':&: sfst snd)) ⇒ Sing ('WrapSing sfst) → Sing snd → SSigma $parameter
+              Sing ('WrapSing sfst) -> Sing snd -> SSigma (sfst ':&: snd :: Sigma s t)
+  uncurrySigma :: forall a (b :: a ~> Type) (c :: Sigma a b ~> Type).
+                  (forall (x :: a) (sx :: Sing x) (y :: b @@ x).
+                     Sing ('WrapSing sx) -> Sing y -> c @@ (sx ':&: y))
+               -> (forall (p :: Sigma a b). SSigma p -> c @@ p)
+  uncurrySigma f (x :%&: y) = f x y
+  │            │  │ │    │    └─ type: Sing ('WrapSing sfst) → Sing snd → Apply c (':&: sfst snd); type-args: fst, sfst, snd
+  │            │  │ │    └─ type: Sing snd
+  │            │  │ └─ type: Sing ('WrapSing sfst) → Sing snd → SSigma p; type-args: a, b, p, fst, sfst, snd; evidence: given p ~ ':&: sfst snd
+  │            │  └─ type: Sing ('WrapSing sfst)
+  │            └─ type: ∀ x sx y. Sing ('WrapSing sx) → Sing y → Apply c (':&: sx y)
+  └─ type: ∀ a b c p. (∀ x sx y. Sing ('WrapSing sx) → Sing y → Apply c (':&: sx y)) → SSigma p → Apply c p
+  projSigma1 :: (forall (fst :: s). Sing fst -> r) -> Sigma s t -> r
+  projSigma1 f (a :&: _) = f a
+  │          │  │ │   │    └─ type: Sing fst → r; type-args: fst
+  │          │  │ │   └─ type: Apply t fst
+  │          │  │ └─ type: Sing fst → Apply t fst → Sigma s t; type-args: s, t, fst
+  │          │  └─ type: Sing fst
+  │          └─ type: ∀ fst. Sing fst → r
+  └─ type: ∀ s r t. (∀ fst. Sing fst → r) → Sigma s t → r
+extensions:
+- GADTs
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+- RankNTypes
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  infixr 0 ~>
+  type Apply :: (k1 ~> k2) -> k1 -> k2
+  type family Apply f x
+  type (@@) :: (k1 ~> k2) -> k1 -> k2
+  type a @@ b = Apply a b
+  infixl 9 @@
+  type Sigma :: forall s -> (s ~> Type) -> Type
+  data Sigma (s :: Type) :: (s ~> Type) -> Type where
+    (:&:) :: forall s t fst. Sing (fst :: s) -> t @@ fst -> Sigma s t
+  type WrappedSing :: k -> Type
+  newtype WrappedSing :: forall k. k -> Type where
+    WrapSing :: forall k (a :: k). Sing a -> WrappedSing a
+  type SSigma :: Sigma s t -> Type
+  data SSigma :: forall s t. Sigma s t -> Type where
+    (:%&:) :: forall s t (fst :: s) (sfst :: Sing fst) (snd :: t @@ fst).
+              Sing ('WrapSing sfst) -> Sing snd -> SSigma (sfst ':&: snd :: Sigma s t)
+  uncurrySigma :: forall a (b :: a ~> Type) (c :: Sigma a b ~> Type).
+                  (forall (x :: a) (sx :: Sing x) (y :: b @@ x).
+                     Sing ('WrapSing sx) -> Sing y -> c @@ (sx ':&: y))
+               -> (forall (p :: Sigma a b). SSigma p -> c @@ p)
+  uncurrySigma f (x :%&: y) = f x y
+  projSigma1 :: (forall (fst :: s). Sing fst -> r) -> Sigma s t -> r
+  projSigma1 f (a :&: _) = f a
+reason: the variables of a GADT constructor signature that a declared kind variable meets in the result kind are that kind variable
+status: pass

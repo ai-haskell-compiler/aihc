@@ -1,0 +1,107 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, ScopedTypeVariables #-}
+  module Test where
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+  data a :~: b where
+         └─ type: Type → Type → Type
+    Refl :: a :~: a
+    └─ type: ∀ a b. (b ~ a) ⇒ :~: a b
+  data A = A
+       │   └─ type: A
+       └─ type: Type
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data C = C
+       │   └─ type: C
+       └─ type: Type
+  isA :: T s -> Maybe (s :~: A)
+  isA TA = Just Refl
+  │   │    │    └─ type: :~: A A; type-args: A, A; evidence: refl A
+  │   │    └─ type: :~: A A → Maybe (:~: A A); type-args: :~: A A
+  │   └─ type: T s; type-args: s; evidence: given s ~ A
+  └─ type: ∀ s. T s → Maybe (:~: s A)
+  isA _ = Nothing
+  │   │   └─ type: Maybe (:~: s A); type-args: :~: s A
+  │   └─ type: T s
+  └─ type: ∀ s. T s → Maybe (:~: s A)
+  isB :: T s -> Maybe (s :~: B)
+  isB TB = Just Refl
+  │   │    │    └─ type: :~: B B; type-args: B, B; evidence: refl B
+  │   │    └─ type: :~: B B → Maybe (:~: B B); type-args: :~: B B
+  │   └─ type: T s; type-args: s; evidence: given s ~ B
+  └─ type: ∀ s. T s → Maybe (:~: s B)
+  isB _ = Nothing
+  │   │   └─ type: Maybe (:~: s B); type-args: :~: s B
+  │   └─ type: T s
+  └─ type: ∀ s. T s → Maybe (:~: s B)
+  data T s where
+       └─ type: Type → Type
+    TA :: T A
+    └─ type: ∀ s. (s ~ A) ⇒ T s
+    TB :: T B
+    └─ type: ∀ s. (s ~ B) ⇒ T s
+    TC :: T C
+    └─ type: ∀ s. (s ~ C) ⇒ T s
+  keep :: s -> s
+  keep x = x
+  │    └─ type: s
+  └─ type: ∀ s. s → s
+  f :: forall s. T s -> s -> s
+  f t value
+  │ │ └─ type: s
+  │ └─ type: T s
+  └─ type: ∀ s. T s → s → s
+    | Just Refl <- isA t = withHead C
+      │    │       └─ type: T s → Maybe (:~: s A); type-args: s
+      │    └─ type: :~: s A; type-args: s, A; evidence: given A ~ s
+      └─ type: Maybe (:~: s A)
+    | Just Refl <- isB t = withHead C
+      │    │       └─ type: T s → Maybe (:~: s B); type-args: s
+      │    └─ type: :~: s B; type-args: s, B; evidence: given B ~ s
+      └─ type: Maybe (:~: s B)
+    where
+      withHead h = keep value
+      │        │   └─ type: s → s; type-args: s
+      │        └─ type: C
+      └─ type: C → s
+  f _ value = value
+  │ │ └─ type: s
+  │ └─ type: T s
+  └─ type: ∀ s. T s → s → s
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, ScopedTypeVariables #-}
+  module Test where
+  data Maybe a = Nothing | Just a
+  data a :~: b where
+    Refl :: a :~: a
+  data A = A
+  data B = B
+  data C = C
+  isA :: T s -> Maybe (s :~: A)
+  isA TA = Just Refl
+  isA _ = Nothing
+  isB :: T s -> Maybe (s :~: B)
+  isB TB = Just Refl
+  isB _ = Nothing
+  data T s where
+    TA :: T A
+    TB :: T B
+    TC :: T C
+  keep :: s -> s
+  keep x = x
+  f :: forall s. T s -> s -> s
+  f t value
+    | Just Refl <- isA t = withHead C
+    | Just Refl <- isB t = withHead C
+    where
+      withHead h = keep value
+  f _ value = value
+status: pass
+reason: a where helper of the outer type is usable in each guard alternative

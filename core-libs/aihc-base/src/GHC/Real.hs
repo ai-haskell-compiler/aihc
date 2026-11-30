@@ -50,13 +50,14 @@ import GHC.Enum (Bounded (..), Enum (..))
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Exception.Type (divZeroException, overflowException, ratioZeroDenomException, underflowException)
 import GHC.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
-import GHC.Internal.Base ((.))
+import GHC.Internal.Base (modInt#, (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Integer (Integer (..), integerMul, integerQuotRem, integerRem, magnitudeRemWord#, wordToInteger)
 import GHC.Internal.Num (Num (..))
 import GHC.Prim
   ( Int#,
     Word#,
+    divInt#,
     int16ToInt#,
     int2Word#,
     int32ToInt#,
@@ -122,10 +123,10 @@ instance Real Integer where
 instance Integral Int where
   quot numerator denominator = firstOfPair (intQuotRem numerator denominator)
   rem numerator denominator = secondOfPair (intQuotRem numerator denominator)
-  div numerator denominator = firstOfPair (integralDivMod numerator denominator)
-  mod numerator denominator = secondOfPair (integralDivMod numerator denominator)
+  div = intDiv
+  mod = intMod
   quotRem = intQuotRem
-  divMod = integralDivMod
+  divMod numerator denominator = (intDiv numerator denominator, intMod numerator denominator)
 
   toInteger (I# value) = IS value
 
@@ -290,6 +291,36 @@ intQuotRem (I# numerator) (I# denominator) =
                 _ -> (overflowError, I# 0#)
             _ -> (I# (negateInt# numerator), I# 0#)
         _ -> (I# (quotInt# numerator denominator), I# (remInt# numerator denominator))
+
+-- | 'div' on 'Int' with the primop. A zero divisor raises 'DivideByZero',
+-- and @minBound `div` (-1)@ raises 'Overflow', as in GHC.
+intDiv :: Int -> Int -> Int
+intDiv (I# numerator) (I# denominator) =
+  case denominator of
+    0# -> divZeroError
+    _ ->
+      case (==#) denominator (negateInt# 1#) of
+        1# ->
+          case (==#) numerator (negateInt# numerator) of
+            1# ->
+              case numerator of
+                0# -> I# 0#
+                _ -> overflowError
+            _ -> I# (negateInt# numerator)
+        _ -> I# (divInt# numerator denominator)
+{-# INLINE intDiv #-}
+
+-- | 'mod' on 'Int' with the primop. A zero divisor raises 'DivideByZero'.
+-- The remainder has the sign of the divisor.
+intMod :: Int -> Int -> Int
+intMod (I# numerator) (I# denominator) =
+  case denominator of
+    0# -> divZeroError
+    _ ->
+      case (==#) denominator (negateInt# 1#) of
+        1# -> I# 0#
+        _ -> I# (modInt# numerator denominator)
+{-# INLINE intMod #-}
 
 divZeroError :: a
 divZeroError = raise# divZeroException

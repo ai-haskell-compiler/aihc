@@ -77,6 +77,7 @@ module Aihc.Fc.Simplify
     topUses,
     Use,
     ruleValueNames,
+    listBuildName,
   )
 where
 
@@ -162,7 +163,7 @@ simplifyProgram primPackage phase siteLimit program =
             spLocalCandidates = Map.empty,
             spFacts = emptyFacts,
             spEscapes = True,
-            spFixed = SimplFixed {spKnown = Map.filter isKnownValue bodies, spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames}
+            spFixed = SimplFixed {spKnown = Map.filter isKnownValue bodies, spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program)}
           }
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
@@ -440,7 +441,9 @@ data SimplFixed = SimplFixed
     spBodies :: !(Map Name Expr),
     -- | The values that the left-hand side of a rewrite rule names. See
     -- 'takesArgument'.
-    spRuleNames :: !(Set Name)
+    spRuleNames :: !(Set Name),
+    -- | The library 'build', if the program has it. See 'castIntoBuild'.
+    spListBuild :: !(Maybe Name)
   }
 
 data Simpl = Simpl
@@ -679,7 +682,8 @@ simplifyExpr env0 expr =
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
     ExCast body coercion -> do
       body' <- simplifyExpr env body
-      mkCast body' coercion
+      pushed <- castIntoBuild env body' coercion
+      maybe (mkCast body' coercion) pure pushed
     ExForeignCall call types arguments -> do
       arguments' <- mapM (simplifyExpr (noOneShot env)) arguments
       floated <- floatPrimitiveArgument env call types arguments'
@@ -3461,6 +3465,81 @@ cheapValueWords env expr =
     unliftedOperand operand
       | isTrivial operand = maybe False (not . isLiftedType (spEnv env)) (exprType (spEnv env) operand)
       | otherwise = isJust (safePrimitiveCall (spEnv env) operand)
+
+-- | The library 'build' of the program: the value @build@ of
+-- @GHC.Internal.Base@ or @GHC.Base@ whose body is
+-- @Λa. λg. g \@[a] (:) []@. A module name alone does not establish
+-- the semantics, thus the body must have this form.
+listBuildName :: [Decl] -> Maybe Name
+listBuildName decls =
+  listToMaybe
+    [ valName value
+    | DeclVal value <- decls,
+      nameText (valName value) == "build",
+      OriginTop _ moduleName <- [nameOrigin (valName value)],
+      moduleName `elem` ["GHC.Base", "GHC.Internal.Base"],
+      ExTyLam element (ExLam generate built) <- [valBody value],
+      (ExVar applied, [Left (TyApp (TyCon _) (TyVar listElement)), Right (ExTyApp (ExVar cons) (TyVar consElement)), Right (ExTyApp (ExVar nil) (TyVar nilElement))]) <- [collectSpine built],
+      applied == binderName generate,
+      all (== binderName element) [listElement, consElement, nilElement],
+      nameText cons == ":",
+      nameText nil == "[]",
+      isConstructorName cons,
+      isConstructorName nil
+    ]
+
+-- | Move a cast of a list into the 'build' that makes the list:
+--
+-- > build \@a g ▷ [co]   ==>   build \@b (Λr. λk n. g \@r (λx. k (x ▷ co)) n)
+--
+-- where @co : a ~ b@. The two lists have the same elements, thus the
+-- rewrite is an equality. The cast hides the 'build' from the rules: a
+-- newtype that derives a class from the class of its field gives casts
+-- such as @range \@Name = range \@Int ▷ [co]@, and then
+-- @foldr k z (build g ▷ [co])@ does not match the @fold/build@ rule.
+-- GHC matches a rule through casts. Here the cast goes into the producer.
+castIntoBuild :: Simpl -> Expr -> Coercion -> SimplM (Maybe Expr)
+castIntoBuild env body coercion =
+  case (spListBuild (spFixed env), collectSpine body, elementCoercion coercion) of
+    (Just build, (ExVar applied, [Left from, Right generate]), Just element)
+      | applied == build,
+        Just (_, target) <- coercionEndpoints types coercion,
+        TyApp _ to <- reduceType types target,
+        Just generateType <- exprType types generate,
+        Just (result, inner) <- viewForAll types generateType,
+        Just (_, _, stepType, restType) <- viewFun types inner,
+        Just (elementRep, accumulatorRep, _, accumulatorType) <- viewFun types stepType,
+        Just (_, _, nilType, _) <- viewFun types restType -> do
+          result' <- freshLocal (binderName result)
+          step <- freshLocal (Name "k" SortValue (OriginLocal (Unique 0)))
+          nil <- freshLocal (Name "n" SortValue (OriginLocal (Unique 0)))
+          item <- freshLocal (Name "x" SortValue (OriginLocal (Unique 0)))
+          let rename = substType (binderName result) (TyVar result')
+              stepBinder = Binder step (TyFun elementRep accumulatorRep to (rename accumulatorType))
+              nilBinder = Binder nil (rename nilType)
+              itemBinder = Binder item from
+              cast = mkCastExpr (ExVar item) element
+              producer =
+                ExTyLam
+                  (Binder result' (binderType result))
+                  ( ExLam stepBinder $
+                      ExLam nilBinder $
+                        ExApp (ExApp (ExTyApp generate (TyVar result')) (ExLam itemBinder (ExApp (ExVar step) cast))) (ExVar nil)
+                  )
+          pure (Just (ExApp (ExTyApp (ExVar build) to) producer))
+    _ -> pure Nothing
+  where
+    types = spEnv env
+    -- The coercion of the elements, from a coercion of lists.
+    elementCoercion current =
+      case current of
+        CoTyConApp _ [element] -> Just element
+        CoSym inner -> CoSym <$> elementCoercion inner
+        _ -> Nothing
+    mkCastExpr expr element =
+      case element of
+        CoRefl _ -> expr
+        _ -> ExCast expr element
 
 -- | Fire the first active rule that matches an application, if any. The
 -- right-hand side is copied with fresh binders, instantiated by the

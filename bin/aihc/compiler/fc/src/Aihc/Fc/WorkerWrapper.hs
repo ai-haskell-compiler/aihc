@@ -125,7 +125,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isJust)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -149,6 +149,10 @@ data SplitScope
   | -- | The local recursive functions, and the top-level functions with an
     -- @INLINE@ pragma that another value still calls.
     SplitLateFunctions
+  | -- | The local functions only. The last round of the growing inliner
+    -- makes new local loops, and a split of a local function needs no
+    -- inliner after it: each call becomes a copy of the wrapper.
+    SplitLocalFunctions
   deriving (Eq, Show)
 
 -- | Split every function in the scope that has a parameter with a
@@ -211,7 +215,7 @@ workerWrapperProgram primPackage home scope program =
          in go (reverse (Map.keys shapes)) (sum (map width (Map.keys shapes))) positions
       takesIn current function position = Set.member position (MonoidMap.get function current)
       takers = settle initial
-      takesApart = Boxity (scope == SplitLateFunctions) (takesIn takers)
+      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty (scope == SplitLocalFunctions)
       -- The members of a recursive group often give a parameter whole to
       -- each other, such as the record of a traversal. The worker of
       -- such a member takes a product apart only where its body does not
@@ -282,44 +286,64 @@ addReports a b =
 -- local function. Inner functions are split first, and the signatures of
 -- the local functions in scope are known to the analysis.
 splitLocals :: Boxity -> TypeEnv -> Signatures -> Expr -> FreshM (Expr, WorkerWrapperReport)
-splitLocals takesApart = go
+splitLocals takesApart0 = go takesApart0
   where
     none = WorkerWrapperReport 0 0 0
-    go env scope expr =
+    go takesApart env scope expr =
       case expr of
         ExVar {} -> pure (expr, none)
         ExLit {} -> pure (expr, none)
         ExCoercion {} -> pure (expr, none)
         ExApp function argument -> do
-          (function', a) <- go env scope function
-          (argument', b) <- go env scope argument
+          (function', a) <- go takesApart env scope function
+          (argument', b) <- go takesApart env scope argument
           pure (ExApp function' argument', addReports a b)
-        ExTyApp function ty -> first (`ExTyApp` ty) <$> go env scope function
-        ExLam binder body -> first (ExLam binder) <$> go (extendBinder env binder) scope body
-        ExTyLam binder body -> first (ExTyLam binder) <$> go (extendBinder env binder) scope body
-        ExAbsurd scrutinee resultType -> first (`ExAbsurd` resultType) <$> go env scope scrutinee
-        ExCast body coercion -> first (`ExCast` coercion) <$> go env scope body
+        ExTyApp function ty -> first (`ExTyApp` ty) <$> go takesApart env scope function
+        ExLam binder body -> first (ExLam binder) <$> go takesApart (extendBinder env binder) scope body
+        ExTyLam binder body -> first (ExTyLam binder) <$> go takesApart (extendBinder env binder) scope body
+        ExAbsurd scrutinee resultType -> first (`ExAbsurd` resultType) <$> go takesApart env scope scrutinee
+        ExCast body coercion -> first (`ExCast` coercion) <$> go takesApart env scope body
         ExForeignCall call tys arguments -> do
-          results <- traverse (go env scope) arguments
+          results <- traverse (go takesApart env scope) arguments
           pure (ExForeignCall call tys (map fst results), List.foldl' addReports none (foldr ((:) . snd) [] results))
         ExCase scrutinee binder alternatives -> do
-          (scrutinee', a) <- go env scope scrutinee
+          (scrutinee', a) <- go takesApart env scope scrutinee
           let inner = foldl' extendBinder env binder
-          results <- traverse (\alternative -> first (\rhs -> alternative {altRhs = rhs}) <$> go (List.foldl' extendBinder inner (altTypeBinders alternative <> altBinders alternative)) scope (altRhs alternative)) alternatives
+          results <- traverse (\alternative -> first (\rhs -> alternative {altRhs = rhs}) <$> go takesApart (List.foldl' extendBinder inner (altTypeBinders alternative <> altBinders alternative)) scope (altRhs alternative)) alternatives
           pure (ExCase scrutinee' binder (fmap fst results), List.foldl' addReports a (foldr ((:) . snd) [] results))
         ExLet (Bind binder rhs) body -> do
-          (rhs', a) <- go env scope rhs
+          (rhs', a) <- go takesApart env scope rhs
           let scope'
                 | isFunction rhs' = Map.insert (binderName binder) (functionSignature env scope rhs') scope
                 | otherwise = scope
-          (body', b) <- go (extendBinder env binder) scope' body
-          pure (ExLet (Bind binder rhs') body', addReports a b)
+          -- A local function that is not recursive splits only for a
+          -- constructed result. Its calls in the body become copies of
+          -- its wrapper, which give the constructor of its worker's
+          -- fields. A function of the body that returns through such a
+          -- call has a constructed result too, thus the body knows of
+          -- the split before it splits its own functions.
+          constructedSplit <- case Map.lookup (binderName binder) scope' of
+            Just signature | boxitySplitsLets takesApart, isFunction rhs' -> do
+              workerName <- freshLocal (derivedLocalText "$w" (nameText (binderName binder)))
+              split <- splitFunction takesApart env (binderName binder) (binderType binder) workerName (signatureDemands signature) rhs'
+              pure [(workerName, result) | Just result <- [split], splitConstructed result]
+            _ -> pure []
+          let inner = case constructedSplit of
+                [] -> takesApart
+                _ -> takesApart {boxityConstructed = Set.insert (binderName binder) (boxityConstructed takesApart)}
+          (body', b) <- go inner (extendBinder env binder) scope' body
+          case constructedSplit of
+            [(workerName, result)] -> do
+              body'' <- replaceCalls (binderName binder) (splitWrapper result) body'
+              let report = WorkerWrapperReport 1 (splitUnboxed result) 1
+              pure (ExLet (Bind (Binder workerName (splitWorkerType result)) (splitWorker result)) body'', List.foldl' addReports a [b, report])
+            _ -> pure (ExLet (Bind binder rhs') body', addReports a b)
         ExRec binds body -> do
           let env' = List.foldl' extendBinder env (map bindBinder binds)
               members = [(binderName (bindBinder bind), bindRhs bind) | bind <- binds]
               scope' = recursiveSignatures env' scope members
-          results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> go env' scope' (bindRhs bind)) binds
-          (body', b) <- go env' scope' body
+          results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> go takesApart env' scope' (bindRhs bind)) binds
+          (body', b) <- go takesApart env' scope' body
           let binds' = map fst results
               report = List.foldl' addReports b (foldr ((:) . snd) [] results)
               signatures = recursiveSignatures env' scope [(binderName (bindBinder bind), bindRhs bind) | bind <- binds']
@@ -368,7 +392,16 @@ data Boxity = Boxity
     boxityAll :: !Bool,
     -- | Whether a call of a function gives the parameter at a position
     -- to a case.
-    boxityTakes :: Name -> Int -> Bool
+    boxityTakes :: Name -> Int -> Bool,
+    -- | The local functions in scope that return a constructed product.
+    -- A tail call of such a function is a constructed tail. See
+    -- 'constructedTails'.
+    boxityConstructed :: Set Name,
+    -- | Whether a local function that is not recursive splits for a
+    -- constructed result. Only the local run does this: in another run,
+    -- a copy of the wrapper at a call of a join point would hide the
+    -- constructed tail from the split of the enclosing function.
+    boxitySplitsLets :: Bool
   }
 
 -- | Whether a binder is a value of a one-constructor type with a lifted
@@ -695,10 +728,9 @@ splitFunction takesApart types self declaredType workerName demands function =
           retypes shape = Set.null joins || isJust (snd =<< returnedOf env shape)
           resultProduct = mfilter retypes (flatResult <|> nestedResult)
           flatResult = do
-            guard (isNothing castLayer)
             (con, arguments, fields) <- productConstructor env result
             guard (withinStrictLimit env con fields)
-            guard (constructedTails self unboxedNames joins con inner)
+            guard (constructedTails self unboxedNames (boxityConstructed takesApart) joins con inner)
             reps <- traverse (repOf env) fields
             returned <- returnedKind env (zip fields reps)
             pure (ResultProduct con arguments (zip fields reps) returned)
@@ -969,8 +1001,14 @@ splitFunction takesApart types self declaredType workerName demands function =
 -- case on an unboxed parameter is the same value, so a tail that is that
 -- binder counts as the parameter. A bang pattern and the @Strict@
 -- extension give such binders.
-constructedTails :: Name -> Set Name -> Set Name -> Name -> Expr -> Bool
-constructedTails self unboxed joins con body = all acceptable leaves && any constructed leaves
+--
+-- A tail can also be the binder of a case whose alternative is the
+-- constructor, because the worker has the fields in hand there, or a
+-- call of a local function that returns a constructed product, because
+-- that function splits too and its wrapper gives the constructor. A call
+-- can give its last arguments under the cast of a newtype.
+constructedTails :: Name -> Set Name -> Set Name -> Set Name -> Name -> Expr -> Bool
+constructedTails self unboxed constructedLocals joins con body = all acceptable leaves && any constructed leaves
   where
     leaves = tails unboxed body
     tails aliases expr =
@@ -979,7 +1017,12 @@ constructedTails self unboxed joins con body = all acceptable leaves && any cons
           let inner
                 | isAlias aliases scrutinee = foldl' (\current named -> Set.insert (binderName named) current) aliases binder
                 | otherwise = aliases
-           in concatMap (tails inner . altRhs) alternatives
+              byAlternative alternative
+                | AltData altCon' <- altCon alternative,
+                  altCon' == con =
+                    foldl' (\current named -> Set.insert (binderName named) current) inner binder
+                | otherwise = inner
+           in concatMap (\alternative -> tails (byAlternative alternative) (altRhs alternative)) alternatives
         ExLet (Bind binder rhs) inner
           | Set.member (binderName binder) joins -> tails aliases (snd (valueLambdas rhs)) <> tails aliases inner
         ExLet _ inner -> tails aliases inner
@@ -995,8 +1038,10 @@ constructedTails self unboxed joins con body = all acceptable leaves && any cons
         _ -> False
     acceptable (aliases, leaf) =
       case fst (collectSpine leaf) of
-        ExVar name -> name == con || name == self || Set.member name aliases || Set.member name joins
-        _ -> False
+        ExVar name -> name == con || name == self || Set.member name aliases || Set.member name joins || Set.member name constructedLocals
+        _ -> case fst (castedSpine leaf) of
+          ExVar name -> name == self || Set.member name constructedLocals
+          _ -> False
 
 -- | The join points of a body: the lets of a lambda whose every use is a
 -- saturated call in a tail of the body or of another join point. A tail

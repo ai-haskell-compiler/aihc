@@ -1,0 +1,74 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (run) where
+
+  import GHC.Prim ((+#))
+  import GHC.Types (Int (..))
+
+  newtype Step = Step (Int -> Int)
+
+  add :: Int -> Int -> Int
+  add x y = case x of
+    I# a -> case y of
+      I# b -> I# (a +# b)
+
+  -- The function shows its second lambda under the cast of the newtype.
+  step :: Int -> Step
+  step x = Step (\y -> add x y)
+
+  -- The call gives the first argument under the cast and the second
+  -- argument outside it.
+  run :: Int -> Int -> Int
+  run n m = case step n of
+    Step f -> f (add n m)
+passes:
+- demand
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tStep :: sType {}
+
+  axiom 1.$ax$Step : tStep ~R tInt → tInt
+
+  val 1.vadd :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (a : tInt#) = x;
+      let! cI# (b : tInt#) = y;
+      cI# (prim +# a b)
+
+  val 1.vstep :: tInt → tStep
+    = λ(x : tInt).
+      (λ(y : tInt).
+        vadd x y) ▷ sym (axiom-co $ax$Step)
+
+  pub val 1.vrun :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! _ as (argument : tInt) = vadd x y;
+      ((vstep x) ▷ axiom-co $ax$Step) argument
+status: pass
+reason: The call of 'step' gives its first argument under the cast of the newtype and its second argument outside the cast. The signature of 'step' has two parameters, because the analysis looks through the cast on the lambda. Thus the demand pass counts the argument under the cast too. The call is saturated, and the strict argument 'add n m' is evaluated before the call.
