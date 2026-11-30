@@ -251,11 +251,17 @@ selection definitions scope body arguments =
       | otherwise = Nothing : choose inner rest
     choose (ExLam binder inner) (Right value : rest) =
       let known = ((dictionaryType (binderType binder) && knownValue definitions value) || functionType (binderType binder)) && knownReference value
-       in (if known then Just (Right value) else Nothing) : choose inner rest
+       in (if known || closedCoercion value then Just (Right value) else Nothing) : choose inner rest
     choose _ _ = []
     staticValue (Just (Right _)) = True
     staticValue _ = False
     namesInScope = all (\name -> not (localName name) || Set.member name scope)
+    -- A coercion argument without a coercion variable is static. A copy on
+    -- it makes each cast by the coercion parameter reflexive, and then a
+    -- dictionary that the cast hid gives its methods. For example, a
+    -- 'Storable (PixelBaseComponent px)' that an equality with 'Word8' gives.
+    closedCoercion (ExCoercion coercion) = Set.null (coercionVariables coercion) && namesInScope (coercionTypeNames coercion)
+    closedCoercion _ = False
     knownReference (ExVar name) = not (localName name) || Map.member name definitions
     knownReference (ExTyApp inner ty) = knownReference inner && namesInScope (typeNames ty)
     knownReference _ = False
@@ -291,7 +297,37 @@ argNames = either typeNames referenceNames
   where
     referenceNames (ExVar name) = Set.singleton name
     referenceNames (ExTyApp inner ty) = referenceNames inner <> typeNames ty
+    referenceNames (ExCoercion coercion) = coercionTypeNames coercion
     referenceNames _ = Set.empty
+
+-- | The coercion variables of a coercion.
+coercionVariables :: Coercion -> Set Name
+coercionVariables coercion = case coercion of
+  CoVar name -> Set.singleton name
+  CoForAll binder inner -> Set.delete (binderName binder) (coercionVariables inner)
+  _ -> foldMap coercionVariables (coercionParts coercion)
+
+-- | The type names that a coercion mentions.
+coercionTypeNames :: Coercion -> Set Name
+coercionTypeNames coercion = case coercion of
+  CoVar _ -> Set.empty
+  CoRefl ty -> typeNames ty
+  CoAxiom _ types -> foldMap typeNames types
+  CoForAll binder inner -> typeNames (binderType binder) <> Set.delete (binderName binder) (coercionTypeNames inner)
+  _ -> foldMap coercionTypeNames (coercionParts coercion)
+
+coercionParts :: Coercion -> [Coercion]
+coercionParts coercion = case coercion of
+  CoSym inner -> [inner]
+  CoTrans left right -> [left, right]
+  CoApp left right -> [left, right]
+  CoFun left right -> [left, right]
+  CoForAll _ inner -> [inner]
+  CoNth _ inner -> [inner]
+  CoLeft inner -> [inner]
+  CoRight inner -> [inner]
+  CoTyConApp _ arguments -> arguments
+  _ -> []
 
 typeNames :: Type -> Set Name
 typeNames ty = case ty of
