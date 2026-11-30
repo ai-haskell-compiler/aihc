@@ -1,0 +1,39 @@
+program: |
+  constructor Wide#/256 [IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep]
+
+  global partial = (CWide#/255 (1 :: IntRep))
+
+  $entry -> IntRep =
+    constant (0 :: IntRep)
+status: pass
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
+  entry:
+    %header_word_4 = load i64 [%$cps_return_3] align 8 region stack
+    %info_word_5 = and i64 %header_word_4, -4
+    %header_6 = ptr.from_int %info_word_5
+    %entry_7 = load.invariant code [%header_6 + 16] align 1 word
+    %forward_10 = eq code %entry_7, null
+    br %forward_10, continue_slow_8, continue_enter_9
+
+  cold continue_slow_8:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_3, 0)
+
+  continue_enter_9:
+    tailcall.indirect %entry_7(%hp_0, %$cps_return_3, %base_2, %$cps_return_3, 0) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  data mut @aihc_entry_partial align 8 = { ptr @aihc_constructor_aihc_entry_Wide__h_partial, i64 1, i64 1 }
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" }
+
+  data @aihc_c_aihc_entry_Wide__h_0 align 8 = { ptr @aihc_c_aihc_entry_Wide__h_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 256, i8 0, i8 0, i8 0, i8 0, i16 0 }
+
+  data @aihc_constructor_aihc_entry_Wide__h_partial align 8 = { ptr @aihc_c_aihc_entry_Wide__h_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 256, i8 0, i8 0, i8 3, i8 0, i16 0, ptr @aihc_c_aihc_entry_Wide__h_0 }
+reason: |
+  A class dictionary can have more than 255 fields. The shared info table of
+  a partial constructor must not keep the width in the arity byte, because
+  that byte holds a maximum of 255. The object keeps its applied count, and
+  the saturated table gives the width.

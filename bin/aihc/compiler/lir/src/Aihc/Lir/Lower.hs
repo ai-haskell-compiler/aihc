@@ -723,7 +723,12 @@ lowerEnvironment options gcProgram =
               -- has filled a prefix of them.
               infoFields = concat layouts,
               infoLayout = concat layouts,
-              infoRemainingArity = if stage == SaturatedConstructor then 0 else length layouts,
+              -- The arity byte is for closures only. Every stage of a
+              -- partial constructor shares this table, so the object keeps
+              -- its applied count, and the saturated table gives the width.
+              -- A class dictionary can have more than 255 fields, and the
+              -- byte cannot hold that width.
+              infoRemainingArity = 0,
               infoNext = if stage == SaturatedConstructor then Nothing else Just (constructorInfoSymbol name 0),
               infoEnter = Nothing,
               infoFrameKind = Nothing,
