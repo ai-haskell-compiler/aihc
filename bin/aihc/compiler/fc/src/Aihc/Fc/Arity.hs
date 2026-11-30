@@ -298,10 +298,18 @@ arityType env expr =
       floatIn
         (exprCost env (bindRhs bind))
         (arityType (extendSig env (binderName (bindBinder bind)) (arityType env (bindRhs bind))) body)
+    -- A local group has the arities that 'recursiveArities' finds, as
+    -- 'expandLocals' gives it. The manifest arities are too low when a
+    -- member calls an enclosing group, as a nested loop does:
+    --
+    -- > liner y = let columner x = ... liner (y + 1) ... in columner 0
+    --
+    -- With the manifest arity of 'columner', 'liner' gets no lambda for
+    -- the state token, and then 'columner' does not get one either.
     ExRec binds body ->
       floatIn
         (List.foldl' addCost IsCheap (map (exprCost env . bindRhs) binds))
-        (arityType (recSigs env binds) body)
+        (arityType (recArities env binds) body)
     ExCase scrutinee binder (NE.toList -> alternatives) ->
       case alternatives of
         [] -> topArityType
@@ -413,6 +421,14 @@ recSigs env binds =
     binds
   where
     inner = List.foldl' shadow env (map (binderName . bindBinder) binds)
+
+-- | Bring a local recursive group into scope with the arities that
+-- 'recursiveArities' finds for its members.
+recArities :: Env -> [Bind] -> Env
+recArities env binds =
+  List.foldl' (\current (name, at) -> extendSig current name at) recursive (Map.toList (recursiveArities recursive binds))
+  where
+    recursive = List.foldl' bindTerm env (map bindBinder binds)
 
 -- | The lambdas a body already has at the top, through type lambdas and
 -- casts. This is what an expansion has to beat.
