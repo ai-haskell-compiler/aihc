@@ -29,6 +29,19 @@ One build is for the target.
 One build is for the sandbox.
 A slow build is acceptable.
 
+### Native splices
+
+The option `--th-sandboxing` selects the default sandbox of a package.
+The `build`, `install`, and `test` commands have this option.
+
+- With `off-by-default`, the splices run in a native program with no sandbox. This is the default value.
+- With `on-by-default`, the splices run in the WebAssembly sandbox.
+
+A native program must run on the host.
+Thus, a build for a different target keeps the WebAssembly sandbox for its splices.
+The option `--unsafe-disable-th-sandbox=PACKAGE` removes the sandbox for one package, also for a different target.
+A splice with no sandbox has all the access of the user.
+
 ## Execution model
 
 ### Base image

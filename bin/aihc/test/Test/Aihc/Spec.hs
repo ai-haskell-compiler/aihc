@@ -1516,7 +1516,7 @@ test_testSuites getStore =
 test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
-    Right (CmdTest options) -> do
+    Right (CmdTest _ options) -> do
       assertEqual "input" "all" (testInput options)
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)

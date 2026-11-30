@@ -591,10 +591,14 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- sandbox (@--unsafe-disable-th-sandbox@). A package without a version
     -- names each version.
     compileNativeSplicePackages :: ![(PackageName, Maybe Version)],
+    -- | The splices of each package run in a native program with no
+    -- sandbox (@--th-sandboxing=off-by-default@). "Aihc.Cli.Splice" sets
+    -- it only if the host can run the code of the target.
+    compileNativeSplicesByDefault :: !Bool,
     -- | The splices of this package run with no sandbox. Such a splice can
     -- give a result that the sandbox does not allow, so the package gets a
     -- store key of its own. 'slotConfig' sets it from
-    -- 'compileNativeSplicePackages'.
+    -- 'compileNativeSplicesByDefault' and 'compileNativeSplicePackages'.
     compileNativeSplices :: !Bool,
     -- | The name of a splice package and the package id of its original
     -- package. "Aihc.Cli.Splice" sets it for the build of a splice package.
@@ -856,6 +860,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileObserver = Nothing,
         compileSplices = Nothing,
         compileNativeSplicePackages = [],
+        compileNativeSplicesByDefault = False,
         compileNativeSplices = False,
         compileSpliceOrigin = Nothing,
         compileQuotePackageId = Nothing,
@@ -1244,11 +1249,11 @@ slotConfig shared slot =
     plan = slotPlan slot
 
 -- | Set 'compileNativeSplices' for the package with the name and the
--- version. An executable has no version, so only a name without a version
--- selects it.
+-- version. 'compileNativeSplicesByDefault' selects each package. An
+-- executable has no version, so only a name without a version selects it.
 selectNativeSplices :: PackageName -> Maybe Version -> ModuleCompileConfig -> ModuleCompileConfig
 selectNativeSplices name version config =
-  config {compileNativeSplices = any selects (compileNativeSplicePackages config)}
+  config {compileNativeSplices = compileNativeSplicesByDefault config || any selects (compileNativeSplicePackages config)}
   where
     selects (selected, selectedVersion) = selected == name && maybe True ((== version) . Just) selectedVersion
 
