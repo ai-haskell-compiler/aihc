@@ -4,7 +4,7 @@
 {-# LANGUAGE TemplateHaskell #-}
 
 -- | A module of the program that the splices of "Main" use.
-module Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, pathVariable, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType) where
+module Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType) where
 
 import Data.Proxy (Proxy)
 import Data.Ratio ((%))
@@ -31,6 +31,21 @@ privateTwice n = n * 2
 -- | A quote that names a function that this module does not export.
 twiceHelper :: Q Exp
 twiceHelper = [|privateTwice|]
+
+-- | A quote with pattern splices: the binder of a let, the argument of a
+-- constructor pattern, and the pattern of a case alternative. The quote
+-- in @chosen@ has no signature. Only its splice in the outer quote fixes
+-- its monad.
+patternSplices :: Bool -> Q Exp
+patternSplices flag = do
+  value <- newName "value"
+  let chosen = if flag then [|True|] else [|False|]
+  [|
+    let $(varP value) = Just (5 :: Int)
+     in case $(varE value) of
+          Just $(varP value) -> ($(varE value), $(chosen))
+          $(wildP) -> (0, $(chosen))
+    |]
 
 -- | A record type of a different module than the quotes that use it.
 data Size = Size {width :: Int, height :: Int}
