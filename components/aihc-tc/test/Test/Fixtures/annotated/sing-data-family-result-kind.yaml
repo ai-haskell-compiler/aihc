@@ -1,0 +1,61 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+              └─ type: k → Type
+  data TyFun :: Type -> Type -> Type
+       └─ type: Type → Type → Type
+  type a ~> b = TyFun a b -> Type
+         └─ type: Type → Type → Type
+  type SLambda :: (k1 ~> k2) -> Type
+  newtype SLambda f = SLambda ()
+          │           └─ type: ∀ k1 k2 f. () → SLambda f
+          └─ type: (TyFun k1 k2 → Type) → Type
+  type instance Sing @(k1 ~> k2) = SLambda
+  type TyCon :: (k1 -> k2) -> r
+  data family TyCon :: (k1 -> k2) -> r
+              └─ type: (k1 → k2) → r
+  type TyCon1 :: (k1 -> k2) -> (k1 ~> k2)
+  type TyCon1 @k1 @k2 = (TyCon :: (k1 -> k2) -> (k1 ~> k2))
+       └─ type: (k1 → k2) → TyFun k1 k2 → Type
+  g :: Sing (TyCon1 Maybe) -> SLambda (TyCon1 Maybe)
+  g x = x
+  │ └─ type: Sing (TyCon Maybe)
+  └─ type: Sing (TyCon Maybe) → SLambda (TyCon Maybe)
+extensions:
+- DataKinds
+- PolyKinds
+- TypeFamilies
+- TypeOperators
+- StandaloneKindSignatures
+- TypeAbstractions
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, StandaloneKindSignatures, TypeAbstractions #-}
+  module Test where
+  import GHC.Types (Type)
+  data Maybe a = Nothing | Just a
+
+  type Sing :: k -> Type
+  type family Sing @k :: k -> Type
+  data TyFun :: Type -> Type -> Type
+  type a ~> b = TyFun a b -> Type
+  type SLambda :: (k1 ~> k2) -> Type
+  newtype SLambda f = SLambda ()
+  type instance Sing @(k1 ~> k2) = SLambda
+  type TyCon :: (k1 -> k2) -> r
+  data family TyCon :: (k1 -> k2) -> r
+  type TyCon1 :: (k1 -> k2) -> (k1 ~> k2)
+  type TyCon1 @k1 @k2 = (TyCon :: (k1 -> k2) -> (k1 ~> k2))
+  g :: Sing (TyCon1 Maybe) -> SLambda (TyCon1 Maybe)
+  g x = x
+reason: a family with an invisible kind binder reduces at the result kind that the kind arguments give to a data family application
+status: pass
