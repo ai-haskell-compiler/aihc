@@ -732,7 +732,8 @@ lookupCoreProvider name =
     "template-haskell" -> Just aihcTemplateHaskellProvider
     "aihc-template-haskell" -> Just aihcTemplateHaskellProvider
     "system-cxx-std-lib" -> Just systemCxxStdLibProvider
-    "ghc-bignum" -> Just ghcBignumProvider
+    "ghc-bignum" -> Just aihcBignumProvider
+    "aihc-bignum" -> Just aihcBignumProvider
     _ -> Nothing
 
 -- | Every standin under @core-libs@, with the version of the boot library it
@@ -750,7 +751,7 @@ coreProviders = map (uncurry coreProvider) coreProviderSources
         ("aihc-internal", "core-libs" </> "aihc-internal"),
         ("aihc-template-haskell", "core-libs" </> "aihc-template-haskell"),
         ("system-cxx-std-lib", "core-libs" </> "system-cxx-std-lib"),
-        ("ghc-bignum", "core-libs" </> "ghc-bignum")
+        ("aihc-bignum", "core-libs" </> "aihc-bignum")
       ]
     coreProvider name sourceRel =
       CoreProvider
@@ -792,8 +793,8 @@ systemCxxStdLibProvider :: CoreProvider
 systemCxxStdLibProvider = namedCoreProvider "system-cxx-std-lib"
 
 -- | The modules of ghc-bignum, which aihc-base has.
-ghcBignumProvider :: CoreProvider
-ghcBignumProvider = namedCoreProvider "ghc-bignum"
+aihcBignumProvider :: CoreProvider
+aihcBignumProvider = namedCoreProvider "aihc-bignum"
 
 -- | The versions a file's @MIN_VERSION_*@ macros report, from the manifests
 -- of the packages it is compiled against. A standin is reachable under both
