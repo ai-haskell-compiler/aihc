@@ -49,6 +49,10 @@ module GHC.Num.BigNat
     bigNatClearBit#,
     bigNatComplementBit#,
     bigNatPopCount#,
+    bigNatCtz#,
+    bigNatCtz,
+    bigNatCtzWord#,
+    bigNatCtzWord,
     bigNatCompare,
     bigNatCompareWord#,
     bigNatEq,
@@ -83,6 +87,7 @@ import GHC.Prim
     Word#,
     Word8#,
     compareByteArrays#,
+    ctz#,
     eqWord#,
     indexWord8Array#,
     indexWord8OffAddr#,
@@ -520,3 +525,39 @@ wordInt word = I# (word2Int# word)
 boolInt# :: Bool -> Int#
 boolInt# True = 1#
 boolInt# False = 0#
+
+-- | The number of trailing zero bits. The magnitude zero gives zero.
+bigNatCtz# :: BigNat# -> Word#
+bigNatCtz# magnitude = ctzFrom 0#
+  where
+    size = bigNatSize# magnitude
+    ctzFrom index =
+      case index <# size of
+        1# ->
+          case indexWordArray# magnitude index of
+            limb ->
+              case eqWord# limb (int2Word# 0#) of
+                1# -> ctzFrom (index +# 1#)
+                _ -> plusWord# (int2Word# (index *# 64#)) (ctz# limb)
+        _ -> int2Word# 0#
+
+-- | The number of trailing zero bits, as a lifted 'Word'.
+bigNatCtz :: BigNat# -> Word
+bigNatCtz magnitude = W# (bigNatCtz# magnitude)
+
+-- | The number of trailing zero limbs. The magnitude zero gives zero.
+bigNatCtzWord# :: BigNat# -> Word#
+bigNatCtzWord# magnitude = ctzFrom 0#
+  where
+    size = bigNatSize# magnitude
+    ctzFrom index =
+      case index <# size of
+        1# ->
+          case eqWord# (indexWordArray# magnitude index) (int2Word# 0#) of
+            1# -> ctzFrom (index +# 1#)
+            _ -> int2Word# index
+        _ -> int2Word# 0#
+
+-- | The number of trailing zero limbs, as a lifted 'Word'.
+bigNatCtzWord :: BigNat# -> Word
+bigNatCtzWord magnitude = W# (bigNatCtzWord# magnitude)

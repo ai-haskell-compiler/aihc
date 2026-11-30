@@ -58,8 +58,10 @@ module GHC.Num.Integer
     integerRecipMod#,
     integerPowMod#,
     integerLog2#,
+    integerLog2,
     integerIsPowerOf2#,
     integerLogBase#,
+    integerLogBase,
     integerShiftL#,
     integerShiftR#,
     integerSizeInBase#,
@@ -439,3 +441,12 @@ integerDivMod = divMod
 boolToBool# :: Bool -> Bool#
 boolToBool# True = 1#
 boolToBool# False = 0#
+
+-- | The base-2 logarithm of a positive 'Integer', rounded down.
+integerLog2 :: Integer -> Word
+integerLog2 value = W# (integerLog2# value)
+
+-- | The logarithm of a positive 'Integer' in a base greater than one,
+-- rounded down.
+integerLogBase :: Integer -> Integer -> Word
+integerLogBase base value = W# (integerLogBase# base value)
