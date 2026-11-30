@@ -986,7 +986,8 @@ recordSelectorAlternative label scrutineeType fieldType constructor =
           else do
             selected <- rebuildField ownFieldType (reps !! index) (map (ExVar . binderName) selectedLeaves)
             saved <- gets vsDictionaries
-            modify' (\state -> state {vsDictionaries = foldr (\(predicate, binder) -> Map.insert (predicateKey predicate) binder) (vsDictionaries state) (zip theta dictionaries)})
+            kinds <- valueKinds
+            modify' (\state -> state {vsDictionaries = foldr (\(predicate, binder) -> Map.insert (predicateKey kinds predicate) binder) (vsDictionaries state) (zip theta dictionaries)})
             (proof, bindings) <- convertCoercion (Ev.Sym (liftThrough projections ownFieldType))
             modify' (\state -> state {vsDictionaries = saved})
             unless (null bindings) (failValue ("record selector cast needs evidence bindings: " <> T.unpack label))
@@ -1421,6 +1422,12 @@ desugarSelector classTyCon classTyVars fieldTypes superClassCount method = do
     methodType' <- convertCheckedType (tcClassMethodType method)
     moduleOrigin <- gets vsModuleOrigin
     vis <- termVisibility (tcClassMethodName method)
+    kinds <- valueKinds
+    -- The dictionary of the class @IP@ is the value of the implicit
+    -- parameter, so its method @ip@ gives the dictionary itself.
+    let body
+          | Tc.isImplicitParamClass kinds classTyCon = ExVar (binderName classDictionary)
+          | otherwise = selection
     pure
       ( DeclVal
           ValDecl
@@ -1428,7 +1435,7 @@ desugarSelector classTyCon classTyVars fieldTypes superClassCount method = do
               valInline = InlineDefault,
               valName = topName moduleOrigin (tcClassMethodName method),
               valType = methodType',
-              valBody = foldr ExTyLam (foldr ExLam selection dictionaries) typeBinders
+              valBody = foldr ExTyLam (foldr ExLam body dictionaries) typeBinders
             }
       )
 
@@ -6374,7 +6381,8 @@ desugarEvidence evidence =
     Ev.EvVarTerm variable -> failValue ("unresolved evidence variable: " <> show variable)
     Ev.EvGiven predicate -> do
       dictionaries <- gets vsDictionaries
-      case Map.lookup (predicateKey predicate) dictionaries of
+      kinds <- valueKinds
+      case Map.lookup (predicateKey kinds predicate) dictionaries of
         Just binder -> pure (ExVar (binderName binder))
         Nothing -> failValue ("missing given dictionary for " <> show predicate)
     Ev.EvDict origin dictionaryName types subEvidence -> do
@@ -7056,7 +7064,8 @@ convertCoercionAtKind expectedKind coercion =
       pure (CoVar (binderName binder), [Bind binder expression])
     Ev.GivenCo predicate -> do
       dictionaries <- gets vsDictionaries
-      case Map.lookup (predicateKey predicate) dictionaries of
+      kinds <- valueKinds
+      case Map.lookup (predicateKey kinds predicate) dictionaries of
         Just binder -> pure (CoVar (binderName binder), [])
         Nothing -> failValue ("missing given equality for " <> show predicate)
     Ev.CoVar (Ev.EvVar unique) -> pure (CoVar (Name "c" SortValue (OriginLocal unique)), [])
@@ -7754,7 +7763,8 @@ withDictionaries :: [Dictionary] -> ValueM a -> ValueM a
 withDictionaries additions action = do
   previous <- gets vsDictionaries
   previousEqualities <- gets vsGivenEqualities
-  let updated = foldr insertDictionary previous additions
+  kinds <- valueKinds
+  let updated = foldr (insertDictionary kinds) previous additions
       equalities =
         [ (left, right, dictionaryBinder dictionary)
         | dictionary <- additions,
@@ -7778,12 +7788,15 @@ withDictionaries additions action = do
       }
   pure result
   where
-    insertDictionary dictionary =
-      Map.insert (predicateKey (dictionaryPredicate dictionary)) (dictionaryBinder dictionary)
+    insertDictionary kinds dictionary =
+      Map.insert (predicateKey kinds (dictionaryPredicate dictionary)) (dictionaryBinder dictionary)
 
-predicateKey :: Pred -> Text
-predicateKey predicate =
+predicateKey :: TcKinds -> Pred -> Text
+predicateKey kinds predicate =
   case predicate of
+    -- The class constraint @IP "x" a@ is the implicit parameter @?x :: a@.
+    ClassPred classTyCon arguments
+      | Just implicitParam <- Tc.implicitParamClassPred kinds classTyCon arguments -> predicateKey kinds implicitParam
     ClassPred classTyCon arguments -> dictionaryKey classTyCon arguments
     EqPred left right -> typeKey left <> "~" <> typeKey right
     QuantifiedPred {} -> "quantified:" <> T.pack (show predicate)

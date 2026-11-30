@@ -1,0 +1,49 @@
+extensions:
+- AllowAmbiguousTypes
+- DataKinds
+- ImplicitParams
+- RankNTypes
+- ScopedTypeVariables
+- TypeApplications
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes #-}
+  {-# LANGUAGE DataKinds #-}
+  {-# LANGUAGE ImplicitParams #-}
+  {-# LANGUAGE RankNTypes #-}
+  {-# LANGUAGE ScopedTypeVariables #-}
+  {-# LANGUAGE TypeApplications #-}
+  module Test where
+  import GHC.Classes (IP (..))
+  import Unsafe.Coerce (unsafeCoerce)
+
+  -- A context IP "x" Int gives ?x.
+  fromClass :: IP "x" Int => Int
+  fromClass = ?x + 1
+
+  -- A context ?x :: Int gives ip @"x".
+  fromParam :: (?x :: Int) => Int
+  fromParam = ip @"x" * 10
+
+  -- The bindIP of th-desugar. The dictionary of IP name a must be the
+  -- value of the parameter.
+  newtype Gift name a r = Gift (IP name a => r)
+
+  bindIP :: forall name a r. a -> (IP name a => r) -> r
+  bindIP value k = unsafeCoerce (Gift k :: Gift name a r) value
+
+  values :: [Int]
+  values =
+    let ?x = 4
+     in [ip @"x", fromClass, fromParam, bindIP @"x" (7 :: Int) fromClass]
+
+  result :: Bool
+  result = values == [4, 5, 40, 8]
+expression: result
+output: |
+  True
+status: pass
+reason: 'The implicit parameter ?x :: a is the class constraint IP "x" a, and its dictionary is the value, as in GHC.'
+
+evaluators:
+- grin

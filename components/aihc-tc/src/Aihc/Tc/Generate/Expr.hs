@@ -78,7 +78,7 @@ import Aihc.Tc.Syntax.Traverse (Walk (..), Walkable, collected, idWalk, runColle
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens)
-import Aihc.Tc.Zonk (zonkType)
+import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, mfilter, when, zipWithM)
 import Data.Bifunctor qualified as Bifunctor
@@ -1702,8 +1702,11 @@ skolemizeSigmaType = go [] []
     go skolems predicates (TcForAllTy binder body) = do
       skolem <- setTyVarKind (tvKind binder) <$> freshSkolemTv (tvName binder)
       go (skolems <> [skolem]) predicates (applySubst (Map.singleton (tvUnique binder) (TcTyVar skolem)) body)
-    go skolems predicates (TcQualTy morePredicates body) =
-      go skolems (predicates <> morePredicates) body
+    go skolems predicates (TcQualTy morePredicates body) = do
+      -- The given @IP "x" a@ of @bindIP \@"x"@ is the implicit parameter
+      -- @?x :: a@, so it binds @?x@ in the argument.
+      givens <- mapM zonkImplicitParamPred morePredicates
+      go skolems (predicates <> givens) body
     go skolems predicates ty = pure (skolems, predicates, ty)
 
 rejectEscapingHigherRankMetas :: Maybe SourceSpan -> Unique -> [TyVarId] -> TcType -> TcM ()

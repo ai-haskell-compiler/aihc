@@ -81,7 +81,7 @@ import Aihc.Tc.Syntax.Traverse (Collect, Walk (..), Walkable, collected, idWalk,
 import Aihc.Tc.TypeScheme (schemeToType, typeSchemeFromType)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
-import Aihc.Tc.Zonk (defaultTypeSchemeKinds, zonkPred, zonkType)
+import Aihc.Tc.Zonk (defaultTypeSchemeKinds, zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, unless, void, when)
 import Data.Either (isRight)
@@ -510,10 +510,12 @@ inferImplicitParamDecl inferExpr decl =
 -- | Solve one wanted constraint of the body against the new bindings.
 --
 -- The name of an implicit parameter determines its type, so the wanted type
--- must unify with the bound type.
+-- must unify with the bound type. A wanted class constraint @IP "x" a@, as
+-- from @ip \@"x"@, is the implicit parameter @?x :: a@.
 solveBoundImplicitParam :: [(Text, TcType)] -> Ct -> TcM [Ct]
-solveBoundImplicitParam bound ct =
-  case ctPred ct of
+solveBoundImplicitParam bound ct = do
+  predicate <- zonkImplicitParamPred (ctPred ct)
+  case predicate of
     IParamPred name ty
       | Just boundTy <- lookup name bound -> do
           bindEvidence (ctEvVar ct) (EvGiven (IParamPred name boundTy))

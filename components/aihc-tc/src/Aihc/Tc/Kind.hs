@@ -2140,7 +2140,10 @@ surfaceAtomicPredToPred tvEnv ty =
       kinds <- getKinds
       payloadType <- checkSurfaceType tvEnv payload (typeKind kinds)
       pure [IParamPred name payloadType]
-    _ -> surfaceClassPredToPred tvEnv ty
+    _ -> do
+      -- The class constraint @IP "x" a@ is the implicit parameter @?x :: a@.
+      kinds <- getKinds
+      map (normalizeImplicitParamPred kinds) <$> surfaceClassPredToPred tvEnv ty
 
 surfaceClassPredToPred :: TvKindEnv -> Type -> TcM [Pred]
 surfaceClassPredToPred tvEnv ty = do

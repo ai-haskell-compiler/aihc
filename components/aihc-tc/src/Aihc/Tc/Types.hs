@@ -137,7 +137,10 @@ module Aihc.Tc.Types
     collectForAllTypes,
     collectTypeApplications,
     canonicalApplications,
-    isImplicitParamTyConName,
+    implicitParamClassPred,
+    classPredOrImplicitParam,
+    normalizeImplicitParamPred,
+    isImplicitParamClass,
   )
 where
 
@@ -146,6 +149,7 @@ import Control.DeepSeq (NFData (..))
 import Control.Monad (foldM, zipWithM)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
@@ -797,10 +801,8 @@ atomicConstraintTypeToPred kinds ty =
       | isEqualityTyCon kinds tyCon,
         [left, right] <- headArgs <> arguments ->
           Just (EqPred left right)
-    (TcTyCon tyCon [payload], [])
-      | isImplicitParamTyConName (tyConName tyCon) -> Just (IParamPred (tyConName tyCon) payload)
     (TcTyCon tyCon headArgs, arguments) ->
-      Just (ClassPred tyCon (headArgs <> arguments))
+      Just (classPredOrImplicitParam kinds tyCon (headArgs <> arguments))
     (TcTyVar {}, _) -> Just (IrredPred ty)
     _ -> Nothing
 
@@ -816,9 +818,35 @@ isEqualityTyCon kinds tyCon =
   where
     equality = kindsEqualityTyCon kinds
 
--- | The name of the constraint type constructor for one implicit parameter.
-isImplicitParamTyConName :: Text -> Bool
-isImplicitParamTyConName = T.isPrefixOf "?"
+-- | The implicit parameter that a class constraint is, if it is one.
+--
+-- The implicit parameter @?x :: a@ and the class constraint @IP "x" a@
+-- are the same constraint, as in GHC. The type checker keeps each one with
+-- a known name as 'IParamPred', so that both find the same bindings. An
+-- @IP n a@ with a name that is not a literal stays a class constraint.
+implicitParamClassPred :: TcKinds -> TyCon -> [TcType] -> Maybe Pred
+implicitParamClassPred kinds tyCon arguments
+  | tyCon == kindsImplicitParamClass kinds,
+    [TcTyLit (TyLitSymbol name), payload] <- arguments =
+      Just (IParamPred ("?" <> name) payload)
+  | otherwise = Nothing
+
+-- | A class constraint, or the implicit parameter that it is.
+classPredOrImplicitParam :: TcKinds -> TyCon -> [TcType] -> Pred
+classPredOrImplicitParam kinds tyCon arguments =
+  fromMaybe (ClassPred tyCon arguments) (implicitParamClassPred kinds tyCon arguments)
+
+-- | Normalize a class constraint that is an implicit parameter to
+-- 'IParamPred'. Other predicates do not change.
+normalizeImplicitParamPred :: TcKinds -> Pred -> Pred
+normalizeImplicitParamPred kinds predicate =
+  case predicate of
+    ClassPred tyCon arguments -> classPredOrImplicitParam kinds tyCon arguments
+    _ -> predicate
+
+-- | Whether a type constructor is the class @IP@ of implicit parameters.
+isImplicitParamClass :: TcKinds -> TyCon -> Bool
+isImplicitParamClass kinds tyCon = tyCon == kindsImplicitParamClass kinds
 
 collectForAllTypes :: TcType -> ([TyVarId], TcType)
 collectForAllTypes (TcForAllTy variable body) =
@@ -871,6 +899,8 @@ data TcKinds = TcKinds
     kindsDataCon :: Text -> Int -> TyCon,
     -- | The nominal equality constraint @~@.
     kindsEqualityTyCon :: TyCon,
+    -- | The class @IP@ of implicit parameters; see 'implicitParamClassPred'.
+    kindsImplicitParamClass :: TyCon,
     -- | The constraint tuple of one arity; see 'constraintTypeToPreds'.
     kindsConstraintTupleTyCon :: Int -> TyCon,
     -- | The boxed tuple type of one arity, such as @Tuple2@ for @(a, b)@.
