@@ -41,6 +41,11 @@ modules:
       case magnitude value of
         BN# a -> [I# (bigNatTestBit# a (int2Word# index)) | I# index <- [0, 1, 64, 128, 129]]
 
+    trailingZeros :: Integer -> (Word, Word)
+    trailingZeros value =
+      case magnitude value of
+        BN# a -> (bigNatCtz a, bigNatCtzWord a)
+
     sizeInBase :: Word -> Integer -> Word
     sizeInBase (W# base) value = W# (integerSizeInBase# base value)
 
@@ -89,6 +94,8 @@ modules:
       print (integerSqr big, integerGcd 12 (negate 18), integerLcm 4 6)
       print (integerToNatural (negate 42), integerFromNatural 42)
       print (fromMagnitude bigNatOne, fromMagnitude (BN# (bigNatFromWord2# (int2Word# 1#) (int2Word# 2#))))
+      print (map trailingZeros [0, 2 ^ 130, 3 * 2 ^ 64, big])
+      print (integerLog2 big, integerLog2 (2 ^ 64 - 1), integerLogBase 10 big)
       roundTrip 258 >>= print
       roundTrip big >>= print
 stdout: |
@@ -104,6 +111,8 @@ stdout: |
   (115792089237316195423570985008687907853950549399482440966384333222776666062849,6,12)
   (42,42)
   (1,18446744073709551618)
+  [(0,0),(130,2),(64,1),(0,0)]
+  (128,63,38)
   (2,258,513)
   (17,340282366920938463463374607431768211457,340282366920938463463374607431768211457)
 output: |
