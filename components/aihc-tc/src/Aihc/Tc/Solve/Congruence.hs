@@ -193,9 +193,16 @@ reduceRewritten equalities = do
     -- application, and the rule in the other direction makes the two sides
     -- the same. The search does not use such a rule. The givens @i ~ Index
     -- (m a)@ and @a ~ IxValue (m a)@ of @lu@ in @linear@ give such rules.
+    --
+    -- Only a side whose head stays a family application is stuck in this
+    -- way. A side can reduce to a constructor application that holds a
+    -- stuck family application. A family equation can match that
+    -- constructor. The given @s ~ Eval (IncAt 0 st)@ of @harpie@ reduces
+    -- to @(... ': Drop_ 1 ...)@, and @DeleteDims '[0] s@ reduces only
+    -- after this rule rewrites @s@.
     notIntoStuckFamily family (from, to, _)
       | mentionsFamily family from || not (mentionsFamily family to) = pure True
-      | otherwise = not . mentionsFamily family <$> reduceTypeFamilies to
+      | otherwise = not . familyHead family <$> reduceTypeFamilies to
     -- The rules that can change a family application in the type.
     relevantRules family candidates current =
       [ rule
@@ -267,6 +274,13 @@ reduceRewritten equalities = do
                   then (current, Refl current)
                   else (mkAppTy function' argument', AppCo functionProof argumentProof)
           _ -> (current, Refl current)
+
+-- | Whether the head of a type, under its applications, is a type family.
+familyHead :: (TyCon -> Bool) -> TcType -> Bool
+familyHead family ty = case ty of
+  TcTyConApp tyCon _ _ -> family tyCon
+  TcAppTy function _ -> familyHead family function
+  _ -> False
 
 -- | Whether a type mentions a type family constructor in a position that
 -- family reduction examines. A qualified type can hold a family in a
