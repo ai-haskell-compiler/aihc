@@ -16,7 +16,7 @@ import qualified GHC.Exts as Exts
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, isMode, labelText, pathVariable, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Lower (Fam (..), Mode (..), Op (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
@@ -490,6 +490,8 @@ main = do
   -- A boxed tuple with one element is the element in parentheses, as in
   -- GHC. The package store makes such tuples and tuple patterns.
   print ($(lamE [tupP [varP (mkName "v")]] (tupE [[|v + 1|]])) (4 :: Int))
+  -- A quote with pattern splices.
+  print $(patternSplices True)
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)

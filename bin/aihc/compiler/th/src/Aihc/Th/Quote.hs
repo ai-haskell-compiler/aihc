@@ -287,7 +287,8 @@ desugarQuotes dynamic outerBinders parsed resolved
           (_, ResolvedTypeNameQuote ty) -> quotedTypeName ty
           (TypeQuote parsedBody, ResolvedTypeQuote resolvedBody) ->
             evalStateT (quotedType dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
-          (_, ResolvedPatternQuote resolvedBody) -> quotedPattern resolvedBody
+          (PatternQuote parsedBody, ResolvedPatternQuote resolvedBody) ->
+            evalStateT (quotedPattern dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
           (DeclarationQuote parsedBody, ResolvedDeclarationQuote resolvedBody) ->
             evalStateT (quotedDeclarations dynamic (outerBinders <> localBinders resolvedBody) resolvedBody) (quoteSplices parsedBody)
           -- GHC gives @[|| e ||]@ the type @Code m t@, with @t@ the type of
@@ -546,9 +547,9 @@ quotedType dynamic binders = go
         R.TAnn _ inner -> withoutTypeAnnotations inner
         _ -> ty
 
--- | The body of each expression splice, typed expression splice, and type
--- splice of a quote body, in source order. A splice in the body of a splice
--- is not in the result.
+-- | The body of each expression splice, typed expression splice, type
+-- splice, and pattern splice of a quote body, in source order. A splice in
+-- the body of a splice is not in the result.
 quoteSplices :: (Data syntax) => syntax -> [Expr]
 quoteSplices = go
   where
@@ -566,7 +567,13 @@ quoteSplices = go
               case value of
                 TSplice body -> [body]
                 _ -> concat (gmapQ go value)
-            Nothing -> concat (gmapQ go value)
+            Nothing ->
+              case eqT @value @Pattern of
+                Just Refl ->
+                  case value of
+                    PSplice body -> [body]
+                    _ -> concat (gmapQ go value)
+                Nothing -> concat (gmapQ go value)
 
 -- | The syntax tree of a splice in a quote: the body of the splice itself.
 -- The state has the parsed splice bodies, and the first one is the body of
@@ -616,7 +623,7 @@ quoted dynamic binders = go
           right' <- go right
           pure (call "infixApp" [left', operator', right'])
         R.ELambdaPats patterns body -> do
-          patterns' <- lift (mapM quotedPattern patterns)
+          patterns' <- mapM (quotedPattern dynamic binders) patterns
           body' <- go body
           pure (call "lamE" [EList patterns', body'])
         R.ETuple _ Boxed fields -> do
@@ -672,7 +679,7 @@ quoted dynamic binders = go
         R.DoAnn _ inner -> statement inner
         R.DoRecKnot _ inner -> statement inner
         R.DoBind _ pattern' body -> do
-          pattern'' <- lift (quotedPattern pattern')
+          pattern'' <- quotedPattern dynamic binders pattern'
           body' <- go body
           pure (call "bindS" [pattern'', body'])
         R.DoLetDecls decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
@@ -692,7 +699,7 @@ quoted dynamic binders = go
     alternative (R.CaseAlt _ pattern' rhs) =
       case rhs of
         R.UnguardedRhs _ body Nothing -> do
-          pattern'' <- lift (quotedPattern pattern')
+          pattern'' <- quotedPattern dynamic binders pattern'
           body' <- go body
           pure (call "match" [pattern'', call "normalB" [body'], EList []])
         _ -> lift Nothing
@@ -715,25 +722,30 @@ quoted dynamic binders = go
         _ -> Nothing
 
 -- | The expression that builds the syntax tree of a resolved pattern in a
--- quote. A variable of the pattern becomes a name with no module.
-quotedPattern :: R.Pattern -> Maybe Expr
-quotedPattern pattern' =
-  case pattern' of
-    R.PAnn _ inner -> quotedPattern inner
-    R.PParen inner -> quotedPattern inner
-    R.PVar binder -> Just (call "varP" [dynamicName (R.unqualifiedNameText binder)])
-    R.PWildcard -> Just (library "wildP")
-    R.PLit _ literal' -> patternLiteral literal'
-    R.PTuple Boxed fields -> (\fields' -> call "tupP" [EList fields']) <$> mapM quotedPattern fields
-    -- A constructor pattern with no type arguments.
-    R.PCon name [] arguments
-      | Just (EntityGlobal global) <- R.resolvedNameEntity name ->
-          (\arguments' -> call "conP" [resolvedGlobalName name global, EList [], EList arguments']) <$> mapM quotedPattern arguments
-      -- A local constructor is a constructor that a declaration of the
-      -- quote binds.
-      | Just (EntityLocal _) <- R.resolvedNameEntity name ->
-          (\arguments' -> call "conP" [dynamicName (R.nameText name), EList [], EList arguments']) <$> mapM quotedPattern arguments
-    _ -> Nothing
+-- quote. A variable of the pattern becomes a name with no module. A splice
+-- in the pattern gives its body, as in an expression. The sets and the
+-- state are the same as for 'quoted'.
+quotedPattern :: Set Text -> Set Entity -> R.Pattern -> StateT [Expr] Maybe Expr
+quotedPattern dynamic binders = go
+  where
+    go pattern' =
+      case pattern' of
+        R.PAnn _ inner -> go inner
+        R.PParen inner -> go inner
+        R.PVar binder -> pure (call "varP" [dynamicName (R.unqualifiedNameText binder)])
+        R.PWildcard -> pure (library "wildP")
+        R.PLit _ literal' -> lift (patternLiteral literal')
+        R.PTuple Boxed fields -> (\fields' -> call "tupP" [EList fields']) <$> mapM go fields
+        -- A constructor pattern with no type arguments.
+        R.PCon name [] arguments
+          | Just (EntityGlobal global) <- R.resolvedNameEntity name ->
+              (\arguments' -> call "conP" [resolvedGlobalName name global, EList [], EList arguments']) <$> mapM go arguments
+          -- A local constructor is a constructor that a declaration of the
+          -- quote binds.
+          | Just (EntityLocal _) <- R.resolvedNameEntity name ->
+              (\arguments' -> call "conP" [dynamicName (R.nameText name), EList [], EList arguments']) <$> mapM go arguments
+        R.PSplice resolvedBody -> spliced dynamic binders resolvedBody
+        _ -> lift Nothing
 
 -- | The expression that builds the syntax trees of a resolved declaration
 -- quote body. The subset has value bindings, type signatures, instances
@@ -864,12 +876,12 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
           clauses <- mapM clause matches
           pure (call "funD" [binderName name, EList clauses])
         R.PatternBind R.NoMultiplicityTag pattern' rhs -> do
-          pattern'' <- lift (quotedPattern pattern')
+          pattern'' <- quotedPattern dynamic binders pattern'
           (body, locals) <- rightSide rhs
           pure (call "valD" [pattern'', body, EList locals])
         _ -> lift Nothing
     clause (R.Match _ _ patterns rhs) = do
-      patterns' <- lift (mapM quotedPattern patterns)
+      patterns' <- mapM (quotedPattern dynamic binders) patterns
       (body, locals) <- rightSide rhs
       pure (call "clause" [EList patterns', body, EList locals])
     -- A guard is a Boolean expression. A pattern guard and a let guard are
