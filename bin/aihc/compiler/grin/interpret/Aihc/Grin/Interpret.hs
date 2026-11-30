@@ -1162,6 +1162,7 @@ evalPrimitive "-#" [left, right] = evalIntPrimitive "-#" (-) left right
 evalPrimitive "*#" [left, right] = evalIntPrimitive "*#" (*) left right
 evalPrimitive "quotInt#" [left, right] = evalIntPrimitive "quotInt#" quot left right
 evalPrimitive "remInt#" [left, right] = evalIntPrimitive "remInt#" rem left right
+evalPrimitive "divInt#" [left, right] = evalIntPrimitive "divInt#" div left right
 evalPrimitive "negateInt#" [value] = do
   int <- expectIntPrimitiveArgument "negateInt#" value
   pure [intRuntimeValue (negate int)]
