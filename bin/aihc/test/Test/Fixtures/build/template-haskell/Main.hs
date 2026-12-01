@@ -16,7 +16,7 @@ import qualified GHC.Exts as Exts
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Lower (Fam (..), Mode (..), Op (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
@@ -499,6 +499,11 @@ main = do
             TyConI (DataD _ _ _ _ [RecC constructor _] _) <- reify ''Size
             InfixE (Just (VarE helper)) _ _ <- plusHelper 1
             lift (map namePackage ['Size, constructor, helper]))
+  -- A splice in the body of a splice. The name quote in the body of the
+  -- inner splice gives the package id of the program. The outer splice
+  -- runs in a splice package with a copy of "Helper", so the name in the
+  -- result of the inner splice must resolve to that copy.
+  print ($($(varE 'sixtySix)) :: Int)
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
