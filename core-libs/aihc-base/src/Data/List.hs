@@ -10,6 +10,7 @@ module Data.List
     init,
     uncons,
     unsnoc,
+    compareLength,
     null,
     length,
     (!!),
