@@ -17,6 +17,7 @@ module Aihc.Play.Session
     userPackage,
     parseUserModule,
     resolveUserModule,
+    resolveProblem,
     typecheckUserModule,
     sessionWiring,
     sessionPrim,
@@ -52,8 +53,7 @@ import Aihc.Resolve
     PackageId (..),
     ResolveError (..),
     ResolveFailure (..),
-    ResolvedModule (..),
-    ResolvedUnit (..),
+    ResolvedUnit,
     modulesInPackage,
     prepareUnit,
     preparedBuiltins,
@@ -161,12 +161,10 @@ withQuoteImports modu
   | otherwise = modu
 
 -- | Resolve the module of the reader against the session. A failure still
--- gives the module with the resolutions that succeeded.
-resolveUserModule :: Session -> Module -> [Extension] -> ([Problem], [ResolvedModule])
+-- has the module with the resolutions that succeeded, for the names view.
+resolveUserModule :: Session -> Module -> [Extension] -> Either ResolveFailure ResolvedUnit
 resolveUserModule session modu extensions =
-  case resolveUnitQuotes Nothing (preparedBuiltins userPackage builtinFunctionModules prepared) prepared of
-    Right (ResolvedUnit result) -> ([], result)
-    Left failure -> (map resolveProblem (failureErrors failure), failureModules failure)
+  resolveUnitQuotes Nothing (preparedBuiltins userPackage builtinFunctionModules prepared) prepared
   where
     prepared = prepareUnit (sessionExports session) (modulesInPackage userPackage [(modu, extensions)])
 
@@ -175,7 +173,7 @@ resolveProblem failure =
   Problem "resolve" (resolveErrorSpan failure) (resolveErrorName failure <> ": " <> T.pack (resolveErrorMessage failure))
 
 -- | Type check the resolved module of the reader against the session.
-typecheckUserModule :: Session -> [ResolvedModule] -> ([Problem], [TcSyntax.Module])
+typecheckUserModule :: Session -> ResolvedUnit -> ([Problem], [TcSyntax.Module])
 typecheckUserModule session resolved =
   (concatMap (map tcProblem . filter isError . tcModuleDiagnostics) checked, checked)
   where
@@ -194,7 +192,7 @@ checkModules session package modules = do
   let prepared = prepareUnit (sessionExports session) (modulesInPackage package modules)
   resolved <- case resolveUnitQuotes Nothing (preparedBuiltins package builtinFunctionModules prepared) prepared of
     Left failure -> Left (map resolveProblem (failureErrors failure))
-    Right (ResolvedUnit result) -> Right result
+    Right resolvedUnit -> Right resolvedUnit
   let (checked, interface) = typecheckModulesWithInterface (primTcConfig (sessionPrim session)) (sessionInterface session) resolved
   case concatMap (map tcProblem . filter ((== TcError) . diagSeverity) . tcModuleDiagnostics) checked of
     [] -> Right (checked, mergeTcInterfaces TrustMergedFacts [sessionInterface session, interface])

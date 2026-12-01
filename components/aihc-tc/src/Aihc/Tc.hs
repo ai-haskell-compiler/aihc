@@ -134,7 +134,7 @@ module Aihc.Tc
   )
 where
 
-import Aihc.Resolve (ResolvedModule (..))
+import Aihc.Resolve (ResolvedModule (..), ResolvedUnit, resolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivingPlan (..), TcDerivingStrategy (..), renderFunDepNames, renderPred, renderTcSignature, renderTcType, renderTcTypeInModule, renderTyLit)
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
@@ -173,8 +173,11 @@ tcModuleSuccess =
 
 -- | Type-check dependency-ordered modules with an imported semantic interface.
 -- Return only facts that the specified modules define.
-typecheckModulesWithInterface :: TcConfig -> TcInterface -> [ResolvedModule] -> ([Module], TcInterface)
-typecheckModulesWithInterface config = typecheckWithFacts checkModules . factEnvFromInterface
+--
+-- The type checker takes only a 'ResolvedUnit', thus only modules whose
+-- names all resolved. Use 'selectResolvedModules' to check a part of a unit.
+typecheckModulesWithInterface :: TcConfig -> TcInterface -> ResolvedUnit -> ([Module], TcInterface)
+typecheckModulesWithInterface config interface = typecheckWithFacts checkModules (factEnvFromInterface interface) . resolvedModules
   where
     checkModules initialState resolved =
       let (finalState, checkedModules) = List.mapAccumL check initialState resolved
@@ -185,13 +188,13 @@ typecheckModulesWithInterface config = typecheckWithFacts checkModules . factEnv
 
 -- | Type-check one strongly connected module component using only the
 -- supplied imported interface.
-typecheckModuleSccWithInterface :: TcConfig -> TcInterface -> [ResolvedModule] -> ([Module], TcInterface)
+typecheckModuleSccWithInterface :: TcConfig -> TcInterface -> ResolvedUnit -> ([Module], TcInterface)
 typecheckModuleSccWithInterface config = typecheckModuleSccWithFacts config . factEnvFromInterface
 
 -- | Type-check one strongly connected module component with the facts of
 -- the imported modules, by the module of their origin.
-typecheckModuleSccWithFacts :: TcConfig -> FactEnv -> [ResolvedModule] -> ([Module], TcInterface)
-typecheckModuleSccWithFacts config = typecheckWithFacts (typecheckModuleSccWithState config)
+typecheckModuleSccWithFacts :: TcConfig -> FactEnv -> ResolvedUnit -> ([Module], TcInterface)
+typecheckModuleSccWithFacts config facts = typecheckWithFacts (typecheckModuleSccWithState config) facts . resolvedModules
 
 -- | Use the same module identity and interface rules for both check orders.
 --
