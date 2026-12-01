@@ -22,6 +22,7 @@ module GHC.Internal.Base
     ord,
     unsafeChr,
     assert,
+    compareWord#,
     eqInt,
     neInt,
     ltInt,
@@ -114,6 +115,16 @@ ord :: Char -> Int
 ord (C# value) = I# (ord# value)
 
 -- | The monomorphic 'Int' comparisons.
+-- | Compare two words. GHC exports this function from "GHC.Classes".
+compareWord# :: Word# -> Word# -> Ordering
+compareWord# left right =
+  case eqWord# left right of
+    0# ->
+      case ltWord# left right of
+        0# -> GT
+        _ -> LT
+    _ -> EQ
+
 eqInt, neInt, ltInt, leInt, gtInt, geInt :: Int -> Int -> Bool
 eqInt (I# left) (I# right) = isTrue# (left ==# right)
 neInt (I# left) (I# right) = isTrue# (left /=# right)
