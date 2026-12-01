@@ -31,6 +31,7 @@ module GHC.Float
     rationalToFloat,
     floatToDigits,
     formatRealFloat,
+    formatRealFloatAlt,
     roundTo,
     showFloat,
     showSignedFloat,
@@ -725,19 +726,24 @@ showFloat value = showString (formatRealFloat FFGeneric Nothing value)
 -- | Format a floating-point number. The digit count only applies to the
 -- exponent and fixed layouts; @Nothing@ prints every significant digit.
 formatRealFloat :: (RealFloat a) => FFFormat -> Maybe Int -> a -> String
-formatRealFloat format decimals value
+formatRealFloat format decimals value = formatRealFloatAlt format decimals False value
+
+-- | Format a floating-point number. If the flag is 'True', the fixed
+-- layout always shows the decimal point, also when no digits follow it.
+formatRealFloatAlt :: (RealFloat a) => FFFormat -> Maybe Int -> Bool -> a -> String
+formatRealFloatAlt format decimals alt value
   | isNaN value = "NaN"
   | isInfinite value = if value < 0 then "-Infinity" else "Infinity"
-  | value < 0 || isNegativeZero value = '-' : formatDigits format decimals (floatToDigits 10 (negate value))
-  | otherwise = formatDigits format decimals (floatToDigits 10 value)
+  | value < 0 || isNegativeZero value = '-' : formatDigits format decimals alt (floatToDigits 10 (negate value))
+  | otherwise = formatDigits format decimals alt (floatToDigits 10 value)
 
-formatDigits :: FFFormat -> Maybe Int -> ([Int], Int) -> String
-formatDigits format decimals (digits, exponent') =
+formatDigits :: FFFormat -> Maybe Int -> Bool -> ([Int], Int) -> String
+formatDigits format decimals alt (digits, exponent') =
   case format of
     FFGeneric ->
-      formatDigits (if exponent' < 0 || exponent' > 7 then FFExponent else FFFixed) decimals (digits, exponent')
+      formatDigits (if exponent' < 0 || exponent' > 7 then FFExponent else FFFixed) decimals alt (digits, exponent')
     FFExponent -> formatExponent decimals digits exponent'
-    FFFixed -> formatFixed decimals digits exponent'
+    FFFixed -> formatFixed decimals alt digits exponent'
 
 formatExponent :: Maybe Int -> [Int] -> Int -> String
 formatExponent decimals digits exponent' =
@@ -761,8 +767,8 @@ formatExponent decimals digits exponent' =
                     [] -> errorWithoutStackTrace "formatRealFloat/formatExponent: rounded to nothing"
                     (digit : rest) -> digit : '.' : rest ++ 'e' : show (exponent' - 1 + carry)
 
-formatFixed :: Maybe Int -> [Int] -> Int -> String
-formatFixed decimals digits exponent' =
+formatFixed :: Maybe Int -> Bool -> [Int] -> Int -> String
+formatFixed decimals alt digits exponent' =
   case decimals of
     Nothing
       | exponent' <= 0 -> "0." ++ replicateChar (negate exponent') '0' ++ mapList intToDigit digits
@@ -773,12 +779,12 @@ formatFixed decimals digits exponent' =
             then case roundTo 10 (count + exponent') digits of
               (carry, rounded) ->
                 case splitAtList (exponent' + carry) (mapList intToDigit rounded) of
-                  (whole, fraction) -> nonEmptyDigits whole ++ (if null fraction then "" else '.' : fraction)
+                  (whole, fraction) -> nonEmptyDigits whole ++ (if null fraction && not alt then "" else '.' : fraction)
             else case roundTo 10 count (replicateZero (negate exponent') ++ digits) of
               (carry, rounded) ->
                 case mapList intToDigit (if carry > 0 then rounded else 0 : rounded) of
                   [] -> errorWithoutStackTrace "formatRealFloat/formatFixed: rounded to nothing"
-                  (digit : fraction) -> digit : (if null fraction then "" else '.' : fraction)
+                  (digit : fraction) -> digit : (if null fraction && not alt then "" else '.' : fraction)
 
 -- | Place the decimal point after the given number of digits, padding the
 -- whole part with zeros when the digits run out first.

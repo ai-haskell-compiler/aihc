@@ -18,6 +18,8 @@ module Numeric
     showEFloat,
     showFFloat,
     showGFloat,
+    showFFloatAlt,
+    showGFloatAlt,
     showFloat,
     showHFloat,
     Floating (..),
@@ -25,7 +27,7 @@ module Numeric
 where
 
 import Data.Char (digitToInt, isDigit, isHexDigit, isOctDigit, isSpace)
-import GHC.Float (FFFormat (..), Floating (..), floatToDigits, formatRealFloat, showFloat)
+import GHC.Float (FFFormat (..), Floating (..), floatToDigits, formatRealFloat, formatRealFloatAlt, showFloat)
 import GHC.Read.Lex (Lexeme (..), lexP, numberToRational)
 import GHC.Real (showSigned)
 import GHC.Show (intToDigit)
@@ -126,6 +128,14 @@ showFFloat decimals value = showString (formatRealFloat FFFixed decimals value)
 -- scientific notation for other numbers.
 showGFloat :: (RealFloat a) => Maybe Int -> a -> ShowS
 showGFloat decimals value = showString (formatRealFloat FFGeneric decimals value)
+
+-- | Like 'showFFloat', but always show the decimal point.
+showFFloatAlt :: (RealFloat a) => Maybe Int -> a -> ShowS
+showFFloatAlt decimals value = showString (formatRealFloatAlt FFFixed decimals True value)
+
+-- | Like 'showGFloat', but always show the decimal point.
+showGFloatAlt :: (RealFloat a) => Maybe Int -> a -> ShowS
+showGFloatAlt decimals value = showString (formatRealFloatAlt FFGeneric decimals True value)
 
 -- | Read an unsigned decimal number. The number can have a fraction and an
 -- exponent. The reader skips the space before the number.

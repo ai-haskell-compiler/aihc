@@ -1,0 +1,41 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE PatternSynonyms, ScopedTypeVariables, TypeApplications #-}
+    module Test where
+
+    import Data.Bitraversable (firstA, secondA)
+    import Data.Typeable (decT, hdecT)
+    import Numeric (showFFloatAlt, showGFloatAlt)
+    import System.IO.Unsafe (unsafeFixIO)
+    import Type.Reflection (TypeRep, decTypeRep, typeRep, pattern TypeRep)
+
+    decided :: Either a b -> Bool
+    decided = either (const False) (const True)
+
+    -- A match on TypeRep gives the Typeable instance of a.
+    nameOf :: forall a. TypeRep a -> String
+    nameOf TypeRep = show (typeRep @a)
+
+    main :: IO ()
+    main = do
+      print (firstA (\x -> [x, x + 1]) (1 :: Int, 'a'))
+      print (secondA (\c -> Just (succ c)) (1 :: Int, 'a'))
+      putStrLn (showFFloatAlt (Just 0) (3 :: Double) (' ' : showGFloatAlt (Just 0) (3 :: Double) ""))
+      xs <- unsafeFixIO (\xs -> return (1 : take 3 xs))
+      print (xs :: [Int])
+      print (decided (decT @Int @Int), decided (decT @Int @Bool), decided (hdecT @Maybe @Int))
+      print (decided (decTypeRep (typeRep @Int) (typeRep @Int)), decided (decTypeRep (typeRep @Int) (typeRep @Bool)))
+      putStrLn (nameOf (TypeRep :: TypeRep (Maybe Bool)))
+expression: main
+stdout: |
+  [(1,'a'),(2,'a')]
+  Just (1,'b')
+  3. 3.
+  [1,1,1,1]
+  (True,False,False)
+  (True,False)
+  Maybe Bool
+output: ()
+status: pass
+reason: base exports these Data.Bitraversable, Data.Typeable, Numeric, System.IO.Unsafe, and Type.Reflection names, and base-compat re-exports them.
