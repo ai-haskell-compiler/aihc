@@ -380,15 +380,15 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   defaultGlobalKindMetas initialKeys
   decideConstructorRepresentations (globalDataTypes initialKeys) (globalDataFamilyInstances initialKeys)
   structuralKeys <- globalStateKeys <$> lift get
-  derivingAnnotated <- zipWithM annotateModuleDerivingTc moduleExtensions modules
+  derivingAnnotated <- zipWithM (\extensions modu -> withModuleExtensions extensions (annotateModuleDerivingTc extensions modu)) moduleExtensions modules
   -- A derived Generic instance needs no context but declares the Rep
   -- equation of its datatype, which a default signature derived in the same
   -- clause (deriving (Generic, NFData)) constrains. Register those instances
   -- first so that context inference can reduce the representation.
   functorClass <- functorClassTyCon
-  derivingRepresented <- mapM (registerDerivedInstances isContextFreeStockPlan . settleContextFreePlans functorClass) derivingAnnotated
+  derivingRepresented <- zipWithM (\extensions -> withModuleExtensions extensions . registerDerivedInstances isContextFreeStockPlan . settleContextFreePlans functorClass) moduleExtensions derivingAnnotated
   derivingInferred <- inferDerivingContexts derivingRepresented
-  derivingFinalized <- mapM (registerDerivedInstances (not . isContextFreeStockPlan)) derivingInferred
+  derivingFinalized <- zipWithM (\extensions -> withModuleExtensions extensions . registerDerivedInstances (not . isContextFreeStockPlan)) moduleExtensions derivingInferred
   -- A derived instance registers type constructors and associated type
   -- equations of its own, after the structural pass settled the kinds of
   -- the ones the source declared. Settle theirs too before the bodies are
@@ -399,7 +399,7 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   derivedKeys <- globalStateKeys <$> lift get
   -- Phase 2: collect type signatures and convert them to schemes.
   rawSigs <- mapM (collectUserSigs . moduleDecls) derivingFinalized
-  schemes <- zipWithM checkModuleSignatures moduleExtensions rawSigs
+  schemes <- zipWithM (\extensions -> withModuleExtensions extensions . checkModuleSignatures extensions) moduleExtensions rawSigs
   mapM_ (uncurry registerCheckedSig) (concatMap Map.toList schemes)
   -- A module of an import cycle can use a pattern synonym of another
   -- member, and a pattern synonym is known only after the check of its
@@ -408,14 +408,14 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- of the modules.
   let bodyOrder = sourceFreeImportOrder modules
       bodyInputs = zip4 moduleExtensions (map resolvedVisibleTerms resolvedModules') schemes derivingFinalized
-  orderedPending <- mapM (\index -> let (extensions, visible, moduleSchemes, modu) = bodyInputs !! index in tcModuleBody extensions visible moduleSchemes modu) bodyOrder
+  orderedPending <- mapM (\index -> let (extensions, visible, moduleSchemes, modu) = bodyInputs !! index in withModuleExtensions extensions (tcModuleBody extensions visible moduleSchemes modu)) bodyOrder
   let pending = map snd (sortOn fst (zip bodyOrder orderedPending))
   mapM_ checkBundledPatSyns derivingFinalized
   -- No module interface in the SCC may retain state-local kind metavariables.
   defaultDeferredKindMetas
   defaultGlobalKindMetas derivedKeys
-  annotated <- mapM annotatePendingModule pending
-  finalized <- mapM finalizeModuleTc annotated
+  annotated <- zipWithM (\extensions -> withModuleExtensions extensions . annotatePendingModule) moduleExtensions pending
+  finalized <- zipWithM (\extensions -> withModuleExtensions extensions . finalizeModuleTc) moduleExtensions annotated
   recordGlobalTermKindArguments initialKeys
   pure finalized
   where
@@ -425,7 +425,11 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
       associatedDataFamilyClasses
         [declaration | resolved <- resolvedModules', declaration <- moduleDecls (workingSyntax resolved)]
 
-    atDeclOf check (origin, declaration) = atDecl (check origin) declaration
+    -- A structural declaration uses the flags of its module. For example,
+    -- the coverage check of an instance reads UndecidableInstances.
+    originExtensions = Map.fromList [(resolvedModuleOrigin modu, resolvedModuleExtensions resolved) | (modu, resolved) <- zip modules resolvedModules']
+    atDeclOf check (origin, declaration) =
+      maybe id withModuleExtensions (Map.lookup origin originExtensions) (atDecl (check origin) declaration)
 
 -- | The indices of the modules of an import cycle, with each module after
 -- the modules that it imports without a SOURCE pragma. A cycle without a

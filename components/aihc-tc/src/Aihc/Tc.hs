@@ -134,7 +134,6 @@ module Aihc.Tc
   )
 where
 
-import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (ResolvedModule (..))
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivingPlan (..), TcDerivingStrategy (..), renderFunDepNames, renderPred, renderTcSignature, renderTcType, renderTcTypeInModule, renderTyLit)
@@ -280,15 +279,14 @@ typecheckModuleSccWithState config st resolved =
               }
        in (results, nextState)
   where
-    extensions = map resolvedModuleExtensions resolved
-    tcEnv =
-      (emptyTcEnv config)
-        { tcEnvMonoLocalBinds = any (elem MonoLocalBinds) extensions,
-          tcEnvMonomorphismRestriction = any (elem MonomorphismRestriction) extensions,
-          tcEnvScopedTypeVariables = any (elem ScopedTypeVariables) extensions,
-          tcEnvUndecidableInstances = any (elem UndecidableInstances) extensions,
-          tcEnvPostfixOperators = any (elem PostfixOperators) extensions
-        }
+    -- Each phase that belongs to one module uses the flags of that module.
+    -- The phases for the whole component use only the flags that all of
+    -- its modules have.
+    commonExtensions =
+      case map resolvedModuleExtensions resolved of
+        [] -> []
+        first : rest -> filter (\extension -> all (elem extension) rest) first
+    tcEnv = setModuleExtensions commonExtensions (emptyTcEnv config)
 
 typecheckModuleWithState :: TcConfig -> TcState -> ResolvedModule -> (Module, TcState)
 typecheckModuleWithState config st resolved =
@@ -309,12 +307,5 @@ typecheckModuleWithState config st resolved =
               }
        in (result, nextState)
   where
-    tcEnv =
-      (emptyTcEnv config)
-        { tcEnvMonoLocalBinds = MonoLocalBinds `elem` enabledExtensions,
-          tcEnvMonomorphismRestriction = MonomorphismRestriction `elem` enabledExtensions,
-          tcEnvScopedTypeVariables = ScopedTypeVariables `elem` enabledExtensions,
-          tcEnvUndecidableInstances = UndecidableInstances `elem` enabledExtensions,
-          tcEnvPostfixOperators = PostfixOperators `elem` enabledExtensions
-        }
+    tcEnv = setModuleExtensions enabledExtensions (emptyTcEnv config)
     enabledExtensions = resolvedModuleExtensions resolved
