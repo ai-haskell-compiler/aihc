@@ -1,0 +1,100 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type, Int)
+  data Shape = Infix | Nonfix
+       │       │       └─ type: Shape
+       │       └─ type: Shape
+       └─ type: Type
+  type family Op (k :: Shape) :: Type where
+              └─ type: Shape → Type
+    Op Infix = Int -> Int
+    Op Nonfix = Int
+  data NK (k :: Shape) where
+       └─ type: Shape → Type
+    In :: NK Infix
+    └─ type: ∀ k. (k ~ 'Infix) ⇒ NK k
+    Non :: NK Nonfix
+    └─ type: ∀ k. (k ~ 'Nonfix) ⇒ NK k
+  data Opt a = None | Some a
+       │       │      └─ type: ∀ a. a → Opt a
+       │       └─ type: ∀ a. Opt a
+       └─ type: Type → Type
+  mapOpt :: (a -> b) -> Opt a -> Opt b
+  mapOpt f (Some x) = Some (f x)
+  │      │  │    │    └─ type: b → Opt b; type-args: b
+  │      │  │    └─ type: a
+  │      │  └─ type: Opt a
+  │      └─ type: a → b
+  └─ type: ∀ a b. (a → b) → Opt a → Opt b
+  mapOpt _ None = None
+  │      │ │      └─ type: Opt b; type-args: b
+  │      │ └─ type: Opt a
+  │      └─ type: a → b
+  └─ type: ∀ a b. (a → b) → Opt a → Opt b
+  flip :: (a -> b -> c) -> b -> a -> c
+  flip f y x = f x y
+  │    │ │ └─ type: a
+  │    │ └─ type: b
+  │    └─ type: a → b → c
+  └─ type: ∀ a b c. (a → b → c) → b → a → c
+  infixr 0 $
+  ($) :: (a -> b) -> a -> b
+  f $ x = f x
+  ││   └─ type: a
+  └─ type: ∀ a b. (a → b) → a → b
+  └─ type: a → b
+  operator :: NK k -> Opt Int -> Opt (Op k)
+  operator kind m = flip mapOpt m $ \x -> case kind of
+  │        │    │   │    │        │ ││    └─ type: Op k
+  │        │    │   │    │        │ │└─ type: GHC.Types.Int
+  │        │    │   │    │        │ └─ type: GHC.Types.Int → Op k
+  │        │    │   │    │        └─ type: ((GHC.Types.Int → Op k) → Opt (Op k)) → (GHC.Types.Int → Op k) → Opt (Op k); type-args: Int → Op k, Opt (Op k)
+  │        │    │   │    └─ type: (GHC.Types.Int → Op k) → Opt GHC.Types.Int → Opt (Op k); type-args: Int, Op k
+  │        │    │   └─ type: ((GHC.Types.Int → Op k) → Opt GHC.Types.Int → Opt (Op k)) → Opt GHC.Types.Int → (GHC.Types.Int → Op k) → Opt (Op k); type-args: Int → Op k, Opt Int, Opt (Op k)
+  │        │    └─ type: Opt GHC.Types.Int
+  │        └─ type: NK k
+  └─ type: ∀ k. NK k → Opt GHC.Types.Int → Opt (Op k)
+    In -> \_ -> x
+    │     │└─ type: GHC.Types.Int
+    │     │└─ type: GHC.Types.Int
+    │     └─ type: GHC.Types.Int → GHC.Types.Int
+    └─ type: NK k; type-args: k; evidence: given k ~ 'Infix
+    Non -> x
+    └─ type: NK k; type-args: k; evidence: given k ~ 'Nonfix
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- TypeFamilies
+modules:
+- |-
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type, Int)
+  data Shape = Infix | Nonfix
+  type family Op (k :: Shape) :: Type where
+    Op Infix = Int -> Int
+    Op Nonfix = Int
+  data NK (k :: Shape) where
+    In :: NK Infix
+    Non :: NK Nonfix
+  data Opt a = None | Some a
+  mapOpt :: (a -> b) -> Opt a -> Opt b
+  mapOpt f (Some x) = Some (f x)
+  mapOpt _ None = None
+  flip :: (a -> b -> c) -> b -> a -> c
+  flip f y x = f x y
+  infixr 0 $
+  ($) :: (a -> b) -> a -> b
+  f $ x = f x
+  operator :: NK k -> Opt Int -> Opt (Op k)
+  operator kind m = flip mapOpt m $ \x -> case kind of
+    In -> \_ -> x
+    Non -> x
+reason: The left operand flip mapOpt m of $ is an application with a variable
+  at its head. The quick look at it gives the fresh variables of its
+  instantiation. Thus the result type fixes the lambda result at Op k before
+  the GADT branches are checked, as in GHC.
+status: pass

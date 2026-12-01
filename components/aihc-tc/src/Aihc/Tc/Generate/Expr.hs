@@ -1350,6 +1350,22 @@ mentionsFamily family = go
       TcQualTy _ body -> go body
       _ -> False
 
+-- | Whether a type has a type family application with an unknown type in
+-- its arguments, as @Element t@ with an unsolved @t@. A later unification
+-- can make such an application reducible.
+mentionsOpenFamily :: (TyCon -> Bool) -> TcType -> Bool
+mentionsOpenFamily family = go
+  where
+    go ty = case ty of
+      TcTyCon tyCon arguments
+        | family tyCon -> any (not . null . typeMetaVariables) arguments
+        | otherwise -> any go arguments
+      TcFunTy argument result -> go argument || go result
+      TcAppTy function argument -> go function || go argument
+      TcForAllTy _ body -> go body
+      TcQualTy _ body -> go body
+      _ -> False
+
 -- | Whether a polytype is part of a type.
 mentionsPolyType :: TcType -> Bool
 mentionsPolyType ty = case ty of
@@ -1508,6 +1524,13 @@ planSpine spineExpected = go
             -- variables of the new instantiation count, thus the type of a
             -- local variable is not changed.
             --
+            -- An application with a variable at its head does the same, as
+            -- @flip fmap m@ in @flip fmap m $ \x -> case kind of ...@. But
+            -- it does not when a type family application in the types has
+            -- an unknown argument. A later unification can make that
+            -- application reducible, and the solver must reduce it before
+            -- it binds a variable.
+            --
             -- A variable does not give its variables when the parameter type
             -- is a polytype, as @forall a. c a => f a@ of @bpureC@ in @bpureC
             -- \@(ClassF Monoid f) mempty@. The second pass checks the
@@ -1524,7 +1547,7 @@ planSpine spineExpected = go
                     && not (any (mentionsFamily family) (zonkedArgTy : zonkedExpectedArgTy : concat [[left, right] | (left, right) <- sectionEqualities]))
                 sectionEqualities = [(left, right) | isSectionArgument arg, ct <- argCts, EqPred left right <- [ctPred ct]]
                 argumentVariables
-                  | mentionsPolyType zonkedArgTy || familyFree || (isBareVariable arg && not (isPolyType zonkedExpectedArgTy)) =
+                  | mentionsPolyType zonkedArgTy || familyFree || (isVariableApplication arg && not (isPolyType zonkedExpectedArgTy) && (isBareVariable arg || not (any (mentionsOpenFamily family) [zonkedArgTy, zonkedExpectedArgTy]))) =
                       IntSet.fromList
                         [ key
                         | Unique key <- typeMetaVariables zonkedArgTy <> concat [typeMetaVariables left <> typeMetaVariables right | (left, right) <- sectionEqualities],
@@ -2970,6 +2993,19 @@ nameToText n = case nameQualifier n of
   Just q -> q <> "." <> nameText n
 
 -- | Whether an argument is a variable, without an application.
+-- | A variable, or an application with a variable at its head, as @flip
+-- fmap m@. GHC's quick look also looks into such an argument.
+isVariableApplication :: Expr -> Bool
+isVariableApplication expr =
+  case expr of
+    EApp fun _ -> isVariableApplication fun
+    ETypeApp fun _ -> isVariableApplication fun
+    EParen inner -> isVariableApplication inner
+    EPragma _ inner -> isVariableApplication inner
+    EAnn _ inner -> isVariableApplication inner
+    ETc _ inner -> isVariableApplication inner
+    _ -> isBareVariable expr
+
 isBareVariable :: Expr -> Bool
 isBareVariable expr =
   case expr of
