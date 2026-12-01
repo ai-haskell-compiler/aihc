@@ -90,19 +90,19 @@ import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), exprSize, exprSizeWith, isLiftedBinder, isLiftedType, isStrictBinder, programSize)
+import Aihc.Fc.Size (Known (..), exprSize, exprSizeWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentionsAny, exprValueNames, isConstructorName, maxLocalUnique)
-import Aihc.Fc.Wired (liftedRepName, wiredGhcTypes)
+import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard, mapAndUnzipM, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
 import Data.Bifunctor (first)
-import Data.Either (isRight, lefts, rights)
+import Data.Either (isLeft, isRight, lefts, rights)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
@@ -594,6 +594,7 @@ simplifyExpr env0 expr =
     ExCoercion {} -> pure expr
     ExApp {}
       | Just pushed <- pushHeadCasts expr -> simplifyExpr env pushed
+      | Just pushed <- pushHeadCoercion (spEnv env) expr -> simplifyExpr env pushed
       | otherwise -> uncurry (simplifyApp env) (collectSpine expr)
     ExTyApp {} -> uncurry (simplifyApp env) (collectSpine expr)
     ExLam binder body -> do
@@ -699,7 +700,7 @@ simplifyExpr env0 expr =
             unused (binderName token) body ->
               pure body
         Nothing -> do
-          let call' = fromMaybe (ExForeignCall call types arguments') (foldForeignCall (spEnv env) call types arguments')
+          let call' = fromMaybe (ExForeignCall call types arguments') (coerceValue (spEnv env) call types arguments' <|> foldForeignCall (spEnv env) call types arguments')
           pure (fromMaybe call' (decidedComparison env call' <|> (ExVar <$> Map.lookup call' (spCse env))))
   where
     -- Only a lambda, or the type lambdas and casts around it, keep the
@@ -5573,9 +5574,8 @@ reduceCasts env = reverse . List.foldl' step [] . concatMap castChain
     axiomPair left right =
       case (left, right) of
         (CoSym (CoAxiom name types), CoAxiom name' types') ->
-          name == name' && length types == length types' && and (zipWith sameType types types')
+          name == name' && length types == length types' && and (zipWith (sameType env) types types')
         _ -> False
-    sameType left right = left == right || reduceType env left == reduceType env right
 
 -- | Push a cast on a constructor application into the application.
 --
@@ -5766,6 +5766,80 @@ pushHeadCasts expr =
             Just _ <- funCoercion (last chain) ->
               push (castByChain body (init chain)) (last chain) args
         _ -> Nothing
+
+-- | Push an @unsafeCoerce#@ between two function types on the head of an
+-- application spine into the argument and the result:
+--
+-- @(unsafeCoerce# f) x@ becomes @unsafeCoerce# (f (unsafeCoerce# x))@.
+--
+-- The @primitive@ package runs an @IO@ action as an @ST@ action in this
+-- form: @unsafePrimToPrim@ coerces the function of the action from
+-- @State# RealWorld@ to @State# s@. After the rewrite, a lambda under
+-- the coercion lands on its argument, so the action runs inline and its
+-- result tuple is not built.
+--
+-- An @unsafeCoerce#@ to a lifted type evaluates its argument. The
+-- rewrite thus coerces the argument only when it is unlifted. A lifted
+-- argument must have the same type on the two sides.
+pushHeadCoercion :: TypeEnv -> Expr -> Maybe Expr
+pushHeadCoercion env expr = do
+  (ExForeignCall call [sourceRep, targetRep, source, target] [function], Right argument : rest) <- Just (collectSpine expr)
+  guard (isUnsafeCoerce call && sameType env sourceRep targetRep)
+  (sourceArgumentRep, sourceResultRep, sourceArgument, sourceResult) <- viewFun env source
+  (targetArgumentRep, targetResultRep, targetArgument, targetResult) <- viewFun env target
+  guard (sameType env sourceArgumentRep targetArgumentRep && sameType env sourceResultRep targetResultRep)
+  argument' <- coerceUnlifted env call sourceArgumentRep sourceArgument targetArgument argument
+  let result = ExApp function argument'
+      coerced
+        | sameType env sourceResult targetResult = result
+        | otherwise = ExForeignCall call [sourceResultRep, targetResultRep, sourceResult, targetResult] [result]
+  Just (rebuildSpine coerced rest)
+
+-- | Rewrite an @unsafeCoerce#@ by the value that it coerces. A coercion
+-- to the same type is its argument. A coercion of an unboxed tuple
+-- between two tuple types of the same representations is the tuple of
+-- the coerced fields, so that a case on the tuple selects its fields.
+-- Each lifted field must have the same type on the two sides, because a
+-- coercion of a lifted field would evaluate it.
+coerceValue :: TypeEnv -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
+coerceValue env call types arguments = do
+  guard (isUnsafeCoerce call)
+  [sourceRep, targetRep, source, target] <- Just types
+  [value] <- Just arguments
+  guard (sameType env sourceRep targetRep)
+  if sameType env source target
+    then Just value
+    else do
+      (ExVar con, args) <- Just (collectSpine value)
+      (_, arity) <- unboxedTupleArity con
+      (TyCon sourceCon, sourceArgs) <- Just (typeSpine (reduceType env source))
+      (TyCon targetCon, targetArgs) <- Just (typeSpine (reduceType env target))
+      guard (fmap snd (unboxedTupleArity sourceCon) == Just arity && fmap snd (unboxedTupleArity targetCon) == Just arity)
+      guard (length sourceArgs == 2 * arity && length targetArgs == 2 * arity)
+      guard (length args == 3 * arity && all isLeft (take (2 * arity) args))
+      let reps = take arity sourceArgs
+          fields = rights (drop (2 * arity) args)
+      guard (length fields == arity && and (zipWith (sameType env) reps (take arity targetArgs)))
+      fields' <- sequence (List.zipWith4 (coerceUnlifted env call) reps (drop arity targetArgs) (drop arity sourceArgs) fields)
+      Just (rebuildSpine (ExVar con) (map Left targetArgs <> map Right fields'))
+
+-- | Coerce an expression of a representation from one type to another.
+-- The same type needs no coercion. 'Nothing' means that the
+-- representation is lifted, where a coercion would evaluate the
+-- expression.
+coerceUnlifted :: TypeEnv -> ForeignCall -> Type -> Type -> Type -> Expr -> Maybe Expr
+coerceUnlifted env call rep target source expr
+  | sameType env source target = Just expr
+  | isLiftedRepresentation env rep = Nothing
+  | otherwise = Just (ExForeignCall call [rep, rep, source, target] [expr])
+
+isUnsafeCoerce :: ForeignCall -> Bool
+isUnsafeCoerce call = foreignCallConvention call == Prim && nameText (foreignCallName call) == "unsafeCoerce#"
+
+-- | Whether two types are the same after the reduction of synonyms and
+-- type families.
+sameType :: TypeEnv -> Type -> Type -> Bool
+sameType env left right = left == right || reduceType env left == reduceType env right
 
 -- | View a coercion between two function types as the coercion of its
 -- argument and the coercion of its result. A symmetric coercion of a
@@ -6124,7 +6198,11 @@ floatPrimitiveArgument env call types arguments
         ExCase scrutinee binder (NE.toList -> [alternative]) ->
           ExCase scrutinee binder (alternative {altRhs = float before after (altRhs alternative)} NE.:| [])
         ExLet bind body -> ExLet bind (float before after body)
-        _ -> ExForeignCall call types (before <> (expr : after))
+        -- A coercion of a tuple reaches the tuple at the tail, see
+        -- 'coerceValue'.
+        _ ->
+          let arguments' = before <> (expr : after)
+           in fromMaybe (ExForeignCall call types arguments') (coerceValue (spEnv env) call types arguments')
 
 -- | The argument types and the result type of a primitive call at its
 -- type arguments.
