@@ -452,8 +452,12 @@ resolveExportList exports (ModuleUnit package extensions modu) =
             memberName = ieBundledMemberName member
             memberText = nameText memberName
             isTypeMember = ieBundledMemberNamespace member == Just IEBundledNamespaceType
+            -- A member with the type keyword is an associated type, or a
+            -- constructor of the type at the type level, as GHC accepts.
             typeMembers
-              | isTypeMember = associatedTypeMembers (nameText name) memberScope
+              | isTypeMember =
+                  associatedTypeMembers (nameText name) memberScope
+                    <> Map.findWithDefault [] (nameText name) (scopeConstructors memberScope)
               | otherwise = allTypeMembers (nameText name) memberScope
             memberError =
               resolveErrorAt
