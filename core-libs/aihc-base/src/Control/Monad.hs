@@ -194,15 +194,15 @@ replicateM_ count action =
     then pure ()
     else action *> replicateM_ (count - 1) action
 
-zipWithM :: (Monad m) => (a -> b -> m c) -> [a] -> [b] -> m [c]
-zipWithM combine (left : lefts) (right : rights) = do
-  value <- combine left right
-  values <- zipWithM combine lefts rights
-  return (value : values)
-zipWithM _ _ _ = return []
+zipWithM :: (Applicative m) => (a -> b -> m c) -> [a] -> [b] -> m [c]
+zipWithM combine (left : lefts) (right : rights) =
+  (:) <$> combine left right <*> zipWithM combine lefts rights
+zipWithM _ _ _ = pure []
 
-zipWithM_ :: (Monad m) => (a -> b -> m c) -> [a] -> [b] -> m ()
-zipWithM_ combine lefts rights = void (zipWithM combine lefts rights)
+zipWithM_ :: (Applicative m) => (a -> b -> m c) -> [a] -> [b] -> m ()
+zipWithM_ combine (left : lefts) (right : rights) =
+  combine left right *> zipWithM_ combine lefts rights
+zipWithM_ _ _ _ = pure ()
 
 mapAndUnzipM :: (Applicative m) => (a -> m (b, c)) -> [a] -> m ([b], [c])
 mapAndUnzipM function values = unzip <$> traverse function values
