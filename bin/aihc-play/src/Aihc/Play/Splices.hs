@@ -164,6 +164,7 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestPackageRoot = "",
       spliceRequestDependencies = [],
       spliceRequestPlanConstraints = [],
+      spliceRequestPlanPins = [],
       spliceRequestExtensions = [],
       spliceRequestLanguage = Nothing,
       spliceRequestPragmas = moduleLanguagePragmas modu,

@@ -20,6 +20,8 @@ where
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel, defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Options.Applicative qualified as OA
 
 data Command
@@ -205,14 +207,17 @@ data PlanOptions = PlanOptions
     planUseLock :: !Bool,
     -- | Do not use the network. Hackage answers come from the cache, at
     -- any age, and releases come from the download cache.
-    planOffline :: !Bool
+    planOffline :: !Bool,
+    -- | Hackage releases at a version and a revision that the plan takes
+    -- with no version list. The Template Haskell build sets them.
+    planPins :: !(Map PackageName (Version, Int))
   }
   deriving (Eq, Show)
 
 -- | Take the lock as it is, or solve and write it. A library caller gets
 -- no project: only the command line looks for @cabal.project@.
 defaultPlanOptions :: PlanOptions
-defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False
+defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty
 
 -- | Link an executable from a bundle that @build --no-link@ wrote.
 data LinkExeOptions = LinkExeOptions
@@ -551,6 +556,7 @@ planOptionsParser =
     <*> projectOption
     <*> pure True
     <*> offlineOption
+    <*> pure Map.empty
 
 lockedOption :: OA.Parser Bool
 lockedOption =

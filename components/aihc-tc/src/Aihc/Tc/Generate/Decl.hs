@@ -55,7 +55,7 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, scopedSigTyVars, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
@@ -368,6 +368,7 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
     mapM_ (atDecl registerTypeSynonymBody . snd) group
     mapM_ (atDecl checkTypeSynonymBody . snd) group
     mapM_ (atDeclOf registerStructuralDecl) group
+    settleFamilyResultKindUses
     generalizeDeclarationKinds polyKindOrigins (Set.fromList (concatMap (declarationTypeKeys . snd) group))
   mapM_ (atDecl registerRoleAnnotations) declarations
   componentTyCons <- componentTyConKeys initialKeys
@@ -1124,6 +1125,7 @@ freeKindVariables ty = case ty of
 
 defaultGlobalKindMetas :: GlobalStateKeys -> TcM ()
 defaultGlobalKindMetas initialKeys = do
+  settleFamilyResultKindUses
   -- Replace each table before the next traversal can retain its old values.
   defaultMap globalTyCons tcsGlobalTyCons (\table state -> state {tcsGlobalTyCons = table}) defaultTyConInfoKinds
   defaultMap globalTerms tcsGlobalTerms (\table state -> state {tcsGlobalTerms = table}) defaultBinderKinds

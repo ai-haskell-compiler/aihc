@@ -1,0 +1,71 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - TypeFamilies
+  - TypeOperators
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators #-}
+    module Test where
+    data Lbl = A | B
+    newtype Row a = R [LT a]
+    data LT a = Lbl :-> a
+    type family (l :: Row k) .\/ (r :: Row k) where
+      x .\/ R '[] = x
+      R l .\/ R r = R (MinJoinR l r)
+    type family MinJoinR (l :: [LT k]) (r :: [LT k]) where
+      MinJoinR '[] r = r
+      MinJoinR (hl :-> al ': tl) r = MinJoinRCase hl al tl r
+    type family MinJoinRCase (hl :: Lbl) (al :: k) (tl :: [LT k]) (r :: [LT k]) where
+      MinJoinRCase hl al tl r = hl :-> al ': MinJoinR tl r
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.c: :: ∀(a : sType). a → t[] a → t[] a;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    1.cR :: ∀(a : sType). t[] (tLT a) → tRow a;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tLbl :: sType {
+    pub 1.cA :: tLbl;
+    pub 1.cB :: tLbl
+  }
+
+  pub type 1.tRow (a : sType) :: sType {}
+
+  axiom 1.$ax$Row (a : sType) : tRow a ~R t[] (tLT a)
+
+  pub type 1.tLT (a : sType) :: sType {
+    pub 1.c:-> :: ∀(a : sType). tLbl → a → tLT a
+  }
+
+  pub type 1.t.\/ (k : sType) (l : tRow k) (r : tRow k) :: tRow k @N @N @N {}
+
+  axiom 1.$ax$.\/$3 (k : sType) (x : tRow k) : t.\/ k x (cR k (c[] (tLT k))) ~N x
+
+  axiom 1.$ax$.\/$4 (k : sType) (l : t[] (tLT k)) (r : t[] (tLT k)) : t.\/ k (cR k l) (cR k r) ~N cR k (tMinJoinR k l r)
+
+  pub type 1.tMinJoinR (k : sType) (l : t[] (tLT k)) (r : t[] (tLT k)) :: t[] (tLT k) @N @N @N {}
+
+  axiom 1.$ax$MinJoinR$1 (k : sType) (r : t[] (tLT k)) : tMinJoinR k (c[] (tLT k)) r ~N r
+
+  axiom 1.$ax$MinJoinR$2 (hl : tLbl) (k : sType) (al : k) (tl : t[] (tLT k)) (r : t[] (tLT k)) : tMinJoinR k (c: (tLT k) (c:-> k hl al) tl) r ~N tMinJoinRCase k hl al tl r
+
+  pub type 1.tMinJoinRCase (k : sType) (hl : tLbl) (al : k) (tl : t[] (tLT k)) (r : t[] (tLT k)) :: t[] (tLT k) @N @N @N @N @N {}
+
+  axiom 1.$ax$MinJoinRCase$0 (hl : tLbl) (k : sType) (al : k) (tl : t[] (tLT k)) (r : t[] (tLT k)) : tMinJoinRCase k hl al tl r ~N c: (tLT k) (c:-> k hl al) (tMinJoinR k tl r)
+status: pass
+reason: MinJoinR and MinJoinRCase are closed families without a result kind signature, and each uses the other. The equations give MinJoinR the result kind [LT k], as in GHC. Before the fix, the use in MinJoinRCase gave MinJoinR the result kind of the use, and MinJoinR got the kind [LT k] -> [LT k] -> [LT k1]. Then the FC lint found a kind mismatch between the two sides of an axiom of the family .\/, as in row-types.

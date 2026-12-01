@@ -24,7 +24,7 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupTyConByIdentity, readMetaTv, readMetaTvKind, stateTyCon, trackKindMeta)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTyConByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTyCon, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (TypeLitValue (..), evaluateTypeLitFamily, simplifyTypeLitFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
@@ -297,7 +297,21 @@ reduceHead ty =
       case maybeInfo of
         Just info
           | tciFlavor info == TypeFamilyTyCon,
-            length arguments >= tciArity info -> do
+            length arguments >= tciArity info ->
+              if typeMentionsMeta ty
+                then reduceFamilyHead info tyCon arguments
+                else do
+                  known <- lookupHeadReduction ty
+                  case known of
+                    Just reduced -> pure reduced
+                    Nothing -> do
+                      reduced <- reduceFamilyHead info tyCon arguments
+                      if typeMentionsMeta reduced then pure () else recordHeadReduction ty reduced
+                      pure reduced
+        _ -> pure ty
+    _ -> pure ty
+  where
+    reduceFamilyHead info tyCon arguments = do
               let (familyArguments, extraArguments) = splitAt (tciArity info) arguments
               kinds <- getKinds
               wiring <- getWiring
@@ -357,8 +371,6 @@ reduceHead ty =
                       instantiated <- instantiateUnmatched unmatched reduced
                       reduceTypeFamilies (foldl mkAppTy instantiated extraArguments)
                     Nothing -> pure ty
-        _ -> pure ty
-    _ -> pure ty
 
 -- | The type with each meta variable replaced by a variable of the same
 -- unique and the kind of the meta variable. Only the kind of the result
@@ -438,7 +450,15 @@ builtinTypeLitFamily wiring kinds tyCon arguments
 
 -- | The equations of a type family, in declaration order.
 familyEquations :: TyCon -> TcM [TypeFamilyInstanceInfo]
-familyEquations tyCon = sortOn (typeFamilyAxiomIndex . tfiiAxiomName) . Map.elems <$> getTypeFamilyEquations tyCon
+familyEquations tyCon = inOrder . Map.elems <$> getTypeFamilyEquations tyCon
+  where
+    -- Only a closed family has an order. The equations of an open family
+    -- do not overlap in a way that the order can change, and a large open
+    -- family, as @Eval@ of @first-class-families@, is costly to sort on
+    -- each reduction.
+    inOrder equations
+      | any tfiiClosed equations = sortOn (typeFamilyAxiomIndex . tfiiAxiomName) equations
+      | otherwise = equations
 
 -- | The right-hand side of the first equation that matches. In a closed
 -- family, an earlier equation that could still match after the meta

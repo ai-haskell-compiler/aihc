@@ -40,6 +40,7 @@ module Aihc.Tc.Kind
     kindedTyConAt,
     kindedPartialTyCon,
     kindedTyConUse,
+    settleFamilyResultKindUses,
     refineGivenTyVarKinds,
     unifyKinds,
     unifyKindsAt,
@@ -86,7 +87,7 @@ import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (get)
+import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
 import Data.Map.Strict (Map)
@@ -1169,7 +1170,16 @@ inferTypeConstructor name = do
 -- so the type keeps the kind at which the use site uses the constructor.
 kindedTyConUse :: TyConInfo -> TcM (TcType, TcType)
 kindedTyConUse info = do
-  instantiation <- instantiateWithArgs (tciKindScheme info)
+  (scheme, openResult) <- familyKindSchemeForUse info
+  instantiation <- instantiateWithArgs scheme
+  forM_ openResult $ \(familyResult, variables, useResult) ->
+    lift $
+      modify' $ \state ->
+        state
+          { tcsFamilyResultKindUses =
+              FamilyResultKindUse familyResult variables (instTypeArgs instantiation) useResult
+                : tcsFamilyResultKindUses state
+          }
   kinds <- getKinds
   -- Record kind metavariables so that the module boundary can finalize them.
   forM_ (instTypeArgs instantiation) $ \case
@@ -1195,6 +1205,90 @@ kindedTyConUse info = do
           && hasResultOnlyKindVariable (tciKindScheme info) (tciArity info)
       tyCon = setTyConKeepsKindArguments keeps (tciTyCon info)
   pure (kindedTyCon tyCon kindArguments, instType instantiation)
+
+-- | The kind scheme of a use of a type constructor. The kind of a closed
+-- type family without a result kind signature has a result kind
+-- meta-variable until the equations of its declaration group give the
+-- result kind (see 'registerTypeFamilyDeclHeaderWith'). The equations
+-- can give a kind that has the kind variables of the family, as @[LT k]@
+-- for @MinJoinR (l :: [LT k]) r@. Thus, the result kind is zonked first,
+-- so that the use replaces those kind variables.
+--
+-- When the result kind is still open, a use of the family at other kind
+-- arguments must not take that meta-variable: the use would give the
+-- family the result kind of the use, with the kind variables of the use.
+-- Thus, the use gets a new result kind meta-variable, and
+-- 'settleFamilyResultKindUses' relates the two kinds later. The second
+-- result has the family meta-variable, the kind variables of the family,
+-- and the new meta-variable.
+familyKindSchemeForUse :: TyConInfo -> TcM (TypeScheme, Maybe (Unique, [TyVarId], TcType))
+familyKindSchemeForUse info
+  | tciFlavor info /= TypeFamilyTyCon = pure (tciKindScheme info, Nothing)
+  | otherwise =
+      case tciKindScheme info of
+        Scheme inferred specified predicates body
+          | not (null (inferred <> specified)),
+            (parameters, TcMetaTv familyResult) <- splitArrows (tciArity info) body,
+            length parameters == tciArity info -> do
+              zonkedResult <- zonkKind (TcMetaTv familyResult)
+              case zonkedResult of
+                TcMetaTv openResult -> do
+                  useResult <- freshKindMeta
+                  pure
+                    ( Scheme inferred specified predicates (foldr KFun useResult parameters),
+                      Just (openResult, inferred <> specified, useResult)
+                    )
+                _ -> pure (Scheme inferred specified predicates (foldr KFun zonkedResult parameters), Nothing)
+        scheme -> pure (scheme, Nothing)
+  where
+    splitArrows count kind =
+      case kind of
+        TcFunTy parameter rest
+          | count > 0 ->
+              let (parameters, result) = splitArrows (count - 1 :: Int) rest
+               in (parameter : parameters, result)
+        _ -> ([], kind)
+
+-- | Relate the result kind of each recorded use of a closed type family to
+-- the result kind of the family (see 'familyKindSchemeForUse'). Call it
+-- after the equations of a declaration group, before the kinds of the group
+-- are generalized.
+--
+-- A use whose kind arguments are the kind variables of the family is the
+-- family at its own kind, as the left side of an equation of the family.
+-- Its result kind is the result kind of the family. Another use waits
+-- until a use or an equation gives the result kind of the family. A use
+-- that is still open when no use makes progress takes the result kind of
+-- the family as it is.
+settleFamilyResultKindUses :: TcM ()
+settleFamilyResultKindUses = do
+  uses <- lift (gets tcsFamilyResultKindUses)
+  lift (modify' (\state -> state {tcsFamilyResultKindUses = []}))
+  remaining <- settle uses
+  forM_ remaining $ \use -> unifyKinds (TcMetaTv (frkuFamilyResult use)) (frkuUseResult use)
+  where
+    settle uses = do
+      results <- mapM settleUse uses
+      let remaining = [use | (use, False) <- zip uses results]
+      if length remaining == length uses then pure remaining else settle remaining
+    settleUse use = do
+      familyResult <- zonkKind (TcMetaTv (frkuFamilyResult use))
+      arguments <- mapM zonkKind (frkuArguments use)
+      let ownKind = and (zipWith isVariable (frkuVariables use) arguments)
+          isVariable variable argument =
+            case argument of
+              TcTyVar found -> tvUnique found == tvUnique variable
+              _ -> False
+      case familyResult of
+        TcMetaTv _
+          | ownKind -> do
+              unifyKinds familyResult (frkuUseResult use)
+              pure True
+          | otherwise -> pure False
+        _ -> do
+          let substitution = Map.fromList (zip (map tvUnique (frkuVariables use)) arguments)
+          unifyKinds (applySubst substitution familyResult) (frkuUseResult use)
+          pure True
 
 -- | Give a partial type constructor application the kind arguments of its use.
 -- A bare promoted data constructor without visible parameters, as @'[]@,
