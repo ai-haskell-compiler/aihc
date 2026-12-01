@@ -683,7 +683,7 @@ simplifyExpr env0 expr =
     ExCast body coercion -> do
       body' <- simplifyExpr env body
       pushed <- castIntoBuild env body' coercion
-      maybe (mkCast body' coercion) pure pushed
+      maybe (mkCast (spEnv env) body' coercion) pure pushed
     ExForeignCall call types arguments -> do
       arguments' <- mapM (simplifyExpr (noOneShot env)) arguments
       floated <- floatPrimitiveArgument env call types arguments'
@@ -2962,7 +2962,7 @@ rebuildCall env headExpr' args' = do
       | not (null args'),
         (ExVar name, prefixArgs) <- collectSpine castHead,
         Just candidate <- Map.lookup name (spInline env),
-        Just function <- castedFunction prefixArgs coercion (candidateBody candidate),
+        Just function <- castedFunction (spEnv env) prefixArgs coercion (candidateBody candidate),
         let candidate' = candidate {candidateBody = function, candidateGuidanceOf = candidateGuidance (spEnv env) (spArity (spFixed env)) function},
         let combinedArgs = filter isRight prefixArgs <> args',
         takesArgument env name candidate' combinedArgs ->
@@ -3155,13 +3155,13 @@ boringLazyField env candidate reduction args =
 -- @(f \@t ▷ co[t]) s@ calls the function itself. Value arguments before
 -- the cast retain their lambdas. The site uses both argument lists, so
 -- its decision includes the continuations after the cast.
-castedFunction :: [Arg] -> Coercion -> Expr -> Maybe Expr
-castedFunction args coercion body =
+castedFunction :: TypeEnv -> [Arg] -> Coercion -> Expr -> Maybe Expr
+castedFunction env args coercion body =
   case (body, args) of
-    (ExTyLam binder inner, Left ty : rest) -> castedFunction rest coercion (substTypeExpr (Map.singleton (binderName binder) ty) inner)
-    (ExLam binder inner, Right _ : rest) -> ExLam binder <$> castedFunction rest coercion inner
+    (ExTyLam binder inner, Left ty : rest) -> castedFunction env rest coercion (substTypeExpr (Map.singleton (binderName binder) ty) inner)
+    (ExLam binder inner, Right _ : rest) -> ExLam binder <$> castedFunction env rest coercion inner
     (ExCast function bodyCoercion, [])
-      | cancelsCoercion bodyCoercion coercion,
+      | cancelsCoercion env bodyCoercion coercion,
         functionArity function > 0 ->
           Just function
     _ -> Nothing
@@ -3288,9 +3288,9 @@ castIntoBranches env inner coercion =
   case inner of
     ExCase scrutinee binder alternatives -> do
       _ <- coercionEndpoints env coercion
-      pure (ExCase scrutinee binder <$> mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> mkCast (altRhs alternative) coercion) alternatives)
-    ExLet bind body -> Just (ExLet bind <$> mkCast body coercion)
-    ExRec binds body -> Just (ExRec binds <$> mkCast body coercion)
+      pure (ExCase scrutinee binder <$> mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> mkCast env (altRhs alternative) coercion) alternatives)
+    ExLet bind body -> Just (ExLet bind <$> mkCast env body coercion)
+    ExRec binds body -> Just (ExRec binds <$> mkCast env body coercion)
     ExCast deeper outer -> castIntoBranches env deeper (CoTrans outer coercion)
     _ -> Nothing
 
@@ -3818,19 +3818,19 @@ nameTextIs name text = nameText name == text
 -- A cast of a cast is one cast by the composed coercion. The composition
 -- removes each coercion that stands next to its symmetry, and each
 -- reflexive coercion. When nothing is left, the two casts are the body.
-mkCast :: Expr -> Coercion -> SimplM Expr
-mkCast body coercion
+mkCast :: TypeEnv -> Expr -> Coercion -> SimplM Expr
+mkCast env body coercion
   | isReflexiveCoercion coercion = pure body
   | otherwise =
       case body of
-        ExCast inner innerCoercion -> pure (castByChain inner (reduceCasts (castChain innerCoercion <> castChain coercion)))
-        ExLet bind inner -> ExLet bind <$> mkCast inner coercion
+        ExCast inner innerCoercion -> pure (castByChain inner (reduceCasts env (castChain innerCoercion <> castChain coercion)))
+        ExLet bind inner -> ExLet bind <$> mkCast env inner coercion
         -- A strict let is a case with one alternative. The cast goes to
         -- its body as it goes to the body of a lazy let.
         ExCase scrutinee binder (alternative NE.:| []) -> do
-          rhs <- mkCast (altRhs alternative) coercion
+          rhs <- mkCast env (altRhs alternative) coercion
           pure (ExCase scrutinee binder (alternative {altRhs = rhs} NE.:| []))
-        _ -> pure (castByChain body (reduceCasts [coercion]))
+        _ -> pure (castByChain body (reduceCasts env [coercion]))
 
 -- | Cast an expression by the composition of a chain of coercions, the
 -- first coercion first.
@@ -3870,8 +3870,8 @@ isReflexiveCoercion coercion =
     CoAxiom _ _ -> False
 
 -- | Whether a cast by one coercion undoes a cast by the other.
-cancelsCoercion :: Coercion -> Coercion -> Bool
-cancelsCoercion left right = null (reduceCasts (castChain left <> castChain right))
+cancelsCoercion :: TypeEnv -> Coercion -> Coercion -> Bool
+cancelsCoercion env left right = null (reduceCasts env (castChain left <> castChain right))
 
 -- | Whether the name occurs nowhere in the expression: 'occurrences'
 -- counts none. The walk stops at the first occurrence.
@@ -3968,14 +3968,14 @@ movableArity arities expr =
 
 -- | How many occurrences of the name stand directly under a cast that
 -- undoes a cast by the coercion.
-castedBackUses :: Name -> Coercion -> Expr -> Int
-castedBackUses name coercion = go
+castedBackUses :: TypeEnv -> Name -> Coercion -> Expr -> Int
+castedBackUses env name coercion = go
   where
     go expr =
       case expr of
         ExCast (ExVar var) outer
           | var == name,
-            cancelsCoercion coercion outer ->
+            cancelsCoercion env coercion outer ->
               1
         ExVar {} -> 0
         ExLit {} -> 0
@@ -4193,7 +4193,7 @@ mkLet env bind body
     (arity, cast) <- movableArity (spLocalArities env `Map.union` spArity (spFixed env)) rhs,
     arity > 0,
     saturatedCalls name 1 body == 1,
-    maybe True (\coercion -> castedBackUses name coercion body == 1) cast = do
+    maybe True (\coercion -> castedBackUses (spEnv env) name coercion body == 1) cast = do
       copy <- freshenExpr rhs
       simplifyExpr env (substExpr (Map.singleton name copy) body)
   -- A shared case can reduce at each use under a case on the same variable.
@@ -5192,7 +5192,7 @@ pushSmall env binder small resultType = go [] Set.empty env
             Set.member head' joins ->
               pure (expr, 0)
           | otherwise -> do
-              casted <- foldM mkCast expr casts
+              casted <- foldM (mkCast (spEnv env')) expr casts
               copy <- freshenExpr (ExCase casted binder small)
               case copy of
                 ExCase leaf binder' (NE.toList -> small') -> do
@@ -5446,7 +5446,7 @@ knownConstructor env expr = do
       _ -> pure Nothing
   pure $ do
     (binds, con, types, fields, innerCasts) <- known
-    foldM (flip (pushCast (spEnv env))) (binds, con, types, fields) (reduceCasts (innerCasts <> casts))
+    foldM (flip (pushCast (spEnv env))) (binds, con, types, fields) (reduceCasts (spEnv env) (innerCasts <> casts))
   where
     (core, casts) = peelCasts expr
     unfold body args = do
@@ -5555,8 +5555,13 @@ expensiveField = ExVar (Name "$expensive" SortValue (OriginLocal (Unique (-1))))
 
 -- | Reduce a stack of casts, innermost first: a reflexive coercion casts
 -- nothing, and a coercion next to its symmetry cancels it.
-reduceCasts :: [Coercion] -> [Coercion]
-reduceCasts = reverse . List.foldl' step [] . concatMap castChain
+--
+-- An axiom also cancels its symmetry at type arguments that are the same
+-- types only after the reduction of type families. A cast to an @ST@ action
+-- at @PrimState (ST s)@ and a cast back at @s@ are such a pair, and the
+-- lambda between them must land on its argument.
+reduceCasts :: TypeEnv -> [Coercion] -> [Coercion]
+reduceCasts env = reverse . List.foldl' step [] . concatMap castChain
   where
     step stack coercion
       | isReflexiveCoercion coercion = stack
@@ -5564,7 +5569,13 @@ reduceCasts = reverse . List.foldl' step [] . concatMap castChain
           case stack of
             top : rest | cancels top coercion -> rest
             _ -> coercion : stack
-    cancels left right = left == CoSym right || right == CoSym left
+    cancels left right = left == CoSym right || right == CoSym left || axiomPair left right || axiomPair right left
+    axiomPair left right =
+      case (left, right) of
+        (CoSym (CoAxiom name types), CoAxiom name' types') ->
+          name == name' && length types == length types' && and (zipWith sameType types types')
+        _ -> False
+    sameType left right = left == right || reduceType env left == reduceType env right
 
 -- | Push a cast on a constructor application into the application.
 --
