@@ -8,7 +8,7 @@ modules:
   module Main where
   import Record
   Box{..} = box
-  y = field
+  y = Main.field
 annotated:
 - |-
   module Main where
@@ -16,7 +16,7 @@ annotated:
   Box{..} = box
   └─ v Main └─ v Record
   └─ v Record
-  y = field
+  y = Main.field
   │   └─ v Main
   └─ v Main
 - |-

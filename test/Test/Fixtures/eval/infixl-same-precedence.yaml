@@ -2,6 +2,7 @@ extensions: []
 modules:
   - |
     module Test where
+    import Prelude hiding ((*))
     a * b = (a,b)
     infixl 7 *
 output: |

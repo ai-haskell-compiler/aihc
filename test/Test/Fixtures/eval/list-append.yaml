@@ -2,6 +2,7 @@ extensions: []
 modules:
   - |
     module Test where
+    import Prelude hiding ((++))
     (++) :: [a] -> [a] -> [a]
     [] ++ bs = bs
     (a:as) ++ bs = a : (as ++ bs)

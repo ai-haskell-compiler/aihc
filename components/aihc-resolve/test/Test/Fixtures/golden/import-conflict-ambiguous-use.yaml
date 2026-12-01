@@ -1,0 +1,37 @@
+extensions: []
+modules:
+- |
+  module A where
+  x = ()
+- |
+  module B where
+  x = ()
+- |
+  module Main where
+  import A
+  import B
+  y = x
+  z = A.x
+annotated:
+- |-
+  module A where
+  x = ()
+  │   └─ v Builtin ()
+  └─ v A
+- |-
+  module B where
+  x = ()
+  │   └─ v Builtin ()
+  └─ v B
+- |-
+  module Main where
+  import A
+  import B
+  y = x
+  │   └─ v Error ambiguous: it can name A.x or B.x
+  └─ v Main
+  z = A.x
+  │   └─ v A
+  └─ v Main
+status: pass
+reason: Two imports that give different entities to one name make an unqualified use of the name ambiguous, and a qualified use stays valid.

@@ -8,6 +8,7 @@ extensions: []
 modules:
 - |
   module Test where
+  import Prelude hiding (False, True)
   data Bool = False | True
 
   xs = [False, True]

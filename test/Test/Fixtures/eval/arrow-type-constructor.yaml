@@ -2,6 +2,7 @@ extensions: []
 modules:
   - |
     module Test where
+    import Prelude hiding (Functor, fmap)
 
     data Nat = Z | S Nat
 

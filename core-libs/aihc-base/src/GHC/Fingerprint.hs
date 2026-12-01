@@ -24,7 +24,7 @@ import Foreign.Storable (peekByteOff)
 import GHC.Fingerprint.Type (Fingerprint (..))
 import GHC.List (foldl')
 import GHC.Word (Word64, Word8)
-import Prelude
+import Prelude hiding (foldl')
 
 -- | The fingerprint GHC uses as a unit for combining. It is not the
 -- fingerprint of the empty input.
