@@ -53,10 +53,11 @@
     "aihc"
   ];
 
-  # The packages whose test suites run. A splice build of aihc asks Hackage
-  # for version lists, because it does not take its plan from the outer
-  # build. Thus aihc cannot test the aihc package with no network yet.
-  testedPackages = pkgs.lib.subtractLists ["aihc"] packages;
+  # The packages whose test suites run. The other packages depend on tar,
+  # which has Template Haskell splices. aihc 0.3.2 plans a splice build
+  # again with no lock, and that plan asks Hackage for version lists. Thus
+  # these packages cannot build with no network yet.
+  testedPackages = ["aihc-resolve" "aihc-tc" "aihc-testing" "aihc-hackage"];
 
   target = targets.${system} or null;
 
