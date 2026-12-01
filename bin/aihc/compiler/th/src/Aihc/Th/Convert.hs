@@ -27,10 +27,11 @@ where
 import Aihc.Parser.Parens (addDeclParens, addExprParens, addPatternParens, addTypeParens)
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Aihc.Th.Walk (gmapQ, gmapT)
 import Aihc.Th.Wire (Tree (..))
 import Control.Monad ((>=>))
 import Data.Char (isAlpha, isDigit, isUpper)
-import Data.Data (Data, gmapQ, gmapT)
+import Data.Data (Data)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)

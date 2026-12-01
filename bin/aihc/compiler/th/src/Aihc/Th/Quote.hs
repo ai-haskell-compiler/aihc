@@ -52,9 +52,10 @@ import Aihc.Resolve.Syntax.Traverse qualified as RWalk
 import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Tc.Syntax qualified as Tc
 import Aihc.Tc.Syntax.Traverse qualified as TcWalk
+import Aihc.Th.Walk (gmapM, gmapQ)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, execState, modify', state)
-import Data.Data (Data, gmapM, gmapQ)
+import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Maybe (isNothing)
 import Data.Set (Set)
