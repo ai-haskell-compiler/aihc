@@ -14,6 +14,7 @@ module GHC.List
     init,
     uncons,
     unsnoc,
+    compareLength,
     null,
     length,
     (!!),
@@ -122,6 +123,18 @@ infixl 9 !?
 unsnoc :: [a] -> Maybe ([a], a)
 unsnoc [] = Nothing
 unsnoc values = Just (init values, last values)
+
+-- | Compare the length of a list with a number.
+-- It examines at most @n@ elements, thus it is safe on an infinite list.
+compareLength :: [a] -> Int -> Ordering
+compareLength values target
+  | target < 0 = GT
+  | otherwise =
+      foldr
+        (\_ rest remaining -> if remaining > 0 then rest (remaining - 1) else GT)
+        (\remaining -> if remaining > 0 then LT else EQ)
+        values
+        target
 
 foldl' :: (b -> a -> b) -> b -> [a] -> b
 foldl' combine initial values = listFoldl' combine initial values
