@@ -85,7 +85,7 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (partition)
+import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -905,11 +905,87 @@ inferRecordUpdate sp record fields = do
   (record', recordTy, recordCts) <- inferExprAt sp record
   zonked <- zonkType recordTy
   heads <- recordUpdateHeads sp (Just zonked) fields
-  alts <- mapM updateAlternative heads
-  resTy <- freshMetaTv
+  alts <- mapM (updateAlternative . fst) heads
+  (resTy, shapeCts) <- updateResultType (mapM snd heads) recordTy
   (alts', altCts) <- inferCaseAlts sp recordTy resTy alts
-  pure (atSpan sp (ECase (Just resTy) record' alts'), resTy, recordCts ++ altCts)
+  pure (atSpan sp (ECase (Just resTy) record' alts'), resTy, recordCts ++ shapeCts ++ altCts)
   where
+    updatedLabels = map recordFieldLabel fields
+    -- A record update can change a type parameter only when the parts of
+    -- the constructor that the update keeps do not name it, as in GHC.
+    -- These parts are the context and the fields that the update does not
+    -- give. The constructor @forall fm. (fs ~ Flags fm) => SB {...}@ of
+    -- @what4@ keeps @fs@. Without this rule, the rebuilt constructor gives
+    -- the result the type @Flags fm@, and @fm@ escapes its branch.
+    updateResultType :: Maybe [DataConInfo] -> TcType -> TcM (TcType, [Ct])
+    updateResultType constructors scrutineeType =
+      case constructors of
+        Just cons@(con : _)
+          | TcTyConApp tyCon kindArguments arguments <- dciResTy con,
+            Just universals <- mapM argumentVariable arguments,
+            kept <- filter (keptBy cons universals) universals,
+            not (null kept) -> do
+              -- A kind variable, as @k@ in @CtxEmbedding (ctx :: Ctx k)@,
+              -- is the same in the scrutinee and in the result.
+              let kindVariables =
+                    nubBy
+                      sameTyVar
+                      [ variable
+                      | ty <- kindArguments <> map tvKind universals,
+                        variable <- tyVarsIn ty,
+                        not (any (sameTyVar variable) universals)
+                      ]
+              kindValues <- forM kindVariables $ \variable -> (tvUnique variable,) <$> freshMetaTvOfKind (tvKind variable)
+              let kindSubst = Map.fromList kindValues
+                  kindArguments' = map (applySubst kindSubst) kindArguments
+              (inputs, outputs) <- instantiateParameters kindSubst universals (\universal -> any (sameTyVar universal) kept)
+              -- The branches need the kept parameters, so the scrutinee
+              -- type is unified before they are checked.
+              deferred <- unifyDeferring sp (AppOrigin sp) scrutineeType (TcTyConApp tyCon kindArguments' inputs)
+              shapeCts <- forM deferred $ \(left, right) -> do
+                ev <- freshEvVar
+                pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
+              pure (TcTyConApp tyCon kindArguments' outputs, shapeCts)
+        _ -> (,[]) <$> freshMetaTv
+    tyVarsIn ty = case ty of
+      TcTyVar variable -> variable : tyVarsIn (tvKind variable)
+      TcMetaTv _ -> []
+      TcArrowTy -> []
+      TcTyLit _ -> []
+      TcKindedTyCon _ kindArgs -> concatMap tyVarsIn kindArgs
+      TcTyConApp _ kindArgs args -> concatMap tyVarsIn (kindArgs <> args)
+      TcFunTy a b -> tyVarsIn a <> tyVarsIn b
+      TcForAllTy _ body -> tyVarsIn body
+      TcQualTy _ body -> tyVarsIn body
+      TcAppTy f a -> tyVarsIn f <> tyVarsIn a
+    argumentVariable argument = case argument of
+      TcTyVar variable -> Just variable
+      _ -> Nothing
+    keptBy cons universals universal =
+      any (\other -> typeMentionsTyVar universal (tvKind other)) universals
+        || any (keptByConstructor universal) cons
+    keptByConstructor universal con =
+      any (predMentions universal) (dciTheta con)
+        || any (typeMentionsTyVar universal . dcfiType) [field | field <- dciFields con, maybe True (`notElem` updatedLabels) (dcfiLabel field)]
+    predMentions universal predicate = case predicate of
+      ClassPred _ arguments -> any (typeMentionsTyVar universal) arguments
+      EqPred left right -> typeMentionsTyVar universal left || typeMentionsTyVar universal right
+      QuantifiedPred _ antecedents consequent -> any (predMentions universal) (consequent : antecedents)
+      IParamPred _ payload -> typeMentionsTyVar universal payload
+      IrredPred constraint -> typeMentionsTyVar universal constraint
+    -- A fresh meta variable for each parameter of the scrutinee, and the
+    -- same or a fresh one for each parameter of the result.
+    instantiateParameters kindSubst universals isKept = go kindSubst kindSubst universals
+      where
+        go _ _ [] = pure ([], [])
+        go inputSubst outputSubst (universal : rest) = do
+          input <- freshMetaTvOfKind (applySubst inputSubst (tvKind universal))
+          output <-
+            if isKept universal
+              then pure input
+              else freshMetaTvOfKind (applySubst outputSubst (tvKind universal))
+          (inputs, outputs) <- go (Map.insert (tvUnique universal) input inputSubst) (Map.insert (tvUnique universal) output outputSubst) rest
+          pure (input : inputs, output : outputs)
     updateAlternative :: RecordHead -> TcM (CaseAlt Expr)
     updateAlternative head' = do
       let labels = rhFields head'
