@@ -53,6 +53,7 @@ import Aihc.Tc.Env
     InstanceInfo (..),
     TyConFlavor (..),
     TyConInfo (..),
+    TypeFamilyInstanceInfo (..),
     TypeSynonymInfo (..),
     repHasUnpack,
     repLeaves,
@@ -77,7 +78,7 @@ import Aihc.Tc.Types qualified as TcTypes
 import Aihc.Th.Wire (Tree (..))
 import Control.Monad (zipWithM)
 import Data.Functor.Identity (Identity (..))
-import Data.List (find, nub)
+import Data.List (find, nub, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
@@ -132,6 +133,7 @@ reifyConStrictness :: TcInterface -> GlobalName -> Either Text Tree
 reifyConStrictness interface global
   | globalNameNamespace global /= ResolutionNamespaceTerm = Left ("The name " <> globalNameText global <> " is not the name of a data constructor.")
   | Just (_, constructor) <- dataConstructorWithType interface global = Right (list (map (decided . dcfiRep) (dciFields constructor)))
+  | Just (_, constructor) <- familyConstructorWithInstance interface global = Right (list (map (decided . dcfiRep) (dciFields constructor)))
   | otherwise = Left ("The module " <> globalNameModule global <> " of the package " <> packageIdText (globalNamePackage global) <> " does not declare the data constructor " <> globalNameText global <> ".")
   where
     decided :: FieldRep -> Tree
@@ -147,6 +149,14 @@ dataConstructorWithType interface global =
     (\(_, constructor) -> dciName constructor == globalNameText global && dciOrigin constructor == (globalNamePackage global, globalNameModule global))
     [(dataType, constructor) | dataType <- tcInterfaceDataTypes interface, constructor <- dtiConstructors dataType]
 
+-- | The data family instance and the facts of a data constructor of the
+-- instance.
+familyConstructorWithInstance :: TcInterface -> GlobalName -> Maybe (DataFamilyInstanceInfo, DataConInfo)
+familyConstructorWithInstance interface global =
+  find
+    (\(_, constructor) -> dciName constructor == globalNameText global && dciOrigin constructor == (globalNamePackage global, globalNameModule global))
+    [(instanceInfo, constructor) | instanceInfo <- tcInterfaceDataFamilyInstances interface, constructor <- dfiiConstructors instanceInfo]
+
 typeInfo :: TcInterface -> GlobalName -> Either Text Tree
 typeInfo interface global
   | Just dataType <- Map.lookup global (tcInterfaceDataTypeMap interface),
@@ -160,6 +170,7 @@ typeInfo interface global
         (DataTyCon, Nothing) -> Right (primitive (tciArity tyCon))
         (NewtypeTyCon, Nothing) -> Right (primitive (tciArity tyCon))
         (DataFamilyTyCon, Nothing) -> familyInfo global tyCon (familyInstances interface global)
+        (TypeFamilyTyCon, Nothing) -> typeFamilyInfo global tyCon (typeFamilyEquations interface global)
         (flavor, Nothing) -> Left ("The compiler cannot give the facts of " <> describe flavor <> " " <> globalNameText global <> ".")
   | otherwise = Left (notDeclared global)
   where
@@ -195,10 +206,7 @@ termInfo interface global
   | otherwise = Left (notDeclared global)
   where
     dataConstructor = dataConstructorWithType interface global
-    familyConstructor =
-      find
-        (\(_, constructor) -> dciName constructor == globalNameText global && dciOrigin constructor == (globalNamePackage global, globalNameModule global))
-        [(instanceInfo, constructor) | instanceInfo <- tcInterfaceDataFamilyInstances interface, constructor <- dfiiConstructors instanceInfo]
+    familyConstructor = familyConstructorWithInstance interface global
     classMethod =
       listToMaybe
         [ (classInfo, scheme)
@@ -306,13 +314,60 @@ familyTyCon instanceInfo =
 -- its parameters and its result kind.
 familyInfo :: GlobalName -> TyConInfo -> [DataFamilyInstanceInfo] -> Either Text Tree
 familyInfo global tyCon instances = do
+  (binders, resultKind) <- familyHeadParts tyCon
+  instances' <- mapM dataInstanceTree instances
+  let declaration = node "DataFamilyD" [globalNameTree "TcClsName" global, list binders, node "Just" [resultKind]]
+  Right (node "FamilyI" [declaration, list instances'])
+
+-- | @FamilyI@ of a type family. A closed family gives its equations in
+-- @ClosedTypeFamilyD@ and no instances. An open family gives
+-- @OpenTypeFamilyD@ and one @TySynInstD@ for each instance. The head
+-- gives the result kind and no injectivity annotation.
+typeFamilyInfo :: GlobalName -> TyConInfo -> [TypeFamilyInstanceInfo] -> Either Text Tree
+typeFamilyInfo global tyCon equations = do
+  (binders, resultKind) <- familyHeadParts tyCon
+  equations' <- mapM equationTree equations
+  let familyHead = node "TypeFamilyHead" [globalNameTree "TcClsName" global, list binders, node "KindSig" [resultKind], node "Nothing" []]
+  if any tfiiClosed equations
+    then Right (node "FamilyI" [node "ClosedTypeFamilyD" [familyHead, list equations'], list []])
+    else Right (node "FamilyI" [node "OpenTypeFamilyD" [familyHead], list [node "TySynInstD" [equation] | equation <- equations']])
+  where
+    equationTree equation = do
+      left <- typeTree (tfiiLeft equation)
+      right <- typeTree (tfiiRight equation)
+      Right (node "TySynEqn" [node "Nothing" [], left, right])
+
+-- | The equations of a type family, in the order of their axioms. The
+-- order is the order of the equations of a closed family.
+typeFamilyEquations :: TcInterface -> GlobalName -> [TypeFamilyInstanceInfo]
+typeFamilyEquations interface global =
+  map
+    snd
+    ( sortOn
+        fst
+        [ ((tfiiOrigin equation, axiomIndex equation), equation)
+        | equation <- Map.elems (tcInterfaceTypeFamilyInstanceMap interface),
+          familyOf (tfiiLeft equation) == Just global
+        ]
+    )
+  where
+    familyOf left =
+      case left of
+        TcTyCon tyCon _ -> Just (tyConKey tyCon)
+        _ -> Nothing
+    axiomIndex equation =
+      case reads (T.unpack (T.takeWhileEnd (/= '$') (tfiiAxiomName equation))) of
+        [(index, "")] -> index :: Int
+        _ -> 0
+
+-- | The binders and the result kind of the head of a family.
+familyHeadParts :: TyConInfo -> Either Text ([Tree], Tree)
+familyHeadParts tyCon = do
   let Scheme _ _ _ kind = tciKindScheme tyCon
       (parameterKinds, resultKind) = splitKind (tciArity tyCon) kind
   binders <- mapM binder (zip [1 :: Int ..] parameterKinds)
   resultKind' <- typeTree resultKind
-  instances' <- mapM dataInstanceTree instances
-  let declaration = node "DataFamilyD" [globalNameTree "TcClsName" global, list binders, node "Just" [resultKind']]
-  Right (node "FamilyI" [declaration, list instances'])
+  Right (binders, resultKind')
   where
     binder (position, parameterKind) = do
       parameterKind' <- typeTree parameterKind
@@ -404,12 +459,12 @@ dataConstructorType :: DataConInfo -> Either Text Tree
 dataConstructorType given =
   let constructor = writtenForm given
    in schemeTree
-    ( Scheme
-        []
-        (dciUnivTyVars constructor <> dciExTyVars constructor)
-        (dciTheta constructor)
-        (foldr (TcFunTy . dcfiType) (dciResTy constructor) (dciFields constructor))
-    )
+        ( Scheme
+            []
+            (dciUnivTyVars constructor <> dciExTyVars constructor)
+            (dciTheta constructor)
+            (foldr (TcFunTy . dcfiType) (dciResTy constructor) (dciFields constructor))
+        )
 
 -- | A constructor in the form that its declaration writes.
 --

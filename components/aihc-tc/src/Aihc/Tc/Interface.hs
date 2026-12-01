@@ -17,6 +17,11 @@ module Aihc.Tc.Interface
     mergeTcInterface,
     mergeTcInterfaces,
 
+    -- * Partition of facts
+    tcInterfaceInstanceFacts,
+    tcInterfaceWithoutInstanceFacts,
+    partitionTcInterfaceByModule,
+
     -- * Facts by the module of their origin
     ModuleOrigin,
     FactEnv,
@@ -42,7 +47,7 @@ module Aihc.Tc.Interface
   )
 where
 
-import Aihc.Resolve (PackageId)
+import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Annotations (TcForeignImportInfo)
 import Aihc.Tc.Env
 import Aihc.Tc.Types
@@ -110,9 +115,12 @@ tcInterfaceForeignImports :: TcInterface -> [(Entity, TcForeignImportInfo)]
 tcInterfaceForeignImports = Map.toList . tcInterfaceForeignImportMap
 
 -- | Build an interface from lists of facts. Two facts with one identity
--- must be equal. The unique bound is 0. Set it if the facts contain uniques.
-tcInterfaceFromLists :: [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> TcInterface
-tcInterfaceFromLists terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports =
+-- must be equal. The first argument is the unique bound: a number above
+-- each unique in the facts. The next check gets new uniques from this
+-- number, so a bound that is too low lets two type variables share one
+-- unique.
+tcInterfaceFromLists :: Int -> [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> TcInterface
+tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports =
   TcInterface
     { tcInterfaceTermMap = fromListChecked "term interface" id terms,
       tcInterfaceTyConMap = fromListChecked "type constructor interface" (keyed (tyConKey . tciTyCon)) tyCons,
@@ -123,7 +131,7 @@ tcInterfaceFromLists terms tyCons dataTypes classes instances dataFamilyInstance
       tcInterfaceTypeFamilyInstanceMap = fromListChecked "type family instance interface" (keyed typeFamilyAxiomKey) typeFamilyInstances,
       tcInterfacePatSynMap = fromListChecked "pattern synonym interface" (keyed patSynKey) patSyns,
       tcInterfaceForeignImportMap = fromListChecked "foreign import interface" id foreignImports,
-      tcInterfaceUniqueBound = 0
+      tcInterfaceUniqueBound = uniqueBound
     }
   where
     keyed key value = (key value, value)
@@ -186,6 +194,81 @@ conflict :: (Show key, Eq value) => String -> key -> value -> value -> value
 conflict label key left right
   | left == right = left
   | otherwise = error ("conflicting " <> label <> " key: " <> show key)
+
+-- | Only the instances and the family instances of an interface. An
+-- instance search reads all of these facts, so a module group gets them as
+-- the extra facts of its 'FactEnv'.
+tcInterfaceInstanceFacts :: TcInterface -> TcInterface
+tcInterfaceInstanceFacts interface =
+  emptyTcInterface
+    { tcInterfaceInstanceMap = tcInterfaceInstanceMap interface,
+      tcInterfaceDataFamilyInstanceMap = tcInterfaceDataFamilyInstanceMap interface,
+      tcInterfaceTypeFamilyInstanceMap = tcInterfaceTypeFamilyInstanceMap interface,
+      tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
+    }
+
+-- | An interface without its instances and its family instances.
+tcInterfaceWithoutInstanceFacts :: TcInterface -> TcInterface
+tcInterfaceWithoutInstanceFacts interface =
+  interface
+    { tcInterfaceInstanceMap = Map.empty,
+      tcInterfaceDataFamilyInstanceMap = Map.empty,
+      tcInterfaceTypeFamilyInstanceMap = Map.empty
+    }
+
+-- | Split the interface of a unit by the module that declares each fact.
+--
+-- The first result gives the facts of each module of the unit. The second
+-- result gives the facts that no module of the unit declares, without the
+-- instances. The type checker registers such a fact for a type constructor
+-- of a different module, for example a tuple. Each module also keeps these
+-- facts, so its artifact is complete.
+partitionTcInterfaceByModule :: PackageId -> [Text] -> TcInterface -> (Map.Map Text TcInterface, TcInterface)
+partitionTcInterfaceByModule package unitNames interface =
+  (Map.fromList [(name, moduleFacts name) | name <- unitNames], foreignFacts)
+  where
+    termOrigin key = case key of
+      EntityGlobal global -> globalOrigin global
+      _ -> Nothing
+    globalOrigin global
+      | globalNamePackage global == package = Just (globalNameModule global)
+      | otherwise = Nothing
+    axiomOrigin key
+      | axiomKeyPackage key == package = Just (axiomKeyModule key)
+      | otherwise = Nothing
+    instanceOrigin ((instancePackage, instanceModule), _)
+      | instancePackage == packageIdText package = Just instanceModule
+      | otherwise = Nothing
+    foreign' :: (key -> Maybe Text) -> key -> value -> Bool
+    foreign' origin key _ = maybe True (`notElem` unitNames) (origin key)
+    foreignFacts =
+      emptyTcInterface
+        { tcInterfaceTermMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceTermMap interface),
+          tcInterfaceTyConMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceTyConMap interface),
+          tcInterfaceDataTypeMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceDataTypeMap interface),
+          tcInterfaceClassMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceClassMap interface),
+          tcInterfacePatSynMap = Map.filterWithKey (foreign' termOrigin) (tcInterfacePatSynMap interface),
+          tcInterfaceForeignImportMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceForeignImportMap interface),
+          tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
+        }
+    moduleFacts name
+      -- Most units have one module, and then no filter is necessary for
+      -- the facts with that module as their origin.
+      | [_] <- unitNames = interface
+      | otherwise =
+          let own :: (key -> Maybe Text) -> key -> value -> Bool
+              own origin key _ = maybe True (== name) (origin key)
+           in interface
+                { tcInterfaceTermMap = Map.filterWithKey (own termOrigin) (tcInterfaceTermMap interface),
+                  tcInterfaceTyConMap = Map.filterWithKey (own globalOrigin) (tcInterfaceTyConMap interface),
+                  tcInterfaceDataTypeMap = Map.filterWithKey (own globalOrigin) (tcInterfaceDataTypeMap interface),
+                  tcInterfaceClassMap = Map.filterWithKey (own globalOrigin) (tcInterfaceClassMap interface),
+                  tcInterfaceInstanceMap = Map.filterWithKey (own instanceOrigin) (tcInterfaceInstanceMap interface),
+                  tcInterfaceDataFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceDataFamilyInstanceMap interface),
+                  tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
+                  tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
+                  tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface)
+                }
 
 -- | The module that declares a fact: its name and its package. The name
 -- comes first, because two module names differ sooner than two package

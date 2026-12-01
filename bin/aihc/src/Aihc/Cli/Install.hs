@@ -57,7 +57,6 @@ module Aihc.Cli.Install
     configMergeCheck,
     configurePackage,
     excerptSourceLoader,
-    instanceFacts,
     interfaceInstanceProviders,
     moduleTypeInterface,
     packagePrimIdentity,
@@ -153,7 +152,7 @@ import Aihc.Fc.Imports (declTopReferences)
 import Aihc.Grin qualified as Grin
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
-import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
+import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName)
 import Aihc.Hackage.Source (HackageSource)
@@ -260,9 +259,12 @@ import Aihc.Tc
     factEnvInterface,
     mergeTcInterfaces,
     mkTcKinds,
+    partitionTcInterfaceByModule,
     renderFunDepNames,
     renderPred,
     renderTcType,
+    tcInterfaceInstanceFacts,
+    tcInterfaceWithoutInstanceFacts,
     tcModuleBindings,
     tcModuleDiagnostics,
     tyConKey,
@@ -271,15 +273,16 @@ import Aihc.Tc
   )
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
-import Aihc.Tc.Types (TcAxiomKey (..), TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceNameLookup, spliceResultsPath)
+import Aihc.Th.Walk (gmapQ)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
-import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, swapMVar, takeMVar, withMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (NFData (..), force)
@@ -289,7 +292,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isDigit)
-import Data.Data (Data, gmapQ)
+import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, isSuffixOf, nub, partition, sortOn)
@@ -343,11 +346,13 @@ data SourceModule = SourceModule
     -- CPP, the headers it included and the dependency versions its
     -- @MIN_VERSION_*@ macros reported.
     sourceModuleHash :: !Text,
-    -- | The parsed module. The resolve task of its unit takes it, so the
-    -- parse tree dies once the unit is resolved (or, when the resolve
-    -- artifacts were reused, once the unit is type-checked). Everything the
-    -- later phases need from the header is precomputed in the fields below.
-    sourceModuleParsed :: !(MVar Module),
+    -- | Parse the module again. The parse task keeps only the header
+    -- fields below and drops the tree: a graph parses all of its modules
+    -- long before it resolves most of them, and the trees of all the
+    -- modules of a large graph do not fit in a small heap. The resolve
+    -- task of the unit calls this once, so the tree lives only from the
+    -- resolve of the unit to its type check.
+    sourceModuleLoad :: !(IO Module),
     sourceModuleName :: !Text,
     -- | The directory of the module's artifacts, relative to the package.
     sourceModuleDirectory :: !FilePath,
@@ -1005,6 +1010,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestHackage = hackage,
         requestPlatform = platform,
         requestConstraints = concat constraints,
+        requestPins = planPins options,
         requestLockFile = if planUseLock options then (</> lockFileName) <$> lockDirectory else Nothing,
         requestLockMode = lockMode,
         requestPkgConfigModules = pkgConfigModules,
@@ -1449,6 +1455,7 @@ prepareExecutable shared graph slot = do
         moduleBuildDependencies = mapM slotDependency closure,
         moduleBuildQuoteLibrary = quoteLibraryOf closure closure,
         moduleBuildPlanConstraints = planConstraintsOf closure,
+        moduleBuildPlanPins = planPinsOf closure,
         moduleBuildPartitioned = const (pure ()),
         moduleBuildFinished = finished
       }
@@ -1543,6 +1550,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildDependencies = mapM slotDependency (slotDependencies slot),
       moduleBuildQuoteLibrary = quoteLibraryOf (slotDependencies slot) (slotClosure slot),
       moduleBuildPlanConstraints = planConstraintsOf (slotClosure slot),
+      moduleBuildPlanPins = planPinsOf (slotClosure slot),
       moduleBuildPartitioned = atomically . putTMVar (slotUnits slot),
       moduleBuildFinished = \compiled -> do
         built <- finishPackageBuild config build compiled
@@ -1572,6 +1580,15 @@ planConstraintsOf slots =
       planOrigin plan == PlanHackage,
       let name = unPackageName (planName plan)
     ]
+
+-- | The Hackage releases of the slots at their cabal file revisions.
+planPinsOf :: [PackageSlot] -> [(Text, [Int], Int)]
+planPinsOf slots =
+  [ (T.pack (unPackageName (planName plan)), versionToList (Cabal.packageVersion (planDescription plan)), revision)
+  | plan <- map slotPlan slots,
+    planOrigin plan == PlanHackage,
+    Just revision <- [planRevision plan]
+  ]
 
 -- | A package of the graph as the partition task of a module build above
 -- it sees it, once the package is partitioned.
@@ -2090,7 +2107,7 @@ sourceFileModuleName config packageRoot dependencies file = do
   let versions =
         dependencyVersionsFromManifests
           [(installedName dependency, installedVersion dependency) | dependency <- dependencies]
-  sourceName <$> parseSource (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
+  sourceName . fst <$> parseSource (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
 -- have objects, and the capi wrappers of those that declare any.
@@ -2141,6 +2158,9 @@ data ModuleBuild = ModuleBuild
     -- | The version and the flags of each package below the package in the
     -- plan, as plan constraints. See 'planConstraintsOf'.
     moduleBuildPlanConstraints :: ![String],
+    -- | The Hackage releases below the package in the plan at their cabal
+    -- file revisions. See 'planPinsOf'.
+    moduleBuildPlanPins :: ![(Text, [Int], Int)],
     -- | Takes the unit of each compiled module, before the partition task ends.
     moduleBuildPartitioned :: !(Map.Map Text UnitRuntime -> IO ()),
     moduleBuildFinished :: !(CompiledPackageModules -> IO ())
@@ -2176,16 +2196,14 @@ addModuleBuild graph shared build = do
               taskOrder = order,
               taskDependencies = Set.empty,
               taskAction = inItem $ do
-                parsedSource <- parseSource (compileHeaderDirectory config) (moduleBuildPackageRoot build) (moduleBuildVersions build) file
-                quoted <- addQuoteImports (moduleBuildQuoteLibrary build) parsedSource
-                spliceRequest <- moduleSpliceRequest shared build file quoted
-                let source = quoted {sourceModuleSpliceRequest = spliceRequest}
+                (parsedSource, parsedModule) <- parseSource (compileHeaderDirectory config) (moduleBuildPackageRoot build) (moduleBuildVersions build) file
+                let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
+                spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
                 -- The header fields of the module are strict, so the import
-                -- list is known once the source exists. The tree is forced
-                -- here, in the parse task, and not by the first task that
-                -- reads it.
-                modu <- readMVar (sourceModuleParsed source)
-                evaluate (rnf (modu, sourceModuleParseDiagnostics source))
+                -- list is known once the source exists. The tree is not
+                -- kept: see 'sourceModuleLoad'.
+                source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest}
+                _ <- evaluate (force (sourceModuleParseDiagnostics source))
                 atomically (putTMVar slot source)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
@@ -2204,39 +2222,40 @@ addModuleBuild graph shared build = do
 -- splices and the module has a splice. The resolve task of the unit adds
 -- the splices and runs them, after the units below it have their type
 -- facts: a splice can ask for the facts of a name with @reify@.
-moduleSpliceRequest :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> SourceModule -> IO (Maybe SpliceRequest)
-moduleSpliceRequest shared build file source =
+moduleSpliceRequest :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> SourceModule -> Module -> IO (Maybe SpliceRequest)
+moduleSpliceRequest shared build file source modu =
   case compileSplices (moduleBuildConfig build) of
-    Just _ | any (`elem` sourceModuleExtensions source) [Syntax.TemplateHaskell, Syntax.QuasiQuotes] -> do
-      modu <- readMVar (sourceModuleParsed source)
-      pure $
-        if null (moduleSplices modu)
-          then Nothing
-          else
-            Just
-              SpliceRequest
-                { spliceRequestPackage = ownName,
-                  spliceRequestPackageId = packageIdText (packageId (moduleBuildPackage build)),
-                  spliceRequestModule = sourceModuleName source,
-                  spliceRequestStoreRoot = takeDirectory (locationStoreRoot locations),
-                  spliceRequestBuildRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName </> T.unpack (sourceModuleName source),
-                  spliceRequestPackageRoot = moduleBuildPackageRoot build,
-                  spliceRequestDependencies = packageFileDependencies (packageFile file),
-                  spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
-                  spliceRequestExtensions = HackageCabal.fileInfoExtensions file,
-                  spliceRequestLanguage = HackageCabal.fileInfoLanguage file,
-                  spliceRequestPragmas = Syntax.moduleLanguagePragmas modu,
-                  spliceRequestEnabledExtensions = sourceModuleExtensions source,
-                  spliceRequestImports = Syntax.moduleImports modu,
-                  spliceRequestPackageFiles = Map.fromList [(HackageCabal.fileInfoPath other, packageFile other) | other <- moduleBuildFiles build],
-                  spliceRequestOwnModules = [],
-                  spliceRequestOwnResults = [],
-                  spliceRequestUnavailableImports = [],
-                  spliceRequestSplices = [],
-                  spliceRequestSourceFile = makeRelative (moduleBuildPackageRoot build) (HackageCabal.fileInfoPath file),
-                  spliceRequestSpans = [],
-                  spliceRequestNative = compileNativeSplices (moduleBuildConfig build)
-                }
+    Just _
+      | any (`elem` sourceModuleExtensions source) [Syntax.TemplateHaskell, Syntax.QuasiQuotes] ->
+          pure $
+            if null (moduleSplices modu)
+              then Nothing
+              else
+                Just
+                  SpliceRequest
+                    { spliceRequestPackage = ownName,
+                      spliceRequestPackageId = packageIdText (packageId (moduleBuildPackage build)),
+                      spliceRequestModule = sourceModuleName source,
+                      spliceRequestStoreRoot = takeDirectory (locationStoreRoot locations),
+                      spliceRequestBuildRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName </> T.unpack (sourceModuleName source),
+                      spliceRequestPackageRoot = moduleBuildPackageRoot build,
+                      spliceRequestDependencies = packageFileDependencies (packageFile file),
+                      spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
+                      spliceRequestPlanPins = moduleBuildPlanPins build,
+                      spliceRequestExtensions = HackageCabal.fileInfoExtensions file,
+                      spliceRequestLanguage = HackageCabal.fileInfoLanguage file,
+                      spliceRequestPragmas = Syntax.moduleLanguagePragmas modu,
+                      spliceRequestEnabledExtensions = sourceModuleExtensions source,
+                      spliceRequestImports = Syntax.moduleImports modu,
+                      spliceRequestPackageFiles = Map.fromList [(HackageCabal.fileInfoPath other, packageFile other) | other <- moduleBuildFiles build],
+                      spliceRequestOwnModules = [],
+                      spliceRequestOwnResults = [],
+                      spliceRequestUnavailableImports = [],
+                      spliceRequestSplices = [],
+                      spliceRequestSourceFile = makeRelative (moduleBuildPackageRoot build) (HackageCabal.fileInfoPath file),
+                      spliceRequestSpans = [],
+                      spliceRequestNative = compileNativeSplices (moduleBuildConfig build)
+                    }
     _ -> pure Nothing
   where
     locations = sharedLocations shared
@@ -2260,18 +2279,21 @@ moduleSpliceRequest shared build file source =
 -- module only gets the imports when @aihc-internal@, which has the quote
 -- library, is below its component: without that package, the quote stays
 -- as it is.
-addQuoteImports :: QuoteLibrary -> SourceModule -> IO SourceModule
-addQuoteImports library source
-  | any (`elem` sourceModuleExtensions source) [Syntax.TemplateHaskell, Syntax.TemplateHaskellQuotes] && quoteLibraryAvailable library = do
-      modu <- readMVar (sourceModuleParsed source)
-      -- The result of a typed splice also uses the quote library:
-      -- 'Aihc.Th.Splices.typedSpliceResult'.
-      if moduleHasQuote modu || moduleHasTypedSplice modu
-        then do
-          void (swapMVar (sourceModuleParsed source) modu {Syntax.moduleImports = Syntax.moduleImports modu <> quoteImports})
-          pure source {sourceModuleImports = nub (sourceModuleImports source <> [(Nothing, importDeclModule importDecl) | importDecl <- quoteImports])}
-        else pure source
-  | otherwise = pure source
+addQuoteImports :: QuoteLibrary -> SourceModule -> Module -> (SourceModule, Module)
+addQuoteImports library source modu
+  | any (`elem` sourceModuleExtensions source) [Syntax.TemplateHaskell, Syntax.TemplateHaskellQuotes] && quoteLibraryAvailable library,
+    -- The result of a typed splice also uses the quote library:
+    -- 'Aihc.Th.Splices.typedSpliceResult'.
+    moduleHasQuote modu || moduleHasTypedSplice modu =
+      ( source
+          { sourceModuleImports = nub (sourceModuleImports source <> [(Nothing, importDeclModule importDecl) | importDecl <- quoteImports]),
+            sourceModuleLoad = addImports <$> sourceModuleLoad source
+          },
+        addImports modu
+      )
+  | otherwise = (source, modu)
+  where
+    addImports parsed = parsed {Syntax.moduleImports = Syntax.moduleImports parsed <> quoteImports}
 
 -- | Where a module build finds the quote library, the modules
 -- 'quoteLibraryModules' of @aihc-internal@. GHC gives a quote names of
@@ -2401,7 +2423,6 @@ partitionModules graph shared build sourceSlots = do
           Just runtime <- [Map.lookup origin (Map.unions (map dependencyUnits dependencies))]
         ]
       unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
-      unitHasSplices unit = any (isJust . sourceModuleSpliceRequest) (sourceUnitSources unit)
       -- The type-check task of a unit says that the package compiles, and
       -- the last task of a unit reports its modules as compiled.
       reportCompiling = progressReport (compileProgress config) (ProgressCompile (moduleBuildItem build))
@@ -2418,9 +2439,13 @@ partitionModules graph shared build sourceSlots = do
                 { taskId = runtimeResolveTask runtime,
                   taskKind = TaskResolve,
                   taskOrder = unitOrder,
-                  -- A splice can ask for the type facts of the modules
-                  -- below, so a unit with a splice waits for their types.
-                  taskDependencies = Set.fromList (map runtimeResolveTask below <> [runtimeTypeTask dependency | unitHasSplices unit, dependency <- below]),
+                  -- A unit waits for the types of the units below, and not
+                  -- only for their resolve. A splice can ask for those type
+                  -- facts. Also, a resolved unit waits for its type check,
+                  -- and its tree uses memory while it waits. If the resolve
+                  -- ran far before the type check, the trees of most
+                  -- modules of a large graph would be live at one time.
+                  taskDependencies = Set.fromList (map runtimeTypeTask below),
                   taskAction = inItem (runResolveUnit context runtimeMap runtime)
                 },
               Task
@@ -2885,7 +2910,9 @@ externalTypedFacts provider own unitNames dependencies =
   forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
     (,) key <$> providerTyped provider key
 
-parseSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO SourceModule
+-- | Parse a module: its header fields, and the tree of this parse. The
+-- source can parse the same bytes again, see 'sourceModuleLoad'.
+parseSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module)
 parseSource headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
@@ -2907,26 +2934,28 @@ parseSource headerDir root versions fileInfo = do
   -- reads the pragmas again.
   let name = fromMaybe "Main" (moduleName modu)
       imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]
-  parsed <- newMVar modu
+  let load = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
   -- Built here rather than returned as a thunk: the strict fields below
   -- are what the phases after this one read instead of the parse tree,
   -- and they only run when the record is built. Left to 'pure', the
   -- first read of any of them built every module's -- the digest, the
   -- name, the imports -- on the serial stretch before the task graph.
-  evaluate
-    SourceModule
-      { sourceModulePath = path,
-        sourceModuleFileName = HackageCabal.fileInfoName fileInfo,
-        sourceModuleSize = BS.length bytes,
-        sourceModuleHash = moduleDepsDigest deps,
-        sourceModuleParsed = parsed,
-        sourceModuleName = name,
-        sourceModuleDirectory = moduleNameDirectory name,
-        sourceModuleImports = imports,
-        sourceModuleExtensions = extensions,
-        sourceModuleParseDiagnostics = parseDiagnostics,
-        sourceModuleSpliceRequest = Nothing
-      }
+  source <-
+    evaluate
+      SourceModule
+        { sourceModulePath = path,
+          sourceModuleFileName = HackageCabal.fileInfoName fileInfo,
+          sourceModuleSize = BS.length bytes,
+          sourceModuleHash = moduleDepsDigest deps,
+          sourceModuleLoad = load,
+          sourceModuleName = name,
+          sourceModuleDirectory = moduleNameDirectory name,
+          sourceModuleImports = imports,
+          sourceModuleExtensions = extensions,
+          sourceModuleParseDiagnostics = parseDiagnostics,
+          sourceModuleSpliceRequest = Nothing
+        }
+  pure (source, modu)
 
 -- | The units of the modules of a package. The argument is the name of
 -- the package.
@@ -3163,7 +3192,7 @@ sourceName = sourceModuleName
 -- resolve task of the unit calls this once.
 takePackageModuleUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takePackageModuleUnits package sources = do
-  parsed <- mapM (takeMVar . sourceModuleParsed) sources
+  parsed <- mapM sourceModuleLoad sources
   pure (modulesInPackage package (zip parsed (map sourceModuleExtensions sources)))
 
 sourceDependencyNames :: SourceModule -> [Text]
@@ -3839,12 +3868,12 @@ runTypeUnit context runtimes runtime = do
             Fc.DesugarFacts
               { Fc.desugarFactsLocal = indexOf checkedInterface,
                 Fc.desugarFactsModules = LazyMap.map moduleFactsIndex importedModules,
-                Fc.desugarFactsExtra = indexOf (withoutInstanceFacts importedInstanceInterface)
+                Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
               }
-          (ownInterfaces, foreignFacts) = splitUnitInterface (packageId resolvePackage) unitNames checkedInterface
+          (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
           -- The instances go to each unit above this one, and so do the
           -- facts that have no module of the unit as their origin.
-          ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [instanceFacts checkedInterface, foreignFacts]
+          ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts checkedInterface, foreignFacts]
           unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
@@ -4132,75 +4161,6 @@ unitBackendPaths config unit = concatMap paths (sourceUnitSources unit)
             <> [outputNativePath (output source) | compileKeepNative config, not (keepNativeIsKeepLir config)]
     output source = moduleOutputPaths "" (compileTarget config) (sourceName source)
 
--- | The facts of a unit by the module that declares them, and the facts
--- that no module of the unit declares. The type checker registers such a
--- fact for a type constructor of a different module, for example a tuple.
--- Each module also keeps these facts, so its artifact is complete.
-splitUnitInterface :: PackageId -> [Text] -> TcInterface -> (Map.Map Text TcInterface, TcInterface)
-splitUnitInterface package unitNames interface =
-  (Map.fromList [(name, moduleFacts name) | name <- unitNames], foreignFacts)
-  where
-    termOrigin key = case key of
-      EntityGlobal global -> globalOrigin global
-      _ -> Nothing
-    globalOrigin global
-      | globalNamePackage global == package = Just (globalNameModule global)
-      | otherwise = Nothing
-    axiomOrigin key
-      | axiomKeyPackage key == package = Just (axiomKeyModule key)
-      | otherwise = Nothing
-    instanceOrigin ((instancePackage, instanceModule), _)
-      | instancePackage == packageIdText package = Just instanceModule
-      | otherwise = Nothing
-    foreign' :: (key -> Maybe Text) -> key -> value -> Bool
-    foreign' origin key _ = maybe True (`notElem` unitNames) (origin key)
-    foreignFacts =
-      emptyTcInterface
-        { tcInterfaceTermMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceTermMap interface),
-          tcInterfaceTyConMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceTyConMap interface),
-          tcInterfaceDataTypeMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceDataTypeMap interface),
-          tcInterfaceClassMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceClassMap interface),
-          tcInterfacePatSynMap = Map.filterWithKey (foreign' termOrigin) (tcInterfacePatSynMap interface),
-          tcInterfaceForeignImportMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceForeignImportMap interface),
-          tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
-        }
-    moduleFacts name
-      -- Most units have one module, and then no filter is necessary for
-      -- the facts with that module as their origin.
-      | [_] <- unitNames = interface
-      | otherwise =
-          let own :: (key -> Maybe Text) -> key -> value -> Bool
-              own origin key _ = maybe True (== name) (origin key)
-           in interface
-                { tcInterfaceTermMap = Map.filterWithKey (own termOrigin) (tcInterfaceTermMap interface),
-                  tcInterfaceTyConMap = Map.filterWithKey (own globalOrigin) (tcInterfaceTyConMap interface),
-                  tcInterfaceDataTypeMap = Map.filterWithKey (own globalOrigin) (tcInterfaceDataTypeMap interface),
-                  tcInterfaceClassMap = Map.filterWithKey (own globalOrigin) (tcInterfaceClassMap interface),
-                  tcInterfaceInstanceMap = Map.filterWithKey (own instanceOrigin) (tcInterfaceInstanceMap interface),
-                  tcInterfaceDataFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceDataFamilyInstanceMap interface),
-                  tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
-                  tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
-                  tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface)
-                }
-
--- | An interface without its instances and its family instances.
-withoutInstanceFacts :: TcInterface -> TcInterface
-withoutInstanceFacts interface =
-  interface
-    { tcInterfaceInstanceMap = Map.empty,
-      tcInterfaceDataFamilyInstanceMap = Map.empty,
-      tcInterfaceTypeFamilyInstanceMap = Map.empty
-    }
-
-instanceFacts :: TcInterface -> TcInterface
-instanceFacts interface =
-  emptyTcInterface
-    { tcInterfaceInstanceMap = tcInterfaceInstanceMap interface,
-      tcInterfaceDataFamilyInstanceMap = tcInterfaceDataFamilyInstanceMap interface,
-      tcInterfaceTypeFamilyInstanceMap = tcInterfaceTypeFamilyInstanceMap interface,
-      tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
-    }
-
 -- | The instance facts of a dependency, which already carries everything
 -- its own modules refer to, so it needs no extra roots.
 selectInstanceProviders :: TcInterface -> Set.Set InstanceProvider -> TcInterface
@@ -4242,7 +4202,7 @@ wiredDerivingModules =
 -- | Every module whose type interface a compilation needs without an
 -- import.
 wiredInterfaceModules :: [Text]
-wiredInterfaceModules = wiredTypeModules <> ["Control.Monad", "GHC.IsList", "GHC.Records", "GHC.StaticPtr.Internal", "Type.Reflection.Literal"] <> wiredDerivingModules
+wiredInterfaceModules = wiredTypeModules <> ["Control.Monad", "GHC.IsList", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "Type.Reflection.Literal"] <> wiredDerivingModules
 
 -- | The scope of the functions that desugaring reaches without an import.
 -- The argument is everything the unit can see, as 'preparedVisibleExports'
@@ -5853,4 +5813,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-67"
+packageArtifactFormatVersion = "aihc-artifacts-68"

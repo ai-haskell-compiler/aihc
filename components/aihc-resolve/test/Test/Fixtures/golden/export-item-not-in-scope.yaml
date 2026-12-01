@@ -1,0 +1,13 @@
+extensions: []
+modules:
+- |
+  module Lib (present, missing) where
+  present = ()
+annotated:
+- |-
+  module Lib (present, missing) where
+                       └─ v Error unbound
+  present = ()
+  └─ v Lib  └─ v Builtin ()
+status: pass
+reason: An export item that names nothing in scope is an error.

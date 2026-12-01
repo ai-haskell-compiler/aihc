@@ -1613,6 +1613,7 @@ exprSyntaxNames expr =
     EIf _ method _ _ _ -> maybeToList method
     ENegate _ method _ -> [method]
     EStatic _ method _ -> [method]
+    EOverloadedLabel _ method _ _ -> [method]
     EArithSeq _ method _ -> maybeToList method
     EGetField _ method _ _ -> [method]
     EGetFieldProjection _ method _ -> [method]

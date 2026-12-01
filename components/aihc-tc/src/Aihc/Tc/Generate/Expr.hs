@@ -78,14 +78,14 @@ import Aihc.Tc.Syntax.Traverse (Walk (..), Walkable, collected, idWalk, runColle
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens)
-import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkType)
+import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, mfilter, when, zipWithM)
 import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (partition)
+import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -129,6 +129,9 @@ inferExprAt ambient expr = case expr of
   EStatic _ method inner
     | Just resolution <- syntaxResolution method ->
         inferStatic (resolutionSpan resolution <|> ambient) method resolution inner
+  EOverloadedLabel _ method label text
+    | Just resolution <- syntaxResolution method ->
+        inferOverloadedLabel (resolutionSpan resolution <|> ambient) method resolution label text
   EGetField _ method record field
     | Just resolution <- syntaxResolution method ->
         inferGetField (resolutionSpan resolution <|> ambient) method resolution record field
@@ -902,11 +905,87 @@ inferRecordUpdate sp record fields = do
   (record', recordTy, recordCts) <- inferExprAt sp record
   zonked <- zonkType recordTy
   heads <- recordUpdateHeads sp (Just zonked) fields
-  alts <- mapM updateAlternative heads
-  resTy <- freshMetaTv
+  alts <- mapM (updateAlternative . fst) heads
+  (resTy, shapeCts) <- updateResultType (mapM snd heads) recordTy
   (alts', altCts) <- inferCaseAlts sp recordTy resTy alts
-  pure (atSpan sp (ECase (Just resTy) record' alts'), resTy, recordCts ++ altCts)
+  pure (atSpan sp (ECase (Just resTy) record' alts'), resTy, recordCts ++ shapeCts ++ altCts)
   where
+    updatedLabels = map recordFieldLabel fields
+    -- A record update can change a type parameter only when the parts of
+    -- the constructor that the update keeps do not name it, as in GHC.
+    -- These parts are the context and the fields that the update does not
+    -- give. The constructor @forall fm. (fs ~ Flags fm) => SB {...}@ of
+    -- @what4@ keeps @fs@. Without this rule, the rebuilt constructor gives
+    -- the result the type @Flags fm@, and @fm@ escapes its branch.
+    updateResultType :: Maybe [DataConInfo] -> TcType -> TcM (TcType, [Ct])
+    updateResultType constructors scrutineeType =
+      case constructors of
+        Just cons@(con : _)
+          | TcTyConApp tyCon kindArguments arguments <- dciResTy con,
+            Just universals <- mapM argumentVariable arguments,
+            kept <- filter (keptBy cons universals) universals,
+            not (null kept) -> do
+              -- A kind variable, as @k@ in @CtxEmbedding (ctx :: Ctx k)@,
+              -- is the same in the scrutinee and in the result.
+              let kindVariables =
+                    nubBy
+                      sameTyVar
+                      [ variable
+                      | ty <- kindArguments <> map tvKind universals,
+                        variable <- tyVarsIn ty,
+                        not (any (sameTyVar variable) universals)
+                      ]
+              kindValues <- forM kindVariables $ \variable -> (tvUnique variable,) <$> freshMetaTvOfKind (tvKind variable)
+              let kindSubst = Map.fromList kindValues
+                  kindArguments' = map (applySubst kindSubst) kindArguments
+              (inputs, outputs) <- instantiateParameters kindSubst universals (\universal -> any (sameTyVar universal) kept)
+              -- The branches need the kept parameters, so the scrutinee
+              -- type is unified before they are checked.
+              deferred <- unifyDeferring sp (AppOrigin sp) scrutineeType (TcTyConApp tyCon kindArguments' inputs)
+              shapeCts <- forM deferred $ \(left, right) -> do
+                ev <- freshEvVar
+                pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
+              pure (TcTyConApp tyCon kindArguments' outputs, shapeCts)
+        _ -> (,[]) <$> freshMetaTv
+    tyVarsIn ty = case ty of
+      TcTyVar variable -> variable : tyVarsIn (tvKind variable)
+      TcMetaTv _ -> []
+      TcArrowTy -> []
+      TcTyLit _ -> []
+      TcKindedTyCon _ kindArgs -> concatMap tyVarsIn kindArgs
+      TcTyConApp _ kindArgs args -> concatMap tyVarsIn (kindArgs <> args)
+      TcFunTy a b -> tyVarsIn a <> tyVarsIn b
+      TcForAllTy _ body -> tyVarsIn body
+      TcQualTy _ body -> tyVarsIn body
+      TcAppTy f a -> tyVarsIn f <> tyVarsIn a
+    argumentVariable argument = case argument of
+      TcTyVar variable -> Just variable
+      _ -> Nothing
+    keptBy cons universals universal =
+      any (\other -> typeMentionsTyVar universal (tvKind other)) universals
+        || any (keptByConstructor universal) cons
+    keptByConstructor universal con =
+      any (predMentions universal) (dciTheta con)
+        || any (typeMentionsTyVar universal . dcfiType) [field | field <- dciFields con, maybe True (`notElem` updatedLabels) (dcfiLabel field)]
+    predMentions universal predicate = case predicate of
+      ClassPred _ arguments -> any (typeMentionsTyVar universal) arguments
+      EqPred left right -> typeMentionsTyVar universal left || typeMentionsTyVar universal right
+      QuantifiedPred _ antecedents consequent -> any (predMentions universal) (consequent : antecedents)
+      IParamPred _ payload -> typeMentionsTyVar universal payload
+      IrredPred constraint -> typeMentionsTyVar universal constraint
+    -- A fresh meta variable for each parameter of the scrutinee, and the
+    -- same or a fresh one for each parameter of the result.
+    instantiateParameters kindSubst universals isKept = go kindSubst kindSubst universals
+      where
+        go _ _ [] = pure ([], [])
+        go inputSubst outputSubst (universal : rest) = do
+          input <- freshMetaTvOfKind (applySubst inputSubst (tvKind universal))
+          output <-
+            if isKept universal
+              then pure input
+              else freshMetaTvOfKind (applySubst outputSubst (tvKind universal))
+          (inputs, outputs) <- go (Map.insert (tvUnique universal) input inputSubst) (Map.insert (tvUnique universal) output outputSubst) rest
+          pure (input : inputs, output : outputs)
     updateAlternative :: RecordHead -> TcM (CaseAlt Expr)
     updateAlternative head' = do
       let labels = rhFields head'
@@ -1611,11 +1690,26 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
   -- Program Basic n b -> ...@ of @mb :: (forall a. Program pty n a -> ...)
   -- -> ...@ needs the given @pty ~ Basic@.
   outerGivens <- getGivenPredicates
+  -- A local given can still be an unknown constraint, as the @c@ of
+  -- @(\\) :: HasDict c e => (c => r) -> e -> r@ is until the functional
+  -- dependency of @HasDict@ fixes it. Its equalities can then rewrite the
+  -- type of the argument: with the given @Sel r ~ f@, the result @Sel r@
+  -- is @f@. When the expected type still holds a meta variable, as the
+  -- type of a @case@ scrutinee does, a unification now would fix it without
+  -- the givens. Thus the argument and all its wanteds wait for the given.
+  unknownGivenTypes <- any isUnknownConstraint <$> mapM zonkPred predicates
+  unknownGivens <-
+    if unknownGivenTypes
+      then typeMentionsMeta <$> zonkType expectedBody
+      else pure False
   let underGivens = not (null predicates) || any isEqualityGiven outerGivens
   deferred <-
-    if underGivens
-      then unifyDeferringUnderGivens sp actualTy expectedBody
-      else unifyDeferring sp (AppOrigin sp) actualTy expectedBody
+    if unknownGivens
+      then pure [(actualTy, expectedBody)]
+      else
+        if underGivens
+          then unifyDeferringUnderGivens sp actualTy expectedBody
+          else unifyDeferring sp (AppOrigin sp) actualTy expectedBody
   -- Under givens, a deferred equality can need them, as @StM m a ~ a@
   -- needs the given @Pure m a@. Then the argument gets a cast to the
   -- expected type, and the proof of the cast can use the givens.
@@ -1627,7 +1721,10 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
         pure (annotateExprCast expectedBody evidence arg', [mkWantedCt (EqPred expectedBody actualTy) evidence (AppOrigin sp) sp])
   rejectEscapingHigherRankMetas sp boundary skolems actualTy
   givenCts <- mapM makeGiven predicates
-  let (equalityCts, dictionaryCts) = partition isEqualityConstraint (argCts <> deferredCts)
+  let (equalityCts, dictionaryCts) =
+        if unknownGivens
+          then ([], argCts <> deferredCts)
+          else partition isEqualityConstraint (argCts <> deferredCts)
   residualEqualities <- concat <$> mapM (solveEqualityConstraint predicates) equalityCts
   -- A functional dependency of a local given can fix a meta variable of
   -- the given: in @coerce (Magic k)@ of the reflection trick, the given
@@ -1640,7 +1737,10 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
   -- then escapes, as GHC reports. Thus the escape check runs again, also
   -- over the givens, where such a meta variable can be.
   rejectEscapingHigherRankMetas sp boundary skolems (TcQualTy predicates actualTy)
-  residualDictionaries <- concat <$> mapM (solveDictionary predicates) dictionaryCts
+  residualDictionaries <-
+    if unknownGivens
+      then pure dictionaryCts
+      else concat <$> mapM (solveDictionary predicates) dictionaryCts
   -- A wanted that the local givens do not solve can need them and the
   -- givens of the enclosing scope together, as an instance context does.
   -- A given can also wait on a meta variable that a later argument
@@ -2034,36 +2134,61 @@ inferGetFieldProjection sp method resolution fields = do
 inferFieldSelection :: Maybe SourceSpan -> Resolved -> TcType -> Name -> TcM (Name, TcType, [Ct])
 inferFieldSelection ambient resolution recordTy field = do
   let sp = sourceSpanFromAnns (nameAnns field) <|> ambient
-      label = TcTyLit (TyLitSymbol (nameText field))
-  mBinder <- lookupResolvedTerm "getField" (resolutionTarget resolution)
+  (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "getField" resolution (nameText field)
+  resultTy <- freshMetaTv
+  evidence <- freshEvVar
+  let methodEquality = mkWantedCt (EqPred methodTy (TcFunTy recordTy resultTy)) evidence (OccurrenceOf "getField") sp
+      pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  pure (annotatePendingName pending field, resultTy, methodCts <> [methodEquality])
+
+-- | An overloaded label applies the fromLabel syntax term at the label, as
+-- GHC does. The expression @#x@ is @fromLabel \@"x"@. The type of fromLabel
+-- is @IsLabel x a => a@, thus the label has the type @a@.
+--
+-- The method name gets the method annotation, and the expression gets the
+-- result annotation.
+inferOverloadedLabel :: Maybe SourceSpan -> Name -> Resolved -> Text -> Text -> TcM (Expr, TcType, [Ct])
+inferOverloadedLabel sp method resolution label text = do
+  (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "fromLabel" resolution label
+  let pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  pure
+    ( atSpan sp (EOverloadedLabel (Just methodTy) (annotatePendingName pending method) label text),
+      methodTy,
+      methodCts
+    )
+
+-- | Instantiate a resolved method at a label. The first specified type
+-- argument of the method is the label, as in @getField \@"x"@ or
+-- @fromLabel \@"x"@. The label is a type-level symbol. The result has the
+-- type of the method, its type arguments, and its constraints.
+instantiateAtLabel :: Maybe SourceSpan -> Text -> Resolved -> Text -> TcM (TcType, [TcType], [Ct])
+instantiateAtLabel sp methodName resolution labelText = do
+  let label = TcTyLit (TyLitSymbol labelText)
+  mBinder <- lookupResolvedTerm methodName (resolutionTarget resolution)
   (methodTy, typeArgs, specifiedArgs, predicates) <-
     case mBinder of
       Just (TcIdBinder scheme _) -> do
         inst <- instantiateWithArgs scheme
         pure (instType inst, instTypeArgs inst, instSpecifiedArgs inst, instPreds inst)
       Just (TcMonoIdBinder ty) -> pure (ty, [], [], [])
-      Nothing -> abortTc ("resolved getField is missing from the type environment: " <> show (resolutionTarget resolution))
-  methodCts <- mapM (predToCt sp "getField") predicates
+      Nothing -> abortTc ("resolved " <> T.unpack methodName <> " is missing from the type environment: " <> show (resolutionTarget resolution))
+  methodCts <- mapM (predToCt sp methodName) predicates
   labelCts <-
     case specifiedArgs of
       labelArg : _ -> do
         labelKind <- tcTypeKind labelArg
         symbolKind <- tcTypeKind label
-        kindDeferred <- unifyDeferring sp (OccurrenceOf "getField") labelKind symbolKind
-        labelDeferred <- unifyDeferring sp (OccurrenceOf "getField") labelArg label
-        mapM (deferredEquality sp) (kindDeferred <> labelDeferred)
+        kindDeferred <- unifyDeferring sp (OccurrenceOf methodName) labelKind symbolKind
+        labelDeferred <- unifyDeferring sp (OccurrenceOf methodName) labelArg label
+        mapM deferredEquality (kindDeferred <> labelDeferred)
       [] -> do
-        emitError sp (OtherError "getField has no type argument for the label of a record field")
+        emitError sp (OtherError (T.unpack methodName <> " has no type argument for a label"))
         pure []
-  resultTy <- freshMetaTv
-  evidence <- freshEvVar
-  let methodEquality = mkWantedCt (EqPred methodTy (TcFunTy recordTy resultTy)) evidence (OccurrenceOf "getField") sp
-      pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-  pure (annotatePendingName pending field, resultTy, methodCts <> labelCts <> [methodEquality])
+  pure (methodTy, typeArgs, methodCts <> labelCts)
   where
-    deferredEquality sp (left, right) = do
+    deferredEquality (left, right) = do
       evidence <- freshEvVar
-      pure (mkWantedCt (EqPred left right) evidence (OccurrenceOf "getField") sp)
+      pure (mkWantedCt (EqPred left right) evidence (OccurrenceOf methodName) sp)
 
 inferTuple :: Maybe SourceSpan -> Name -> TupleFlavor -> [Maybe Expr] -> TcM (Expr, TcType, [Ct])
 inferTuple sp syntax flavor elems = do

@@ -661,7 +661,7 @@ instance FromResolved R.Expr where
       R.ECharHash x1 x2 x3 -> ECharHash Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.EString x1 x2 x3 -> EString Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.EStringHash x1 x2 x3 -> EStringHash Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3)
-      R.EOverloadedLabel x1 x2 -> EOverloadedLabel (fromResolved x1) (fromResolved x2)
+      R.EOverloadedLabel x1 x2 x3 -> EOverloadedLabel Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.EQuasiQuote x1 x2 -> EQuasiQuote Nothing (fromResolved x1) (fromResolved x2)
       R.EIf x1 x2 x3 x4 -> EIf Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)
       R.EMultiWayIf x1 -> EMultiWayIf Nothing (fromResolved x1)

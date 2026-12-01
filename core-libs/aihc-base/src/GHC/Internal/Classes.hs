@@ -10,6 +10,7 @@ where
 import Data.Bool (not, (&&))
 import Data.Either (Either (..))
 import GHC.Classes (Eq (..), Ord (..))
+import GHC.Internal.Base (compareWord#)
 import GHC.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
 import GHC.Internal.Integer (Integer, compareInteger#, eqInteger#)
 import GHC.Prim
@@ -329,15 +330,6 @@ wordEquals left right =
   case eqWord# left right of
     0# -> False
     _ -> True
-
-compareWord# :: Word# -> Word# -> Ordering
-compareWord# left right =
-  case eqWord# left right of
-    0# ->
-      case ltWord# left right of
-        0# -> GT
-        _ -> LT
-    _ -> EQ
 
 orderingFromInt# :: Int# -> Ordering
 orderingFromInt# value =

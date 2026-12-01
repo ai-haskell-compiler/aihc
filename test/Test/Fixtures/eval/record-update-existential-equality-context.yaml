@@ -1,0 +1,29 @@
+modules:
+  - |
+    {-# LANGUAGE ExistentialQuantification, GADTs, KindSignatures, DataKinds #-}
+    module Test where
+
+    data Mode = Real | Ieee
+
+    data Flags (m :: Mode)
+
+    data ModeRepr (m :: Mode) = ModeRepr
+
+    data Builder st fs = forall m. (fs ~ Flags m) => Builder
+      { counter :: Int
+      , state :: st
+      , mode :: ModeRepr m
+      }
+
+    setState :: Builder st fs -> st -> Builder st fs
+    setState b s = b { state = s }
+
+    run :: Int
+    run = case setState (Builder 1 2 (ModeRepr :: ModeRepr 'Real)) 40 of
+      Builder c s _ -> c + s + 1
+output: |
+  I# 42
+expression: |
+  run
+status: pass
+reason: a record update keeps the type parameter that the equality of the constructor context names, thus the existential variable of the equality does not escape

@@ -1,0 +1,28 @@
+extensions: []
+modules:
+- |
+  module A where
+  data Check = Check | NoCheck
+- |
+  module B where
+  import A hiding (Check())
+  import qualified A
+  type Check = A.Check
+  check :: Check
+  check = Check
+annotated:
+- |
+  module A where
+  data Check = Check | NoCheck
+       └─ t A  └─ v A  └─ v A
+- |
+  module B where
+  import A hiding (Check())
+  import qualified A
+  type Check = A.Check
+       └─ t B  └─ t A
+  check :: Check
+  └─ v B   └─ t B
+  check = Check
+  └─ v B  └─ v A
+status: pass

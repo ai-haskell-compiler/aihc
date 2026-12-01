@@ -39,8 +39,13 @@ module GHC.Num.BigNat
     bigNatGcd,
     bigNatGcdWord#,
     bigNatAnd,
+    bigNatAndWord#,
+    bigNatAndNot,
+    bigNatAndNotWord#,
     bigNatOr,
+    bigNatOrWord#,
     bigNatXor,
+    bigNatXorWord#,
     bigNatShiftL#,
     bigNatShiftR#,
     bigNatTestBit#,
@@ -75,7 +80,7 @@ module GHC.Num.BigNat
   )
 where
 
-import Data.Bits (bit, clearBit, complementBit, popCount, setBit, shiftL, shiftR, testBit, (.&.), (.|.))
+import Data.Bits (bit, clearBit, complement, complementBit, popCount, setBit, shiftL, shiftR, testBit, (.&.), (.|.))
 import GHC.Exception (ArithException (..), throw)
 import GHC.Num.Primitives (Bool#)
 import GHC.Prim
@@ -86,6 +91,7 @@ import GHC.Prim
     State#,
     Word#,
     Word8#,
+    and#,
     compareByteArrays#,
     ctz#,
     eqWord#,
@@ -328,9 +334,29 @@ bigNatGcdWord# left right = integerWord# (gcd (magnitudeInteger left) (wordInteg
 bigNatAnd :: BigNat# -> BigNat# -> BigNat#
 bigNatAnd left right = integerMagnitude# (integerAnd (integerFromMagnitude# 1# left) (integerFromMagnitude# 1# right))
 
+-- | The bitwise and of a magnitude and a word.
+bigNatAndWord# :: BigNat# -> Word# -> Word#
+bigNatAndWord# left right = and# (bigNatToWord# left) right
+
+-- | The bits of the first magnitude that are clear in the second magnitude.
+bigNatAndNot :: BigNat# -> BigNat# -> BigNat#
+bigNatAndNot left right = integerMagnitude# (integerAnd (magnitudeInteger left) (complement (magnitudeInteger right)))
+
+-- | The bits of a magnitude that are clear in a word.
+bigNatAndNotWord# :: BigNat# -> Word# -> BigNat#
+bigNatAndNotWord# left right = integerMagnitude# (integerAnd (magnitudeInteger left) (complement (wordInteger right)))
+
 -- | The bitwise or of two magnitudes.
 bigNatOr :: BigNat# -> BigNat# -> BigNat#
 bigNatOr left right = integerMagnitude# (integerOr (integerFromMagnitude# 1# left) (integerFromMagnitude# 1# right))
+
+-- | The bitwise or of a magnitude and a word.
+bigNatOrWord# :: BigNat# -> Word# -> BigNat#
+bigNatOrWord# left right = integerMagnitude# (integerOr (magnitudeInteger left) (wordInteger right))
+
+-- | The bitwise exclusive or of a magnitude and a word.
+bigNatXorWord# :: BigNat# -> Word# -> BigNat#
+bigNatXorWord# left right = integerMagnitude# (integerXor (magnitudeInteger left) (wordInteger right))
 
 -- | The bitwise exclusive or of two magnitudes.
 bigNatXor :: BigNat# -> BigNat# -> BigNat#

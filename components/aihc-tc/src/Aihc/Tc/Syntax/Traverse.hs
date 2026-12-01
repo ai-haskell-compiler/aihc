@@ -805,7 +805,7 @@ instance Walkable Expr where
       ECharHash tc typeName value text -> (\tc' typeName' -> ECharHash tc' typeName' value text) <$> traverse (walkAnn w) tc <*> walk w typeName
       EString tc conversion value text -> (\tc' conversion' -> EString tc' conversion' value text) <$> traverse (walkAnn w) tc <*> walk w conversion
       EStringHash tc typeName value text -> (\tc' typeName' -> EStringHash tc' typeName' value text) <$> traverse (walkAnn w) tc <*> walk w typeName
-      EOverloadedLabel {} -> pure expr
+      EOverloadedLabel ty method label text -> (\ty' method' -> EOverloadedLabel ty' method' label text) <$> walkCheckedTypeOf w ty <*> walk w method
       EQuasiQuote tc quoter body -> (\tc' -> EQuasiQuote tc' quoter body) <$> walkCheckedTypeOf w tc
       EIf ty method condition thenExpr elseExpr ->
         EIf <$> walkCheckedTypeOf w ty <*> walk w method <*> walk w condition <*> walk w thenExpr <*> walk w elseExpr

@@ -16,6 +16,8 @@ module Data.Typeable
     cast,
     eqT,
     heqT,
+    decT,
+    hdecT,
     gcast,
     gcast1,
     gcast2,
@@ -44,11 +46,12 @@ module Data.Typeable
   )
 where
 
-import Data.Type.Equality ((:~~:) (..))
+import Data.Either (Either (..))
+import Data.Type.Equality ((:~:), (:~~:) (..))
 import Data.Typeable.Internal
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Fingerprint (Fingerprint)
-import GHC.Internal.Base (Maybe (..), (++))
+import GHC.Internal.Base (Maybe (..), Void, seq, (++))
 import GHC.Show (show)
 import GHC.Types (Type)
 import Type.Reflection (SomeTypeRep (..), pattern Fun)
@@ -89,3 +92,14 @@ mkFunTy (SomeTypeRep argument) (SomeTypeRep result) =
             ++ ", res="
             ++ show result
         )
+
+-- | Decide if two types are equal.
+decT :: forall a b. (Typeable a, Typeable b) => Either (a :~: b -> Void) (a :~: b)
+decT =
+  case eqT @a @b of
+    Just proof -> Right proof
+    Nothing -> Left (\proof -> proof `seq` errorWithoutStackTrace "decT: Impossible equality proof")
+
+-- | Decide if two types of possibly different kinds are equal.
+hdecT :: forall {k1} {k2} (a :: k1) (b :: k2). (Typeable a, Typeable b) => Either (a :~~: b -> Void) (a :~~: b)
+hdecT = Reflection.decTypeRep (Reflection.typeRep @a) (Reflection.typeRep @b)

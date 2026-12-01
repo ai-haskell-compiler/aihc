@@ -199,6 +199,11 @@ data PlanRequest = PlanRequest
     requestHackage :: !(Maybe HackageSource),
     requestPlatform :: !(OS, Arch),
     requestConstraints :: ![Constraint],
+    -- | Hackage releases that the plan must take at a version and a
+    -- revision, when it needs them. The solver reads no version list and no
+    -- revision list for them, as for the entries of a lock file. The
+    -- Template Haskell build gives the plan of the module build here.
+    requestPins :: !(Map PackageName (Version, Int)),
     -- | The @pkg-config@ modules of the host, which select the automatic
     -- flags that guard @pkgconfig-depends@. 'Nothing' leaves those flags
     -- at their defaults.
@@ -506,9 +511,10 @@ solverInputs request descriptions localRoots localDirectories =
   where
     candidates name preference = do
       local <- nonHackageCandidates name
-      case local of
-        Just found -> pure found
-        Nothing -> maybe (pure []) (hackageCandidates name preference) (requestHackage request)
+      case (local, Map.lookup name (requestPins request)) of
+        (Just found, _) -> pure found
+        (Nothing, Just (version, revision)) -> pure (pinnedHackageCandidates name version revision)
+        (Nothing, Nothing) -> maybe (pure []) (hackageCandidates name preference) (requestHackage request)
 
     -- A Hackage release that a lock file names at a revision needs no
     -- version list: the cabal file at that revision is the candidate. A
@@ -516,12 +522,16 @@ solverInputs request descriptions localRoots localDirectories =
     -- emulated release.
     pinnedCandidates name version revision = do
       local <- nonHackageCandidates name
-      case (local, revision, requestHackage request) of
-        (Just found, _, _) -> pure found
-        (Nothing, Just wanted, Just _)
-          | releaseAllows name version -> pure [Candidate name version (Just wanted) False CandidateHackage]
-          | otherwise -> pure []
-        (Nothing, _, _) -> candidates name (Just (Preference version revision (mkFlagAssignment [])))
+      case (local, revision) of
+        (Just found, _) -> pure found
+        (Nothing, Just wanted) -> pure (pinnedHackageCandidates name version wanted)
+        (Nothing, Nothing) -> candidates name (Just (Preference version revision (mkFlagAssignment [])))
+
+    pinnedHackageCandidates name version revision
+      | Just _ <- requestHackage request,
+        releaseAllows name version =
+          [Candidate name version (Just revision) False CandidateHackage]
+      | otherwise = []
 
     releaseAllows name version =
       maybe True ((== version) . versionFromList) (lookup (unPackageName name) (releaseHackageBootLibraries emulatedGhc))

@@ -80,6 +80,7 @@ import Aihc.Parser.Syntax
     ForeignDirection (..),
     GadtBody (..),
     IEBundledMember (..),
+    IEBundledNamespace (..),
     IEEntityNamespace (..),
     ImportDecl (..),
     ImportItem (..),
@@ -110,9 +111,11 @@ import Aihc.Parser.Syntax
     renderUnqualifiedName,
     unqualifiedNameText,
   )
-import Aihc.Resolve.Span (spanStartNameSpan)
+import Aihc.Resolve.Span (peelExportSpecSpan, sourceSpanFromAnns, spanStartNameSpan)
 import Aihc.Resolve.Types
+import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
+import Data.Char (isUpper)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
@@ -380,16 +383,26 @@ moduleDeclarationExports :: ModuleExports -> ModuleUnit -> Exports
 moduleDeclarationExports exports (ModuleUnit package extensions modu) =
   Exports (exportedScopeFor package exports extensions modu Nothing)
 
--- | One export item, its entities, and any complete module exports.
--- Module keys retain the source of an import alias.
+-- | One export item, its entities, any complete module exports, and its
+-- errors. Module keys retain the source of an import alias.
+--
+-- An item can select no entity and be valid: @module X@ can name an import
+-- that gives no names. Thus, read the errors, not the selection, to know
+-- whether the item is valid.
 data ResolvedExport = ResolvedExport
   { resolvedExportSpec :: ExportSpec,
     resolvedExportScope :: Exports,
-    resolvedExportModules :: [ModuleKey]
+    resolvedExportModules :: [ModuleKey],
+    -- | The errors of the item: a name that is not in scope or that is
+    -- ambiguous, and a @module X@ item that names no module in scope.
+    resolvedExportErrors :: [ResolveError]
   }
 
 -- | Resolve each explicit export item in source order.
 -- The caller must include the unit's exports and its dependency exports.
+--
+-- Give the final exports of the unit. The errors are only correct when the
+-- scopes of all the modules of the unit are complete.
 resolveExportList :: ModuleExports -> ModuleUnit -> Maybe [ResolvedExport]
 resolveExportList exports (ModuleUnit package extensions modu) =
   map resolve <$> moduleExports modu
@@ -397,7 +410,84 @@ resolveExportList exports (ModuleUnit package extensions modu) =
     select = exportedScopeFor package exports extensions modu
     resolve spec =
       let scope = select (Just [spec])
-       in ResolvedExport spec (Exports scope) (completeModules spec scope)
+       in ResolvedExport spec (Exports scope) (completeModules spec scope) (exportItemErrors spec)
+    -- The names of the module, unqualified and qualified by the name of the
+    -- module, and the imported names. Two different entities of one name
+    -- make a use of the name ambiguous.
+    (ownScope, imported) = ownAndImportedScopes package exports extensions modu
+    visibleScope = insertQualifiedModule (moduleKey modu) ownScope ownScope `combineScope` imported
+    moduleQualifiers =
+      Set.fromList
+        ( moduleKey modu
+            : [fromMaybe (importDeclModule imp) (importDeclAs imp) | imp <- moduleImports modu]
+              <> ["Prelude" | moduleImportsImplicitPrelude extensions modu]
+        )
+    exportItemErrors spec =
+      case peelExportSpecInner spec of
+        ExportModule _ qualifier
+          | qualifier `Set.member` moduleQualifiers -> []
+          | otherwise -> [resolveErrorAt (spanStartNameSpan itemSpan qualifier) (IdentifierNamed qualifier) ResolutionNamespaceModule "not imported"]
+        ExportVar _ _ name -> nameErrors ResolutionNamespaceTerm name
+        ExportAbs _ (Just namespace) name
+          | isTermNamespace namespace -> nameErrors ResolutionNamespaceTerm name
+        ExportAbs _ _ name -> nameErrors ResolutionNamespaceType name
+        ExportAll _ _ name -> nameErrors ResolutionNamespaceType name
+        ExportWith _ _ name members -> withMemberErrors name members
+        ExportWithAll _ _ name _ members -> withMemberErrors name members
+        ExportAnn _ _ -> []
+      where
+        itemSpan = peelExportSpecSpan spec
+        -- The members are only checked when the type or class resolves.
+        withMemberErrors name members =
+          case nameErrors ResolutionNamespaceType name of
+            [] -> concatMap (memberErrors name) members
+            errors -> errors
+        memberErrors name member
+          | memberText `elem` typeMembers = []
+          | isTypeMember = [memberError]
+          | isConstructorName memberText = [memberError | not (Map.member memberText (scopeTerms memberScope))]
+          | memberText `Set.member` recordFieldNames = []
+          | otherwise = [memberError]
+          where
+            memberName = ieBundledMemberName member
+            memberText = nameText memberName
+            isTypeMember = ieBundledMemberNamespace member == Just IEBundledNamespaceType
+            -- A member with the type keyword is an associated type, or a
+            -- constructor of the type at the type level, as GHC accepts.
+            typeMembers
+              | isTypeMember =
+                  associatedTypeMembers (nameText name) memberScope
+                    <> Map.findWithDefault [] (nameText name) (scopeConstructors memberScope)
+              | otherwise = allTypeMembers (nameText name) memberScope
+            memberError =
+              resolveErrorAt
+                (sourceSpanFromAnns (nameAnns memberName) <|> spanStartNameSpan itemSpan memberText)
+                (IdentifierNamed memberText)
+                (if isTypeMember then ResolutionNamespaceType else ResolutionNamespaceTerm)
+                ("not a constructor, field, or method of " <> T.unpack (nameText name))
+        nameErrors namespace name =
+          let resolution =
+                case namespace of
+                  ResolutionNamespaceType -> resolveTypeName visibleScope name
+                  _ -> resolveTermName visibleScope name
+              rendered = maybe "" (<> ".") (nameQualifier name) <> nameText name
+           in case resolution of
+                Found _ -> []
+                NotFound message -> [resolveErrorAt (spanStartNameSpan itemSpan rendered) (IdentifierNamed rendered) namespace message]
+    -- The members of a type or class can be in scope unqualified or only
+    -- qualified. A check of the members reads all the scopes.
+    memberScope = List.foldl' unionScope visibleScope (Map.elems (scopeQualifiedModules visibleScope))
+    -- A record field in scope can be a field of a pattern synonym, which an
+    -- item can bundle with a type.
+    recordFieldNames = Set.fromList (concat (Map.elems (scopeRecordFields memberScope)))
+    -- A capitalized name or an operator that starts with a colon can be a
+    -- pattern synonym, which an item can bundle with a type.
+    isConstructorName text =
+      case T.uncons text of
+        Just (first, _) -> isUpper first || first == ':'
+        Nothing -> False
+    peelExportSpecInner (ExportAnn _ inner) = peelExportSpecInner inner
+    peelExportSpecInner other = other
     completeModules (ExportAnn _ inner) scope = completeModules inner scope
     completeModules (ExportModule _ qualifier) scope =
       List.nub
@@ -1332,16 +1422,31 @@ filterImportSpec maybeSpec scope =
               scopeTypeConflicts = Map.empty
             }
     Just ImportSpec {importSpecHiding = True, importSpecItems} ->
-      let hidden = Set.fromList (allowedTypeNames scope importSpecItems <> allowedTermNames scope importSpecItems)
+      let hiddenTypes = Set.fromList (allowedTypeNames scope importSpecItems)
+          -- A bare item @hiding (C)@ also hides a data constructor @C@.
+          -- An item with a list, such as @hiding (T())@, hides only the
+          -- type @T@ and not a constructor with the same name.
+          hiddenTerms =
+            Set.fromList (allowedTermNames scope importSpecItems <> concatMap bareHiddenConstructor importSpecItems)
+          terms = Map.withoutKeys (scopeTerms scope) hiddenTerms
+          -- One fixity map has the names of the two namespaces. A hidden
+          -- type keeps the fixity of a visible term with the same name.
+          hiddenFixities = hiddenTerms `Set.union` Set.filter (`Map.notMember` terms) hiddenTypes
        in scope
-            { scopeTerms = Map.withoutKeys (scopeTerms scope) hidden,
-              scopeTypes = Map.withoutKeys (scopeTypes scope) hidden,
-              scopeConstructors = Map.withoutKeys (scopeConstructors scope) hidden,
-              scopeRecordFields = Map.withoutKeys (scopeRecordFields scope) hidden,
-              scopeMethods = Map.withoutKeys (scopeMethods scope) hidden,
-              scopeAssociatedTypes = Map.withoutKeys (scopeAssociatedTypes scope) hidden,
-              scopeFixities = Map.withoutKeys (scopeFixities scope) hidden
+            { scopeTerms = terms,
+              scopeTypes = Map.withoutKeys (scopeTypes scope) hiddenTypes,
+              scopeConstructors = Map.withoutKeys (scopeConstructors scope) hiddenTypes,
+              scopeRecordFields = Map.withoutKeys (scopeRecordFields scope) hiddenTerms,
+              scopeMethods = Map.withoutKeys (scopeMethods scope) hiddenTypes,
+              scopeAssociatedTypes = Map.withoutKeys (scopeAssociatedTypes scope) hiddenTypes,
+              scopeFixities = Map.withoutKeys (scopeFixities scope) hiddenFixities
             }
+  where
+    bareHiddenConstructor item =
+      case item of
+        ImportAnn _ sub -> bareHiddenConstructor sub
+        ImportItemAbs Nothing itemName -> [renderUnqualifiedName itemName]
+        _ -> []
 
 -- | The type names that an import list admits. A bundled member of a class
 -- item that is an associated type family of the class is a type name.

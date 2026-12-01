@@ -54,12 +54,13 @@ import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName, ResolutionNamespace (..))
 import Aihc.Tc.Interface (TcInterface)
 import Aihc.Th.Quote (quoteAlias, quoteImports)
+import Aihc.Th.Walk (gmapM, gmapQ)
 import Aihc.Th.Wire (Tree)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM)
 import Control.Monad.Trans.State.Strict (State, evalState, execState, get, modify', put, state)
 import Data.Char (isAlphaNum, toLower)
-import Data.Data (Data, gmapM, gmapQ)
+import Data.Data (Data)
 import Data.Map.Strict (Map)
 import Data.Maybe (isJust, isNothing, maybeToList)
 import Data.Monoid (Any (..))
@@ -94,6 +95,11 @@ data SpliceRequest = SpliceRequest
     -- plan of its build, as plan constraints. The builds of the splices
     -- use the same packages as the build of the module.
     spliceRequestPlanConstraints :: ![String],
+    -- | The name, the version, and the cabal file revision of each Hackage
+    -- release below the module in the plan of its build. The builds of the
+    -- splices take these releases with no version list, so they need no
+    -- network when the build of the module needs none.
+    spliceRequestPlanPins :: ![(Text, [Int], Int)],
     -- | The default extensions and the default language of the component.
     spliceRequestExtensions :: ![String],
     spliceRequestLanguage :: !(Maybe String),

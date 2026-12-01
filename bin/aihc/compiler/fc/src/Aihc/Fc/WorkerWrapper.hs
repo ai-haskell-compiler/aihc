@@ -665,9 +665,9 @@ splitFunction :: Boxity -> TypeEnv -> Name -> Type -> Name -> [Demand] -> Expr -
 splitFunction takesApart types self declaredType workerName demands function =
   case plan of
     Nothing -> pure Nothing
-    Just (tyBinders, parameters, castLayer, arrows, result, resultProduct, inner) -> do
+    Just (tyBinders, parameters, castLayers, arrows, result, resultProduct, inner) -> do
       workerParameters <- zipWithM (workerParameter (List.foldl' extendBinder types tyBinders)) demands parameters
-      wrapperBody <- wrapper tyBinders parameters castLayer result resultProduct
+      wrapperBody <- wrapper tyBinders parameters castLayers result resultProduct
       replaced <- replaceCalls self wrapperBody inner
       let env = List.foldl' extendBinder types tyBinders
           (returnedType, arrows') = case resultProduct of
@@ -692,16 +692,11 @@ splitFunction takesApart types self declaredType workerName demands function =
       -- IO action, shows the lambdas of that function under a cast, and
       -- the demand analysis counts them. The worker takes those
       -- parameters too, and the cases of the wrapper stand under them, so
-      -- the wrapper evaluates nothing before the action runs.
-      (castLayer, innerBinders, inner, innerArrows, result) <-
-        case outerBody of
-          ExCast lambdas coercion
-            | (innerBinders@(_ : _), innerBody) <- valueLambdas lambdas,
-              length outerBinders + length innerBinders == length demands -> do
-                (source, _) <- coercionEndpoints env coercion
-                (innerArrows, innerResult) <- takeArrows env source (length innerBinders)
-                pure (Just (coercion, length innerBinders), innerBinders, innerBody, innerArrows, innerResult)
-          _ -> pure (Nothing, [], outerBody, [], outerResult)
+      -- the wrapper evaluates nothing before the action runs. A monad
+      -- transformer over such a newtype, such as @StateT s (ST s')@, gives
+      -- one cast for each layer.
+      (castLayers, innerBinders, inner, innerArrows, result) <-
+        underCasts env (length demands - length outerBinders) outerBody outerResult
       let valueBinders = outerBinders <> innerBinders
           arrows = outerArrows <> innerArrows
       guard (not (null valueBinders) && length valueBinders == length demands)
@@ -762,7 +757,21 @@ splitFunction takesApart types self declaredType workerName demands function =
             _ <- lookupHeaderType env returnedTyCon
             pure (ResultNested tupleCon tupleArguments components returnedCon returnedArguments (List.foldl' TyApp (TyCon returnedTyCon) returnedArguments))
       guard (not (Set.null unboxedNames) || isJust resultProduct)
-      pure (tyBinders, parameters, castLayer, arrows, result, resultProduct, inner)
+      pure (tyBinders, parameters, castLayers, arrows, result, resultProduct, inner)
+    -- The layers of casts and lambdas over the body of a function, the
+    -- outermost layer first, until the lambdas are the given count: the
+    -- coercion and the count of lambdas of each layer, the binders of all
+    -- the layers, the body under them, and their arrows and result type.
+    underCasts env count body result
+      | count == 0 = Just ([], [], body, [], result)
+      | ExCast lambdas coercion <- body,
+        (binders@(_ : _), innerBody) <- valueLambdas lambdas,
+        length binders <= count = do
+          (source, _) <- coercionEndpoints env coercion
+          (arrows, innerResult) <- takeArrows env source (length binders)
+          (layers, deeperBinders, deepest, deeperArrows, finalResult) <- underCasts env (count - length binders) innerBody innerResult
+          Just ((coercion, length binders) : layers, binders <> deeperBinders, deepest, arrows <> deeperArrows, finalResult)
+      | otherwise = Nothing
     -- One unlifted field is returned as it is. More fields are returned in
     -- an unboxed tuple of that size.
     returnedKind env fields =
@@ -949,7 +958,7 @@ splitFunction takesApart types self declaredType workerName demands function =
     -- The wrapper takes each unboxed parameter apart, calls the worker with
     -- the fields, and builds the result from what the worker returns. The
     -- parameters under a cast stay under it, with the cases inside them.
-    wrapper tyBinders parameters castLayer result resultProduct = do
+    wrapper tyBinders parameters castLayers result resultProduct = do
       let wrapperEnv = List.foldl' extendBinder types tyBinders
       unpacked <- zipWithM (workerParameter wrapperEnv) demands parameters
       scrutinees <- traverse (\(Prepared parameter _) -> case parameter of Unbox binder _ _ _ -> Just . (`Binder` binderType binder) <$> fresh "wrapped"; Keep _ -> pure Nothing) unpacked
@@ -985,11 +994,10 @@ splitFunction takesApart types self declaredType workerName demands function =
           pure (caseFromList call Nothing result [Alt (AltData returnedCon) [] (concatMap fst pieces) (construct tupleCon tupleArguments (map snd pieces))])
       let cases = foldr (\(parameter, named) -> unpackParameter result named parameter) rebuilt (zip unpacked scrutinees)
           original = map preparedBinder unpacked
-          lambdas = case castLayer of
-            Nothing -> foldr ExLam cases original
-            Just (coercion, innerCount) ->
-              let (outer, inner) = splitAt (length original - innerCount) original
-               in foldr ExLam (ExCast (foldr ExLam cases inner) coercion) outer
+          layered = foldr (\(coercion, count) inside binders -> let (here, rest) = splitAt count binders in ExCast (foldr ExLam (inside rest) here) coercion) (const cases) castLayers
+          innerCount = sum (map snd castLayers)
+          (outer, inner) = splitAt (length original - innerCount) original
+          lambdas = foldr ExLam (layered inner) outer
       pure (foldr ExTyLam lambdas tyBinders)
     fresh text = state (\supply -> (Name text SortValue (OriginLocal (Unique supply)), supply + 1))
 

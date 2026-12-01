@@ -620,7 +620,18 @@ simplifyExpr env0 expr =
               hasForcedField (spEnv env') rhs',
               forcedFirst (spEnv env') (binderName binder) body =
                 bindForcedFields env' rhs' >>= fields env'
-            | otherwise = do
+            -- Only a binder whose every use is a call gets this form. Each
+            -- call then becomes a call of the function, and the let goes
+            -- away. A let that stays moves its one-use argument back into
+            -- the application, which gives the first form again, and the
+            -- rounds of the simplifier do not stop.
+            | isLiftedBinder (spEnv env') binder,
+              onlyCalled (binderName binder) body,
+              isPartialWithWork env' rhs' = do
+                bound <- bindPartialArguments env' rhs'
+                maybe (keep env' rhs') (fields env') bound
+            | otherwise = keep env' rhs'
+          keep env' rhs' = do
                 body' <- simplifyExpr (localCandidateEnv (bindingEnv env' binder rhs') binder rhs' body) body
                 mkLet env' (Bind binder rhs') body'
           fields env' (binds, value) = do
@@ -668,6 +679,20 @@ simplifyExpr env0 expr =
       case binds' of
         [bind] | unused (binderName (bindBinder bind)) (bindRhs bind) -> mkLet env bind body'
         _ -> sinkGroup binds' ExRec body'
+    -- A strict let of a partial application of a known function, whose
+    -- every use calls it, is a lazy let: the application is a value, so
+    -- its evaluation does no work. As a lazy let, its binder is a local
+    -- partial application, and each call becomes a call of the function.
+    -- See 'bindPartialArguments'. A use that is not a call would get a
+    -- thunk of the application in place of the application itself.
+    ExCase scrutinee (Just binder) (alternative NE.:| [])
+      | altCon alternative == AltDefault,
+        null (altBinders alternative),
+        null (altTypeBinders alternative),
+        isLiftedBinder (spEnv env) binder,
+        isPartialApplication env scrutinee,
+        onlyCalled (binderName binder) (altRhs alternative) ->
+          simplifyExpr env0 (ExLet (Bind binder scrutinee) (altRhs alternative))
     ExCase scrutinee binder alternatives
       | (ExVar name, args) <- collectSpine (fromMaybe scrutinee (pushHeadCasts scrutinee)),
         Just candidate <- Map.lookup name (spInline env),
@@ -2466,15 +2491,27 @@ withLocalPartial binder rhs env
     plain argument = case argument of
       ExVar {} -> True
       ExLit {} -> True
-      _ -> False
+      _ -> isLiteralConstructor argument
 
 -- | Record the arity of each binding of a lifted lambda as a local
 -- function. See 'spLocalArities'.
 withLocalArities :: [Bind] -> Simpl -> Simpl
 withLocalArities binds env =
-  case [(binderName (bindBinder bind), arity) | bind <- binds, arity <- [functionArity (bindRhs bind)], arity > 0, isLiftedBinder (spEnv env) (bindBinder bind)] of
+  case [(binderName (bindBinder bind), arity) | bind <- binds, arity <- [castedFunctionArity (bindRhs bind)], arity > 0, isLiftedBinder (spEnv env) (bindBinder bind)] of
     [] -> env
     arities -> env {spLocalArities = List.foldl' (\current (name, arity) -> Map.insert name arity current) (spLocalArities env) arities}
+
+-- | The lambdas of a function, through type lambdas and casts. A
+-- function whose result is a newtype of a function, such as a
+-- @StateT@ action over @ST@, has the lambdas of that function under a
+-- cast. A call of the function with fewer arguments does no work.
+castedFunctionArity :: Expr -> Int
+castedFunctionArity expr =
+  case expr of
+    ExLam _ body -> 1 + castedFunctionArity body
+    ExTyLam _ body -> castedFunctionArity body
+    ExCast body _ -> castedFunctionArity body
+    _ -> 0
 
 bindingEnvOf :: Simpl -> Binder -> Expr -> Simpl
 bindingEnvOf env0 binder rhs
@@ -2955,6 +2992,13 @@ rebuildCall env headExpr' args' = do
       | Just candidate <- Map.lookup name (spInline env),
         takesArgument env name candidate args' ->
           inlineSite env name candidate (rebuildSpine headExpr' args') args'
+    -- A local partial application under casts is the application of its
+    -- function, as at a call of the binder itself. See 'withLocalPartial'.
+    ExCast {}
+      | any isRight args',
+        Just partial <- localPartialHead env headExpr' -> do
+          copy <- freshenExpr partial
+          simplifyExpr env (rebuildSpine copy args')
     -- A candidate whose body is a function under a cast, such as an @IO@
     -- action, is called under the symmetric cast:
     -- @(stdoutHandle ▷ co) s@. The two casts cancel, and the function
@@ -3947,7 +3991,7 @@ valueArity arities expr =
             Just arity <- Map.lookup name arities,
             given <- length [() | Right _ <- args],
             given < arity,
-            all (either (const True) isTrivial) args ->
+            all (either (const True) isAtomArgument) args ->
               arity - given
         _ -> 0
 
@@ -4012,6 +4056,13 @@ floatValueLets env expr =
           | isLiftedBinder (spEnv env) (bindBinder bind) ->
               let (binds, inner) = peelLiftedLets body in (bind : binds, inner)
         _ -> ([], e)
+
+-- | Whether the name occurs in the expression, and each occurrence is
+-- the head of a call with at least one value argument.
+onlyCalled :: Name -> Expr -> Bool
+onlyCalled name expr =
+  case occurrences name expr of
+    Occurrences count _ -> count > 0 && saturatedCalls name 1 expr == count
 
 -- | How many occurrences of the name stand in the head of an application
 -- that gives it at least the given number of value arguments.
@@ -6283,6 +6334,113 @@ bindLazyPrimitives env expr
               name <- freshLocal (Name "argument" SortValue (OriginLocal (Unique 0)))
               pure ([Bind (Binder name ty) value], Right (ExVar name))
           | otherwise -> fmap Right <$> bindLazyPrimitives env value
+
+-- | The head of a call with the local partial application in it in place
+-- of its binder: the binder under casts, applications and type
+-- applications.
+localPartialHead :: Simpl -> Expr -> Maybe Expr
+localPartialHead env expr =
+  case expr of
+    ExVar name -> Map.lookup name (spLocalPartials env)
+    ExCast inner coercion -> (`ExCast` coercion) <$> localPartialHead env inner
+    ExApp function argument -> (`ExApp` argument) <$> localPartialHead env function
+    ExTyApp function ty -> (`ExTyApp` ty) <$> localPartialHead env function
+    _ -> Nothing
+
+-- | Whether an expression is a call of a known function with fewer value
+-- arguments than its arity.
+isPartialApplication :: Simpl -> Expr -> Bool
+isPartialApplication env expr =
+  case collectSpine expr of
+    (ExVar function, args)
+      | not (isConstructorName function),
+        Just arity <- Map.lookup function (spLocalArities env `Map.union` spArity (spFixed env)),
+        given <- length (rights args),
+        given > 0 ->
+          given < arity
+    _ -> False
+
+-- | Whether an expression is a partial application of a known function
+-- that has lets around it or an argument that is not trivial. See
+-- 'bindPartialArguments'.
+isPartialWithWork :: Simpl -> Expr -> Bool
+isPartialWithWork env expr =
+  case collectSpine (afterLets expr) of
+    (ExVar function, args)
+      | not (isConstructorName function),
+        Just arity <- Map.lookup function (spLocalArities env `Map.union` spArity (spFixed env)),
+        given <- length (rights args),
+        given > 0,
+        given < arity ->
+          hasLets || not (all isAtomArgument (rights args))
+    _ -> False
+  where
+    hasLets = case expr of
+      ExLet {} -> True
+      _ -> False
+    afterLets current =
+      case current of
+        ExLet _ inner -> afterLets inner
+        _ -> current
+
+-- | A trivial argument, or a constructor applied to literals. The lifting
+-- of constants makes such a constructor a top-level value, so a copy of
+-- it at each call allocates nothing, and a call that takes it apart sees
+-- the constructor: call-pattern specialisation keys a copy of a loop on it.
+isAtomArgument :: Expr -> Bool
+isAtomArgument expr = isTrivial expr || isLiteralConstructor expr
+
+-- | A constructor applied to type arguments and to literals only.
+isLiteralConstructor :: Expr -> Bool
+isLiteralConstructor expr =
+  case collectSpine expr of
+    (ExVar con, args) ->
+      isConstructorName con && all (either (const True) isLiteral) args
+    _ -> False
+  where
+    isLiteral value =
+      case value of
+        ExLit {} -> True
+        _ -> False
+
+-- | Bind the arguments of a partial application of a known function by
+-- lets in front of it, and move the lets around it to the front. Each
+-- argument of the application is then an atom, see 'isAtomArgument', and
+-- 'withLocalPartial' records it: each call of its binder is a call of the
+-- function. The inliner binds the lazy argument of @>>@ in this form:
+-- @let k = go (I32# (acc .|. bits)) n in case chain of ...@, where @k@ is
+-- an action of a @StateT@ over @ST@ that each branch runs.
+--
+-- A lazy argument gets a lazy let, which builds the thunk that the
+-- partial application built. The partial application computes an
+-- unlifted argument when it is built, and the let computes it at the
+-- same point, so a primitive call that reads no state can have a let.
+-- 'Nothing' means an argument has no type or is an unlifted value of
+-- another form.
+bindPartialArguments :: Simpl -> Expr -> SimplM (Maybe ([Bind], Expr))
+bindPartialArguments env expr0 = do
+  expr <- freshenExpr expr0
+  let (lets, inner) = splitLets expr
+      (headExpr, args) = collectSpine inner
+  bound <- mapM argument args
+  pure $ do
+    pieces <- sequence bound
+    Just (lets <> concatMap fst pieces, rebuildSpine headExpr (map snd pieces))
+  where
+    splitLets current =
+      case current of
+        ExLet bind inner -> let (lets, rest) = splitLets inner in (bind : lets, rest)
+        _ -> ([], current)
+    argument arg =
+      case arg of
+        Left ty -> pure (Just ([], Left ty))
+        Right value
+          | isAtomArgument value -> pure (Just ([], Right value))
+          | Just ty <- exprType (spEnv env) value,
+            isLiftedType (spEnv env) ty || isJust (unliftedValue Forced (spEnv env) value) -> do
+              name <- freshLocal (Name "argument" SortValue (OriginLocal (Unique 0)))
+              pure (Just ([Bind (Binder name ty) value], Right (ExVar name)))
+          | otherwise -> pure Nothing
 
 -- | An argument that is a case that only binds the value of a safe
 -- primitive call for a constructor, as the constructor with the call as
