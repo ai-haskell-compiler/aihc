@@ -212,6 +212,14 @@ module GHC.Prim
     MutableArray#,
     MutableByteArray#,
     mutableByteArrayContents#,
+    Compact#,
+    compactNew#,
+    compactContains#,
+    compactContainsAny#,
+    compactResize#,
+    compactSize#,
+    aihcCompactAdd#,
+    aihcCompactAddWithSharing#,
     MutVar#,
     TVar#,
     Weak#,
@@ -697,6 +705,9 @@ data Addr#
 type Array# :: forall (l :: Levity). TYPE ('BoxedRep l) -> UnliftedType
 data Array# a
 
+type Compact# :: UnliftedType
+data Compact#
+
 type ByteArray# :: UnliftedType
 data ByteArray#
 
@@ -810,6 +821,114 @@ spark# :: a -> State# d -> (# State# d, a #)
 spark# value state = (# state, value #)
 
 foreign import prim noDuplicate# :: State# d -> State# d
+
+foreign import prim compactNew# :: Word# -> State# RealWorld -> (# State# RealWorld, Compact# #)
+
+foreign import prim compactContains# :: Compact# -> a -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+foreign import prim compactContainsAny# :: a -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+foreign import prim compactResize# :: Compact# -> Word# -> State# RealWorld -> State# RealWorld
+
+foreign import prim compactSize# :: Compact# -> State# RealWorld -> (# State# RealWorld, Word# #)
+
+foreign import prim aihcCompactCanCopy# :: Any -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+foreign import prim aihcCompactNextPointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+foreign import prim aihcCompactGetPointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Any #)
+
+foreign import prim aihcCompactSetPointer# :: Any -> Int# -> Any -> State# RealWorld -> State# RealWorld
+
+foreign import prim aihcCompactClone# :: Compact# -> Any -> State# RealWorld -> (# State# RealWorld, Any #)
+
+-- | Index the copies by stable name. The low bits select the branches.
+-- Keep each source live until the copy completes.
+data CompactCopies
+  = CompactNoSharing
+  | CompactEmpty
+  | CompactCopies !Int# CompactEntries
+  | CompactBranch CompactCopies CompactCopies
+
+data CompactEntries
+  = CompactEnd
+  | CompactEntry (StableName# Any) Any Any CompactEntries
+
+foreign import prim eqStableName# :: StableName# a -> StableName# b -> Int#
+
+compactLookup :: StableName# Any -> Int# -> Int# -> CompactCopies -> CompactEntries
+compactLookup name key shift copies = case copies of
+  CompactCopies old entries -> case key ==# old of
+    1# -> compactLookupEntry name entries
+    _ -> CompactEnd
+  CompactBranch left right -> case andI# (uncheckedIShiftRL# key shift) 1# of
+    0# -> compactLookup name key (shift +# 1#) left
+    _ -> compactLookup name key (shift +# 1#) right
+  _ -> CompactEnd
+
+compactLookupEntry :: StableName# Any -> CompactEntries -> CompactEntries
+compactLookupEntry name entries = case entries of
+  CompactEntry old _ _ rest -> case eqStableName# name old of
+    1# -> entries
+    _ -> compactLookupEntry name rest
+  CompactEnd -> CompactEnd
+
+compactInsert :: StableName# Any -> Int# -> Any -> Any -> Int# -> CompactCopies -> CompactCopies
+compactInsert name key source copy shift copies =
+  let branch left right = case andI# (uncheckedIShiftRL# key shift) 1# of
+        0# -> CompactBranch (compactInsert name key source copy (shift +# 1#) left) right
+        _ -> CompactBranch left (compactInsert name key source copy (shift +# 1#) right)
+   in case copies of
+        CompactEmpty -> CompactCopies key (CompactEntry name source copy CompactEnd)
+        CompactNoSharing -> CompactNoSharing
+        CompactBranch left right -> branch left right
+        CompactCopies old entries -> case key ==# old of
+          1# -> CompactCopies key (CompactEntry name source copy entries)
+          _ -> case andI# (uncheckedIShiftRL# old shift) 1# of
+            0# -> branch copies CompactEmpty
+            _ -> branch CompactEmpty copies
+
+-- | The caller supplies the exception from base.
+aihcCompactAdd# :: Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+aihcCompactAdd# = compactAddWith CompactNoSharing
+
+aihcCompactAddWithSharing# :: Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+aihcCompactAddWithSharing# = compactAddWith CompactEmpty
+
+compactAddWith :: CompactCopies -> Any -> Compact# -> a -> State# RealWorld -> (# State# RealWorld, a #)
+compactAddWith initial failure region value state =
+  case compactCopyValue failure region initial (unsafeCoerce# value) state of
+    (# next, _, copy #) -> (# next, unsafeCoerce# copy #)
+
+compactCopyValue :: Any -> Compact# -> CompactCopies -> Any -> State# RealWorld -> (# State# RealWorld, CompactCopies, Any #)
+compactCopyValue failure region copies value state =
+  case seq# value state of
+    (# entered, source #) -> case compactContains# region source entered of
+      (# next, 1# #) -> (# next, copies, source #)
+      (# next, _ #) -> case aihcCompactCanCopy# source next of
+        (# checked, allowed #) -> case allowed of
+          0# -> case raiseIO# failure checked of
+            (# failed, result #) -> (# failed, copies, result #)
+          _ -> case copies of
+            CompactNoSharing -> case aihcCompactClone# region source checked of
+              (# cloned, copy #) -> compactCopyFields failure region copies source copy 0# cloned
+            _ -> case makeStableName# source checked of
+              (# named, name #) -> case stableNameToInt# name of
+                key -> case compactLookup name key 0# copies of
+                  CompactEntry _ _ copy _ -> (# named, copies, copy #)
+                  _ -> case aihcCompactClone# region source named of
+                    (# cloned, copy #) ->
+                      compactCopyFields failure region (compactInsert name key source copy 0# copies) source copy 0# cloned
+
+compactCopyFields :: Any -> Compact# -> CompactCopies -> Any -> Any -> Int# -> State# RealWorld -> (# State# RealWorld, CompactCopies, Any #)
+compactCopyFields failure region copies source copy start state =
+  case aihcCompactNextPointer# source start state of
+    (# next, field #) -> case field <# 0# of
+      1# -> (# next, copies, copy #)
+      _ -> case aihcCompactGetPointer# source field next of
+        (# readState, child #) -> case compactCopyValue failure region copies child readState of
+          (# copied, updated, childCopy #) -> case aihcCompactSetPointer# copy field childCopy copied of
+            written -> compactCopyFields failure region updated source copy (field +# 1#) written
 
 foreign import prim makeStableName# :: a -> State# RealWorld -> (# State# RealWorld, StableName# a #)
 

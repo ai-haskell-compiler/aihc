@@ -3937,6 +3937,11 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           info <- emitValue "info" I64 (Select I64 (typedOperand pinned) (typedOperand pinnedInfo) (typedOperand movable))
           storeSlot AnyRegion I64 (typedOperand info) object 0
           bind [typed]
+      | Just table <- lookup name boxedArrayFreezePrimitives -> do
+          typed <- materialize ctx env value
+          info <- symbolWord (Symbol table)
+          storeSlot AnyRegion I64 (typedOperand info) (typedOperand typed) 0
+          bind [typed]
       | name `elem` ["byteArrayContents#", "mutableByteArrayContents#"] -> do
           base <- pointerValue ctx env value
           contents <- byteArrayPayload "contents" base
@@ -4974,6 +4979,14 @@ byteArrayFreezePrimitives =
     ("unsafeThawByteArray#", "aihc_byte_array_info")
   ]
 
+boxedArrayFreezePrimitives :: [(Text, Text)]
+boxedArrayFreezePrimitives =
+  [ ("unsafeFreezeArray#", "aihc_frozen_array_info"),
+    ("unsafeFreezeSmallArray#", "aihc_frozen_array_info"),
+    ("unsafeThawArray#", "aihc_array_info"),
+    ("unsafeThawSmallArray#", "aihc_array_info")
+  ]
+
 identityPrimitives :: [Text]
 identityPrimitives =
   [ "int2Word#",
@@ -4987,10 +5000,6 @@ identityPrimitives =
     "word16ToWord#",
     "ord#",
     "chr#",
-    "unsafeFreezeArray#",
-    "unsafeThawArray#",
-    "unsafeFreezeSmallArray#",
-    "unsafeThawSmallArray#",
     "castFloatToWord32#",
     "castWord32ToFloat#",
     "castDoubleToWord64#",

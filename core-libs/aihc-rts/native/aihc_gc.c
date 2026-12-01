@@ -160,6 +160,35 @@ static unsigned aihc_sweep_class;
    not yet scanned. */
 static AihcMarkStack aihc_mark_stack;
 
+typedef struct AihcCompactBlock {
+  AihcValue *owner;
+  struct AihcCompactBlock *next;
+  size_t used;
+  size_t capacity;
+} AihcCompactBlock;
+
+typedef struct {
+  AihcSlot header;
+  AihcCompactBlock *last;
+  size_t next_capacity;
+  uint64_t capacity;
+} AihcCompact;
+
+extern const AihcInfo aihc_frozen_array_info;
+
+static const AihcInfo aihc_compact_info = {
+    .object_kind = AIHC_OBJECT_NODE,
+    .field_count = (sizeof(AihcCompact) - sizeof(AihcSlot)) / sizeof(AihcSlot),
+};
+
+static AihcCompactBlock *aihc_compact_block(const AihcValue *value) {
+  return aihc_region_run_base(value);
+}
+
+static AihcValue *aihc_compact_owner(const AihcValue *value) {
+  return aihc_compact_block(value)->owner;
+}
+
 static void aihc_mark_old(AihcCapability *capability, AihcValue *value);
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
@@ -2293,6 +2322,14 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
         }
         aihc_mark_gen2(capability, value);
         return slot;
+      case AIHC_REGION_COMPACT:
+        *where = 2;
+        if (context->collected == 2) {
+          AihcPinnedBlock *block =
+              aihc_pinned_block_of(aihc_compact_owner(value));
+          block->bytes |= AIHC_PINNED_MARK | AIHC_PINNED_CYCLE_MARK;
+        }
+        return slot;
       case AIHC_REGION_LARGE:
       case AIHC_REGION_PINNED:
         aihc_mark_pinned(context, value, target);
@@ -3093,6 +3130,12 @@ static AihcValue *aihc_live_value(AihcGcContext *context, AihcValue *value) {
       case AIHC_REGION_GEN1:
       case AIHC_REGION_STACK:
         return value;
+      case AIHC_REGION_COMPACT:
+        return context->collected < 2 ||
+                       aihc_pinned_live(context, aihc_pinned_block_of(
+                                                     aihc_compact_owner(value)))
+                   ? value
+                   : NULL;
       case AIHC_REGION_LARGE:
       case AIHC_REGION_PINNED:
         return aihc_pinned_live(context, aihc_pinned_block_of(value)) ? value
@@ -3508,6 +3551,15 @@ AihcByteArray *aihc_pinned_array_containing(const void *buffer,
 }
 
 void aihc_pinned_block_release(AihcPinnedBlock *block) {
+  if (aihc_region_kind(block) == AIHC_REGION_COMPACT) {
+    AihcCompactBlock *part = aihc_region_run_base(block);
+    while (part != NULL) {
+      AihcCompactBlock *next = part->next;
+      aihc_regions_release(part);
+      part = next;
+    }
+    return;
+  }
   void *allocation = aihc_pinned_allocation(block);
   if (aihc_region_kind(block) == AIHC_REGION_OUTSIDE) {
     aihc_pinned_index_remove(block);
@@ -3643,6 +3695,7 @@ static void aihc_sweep_pinned_cycle(AihcCapability *capability) {
 static int aihc_marks_object(const AihcValue *object) {
   switch (aihc_region_kind(object)) {
   case AIHC_REGION_GEN2:
+  case AIHC_REGION_COMPACT:
     return 1;
   case AIHC_REGION_LARGE:
   case AIHC_REGION_PINNED:
@@ -3723,6 +3776,11 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
       aihc_mark_push(value, 0);
     }
     return;
+  case AIHC_REGION_COMPACT: {
+    AihcPinnedBlock *block = aihc_pinned_block_of(aihc_compact_owner(value));
+    block->bytes |= AIHC_PINNED_CYCLE_MARK;
+    return;
+  }
   case AIHC_REGION_LARGE:
   case AIHC_REGION_PINNED: {
     AihcPinnedBlock *block = aihc_pinned_block_of(value);
@@ -5846,6 +5904,175 @@ static AihcValue *aihc_pinned_block_adopt(AihcCapability *capability,
   return aihc_pinned_block_adopt_unlocked(capability, block, charge_bytes);
 }
 
+/* The region map identifies the owner from every object in a compact.
+   Only the owner is on the pinned list. Its fields contain no heap pointers. */
+#define AIHC_COMPACT_MAX_BLOCK ((size_t)1024 * 1024)
+
+static size_t aihc_compact_capacity(uint64_t bytes, size_t overhead) {
+  if (bytes >= AIHC_COMPACT_MAX_BLOCK - overhead) {
+    return AIHC_COMPACT_MAX_BLOCK;
+  }
+  return aihc_regions_for_bytes((size_t)bytes + overhead) * AIHC_REGION_BYTES;
+}
+
+static AihcCompactBlock *aihc_compact_block_new(size_t capacity,
+                                                AihcValue *owner) {
+  AihcCompactBlock *block = aihc_regions_acquire(
+      aihc_regions_for_bytes(capacity), AIHC_REGION_COMPACT);
+  *block = (AihcCompactBlock){
+      .owner = owner, .used = sizeof(AihcCompactBlock), .capacity = capacity};
+  return block;
+}
+
+AihcValue *aihc_compact_new(AihcCapability *capability, uint64_t bytes) {
+  size_t capacity = aihc_compact_capacity(bytes, sizeof(AihcCompactBlock) +
+                                                     sizeof(AihcPinnedBlock) +
+                                                     sizeof(AihcCompact));
+  AihcCompactBlock *first = aihc_compact_block_new(capacity, NULL);
+  AihcPinnedBlock *pinned = (AihcPinnedBlock *)(first + 1);
+  AihcCompact *owner =
+      (AihcCompact *)aihc_pinned_block_adopt(capability, pinned, capacity);
+  first->owner = (AihcValue *)owner;
+  first->used += sizeof(*pinned) + sizeof(*owner);
+  owner->header = (AihcSlot)(uintptr_t)&aihc_compact_info;
+  owner->next_capacity = capacity;
+  owner->last = first;
+  owner->capacity = capacity;
+
+  /* A compact region can have users on different capabilities. Its objects
+     never need promotion, and the next full collection can free the region. */
+  aihc_fixed_move(capability->machine, 0, 2, capacity);
+  aihc_pinned_set_generation(pinned, 2);
+  if (capability->machine->gen2_cycle_active) {
+    pinned->bytes |= AIHC_PINNED_CYCLE_MARK;
+  }
+  return (AihcValue *)owner;
+}
+
+static AihcCompactBlock *aihc_compact_append(AihcCapability *capability,
+                                             AihcCompact *owner,
+                                             size_t capacity) {
+  AihcPinnedBlock *pinned = aihc_pinned_block_of((AihcValue *)owner);
+  uint64_t old_capacity = __atomic_load_n(&owner->capacity, __ATOMIC_RELAXED);
+  if (capacity > AIHC_PINNED_BYTES_MASK - old_capacity ||
+      capacity > UINT64_MAX - capability->heap_allocated_bytes) {
+    aihc_fail("compact region is too large");
+  }
+  AihcCompactBlock *block =
+      aihc_compact_block_new(capacity, (AihcValue *)owner);
+  owner->last->next = block;
+  owner->last = block;
+  AihcMachine *machine = capability->machine;
+  int locked = machine->gen2_cycle_active != 0;
+  if (locked) {
+    aihc_heap_lock(machine);
+  }
+  pinned->bytes += capacity;
+  if (locked) {
+    aihc_heap_unlock(machine);
+  }
+  __atomic_fetch_add(&machine->fixed_bytes, capacity, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&machine->fixed_generation_bytes[2], capacity,
+                     __ATOMIC_RELAXED);
+  aihc_heap_account(capability);
+  aihc_charge_fixed(capability, capacity);
+  capability->heap_allocated_bytes += capacity;
+  __atomic_store_n(&owner->capacity, old_capacity + capacity, __ATOMIC_RELAXED);
+  return block;
+}
+
+uint64_t aihc_compact_resize(AihcCapability *capability, AihcValue *compact,
+                             uint64_t bytes) {
+  AihcCompact *owner = (AihcCompact *)compact;
+  size_t capacity = aihc_compact_capacity(bytes, sizeof(AihcCompactBlock));
+  aihc_compact_append(capability, owner, capacity);
+  owner->next_capacity = capacity;
+  return 0;
+}
+
+uint64_t aihc_compact_size(AihcValue *owner) {
+  return __atomic_load_n(&((AihcCompact *)owner)->capacity, __ATOMIC_RELAXED);
+}
+
+int64_t aihc_compact_contains(AihcValue *owner, AihcValue *value) {
+  value = aihc_untag_pointer(value);
+  if (aihc_region_kind(value) != AIHC_REGION_COMPACT) {
+    return 0;
+  }
+  AihcValue *actual = aihc_compact_owner(value);
+  return value != actual && (owner == NULL || actual == owner);
+}
+
+int64_t aihc_compact_contains_any(AihcValue *value) {
+  return aihc_compact_contains(NULL, value);
+}
+
+int64_t aihc_compact_can_copy(AihcValue *value) {
+  value = aihc_untag_pointer(value);
+  const AihcInfo *info = aihc_value_info_table(value);
+  return (info->object_kind == AIHC_OBJECT_NODE && info != &aihc_compact_info &&
+          info->srt == NULL) ||
+         info == &aihc_frozen_array_info ||
+         info == &aihc_frozen_byte_array_info;
+}
+
+int64_t aihc_compact_next_pointer(AihcValue *value, uint64_t start) {
+  value = aihc_untag_pointer(value);
+  const AihcInfo *info = aihc_value_info_table(value);
+  if (info == &aihc_frozen_array_info) {
+    uint64_t field = start > 0 ? start : 1;
+    return field <= aihc_array_length(value) ? (int64_t)field : -1;
+  }
+  if (info->field_is_pointer != NULL) {
+    for (uint64_t field = start; field < info->field_count; ++field) {
+      if (info->field_is_pointer[field]) {
+        return (int64_t)field;
+      }
+    }
+  }
+  return -1;
+}
+
+AihcValue *aihc_compact_get_pointer(AihcValue *value, uint64_t field) {
+  return (AihcValue *)(uintptr_t)aihc_untag_pointer(value)->fields[field];
+}
+
+uint64_t aihc_compact_set_pointer(AihcValue *copy, uint64_t field,
+                                  AihcValue *child) {
+  aihc_untag_pointer(copy)->fields[field] = (AihcSlot)(uintptr_t)child;
+  return 0;
+}
+
+AihcValue *aihc_compact_clone(AihcCapability *capability, AihcValue *compact,
+                              AihcValue *tagged) {
+  AihcCompact *owner = (AihcCompact *)compact;
+  AihcValue *source = aihc_untag_pointer(tagged);
+  uint64_t words = aihc_value_words(source);
+  if (words > (SIZE_MAX - sizeof(AihcCompactBlock)) / sizeof(AihcSlot)) {
+    aihc_fail("compact object is too large");
+  }
+  size_t bytes = (size_t)words * sizeof(AihcSlot);
+  AihcCompactBlock *block = owner->last;
+  if (bytes > block->capacity - block->used) {
+    size_t minimum =
+        aihc_regions_for_bytes(bytes + sizeof(*block)) * AIHC_REGION_BYTES;
+    size_t capacity = owner->next_capacity;
+    block = aihc_compact_append(capability, owner,
+                                minimum > capacity ? minimum : capacity);
+  }
+  AihcValue *copy = (AihcValue *)((uint8_t *)block + block->used);
+  block->used += bytes;
+  memcpy(copy, source, bytes);
+  /* The caller can collect while it evaluates each field. It replaces
+     each empty slot with a pointer to a member of this region. */
+  for (int64_t field = aihc_compact_next_pointer(copy, 0); field >= 0;
+       field = aihc_compact_next_pointer(copy, (uint64_t)field + 1)) {
+    copy->fields[field] = 0;
+  }
+  return (AihcValue *)(uintptr_t)aihc_tag_pointer(
+      copy, aihc_tag_of((AihcSlot)(uintptr_t)tagged));
+}
+
 /* A large object or a large pinned block gets regions of its own. Its
    pinned block header puts it on the pinned list, so the sweep, the owner
    lookup of the IO layer, and the budget treat it like a pinned block. */
@@ -6197,6 +6424,13 @@ static void aihc_verify_value(AihcValue *value) {
     }
     break;
   }
+  case AIHC_REGION_COMPACT:
+    if (!aihc_address_set_contains(
+            &aihc_verify_pinned,
+            (AihcValue *)aihc_pinned_block_of(aihc_compact_owner(value)))) {
+      aihc_fail("verifier: a compact region has no owner");
+    }
+    break;
   case AIHC_REGION_LARGE:
   case AIHC_REGION_PINNED: {
     AihcPinnedBlock *block = aihc_pinned_block_of(value);
@@ -6272,6 +6506,9 @@ static AihcSlot aihc_verify_slot(AihcSlot slot, void *context) {
 /* Scan one reachable object: its pointer fields, the static objects its
    code reaches, and for a frame the parent link. */
 static void aihc_verify_scan(AihcValue *object) {
+  if (aihc_region_kind(object) == AIHC_REGION_COMPACT) {
+    return;
+  }
   aihc_verify_parent = object;
   aihc_verify_parent_owner = aihc_verify_machine->machine->capability_count > 1
                                  ? aihc_verify_owner(object)
