@@ -1104,6 +1104,17 @@ test_packageLockFixtures =
       _ <- planPackages localRequest
       exists <- doesFileExist lockFile
       assertBool "local packages with Hackage dependencies need a lock file" exists
+      -- A lock entry of a local package that this plan does not have
+      -- makes the lock stale. Hackage cannot give a local package, so the
+      -- plan does not ask it.
+      lockContents <- readLockFile lockFile
+      case lockContents of
+        Just (Right file) -> do
+          let gone = LockEntry (mkPackageName "gone") (version "1.0") LockLocal Nothing (mkFlagAssignment [])
+          writeLockFile lockFile file {lockPlatforms = Map.map (gone :) (lockPlatforms file)}
+        _ -> assertFailure "the plan must write a valid lock file"
+      goneQueries <- newHackageQueries offlineQueries
+      _ <- planPackages localRequest {requestHackage = Just (hackageSourceFor goneQueries)}
       _ <- planPackages localRequest {requestLockMode = LockLocked}
       -- A locked plan reads no version list. The list of a package changes
       -- on Hackage, but its cabal file at the locked revision does not, so

@@ -56,7 +56,6 @@ import Aihc.Hackage.Package
     Version,
     VersionRange,
     anyVersion,
-    mkFlagAssignment,
     mkFlagName,
     mkPackageName,
     packageNameOf,
@@ -519,13 +518,17 @@ solverInputs request descriptions localRoots localDirectories =
     -- A Hackage release that a lock file names at a revision needs no
     -- version list: the cabal file at that revision is the candidate. A
     -- boot library from Hackage still has only the version of the
-    -- emulated release.
+    -- emulated release. A lock gives a revision to each Hackage release
+    -- and to no other package. Thus an entry with no revision is a local
+    -- or a core package, and Hackage cannot give it. When this plan does
+    -- not have that package, the entry has no candidate, and the lock is
+    -- stale.
     pinnedCandidates name version revision = do
       local <- nonHackageCandidates name
-      case (local, revision) of
-        (Just found, _) -> pure found
-        (Nothing, Just wanted) -> pure (pinnedHackageCandidates name version wanted)
-        (Nothing, Nothing) -> candidates name (Just (Preference version revision (mkFlagAssignment [])))
+      pure $ case (local, revision) of
+        (Just found, _) -> found
+        (Nothing, Just wanted) -> pinnedHackageCandidates name version wanted
+        (Nothing, Nothing) -> []
 
     pinnedHackageCandidates name version revision
       | Just _ <- requestHackage request,
