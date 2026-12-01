@@ -582,8 +582,10 @@ data TcState = TcState
     tcsGivenReductions :: !(Map [(TcType, TcType, Coercion)] (Map TcType [(TcType, TcType, Coercion)])),
     -- | The results of family reduction at the head of a type, for the
     -- types of the current declaration. No key or value has meta
-    -- variables. See 'lookupHeadReduction'.
-    tcsHeadReductions :: !(Map TcType TcType),
+    -- variables. The key compares the kind arguments, because a stuck
+    -- application keeps them: @TypeError \@Constraint msg@ and
+    -- @TypeError \@Type msg@ are two types. See 'lookupHeadReduction'.
+    tcsHeadReductions :: !(Map (Exact TcType) TcType),
     -- | The failed class wanteds of the current top-level solve, by their
     -- givens and their predicate. See 'isFailedDict'.
     tcsFailedDicts :: !(Set ([Pred], Pred)),
@@ -848,12 +850,12 @@ lookupGivenReductions equalities = lift $ gets (Map.findWithDefault Map.empty eq
 -- many times, and each attempt compares the application with all the
 -- equations of the family.
 lookupHeadReduction :: TcType -> TcM (Maybe TcType)
-lookupHeadReduction ty = lift $ gets (Map.lookup ty . tcsHeadReductions)
+lookupHeadReduction ty = lift $ gets (Map.lookup (Exact ty) . tcsHeadReductions)
 
 -- | Record a result for 'lookupHeadReduction'.
 recordHeadReduction :: TcType -> TcType -> TcM ()
 recordHeadReduction ty reduced =
-  lift $ modify' (\s -> s {tcsHeadReductions = Map.insert ty reduced (tcsHeadReductions s)})
+  lift $ modify' (\s -> s {tcsHeadReductions = Map.insert (Exact ty) reduced (tcsHeadReductions s)})
 
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()

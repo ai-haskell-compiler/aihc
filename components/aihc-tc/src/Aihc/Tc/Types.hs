@@ -506,6 +506,7 @@ pairedKindArguments left right
 -- in their kind arguments, as the parts of a serialised interface, uses
 -- this key.
 newtype Exact a = Exact a
+  deriving (Show)
 
 instance (ExactOrd a) => Eq (Exact a) where
   Exact left == Exact right = compareExactly left right == EQ
