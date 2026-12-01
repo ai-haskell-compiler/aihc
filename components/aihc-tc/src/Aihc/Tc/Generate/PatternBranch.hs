@@ -3,6 +3,7 @@
 -- | Solve constraints that are valid only inside a constructor pattern branch.
 module Aihc.Tc.Generate.PatternBranch
   ( solvePatternBranch,
+    patternSkolemSubstitution,
   )
 where
 
@@ -94,9 +95,7 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
     -- result type the type that does not escape.
     retryWithoutEscape before givens implication = do
       failed <- lift get
-      outer <- getGivenPredicates
-      equalities <- givenEqualities (outer <> map ctPred givens)
-      let substitution = skolemSubstitution equalities
+      substitution <- skolemSubstitution skolems givens
       escapingType <- zonkType branchResultType
       let target = applySubst substitution escapingType
           -- The first solve can make fresh meta variables, for example
@@ -123,10 +122,21 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
                 then pure (Just result)
                 else Nothing <$ lift (put failed)
 
-    -- Each branch skolem that an equality makes equal to a type with no
-    -- branch skolem, as @as1 := as'@.
-    skolemSubstitution equalities =
-      Map.fromList
+-- | Each skolem of a pattern that the givens make equal to a type with no
+-- skolem of the pattern. The type comes from the enclosing scope, so a
+-- binder of the pattern can have it.
+patternSkolemSubstitution :: PatternCheck -> TcM (Map.Map Unique TcType)
+patternSkolemSubstitution patternCheck =
+  skolemSubstitution (pcSkolems patternCheck) (pcGivenCts patternCheck)
+
+-- | Each branch skolem that an equality makes equal to a type with no
+-- branch skolem, as @as1 := as'@.
+skolemSubstitution :: [TyVarId] -> [Ct] -> TcM (Map.Map Unique TcType)
+skolemSubstitution skolems givens = do
+  outer <- getGivenPredicates
+  equalities <- givenEqualities (outer <> map ctPred givens)
+  pure
+    ( Map.fromList
         ( reverse
             [ (tvUnique skolem, other)
             | (left, right) <- equalities,
@@ -135,6 +145,7 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
               not (any (`typeMentionsTyVar` other) skolems)
             ]
         )
+    )
 
 -- | The atomic equalities that the given equalities imply. Two givens
 -- with a common side make their other sides equal, thus the givens

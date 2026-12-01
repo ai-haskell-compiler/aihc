@@ -8,6 +8,7 @@ module Aihc.Tc.Generate.Pattern
     bindPatternTyVar,
     withPatternTyVars,
     annotatePatternBindings,
+    castPatternBinders,
     reannotatePatternBinders,
     checkPattern,
     checkPatterns,
@@ -28,7 +29,7 @@ import Aihc.Tc.Annotations (CastDirection (..), TcAnnotated (..), TcAnnotation (
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynInfo (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Evidence (Coercion (Refl), EvTerm (..))
+import Aihc.Tc.Evidence (Coercion (Refl), EvTerm (..), EvVar)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (inferExprAt)
 import Aihc.Tc.Generalize (environmentMetaVars)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields)
@@ -1076,14 +1077,19 @@ reannotatePatternBinders pendings = mapPatternBinderNames replaceBinderAnnotatio
 
 -- | Apply a function to every named binder of a pattern.
 mapPatternBinderNames :: (UnqualifiedName -> UnqualifiedName) -> Pattern -> Pattern
-mapPatternBinderNames annotateBinder =
+mapPatternBinderNames annotateBinder = mapPatternBinders annotateBinder (PVar . annotateBinder)
+
+-- | Apply a function to every named binder of a pattern, with a separate
+-- function that replaces each variable pattern.
+mapPatternBinders :: (UnqualifiedName -> UnqualifiedName) -> (UnqualifiedName -> Pattern) -> Pattern -> Pattern
+mapPatternBinders annotateBinder replaceVar =
   go
   where
     go pat =
       case pat of
         PAnn ann inner -> PAnn ann (go inner)
         PTc ann inner -> PTc ann (go inner)
-        PVar name -> PVar (annotateBinder name)
+        PVar name -> replaceVar name
         PNPlusK match name literal -> PNPlusK match (annotateBinder name) literal
         PParen inner -> PParen (go inner)
         PAs name inner -> PAs (annotateBinder name) (go inner)
@@ -1103,6 +1109,16 @@ mapPatternBinderNames annotateBinder =
     annotateRecordField :: RecordField Pattern -> RecordField Pattern
     annotateRecordField field =
       field {recordFieldValue = go (recordFieldValue field)}
+
+-- | Cast the value of each named variable pattern to the type that its
+-- equality proves. The variable then has that type.
+castPatternBinders :: [(UnqualifiedName, (TcType, EvVar))] -> Pattern -> Pattern
+castPatternBinders casts = mapPatternBinders id castVar
+  where
+    castVar name =
+      case lookup name casts of
+        Nothing -> PVar name
+        Just (target, evidence) -> PTc (PatternCast (pendingCast CastToRight target evidence)) (PVar name)
 
 annotateBinderName :: [(UnqualifiedName, TcType)] -> UnqualifiedName -> UnqualifiedName
 annotateBinderName bindings name =

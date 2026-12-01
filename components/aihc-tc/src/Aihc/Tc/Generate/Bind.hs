@@ -25,7 +25,7 @@ import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
 import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeGroupAndCommitIgnoring, predMetaVars, quantifiableEquality)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
-import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
+import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (deferKindMetas, explicitForallNames, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
@@ -997,12 +997,36 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr rhs
   let sourceSpan = Nothing
   patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
-  patternCts <- solvePatternBranch sourceSpan patCheck rhsTy rhsCts
-  bindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
-  let (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
+  solvedCts <- solvePatternBranch sourceSpan patCheck rhsTy rhsCts
+  patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
+  -- A binder can have a type with an existential of the pattern, which the
+  -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
+  -- typeOf x@ with @x :: E ('FloatBase q)@ gives @p :: PrecRepr p1@ and the
+  -- given @'FloatBase q ~ 'FloatBase p1@. As in GHC, the binder gets the
+  -- type of the enclosing scope, @PrecRepr q@, and a cast inside the match
+  -- changes the value to that type.
+  substitution <- patternSkolemSubstitution patCheck
+  let skolems = pcSkolems patCheck
+      escapes ty = any (`typeMentionsTyVar` ty) skolems
+  casts <-
+    fmap catMaybes . forM patternBindings $ \(name, ty) ->
+      let target = applySubst substitution ty
+       in if escapes ty && not (escapes target)
+            then do
+              ev <- freshEvVar
+              pure (Just (name, target, mkWantedCt (EqPred ty target) ev (LetOrigin sourceSpan) sourceSpan))
+            else pure Nothing
+  patternCts <-
+    if null casts
+      then pure solvedCts
+      else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = []} rhsTy [ct | (_, _, ct) <- casts]
+  let castTypes = [(name, target) | (name, target, _) <- casts]
+      bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
+      (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
   cts <- foldM (tiePatternPlaceholder placeholders) patternCts monomorphic
   schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
-  let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
+  let castPattern = castPatternBinders [(name, (target, ctEvVar ct)) | (name, target, ct) <- casts] (checkedPattern patCheck)
+      pat' = annotatePatternBindings bindings castPattern
   -- The declaration records the type of the right-hand side.
   -- 'annotateLocalBindingDecl' generalizes it with the group.
   pure (DeclTc rhsTy (DeclValue (PatternBind mult pat' rhs')), cts, schemes)
