@@ -74,9 +74,11 @@ import Aihc.Resolve
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit (..),
-    collectModuleExportsWithDeps,
     filterModuleExports,
-    resolveUnit,
+    prepareUnit,
+    preparedOwnExports,
+    preparedVisibleExports,
+    resolvePreparedUnit,
   )
 import Aihc.Tc
   ( MergeCheck (..),
@@ -378,11 +380,11 @@ resolveUnits jobs resolvePackage dependencyExports units = do
           below <- readBelow results unit
           let availableExports = mconcat (map resolvedUnitExports below) <> dependencyExports
           packageModules <- takePackageModuleUnits resolvePackage (sourceUnitSources unit)
-          let exports = collectModuleExportsWithDeps availableExports packageModules
-              visibleExports = exports <> availableExports
-              builtinScope = builtinFunctionScope resolvePackage visibleExports
+          let prepared = prepareUnit availableExports packageModules
+              exports = preparedOwnExports prepared
+              builtinScope = builtinFunctionScope resolvePackage (preparedVisibleExports prepared)
               (result, errors) =
-                case resolveUnit builtinScope visibleExports packageModules of
+                case resolvePreparedUnit builtinScope prepared of
                   Right resolvedUnit' -> (resolvedUnit', [])
                   Left failure -> (ResolvedUnit (failureModules failure), failureErrors failure)
           -- The resolver annotates lazily: the exports alone would leave

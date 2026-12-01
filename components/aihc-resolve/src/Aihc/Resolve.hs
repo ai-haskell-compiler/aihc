@@ -3,7 +3,15 @@
 
 module Aihc.Resolve
   ( -- * Resolving a unit
-    resolveUnit,
+    PreparedUnit,
+    prepareUnit,
+    prepareUnitWithAliases,
+    preparedModules,
+    preparedOwnExports,
+    preparedVisibleExports,
+    preparedBuiltins,
+    mapPreparedModules,
+    resolvePreparedUnit,
     ResolvedUnit (..),
     ResolvedModule (..),
     ResolveFailure (..),
@@ -91,15 +99,63 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | Resolve one compilation unit against the scopes its modules can see:
--- what the unit's own modules export, on top of what its dependencies
--- export.
+-- | A compilation unit that is ready for name resolution: its modules, the
+-- exports of its own modules, and all the exports that its modules can see.
 --
--- The caller builds that map, with 'collectModuleExportsWithDeps' over the
--- unit and @<>@ with the dependencies, and keeps it: the builtin scope is
--- read out of the same map, and the units above this one import the half
--- that the unit itself exports. Building the export scopes is most of what
--- resolving a unit costs, so it happens once.
+-- Building the export scopes is most of what resolving a unit costs. A
+-- 'PreparedUnit' builds them one time. The caller reads the builtins from
+-- it with 'preparedBuiltins', and gives 'preparedOwnExports' to the units
+-- above this one.
+data PreparedUnit = PreparedUnit
+  { preparedModules :: [ModuleUnit],
+    -- | The exports of the modules of the unit only. The units that import
+    -- this unit see these exports.
+    preparedOwnExports :: ModuleExports,
+    -- | The exports that the modules of the unit can see: the exports of
+    -- the unit, and the exports of its dependencies. A module of the unit
+    -- has priority over a module of a dependency with the same key.
+    preparedVisibleExports :: ModuleExports
+  }
+
+-- | Prepare a unit against the exports of its dependencies.
+prepareUnit :: ModuleExports -> [ModuleUnit] -> PreparedUnit
+prepareUnit dependencyExports modules =
+  preparedWith id dependencyExports modules (collectModuleExportsWithDeps dependencyExports modules)
+
+-- | Prepare a unit whose package also gives other names to some of its
+-- modules. The function adds these aliases to a map of exports. The
+-- exports of the unit and the aliases can refer to each other, thus the
+-- preparation finds a fixed point. The own exports of the unit do not
+-- include the aliases.
+prepareUnitWithAliases :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> PreparedUnit
+prepareUnitWithAliases aliases dependencyExports modules =
+  preparedWith aliases dependencyExports modules (close mempty)
+  where
+    close previous =
+      let next = collectModuleExportsWithDeps (aliases (previous <> dependencyExports)) modules
+       in if next == previous then next else close next
+
+preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> ModuleExports -> PreparedUnit
+preparedWith aliases dependencyExports modules ownExports =
+  PreparedUnit
+    { preparedModules = modules,
+      preparedOwnExports = ownExports,
+      preparedVisibleExports = aliases (ownExports <> dependencyExports)
+    }
+
+-- | The builtins of a prepared unit: the names that the given modules
+-- export, as the given package sees them.
+preparedBuiltins :: Package -> [Text] -> PreparedUnit -> Builtins
+preparedBuiltins package names prepared = builtins package (preparedVisibleExports prepared) names
+
+-- | Change the modules of a prepared unit, and keep its exports. Use this
+-- only for a change that keeps the top-level declarations and the export
+-- lists of the modules, such as a change to the expressions of quotes.
+mapPreparedModules :: (ModuleUnit -> ModuleUnit) -> PreparedUnit -> PreparedUnit
+mapPreparedModules change prepared = prepared {preparedModules = map change (preparedModules prepared)}
+
+-- | Resolve a prepared unit against the scopes its modules can see: what
+-- the unit's own modules export, on top of what its dependencies export.
 --
 -- The builtins supply the terms that desugared syntax applies, such as
 -- @fromInteger@, and the types of primitive literals. They also supply the
@@ -115,6 +171,12 @@ import Data.Text qualified as T
 -- splice fails with one error for each splice, and the resolver does not
 -- resolve its names. Each name that a splice must make would otherwise give
 -- an "unbound" error that hides the cause.
+resolvePreparedUnit :: Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
+resolvePreparedUnit builtinScope prepared =
+  resolveUnit builtinScope (preparedVisibleExports prepared) (preparedModules prepared)
+
+-- | The resolution of 'resolvePreparedUnit', with the exports given
+-- separately.
 resolveUnit :: Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
 resolveUnit (Builtins builtinScope) exports packageModules
   | not (null spliceErrors) = Left (ResolveFailure spliceErrors spliceModules)
