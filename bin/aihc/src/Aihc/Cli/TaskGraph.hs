@@ -61,14 +61,18 @@ data TaskKind
 instance Ord TaskKind where
   compare left right = compare (taskKindPriority left) (taskKindPriority right)
 
+-- | The order in which a worker takes ready tasks. A task that is late in
+-- the pipeline of a unit goes first: its unit then ends and its data dies.
+-- If the early phases went first, the parse trees and the System FC of
+-- most units of a large graph would be live at one time.
 taskKindPriority :: TaskKind -> Int
 taskKindPriority kind =
   case kind of
     TaskPackage -> 0
-    TaskTypeCheck -> 1
-    TaskResolve -> 2
-    TaskParse -> 3
-    TaskBackend -> 4
+    TaskBackend -> 1
+    TaskTypeCheck -> 2
+    TaskResolve -> 3
+    TaskParse -> 4
 
 data Task = Task
   { taskId :: !TaskId,

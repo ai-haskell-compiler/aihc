@@ -92,7 +92,6 @@ import Aihc.Tc
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
-import Control.Concurrent.MVar (readMVar)
 import Control.Concurrent.STM (TMVar, atomically, newEmptyTMVarIO, putTMVar, readTMVar)
 import Control.DeepSeq (force, rnf)
 import Control.Exception (bracket, evaluate)
@@ -363,10 +362,11 @@ parseModules jobs headerDirectory root versions files = do
             taskOrder = order,
             taskDependencies = Set.empty,
             taskAction = do
-              source <- parseSource headerDirectory root versions fileInfo
-              parsed <- readMVar (sourceModuleParsed source)
+              (source, parsed) <- parseSource headerDirectory root versions fileInfo
               evaluate (rnf (parsed, sourceModuleParseDiagnostics source))
-              atomically (putTMVar result source)
+              -- Keep the tree: the resolve phase must not parse again,
+              -- or its time would include a parse.
+              atomically (putTMVar result source {sourceModuleLoad = pure parsed})
           }
   _ <- runTaskGraph jobs (zipWith3 task [0 ..] files results)
   mapM (atomically . readTMVar) results
