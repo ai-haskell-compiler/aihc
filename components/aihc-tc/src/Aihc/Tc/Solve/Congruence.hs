@@ -20,11 +20,14 @@ import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM)
+import Control.Monad (filterM, when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.State.Strict (get)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
@@ -79,7 +82,20 @@ proveFromEqualitiesDirect :: [(TcType, TcType, Coercion)] -> TcType -> TcType ->
 proveFromEqualitiesDirect equalities left right
   | sameType left right = pure (Just (Refl (reflexiveWitness left right)))
   | null equalities = pure Nothing
-  | otherwise = prove
+  | otherwise = do
+      state <- lift get
+      let rigid tyCon = case tciFlavor <$> stateTyCon (tyConKey tyCon) state of
+            Just DataTyCon -> True
+            Just NewtypeTyCon -> True
+            Just ClassTyCon -> True
+            _ -> False
+          others = concat [[a, b] | (a, b, _) <- equalities]
+          isolatedIn side other = do
+            let candidates = [meta | meta <- rigidMetas rigid side, not (any (typeMentionsMetaUnique meta) (other : others))]
+            or <$> mapM (fmap (maybe True (const False)) . readMetaTv) candidates
+      leftIsolated <- isolatedIn left right
+      rightIsolated <- isolatedIn right left
+      if leftIsolated || rightIsolated then pure Nothing else prove
   where
     prove = do
       -- Taking a function type apart names the arrow, so the constructor
@@ -87,13 +103,11 @@ proveFromEqualitiesDirect equalities left right
       _ <- arrowType
       let graph = List.foldl' addGiven MonoidMap.empty equalities
           vertices = Map.elems (Map.unions (map subterms (left : right : concat [[a, b] | (a, b, _) <- equalities])))
-          pairs = [(a, b) | a : rest <- List.tails vertices, b <- rest]
-      projections <- traverse projection pairs
       kinds <- getKinds
       kindEnv <- getKindLookup
       let context = KindContext kinds kindEnv
-          closed = closeGraph context pairs (concat projections) graph
-          closedComponents = components closed
+      closed <- closeWithProjections context vertices graph
+      let closedComponents = components closed
       case connectedProof closed closedComponents left right of
         Just proof -> pure (Just proof)
         Nothing -> do
@@ -112,14 +126,56 @@ proveFromEqualitiesDirect equalities left right
               isVariable ty = case ty of
                 TcTyVar _ -> True
                 _ -> False
-          reduceVertex <- reduceRewritten (equalities <> derived)
-          reductions <- concat <$> traverse reduceVertex vertices
+          -- The reductions of a subterm depend only on the rules and the
+          -- subterm. Without meta variables, they are the same for each
+          -- wanted that the solver proves from these givens.
+          let rules = equalities <> derived
+              cacheable = not (any (\(a, b, _) -> typeMentionsMeta a || typeMentionsMeta b) rules)
+          known <- if cacheable then lookupGivenReductions rules else pure Map.empty
+          let missing = [vertex | vertex <- vertices, not (Map.member vertex known)]
+          found <-
+            if null missing
+              then pure []
+              else do
+                reduceVertex <- reduceRewritten rules
+                traverse (\vertex -> (vertex,) <$> reduceVertex vertex) missing
+          when cacheable $
+            recordGivenReductions rules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
+          let reductions = concat (mapMaybe (`Map.lookup` known) vertices) <> concatMap snd found
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
-              expandedPairs = [(a, b) | a : rest <- List.tails expandedVertices, b <- rest]
-          expandedProjections <- traverse projection expandedPairs
-          let expandedClosed = closeGraph context expandedPairs (concat expandedProjections) expanded
+          expandedClosed <- closeWithProjections context expandedVertices expanded
           pure (connectedProof expandedClosed (components expandedClosed) left right)
+    -- A projection only adds an edge when its two outer types are
+    -- connected, and most pairs of vertices never are. Thus the
+    -- projections of a pair are made only when the closure connects the
+    -- pair, and the closure runs again with them. The result is the same
+    -- as with the projections of all pairs, without the cost of each pair.
+    closeWithProjections context graphVertices = go Set.empty []
+      where
+        numberedVertices = zip [0 :: Int ..] graphVertices
+        go done projections current = do
+          let closed = closeGraph context graphVertices projections current
+              found = components closed
+              rootOf ty = fst <$> Map.lookup (typeShape ty) found
+              groups =
+                Map.elems
+                  ( Map.fromListWith
+                      (flip (<>))
+                      [(root, [(index, ty)]) | (index, ty) <- numberedVertices, Just root <- [rootOf ty]]
+                  )
+              fresh =
+                [ ((leftIndex, rightIndex), (a, b))
+                | group <- groups,
+                  (leftIndex, a) : rest <- List.tails group,
+                  (rightIndex, b) <- rest,
+                  not (Set.member (leftIndex, rightIndex) done)
+                ]
+          if null fresh
+            then pure closed
+            else do
+              new <- concat <$> traverse (projection . snd) fresh
+              go (List.foldl' (flip Set.insert) done (map fst fresh)) (projections <> new) closed
     projection (a, b) = case (a, b) of
       (TcTyCon {}, TcTyCon {}) -> project a b
       (TcFunTy {}, TcFunTy {}) -> project a b
@@ -145,6 +201,41 @@ proveFromEqualitiesDirect equalities left right
             )
         _ -> pure []
     addGiven graph (a, b, proof) = addProof a b proof graph
+
+-- | The meta variables of a type at rigid positions. A position is rigid
+-- when the path from the root to it passes only through function arrows
+-- and applications of data types, newtypes, and classes.
+--
+-- An unsolved meta variable that no given mentions is a vertex with no
+-- edge in the congruence graph. No given equality, rewrite, or reduction
+-- can replace it at a rigid position. Thus a type that holds it at a rigid
+-- position is equal only to a type that mentions it too. The wanted @m ~
+-- Eval (SlicesOk ds os ls s)@ of @harpie@ has no proof from the givens.
+-- Without this test, each such wanted reduces all subterms of the givens
+-- again.
+rigidMetas :: (TyCon -> Bool) -> TcType -> [Unique]
+rigidMetas rigid ty =
+  case ty of
+    TcMetaTv unique -> [unique]
+    TcTyConApp tyCon _ arguments | rigid tyCon -> concatMap (rigidMetas rigid) arguments
+    TcFunTy argument result -> rigidMetas rigid argument <> rigidMetas rigid result
+    _ -> []
+
+-- | Whether a type mentions a meta variable at any position.
+typeMentionsMetaUnique :: Unique -> TcType -> Bool
+typeMentionsMetaUnique unique = go
+  where
+    go ty = case ty of
+      TcMetaTv other -> other == unique
+      TcTyVar {} -> False
+      TcArrowTy -> False
+      TcTyLit {} -> False
+      TcKindedTyCon _ kindArguments -> any go kindArguments
+      TcTyConApp _ kindArguments arguments -> any go kindArguments || any go arguments
+      TcFunTy argument result -> go argument || go result
+      TcForAllTy _ body -> go body
+      TcQualTy {} -> True
+      TcAppTy function argument -> go function || go argument
 
 -- | A given can expose a family equation inside a larger type.
 --
@@ -642,32 +733,118 @@ symmetric proof = case proof of
 -- of a type constructor application.
 data KindContext = KindContext TcKinds KindLookup
 
--- | Add the congruences and the projections of the pairs until no edge
--- joins two components. A round compares each pair with the components
--- at the start of the round. The edges that a round adds join two
--- components, so the number of rounds is at most the number of vertices.
--- A walk of the graph for each pair was too slow: the givens @a ~ a2,
--- ..., a ~ a9@ of the tuple instances of @Control.Lens.At@ make a dense
--- graph.
-closeGraph :: KindContext -> [(TcType, TcType)] -> [(TcType, TcType, Coercion -> Coercion, TcType, TcType)] -> ProofGraph -> ProofGraph
-closeGraph context pairs projections graph =
-  case List.foldl' project (List.foldl' extend (False, graph) pairs) projections of
-    (False, _) -> graph
-    (True, graph') -> closeGraph context pairs projections graph'
+-- | Add the congruences of the pairs of vertices and the projections until
+-- no edge joins two components. A round compares each pair with the
+-- components at the start of the round. The edges that a round adds join
+-- two components, so the number of rounds is at most the number of
+-- vertices. A walk of the graph for each pair was too slow: the givens @a
+-- ~ a2, ..., a ~ a9@ of the tuple instances of @Control.Lens.At@ make a
+-- dense graph.
+--
+-- Each round tests each pair, and almost all tests fail. A shape of a
+-- large type is costly to make and to compare, as in the givens of
+-- @harpie@. Thus each vertex gets a number once, and a round first tests
+-- the numbers of the parts of a pair. Only a pair whose parts can be
+-- connected gets the full congruence test, which makes the proof.
+closeGraph :: KindContext -> [TcType] -> [(TcType, TcType, Coercion -> Coercion, TcType, TcType)] -> ProofGraph -> ProofGraph
+closeGraph context vertices projections = loop
   where
-    found = components graph
-    proof = connectedProof graph found
-    project (changed, current) (outerLeft, outerRight, select, left, right)
-      | connected found left right = (changed, current)
-      | otherwise = case proof outerLeft outerRight of
-          Nothing -> (changed, current)
-          Just outerProof -> (True, addProof left right (select outerProof) current)
-    extend (changed, current) (left, right)
-      | connected found left right = (changed, current)
-      | otherwise =
-          case congruence context proof left right of
-            Nothing -> (changed, current)
-            Just congruent -> (True, addProof left right congruent current)
+    numbers :: Map TypeShape Int
+    numbers = Map.fromList (zip (map typeShape vertices) [0 ..])
+    number ty = Map.lookup (typeShape ty) numbers
+    -- The parts of a vertex that a congruence proof needs connected: the
+    -- arguments of a constructor, and the function and the argument of an
+    -- application. These are the only ways 'congruence' can prove a pair.
+    -- A part without a number is not a vertex. The test then cannot rule
+    -- the pair out, and the full test decides.
+    numbered =
+      [ (ty, number ty, constructorPart ty, (\(function, argument) -> (number function, number argument)) <$> application ty)
+      | ty <- vertices
+      ]
+    constructorPart ty = case ty of
+      TcFunTy a b -> Just (Nothing, [number a, number b])
+      TcTyCon tyCon arguments -> Just (Just tyCon, map number arguments)
+      _ -> Nothing
+    constructorTest left right = case (left, right) of
+      (Just (Nothing, leftParts), Just (Nothing, rightParts)) -> Just (zip leftParts rightParts)
+      (Just (Just leftCon, leftParts), Just (Just rightCon, rightParts))
+        | leftCon == rightCon,
+          length leftParts == length rightParts ->
+            Just (zip leftParts rightParts)
+      _ -> Nothing
+    applicationTest leftConstructor rightConstructor left right = case (leftConstructor, rightConstructor, left, right) of
+      (Just (Nothing, _), Just (Nothing, _), _, _) -> Nothing
+      (_, _, Just (leftFunction, leftArgument), Just (rightFunction, rightArgument)) -> Just [(leftFunction, rightFunction), (leftArgument, rightArgument)]
+      _ -> Nothing
+    numberedProjections =
+      [ (projection, number left, number right, number outerLeft, number outerRight)
+      | projection@(outerLeft, outerRight, _, left, right) <- projections
+      ]
+    indexed = IntMap.fromList (zip [0 ..] numbered)
+    -- A pair can pass the test only when the two vertices have the same
+    -- signature: the same constructor and connected parts, or connected
+    -- functions and arguments. Thus a round groups the vertices by their
+    -- signatures, and tests only the pairs in a group. A vertex with a
+    -- part that has no number can pass the test with any vertex.
+    pairsOf rootId =
+      let partIds = traverse (fmap rootId)
+          constructorKey (_, _, constructorPart', _) = case constructorPart' of
+            Just (constructor, parts) -> Just ((\ids -> (fmap tyConKey constructor, ids)) <$> partIds parts)
+            Nothing -> Nothing
+          applicationKey (_, _, _, application') = case application' of
+            Just (function, argument) -> Just ((,) <$> fmap rootId function <*> fmap rootId argument)
+            Nothing -> Nothing
+          keyed = IntMap.toList indexed
+          wild = [index | (index, vertex) <- keyed, constructorKey vertex == Just Nothing || applicationKey vertex == Just Nothing]
+          groups key = Map.elems (Map.fromListWith (<>) [(found, [index]) | (index, vertex) <- keyed, Just (Just found) <- [key vertex]])
+          grouped =
+            [ (min a b, max a b)
+            | group <- groups constructorKey <> groups applicationKey,
+              a : rest <- List.tails group,
+              b <- rest
+            ]
+          withWild = [(min a b, max a b) | a <- wild, b <- IntMap.keys indexed, a /= b]
+       in [ (left, right, leftNumber, rightNumber, constructorTest leftConstructor rightConstructor, applicationTest leftConstructor rightConstructor leftApplication rightApplication)
+          | (a, b) <- Set.toAscList (Set.fromList (grouped <> withWild)),
+            let (left, leftNumber, leftConstructor, leftApplication) = indexed IntMap.! a
+                (right, rightNumber, rightConstructor, rightApplication) = indexed IntMap.! b
+          ]
+    loop graph =
+      case List.foldl' project (List.foldl' extend (False, graph) (pairsOf rootId)) numberedProjections of
+        (False, _) -> graph
+        (True, graph') -> loop graph'
+      where
+        found = components graph
+        roots :: IntMap.IntMap TypeShape
+        roots = IntMap.fromList [(index, root) | (shape, index) <- Map.toList numbers, Just (root, _) <- [Map.lookup shape found]]
+        -- Two numbered types are known to be connected when they have the
+        -- same root. A type that has no root is connected only to itself,
+        -- and gets a negative identifier of its own.
+        rootNumbers :: Map TypeShape Int
+        rootNumbers = Map.fromList (zip (IntMap.elems roots) [0 ..])
+        rootId index = maybe (-1 - index) (rootNumbers Map.!) (IntMap.lookup index roots)
+        -- Whether two numbered types can be connected. 'Nothing' is a type
+        -- without a number, which the full test decides.
+        maybeConnected (Just a, Just b) = knownConnected a b
+        maybeConnected _ = True
+        knownConnected a b = a == b || Just True == ((==) <$> IntMap.lookup a roots <*> IntMap.lookup b roots)
+        bothKnownConnected (Just a) (Just b) = knownConnected a b
+        bothKnownConnected _ _ = False
+        proof = connectedProof graph found
+        project (changed, current) ((outerLeft, outerRight, select, left, right), leftNumber, rightNumber, outerLeftNumber, outerRightNumber)
+          | bothKnownConnected leftNumber rightNumber || not (maybeConnected (outerLeftNumber, outerRightNumber)) = (changed, current)
+          | connected found left right = (changed, current)
+          | otherwise = case proof outerLeft outerRight of
+              Nothing -> (changed, current)
+              Just outerProof -> (True, addProof left right (select outerProof) current)
+        extend (changed, current) (left, right, leftNumber, rightNumber, constructorParts, applicationParts)
+          | bothKnownConnected leftNumber rightNumber = (changed, current)
+          | not (maybe False (all maybeConnected) constructorParts || maybe False (all maybeConnected) applicationParts) = (changed, current)
+          | connected found left right = (changed, current)
+          | otherwise =
+              case congruence context proof left right of
+                Nothing -> (changed, current)
+                Just congruent -> (True, addProof left right congruent current)
 
 -- | Congruence permits equality under a family as well as under a data type.
 -- This rule does not project equality out of a family application.

@@ -110,7 +110,7 @@ import Aihc.Parser.Syntax
     renderUnqualifiedName,
     unqualifiedNameText,
   )
-import Aihc.Resolve.Span (spanStartNameSpan)
+import Aihc.Resolve.Span (peelExportSpecSpan, spanStartNameSpan)
 import Aihc.Resolve.Types
 import Control.DeepSeq (NFData)
 import Data.List qualified as List
@@ -380,16 +380,26 @@ moduleDeclarationExports :: ModuleExports -> ModuleUnit -> Exports
 moduleDeclarationExports exports (ModuleUnit package extensions modu) =
   Exports (exportedScopeFor package exports extensions modu Nothing)
 
--- | One export item, its entities, and any complete module exports.
--- Module keys retain the source of an import alias.
+-- | One export item, its entities, any complete module exports, and its
+-- errors. Module keys retain the source of an import alias.
+--
+-- An item can select no entity and be valid: @module X@ can name an import
+-- that gives no names. Thus, read the errors, not the selection, to know
+-- whether the item is valid.
 data ResolvedExport = ResolvedExport
   { resolvedExportSpec :: ExportSpec,
     resolvedExportScope :: Exports,
-    resolvedExportModules :: [ModuleKey]
+    resolvedExportModules :: [ModuleKey],
+    -- | The errors of the item: a name that is not in scope or that is
+    -- ambiguous, and a @module X@ item that names no module in scope.
+    resolvedExportErrors :: [ResolveError]
   }
 
 -- | Resolve each explicit export item in source order.
 -- The caller must include the unit's exports and its dependency exports.
+--
+-- Give the final exports of the unit. The errors are only correct when the
+-- scopes of all the modules of the unit are complete.
 resolveExportList :: ModuleExports -> ModuleUnit -> Maybe [ResolvedExport]
 resolveExportList exports (ModuleUnit package extensions modu) =
   map resolve <$> moduleExports modu
@@ -397,7 +407,44 @@ resolveExportList exports (ModuleUnit package extensions modu) =
     select = exportedScopeFor package exports extensions modu
     resolve spec =
       let scope = select (Just [spec])
-       in ResolvedExport spec (Exports scope) (completeModules spec scope)
+       in ResolvedExport spec (Exports scope) (completeModules spec scope) (exportItemErrors spec)
+    -- The names of the module, unqualified and qualified by the name of the
+    -- module, and the imported names. Two different entities of one name
+    -- make a use of the name ambiguous.
+    (ownScope, imported) = ownAndImportedScopes package exports extensions modu
+    visibleScope = insertQualifiedModule (moduleKey modu) ownScope ownScope `combineScope` imported
+    moduleQualifiers =
+      Set.fromList
+        ( moduleKey modu
+            : [fromMaybe (importDeclModule imp) (importDeclAs imp) | imp <- moduleImports modu]
+              <> ["Prelude" | moduleImportsImplicitPrelude extensions modu]
+        )
+    exportItemErrors spec =
+      case peelExportSpecInner spec of
+        ExportModule _ qualifier
+          | qualifier `Set.member` moduleQualifiers -> []
+          | otherwise -> [resolveErrorAt (spanStartNameSpan itemSpan qualifier) (IdentifierNamed qualifier) ResolutionNamespaceModule "not imported"]
+        ExportVar _ _ name -> nameErrors ResolutionNamespaceTerm name
+        ExportAbs _ (Just namespace) name
+          | isTermNamespace namespace -> nameErrors ResolutionNamespaceTerm name
+        ExportAbs _ _ name -> nameErrors ResolutionNamespaceType name
+        ExportAll _ _ name -> nameErrors ResolutionNamespaceType name
+        ExportWith _ _ name _ -> nameErrors ResolutionNamespaceType name
+        ExportWithAll _ _ name _ _ -> nameErrors ResolutionNamespaceType name
+        ExportAnn _ _ -> []
+      where
+        itemSpan = peelExportSpecSpan spec
+        nameErrors namespace name =
+          let resolution =
+                case namespace of
+                  ResolutionNamespaceType -> resolveTypeName visibleScope name
+                  _ -> resolveTermName visibleScope name
+              rendered = maybe "" (<> ".") (nameQualifier name) <> nameText name
+           in case resolution of
+                Found _ -> []
+                NotFound message -> [resolveErrorAt (spanStartNameSpan itemSpan rendered) (IdentifierNamed rendered) namespace message]
+    peelExportSpecInner (ExportAnn _ inner) = peelExportSpecInner inner
+    peelExportSpecInner other = other
     completeModules (ExportAnn _ inner) scope = completeModules inner scope
     completeModules (ExportModule _ qualifier) scope =
       List.nub

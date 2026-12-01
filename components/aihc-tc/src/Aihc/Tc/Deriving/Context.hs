@@ -981,7 +981,7 @@ validateStockDataType plan dataType
     mechanism = "stock " <> T.unpack (tcDerivingClassName plan) <> " deriving"
     checksConstructorEvidence =
       tcDerivingStandalone plan
-        && stockClassMethodsOf (tcDerivingClassName plan) `elem` [Just StockEqMethods, Just StockOrdMethods, Just StockShowMethods, Just StockReadMethods, Just StockLiftMethods]
+        && stockClassMethodsOf (tcDerivingClassName plan) `elem` [Just StockEqMethods, Just StockOrdMethods, Just StockShowMethods, Just StockReadMethods, Just StockLiftMethods, Just StockDataMethods]
     checksExistentialEvidence =
       checksConstructorEvidence
         || ( tcDerivingStandalone plan

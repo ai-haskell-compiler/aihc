@@ -34,7 +34,6 @@ import Aihc.Cli.Install
     configMergeCheck,
     configurePackage,
     excerptSourceLoader,
-    instanceFacts,
     interfaceInstanceProviders,
     moduleTypeInterface,
     packagePrimIdentity,
@@ -73,19 +72,22 @@ import Aihc.Resolve
     ResolveError,
     ResolveFailure (..),
     ResolvedModule (..),
-    ResolvedUnit (..),
+    ResolvedUnit,
     filterModuleExports,
     prepareUnit,
     preparedOwnExports,
     preparedVisibleExports,
     resolvePreparedUnit,
+    resolvedModules,
   )
 import Aihc.Tc
   ( MergeCheck (..),
     TcDiagnostic (..),
     TcInterface,
     TcSeverity (..),
+    emptyTcInterface,
     mergeTcInterfaces,
+    tcInterfaceInstanceFacts,
     tcModuleDiagnostics,
     typecheckModuleSccWithInterface,
   )
@@ -159,7 +161,7 @@ instance Monoid PhaseTimes where
 data ResolvedSourceUnit = ResolvedSourceUnit
   { resolvedUnit :: !SourceUnit,
     resolvedUnitExports :: !ModuleExports,
-    resolvedUnitResult :: !ResolvedUnit,
+    resolvedUnitResult :: !(Either ResolveFailure ResolvedUnit),
     resolvedUnitErrors :: ![ResolveError]
   }
 
@@ -383,14 +385,12 @@ resolveUnits jobs resolvePackage dependencyExports units = do
           let prepared = prepareUnit availableExports packageModules
               exports = preparedOwnExports prepared
               builtinScope = builtinFunctionScope resolvePackage (preparedVisibleExports prepared)
-              (result, errors) =
-                case resolvePreparedUnit builtinScope prepared of
-                  Right resolvedUnit' -> (resolvedUnit', [])
-                  Left failure -> (ResolvedUnit (failureModules failure), failureErrors failure)
+              result = resolvePreparedUnit builtinScope prepared
+              errors = either failureErrors (const []) result
           -- The resolver annotates lazily: the exports alone would leave
           -- the bodies to the type checker's clock.
           _ <- evaluate (force exports)
-          _ <- evaluate (rnf (map resolvedModuleSyntax (resolvedModules result)))
+          _ <- evaluate (rnf (map resolvedModuleSyntax (either failureModules resolvedModules result)))
           _ <- evaluate (length errors)
           atomically (putTMVar (unitResult results unit) ResolvedSourceUnit {resolvedUnit = unit, resolvedUnitExports = exports, resolvedUnitResult = result, resolvedUnitErrors = errors})
   _ <- runTaskGraph jobs (map task units)
@@ -433,12 +433,17 @@ typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependenc
                     mergeTcInterfaces
                       mergeCheck
                       (importedInstanceInterface : [interface | name <- dependencyNames, Just interface <- [Map.lookup name availableTypes]])
+                  -- The frontend stops after name resolution when a unit
+                  -- failed. Thus, the failure case checks no module.
                   (checkedModules, newInterface) =
-                    typecheckModuleSccWithInterface (primTcConfig primIdentity) importedTypes (resolvedModules (resolvedUnitResult resolvedOne))
+                    either
+                      (const ([], emptyTcInterface))
+                      (typecheckModuleSccWithInterface (primTcConfig primIdentity) importedTypes)
+                      (resolvedUnitResult resolvedOne)
                   checkedInterface = shareTcInterface newInterface
                   diagnostics = [(unitLabel unit, diagnostic) | diagnostic <- concatMap tcModuleDiagnostics checkedModules]
                   completeInterface = mergeTcInterfaces mergeCheck [importedTypes, checkedInterface]
-                  ownFacts = addReferencedFacts (typeLiteralKindTyCons kinds) supportTerms completeInterface (instanceFacts checkedInterface)
+                  ownFacts = addReferencedFacts (typeLiteralKindTyCons kinds) supportTerms completeInterface (tcInterfaceInstanceFacts checkedInterface)
                   unitTypes = map (moduleTypeInterface kinds supportTerms (resolvedUnitExports resolvedOne) resolvePackage completeInterface) sources
                   checked =
                     CheckedUnit

@@ -57,7 +57,6 @@ module Aihc.Cli.Install
     configMergeCheck,
     configurePackage,
     excerptSourceLoader,
-    instanceFacts,
     interfaceInstanceProviders,
     moduleTypeInterface,
     packagePrimIdentity,
@@ -153,7 +152,7 @@ import Aihc.Fc.Imports (declTopReferences)
 import Aihc.Grin qualified as Grin
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
-import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
+import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName)
 import Aihc.Hackage.Source (HackageSource)
@@ -219,7 +218,7 @@ import Aihc.Resolve
     ResolveError (..),
     ResolveFailure (..),
     ResolvedModule (..),
-    ResolvedUnit (..),
+    ResolvedUnit,
     builtins,
     exportedTerms,
     exportedTypes,
@@ -233,6 +232,7 @@ import Aihc.Resolve
     prepareUnitWithAliases,
     preparedBuiltins,
     preparedOwnExports,
+    resolvedModules,
   )
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
@@ -259,9 +259,12 @@ import Aihc.Tc
     factEnvInterface,
     mergeTcInterfaces,
     mkTcKinds,
+    partitionTcInterfaceByModule,
     renderFunDepNames,
     renderPred,
     renderTcType,
+    tcInterfaceInstanceFacts,
+    tcInterfaceWithoutInstanceFacts,
     tcModuleBindings,
     tcModuleDiagnostics,
     tyConKey,
@@ -270,7 +273,7 @@ import Aihc.Tc
   )
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
-import Aihc.Tc.Types (TcAxiomKey (..), TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
@@ -289,7 +292,6 @@ import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isDigit)
 import Data.Data (Data, gmapQ)
-import Data.Either (fromRight)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, isSuffixOf, nub, partition, sortOn)
@@ -448,9 +450,11 @@ instance NFData FcModule where
 
 -- | What the type-check task of a unit checks: the modules as the resolve
 -- task resolved them, or the parsed modules when the resolve artifacts were
--- reused and the unit has to be resolved again before it can be checked.
+-- reused and the unit has to be resolved again before it can be checked. A
+-- unit whose resolution failed is not checked.
 data TypeInput
   = TypeInputResolved ResolvedUnit
+  | TypeInputUnresolved ResolveFailure
   | TypeInputParsed [ModuleUnit]
 
 -- | The System FC of a unit, as the backend task takes it from the
@@ -1005,6 +1009,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestHackage = hackage,
         requestPlatform = platform,
         requestConstraints = concat constraints,
+        requestPins = planPins options,
         requestLockFile = if planUseLock options then (</> lockFileName) <$> lockDirectory else Nothing,
         requestLockMode = lockMode,
         requestPkgConfigModules = pkgConfigModules,
@@ -1449,6 +1454,7 @@ prepareExecutable shared graph slot = do
         moduleBuildDependencies = mapM slotDependency closure,
         moduleBuildQuoteLibrary = quoteLibraryOf closure closure,
         moduleBuildPlanConstraints = planConstraintsOf closure,
+        moduleBuildPlanPins = planPinsOf closure,
         moduleBuildPartitioned = const (pure ()),
         moduleBuildFinished = finished
       }
@@ -1543,6 +1549,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildDependencies = mapM slotDependency (slotDependencies slot),
       moduleBuildQuoteLibrary = quoteLibraryOf (slotDependencies slot) (slotClosure slot),
       moduleBuildPlanConstraints = planConstraintsOf (slotClosure slot),
+      moduleBuildPlanPins = planPinsOf (slotClosure slot),
       moduleBuildPartitioned = atomically . putTMVar (slotUnits slot),
       moduleBuildFinished = \compiled -> do
         built <- finishPackageBuild config build compiled
@@ -1572,6 +1579,15 @@ planConstraintsOf slots =
       planOrigin plan == PlanHackage,
       let name = unPackageName (planName plan)
     ]
+
+-- | The Hackage releases of the slots at their cabal file revisions.
+planPinsOf :: [PackageSlot] -> [(Text, [Int], Int)]
+planPinsOf slots =
+  [ (T.pack (unPackageName (planName plan)), versionToList (Cabal.packageVersion (planDescription plan)), revision)
+  | plan <- map slotPlan slots,
+    planOrigin plan == PlanHackage,
+    Just revision <- [planRevision plan]
+  ]
 
 -- | A package of the graph as the partition task of a module build above
 -- it sees it, once the package is partitioned.
@@ -2141,6 +2157,9 @@ data ModuleBuild = ModuleBuild
     -- | The version and the flags of each package below the package in the
     -- plan, as plan constraints. See 'planConstraintsOf'.
     moduleBuildPlanConstraints :: ![String],
+    -- | The Hackage releases below the package in the plan at their cabal
+    -- file revisions. See 'planPinsOf'.
+    moduleBuildPlanPins :: ![(Text, [Int], Int)],
     -- | Takes the unit of each compiled module, before the partition task ends.
     moduleBuildPartitioned :: !(Map.Map Text UnitRuntime -> IO ()),
     moduleBuildFinished :: !(CompiledPackageModules -> IO ())
@@ -2221,6 +2240,7 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestPackageRoot = moduleBuildPackageRoot build,
                       spliceRequestDependencies = packageFileDependencies (packageFile file),
                       spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
+                      spliceRequestPlanPins = moduleBuildPlanPins build,
                       spliceRequestExtensions = HackageCabal.fileInfoExtensions file,
                       spliceRequestLanguage = HackageCabal.fileInfoLanguage file,
                       spliceRequestPragmas = Syntax.moduleLanguagePragmas modu,
@@ -3281,10 +3301,8 @@ runResolveUnit context runtimes runtime = do
     Nothing -> do
       let prepared = prepareInstallUnit context availableExports packageModules
           unitExports = preparedOwnExports prepared
-          (resolved, errors) =
-            case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
-              Right resolvedUnit' -> (resolvedUnit', [])
-              Left failure -> (ResolvedUnit (failureModules failure), failureErrors failure)
+          outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
+          errors = either failureErrors (const []) outcome
           success = parseSuccess && dependenciesSucceeded && null errors
       scopeHashes <-
         if success
@@ -3301,7 +3319,7 @@ runResolveUnit context runtimes runtime = do
               resolveUnitErrors = errors,
               resolveUnitSuccess = success
             },
-          TypeInputResolved resolved
+          either TypeInputUnresolved TypeInputResolved outcome
         )
   atomically $ do
     putTMVar (runtimeResolveResult runtime) result
@@ -3479,7 +3497,7 @@ expandUnitSplices context runtimes unit availableExports sources modules =
        in case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))
             Right resolved ->
-              let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes (resolvedModules resolved)
+              let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes resolved
                   errors = [("", diagnostic) | modu' <- checked, diagnostic <- tcModuleDiagnostics modu', diagSeverity diagnostic == TcError]
                in if null errors
                     then Right interface
@@ -3562,7 +3580,8 @@ exactTypedFacts provider keys =
 typeInputExactNames :: TypeInput -> [GlobalName]
 typeInputExactNames typeInput =
   case typeInput of
-    TypeInputResolved (ResolvedUnit modules) -> concatMap (resolvedExactNames . resolvedModuleSyntax) modules
+    TypeInputResolved resolved -> concatMap (resolvedExactNames . resolvedModuleSyntax) (resolvedModules resolved)
+    TypeInputUnresolved failure -> concatMap (resolvedExactNames . resolvedModuleSyntax) (failureModules failure)
     TypeInputParsed modules -> concatMap (parsedExactNames . moduleUnitAst) modules
 
 -- | The names that the exact marks of a parsed syntax tree give, in
@@ -3756,17 +3775,21 @@ runTypeUnit context runtimes runtime = do
       checkUnit = do
         let resolved =
               case typeInput of
-                TypeInputResolved result -> result
+                TypeInputResolved result -> Right result
+                TypeInputUnresolved failure -> Left failure
                 TypeInputParsed packageModules ->
                   let prepared = prepareInstallUnit context availableExports packageModules
                    in -- The unit resolved when its artifacts were written, and the
                       -- same inputs resolve the same way.
-                      fromRight (ResolvedUnit []) (resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared)
+                      resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
+            -- A unit whose resolution failed does not get here: the task
+            -- skips the check when resolve success is false. Thus, the
+            -- failure case checks no module.
             checked =
-              typecheckModuleSccWithFacts
-                (primTcConfig primIdentity)
-                importedFacts
-                (resolvedModules resolved)
+              either
+                (const ([], emptyTcInterface))
+                (typecheckModuleSccWithFacts (primTcConfig primIdentity) importedFacts)
+                resolved
             checkedDiagnostics = concatMap tcModuleDiagnostics (fst checked)
         _ <- evaluate (length checkedDiagnostics)
         pure (checked, checkedDiagnostics)
@@ -3844,12 +3867,12 @@ runTypeUnit context runtimes runtime = do
             Fc.DesugarFacts
               { Fc.desugarFactsLocal = indexOf checkedInterface,
                 Fc.desugarFactsModules = LazyMap.map moduleFactsIndex importedModules,
-                Fc.desugarFactsExtra = indexOf (withoutInstanceFacts importedInstanceInterface)
+                Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
               }
-          (ownInterfaces, foreignFacts) = splitUnitInterface (packageId resolvePackage) unitNames checkedInterface
+          (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
           -- The instances go to each unit above this one, and so do the
           -- facts that have no module of the unit as their origin.
-          ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [instanceFacts checkedInterface, foreignFacts]
+          ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts checkedInterface, foreignFacts]
           unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
@@ -4136,75 +4159,6 @@ unitBackendPaths config unit = concatMap paths (sourceUnitSources unit)
             <> [outputLirPath (output source) | keepsLirText config]
             <> [outputNativePath (output source) | compileKeepNative config, not (keepNativeIsKeepLir config)]
     output source = moduleOutputPaths "" (compileTarget config) (sourceName source)
-
--- | The facts of a unit by the module that declares them, and the facts
--- that no module of the unit declares. The type checker registers such a
--- fact for a type constructor of a different module, for example a tuple.
--- Each module also keeps these facts, so its artifact is complete.
-splitUnitInterface :: PackageId -> [Text] -> TcInterface -> (Map.Map Text TcInterface, TcInterface)
-splitUnitInterface package unitNames interface =
-  (Map.fromList [(name, moduleFacts name) | name <- unitNames], foreignFacts)
-  where
-    termOrigin key = case key of
-      EntityGlobal global -> globalOrigin global
-      _ -> Nothing
-    globalOrigin global
-      | globalNamePackage global == package = Just (globalNameModule global)
-      | otherwise = Nothing
-    axiomOrigin key
-      | axiomKeyPackage key == package = Just (axiomKeyModule key)
-      | otherwise = Nothing
-    instanceOrigin ((instancePackage, instanceModule), _)
-      | instancePackage == packageIdText package = Just instanceModule
-      | otherwise = Nothing
-    foreign' :: (key -> Maybe Text) -> key -> value -> Bool
-    foreign' origin key _ = maybe True (`notElem` unitNames) (origin key)
-    foreignFacts =
-      emptyTcInterface
-        { tcInterfaceTermMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceTermMap interface),
-          tcInterfaceTyConMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceTyConMap interface),
-          tcInterfaceDataTypeMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceDataTypeMap interface),
-          tcInterfaceClassMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceClassMap interface),
-          tcInterfacePatSynMap = Map.filterWithKey (foreign' termOrigin) (tcInterfacePatSynMap interface),
-          tcInterfaceForeignImportMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceForeignImportMap interface),
-          tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
-        }
-    moduleFacts name
-      -- Most units have one module, and then no filter is necessary for
-      -- the facts with that module as their origin.
-      | [_] <- unitNames = interface
-      | otherwise =
-          let own :: (key -> Maybe Text) -> key -> value -> Bool
-              own origin key _ = maybe True (== name) (origin key)
-           in interface
-                { tcInterfaceTermMap = Map.filterWithKey (own termOrigin) (tcInterfaceTermMap interface),
-                  tcInterfaceTyConMap = Map.filterWithKey (own globalOrigin) (tcInterfaceTyConMap interface),
-                  tcInterfaceDataTypeMap = Map.filterWithKey (own globalOrigin) (tcInterfaceDataTypeMap interface),
-                  tcInterfaceClassMap = Map.filterWithKey (own globalOrigin) (tcInterfaceClassMap interface),
-                  tcInterfaceInstanceMap = Map.filterWithKey (own instanceOrigin) (tcInterfaceInstanceMap interface),
-                  tcInterfaceDataFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceDataFamilyInstanceMap interface),
-                  tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
-                  tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
-                  tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface)
-                }
-
--- | An interface without its instances and its family instances.
-withoutInstanceFacts :: TcInterface -> TcInterface
-withoutInstanceFacts interface =
-  interface
-    { tcInterfaceInstanceMap = Map.empty,
-      tcInterfaceDataFamilyInstanceMap = Map.empty,
-      tcInterfaceTypeFamilyInstanceMap = Map.empty
-    }
-
-instanceFacts :: TcInterface -> TcInterface
-instanceFacts interface =
-  emptyTcInterface
-    { tcInterfaceInstanceMap = tcInterfaceInstanceMap interface,
-      tcInterfaceDataFamilyInstanceMap = tcInterfaceDataFamilyInstanceMap interface,
-      tcInterfaceTypeFamilyInstanceMap = tcInterfaceTypeFamilyInstanceMap interface,
-      tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
-    }
 
 -- | The instance facts of a dependency, which already carries everything
 -- its own modules refer to, so it needs no extra roots.

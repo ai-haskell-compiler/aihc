@@ -27,7 +27,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
-import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit)
+import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -329,9 +329,8 @@ renderFcCase tc =
           let prepared = prepareUnit (supportScopes primitiveSupport) (fixtureModules modules)
               fixtureExports = preparedOwnExports prepared
            in case resolvePreparedUnit (fixtureBuiltinScope prepared) prepared of
-                Right ResolvedUnit {resolvedModules} ->
-                  let fixtureAsts = resolvedModules
-                      primitiveInterface = supportTcInterface primitiveSupport
+                Right fixtureAsts ->
+                  let primitiveInterface = supportTcInterface primitiveSupport
                       (fixtureTcResults, tcInterface) = typecheckModulesWithInterface (primTcConfig (PackageId "aihc-prim")) primitiveInterface fixtureAsts
                    in if all tcModuleSuccess fixtureTcResults
                         then do
@@ -437,9 +436,8 @@ preparePrimitiveSupport primitiveModules =
           exports = preparedOwnExports prepared
           builtinScope = preparedBuiltins primitivePackage ["GHC.Prim", "GHC.Types"] prepared
        in case resolvePreparedUnit builtinScope prepared of
-            Right ResolvedUnit {resolvedModules} ->
-              let primitiveAsts = resolvedModules
-                  (primitiveTcResults, tcInterface) = typecheckModuleSccWithInterface (primTcConfig (PackageId "aihc-prim")) emptyTcInterface primitiveAsts
+            Right primitiveAsts ->
+              let (primitiveTcResults, tcInterface) = typecheckModuleSccWithInterface (primTcConfig (PackageId "aihc-prim")) emptyTcInterface primitiveAsts
                in if all tcModuleSuccess primitiveTcResults
                     then
                       let primitiveBindings = concatMap (tcModuleBindings fixtureWiring) primitiveTcResults
@@ -455,7 +453,7 @@ preparePrimitiveSupport primitiveModules =
                                     supportTcInterface = tcInterface
                                   }
                             else Left (unlines (concatMap dsErrors primitiveResults))
-                    else Left ("typecheck error: " <> unlines [show (R.moduleName ast) <> ": " <> show diagnostic | (ast, result) <- zip (map resolvedModuleSyntax primitiveAsts) primitiveTcResults, diagnostic <- tcModuleDiagnostics result])
+                    else Left ("typecheck error: " <> unlines [show (R.moduleName ast) <> ": " <> show diagnostic | (ast, result) <- zip (map resolvedModuleSyntax (resolvedModules primitiveAsts)) primitiveTcResults, diagnostic <- tcModuleDiagnostics result])
             Left failure -> Left ("resolve error: " <> show (failureErrors failure))
 
 -- | A fixture module as the pipeline takes it: a fixture has no cabal file,

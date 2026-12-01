@@ -1004,6 +1004,7 @@ test_plansLocalPackages =
               requestHackage = Just (hackageSourceFor queries),
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPins = Map.empty,
               requestLockFile = Just lockFile,
               requestLockMode = mode,
               requestPkgConfigModules = Nothing,
@@ -1079,6 +1080,7 @@ test_packageLockFixtures =
                 requestHackage = Just (hackageSourceFor queries),
                 requestPlatform = (Linux, X86_64),
                 requestConstraints = [],
+                requestPins = Map.empty,
                 requestLockFile = case root of
                   RootLocal _ -> Just lockFile
                   RootHackage _ _ -> Nothing,
@@ -1109,7 +1111,20 @@ test_packageLockFixtures =
       -- A new handle has no answers in memory, so it reads the cache.
       removeFile (queryDirectory </> "versions" </> "dep.json")
       freshQueries <- newHackageQueries offlineQueries
-      _ <- planPackages localRequest {requestLockMode = LockLocked, requestHackage = Just (hackageSourceFor freshQueries)}
+      locked <- planPackages localRequest {requestLockMode = LockLocked, requestHackage = Just (hackageSourceFor freshQueries)}
+      -- A pinned release also needs no version list, with no lock file.
+      -- The Template Haskell build plans with pins and with no lock.
+      revision <- case Map.lookup (mkPackageName "dep") (plannedPlans locked) >>= planRevision of
+        Just found -> pure found
+        Nothing -> assertFailure "the locked plan must take dep from Hackage at a revision"
+      pinnedQueries <- newHackageQueries offlineQueries
+      _ <-
+        planPackages
+          localRequest
+            { requestLockFile = Nothing,
+              requestPins = Map.singleton (mkPackageName "dep") (version "1.0", revision),
+              requestHackage = Just (hackageSourceFor pinnedQueries)
+            }
       -- Without Hackage, dep has no source. The plan must fail and name
       -- dep and the package that needs it, also when the lock has dep.
       withoutHackage <- try (planPackages localRequest {requestHackage = Nothing})
@@ -1165,6 +1180,7 @@ checkHackageBootLibraryVersion directory queries = do
           requestHackage = Just (hackageSourceFor queries),
           requestPlatform = (Linux, X86_64),
           requestConstraints = [],
+          requestPins = Map.empty,
           requestLockFile = Nothing,
           requestLockMode = LockNormal,
           requestPkgConfigModules = Nothing,
@@ -1269,6 +1285,7 @@ test_plansProject =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
               requestPkgConfigModules = Nothing,
@@ -1356,6 +1373,7 @@ test_plansWholeProjectDependency =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
               requestPkgConfigModules = Nothing,
@@ -1397,6 +1415,7 @@ writeWholeProjectFixture directory = do
         requestHackage = Nothing,
         requestPlatform = (Linux, X86_64),
         requestConstraints = [],
+        requestPins = Map.empty,
         requestLockFile = Nothing,
         requestLockMode = LockNormal,
         requestPkgConfigModules = Nothing,

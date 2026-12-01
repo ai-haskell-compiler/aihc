@@ -42,11 +42,11 @@ import Aihc.Resolve
     ResolveFailure (..),
     Resolved (..),
     ResolvedModule (..),
-    ResolvedUnit (..),
     displayIdentifier,
     prepareUnit,
     preparedBuiltins,
     resolvePreparedUnit,
+    resolvedModules,
     unnamedPackage,
   )
 import qualified Aihc.Resolve.Syntax as R

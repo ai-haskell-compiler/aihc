@@ -28,12 +28,13 @@ import Aihc.Resolve
     PreparedUnit,
     ResolveFailure,
     ResolvedModule (..),
-    ResolvedUnit (..),
+    ResolvedUnit,
     mapPreparedModules,
     moduleTopLevelName,
     preparedModules,
     resolvePreparedUnit,
     resolveSpliceBodies,
+    resolvedModules,
     spliceBodyImports,
   )
 import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..))
@@ -128,11 +129,11 @@ withBody splice body =
 resolveUnitQuotes :: Maybe (Text, Text) -> Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
 resolveUnitQuotes quotePackage builtinScope parsed =
   case resolvePreparedUnit builtinScope prepared of
-    Right (ResolvedUnit resolved)
+    Right resolvedUnit
       | any (hasQuoteImports . moduleUnitAst) modules ->
           -- The modules of a unit have different keys, thus the key finds
           -- the resolved syntax of each module.
-          let desugared = Map.fromList [(unitKey unit, modu) | (unit, modu) <- zip modules resolved]
+          let desugared = Map.fromList [(unitKey unit, modu) | (unit, modu) <- zip modules (resolvedModules resolvedUnit)]
               desugar unit =
                 case Map.lookup (unitKey unit) desugared of
                   Just modu -> unit {moduleUnitAst = renamed (desugarModuleQuotes (moduleUnitAst unit) (resolvedModuleSyntax modu))}

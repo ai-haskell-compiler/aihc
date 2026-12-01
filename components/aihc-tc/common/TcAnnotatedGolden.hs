@@ -37,7 +37,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig)
-import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit)
+import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -332,8 +332,8 @@ resolveAndCheckTcAnnotatedCase tc =
                 | otherwise = primitiveSupport
               prepared = prepareUnit (supportScopes support) (fixtureUnits modules)
            in case resolvePreparedUnit (fixtureBuiltinScope prepared) prepared of
-                Right ResolvedUnit {resolvedModules} ->
-                  (,) resolvedModules <$> typecheckModuleGraph (fixtureTcConfig tc) (supportTcInterface support) resolvedModules
+                Right resolvedUnit ->
+                  (,) (resolvedModules resolvedUnit) <$> typecheckModuleGraph (fixtureTcConfig tc) (supportTcInterface support) resolvedUnit
                 Left failure ->
                   Left ("resolve error: " <> show (failureErrors failure))
   where
@@ -358,11 +358,12 @@ data ModuleNode = ModuleNode
     nodeDependencies :: ![Int]
   }
 
-typecheckModuleGraph :: TcConfig -> TcInterface -> [ResolvedModule] -> Either String [TcSyntax.Module]
-typecheckModuleGraph config baseInterface units = do
+typecheckModuleGraph :: TcConfig -> TcInterface -> ResolvedUnit -> Either String [TcSyntax.Module]
+typecheckModuleGraph config baseInterface resolvedUnit = do
   (checkedModules, _) <- foldl' checkComponent (Right (Map.empty, Map.empty)) components
   traverse (lookupCheckedModule checkedModules) [0 .. length units - 1]
   where
+    units = resolvedModules resolvedUnit
     modules = map resolvedModuleSyntax units
     moduleIndices =
       Map.fromList
@@ -388,7 +389,7 @@ typecheckModuleGraph config baseInterface units = do
       dependencyInterfaces <- traverse (lookupDependencyInterface interfacesByIndex) dependencyIndices
       let importedInterface = mergeTcInterfaces CheckMergedFacts (baseInterface : dependencyInterfaces)
           (checked, checkedInterface) =
-            typecheckModuleSccWithInterface config importedInterface (map nodeModule componentNodes)
+            typecheckModuleSccWithInterface config importedInterface (selectResolvedModules (map (resolvedModuleKey . nodeModule) componentNodes) resolvedUnit)
           checkedByIndex' = foldl' (\acc (node, modu) -> Map.insert (nodeIndex node) modu acc) checkedByIndex (zip componentNodes checked)
           interfacesByIndex' = foldl' (\acc node -> Map.insert (nodeIndex node) checkedInterface acc) interfacesByIndex componentNodes
       pure (checkedByIndex', interfacesByIndex')
@@ -417,8 +418,8 @@ preparePrimitiveSupport primitiveModules =
           exports = preparedOwnExports prepared
           builtinScope = preparedBuiltins primitivePackage ["GHC.Prim", "GHC.Types"] prepared
        in case resolvePreparedUnit builtinScope prepared of
-            Right ResolvedUnit {resolvedModules} ->
-              let (primitiveTcResults, tcInterface) = typecheckModuleSccWithInterface testTcConfig emptyTcInterface resolvedModules
+            Right resolvedUnit ->
+              let (primitiveTcResults, tcInterface) = typecheckModuleSccWithInterface testTcConfig emptyTcInterface resolvedUnit
                in if all tcModuleSuccess primitiveTcResults
                     then
                       Right

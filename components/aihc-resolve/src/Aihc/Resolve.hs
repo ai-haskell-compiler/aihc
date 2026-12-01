@@ -12,7 +12,10 @@ module Aihc.Resolve
     preparedBuiltins,
     mapPreparedModules,
     resolvePreparedUnit,
-    ResolvedUnit (..),
+    ResolvedUnit,
+    resolvedModules,
+    selectResolvedModules,
+    resolvedModuleKey,
     ResolvedModule (..),
     ResolveFailure (..),
     ResolveError (..),
@@ -175,6 +178,20 @@ resolvePreparedUnit :: Builtins -> PreparedUnit -> Either ResolveFailure Resolve
 resolvePreparedUnit builtinScope prepared =
   resolveUnit builtinScope (preparedVisibleExports prepared) (preparedModules prepared)
 
+-- | The key of a resolved module: its package and its name.
+resolvedModuleKey :: ResolvedModule -> ModuleKey
+resolvedModuleKey modu =
+  ModuleKey (resolvedModulePackage modu) (fromMaybe "Main" (R.moduleName (resolvedModuleSyntax modu)))
+
+-- | The modules of a resolved unit that have the given keys, in the order of
+-- the keys. A key with no module adds nothing. A part of a resolved unit is
+-- also resolved, thus a type check can take one component of a unit.
+selectResolvedModules :: [ModuleKey] -> ResolvedUnit -> ResolvedUnit
+selectResolvedModules keys unit =
+  ResolvedUnit (mapMaybe (`Map.lookup` byKey) keys)
+  where
+    byKey = Map.fromList [(resolvedModuleKey modu, modu) | modu <- resolvedModules unit]
+
 -- | The resolution of 'resolvePreparedUnit', with the exports given
 -- separately.
 resolveUnit :: Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
@@ -293,20 +310,22 @@ resolveModule builtinScope package exports extensions nextLocal modu =
         | visibleScope <- scope : Map.elems (scopeQualifiedModules scope),
           EntityGlobal global <- Map.elems (scopeTerms visibleScope)
         ]
+      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu)
+      exportErrors = maybe [] (concatMap resolvedExportErrors) resolvedExports
    in ( nextLocal',
-        ( importErrors <> declErrors,
+        ( importErrors <> declErrors <> exportErrors,
           visibleTerms,
-          resolveModuleHeadMembers package exports extensions modu (resolvedModuleTree modu imports' decls')
+          resolveModuleHeadMembers resolvedExports (resolvedModuleTree modu imports' decls')
         )
       )
 
 -- | Give the term entity to each member that an export item bundles. The
 -- type checker must know which entity @T (P)@ names, because an import
--- can give a different entity with the same name. Other export names stay
--- unresolved.
-resolveModuleHeadMembers :: Package -> ModuleExports -> [Extension] -> Module -> R.Module -> R.Module
-resolveModuleHeadMembers package exports extensions modu resolvedModule =
-  case (R.moduleHead resolvedModule, resolveExportList exports (ModuleUnit package extensions modu)) of
+-- can give a different entity with the same name. The name of an item
+-- with an error gets that error. Other export names stay unresolved.
+resolveModuleHeadMembers :: Maybe [ResolvedExport] -> R.Module -> R.Module
+resolveModuleHeadMembers resolvedExportList resolvedModule =
+  case (R.moduleHead resolvedModule, resolvedExportList) of
     (Just head', Just resolvedExports)
       | Just specs <- R.moduleHeadExports head',
         length specs == length resolvedExports ->
@@ -316,9 +335,16 @@ resolveModuleHeadMembers package exports extensions modu resolvedModule =
     annotateSpec resolvedExport spec =
       case spec of
         R.ExportAnn ann inner -> R.ExportAnn ann (annotateSpec resolvedExport inner)
-        R.ExportWith pragma namespace name members -> R.ExportWith pragma namespace name (map (annotateMember resolvedExport) members)
-        R.ExportWithAll pragma namespace name index members -> R.ExportWithAll pragma namespace name index (map (annotateMember resolvedExport) members)
-        _ -> spec
+        R.ExportVar pragma namespace name -> R.ExportVar pragma namespace (withError resolvedExport name)
+        R.ExportAbs pragma namespace name -> R.ExportAbs pragma namespace (withError resolvedExport name)
+        R.ExportAll pragma namespace name -> R.ExportAll pragma namespace (withError resolvedExport name)
+        R.ExportWith pragma namespace name members -> R.ExportWith pragma namespace (withError resolvedExport name) (map (annotateMember resolvedExport) members)
+        R.ExportWithAll pragma namespace name index members -> R.ExportWithAll pragma namespace (withError resolvedExport name) index (map (annotateMember resolvedExport) members)
+        R.ExportModule {} -> spec
+    withError resolvedExport name =
+      case resolvedExportErrors resolvedExport of
+        resolveError : _ -> name {R.nameResolution = Just (ResolutionError resolveError)}
+        [] -> name
     annotateMember resolvedExport member
       | R.ieBundledMemberNamespace member == Just R.IEBundledNamespaceType = member
       | otherwise =
