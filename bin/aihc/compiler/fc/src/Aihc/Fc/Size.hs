@@ -19,6 +19,7 @@ module Aihc.Fc.Size
     isStrictBinder,
     isLiftedBinder,
     isLiftedType,
+    isLiftedRepresentation,
   )
 where
 
