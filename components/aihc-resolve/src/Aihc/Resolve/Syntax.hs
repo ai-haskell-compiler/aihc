@@ -1352,8 +1352,8 @@ data Expr
     EString (Maybe Name) Text Text
   | -- | @"hello"#@. The name is the type @Addr#@.
     EStringHash Name Text Text
-  | -- | @#name@
-    EOverloadedLabel Text Text
+  | -- | @#name@ under @OverloadedLabels@. The name is @fromLabel@.
+    EOverloadedLabel Name Text Text
   | -- | @[qq| body |]@
     EQuasiQuote Text Text
   | -- | @if c then t else e@. Under @RebindableSyntax@, the name is

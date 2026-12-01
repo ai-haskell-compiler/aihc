@@ -227,7 +227,7 @@ fixtureLanguageEdition :: LanguageEdition
 fixtureLanguageEdition = Haskell2010Edition
 
 builtinModuleNames :: [Text]
-builtinModuleNames = ["GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types"]
+builtinModuleNames = ["GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types"]
 
 listSupportModule :: Text
 listSupportModule =
@@ -367,6 +367,7 @@ exprSyntax expr =
     R.EIf method condition thenExpr elseExpr -> (results (maybeToList method), R.EIf (unresolved <$> method) condition thenExpr elseExpr)
     R.ENegate method inner -> (results [method], R.ENegate (unresolved method) inner)
     R.EArithSeq method sequence' -> (results (maybeToList method), R.EArithSeq (unresolved <$> method) sequence')
+    R.EOverloadedLabel method label text -> (results [method], R.EOverloadedLabel (unresolved method) label text)
     R.EGetField method record field -> (results [method], R.EGetField (unresolved method) record field)
     R.EGetFieldProjection method fields -> (results [method], R.EGetFieldProjection (unresolved method) fields)
     -- The conversion of an overloaded list goes before the list syntax.

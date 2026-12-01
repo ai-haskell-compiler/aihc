@@ -129,6 +129,9 @@ inferExprAt ambient expr = case expr of
   EStatic _ method inner
     | Just resolution <- syntaxResolution method ->
         inferStatic (resolutionSpan resolution <|> ambient) method resolution inner
+  EOverloadedLabel _ method label text
+    | Just resolution <- syntaxResolution method ->
+        inferOverloadedLabel (resolutionSpan resolution <|> ambient) method resolution label text
   EGetField _ method record field
     | Just resolution <- syntaxResolution method ->
         inferGetField (resolutionSpan resolution <|> ambient) method resolution record field
@@ -2055,36 +2058,61 @@ inferGetFieldProjection sp method resolution fields = do
 inferFieldSelection :: Maybe SourceSpan -> Resolved -> TcType -> Name -> TcM (Name, TcType, [Ct])
 inferFieldSelection ambient resolution recordTy field = do
   let sp = sourceSpanFromAnns (nameAnns field) <|> ambient
-      label = TcTyLit (TyLitSymbol (nameText field))
-  mBinder <- lookupResolvedTerm "getField" (resolutionTarget resolution)
+  (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "getField" resolution (nameText field)
+  resultTy <- freshMetaTv
+  evidence <- freshEvVar
+  let methodEquality = mkWantedCt (EqPred methodTy (TcFunTy recordTy resultTy)) evidence (OccurrenceOf "getField") sp
+      pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  pure (annotatePendingName pending field, resultTy, methodCts <> [methodEquality])
+
+-- | An overloaded label applies the fromLabel syntax term at the label, as
+-- GHC does. The expression @#x@ is @fromLabel \@"x"@. The type of fromLabel
+-- is @IsLabel x a => a@, thus the label has the type @a@.
+--
+-- The method name gets the method annotation, and the expression gets the
+-- result annotation.
+inferOverloadedLabel :: Maybe SourceSpan -> Name -> Resolved -> Text -> Text -> TcM (Expr, TcType, [Ct])
+inferOverloadedLabel sp method resolution label text = do
+  (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "fromLabel" resolution label
+  let pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  pure
+    ( atSpan sp (EOverloadedLabel (Just methodTy) (annotatePendingName pending method) label text),
+      methodTy,
+      methodCts
+    )
+
+-- | Instantiate a resolved method at a label. The first specified type
+-- argument of the method is the label, as in @getField \@"x"@ or
+-- @fromLabel \@"x"@. The label is a type-level symbol. The result has the
+-- type of the method, its type arguments, and its constraints.
+instantiateAtLabel :: Maybe SourceSpan -> Text -> Resolved -> Text -> TcM (TcType, [TcType], [Ct])
+instantiateAtLabel sp methodName resolution labelText = do
+  let label = TcTyLit (TyLitSymbol labelText)
+  mBinder <- lookupResolvedTerm methodName (resolutionTarget resolution)
   (methodTy, typeArgs, specifiedArgs, predicates) <-
     case mBinder of
       Just (TcIdBinder scheme _) -> do
         inst <- instantiateWithArgs scheme
         pure (instType inst, instTypeArgs inst, instSpecifiedArgs inst, instPreds inst)
       Just (TcMonoIdBinder ty) -> pure (ty, [], [], [])
-      Nothing -> abortTc ("resolved getField is missing from the type environment: " <> show (resolutionTarget resolution))
-  methodCts <- mapM (predToCt sp "getField") predicates
+      Nothing -> abortTc ("resolved " <> T.unpack methodName <> " is missing from the type environment: " <> show (resolutionTarget resolution))
+  methodCts <- mapM (predToCt sp methodName) predicates
   labelCts <-
     case specifiedArgs of
       labelArg : _ -> do
         labelKind <- tcTypeKind labelArg
         symbolKind <- tcTypeKind label
-        kindDeferred <- unifyDeferring sp (OccurrenceOf "getField") labelKind symbolKind
-        labelDeferred <- unifyDeferring sp (OccurrenceOf "getField") labelArg label
-        mapM (deferredEquality sp) (kindDeferred <> labelDeferred)
+        kindDeferred <- unifyDeferring sp (OccurrenceOf methodName) labelKind symbolKind
+        labelDeferred <- unifyDeferring sp (OccurrenceOf methodName) labelArg label
+        mapM deferredEquality (kindDeferred <> labelDeferred)
       [] -> do
-        emitError sp (OtherError "getField has no type argument for the label of a record field")
+        emitError sp (OtherError (T.unpack methodName <> " has no type argument for a label"))
         pure []
-  resultTy <- freshMetaTv
-  evidence <- freshEvVar
-  let methodEquality = mkWantedCt (EqPred methodTy (TcFunTy recordTy resultTy)) evidence (OccurrenceOf "getField") sp
-      pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-  pure (annotatePendingName pending field, resultTy, methodCts <> labelCts <> [methodEquality])
+  pure (methodTy, typeArgs, methodCts <> labelCts)
   where
-    deferredEquality sp (left, right) = do
+    deferredEquality (left, right) = do
       evidence <- freshEvVar
-      pure (mkWantedCt (EqPred left right) evidence (OccurrenceOf "getField") sp)
+      pure (mkWantedCt (EqPred left right) evidence (OccurrenceOf methodName) sp)
 
 inferTuple :: Maybe SourceSpan -> Name -> TupleFlavor -> [Maybe Expr] -> TcM (Expr, TcType, [Ct])
 inferTuple sp syntax flavor elems = do

@@ -647,7 +647,7 @@ convertExpr hooks expr =
     P.ECharHash value text -> pure (ECharHash (copiedName NameConId "Char#") value text)
     P.EString value text -> pure (EString Nothing value text)
     P.EStringHash value text -> pure (EStringHash (copiedName NameConId "Addr#") value text)
-    P.EOverloadedLabel label text -> pure (EOverloadedLabel label text)
+    P.EOverloadedLabel label text -> pure (EOverloadedLabel (copiedName NameVarId "fromLabel") label text)
     P.EQuasiQuote quoter body -> pure (EQuasiQuote quoter body)
     P.EIf cond trueBranch falseBranch -> EIf Nothing <$> go cond <*> go trueBranch <*> go falseBranch
     P.EMultiWayIf guarded -> EMultiWayIf <$> traverse (convertGuardedRhs hooks go) guarded
