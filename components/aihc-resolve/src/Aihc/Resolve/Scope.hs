@@ -1418,16 +1418,31 @@ filterImportSpec maybeSpec scope =
               scopeTypeConflicts = Map.empty
             }
     Just ImportSpec {importSpecHiding = True, importSpecItems} ->
-      let hidden = Set.fromList (allowedTypeNames scope importSpecItems <> allowedTermNames scope importSpecItems)
+      let hiddenTypes = Set.fromList (allowedTypeNames scope importSpecItems)
+          -- A bare item @hiding (C)@ also hides a data constructor @C@.
+          -- An item with a list, such as @hiding (T())@, hides only the
+          -- type @T@ and not a constructor with the same name.
+          hiddenTerms =
+            Set.fromList (allowedTermNames scope importSpecItems <> concatMap bareHiddenConstructor importSpecItems)
+          terms = Map.withoutKeys (scopeTerms scope) hiddenTerms
+          -- One fixity map has the names of the two namespaces. A hidden
+          -- type keeps the fixity of a visible term with the same name.
+          hiddenFixities = hiddenTerms `Set.union` Set.filter (`Map.notMember` terms) hiddenTypes
        in scope
-            { scopeTerms = Map.withoutKeys (scopeTerms scope) hidden,
-              scopeTypes = Map.withoutKeys (scopeTypes scope) hidden,
-              scopeConstructors = Map.withoutKeys (scopeConstructors scope) hidden,
-              scopeRecordFields = Map.withoutKeys (scopeRecordFields scope) hidden,
-              scopeMethods = Map.withoutKeys (scopeMethods scope) hidden,
-              scopeAssociatedTypes = Map.withoutKeys (scopeAssociatedTypes scope) hidden,
-              scopeFixities = Map.withoutKeys (scopeFixities scope) hidden
+            { scopeTerms = terms,
+              scopeTypes = Map.withoutKeys (scopeTypes scope) hiddenTypes,
+              scopeConstructors = Map.withoutKeys (scopeConstructors scope) hiddenTypes,
+              scopeRecordFields = Map.withoutKeys (scopeRecordFields scope) hiddenTerms,
+              scopeMethods = Map.withoutKeys (scopeMethods scope) hiddenTypes,
+              scopeAssociatedTypes = Map.withoutKeys (scopeAssociatedTypes scope) hiddenTypes,
+              scopeFixities = Map.withoutKeys (scopeFixities scope) hiddenFixities
             }
+  where
+    bareHiddenConstructor item =
+      case item of
+        ImportAnn _ sub -> bareHiddenConstructor sub
+        ImportItemAbs Nothing itemName -> [renderUnqualifiedName itemName]
+        _ -> []
 
 -- | The type names that an import list admits. A bundled member of a class
 -- item that is an associated type family of the class is a type name.
