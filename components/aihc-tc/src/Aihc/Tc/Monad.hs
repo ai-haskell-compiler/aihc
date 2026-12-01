@@ -126,6 +126,8 @@ module Aihc.Tc.Monad
     forgetReductionOverflow,
     reductionOverflowed,
     withUndecidableInstances,
+    withModuleExtensions,
+    setModuleExtensions,
     deferKindMeta,
     takeDeferredKindMetas,
     isPolyKindOrigin,
@@ -185,6 +187,7 @@ module Aihc.Tc.Monad
   )
 where
 
+import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), displayIdentifier, globalTerm)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Deriving.References (DerivingReferences)
@@ -1447,6 +1450,24 @@ getUndecidableInstances = asks tcEnvUndecidableInstances
 -- | Check an action as if UndecidableInstances were on.
 withUndecidableInstances :: TcM a -> TcM a
 withUndecidableInstances = local (\env -> env {tcEnvUndecidableInstances = True})
+
+-- | Check an action with the language flags of one module. A module of an
+-- import cycle keeps its own flags, and the flags of the other modules of
+-- the cycle have no effect on it.
+withModuleExtensions :: [Extension] -> TcM a -> TcM a
+withModuleExtensions extensions = local (setModuleExtensions extensions)
+
+-- | Set the language flags of the environment from the extensions of one
+-- module.
+setModuleExtensions :: [Extension] -> TcEnv -> TcEnv
+setModuleExtensions extensions env =
+  env
+    { tcEnvMonoLocalBinds = MonoLocalBinds `elem` extensions,
+      tcEnvMonomorphismRestriction = MonomorphismRestriction `elem` extensions,
+      tcEnvScopedTypeVariables = ScopedTypeVariables `elem` extensions,
+      tcEnvUndecidableInstances = UndecidableInstances `elem` extensions,
+      tcEnvPostfixOperators = PostfixOperators `elem` extensions
+    }
 
 -- | Record a kind meta-variable whose defaulting is put off until the
 -- component is checked.
