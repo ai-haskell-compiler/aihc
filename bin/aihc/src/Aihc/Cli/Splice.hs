@@ -64,7 +64,7 @@ import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, read
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..))
-import Aihc.Hackage.Package (PackageName, Version)
+import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..))
@@ -572,11 +572,17 @@ packageOptions engine request directory =
 
 -- | The plan options of the image build and of the splice package install.
 -- The constraints pin the version and the flags of each package below the
--- module, so the builds use no lock. A lock would be in the working
+-- module, so the builds use no lock. The pins give the cabal file revision
+-- of each Hackage release, so the builds read no version lists. A lock would be in the working
 -- directory of the user, and the modules of a package run their splices at
 -- the same time.
 splicePlanOptions :: SpliceRequest -> PlanOptions
-splicePlanOptions request = defaultPlanOptions {planUseLock = False, planConstraints = spliceRequestPlanConstraints request}
+splicePlanOptions request =
+  defaultPlanOptions
+    { planUseLock = False,
+      planConstraints = spliceRequestPlanConstraints request,
+      planPins = Map.fromList [(mkPackageName (T.unpack name), (versionFromList version, revision)) | (name, version, revision) <- spliceRequestPlanPins request]
+    }
 
 -- | The Cabal file of the splice package. The package depends on each
 -- package that the module can import, at the version that the build of the

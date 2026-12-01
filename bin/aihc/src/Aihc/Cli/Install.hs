@@ -153,7 +153,7 @@ import Aihc.Fc.Imports (declTopReferences)
 import Aihc.Grin qualified as Grin
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
-import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
+import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName)
 import Aihc.Hackage.Source (HackageSource)
@@ -1003,6 +1003,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestHackage = hackage,
         requestPlatform = platform,
         requestConstraints = concat constraints,
+        requestPins = planPins options,
         requestLockFile = if planUseLock options then (</> lockFileName) <$> lockDirectory else Nothing,
         requestLockMode = lockMode,
         requestPkgConfigModules = pkgConfigModules,
@@ -1447,6 +1448,7 @@ prepareExecutable shared graph slot = do
         moduleBuildDependencies = mapM slotDependency closure,
         moduleBuildQuoteLibrary = quoteLibraryOf closure closure,
         moduleBuildPlanConstraints = planConstraintsOf closure,
+        moduleBuildPlanPins = planPinsOf closure,
         moduleBuildPartitioned = const (pure ()),
         moduleBuildFinished = finished
       }
@@ -1541,6 +1543,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildDependencies = mapM slotDependency (slotDependencies slot),
       moduleBuildQuoteLibrary = quoteLibraryOf (slotDependencies slot) (slotClosure slot),
       moduleBuildPlanConstraints = planConstraintsOf (slotClosure slot),
+      moduleBuildPlanPins = planPinsOf (slotClosure slot),
       moduleBuildPartitioned = atomically . putTMVar (slotUnits slot),
       moduleBuildFinished = \compiled -> do
         built <- finishPackageBuild config build compiled
@@ -1570,6 +1573,15 @@ planConstraintsOf slots =
       planOrigin plan == PlanHackage,
       let name = unPackageName (planName plan)
     ]
+
+-- | The Hackage releases of the slots at their cabal file revisions.
+planPinsOf :: [PackageSlot] -> [(Text, [Int], Int)]
+planPinsOf slots =
+  [ (T.pack (unPackageName (planName plan)), versionToList (Cabal.packageVersion (planDescription plan)), revision)
+  | plan <- map slotPlan slots,
+    planOrigin plan == PlanHackage,
+    Just revision <- [planRevision plan]
+  ]
 
 -- | A package of the graph as the partition task of a module build above
 -- it sees it, once the package is partitioned.
@@ -2139,6 +2151,9 @@ data ModuleBuild = ModuleBuild
     -- | The version and the flags of each package below the package in the
     -- plan, as plan constraints. See 'planConstraintsOf'.
     moduleBuildPlanConstraints :: ![String],
+    -- | The Hackage releases below the package in the plan at their cabal
+    -- file revisions. See 'planPinsOf'.
+    moduleBuildPlanPins :: ![(Text, [Int], Int)],
     -- | Takes the unit of each compiled module, before the partition task ends.
     moduleBuildPartitioned :: !(Map.Map Text UnitRuntime -> IO ()),
     moduleBuildFinished :: !(CompiledPackageModules -> IO ())
@@ -2221,6 +2236,7 @@ moduleSpliceRequest shared build file source =
                   spliceRequestPackageRoot = moduleBuildPackageRoot build,
                   spliceRequestDependencies = packageFileDependencies (packageFile file),
                   spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
+                  spliceRequestPlanPins = moduleBuildPlanPins build,
                   spliceRequestExtensions = HackageCabal.fileInfoExtensions file,
                   spliceRequestLanguage = HackageCabal.fileInfoLanguage file,
                   spliceRequestPragmas = Syntax.moduleLanguagePragmas modu,
