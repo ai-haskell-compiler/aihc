@@ -898,8 +898,15 @@ instantiateTypeSynonym tvEnv synonymName synonym arguments = do
           -- A synonym from another module numbers the variables that its
           -- body quantifies in the run of that module, so an argument can
           -- mention a variable of the same unique.
+          --
+          -- Each expansion also binds fresh variables. Two expansions of
+          -- one synonym otherwise bind variables of the same unique. With
+          -- @type H es = forall l. L l -> E es@, a recursive use at
+          -- @es := l@ of a binding of type @H es@ substitutes @l@ into the
+          -- other expansion, and 'applySubst' then captures it.
           let substitution = Map.fromList (zip (map tvUnique params) checkedArguments)
-          substituted <- substituteAvoidingCapture substitution body
+              avoid = rangeUniques substitution <> Set.fromList (typeVariableUniques body)
+          substituted <- captureAvoidingType avoid substitution body
           expandedBody <- expandTcTypeSynonyms Set.empty substituted
           expandedKind <- tcTypeKind expandedBody
           applyRemainingArguments (expandedBody, expandedKind) remainingArguments
