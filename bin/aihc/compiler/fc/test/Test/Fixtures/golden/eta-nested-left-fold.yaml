@@ -1,0 +1,96 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (total) where
+
+  import GHC.Prim (Int#, quotInt#, (+#), (==#))
+  import GHC.Types (Int (..))
+
+  total :: Int# -> Int -> Int
+  total n z = outer 0# (I# 0#)
+    where
+      outer y =
+        let rest = case y ==# n of
+              1# -> \acc -> acc
+              _ -> outer (y +# 1#)
+            inner x =
+              let next = case x ==# n of
+                    1# -> rest
+                    _ -> inner (x +# 1#)
+                  value = case z of
+                    I# k -> I# (quotInt# k (x +# y))
+               in \acc -> case acc of
+                    I# a -> case value of
+                      I# b -> next (I# (a +# b))
+         in inner 0#
+passes:
+- eta
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    ==# = 2.v==# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    quotInt# = 2.vquotInt# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vtotal :: FUN @cIntRep @sLiftedRep tInt# (tInt → tInt)
+    = λ(x : tInt#) (y : tInt).
+      rec {
+        outer : FUN @cIntRep @sLiftedRep tInt# (tInt → tInt) =
+          λ(x{1} : tInt#) (eta{6} : tInt).
+            let rest : tInt → tInt =
+              λ(eta{3} : tInt).
+                let _case : tInt# =
+                  prim ==# x{1} x;
+                case _case of {
+                  1#cIntRep →
+                    eta{3};
+                  _ →
+                    outer (prim +# x{1} lit (1#cIntRep) :: tInt#) eta{3}
+                };
+            rec {
+              inner : FUN @cIntRep @sLiftedRep tInt# (tInt → tInt) =
+                λ(x{2} : tInt#) (eta{5} : tInt).
+                  let value : tInt =
+                    let! cI# (k : tInt#) = y;
+                    cI# (prim quotInt# k (prim +# x{2} x{1}));
+                  let next : tInt → tInt =
+                    λ(eta{4} : tInt).
+                      let _case : tInt# =
+                        prim ==# x{2} x;
+                      case _case of {
+                        1#cIntRep →
+                          rest eta{4};
+                        _ →
+                          inner (prim +# x{2} lit (1#cIntRep) :: tInt#) eta{4}
+                      };
+                  let! cI# (a : tInt#) = eta{5};
+                  let! cI# (b : tInt#) = value;
+                  next (cI# (prim +# a b))
+            } in
+            inner lit (0#cIntRep) :: tInt# eta{6}
+      } in
+      outer lit (0#cIntRep) :: tInt# (cI# lit (0#cIntRep) :: tInt#)
+status: pass
+reason: A strict left fold over a nested list comprehension, as `sum` gives after fusion. The inner loop ends in the rest of the outer loop. Each result closure of both loops is applied once, so both loops expand to two arguments and no step builds a thunk or a closure.
