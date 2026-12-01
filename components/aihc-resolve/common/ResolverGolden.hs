@@ -43,10 +43,10 @@ import Aihc.Resolve
     Resolved (..),
     ResolvedModule (..),
     ResolvedUnit (..),
-    builtins,
-    collectModuleExports,
     displayIdentifier,
-    resolveUnit,
+    prepareUnit,
+    preparedBuiltins,
+    resolvePreparedUnit,
     unnamedPackage,
   )
 import qualified Aihc.Resolve.Syntax as R
@@ -189,9 +189,9 @@ evaluateResolverCase meta =
         Left errMsg -> (OutcomeFail, "parse error: " <> errMsg)
         Right parsed ->
           let modules = [ModuleUnit package (fixtureExtensions fixtureLanguageEdition ast) ast | (package, ast) <- parsed]
-              exports = collectModuleExports modules
-              builtinScope = builtins unnamedPackage exports builtinModuleNames
-              resolved = either failureModules resolvedModules (resolveUnit builtinScope exports modules)
+              prepared = prepareUnit mempty modules
+              builtinScope = preparedBuiltins unnamedPackage builtinModuleNames prepared
+              resolved = either failureModules resolvedModules (resolvePreparedUnit builtinScope prepared)
               fixtureModules = drop supportModuleCount resolved
               actualAnnotated = showAnnotated fixtureModules
               outputMatches = actualAnnotated == caseAnnotated meta

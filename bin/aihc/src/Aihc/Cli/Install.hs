@@ -214,13 +214,13 @@ import Aihc.Resolve
     ModuleUnit (..),
     Package (..),
     PackageId (..),
+    PreparedUnit,
     ResolutionNamespace (..),
     ResolveError (..),
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit (..),
     builtins,
-    collectModuleExportsWithDeps,
     exportedTerms,
     exportedTypes,
     lookupModuleExport,
@@ -229,6 +229,10 @@ import Aihc.Resolve
     moduleExportsWithOrigins,
     moduleTopLevelName,
     modulesInPackage,
+    prepareUnit,
+    prepareUnitWithAliases,
+    preparedBuiltins,
+    preparedOwnExports,
   )
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
@@ -3213,15 +3217,16 @@ localReexportFacts context facts =
   where
     package = taskResolvePackage context
 
--- | Close source exports and local aliases together for recursive units.
-collectUnitExports :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> ModuleExports
-collectUnitExports context available modules
-  | Map.null (taskLocalReexports context) = collectModuleExportsWithDeps available modules
-  | otherwise = close mempty
-  where
-    close previous =
-      let next = collectModuleExportsWithDeps (localReexportExports context (previous <> available)) modules
-       in if next == previous then next else close next
+-- | Prepare a unit of the package against the exports that it can see. The
+-- local reexports of the package are aliases of its modules.
+prepareInstallUnit :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> PreparedUnit
+prepareInstallUnit context available modules
+  | Map.null (taskLocalReexports context) = prepareUnit available modules
+  | otherwise = prepareUnitWithAliases (localReexportExports context) available modules
+
+-- | The builtins of a prepared unit of the package.
+installBuiltins :: PackageTaskContext -> PreparedUnit -> Builtins
+installBuiltins context = preparedBuiltins (taskResolvePackage context) builtinFunctionModules
 
 runResolveUnit :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> IO ()
 runResolveUnit context runtimes runtime = do
@@ -3264,11 +3269,10 @@ runResolveUnit context runtimes runtime = do
           TypeInputParsed packageModules
         )
     Nothing -> do
-      let unitExports = collectUnitExports context availableExports packageModules
-          visibleExports = localReexportExports context (unitExports <> availableExports)
-          builtinScope = builtinFunctionScope resolvePackage visibleExports
+      let prepared = prepareInstallUnit context availableExports packageModules
+          unitExports = preparedOwnExports prepared
           (resolved, errors) =
-            case resolveUnitQuotes (quotePackageRename config resolvePackage) builtinScope visibleExports packageModules of
+            case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
               Right resolvedUnit' -> (resolvedUnit', [])
               Left failure -> (ResolvedUnit (failureModules failure), failureErrors failure)
           success = parseSuccess && dependenciesSucceeded && null errors
@@ -3418,7 +3422,7 @@ expandUnitSplices context runtimes unit availableExports sources modules =
               -- different module comes from the exports of that module.
               fixities prefix global
                 | globalNamePackage global == ownPackage && globalNameModule global == sourceModuleName source =
-                    let prefixExports = collectUnitExports context availableExports [prefixModuleUnit moduleUnit bound prefix]
+                    let prefixExports = preparedOwnExports (prepareInstallUnit context availableExports [prefixModuleUnit moduleUnit bound prefix])
                      in Just (lookupModuleExport (ModuleKey resolvePackage (sourceModuleName source)) prefixExports >>= (`exportedFixity` global))
                 | otherwise =
                     case [ key
@@ -3461,9 +3465,8 @@ expandUnitSplices context runtimes unit availableExports sources modules =
       moduleUnit {moduleUnitAst = modu {Syntax.moduleHead = fmap (\header -> header {Syntax.moduleHeadExports = Nothing}) (Syntax.moduleHead modu), Syntax.moduleDecls = prefix}}
     checkPrefix importedTypes moduleUnit modu prefix =
       let prefixUnit = prefixModuleUnit moduleUnit modu prefix
-          unitExports = collectUnitExports context availableExports [prefixUnit]
-          visibleExports = localReexportExports context (unitExports <> availableExports)
-       in case resolveUnitQuotes (quotePackageRename config resolvePackage) (builtinFunctionScope resolvePackage visibleExports) visibleExports [prefixUnit] of
+          prepared = prepareInstallUnit context availableExports [prefixUnit]
+       in case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))
             Right resolved ->
               let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes (resolvedModules resolved)
@@ -3745,10 +3748,10 @@ runTypeUnit context runtimes runtime = do
               case typeInput of
                 TypeInputResolved result -> result
                 TypeInputParsed packageModules ->
-                  let visibleExports = localReexportExports context (collectUnitExports context availableExports packageModules <> availableExports)
+                  let prepared = prepareInstallUnit context availableExports packageModules
                    in -- The unit resolved when its artifacts were written, and the
                       -- same inputs resolve the same way.
-                      fromRight (ResolvedUnit []) (resolveUnitQuotes (quotePackageRename config resolvePackage) (builtinFunctionScope resolvePackage visibleExports) visibleExports packageModules)
+                      fromRight (ResolvedUnit []) (resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared)
             checked =
               typecheckModuleSccWithFacts
                 (primTcConfig primIdentity)
@@ -4237,7 +4240,8 @@ wiredInterfaceModules :: [Text]
 wiredInterfaceModules = wiredTypeModules <> ["Control.Monad", "GHC.IsList", "GHC.Records", "GHC.StaticPtr.Internal", "Type.Reflection.Literal"] <> wiredDerivingModules
 
 -- | The scope of the functions that desugaring reaches without an import.
--- The argument is everything the unit can see, as 'resolveUnit' takes it.
+-- The argument is everything the unit can see, as 'preparedVisibleExports'
+-- gives it.
 builtinFunctionScope :: Package -> ModuleExports -> Builtins
 builtinFunctionScope currentPackage visibleExports =
   builtins currentPackage visibleExports builtinFunctionModules

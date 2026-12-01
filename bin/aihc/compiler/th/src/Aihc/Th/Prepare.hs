@@ -20,23 +20,27 @@ module Aihc.Th.Prepare
   )
 where
 
-import Aihc.Parser.Syntax (Expr, ImportDecl (..), Module (..), Name (..), SourceSpan, fromAnnotation, mkAnnotation)
+import Aihc.Parser.Syntax (Expr, ImportDecl (..), Module (..), Name (..), SourceSpan, fromAnnotation, mkAnnotation, moduleName)
 import Aihc.Resolve
   ( Builtins,
     ModuleExports,
     ModuleUnit (..),
+    PreparedUnit,
     ResolveFailure,
     ResolvedModule (..),
     ResolvedUnit (..),
+    mapPreparedModules,
     moduleTopLevelName,
+    preparedModules,
+    resolvePreparedUnit,
     resolveSpliceBodies,
-    resolveUnit,
     spliceBodyImports,
   )
 import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..))
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteImports, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), moduleSpliceSpans, moduleSplices)
 import Data.Data (Data, gmapT)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Typeable (eqT, (:~:) (Refl))
 
@@ -118,19 +122,31 @@ withBody splice body =
 -- id of that original package. A name of the copies in a quote then gets
 -- the id of the original package, as the splices of the original package
 -- see it.
-resolveUnitQuotes :: Maybe (Text, Text) -> Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
-resolveUnitQuotes quotePackage builtinScope exports parsedModules =
-  case resolveUnit builtinScope exports modules of
+--
+-- Both changes keep the top-level declarations and the export lists of the
+-- modules, thus the exports of the prepared unit stay correct.
+resolveUnitQuotes :: Maybe (Text, Text) -> Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
+resolveUnitQuotes quotePackage builtinScope parsed =
+  case resolvePreparedUnit builtinScope prepared of
     Right (ResolvedUnit resolved)
       | any (hasQuoteImports . moduleUnitAst) modules ->
-          resolveUnit builtinScope exports [parsed {moduleUnitAst = renamed (desugarModuleQuotes (moduleUnitAst parsed) (resolvedModuleSyntax modu))} | (parsed, modu) <- zip modules resolved]
+          -- The modules of a unit have different keys, thus the key finds
+          -- the resolved syntax of each module.
+          let desugared = Map.fromList [(unitKey unit, modu) | (unit, modu) <- zip modules resolved]
+              desugar unit =
+                case Map.lookup (unitKey unit) desugared of
+                  Just modu -> unit {moduleUnitAst = renamed (desugarModuleQuotes (moduleUnitAst unit) (resolvedModuleSyntax modu))}
+                  Nothing -> unit
+           in resolvePreparedUnit builtinScope (mapPreparedModules desugar prepared)
     result -> result
   where
     renamed = maybe id (uncurry renameQuotedPackage) quotePackage
     -- A splice result can name an entity of the original package, because
     -- the quotes give that id. In the splice package, the entity is in a
     -- copy, which has the id of the splice package.
-    modules = [unit {moduleUnitAst = maybe id (\(own, original) -> renameExactPackage original own) quotePackage (moduleUnitAst unit)} | unit <- parsedModules]
+    prepared = mapPreparedModules (\unit -> unit {moduleUnitAst = maybe id (\(own, original) -> renameExactPackage original own) quotePackage (moduleUnitAst unit)}) parsed
+    modules = preparedModules prepared
+    unitKey unit = (moduleUnitPackage unit, moduleName (moduleUnitAst unit))
     hasQuoteImports modu = any ((`elem` map importDeclModule quoteImports) . importDeclModule) (moduleImports modu) && moduleHasQuote modu
 
 -- | Change the package of each name that has an 'ExactTerm' or an

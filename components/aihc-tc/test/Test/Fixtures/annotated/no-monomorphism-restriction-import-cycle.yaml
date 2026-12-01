@@ -1,0 +1,62 @@
+annotated:
+- |-
+  {-# LANGUAGE NoMonomorphismRestriction #-}
+  module B where
+  import Z
+  pair :: (A, C)
+  pair = (c A, c C)
+  │      ││    └─ type: Z.C → Z.C; type-args: C; evidence: $fConvC
+  │      │└─ type: Z.A → Z.A; type-args: A; evidence: $fConvA
+  │      └─ type: (Z.A, Z.C); type-args: A, C
+  └─ type: (Z.A, Z.C)
+    where
+      c = conv
+      │   └─ type: a → a; type-args: a; evidence: given Conv a
+      └─ type: ∀ a. (Z.Conv a) ⇒ a → a
+- |-
+  module Z where
+  import {-# SOURCE #-} B ()
+  class Conv a where
+  └─ class methods: conv ∷ ∀ a. (Conv a) ⇒ a → a
+    conv :: a -> a
+  data A = A
+       │   └─ type: A
+       └─ type: Type
+  data C = C
+       │   └─ type: C
+       └─ type: Type
+  instance Conv A where
+  └─ $fConvA ∷ () ⇒ Conv A
+    conv x = x
+    │    └─ type: A
+    └─ conv ∷ A → A
+  instance Conv C where
+  └─ $fConvC ∷ () ⇒ Conv C
+    conv x = x
+    │    └─ type: C
+    └─ conv ∷ C → C
+extensions: []
+modules:
+- |
+  {-# LANGUAGE NoMonomorphismRestriction #-}
+  module B where
+  import Z
+  pair :: (A, C)
+  pair = (c A, c C)
+    where
+      c = conv
+- |
+  module Z where
+  import {-# SOURCE #-} B ()
+  class Conv a where
+    conv :: a -> a
+  data A = A
+  data C = C
+  instance Conv A where
+    conv x = x
+  instance Conv C where
+    conv x = x
+status: pass
+reason: Module Z has the monomorphism restriction and module B does not.
+  The two modules are an import cycle, but each module keeps its own flags.
+  Thus, the local binding in B abstracts over its class constraint.
