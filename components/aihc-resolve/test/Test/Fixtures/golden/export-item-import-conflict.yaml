@@ -1,0 +1,30 @@
+extensions: []
+modules:
+- |
+  module A where
+  x = ()
+- |
+  module B where
+  x = ()
+- |
+  module Lib (x) where
+  import A
+  import B
+annotated:
+- |-
+  module A where
+  x = ()
+  │   └─ v Builtin ()
+  └─ v A
+- |-
+  module B where
+  x = ()
+  │   └─ v Builtin ()
+  └─ v B
+- |-
+  module Lib (x) where
+              └─ v Error ambiguous: it can name A.x or B.x
+  import A
+  import B
+status: pass
+reason: An export item for a name that two imports give different entities is ambiguous.

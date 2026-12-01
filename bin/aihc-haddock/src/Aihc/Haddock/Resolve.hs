@@ -10,6 +10,7 @@ import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Set qualified as Set
+import Data.Text qualified as T
 
 resolveDocumentation :: R.Package -> [PackageDoc] -> [(R.ModuleUnit, ModuleDoc)] -> [ModuleDoc]
 resolveDocumentation package dependencies inputs = map complete local
@@ -113,7 +114,10 @@ resolveDocumentation package dependencies inputs = map complete local
             | key <- references
             ]
           (remaining, _) = materializeNames [name | global <- interfaceNames interface, let name = DocName global, Set.notMember name linked]
-       in (links <> remaining, diagnostics)
+          -- The resolver gives the errors of the item, for example a name
+          -- that is not in scope.
+          itemErrors = ["Export item " <> R.resolveErrorName err <> ": " <> T.pack (R.resolveErrorMessage err) | err <- R.resolvedExportErrors resolved]
+       in (links <> remaining, itemErrors <> diagnostics)
     materialize = materializeNames . map DocName . interfaceNames
     materializeNames names =
       ( [ExportResolvedItem (prune decl) | name <- names, all (`Set.notMember` selected) (Map.findWithDefault [] name parents), Just decl <- [Map.lookup name docs]],
