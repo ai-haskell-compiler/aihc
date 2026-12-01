@@ -80,6 +80,7 @@ import Aihc.Parser.Syntax
     ForeignDirection (..),
     GadtBody (..),
     IEBundledMember (..),
+    IEBundledNamespace (..),
     IEEntityNamespace (..),
     ImportDecl (..),
     ImportItem (..),
@@ -110,9 +111,11 @@ import Aihc.Parser.Syntax
     renderUnqualifiedName,
     unqualifiedNameText,
   )
-import Aihc.Resolve.Span (peelExportSpecSpan, spanStartNameSpan)
+import Aihc.Resolve.Span (peelExportSpecSpan, sourceSpanFromAnns, spanStartNameSpan)
 import Aihc.Resolve.Types
+import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
+import Data.Char (isUpper)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
@@ -429,11 +432,35 @@ resolveExportList exports (ModuleUnit package extensions modu) =
           | isTermNamespace namespace -> nameErrors ResolutionNamespaceTerm name
         ExportAbs _ _ name -> nameErrors ResolutionNamespaceType name
         ExportAll _ _ name -> nameErrors ResolutionNamespaceType name
-        ExportWith _ _ name _ -> nameErrors ResolutionNamespaceType name
-        ExportWithAll _ _ name _ _ -> nameErrors ResolutionNamespaceType name
+        ExportWith _ _ name members -> withMemberErrors name members
+        ExportWithAll _ _ name _ members -> withMemberErrors name members
         ExportAnn _ _ -> []
       where
         itemSpan = peelExportSpecSpan spec
+        -- The members are only checked when the type or class resolves.
+        withMemberErrors name members =
+          case nameErrors ResolutionNamespaceType name of
+            [] -> concatMap (memberErrors name) members
+            errors -> errors
+        memberErrors name member
+          | memberText `elem` typeMembers = []
+          | isTypeMember = [memberError]
+          | isConstructorName memberText = [memberError | not (Map.member memberText (scopeTerms memberScope))]
+          | memberText `Set.member` recordFieldNames = []
+          | otherwise = [memberError]
+          where
+            memberName = ieBundledMemberName member
+            memberText = nameText memberName
+            isTypeMember = ieBundledMemberNamespace member == Just IEBundledNamespaceType
+            typeMembers
+              | isTypeMember = associatedTypeMembers (nameText name) memberScope
+              | otherwise = allTypeMembers (nameText name) memberScope
+            memberError =
+              resolveErrorAt
+                (sourceSpanFromAnns (nameAnns memberName) <|> spanStartNameSpan itemSpan memberText)
+                (IdentifierNamed memberText)
+                (if isTypeMember then ResolutionNamespaceType else ResolutionNamespaceTerm)
+                ("not a constructor, field, or method of " <> T.unpack (nameText name))
         nameErrors namespace name =
           let resolution =
                 case namespace of
@@ -443,6 +470,18 @@ resolveExportList exports (ModuleUnit package extensions modu) =
            in case resolution of
                 Found _ -> []
                 NotFound message -> [resolveErrorAt (spanStartNameSpan itemSpan rendered) (IdentifierNamed rendered) namespace message]
+    -- The members of a type or class can be in scope unqualified or only
+    -- qualified. A check of the members reads all the scopes.
+    memberScope = List.foldl' unionScope visibleScope (Map.elems (scopeQualifiedModules visibleScope))
+    -- A record field in scope can be a field of a pattern synonym, which an
+    -- item can bundle with a type.
+    recordFieldNames = Set.fromList (concat (Map.elems (scopeRecordFields memberScope)))
+    -- A capitalized name or an operator that starts with a colon can be a
+    -- pattern synonym, which an item can bundle with a type.
+    isConstructorName text =
+      case T.uncons text of
+        Just (first, _) -> isUpper first || first == ':'
+        Nothing -> False
     peelExportSpecInner (ExportAnn _ inner) = peelExportSpecInner inner
     peelExportSpecInner other = other
     completeModules (ExportAnn _ inner) scope = completeModules inner scope

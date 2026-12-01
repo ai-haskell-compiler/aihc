@@ -214,7 +214,7 @@ getInterface table = do
       else pure 0
   when (length' < 6 || length' > 10) $
     fail ("unsupported type interface array length: " <> show length')
-  pure (tcInterfaceFromLists terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports) {tcInterfaceUniqueBound = uniqueBound}
+  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports)
 
 putForeignImport :: PartIndex -> (Entity, TcForeignImportInfo) -> Builder.Builder
 putForeignImport table (key, info) = cborArray 2 <> putTermKey key <> putForeignImportInfo table info

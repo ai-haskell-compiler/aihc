@@ -1,0 +1,80 @@
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  {-# LANGUAGE MagicHash, UnboxedTuples #-}
+  module Test (step) where
+
+  import GHC.Prim
+  import GHC.Types (Int (..))
+
+  newtype M a = M (State# RealWorld -> (# State# RealWorld, a #))
+
+  newtype S a = S (Int -> M a)
+
+  step :: Int -> S Int
+  step k = S (\n -> M (\s -> case k of I# x -> case n of I# y -> (# s, I# (x +# y) #)))
+passes:
+- worker-wrapper
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    2.tRealWorld :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tM (a : sType) :: sType {}
+
+  axiom 1.$ax$M (a : sType) : tM a ~R FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) a)
+
+  type 1.tS (a : sType) :: sType {}
+
+  axiom 1.$ax$S (a : sType) : tS a ~R tInt → tM a
+
+  pub val 1.vstep inline :: tInt → tS tInt
+    = λ(x : tInt).
+      (λ(n : tInt).
+        (λ(s : tState# tRealWorld).
+          let! cI# (x{1} : tInt#) = x;
+          let! cI# (n{1} : tInt#) = n;
+          let! cTuple2# (component : tState# tRealWorld) (field : tInt#) = v$wstep x{1} n{1} s;
+          cTuple2# @(cTupleRep (c[] tRuntimeRep)) @(cBoxedRep cLifted) @(tState# tRealWorld) @tInt component (cI# field)) ▷ sym (axiom-co $ax$M @tInt)) ▷ sym (axiom-co $ax$S @tInt)
+
+  val 1.v$wstep :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep cIntRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) cIntRep (tState# tRealWorld) tInt#)))
+    = λ(x : tInt#) (n : tInt#) (s : tState# tRealWorld).
+      let x{1} : tInt =
+        cI# x;
+      let n{1} : tInt =
+        cI# n;
+      let! cI# (x{2} : tInt#) = x{1};
+      let! cI# (y : tInt#) = n{1};
+      cTuple2# @(cTupleRep (c[] tRuntimeRep)) @cIntRep @(tState# tRealWorld) @tInt# s (prim +# x{2} y)
+status: pass
+reason: The function returns an action of a newtype over an IO-like newtype, so its lambdas stand under two casts. The demand analysis counts all three lambdas, and the split now sees all of them. The worker takes the Int fields and returns the field of the result.
