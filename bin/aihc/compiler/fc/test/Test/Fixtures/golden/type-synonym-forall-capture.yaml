@@ -1,0 +1,72 @@
+---
+extensions: [RankNTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+  newtype L l = L ()
+  newtype E es = E ()
+
+  type Handler es = forall l. L l -> E l -> E es
+
+  interpose :: Handler es -> E es -> E es
+  interpose _ x = x
+
+  unlift :: L l -> E l -> E es
+  unlift _ (E u) = E u
+
+  run :: E es -> E es
+  run = interpose handler
+    where
+      handler :: Handler es
+      handler env x = unlift env (interpose handler x)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tL (l : sType) :: sType {}
+
+  axiom 1.$ax$L (l : sType) : tL l ~R tUnit
+
+  pub type 1.tE (es : sType) :: sType {}
+
+  axiom 1.$ax$E (es : sType) : tE es ~R tUnit
+
+  pub type 1.sHandler (es : sType) :: sType =
+    ∀(l : sType). tL l → tE l → tE es
+
+  pub val 1.vinterpose :: ∀(es : sType). (∀(l : sType). tL l → tE l → tE es) → tE es → tE es
+    = Λ(es : sType). λ(unused x : ∀(l : sType). tL l → tE l → tE es) (y : tE es).
+      y
+
+  pub val 1.vunlift :: ∀(l : sType) (es : sType). tL l → tE l → tE es
+    = Λ(l : sType) (es : sType). λ(unused x : tL l) (y : tE l).
+      (y ▷ axiom-co $ax$E @l) ▷ sym (axiom-co $ax$E @es)
+
+  pub val 1.vrun :: ∀(es : sType). tE es → tE es
+    = Λ(es : sType).
+      rec {
+        handler : ∀(es{1} : sType) (l : sType). tL l → tE l → tE es{1} =
+          Λ(es{1} : sType) (l : sType). λ(x : tL l) (y : tE l).
+            vunlift @l @es{1} x (vinterpose @l (Λ(l{1} : sType).
+              handler @l @l{1}) y)
+      } in
+      vinterpose @es (Λ(l : sType).
+        handler @es @l)
+status: pass
+reason: two expansions of one type synonym bind different variables, so a recursive use does not capture the outer variable
