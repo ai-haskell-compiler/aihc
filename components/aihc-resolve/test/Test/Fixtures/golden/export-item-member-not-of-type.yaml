@@ -1,0 +1,20 @@
+extensions: []
+modules:
+- |
+  module Lib (T (A, helper, Missing)) where
+  data T = A | B
+  helper = ()
+annotated:
+- |-
+  module Lib (T (A, helper, Missing)) where
+                 │  │       └─ v Error not a constructor, field, or method of T
+                 │  └─ v Error not a constructor, field, or method of T
+                 └─ v Lib
+  data T = A | B
+       │   │   └─ v Lib
+       │   └─ v Lib
+       └─ t Lib
+  helper = ()
+  └─ v Lib └─ v Builtin ()
+status: pass
+reason: An export item can bundle only the constructors, fields, and methods of its type, and pattern synonyms in scope.

@@ -341,11 +341,17 @@ resolveModuleHeadMembers resolvedExportList resolvedModule =
         R.ExportWith pragma namespace name members -> R.ExportWith pragma namespace (withError resolvedExport name) (map (annotateMember resolvedExport) members)
         R.ExportWithAll pragma namespace name index members -> R.ExportWithAll pragma namespace (withError resolvedExport name) index (map (annotateMember resolvedExport) members)
         R.ExportModule {} -> spec
+    -- An error names the item or one of its members, by its identifier.
+    errorFor resolvedExport text =
+      find ((== text) . resolveErrorName) (resolvedExportErrors resolvedExport)
     withError resolvedExport name =
-      case resolvedExportErrors resolvedExport of
-        resolveError : _ -> name {R.nameResolution = Just (ResolutionError resolveError)}
-        [] -> name
+      case errorFor resolvedExport (qualifiedText name) of
+        Just resolveError -> name {R.nameResolution = Just (ResolutionError resolveError)}
+        Nothing -> name
+    qualifiedText name = maybe "" (<> ".") (R.nameQualifier name) <> R.nameText name
     annotateMember resolvedExport member
+      | Just resolveError <- errorFor resolvedExport (R.nameText (R.ieBundledMemberName member)) =
+          member {R.ieBundledMemberName = (R.ieBundledMemberName member) {R.nameResolution = Just (ResolutionError resolveError)}}
       | R.ieBundledMemberNamespace member == Just R.IEBundledNamespaceType = member
       | otherwise =
           let name = R.ieBundledMemberName member
