@@ -4,6 +4,7 @@ modules:
   - |
     {-# LANGUAGE ViewPatterns #-}
     module Test where
+    import Prelude hiding (Bool, False, True)
     data Bool = True | False
     data Shape = Circle Bool | Square Bool
     data Label = A | B | C | D

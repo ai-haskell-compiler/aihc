@@ -1,0 +1,27 @@
+extensions: []
+modules:
+- |
+  module A where
+  x = ()
+- |
+  module Main where
+  import A
+  x = ()
+  y = x
+annotated:
+- |-
+  module A where
+  x = ()
+  │   └─ v Builtin ()
+  └─ v A
+- |-
+  module Main where
+  import A
+  x = ()
+  │   └─ v Builtin ()
+  └─ v Main
+  y = x
+  │   └─ v Error ambiguous: it can name A.x or Main.x
+  └─ v Main
+status: pass
+reason: A top-level declaration does not shadow an imported name with the same text, thus an unqualified use of the name is ambiguous.

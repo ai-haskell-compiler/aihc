@@ -8,6 +8,7 @@ modules:
   - |
     {-# LANGUAGE PatternSynonyms #-}
     module Test where
+    import Prelude hiding (Bool, False, True)
     data Bool = True | False
     data Expr = Lit Bool | Add Expr Expr | Neg Expr
     pattern Sub a b = Add a (Neg b)

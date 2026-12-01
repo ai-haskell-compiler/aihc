@@ -5,6 +5,7 @@ modules:
   - |
     {-# LANGUAGE PatternSynonyms, ViewPatterns #-}
     module Test where
+    import Prelude hiding (Bool, False, True)
     data Bool = True | False
     data Label = Zero | Other
     class Describe a where

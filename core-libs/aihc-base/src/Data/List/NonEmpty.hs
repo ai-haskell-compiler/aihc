@@ -71,7 +71,7 @@ where
 
 import Control.Applicative (Alternative (many))
 import Control.Monad.Fix (MonadFix (..), fix)
-import Data.Foldable (Foldable (..))
+import Data.Foldable (Foldable (foldMap, foldr, null))
 import Data.Semigroup (Semigroup (..))
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))

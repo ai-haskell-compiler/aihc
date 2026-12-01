@@ -2,6 +2,7 @@ extensions: []
 modules:
   - |
     module Test where
+    import Prelude hiding (True)
     data Bool = False | True
     bad :: () -> ()
     bad _ = True

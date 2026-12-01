@@ -34,12 +34,13 @@ import Aihc.Parser
 import Aihc.Parser.Syntax
   ( Decl (..),
     Expr,
-    Extension,
+    Extension (ImplicitPrelude, MagicHash),
     ImportDecl (..),
     LanguageEdition (Haskell2010Edition),
     Match (..),
     MatchHeadForm (..),
     Module (..),
+    ModuleHead (..),
     NameType (..),
     Rhs (..),
     ValueDecl (..),
@@ -58,7 +59,9 @@ import Aihc.Resolve
     ResolvedModule (..),
     ResolvedUnit (..),
     builtins,
+    collectModuleExports,
     collectModuleExportsWithDeps,
+    exportedLocalNames,
     resolveUnit,
     unnamedPackage,
   )
@@ -70,11 +73,11 @@ import Control.Exception (evaluate)
 import Control.Monad (filterM, forM, unless)
 import Data.Aeson ((.!=), (.:), (.:?))
 import Data.Aeson.Types (parseEither, withArray, withObject)
-import Data.Char (isSpace, toLower)
+import Data.Char (isAlpha, isAlphaNum, isSpace, toLower)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (dropWhileEnd, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -437,15 +440,40 @@ combineModules modules expr =
           evalModule = last modules
        in depModules
             <> [ evalModule
-                   { moduleImports = primitiveImports <> moduleImports evalModule,
+                   { moduleImports = primitiveImports evalModule <> moduleImports evalModule,
                      moduleDecls = moduleDecls evalModule <> [evalDecl expr]
                    }
                ]
   where
-    primitiveImports =
-      case parseOneModule "eval-primitive-import" [] "module AihcEvalImports where\nimport GHC.Prim\n" of
+    -- The harness, not the fixture, adds this import, so that the
+    -- expression can use the primitives. It hides the top-level names of
+    -- the module: an unqualified use of such a name names the declaration
+    -- of the module, and is not ambiguous.
+    primitiveImports evalModule =
+      case parseOneModule "eval-primitive-import" [MagicHash] ("module AihcEvalImports where\nimport GHC.Prim hiding (" <> T.intercalate ", " (mapMaybe hiddenItem (ownTopLevelNames evalModule)) <> ")\n") of
         Right modu -> moduleImports modu
         Left problem -> error problem
+    -- The resolver also gives internal names to some record fields. They
+    -- are not source names, and no import can bring them into scope.
+    hiddenItem name
+      | Just (first, _) <- T.uncons name,
+        isAlpha first || first == '_',
+        T.all isIdentifierChar name =
+          Just name
+      | not (T.null name), T.all isOperatorChar name = Just ("(" <> name <> ")")
+      | otherwise = Nothing
+    isIdentifierChar c = isAlphaNum c || c `elem` ("_'#" :: String)
+    isOperatorChar c = c `elem` ("!#$%&*+./<=>?@\\^|-~:" :: String)
+
+-- | The top-level names that a module declares, also the names that its
+-- export list does not export.
+ownTopLevelNames :: Module -> [Text]
+ownTopLevelNames modu =
+  maybe [] (nub . map snd . Set.toList) (exportedLocalNames unnamedPackage name exports)
+  where
+    name = moduleKeyOf modu
+    withoutExportList = modu {moduleHead = fmap (\header -> header {moduleHeadExports = Nothing}) (moduleHead modu)}
+    exports = collectModuleExports [ModuleUnit unnamedPackage [] withoutExportList]
 
 emptyEvalModule :: Expr -> Module
 emptyEvalModule expr =
@@ -628,7 +656,10 @@ loadPackageModules package root = do
     source <- TIO.readFile path
     case parseOneModule path [] source of
       Left errMsg -> fail ("core library module " <> path <> ": " <> errMsg)
-      Right modu -> pure (ModuleUnit package (fixtureExtensions fixtureLanguageEdition modu) modu)
+      -- The cabal files of the core libraries give NoImplicitPrelude as a
+      -- default extension. A module of them does not import Prelude unless
+      -- it says so.
+      Right modu -> pure (ModuleUnit package (filter (/= ImplicitPrelude) (fixtureExtensions fixtureLanguageEdition modu)) modu)
 
 -- | The source directories of a core library: the ones that belong to this
 -- platform, where the library has them, and the shared @src@.

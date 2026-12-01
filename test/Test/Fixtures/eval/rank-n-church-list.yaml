@@ -7,6 +7,7 @@ extensions:
 modules:
   - |
     module Test where
+    import Prelude hiding (foldr)
 
     foldr :: (a -> b -> b) -> b -> [a] -> b
     foldr _ initial [] = initial

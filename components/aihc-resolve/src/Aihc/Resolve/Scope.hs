@@ -41,6 +41,10 @@ module Aihc.Resolve.Scope
     insertType,
     lookupTerm,
     lookupType,
+    lookupTermDefinition,
+    lookupTypeDefinition,
+    typeFamilyHeadName,
+    combineScope,
     lookupFixity,
     defaultOperatorFixity,
     resolveTermName,
@@ -130,7 +134,15 @@ data Scope = Scope
     -- | Associated type families of a class, keyed by the class name.
     scopeAssociatedTypes :: Map.Map Text [Text],
     scopeFixities :: Map.Map Text OperatorFixity,
-    scopeQualifiedModules :: Map.Map Text Scope
+    scopeQualifiedModules :: Map.Map Text Scope,
+    -- | All the entities of each term name that two imports, or an import
+    -- and a top-level declaration, give different entities. The entry in
+    -- 'scopeTerms' is the entity of the left scope of 'combineScope'. A
+    -- use of the name is ambiguous. A binder of the module uses the entry
+    -- in 'scopeTerms'.
+    scopeTermConflicts :: Map.Map Text (Set Entity),
+    -- | The same as 'scopeTermConflicts', for type names.
+    scopeTypeConflicts :: Map.Map Text (Set Entity)
   }
   deriving (Eq, Generic)
 
@@ -418,12 +430,13 @@ resolvedExportTerm export name =
    in Map.lookup name (scopeTerms scope)
 
 exportedScopeFor :: Package -> ModuleExports -> [Extension] -> Module -> Maybe [ExportSpec] -> Scope
-exportedScopeFor package exports extensions modu = \case
-  Nothing -> ownScope
-  Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
+exportedScopeFor package exports extensions modu =
+  withoutConflicts . \case
+    Nothing -> ownScope
+    Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
   where
     (ownScope, imported) = ownAndImportedScopes package exports extensions modu
-    availableScope = ownScope `unionScope` imported
+    availableScope = ownScope `combineScope` imported
 
     -- A class item without members exports the class alone, but a
     -- separate item can export a method of it. The method stays a method
@@ -1160,8 +1173,7 @@ dataConDeclRecordFields dataConDecl =
 -- module defines a builtin name.
 moduleScope :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> Scope
 moduleScope wired packageId exports extensions modu =
-  ownScope
-    `unionScope` imported
+  (ownScope `combineScope` imported)
     `unionScope` implicitSyntaxScope wired
     `unionScope` builtinScope
   where
@@ -1189,7 +1201,7 @@ implicitSyntaxScope wired =
 ownAndImportedScopes :: Package -> ModuleExports -> [Extension] -> Module -> (Scope, Scope)
 ownAndImportedScopes packageId exports extensions modu = (ownScope, imported)
   where
-    imported = importedScope packageId exports modu `unionScope` implicitPrelude
+    imported = importedScope packageId exports modu `combineScope` implicitPrelude
     ownScope = topLevelScope imported packageId extensions modu
     preludeScope = lookupImportedModule packageId Nothing "Prelude" exports
     -- Implicit imports supply both unqualified names and the Prelude qualifier.
@@ -1219,7 +1231,7 @@ importedScope packageId exports modu =
           insertQualifiedModule qualifier imported acc
       | otherwise =
           let qualifiedAcc = insertQualifiedModule qualifier imported acc
-           in unionScope qualifiedAcc imported
+           in combineScope qualifiedAcc imported
       where
         originModule = importDeclModule importDecl
         qualifier = fromMaybe originModule (importDeclAs importDecl)
@@ -1314,7 +1326,10 @@ filterImportSpec maybeSpec scope =
               scopeAssociatedTypes =
                 Map.map (filter (`Set.member` allowedTypes)) (Map.restrictKeys (scopeAssociatedTypes scope) allowedTypes),
               scopeFixities = Map.restrictKeys (scopeFixities scope) (allowedTerms `Set.union` allowedTypes),
-              scopeQualifiedModules = scopeQualifiedModules scope
+              scopeQualifiedModules = scopeQualifiedModules scope,
+              -- The exported scope of a module has no conflicts.
+              scopeTermConflicts = Map.empty,
+              scopeTypeConflicts = Map.empty
             }
     Just ImportSpec {importSpecHiding = True, importSpecItems} ->
       let hidden = Set.fromList (allowedTypeNames scope importSpecItems <> allowedTermNames scope importSpecItems)
@@ -1415,7 +1430,7 @@ moduleKey :: Module -> Text
 moduleKey modu = fromMaybe (T.pack "Main") (moduleName modu)
 
 emptyScope :: Scope
-emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+emptyScope = Scope Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 
 -- | Scope containing fixed Haskell names that are always available.
 --
@@ -1436,7 +1451,9 @@ builtinScope =
       scopeMethods = Map.empty,
       scopeAssociatedTypes = Map.empty,
       scopeFixities = Map.empty,
-      scopeQualifiedModules = Map.empty
+      scopeQualifiedModules = Map.empty,
+      scopeTermConflicts = Map.empty,
+      scopeTypeConflicts = Map.empty
     }
   where
     mkBuiltinType n = (n, EntitySyntax)
@@ -1450,11 +1467,47 @@ builtinTypeNames :: [T.Text]
 builtinTypeNames =
   ["->"]
 
+-- | The names of the left scope shadow the names of the right scope. Use
+-- this for a local binder and for the scopes of lower priority, such as the
+-- builtin scope. Use 'combineScope' for imports and top-level declarations.
 unionScope :: Scope -> Scope -> Scope
-unionScope left right =
+unionScope = mergeScopes shadowConflicts
+
+-- | The names of the two scopes are all in scope. When the two scopes give
+-- different entities to one name, a use of the name is ambiguous (Haskell
+-- 2010 5.5.2). The left entity stays the entry of the name, for the binders
+-- of the module. Thus, give the top-level declarations of the module as the
+-- left scope.
+combineScope :: Scope -> Scope -> Scope
+combineScope = mergeScopes candidateConflicts
+
+-- | The conflicts of a merge where the left names shadow the right names.
+shadowConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
+shadowConflicts leftEntries leftConflicts _ rightConflicts =
+  leftConflicts `Map.union` (rightConflicts `Map.withoutKeys` Map.keysSet leftEntries)
+
+-- | The conflicts of a merge where the names of both sides stay candidates.
+candidateConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
+candidateConflicts leftEntries leftConflicts rightEntries rightConflicts =
+  Map.filter ((> 1) . Set.size) (Map.intersectionWithKey shared leftEntries rightEntries)
+    `Map.union` leftConflicts
+    `Map.union` rightConflicts
+  where
+    shared name leftEntity rightEntity =
+      candidates leftConflicts name leftEntity `Set.union` candidates rightConflicts name rightEntity
+    candidates conflicts name entity = Map.findWithDefault (Set.singleton entity) name conflicts
+
+mergeScopes ::
+  (Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)) ->
+  Scope ->
+  Scope ->
+  Scope
+mergeScopes conflicts left right =
   Scope
     { scopeTerms = scopeTerms left `Map.union` scopeTerms right,
       scopeTypes = scopeTypes left `Map.union` scopeTypes right,
+      scopeTermConflicts = conflicts (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right),
+      scopeTypeConflicts = conflicts (scopeTypes left) (scopeTypeConflicts left) (scopeTypes right) (scopeTypeConflicts right),
       scopeConstructors = Map.unionWithKey sameTypeConstructors (scopeConstructors left) (scopeConstructors right),
       scopeRecordFields = scopeRecordFields left `Map.union` scopeRecordFields right,
       scopeMethods = scopeMethods left `Map.union` scopeMethods right,
@@ -1463,8 +1516,9 @@ unionScope left right =
       -- Two scopes can have the same qualifier. For example, the module
       -- @Koji@ can have @import qualified Api as Koji@. Then @Koji.x@ names
       -- the names of the module and the names of the import (Haskell 2010
-      -- 5.5.1), thus merge the two qualified scopes.
-      scopeQualifiedModules = Map.unionWith unionScope (scopeQualifiedModules left) (scopeQualifiedModules right)
+      -- 5.5.1), thus combine the two qualified scopes. A name that the two
+      -- give different entities is ambiguous after the qualifier.
+      scopeQualifiedModules = Map.unionWith combineScope (scopeQualifiedModules left) (scopeQualifiedModules right)
     }
   where
     -- Two scopes can have constructors for the same data family, for
@@ -1480,26 +1534,71 @@ unionScope left right =
         _ -> List.nub (leftConstructors <> rightConstructors)
 
 insertTerm :: Text -> Entity -> Scope -> Scope
-insertTerm name resolved scope = scope {scopeTerms = Map.insert name resolved (scopeTerms scope)}
+insertTerm name resolved scope =
+  scope
+    { scopeTerms = Map.insert name resolved (scopeTerms scope),
+      scopeTermConflicts = Map.delete name (scopeTermConflicts scope)
+    }
 
 insertType :: Text -> Entity -> Scope -> Scope
-insertType name resolved scope = scope {scopeTypes = Map.insert name resolved (scopeTypes scope)}
+insertType name resolved scope =
+  scope
+    { scopeTypes = Map.insert name resolved (scopeTypes scope),
+      scopeTypeConflicts = Map.delete name (scopeTypeConflicts scope)
+    }
 
 -- | Add names from one qualified import. Combine scopes that share an alias.
 insertQualifiedModule :: Text -> Scope -> Scope -> Scope
 insertQualifiedModule qualifier imported scope =
   scope
     { scopeQualifiedModules =
-        Map.insertWith unionScope qualifier imported (scopeQualifiedModules scope)
+        Map.insertWith (flip combineScope) qualifier imported (scopeQualifiedModules scope)
     }
 
+-- | The entity that a use of a term name names.
 lookupTerm :: Text -> Scope -> Resolution
-lookupTerm name scope =
+lookupTerm name scope = lookupUse name (scopeTerms scope) (scopeTermConflicts scope)
+
+-- | The entity that a use of a type name names.
+lookupType :: Text -> Scope -> Resolution
+lookupType name scope = lookupUse name (scopeTypes scope) (scopeTypeConflicts scope)
+
+lookupUse :: Text -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Resolution
+lookupUse name entries conflicts =
+  case Map.lookup name entries of
+    Nothing -> NotFound "unbound"
+    Just entity
+      | Just candidates <- Map.lookup name conflicts,
+        Set.size candidates > 1 ->
+          NotFound ("ambiguous: it can name " <> List.intercalate " or " (map renderCandidate (Set.toList candidates)))
+      | otherwise -> Found entity
+  where
+    renderCandidate = \case
+      EntityGlobal global -> T.unpack (globalNameModule global <> "." <> globalNameText global)
+      EntityLocal _ -> "a local name"
+      EntitySyntax -> "built-in syntax"
+
+-- | The entity of a term name at a binder of the module. A binder names
+-- the declaration of the module, also when an import gives the name a
+-- different entity.
+lookupTermDefinition :: Text -> Scope -> Resolution
+lookupTermDefinition name scope =
   maybe (NotFound "unbound") Found (Map.lookup name (scopeTerms scope))
 
-lookupType :: Text -> Scope -> Resolution
-lookupType name scope =
+-- | The same as 'lookupTermDefinition', for type names.
+lookupTypeDefinition :: Text -> Scope -> Resolution
+lookupTypeDefinition name scope =
   maybe (NotFound "unbound") Found (Map.lookup name (scopeTypes scope))
+
+-- | The scope without conflicts. The scope that a module exports has one
+-- entity for each name.
+withoutConflicts :: Scope -> Scope
+withoutConflicts scope =
+  scope
+    { scopeTermConflicts = Map.empty,
+      scopeTypeConflicts = Map.empty,
+      scopeQualifiedModules = Map.map withoutConflicts (scopeQualifiedModules scope)
+    }
 
 lookupFixity :: Text -> Scope -> OperatorFixity
 lookupFixity name scope =
@@ -1518,7 +1617,9 @@ filterScopeByNames keep scope =
       scopeMethods = Map.filterWithKey (\name _ -> keep name) (scopeMethods scope),
       scopeAssociatedTypes = Map.filterWithKey (\name _ -> keep name) (scopeAssociatedTypes scope),
       scopeFixities = Map.filterWithKey (\name _ -> keep name) (scopeFixities scope),
-      scopeQualifiedModules = scopeQualifiedModules scope
+      scopeQualifiedModules = scopeQualifiedModules scope,
+      scopeTermConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTermConflicts scope),
+      scopeTypeConflicts = Map.filterWithKey (\name _ -> keep name) (scopeTypeConflicts scope)
     }
 
 resolveFixityName :: Scope -> Name -> OperatorFixity

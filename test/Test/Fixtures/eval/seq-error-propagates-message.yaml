@@ -4,6 +4,7 @@ extensions:
 modules:
   - |
     module Test where
+    import Prelude hiding (error)
 
     import GHC.Prim (State#, RealWorld, catch#, raise#, realWorld#, seq)
 
