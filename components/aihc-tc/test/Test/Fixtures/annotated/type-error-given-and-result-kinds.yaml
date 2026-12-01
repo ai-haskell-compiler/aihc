@@ -1,0 +1,24 @@
+extensions:
+- DataKinds
+- FlexibleContexts
+- UndecidableInstances
+modules:
+- |
+  {-# LANGUAGE PolyKinds, StandaloneKindSignatures #-}
+  module GHC.TypeError where
+  import GHC.Types (Symbol, Type)
+  type ErrorMessage :: Type
+  data ErrorMessage = Text Symbol
+  type TypeError :: forall b. ErrorMessage -> b
+  type family TypeError a where
+- |
+  module Test where
+  import GHC.TypeError (ErrorMessage (..), TypeError)
+  import GHC.Types (Int)
+  bottom :: a
+  bottom = bottom
+  -- As the HasLink instance for a partial application in Servant.Links.
+  f :: TypeError ('Text "no") => Int -> TypeError ('Text "no")
+  f _ = bottom
+status: pass
+reason: The given TypeError has the kind Constraint and the result TypeError has the kind Type. The two stuck applications have the same visible arguments. The solver must keep their kind arguments apart.
