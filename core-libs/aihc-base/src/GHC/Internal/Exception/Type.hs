@@ -8,6 +8,7 @@ module GHC.Internal.Exception.Type
     HasExceptionContext,
     ExceptionWithContext (..),
     NoBacktrace (..),
+    WhileHandling (..),
     someExceptionContext,
     addExceptionContext,
     mapExceptionContext,
@@ -17,7 +18,7 @@ where
 import Data.Typeable.Internal (Typeable, cast)
 import GHC.Classes (Ord (..))
 import GHC.Internal.Base (Maybe (..), String, otherwise, (++))
-import GHC.Internal.Exception.Context (ExceptionAnnotation, ExceptionContext, addExceptionAnnotation)
+import GHC.Internal.Exception.Context (ExceptionAnnotation (..), ExceptionContext, addExceptionAnnotation)
 import GHC.Prim.Show (Show (..))
 
 class (Typeable e, Show e) => Exception e where
@@ -84,6 +85,21 @@ instance (Exception e) => Exception (NoBacktrace e) where
     case fromException exception of
       Just value -> Just (NoBacktrace value)
       Nothing -> Nothing
+
+-- | An annotation that gives the exception that was in handling when a
+-- handler raised a different exception.
+newtype WhileHandling = WhileHandling SomeException
+
+instance Show WhileHandling where
+  showsPrec precedence (WhileHandling exception) suffix
+    | precedence >= 11 = '(' : body (')' : suffix)
+    | otherwise = body suffix
+    where
+      body rest = "WhileHandling " ++ showsPrec 11 exception rest
+
+instance ExceptionAnnotation WhileHandling where
+  displayExceptionAnnotation (WhileHandling exception) =
+    "While handling " ++ displayException exception
 
 instance Show SomeException where
   showsPrec precedence (SomeException exception) = showsPrec precedence exception

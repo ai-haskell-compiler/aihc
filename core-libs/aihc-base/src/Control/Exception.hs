@@ -4,7 +4,9 @@ module Control.Exception
   ( module Control.Exception.Base,
     ExceptionWithContext (..),
     NoBacktrace (..),
+    WhileHandling (..),
     someExceptionContext,
+    annotateIO,
     catchNoPropagate,
     rethrowIO,
     tryWithContext,
@@ -17,13 +19,20 @@ where
 import Control.Exception.Base hiding (FixIOException (..))
 import GHC.IO (catchException)
 import GHC.Internal.Base (Applicative (..), Functor (..), (.))
-import GHC.Internal.Exception.Type (ExceptionWithContext (..), NoBacktrace (..), someExceptionContext)
+import GHC.Internal.Exception.Context (ExceptionAnnotation)
+import GHC.Internal.Exception.Type (ExceptionWithContext (..), NoBacktrace (..), WhileHandling (..), addExceptionContext, someExceptionContext)
 import GHC.Prim.IO (IO)
 import Prelude (Either (..), foldr, maybe)
 
 -- | Preserve the supplied context. This runtime does not add backtraces.
 rethrowIO :: (Exception e) => ExceptionWithContext e -> IO a
 rethrowIO = throwIO
+
+-- | Run the action. If it raises an exception, add the annotation to the
+-- context of the exception and raise the exception again.
+annotateIO :: (ExceptionAnnotation e) => e -> IO a -> IO a
+annotateIO annotation action =
+  catchException action (\exception -> throwIO (addExceptionContext annotation exception))
 
 -- | Supply the context without an annotation for the active handler.
 catchNoPropagate :: (Exception e) => IO a -> (ExceptionWithContext e -> IO a) -> IO a
