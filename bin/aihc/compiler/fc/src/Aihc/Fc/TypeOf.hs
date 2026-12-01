@@ -523,18 +523,61 @@ applyFamilyEquations env equations source = snd <$> select equations
         length patternArguments == length sourceArguments,
         couldUnifyAll patternArguments sourceArguments = do
           selected@(later, _) <- select rest
-          -- A later equation can pass an earlier equation when both give
-          -- the same result throughout the earlier equation's domain.
+          -- A later equation can pass an earlier equation when the two are
+          -- compatible, as in GHC: their left sides do not unify, or both
+          -- give the same result under the unifier. The open instances
+          -- @Eval (a && 'False) = 'False@ and @Eval ('True && b) = b@ of
+          -- first-class-families unify with @a := 'True@ and @b := 'False@,
+          -- thus @Eval ('True && F x)@ reduces to @F x@.
           -- As in GHC, the results must be the same without family
           -- reduction. A comparison that reduces families can come back
           -- here with a larger type each time: the catch-all
           -- @i + i' = Succ i + Pred i'@ of numtype-dk does not stop.
-          overlap <- applyNominalAxiom env later (axiomLeft equation)
-          guard (synonymsEqual (reduceSynonyms env overlap) (reduceSynonyms env (axiomRight equation)))
+          guard (compatible equation later)
           pure selected
       | otherwise = select rest
     spine arguments (TyApp function argument) = spine (argument : arguments) function
     spine arguments headType = (headType, arguments)
+    compatible earlier later =
+      case unifyPatterns Map.empty [(reduceSynonyms env (axiomLeft earlier), reduceSynonyms env laterLeft)] of
+        Nothing -> True
+        Just unifier ->
+          synonymsEqual
+            (reduceSynonyms env (substTypes unifier (axiomRight earlier)))
+            (reduceSynonyms env (substTypes unifier laterRight))
+      where
+        -- The two equations can use the same binder names. A prefix that
+        -- a source name cannot have keeps the binders of each one apart.
+        apart name = name {nameText = "$later$" <> nameText name}
+        renaming = Map.fromList [(binderName binder, TyVar (apart (binderName binder))) | binder <- axiomBinders later]
+        laterLeft = substTypes renaming (axiomLeft later)
+        laterRight = substTypes renaming (axiomRight later)
+        flexible = Set.fromList (map binderName (axiomBinders earlier) <> map (apart . binderName) (axiomBinders later))
+        -- A first-order unifier of the binders of the two equations. Each
+        -- binding is applied to the other bindings, thus the result is
+        -- idempotent.
+        unifyPatterns unifier pairs =
+          case pairs of
+            [] -> Just unifier
+            (left, right) : rest ->
+              case (substTypes unifier left, substTypes unifier right) of
+                (left', right')
+                  | left' == right' -> unifyPatterns unifier rest
+                (TyVar name, other)
+                  | Set.member name flexible -> bind name other >>= \next -> unifyPatterns next rest
+                (other, TyVar name)
+                  | Set.member name flexible -> bind name other >>= \next -> unifyPatterns next rest
+                (TyApp function argument, TyApp function' argument') ->
+                  unifyPatterns unifier ((function, function') : (argument, argument') : rest)
+                (TyFun r1 r2 argument result, TyFun r1' r2' argument' result') ->
+                  unifyPatterns unifier ([(r1, r1'), (r2, r2'), (argument, argument'), (result, result')] <> rest)
+                (TyEq a b, TyEq a' b') ->
+                  unifyPatterns unifier ((a, a') : (b, b') : rest)
+                _ -> Nothing
+          where
+            bind name ty
+              | typeUsesName name ty = Nothing
+              | otherwise = Just (Map.insert name ty (Map.map (substType name ty) unifier))
     -- Structural equality of two types whose synonyms are unfolded. Bound
     -- type variables can have different names.
     synonymsEqual first second =
