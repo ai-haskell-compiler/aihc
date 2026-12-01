@@ -1,0 +1,87 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures, TypeFamilies #-}
+  module Test where
+  data Size = Small | Large
+       │      │       └─ type: Size
+       │      └─ type: Size
+       └─ type: Type
+  data Ring = IntRing | WordRing Size
+       │      │         └─ type: Size → Ring
+       │      └─ type: Ring
+       └─ type: Type
+  data Base = IntBase | WordBase Size
+       │      │         └─ type: Size → Base
+       │      └─ type: Base
+       └─ type: Type
+  data SizeRepr (s :: Size) = SizeRepr
+       └─ type: Size → Type   └─ type: ∀ s. SizeRepr s
+  data RingRepr (r :: Ring) where
+       └─ type: Ring → Type
+    IntRingRepr :: RingRepr 'IntRing
+    └─ type: ∀ r. (r ~ 'IntRing) ⇒ RingRepr r
+    WordRingRepr :: SizeRepr s -> RingRepr ('WordRing s)
+    └─ type: ∀ r s. (r ~ ('WordRing s)) ⇒ SizeRepr s → RingRepr r
+  type family RingBase (r :: Ring) :: Base where
+              └─ type: Ring → Base
+    RingBase 'IntRing = 'IntBase
+    RingBase ('WordRing s) = 'WordBase s
+  data Value (b :: Base) = Value
+       │                   └─ type: ∀ b. Value b
+       └─ type: Base → Type
+  data Expr (b :: Base) where
+       └─ type: Base → Type
+    Literal :: RingRepr r -> Expr (RingBase r)
+    └─ type: ∀ b r. (b ~ (RingBase r)) ⇒ RingRepr r → Expr b
+  add :: Value ('WordBase s) -> Value ('WordBase s) -> Value ('WordBase s)
+  add _ _ = Value
+  │   │ │   └─ type: Value ('WordBase s); type-args: 'WordBase s
+  │   │ └─ type: Value ('WordBase s)
+  │   └─ type: Value ('WordBase s)
+  └─ type: ∀ s. Value ('WordBase s) → Value ('WordBase s) → Value ('WordBase s)
+  value :: Expr b -> Value b
+  value (Literal ring) =
+  │      │       └─ type: RingRepr r
+  │      └─ type: RingRepr r → Expr b; type-args: b, r; evidence: given b ~ RingBase r
+  └─ type: ∀ b. Expr b → Value b
+    case ring of
+    └─ type: Value b
+      WordRingRepr _ -> add Value Value
+      │            │    │   │     └─ type: Value ('WordBase s); type-args: 'WordBase s
+      │            │    │   └─ type: Value ('WordBase s); type-args: 'WordBase s
+      │            │    └─ type: Value ('WordBase s) → Value ('WordBase s) → Value ('WordBase s); type-args: s
+      │            └─ type: SizeRepr s
+      └─ type: SizeRepr s → RingRepr r; type-args: r, s; evidence: given r ~ 'WordRing s
+      IntRingRepr -> Value
+      │              └─ type: Value 'IntBase; type-args: 'IntBase
+      └─ type: RingRepr r; type-args: r; evidence: given r ~ 'IntRing
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, KindSignatures, TypeFamilies #-}
+    module Test where
+    data Size = Small | Large
+    data Ring = IntRing | WordRing Size
+    data Base = IntBase | WordBase Size
+    data SizeRepr (s :: Size) = SizeRepr
+    data RingRepr (r :: Ring) where
+      IntRingRepr :: RingRepr 'IntRing
+      WordRingRepr :: SizeRepr s -> RingRepr ('WordRing s)
+    type family RingBase (r :: Ring) :: Base where
+      RingBase 'IntRing = 'IntBase
+      RingBase ('WordRing s) = 'WordBase s
+    data Value (b :: Base) = Value
+    data Expr (b :: Base) where
+      Literal :: RingRepr r -> Expr (RingBase r)
+    add :: Value ('WordBase s) -> Value ('WordBase s) -> Value ('WordBase s)
+    add _ _ = Value
+    value :: Expr b -> Value b
+    value (Literal ring) =
+      case ring of
+        WordRingRepr _ -> add Value Value
+        IntRingRepr -> Value
+reason: |
+  Two nested GADT matches give the givens b ~ RingBase r and r ~ 'WordRing s.
+  Together they give b ~ 'WordBase s. The wanted b ~ 'WordBase s0 needs this
+  rewrite of b to bind the meta variable s0 to s.
+status: pass
