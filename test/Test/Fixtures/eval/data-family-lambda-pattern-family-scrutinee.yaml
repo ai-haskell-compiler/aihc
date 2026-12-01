@@ -1,0 +1,33 @@
+extensions: [TypeFamilies, DataKinds, KindSignatures, AllowAmbiguousTypes, PolyKinds]
+modules:
+  - |
+    {-# LANGUAGE TypeFamilies, DataKinds, KindSignatures, AllowAmbiguousTypes, PolyKinds #-}
+    module Test where
+    import Data.Kind (Type)
+
+    type Effect = (Type -> Type) -> Type -> Type
+    data Dispatch = Dynamic | Static
+    type family DispatchOf (e :: Effect) :: Dispatch
+    type family EffectRep (d :: Dispatch) :: Effect -> Type
+    data family StaticRep (e :: Effect) :: Type
+    type instance EffectRep 'Static = StaticRep
+
+    data W (w :: Type) :: Effect
+    type instance DispatchOf (W w) = 'Static
+    newtype instance StaticRep (W w) = W w
+
+    class Has (e :: Effect) where
+      stateRep :: (EffectRep (DispatchOf e) e -> (a, EffectRep (DispatchOf e) e)) -> a
+
+    instance Has (W Char) where
+      stateRep f = fst (f (W 'x'))
+
+    swap :: Has (W w) => w -> w
+    swap new = stateRep (\(W old) -> (old, W new))
+
+    result :: Bool
+    result = swap 'y' == 'x'
+expression: result
+output: "True"
+status: pass
+reason: a parenthesized data-family pattern in a lambda matches a scrutinee whose type is a type family application

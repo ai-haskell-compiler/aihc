@@ -2977,6 +2977,26 @@ patternScrutineeCast pattern' = case pattern' of
   Syn.PTypeSig inner _ -> patternScrutineeCast inner
   _ -> Nothing
 
+-- | The pattern below its scrutinee cast, or the pattern itself when it has
+-- no cast. A wrapper above the cast, for example the parentheses of
+-- @\\(W v) -> ..@, has the scrutinee type. The pattern below the cast has
+-- the constructor result type. A cast without a proof also counts: the
+-- type checker gives no proof when the two types are equal after type
+-- family reductions, as @EffectRep (DispatchOf (W w)) (W w)@ and
+-- @StaticRep (W w)@ are.
+patternBelowScrutineeCast :: Syn.Pattern -> Syn.Pattern
+patternBelowScrutineeCast pattern' = fromMaybe pattern' (go pattern')
+  where
+    go current = case current of
+      Syn.PTc (Syn.PatternCast _) inner -> Just inner
+      Syn.PTc _ inner -> go inner
+      Syn.PAnn _ inner -> go inner
+      Syn.PParen inner -> go inner
+      Syn.PStrict inner -> go inner
+      Syn.PAs _ inner -> go inner
+      Syn.PTypeSig inner _ -> go inner
+      _ -> Nothing
+
 castPatternScrutinee :: Syn.Pattern -> Expr -> ValueM Expr
 castPatternScrutinee pattern' expression =
   case patternScrutineeCast pattern' of
@@ -3552,7 +3572,7 @@ requiredPatternType pattern' =
   where
     checkedType
       | patternIsDefault pattern' = patternType pattern'
-      | otherwise = (tcAnnType <$> patternAnnotation pattern') <|> patternType pattern'
+      | otherwise = (tcAnnType <$> patternAnnotation (patternBelowScrutineeCast pattern')) <|> patternType pattern'
 
 patternType :: Syn.Pattern -> Maybe TcType
 patternType pattern' =
