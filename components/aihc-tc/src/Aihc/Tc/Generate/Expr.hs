@@ -907,7 +907,7 @@ inferRecordUpdate sp record fields = do
   (alts', altCts) <- inferCaseAlts sp recordTy resTy alts
   pure (atSpan sp (ECase (Just resTy) record' alts'), resTy, recordCts ++ shapeCts ++ altCts)
   where
-    labels = map recordFieldLabel fields
+    updatedLabels = map recordFieldLabel fields
     -- A record update can change a type parameter only when the parts of
     -- the constructor that the update keeps do not name it, as in GHC.
     -- These parts are the context and the fields that the update does not
@@ -939,7 +939,7 @@ inferRecordUpdate sp record fields = do
         || any (keptByConstructor universal) cons
     keptByConstructor universal con =
       any (predMentions universal) (dciTheta con)
-        || any (typeMentionsTyVar universal . dcfiType) [field | field <- dciFields con, maybe True (`notElem` labels) (dcfiLabel field)]
+        || any (typeMentionsTyVar universal . dcfiType) [field | field <- dciFields con, maybe True (`notElem` updatedLabels) (dcfiLabel field)]
     predMentions universal predicate = case predicate of
       ClassPred _ arguments -> any (typeMentionsTyVar universal) arguments
       EqPred left right -> typeMentionsTyVar universal left || typeMentionsTyVar universal right
