@@ -822,6 +822,7 @@ quotedPattern dynamic binders = go
       case R.resolvedNameEntity name of
         Just (EntityGlobal global) -> Just (resolvedGlobalName name global)
         Just (EntityLocal _) -> Just (dynamicName (R.nameText name))
+        Just EntitySyntax -> Nothing
         Nothing -> Nothing
 
 -- | The syntax tree of a right side: the body and the declarations of the
