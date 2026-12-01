@@ -58,13 +58,16 @@ import Aihc.Resolve
     PreparedUnit,
     ResolveFailure (..),
     ResolvedModule (..),
-    ResolvedUnit (..),
+    ResolvedUnit,
     collectModuleExports,
     exportedLocalNames,
     prepareUnit,
     preparedBuiltins,
     preparedOwnExports,
     resolvePreparedUnit,
+    resolvedModuleKey,
+    resolvedModules,
+    selectResolvedModules,
     unnamedPackage,
   )
 import Aihc.Resolve.Syntax qualified as R
@@ -339,8 +342,8 @@ compileEvalCaseWithWrappers env tc = do
   -- The fixture modules read the builtins of the core libraries, which the
   -- environment selected one time.
   case resolvePreparedUnit (envBuiltinScope env) prepared of
-    Right ResolvedUnit {resolvedModules} -> do
-      let (tcResults, localInterface) = typecheckModulesWithInterface evalTcConfig (envInterface env) resolvedModules
+    Right resolvedUnit -> do
+      let (tcResults, localInterface) = typecheckModulesWithInterface evalTcConfig (envInterface env) resolvedUnit
       unless (all tcModuleSuccess tcResults) $
         Left ("typecheck error: " <> renderTcErrors tcResults)
       let interface = mergeTcInterfaces CheckMergedFacts [envInterface env, localInterface]
@@ -548,14 +551,16 @@ moduleGroupBindings =
 -- | Typecheck the core library modules. The wired-in modules are checked
 -- first as one group. Then each import cycle is checked as one group, in
 -- dependency order.
-typecheckCoreModules :: [ResolvedModule] -> ([TcSyntax.Module], TcInterface)
-typecheckCoreModules units =
+typecheckCoreModules :: ResolvedUnit -> ([TcSyntax.Module], TcInterface)
+typecheckCoreModules resolvedUnit =
   let (checkedPrim, primInterface) =
-        typecheckModuleSccWithInterface evalTcConfig emptyTcInterface (sortOn moduleOrder primModules)
+        typecheckModuleSccWithInterface evalTcConfig emptyTcInterface (select (sortOn moduleOrder primModules))
       (checkedOther, localInterface) =
         foldl checkComponent ([], primInterface) otherComponents
    in (checkedPrim <> checkedOther, localInterface)
   where
+    units = resolvedModules resolvedUnit
+    select = (`selectResolvedModules` resolvedUnit) . map resolvedModuleKey
     primModules = filter (isWired . resolvedAst) units
     otherModules = filter (not . isWired . resolvedAst) units
     -- The install driver checks each import cycle as one group. Do the same
@@ -569,10 +574,10 @@ typecheckCoreModules units =
       ]
     checkComponent (checked, interface) component
       | [unit] <- component =
-          let (checkedUnit, unitInterface) = typecheckModulesWithInterface evalTcConfig interface [unit]
+          let (checkedUnit, unitInterface) = typecheckModulesWithInterface evalTcConfig interface (select [unit])
            in (checked <> checkedUnit, mergeTcInterfaces CheckMergedFacts [interface, unitInterface])
       | otherwise =
-          let (checkedUnits, unitInterface) = typecheckModuleSccWithInterface evalTcConfig interface component
+          let (checkedUnits, unitInterface) = typecheckModuleSccWithInterface evalTcConfig interface (select component)
            in (checked <> checkedUnits, mergeTcInterfaces CheckMergedFacts [interface, unitInterface])
     resolvedAst = resolvedModuleSyntax
     isWired = (`elem` wiredTypeModules) . moduleKey
@@ -602,8 +607,8 @@ loadEvalEnvironment = do
       exports = preparedOwnExports prepared
       builtinScope = evalBuiltinScope prepared
   case resolvePreparedUnit builtinScope prepared of
-    Right ResolvedUnit {resolvedModules} -> do
-      let (tcResults, interface) = typecheckCoreModules resolvedModules
+    Right resolvedUnit -> do
+      let (tcResults, interface) = typecheckCoreModules resolvedUnit
       unless (all tcModuleSuccess tcResults) $
         fail ("core library typecheck error: " <> renderTcErrors tcResults)
       let bindings = moduleGroupBindings tcResults

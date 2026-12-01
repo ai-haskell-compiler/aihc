@@ -26,7 +26,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
-import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit)
+import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -110,12 +110,11 @@ buildFcPrograms extensions sources = do
     case resolvePreparedUnit (fixtureBuiltinScope prepared) prepared of
       Right result -> Right result
       Left failure -> Left ("resolve error: " <> show (failureErrors failure))
-  let fixtureAsts = resolvedModules resolved
-      (fixtureTcResults, tcInterface) =
+  let (fixtureTcResults, tcInterface) =
         typecheckModulesWithInterface
           (primTcConfig (PackageId "aihc-prim"))
           (supportTcInterface primitiveSupport)
-          fixtureAsts
+          resolved
   if not (all tcModuleSuccess fixtureTcResults)
     then Left ("typecheck error: " <> unlines [show diagnostic | result <- fixtureTcResults, diagnostic <- tcModuleDiagnostics result])
     else do
@@ -201,7 +200,7 @@ preparePrimitiveSupport sources = do
         typecheckModuleSccWithInterface
           (primTcConfig (PackageId "aihc-prim"))
           emptyTcInterface
-          primitiveAsts
+          resolved
   if not (all tcModuleSuccess primitiveTcResults)
     then
       Left

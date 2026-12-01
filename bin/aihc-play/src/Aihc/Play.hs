@@ -22,7 +22,7 @@ import Aihc.Play.Session
 import Aihc.Play.Splices (SpliceHost (..), expandUserSplices, noSpliceHost)
 import Aihc.Play.Tree (abridgedTree, treeJson)
 import Aihc.Play.Types (inferredSignatures, signatureJson, withSignatures)
-import Aihc.Resolve (Package (..), PackageId (..), ResolvedModule (..))
+import Aihc.Resolve (Package (..), PackageId (..), ResolveFailure (..), ResolvedModule (..), resolvedModules)
 import Data.Text (Text)
 
 data Command
@@ -57,23 +57,23 @@ runCommand session host command source =
     CommandNames
       | not (null parseProblems) -> pure (result [("names", JArray [])] parseProblems)
       | otherwise -> expanded userPackage [("names", JArray [])] $ \modu ->
-          let (problems, resolved) = resolveUserModule session modu extensions
-              names = concatMap (occurrences . resolvedModuleSyntax) resolved
+          let outcome = resolveUserModule session modu extensions
+              problems = either (map resolveProblem . failureErrors) (const []) outcome
+              names = concatMap (occurrences . resolvedModuleSyntax) (either failureModules resolvedModules outcome)
            in result [("names", JArray (map occurrenceJson names))] problems
     CommandTypes
       | not (null parseProblems) -> pure (result noSignatures parseProblems)
       | otherwise -> expanded userPackage noSignatures $ \modu ->
-          let (resolveProblems, resolved) = resolveUserModule session modu extensions
-           in if not (null resolveProblems)
-                then result noSignatures resolveProblems
-                else
-                  let (problems, checked) = typecheckUserModule session resolved
-                      signatures = concatMap (inferredSignatures (sessionWiring session)) checked
-                   in result
-                        [ ("source", JString (withSignatures source signatures)),
-                          ("signatures", JArray (map signatureJson signatures))
-                        ]
-                        problems
+          case resolveUserModule session modu extensions of
+            Left failure -> result noSignatures (map resolveProblem (failureErrors failure))
+            Right resolved ->
+              let (problems, checked) = typecheckUserModule session resolved
+                  signatures = concatMap (inferredSignatures (sessionWiring session)) checked
+               in result
+                    [ ("source", JString (withSignatures source signatures)),
+                      ("signatures", JArray (map signatureJson signatures))
+                    ]
+                    problems
   where
     (parseProblems, parsed, extensions) = parseUserModule source
     noSignatures = [("source", JString source), ("signatures", JArray [])]

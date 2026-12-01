@@ -9,7 +9,7 @@ where
 
 import Aihc.Parser (defaultConfig, parseModule)
 import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition), pattern SourceSpan)
-import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), ResolvedUnit (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, unnamedPackage)
+import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules, unnamedPackage)
 import Aihc.Resolve.Syntax.Traverse (collectResolutions)
 import Aihc.Resolve.Types (resolvedOf)
 import Aihc.Testing.Extensions (fixtureExtensions)
