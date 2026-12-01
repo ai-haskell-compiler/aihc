@@ -152,6 +152,7 @@ import Aihc.Tc.Syntax
     nameResolved,
     nameText,
     peelClassDeclItemAnn,
+    peelDataConAnn,
     peelDeclAnn,
     peelInstanceDeclItemAnn,
     peelTypeHead,
@@ -5298,7 +5299,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
                     dfiiConstructors = constructors,
                     dfiiIsNewtype = dataFamilyInstIsNewtype familyInst
                   }
-              selectorBindings <- registerRecordSelectors (packageName, moduleName') (recordSelectorNames (dataFamilyInstConstructors familyInst)) constructors
+              selectorBindings <- registerRecordSelectors (packageName, moduleName') (dataFamilyInstConstructors familyInst) constructors
               pure (bindings <> selectorBindings)
         _ -> do
           emitError Nothing (OtherError ("data-family instance head does not name a data family: " <> T.unpack (tyConName familyTyCon)))
@@ -6107,7 +6108,7 @@ registerDataConstructors origin dataDecl = do
       bindings <- mapM (registerDataCon (tciTyCon info) kindParams (paramInfos <> implicitParamInfos)) (dataDeclConstructors dataDecl)
       constructors <- concat <$> mapM (checkedDataConInfos (tciTyCon info)) (dataDeclConstructors dataDecl)
       mapM_ registerTypeLevelDataCon constructors
-      selectorBindings <- registerRecordSelectors origin (recordSelectorNames (dataDeclConstructors dataDecl)) constructors
+      selectorBindings <- registerRecordSelectors origin (dataDeclConstructors dataDecl) constructors
       addDataType
         DataTypeInfo
           { dtiName = tyName,
@@ -6191,7 +6192,7 @@ registerNewtypeConstructor origin newtypeDecl = do
           tyVars = maybe writtenTyVars snd aligned
       constructors <- maybe (pure []) (checkedDataConInfos (tciTyCon info)) (newtypeDeclConstructor newtypeDecl)
       mapM_ registerTypeLevelDataCon constructors
-      selectorBindings <- registerRecordSelectors origin (recordSelectorNames (maybeToList (newtypeDeclConstructor newtypeDecl))) constructors
+      selectorBindings <- registerRecordSelectors origin (maybeToList (newtypeDeclConstructor newtypeDecl)) constructors
       -- The newtype and its field have one representation, so they have one
       -- kind. Compare the field with the constructor's own result, because
       -- a GADT constructor quantifies its own kind variables.
@@ -6357,8 +6358,8 @@ registerTypeLevelDataCon constructor = do
 -- | Register the selector of each record field. The resolver gives the
 -- selector name of a duplicate record field, and any other label is its
 -- own selector name.
-registerRecordSelectors :: (Text, Text) -> Map.Map Text Text -> [DataConInfo] -> TcM [TcBindingResult]
-registerRecordSelectors origin selectorNames constructors = do
+registerRecordSelectors :: (Text, Text) -> [DataConDecl] -> [DataConInfo] -> TcM [TcBindingResult]
+registerRecordSelectors origin declarations constructors = do
   family <- isTypeFamilyTyCon
   let -- The existential variables that the result type fixes after the
       -- equalities of the context are applied. A variable is fixed when a
@@ -6378,6 +6379,12 @@ registerRecordSelectors origin selectorNames constructors = do
     -- WithSetup x@. The result type @Program (WithSetup x) n a@ then
     -- names @x@, and the selector has the type @Program (WithSetup x) n a
     -- -> ModelConc n x@.
+    --
+    -- Only a GADT result type gives such an equality. An equality that the
+    -- source writes in the context of a constructor with the usual syntax
+    -- does not reach the selector type, as in GHC. In @data ExprBuilder t
+    -- st fs = forall fm. (fs ~ Flags fm) => SB {sbExprCounter :: ...}@ of
+    -- @what4@, the selector has the type @ExprBuilder t st fs -> ...@.
     selectors determinedExistentials =
       Map.fromListWith
         (++)
@@ -6388,11 +6395,17 @@ registerRecordSelectors origin selectorNames constructors = do
           not (any (\tyVar -> typeMentionsTyVar tyVar (dcfiType field) && not (any (sameTyVar tyVar) determined)) (dciExTyVars constructor)),
           Just label <- [dcfiLabel field]
         ]
+    selectorNames = recordSelectorNames declarations
+    gadtSyntax = any (isGadtCon . peelDataConAnn) declarations
+    isGadtCon declaration = case declaration of
+      GadtCon {} -> True
+      _ -> False
     -- The value that an equality of the context gives a universal variable.
     universalValues constructor =
       Map.fromList
         [ (tvUnique variable, value)
-        | EqPred (TcTyVar variable) value <- dciTheta constructor,
+        | gadtSyntax,
+          EqPred (TcTyVar variable) value <- dciTheta constructor,
           any (sameTyVar variable) (dciUnivTyVars constructor)
         ]
     selectorResultType constructor = applySubst (universalValues constructor) (dciResTy constructor)

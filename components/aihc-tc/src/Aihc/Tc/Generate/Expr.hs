@@ -902,11 +902,63 @@ inferRecordUpdate sp record fields = do
   (record', recordTy, recordCts) <- inferExprAt sp record
   zonked <- zonkType recordTy
   heads <- recordUpdateHeads sp (Just zonked) fields
-  alts <- mapM updateAlternative heads
-  resTy <- freshMetaTv
+  alts <- mapM (updateAlternative . fst) heads
+  (resTy, shapeCts) <- updateResultType (mapM snd heads) recordTy
   (alts', altCts) <- inferCaseAlts sp recordTy resTy alts
-  pure (atSpan sp (ECase (Just resTy) record' alts'), resTy, recordCts ++ altCts)
+  pure (atSpan sp (ECase (Just resTy) record' alts'), resTy, recordCts ++ shapeCts ++ altCts)
   where
+    labels = map recordFieldLabel fields
+    -- A record update can change a type parameter only when the parts of
+    -- the constructor that the update keeps do not name it, as in GHC.
+    -- These parts are the context and the fields that the update does not
+    -- give. The constructor @forall fm. (fs ~ Flags fm) => SB {...}@ of
+    -- @what4@ keeps @fs@. Without this rule, the rebuilt constructor gives
+    -- the result the type @Flags fm@, and @fm@ escapes its branch.
+    updateResultType :: Maybe [DataConInfo] -> TcType -> TcM (TcType, [Ct])
+    updateResultType constructors scrutineeType =
+      case constructors of
+        Just cons@(con : _)
+          | TcTyCon tyCon arguments <- dciResTy con,
+            Just universals <- mapM argumentVariable arguments,
+            kept <- filter (keptBy cons universals) universals,
+            not (null kept) -> do
+              (inputs, outputs) <- instantiateParameters universals (\universal -> any (sameTyVar universal) kept)
+              -- The branches need the kept parameters, so the scrutinee
+              -- type is unified before they are checked.
+              deferred <- unifyDeferring sp (AppOrigin sp) scrutineeType (TcTyCon tyCon inputs)
+              shapeCts <- forM deferred $ \(left, right) -> do
+                ev <- freshEvVar
+                pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
+              pure (TcTyCon tyCon outputs, shapeCts)
+        _ -> (,[]) <$> freshMetaTv
+    argumentVariable argument = case argument of
+      TcTyVar variable -> Just variable
+      _ -> Nothing
+    keptBy cons universals universal =
+      any (\other -> typeMentionsTyVar universal (tvKind other)) universals
+        || any (keptByConstructor universal) cons
+    keptByConstructor universal con =
+      any (predMentions universal) (dciTheta con)
+        || any (typeMentionsTyVar universal . dcfiType) [field | field <- dciFields con, maybe True (`notElem` labels) (dcfiLabel field)]
+    predMentions universal predicate = case predicate of
+      ClassPred _ arguments -> any (typeMentionsTyVar universal) arguments
+      EqPred left right -> typeMentionsTyVar universal left || typeMentionsTyVar universal right
+      QuantifiedPred _ antecedents consequent -> any (predMentions universal) (consequent : antecedents)
+      IParamPred _ payload -> typeMentionsTyVar universal payload
+      IrredPred constraint -> typeMentionsTyVar universal constraint
+    -- A fresh meta variable for each parameter of the scrutinee, and the
+    -- same or a fresh one for each parameter of the result.
+    instantiateParameters universals isKept = go Map.empty Map.empty universals
+      where
+        go _ _ [] = pure ([], [])
+        go inputSubst outputSubst (universal : rest) = do
+          input <- freshMetaTvOfKind (applySubst inputSubst (tvKind universal))
+          output <-
+            if isKept universal
+              then pure input
+              else freshMetaTvOfKind (applySubst outputSubst (tvKind universal))
+          (inputs, outputs) <- go (Map.insert (tvUnique universal) input inputSubst) (Map.insert (tvUnique universal) output outputSubst) rest
+          pure (input : inputs, output : outputs)
     updateAlternative :: RecordHead -> TcM (CaseAlt Expr)
     updateAlternative head' = do
       let labels = rhFields head'

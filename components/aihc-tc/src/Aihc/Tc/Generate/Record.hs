@@ -101,8 +101,9 @@ duplicateLabels labels = nub [label | (index, label) <- zip [0 :: Int ..] labels
 -- labels. Each head in the result has every updated field. A record
 -- pattern synonym is the head when no data constructor owns the labels:
 -- its fields do not belong to the scrutinee's own data type, so the
--- scrutinee type cannot select it.
-recordUpdateHeads :: Maybe SourceSpan -> Maybe TcType -> [RecordField a] -> TcM [RecordHead]
+-- scrutinee type cannot select it. A data constructor head comes with its
+-- constructor information.
+recordUpdateHeads :: Maybe SourceSpan -> Maybe TcType -> [RecordField a] -> TcM [(RecordHead, Maybe DataConInfo)]
 recordUpdateHeads sp scrutineeType fields = do
   ordinaryTypes <- getDataTypes
   familyInstances <- getDataFamilyInstances
@@ -121,11 +122,11 @@ recordUpdateHeads sp scrutineeType fields = do
       _ -> pure byLabel
   case candidates of
     [dataType] ->
-      pure (map dataConRecordHead (filter hasAllLabels (dtiConstructors dataType)))
+      pure [(dataConRecordHead con, Just con) | con <- dtiConstructors dataType, hasAllLabels con]
     [] -> do
       patSyns <- filter hasAllFields <$> recordPatSynHeads
       case patSyns of
-        [head'] -> pure [head']
+        [head'] -> pure [(head', Nothing)]
         [] -> abortTc ("no record type has the fields " <> show labels <> " at " <> show sp)
         _ -> abortTc ("record update with the fields " <> show labels <> " is ambiguous between the pattern synonyms " <> show (map rhName patSyns) <> " at " <> show sp)
     _ -> abortTc ("record update with the fields " <> show labels <> " is ambiguous between " <> show (map dtiName candidates) <> " at " <> show sp)

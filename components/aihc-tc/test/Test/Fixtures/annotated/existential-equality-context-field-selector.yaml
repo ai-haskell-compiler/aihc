@@ -1,0 +1,48 @@
+annotated:
+- |-
+  {-# LANGUAGE ExistentialQuantification, GADTs, KindSignatures, DataKinds #-}
+  module Test where
+  data Mode = Real | Ieee
+       │      │      └─ type: Mode
+       │      └─ type: Mode
+       └─ type: Type
+  data Flags (m :: Mode)
+       └─ type: Mode → Type
+  data Counter = Counter
+       │         └─ type: Counter
+       └─ type: Type
+  data ModeRepr (m :: Mode) = ModeRepr
+       └─ type: Mode → Type   └─ type: ∀ m. ModeRepr m
+  data Builder st fs = forall m. (fs ~ Flags m) => Builder
+       │               └─ type: ∀ st fs m. (fs ~ (Flags m)) ⇒ Counter → st → ModeRepr m → Builder st fs
+       └─ type: Type → Type → Type
+    { counter :: Counter
+    , state :: st
+    , mode :: ModeRepr m
+    }
+  getCounter :: Builder st fs -> Counter
+  getCounter = counter
+  │            └─ type: Builder st fs → Counter; type-args: st, fs
+  └─ type: ∀ st fs. Builder st fs → Counter
+extensions:
+- ExistentialQuantification
+- GADTs
+- KindSignatures
+- DataKinds
+modules:
+- |
+  {-# LANGUAGE ExistentialQuantification, GADTs, KindSignatures, DataKinds #-}
+  module Test where
+  data Mode = Real | Ieee
+  data Flags (m :: Mode)
+  data Counter = Counter
+  data ModeRepr (m :: Mode) = ModeRepr
+  data Builder st fs = forall m. (fs ~ Flags m) => Builder
+    { counter :: Counter
+    , state :: st
+    , mode :: ModeRepr m
+    }
+  getCounter :: Builder st fs -> Counter
+  getCounter = counter
+status: pass
+reason: An equality in the context of a constructor with the usual syntax does not reach the selector type. The selector counter has the type Builder st fs -> Counter, as in GHC.
