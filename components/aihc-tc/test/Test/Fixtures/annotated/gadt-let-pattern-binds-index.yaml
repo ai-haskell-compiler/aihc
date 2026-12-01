@@ -1,0 +1,24 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures #-}
+  module Test where
+  data Prec = Prec
+  data Base = BoolBase | FloatBase Prec
+  data PrecRepr (p :: Prec) = PrecRepr
+  data BaseRepr (b :: Base) where
+    BoolRepr :: BaseRepr 'BoolBase
+    FloatRepr :: PrecRepr p -> BaseRepr ('FloatBase p)
+  data E (b :: Base) = E (BaseRepr b)
+  typeOf :: E b -> BaseRepr b
+  typeOf (E r) = r
+  mk :: PrecRepr p -> E ('FloatBase p) -> E ('FloatBase p)
+  mk _ x = x
+  neg :: E ('FloatBase p) -> E ('FloatBase p)
+  neg x = let FloatRepr p = typeOf x in mk p x
+typechecks: [true]
+status: pass
+reason: |
+  The let pattern binds the field of a GADT constructor. Its type has the
+  existential p1, and the given 'FloatBase p ~ 'FloatBase p1 makes p1 equal
+  to the outer p. As in GHC, the binder gets the type PrecRepr p.
