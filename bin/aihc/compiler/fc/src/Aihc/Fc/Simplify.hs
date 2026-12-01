@@ -620,7 +620,13 @@ simplifyExpr env0 expr =
               hasForcedField (spEnv env') rhs',
               forcedFirst (spEnv env') (binderName binder) body =
                 bindForcedFields env' rhs' >>= fields env'
+            -- Only a binder whose every use is a call gets this form. Each
+            -- call then becomes a call of the function, and the let goes
+            -- away. A let that stays moves its one-use argument back into
+            -- the application, which gives the first form again, and the
+            -- rounds of the simplifier do not stop.
             | isLiftedBinder (spEnv env') binder,
+              onlyCalled (binderName binder) body,
               isPartialWithWork env' rhs' = do
                 bound <- bindPartialArguments env' rhs'
                 maybe (keep env' rhs') (fields env') bound
@@ -685,9 +691,7 @@ simplifyExpr env0 expr =
         null (altTypeBinders alternative),
         isLiftedBinder (spEnv env) binder,
         isPartialApplication env scrutinee,
-        Occurrences count _ <- occurrences (binderName binder) (altRhs alternative),
-        count > 0,
-        saturatedCalls (binderName binder) 1 (altRhs alternative) == count ->
+        onlyCalled (binderName binder) (altRhs alternative) ->
           simplifyExpr env0 (ExLet (Bind binder scrutinee) (altRhs alternative))
     ExCase scrutinee binder alternatives
       | (ExVar name, args) <- collectSpine (fromMaybe scrutinee (pushHeadCasts scrutinee)),
@@ -4052,6 +4056,13 @@ floatValueLets env expr =
           | isLiftedBinder (spEnv env) (bindBinder bind) ->
               let (binds, inner) = peelLiftedLets body in (bind : binds, inner)
         _ -> ([], e)
+
+-- | Whether the name occurs in the expression, and each occurrence is
+-- the head of a call with at least one value argument.
+onlyCalled :: Name -> Expr -> Bool
+onlyCalled name expr =
+  case occurrences name expr of
+    Occurrences count _ -> count > 0 && saturatedCalls name 1 expr == count
 
 -- | How many occurrences of the name stand in the head of an application
 -- that gives it at least the given number of value arguments.
