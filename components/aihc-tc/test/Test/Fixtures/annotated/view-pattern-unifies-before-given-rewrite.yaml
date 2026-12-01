@@ -1,0 +1,77 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, TypeFamilies, TypeOperators, UndecidableInstances, FlexibleContexts, ViewPatterns #-}
+  module Test where
+  data N = Z | S N
+       │   │   └─ type: N → N
+       │   └─ type: N
+       └─ type: Type
+  data P (a :: [N]) = P
+       │              └─ type: ∀ a. P a
+       └─ type: [N] → Type
+  data B = T | F
+       │   │   └─ type: B
+       │   └─ type: B
+       └─ type: Type
+  type family Stuck (a :: [N]) :: N
+              └─ type: [N] → N
+  type family Tl (a :: [N]) :: [N]
+              └─ type: [N] → [N]
+  type family Chk (x :: N) :: B
+              └─ type: N → B
+  type family M (ds :: [N]) :: [N] where
+              └─ type: [N] → [N]
+    M '[ 'Z] = '[ 'Z]
+  type family G (a :: [N]) :: [N] where
+              └─ type: [N] → [N]
+    G xs = S (Stuck xs) ': Tl xs
+  type family Last (ds :: [N]) (a :: [N]) :: [N] where
+              └─ type: [N] → [N] → [N]
+    Last '[ 'Z] (S x ': xs) = '[x]
+  type family Ok (ds :: [N]) (m :: [N]) (l :: [N]) (a :: [N]) :: B where
+              └─ type: [N] → [N] → [N] → [N] → B
+    Ok '[ 'Z] '[ 'Z] '[l] (x ': xs) = Chk l
+  u :: (ds ~ '[ 'Z], m ~ M ds, l ~ Last ds s, Ok ds m l s ~ 'T) => P s -> P l
+  u _ = P
+  │ │   └─ type: P l; type-args: l
+  │ └─ type: P s
+  └─ type: ∀ ds m l s. (ds ~ ('GHC.Types.: 'Z 'GHC.Types.[]), m ~ (M ds), l ~ (Last ds s), (Ok ds m l s) ~ 'T) ⇒ P s → P l
+  h :: (s ~ G st, ds ~ '[ 'Z], m ~ M ds, l ~ Last ds s, Ok ds m l s ~ 'T) => P s -> P l
+  h p = case p of (u -> r) -> r
+  │ │   │          ││    └─ type: P ('GHC.Types.: (Stuck st) 'GHC.Types.[])
+  │ │   │          └─ type: P s → P ('GHC.Types.: (Stuck st) 'GHC.Types.[]); type-args: ': 'Z '[], ': 'Z '[], ': (Stuck st) '[], s; evidence: refl ': 'Z '[], refl ': 'Z '[], sym (trans (trans (Last sym (given ds ~ ': 'Z '[]) refl s) (Last refl ds given s ~ G st)) (Last given ds ~ ': 'Z '[] refl ': ('S (Stuck st)) (Tl st))), trans (sym (Ok given ds ~ ': 'Z '[] trans (given m ~ M ds) (M given ds ~ ': 'Z '[]) trans (trans (given l ~ Last ds s) (Last refl ds given s ~ G st)) (Last given ds ~ ': 'Z '[] refl ': ('S (Stuck st)) (Tl st)) refl s)) (given Ok ds m l s ~ 'T)
+  │ │   │          └─ type: P s
+  │ │   └─ type: P l
+  │ └─ type: P s
+  └─ type: ∀ s st ds m l. (s ~ (G st), ds ~ ('GHC.Types.: 'Z 'GHC.Types.[]), m ~ (M ds), l ~ (Last ds s), (Ok ds m l s) ~ 'T) ⇒ P s → P l
+extensions:
+- DataKinds
+- FlexibleContexts
+- TypeFamilies
+- TypeOperators
+- UndecidableInstances
+- ViewPatterns
+modules:
+- |
+  {-# LANGUAGE DataKinds, TypeFamilies, TypeOperators, UndecidableInstances, FlexibleContexts, ViewPatterns #-}
+  module Test where
+  data N = Z | S N
+  data P (a :: [N]) = P
+  data B = T | F
+  type family Stuck (a :: [N]) :: N
+  type family Tl (a :: [N]) :: [N]
+  type family Chk (x :: N) :: B
+  type family M (ds :: [N]) :: [N] where
+    M '[ 'Z] = '[ 'Z]
+  type family G (a :: [N]) :: [N] where
+    G xs = S (Stuck xs) ': Tl xs
+  type family Last (ds :: [N]) (a :: [N]) :: [N] where
+    Last '[ 'Z] (S x ': xs) = '[x]
+  type family Ok (ds :: [N]) (m :: [N]) (l :: [N]) (a :: [N]) :: B where
+    Ok '[ 'Z] '[ 'Z] '[l] (x ': xs) = Chk l
+  u :: (ds ~ '[ 'Z], m ~ M ds, l ~ Last ds s, Ok ds m l s ~ 'T) => P s -> P l
+  u _ = P
+  h :: (s ~ G st, ds ~ '[ 'Z], m ~ M ds, l ~ Last ds s, Ok ds m l s ~ 'T) => P s -> P l
+  h p = case p of (u -> r) -> r
+status: pass
+reason: The view pattern solved the type of its function with the givens. The given s ~ G st rewrote the scrutinee type first, thus the s of u got the reduced form of G st. The wanted Ok ds m l s ~ 'T of u then had a form that the given cannot prove within the rewrite depth.

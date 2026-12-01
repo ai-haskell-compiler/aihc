@@ -28,7 +28,7 @@ import Aihc.Tc.Annotations (CastDirection (..), TcAnnotated (..), TcAnnotation (
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynInfo (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Evidence (EvTerm (..))
+import Aihc.Tc.Evidence (Coercion (Refl), EvTerm (..))
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (inferExprAt)
 import Aihc.Tc.Generalize (environmentMetaVars)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields)
@@ -75,6 +75,7 @@ import Aihc.Tc.Syntax
     resolvedBinderEntity,
   )
 import Aihc.Tc.Types
+import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, when)
@@ -553,8 +554,23 @@ checkPatternCore sp pat scrutTy =
       -- GADT constructor gives its equalities in terms of these types, and
       -- not in terms of meta variables that the branch cannot solve. If
       -- the equality is not solved here, it stays a wanted of the pattern.
+      --
+      -- The unifier comes first, as for the argument of an application.
+      -- The solver can rewrite the scrutinee type with the givens before
+      -- it binds the meta variables of the view. With the given @s ~ Eval
+      -- (IncAt 0 st)@ of @harpie@, the view @uncons@ got the reduced form
+      -- of @IncAt 0 st@ for its own @s@. Its constraint @Eval (SlicesOk ds
+      -- os ls s) ~ 'True@ then no longer had the form of the given that
+      -- proves it. Only an equality that the unifier cannot solve goes to
+      -- the solver.
       before <- lift get
-      result <- solveEquality eqCt
+      let viewFunctionTy = TcFunTy scrutTy innerTy
+      unified <- unifyTypes viewTy viewFunctionTy
+      result <- case unified of
+        Right () -> do
+          bindEvidence (ctEvVar eqCt) (EvCoercion (Refl viewFunctionTy))
+          pure EqSolved
+        Left _ -> lift (put before) >> solveEquality eqCt
       solved <-
         case result of
           EqSolved -> pure True
