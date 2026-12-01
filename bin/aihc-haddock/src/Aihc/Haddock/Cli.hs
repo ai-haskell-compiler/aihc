@@ -135,6 +135,7 @@ runBuild options = do
           requestHackage = hackageSource,
           requestPlatform = (buildOS, buildArch),
           requestConstraints = [],
+          requestPins = Map.empty,
           requestLockFile = Just (lockDirectory </> lockFileName),
           requestLockMode = LockNormal,
           requestPkgConfigModules = Nothing,
