@@ -6,6 +6,7 @@ module Control.Exception
     NoBacktrace (..),
     WhileHandling (..),
     someExceptionContext,
+    addExceptionContext,
     annotateIO,
     catchNoPropagate,
     rethrowIO,
