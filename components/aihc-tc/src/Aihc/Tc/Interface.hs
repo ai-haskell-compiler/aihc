@@ -110,9 +110,12 @@ tcInterfaceForeignImports :: TcInterface -> [(Entity, TcForeignImportInfo)]
 tcInterfaceForeignImports = Map.toList . tcInterfaceForeignImportMap
 
 -- | Build an interface from lists of facts. Two facts with one identity
--- must be equal. The unique bound is 0. Set it if the facts contain uniques.
-tcInterfaceFromLists :: [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> TcInterface
-tcInterfaceFromLists terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports =
+-- must be equal. The first argument is the unique bound: a number above
+-- each unique in the facts. The next check gets new uniques from this
+-- number, so a bound that is too low lets two type variables share one
+-- unique.
+tcInterfaceFromLists :: Int -> [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> TcInterface
+tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports =
   TcInterface
     { tcInterfaceTermMap = fromListChecked "term interface" id terms,
       tcInterfaceTyConMap = fromListChecked "type constructor interface" (keyed (tyConKey . tciTyCon)) tyCons,
@@ -123,7 +126,7 @@ tcInterfaceFromLists terms tyCons dataTypes classes instances dataFamilyInstance
       tcInterfaceTypeFamilyInstanceMap = fromListChecked "type family instance interface" (keyed typeFamilyAxiomKey) typeFamilyInstances,
       tcInterfacePatSynMap = fromListChecked "pattern synonym interface" (keyed patSynKey) patSyns,
       tcInterfaceForeignImportMap = fromListChecked "foreign import interface" id foreignImports,
-      tcInterfaceUniqueBound = 0
+      tcInterfaceUniqueBound = uniqueBound
     }
   where
     keyed key value = (key value, value)
