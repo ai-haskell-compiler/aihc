@@ -35,8 +35,8 @@
 
   # The hash of the Hackage sources of the plans of each system.
   sourcesHashes = {
-    aarch64-darwin = "";
-    x86_64-linux = "";
+    aarch64-darwin = "sha256-G00gxa7irObuiP+RDmIU9i3dNhXtt9p285g5pu0gKfA=";
+    x86_64-linux = "sha256-Kfm2iXg1dSBuq97hpkURYWz00Hqe9mJoCUXKvDV2GOQ=";
   };
 
   # The project packages that have a test suite and a plan with Hackage
