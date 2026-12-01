@@ -1,0 +1,81 @@
+annotated:
+- |-
+  {-# LANGUAGE DefaultSignatures, DeriveAnyClass, DerivingStrategies, FunctionalDependencies, FlexibleContexts, FlexibleInstances, UndecidableInstances, TypeFamilies #-}
+  module Main where
+  class Show a where
+  └─ class methods:
+  data Yes = Yes
+       │     └─ type: Yes
+       └─ type: Type
+  data No = No
+       │    └─ type: No
+       └─ type: Type
+  data Wrap a = Wrap a
+       │        └─ type: ∀ a. a → Wrap a
+       └─ type: Type → Type
+  class IsWrap f r | f -> r
+  └─ class methods:; fundeps: f → r
+  instance IsWrap (Wrap a) Yes
+  └─ $fIsWrapWrapaYes ∷ ∀ a. () ⇒ IsWrap (Wrap a) Yes
+  class Pick f r
+  └─ class methods:
+  instance Show a => Pick (Wrap a) Yes
+  └─ $fPickWrapaYes ∷ ∀ a. (Show a) ⇒ Pick (Wrap a) Yes
+  instance Pick f No
+  └─ $fPickfNo ∷ ∀ f. () ⇒ Pick f No
+  class Select f
+  └─ class methods:
+  instance (IsWrap f r, Pick f r) => Select f
+  └─ $fSelectf ∷ ∀ f r. (IsWrap f r, Pick f r) ⇒ Select f
+  type family Field t
+              └─ type: Type → Type
+  class C a where
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ a → a
+    c :: a -> a
+    default c :: Select (Wrap (Field a)) => a -> a
+    c x = x
+    │ └─ type: a
+    └─ c ∷ ∀ a. (C a, Select (Wrap (Field a))) ⇒ a → a
+  data T a = T a
+  │    │     └─ type: ∀ a. a → T a
+  │    └─ type: Type → Type
+  └─ deriving plans: anyclass C (T a) [context: Show a] [methods: c]
+    deriving anyclass C
+                      └─ $fCTa ∷ ∀ a. (Show a) ⇒ C (T a)
+  type instance Field (T a) = a
+extensions:
+- DefaultSignatures
+- DeriveAnyClass
+- DerivingStrategies
+- FunctionalDependencies
+- FlexibleContexts
+- FlexibleInstances
+- UndecidableInstances
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DefaultSignatures, DeriveAnyClass, DerivingStrategies, FunctionalDependencies, FlexibleContexts, FlexibleInstances, UndecidableInstances, TypeFamilies #-}
+  module Main where
+  class Show a where
+  data Yes = Yes
+  data No = No
+  data Wrap a = Wrap a
+  class IsWrap f r | f -> r
+  instance IsWrap (Wrap a) Yes
+  class Pick f r
+  instance Show a => Pick (Wrap a) Yes
+  instance Pick f No
+  class Select f
+  instance (IsWrap f r, Pick f r) => Select f
+  type family Field t
+  class C a where
+    c :: a -> a
+    default c :: Select (Wrap (Field a)) => a -> a
+    c x = x
+  data T a = T a
+    deriving anyclass C
+  type instance Field (T a) = a
+reason: The instance context variable r of Select comes only from the functional
+  dependency of IsWrap. Improvement gives Yes, the Pick instance for Yes applies,
+  and the inferred context is Show a, as in GHC
+status: pass
