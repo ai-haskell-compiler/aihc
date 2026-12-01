@@ -84,6 +84,11 @@ quoteMaybeAlias = "AihcQuoteMaybe"
 quoteErrorAlias :: Text
 quoteErrorAlias = "AihcQuoteError"
 
+-- | The alias of the module that gives @asTypeOf@. The expression that
+-- replaces a quote outside the subset uses it.
+quoteBaseAlias :: Text
+quoteBaseAlias = "AihcQuoteBase"
+
 -- | The modules of the quote library. They are in @aihc-internal@, as the
 -- names that GHC gives to a quote are in @ghc-internal@. Thus, a package
 -- can use a quote when @aihc-internal@ is below it, also when it does not
@@ -102,7 +107,10 @@ quoteLibraryModules =
 quoteImports :: [ImportDecl]
 quoteImports =
   map (qualified quoteAlias) quoteLibraryModules
-    <> [qualified quoteMaybeAlias "Data.Maybe", qualified quoteErrorAlias "GHC.Err"]
+    <> [ qualified quoteMaybeAlias "Data.Maybe",
+         qualified quoteErrorAlias "GHC.Err",
+         qualified quoteBaseAlias "GHC.Base"
+       ]
   where
     qualified alias name =
       ImportDecl
@@ -308,11 +316,24 @@ desugarQuotes dynamic outerBinders parsed resolved
 -- | The expression that replaces a quote outside the subset. When the
 -- program uses the quote, it stops with a message that shows the quote.
 -- The program can have such a quote and not use it, as with GHC.
+--
+-- The original quote stays as the second argument of @asTypeOf@. The
+-- program does not evaluate it. But the type checker gives the quote and
+-- its splices the same monad. Thus, a splice can fix the monad of a local
+-- binding that only the splice uses, as with GHC.
 unsupportedQuote :: Expr -> Expr
 unsupportedQuote quote =
   EApp
-    (EVar (mkName (Just quoteErrorAlias) NameVarId "errorWithoutStackTrace"))
-    (stringLiteral ("The compiler does not support a part of the quote " <> shortened))
+    ( EApp
+        (EVar (mkName (Just quoteBaseAlias) NameVarId "asTypeOf"))
+        ( EParen
+            ( EApp
+                (EVar (mkName (Just quoteErrorAlias) NameVarId "errorWithoutStackTrace"))
+                (stringLiteral ("The compiler does not support a part of the quote " <> shortened))
+            )
+        )
+    )
+    (EParen quote)
   where
     source = T.unwords (T.words (renderStrict (layoutCompact (pretty quote))))
     shortened
@@ -364,7 +385,7 @@ bindSpliceNameQuotes dynamic lookupName = runIdentity . outside
         EVar name
           | isDynamicName dynamic name -> Just (addExprParens (dynamicName (nameText name)))
           | otherwise -> addExprParens . globalName name <$> lookupName ResolutionNamespaceTerm name
-        _ -> Nothing
+        _ -> addExprParens <$> builtinDataName expr
     boundTypeName ty =
       case ty of
         TAnn _ inner -> boundTypeName inner
@@ -436,6 +457,22 @@ quotedName dynamic expr =
           | otherwise -> Just (resolvedGlobalName name global)
         Just (EntityLocal _) -> Just (dynamicName (R.nameText name))
         _ -> Nothing
+    R.EList _ _ [] -> builtinDataName (EList [])
+    R.ETuple _ Boxed fields | all isNothing fields -> builtinDataName (ETuple Boxed (map (const Nothing) fields))
+    _ -> Nothing
+
+-- | The Template Haskell name of a built-in data constructor: the unit
+-- constructor @()@, a boxed tuple constructor, such as @(,)@, or the empty
+-- list @[]@. As with 'builtinTypeName', the name is in the package
+-- @ghc-prim@, and the compiler changes that package.
+builtinDataName :: Expr -> Maybe Expr
+builtinDataName expr =
+  case expr of
+    EList [] -> Just (call "mkNameG_d" (map stringLiteral ["ghc-prim", "GHC.Types", "[]"]))
+    ETuple Boxed fields
+      | all isNothing fields,
+        length fields /= 1 ->
+          Just (call "tupleDataName" [integer (toInteger (length fields))])
     _ -> Nothing
 
 -- | The Template Haskell name of the type or class of a type name quote.
@@ -627,6 +664,18 @@ quoted dynamic binders = go
           patterns' <- mapM (quotedPattern dynamic binders) patterns
           body' <- go body
           pure (call "lamE" [EList patterns', body'])
+        R.ELambdaCase alternatives -> (\alternatives' -> call "lamCaseE" [EList alternatives']) <$> mapM alternative alternatives
+        R.EMultiWayIf alternatives -> (\alternatives' -> call "multiIfE" [EList alternatives']) <$> mapM (quotedGuardedRhs dynamic binders) alternatives
+        -- The body of a list comprehension is the last statement of the
+        -- syntax tree. But the body is before the statements in the
+        -- source, so the splices of the body come first.
+        R.EListComp body statements -> do
+          body' <- go body
+          statements' <- mapM (quotedCompStatement dynamic binders) statements
+          pure (call "compE" [EList (statements' <> [call "noBindS" [body']])])
+        -- An arithmetic sequence of the list type. The form with
+        -- OverloadedLists is outside the subset.
+        R.EArithSeq Nothing sequence' -> arithmeticSequence sequence'
         R.ETuple _ Boxed fields -> do
           fields' <- mapM (maybe (lift Nothing) go) fields
           pure (call "tupE" [EList (map (EApp (maybeConstructor "Just")) fields')])
@@ -673,6 +722,13 @@ quoted dynamic binders = go
         -- the splice is the syntax tree of that code.
         R.ETHTypedSplice resolvedBody -> (\body -> call "unTypeCode" [body]) <$> spliced dynamic binders resolvedBody
         _ -> lift Nothing
+    arithmeticSequence sequence' =
+      case sequence' of
+        R.ArithSeqAnn _ inner -> arithmeticSequence inner
+        R.ArithSeqFrom _ from -> call "fromE" <$> mapM go [from]
+        R.ArithSeqFromThen _ from next -> call "fromThenE" <$> mapM go [from, next]
+        R.ArithSeqFromTo _ from to -> call "fromToE" <$> mapM go [from, to]
+        R.ArithSeqFromThenTo _ from next to -> call "fromThenToE" <$> mapM go [from, next, to]
     -- A statement of a do expression. A rec statement is outside the
     -- subset.
     statement stmt =
@@ -696,14 +752,12 @@ quoted dynamic binders = go
         _ -> Nothing
     constructionFieldName constructor name =
       Just (call "mkNameG_v" (map stringLiteral [packageIdText (globalNamePackage constructor), globalNameModule constructor, R.nameText name]))
-    -- An alternative with no guard and no where clause.
-    alternative (R.CaseAlt _ pattern' rhs) =
-      case rhs of
-        R.UnguardedRhs _ body Nothing -> do
-          pattern'' <- quotedPattern dynamic binders pattern'
-          body' <- go body
-          pure (call "match" [pattern'', call "normalB" [body'], EList []])
-        _ -> lift Nothing
+    -- An alternative of a case expression or a lambda case, with its
+    -- guards and its where clause.
+    alternative (R.CaseAlt _ pattern' rhs) = do
+      pattern'' <- quotedPattern dynamic binders pattern'
+      (body, locals) <- quotedRhs dynamic binders rhs
+      pure (call "match" [pattern'', body, EList locals])
     variable name =
       case R.resolvedNameEntity name of
         Just (EntityGlobal global)
@@ -745,8 +799,91 @@ quotedPattern dynamic binders = go
           -- quote binds.
           | Just (EntityLocal _) <- R.resolvedNameEntity name ->
               (\arguments' -> call "conP" [dynamicName (R.nameText name), EList [], EList arguments']) <$> mapM go arguments
+        R.PInfix left name right -> do
+          constructor <- lift (constructorName name)
+          left' <- go left
+          right' <- go right
+          pure (call "infixP" [left', constructor, right'])
+        -- A list pattern of the list type. The form with OverloadedLists
+        -- is outside the subset.
+        R.PList Nothing elements -> (\elements' -> call "listP" [EList elements']) <$> mapM go elements
+        R.PAs binder inner -> (\inner' -> call "asP" [dynamicName (R.unqualifiedNameText binder), inner']) <$> go inner
+        R.PStrict inner -> (\inner' -> call "bangP" [inner']) <$> go inner
+        R.PIrrefutable inner -> (\inner' -> call "tildeP" [inner']) <$> go inner
+        R.PTypeSig inner signature -> do
+          inner' <- go inner
+          signature' <- quotedType dynamic binders signature
+          pure (call "sigP" [inner', signature'])
         R.PSplice resolvedBody -> spliced dynamic binders resolvedBody
         _ -> lift Nothing
+    -- The name of a constructor: a top-level constructor, or a constructor
+    -- that a declaration of the quote binds.
+    constructorName name =
+      case R.resolvedNameEntity name of
+        Just (EntityGlobal global) -> Just (resolvedGlobalName name global)
+        Just (EntityLocal _) -> Just (dynamicName (R.nameText name))
+        Just EntitySyntax -> Nothing
+        Nothing -> Nothing
+
+-- | The syntax tree of a right side: the body and the declarations of the
+-- where clause. A guard can be a Boolean expression, a pattern guard, or a
+-- let guard. The sets and the state are the same as for 'quoted'.
+quotedRhs :: Set Text -> Set Entity -> R.Rhs R.Expr -> StateT [Expr] Maybe (Expr, [Expr])
+quotedRhs dynamic binders rhs =
+  case rhs of
+    R.UnguardedRhs _ body locals -> do
+      body' <- quoted dynamic binders body
+      locals' <- whereDeclarations locals
+      pure (call "normalB" [body'], locals')
+    R.GuardedRhss _ alternatives locals -> do
+      alternatives' <- mapM (quotedGuardedRhs dynamic binders) alternatives
+      locals' <- whereDeclarations locals
+      pure (call "guardedB" [EList alternatives'], locals')
+  where
+    whereDeclarations = maybe (pure []) (quotedDeclarationList dynamic binders)
+
+-- | The syntax tree of one guarded alternative. As in GHC, one Boolean
+-- guard is a normal guard, and other guards are a list of statements.
+quotedGuardedRhs :: Set Text -> Set Entity -> R.GuardedRhs R.Expr -> StateT [Expr] Maybe Expr
+quotedGuardedRhs dynamic binders (R.GuardedRhs _ guards body) =
+  case map withoutGuardAnnotations guards of
+    [R.GuardExpr condition] -> do
+      condition' <- quoted dynamic binders condition
+      body' <- quoted dynamic binders body
+      pure (call "normalGE" [condition', body'])
+    guards' -> do
+      statements <- mapM qualifier guards'
+      body' <- quoted dynamic binders body
+      pure (call "patGE" [EList statements, body'])
+  where
+    qualifier guard =
+      case guard of
+        R.GuardAnn _ inner -> qualifier inner
+        R.GuardExpr condition -> (\condition' -> call "noBindS" [condition']) <$> quoted dynamic binders condition
+        R.GuardPat pattern' value -> do
+          pattern'' <- quotedPattern dynamic binders pattern'
+          value' <- quoted dynamic binders value
+          pure (call "bindS" [pattern'', value'])
+        R.GuardLet decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
+    withoutGuardAnnotations guard =
+      case guard of
+        R.GuardAnn _ inner -> withoutGuardAnnotations inner
+        _ -> guard
+
+-- | The syntax tree of a statement of a list comprehension. A statement of
+-- TransformListComp is outside the subset. The sets and the state are the
+-- same as for 'quoted'.
+quotedCompStatement :: Set Text -> Set Entity -> R.CompStmt -> StateT [Expr] Maybe Expr
+quotedCompStatement dynamic binders statement =
+  case statement of
+    R.CompAnn _ inner -> quotedCompStatement dynamic binders inner
+    R.CompGen pattern' value -> do
+      pattern'' <- quotedPattern dynamic binders pattern'
+      value' <- quoted dynamic binders value
+      pure (call "bindS" [pattern'', value'])
+    R.CompGuard condition -> (\condition' -> call "noBindS" [condition']) <$> quoted dynamic binders condition
+    R.CompLetDecls decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
+    _ -> lift Nothing
 
 -- | The expression that builds the syntax trees of a resolved declaration
 -- quote body. The subset has value bindings, type signatures, instances
@@ -771,13 +908,13 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.DeclValue valueDecl -> pure <$> valueDeclaration valueDecl
         R.DeclTypeSig names ty -> signatures names ty
         R.DeclInstance instanceDecl
-          | null (R.instanceDeclPragmas instanceDecl),
+          | Just overlap <- instanceOverlap (R.instanceDeclPragmas instanceDecl),
             isNothing (R.instanceDeclWarning instanceDecl),
             null (R.instanceDeclForall instanceDecl) -> do
               context <- mapM (quotedType dynamic binders) (R.instanceDeclContext instanceDecl)
               instanceHead <- quotedType dynamic binders (R.instanceDeclHead instanceDecl)
               items <- concat <$> mapM instanceItem (R.instanceDeclItems instanceDecl)
-              pure [call "instanceD" [call "cxt" [EList context], instanceHead, EList items]]
+              pure [call "instanceWithOverlapD" [maybeExpression overlap, call "cxt" [EList context], instanceHead, EList items]]
         R.DeclStandaloneDeriving derivingDecl
           | null (R.standaloneDerivingPragmas derivingDecl),
             isNothing (R.standaloneDerivingWarning derivingDecl),
@@ -804,6 +941,19 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
               clauses <- mapM derivingClause (R.newtypeDeclDeriving newtypeDecl)
               pure [call "newtypeD" [call "cxt" [EList context], name, EList parameters, maybeConstructor "Nothing", constructor'', EList clauses]]
         _ -> lift Nothing
+    -- The overlap mode of an instance: no pragma, or one overlap pragma.
+    -- Other pragmas are outside the subset.
+    instanceOverlap pragmas =
+      case map R.pragmaType pragmas of
+        [] -> Just Nothing
+        [R.PragmaInstanceOverlap overlap] -> Just (Just (libraryConstructor (overlapConstructor overlap)))
+        _ -> Nothing
+    overlapConstructor overlap =
+      case overlap of
+        R.Overlappable -> "Overlappable"
+        R.Overlapping -> "Overlapping"
+        R.Overlaps -> "Overlaps"
+        R.Incoherent -> "Incoherent"
     -- The name and the parameters of a data type or a newtype. A parameter
     -- with a kind or an invisible parameter is outside the subset.
     typeHead binderHead =
@@ -885,31 +1035,8 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
       patterns' <- mapM (quotedPattern dynamic binders) patterns
       (body, locals) <- rightSide rhs
       pure (call "clause" [EList patterns', body, EList locals])
-    -- A guard is a Boolean expression. A pattern guard and a let guard are
-    -- outside the subset.
-    rightSide rhs =
-      case rhs of
-        R.UnguardedRhs _ body locals -> do
-          body' <- quoted dynamic binders body
-          locals' <- whereDeclarations locals
-          pure (call "normalB" [body'], locals')
-        R.GuardedRhss _ alternatives locals -> do
-          alternatives' <- mapM guarded alternatives
-          locals' <- whereDeclarations locals
-          pure (call "guardedB" [EList alternatives'], locals')
-    guarded (R.GuardedRhs _ guards body) =
-      case map withoutGuardAnnotations guards of
-        [R.GuardExpr condition] -> do
-          condition' <- quoted dynamic binders condition
-          body' <- quoted dynamic binders body
-          pure (call "normalGE" [condition', body'])
-        _ -> lift Nothing
-    whereDeclarations = maybe (pure []) (quotedDeclarationList dynamic binders)
+    rightSide = quotedRhs dynamic binders
     binderName name = dynamicName (R.unqualifiedNameText name)
-    withoutGuardAnnotations guard =
-      case guard of
-        R.GuardAnn _ inner -> withoutGuardAnnotations inner
-        _ -> guard
 
 -- | The syntax tree of a literal pattern. A literal with an unboxed type
 -- or a fractional literal is outside the subset.

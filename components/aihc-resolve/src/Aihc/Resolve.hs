@@ -981,6 +981,10 @@ instanceHeadClass ty =
 -- not a method of the class is an error. If the class of the instance
 -- head is not known, the term scope resolves the binder.
 --
+-- The result of a Template Haskell splice can name a method with its
+-- package and its module. Such a binder names the method of that module,
+-- also when the method is not in scope, as with GHC.
+--
 -- The result of a Template Haskell splice can name the class with its
 -- package and its module, and the class can be out of scope. Then the
 -- binder names the term of that name in the module of the class, and the
@@ -988,6 +992,11 @@ instanceHeadClass ty =
 instanceMethodDefinition :: Maybe (Text, Entity) -> Scope -> TermDefinition
 instanceMethodDefinition headClass scope name =
   case headClass of
+    Just (_, EntityGlobal classGlobal)
+      | Just exact <- exactBinderTerm name,
+        globalNamePackage exact == globalNamePackage classGlobal,
+        globalNameModule exact == globalNameModule classGlobal ->
+          Just (Found (EntityGlobal exact))
     Just (className, resolvedClass@(EntityGlobal classGlobal))
       | methodLists@(_ : _) <- classMethodLists className resolvedClass ->
           Just

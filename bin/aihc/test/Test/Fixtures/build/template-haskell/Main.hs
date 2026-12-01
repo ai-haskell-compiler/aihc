@@ -16,7 +16,7 @@ import qualified GHC.Exts as Exts
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
-import Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
+import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Lower (Fam (..), Mode (..), Op (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
@@ -289,6 +289,10 @@ $( do
        ]
  )
 
+$(quoteOverlappable [t|Weight|])
+
+$(quoteLoud ''Weight)
+
 main :: IO ()
 main = do
   -- Splices that build the syntax tree with functions.
@@ -504,6 +508,23 @@ main = do
   -- runs in a splice package with a copy of "Helper", so the name in the
   -- result of the inner splice must resolve to that copy.
   print ($($(varE 'sixtySix)) :: Int)
+  -- A quote with the forms of 'newForms'.
+  print (map $(newForms) [1, 3, 20, 200])
+  putStrLn (describe (Weight 1))
+  -- 'reifyInstances' with an instance of this module, an imported
+  -- instance, a type variable, and a type with no instance.
+  print
+    $( do
+         local <- isInstance ''Describe [ConT ''Weight]
+         imported <- isInstance ''Show [AppT ListT (ConT ''Int)]
+         variable <- reifyInstances ''Show [AppT (ConT ''Maybe) (VarT (mkName "a"))]
+         missing <- isInstance ''Describe [ConT ''Bool]
+         lift (local, imported, length variable, missing)
+     )
+  -- Name quotes of the built-in data constructors.
+  print $(builtinConstructors)
+  print ($(conE '[]) :: [Bool], $(conE '(,,)) 'x' () "y")
+  print (loudness (Weight 1))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)

@@ -97,12 +97,12 @@ declaration tree =
       pure (DeclNewtype (NewtypeDecl Nothing head' context' kind' (Just constructor'') clauses'))
     TreeNode "DataInstD" _ -> DeclDataFamilyInst <$> dataFamilyInstance tree
     TreeNode "NewtypeInstD" _ -> DeclDataFamilyInst <$> dataFamilyInstance tree
-    TreeNode "InstanceD" [TreeNode "Nothing" [], context, instanceHead, members] -> do
+    TreeNode "InstanceD" [overlap, context, instanceHead, members] -> do
+      pragmas <- optional overlapPragma overlap
       context' <- list context >>= mapM typeFromTree
       instanceHead' <- typeFromTree instanceHead
       items <- list members >>= fmap concat . mapM instanceItem
-      pure (DeclInstance (InstanceDecl [] Nothing [] context' instanceHead' items))
-    TreeNode "InstanceD" [overlap, _, _, _] -> unsupported "overlap pragma" overlap
+      pure (DeclInstance (InstanceDecl (maybe [] pure pragmas) Nothing [] context' instanceHead' items))
     TreeNode "StandaloneDerivD" [strategy, context, instanceHead] -> do
       strategy' <- optional strategyFromTree strategy
       context' <- list context >>= mapM typeFromTree
@@ -118,20 +118,37 @@ declaration tree =
     TreeNode "ForeignD" [foreign'] -> DeclForeign <$> foreignDeclaration foreign'
     _ -> unsupported "declaration" tree
   where
+    -- The overlap mode of an instance becomes the pragma of the mode.
+    overlapPragma mode =
+      case mode of
+        TreeNode "Overlapping" [] -> Right (pragma Overlapping "OVERLAPPING")
+        TreeNode "Overlappable" [] -> Right (pragma Overlappable "OVERLAPPABLE")
+        TreeNode "Overlaps" [] -> Right (pragma Overlaps "OVERLAPS")
+        TreeNode "Incoherent" [] -> Right (pragma Incoherent "INCOHERENT")
+        _ -> unsupported "overlap mode" mode
+    pragma mode text = Pragma (PragmaInstanceOverlap mode) ("{-# " <> text <> " #-}")
     -- A pragma in an instance, such as @INLINE@, does not change the
     -- meaning of the instance. The conversion leaves it out.
     instanceItem item =
       case item of
-        TreeNode "SigD" [name, signature] -> (\binder signature' -> [InstanceItemTypeSig [binder] signature']) <$> binderFromTree name <*> typeFromTree signature
+        TreeNode "SigD" [name, signature] -> (\binder signature' -> [InstanceItemTypeSig [binder] signature']) <$> methodBinder name <*> typeFromTree signature
         TreeNode "PragmaD" _ -> Right []
         TreeNode "TySynInstD" [equation] -> pure . InstanceItemTypeFamilyInst <$> typeFamilyInstance equation
         TreeNode "DataInstD" _ -> pure . InstanceItemDataFamilyInst <$> dataFamilyInstance item
         TreeNode "NewtypeInstD" _ -> pure . InstanceItemDataFamilyInst <$> dataFamilyInstance item
         _ -> do
           member <- declaration item
-          case member of
-            DeclValue binding -> Right [InstanceItemBind binding]
+          case (member, item) of
+            (DeclValue (FunctionBind _ matches), TreeNode "FunD" [name, _]) -> (\binder -> [InstanceItemBind (FunctionBind binder matches)]) <$> methodBinder name
+            (DeclValue binding, _) -> Right [InstanceItemBind binding]
             _ -> unsupported "instance member" item
+    -- The binder of a method keeps the package and the module of a bound
+    -- name. The method name of such a binder does not have to be in
+    -- scope, as with GHC.
+    methodBinder name = do
+      binder <- binderFromTree name
+      annotations <- nameAnns <$> nameFromTree name
+      Right binder {unqualifiedNameAnns = annotations}
     -- A pragma in a class, such as @MINIMAL@, does not change the meaning
     -- of the class. The conversion leaves it out.
     classItem item =

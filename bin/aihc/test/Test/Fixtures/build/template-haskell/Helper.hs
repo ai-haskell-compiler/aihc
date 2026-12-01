@@ -1,10 +1,13 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DerivingVia #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MultiWayIf #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
 
 -- | A module of the program that the splices of "Main" use.
-module Helper (Couple (..), Describe (..), Size (..), Tally (..), coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType) where
+module Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, fraction, helperValue, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, unsupportedSpliceMonad, warmType) where
 
 import Data.Proxy (Proxy)
 import Data.Ratio ((%))
@@ -14,7 +17,7 @@ import Language.Haskell.TH.Quote (QuasiQuoter (..))
 import Language.Haskell.TH.Syntax (lift)
 import System.Environment (lookupEnv)
 import Lower (Mode, lowerValue)
-import Tone (Label (..), Tone (..))
+import Tone (Label (..), Loud (..), Tone (..))
 
 helperValue :: Int
 helperValue = lowerValue + 3
@@ -89,6 +92,18 @@ typedOffset k = [||(1 +) $$(unsafeCodeCoerce offset)||]
   where
     offset = litE (integerL (fromIntegral k))
 
+-- | A declaration quote with a class declaration. The quote change does
+-- not support a class declaration, thus the quote stays as a stub. The
+-- quote in @result@ has no signature. Only its splice in the outer quote
+-- fixes its monad.
+unsupportedSpliceMonad :: Q [Dec]
+unsupportedSpliceMonad =
+  let result = [t|Int|]
+   in [d|
+        class Shown a where
+          shown :: a -> $result
+        |]
+
 -- | An instance of 'Describe' from a declaration quote. The instance head
 -- has a splice, and the method has guards and local values.
 quoteDescribe :: Name -> Q [Dec]
@@ -101,6 +116,38 @@ quoteDescribe name =
         where
           suffix = "!"
           text = $(stringE (nameBase name))
+    |]
+
+-- | A quote with a lambda case, guarded alternatives, a where clause of
+-- an alternative, a pattern guard, a let guard, a multi-way if, a list
+-- comprehension, arithmetic sequences, and local functions with infix
+-- constructor patterns, list patterns, an as pattern, a lazy pattern, a
+-- bang pattern, and a pattern with a signature.
+newForms :: Q Exp
+newForms =
+  [|
+    let classify n
+          | Just m <- lookup n table, let doubled = m * 2 = doubled
+          | otherwise = 0
+        table = [(k, k + 1) | k <- [1 .. 5 :: Int], odd k]
+        firstTwo (a : b : _) = [a, b]
+        firstTwo [single] = [single]
+        firstTwo none@[] = none
+        sizeOf ~(_, !(x :: Int)) = x
+     in \case
+          k
+            | k > large -> (if | k > large * 10 -> "big" | otherwise -> "large", [])
+            | otherwise -> (show (classify k + sizeOf (k, k)), firstTwo [k, 7 ..] ++ firstTwo [k .. 2] ++ take 1 [k ..] ++ [k, k - 1 .. 0])
+            where
+              large = 10
+    |]
+
+-- | An instance with an overlap pragma from a declaration quote.
+quoteOverlappable :: Q Type -> Q [Dec]
+quoteOverlappable target =
+  [d|
+    instance {-# OVERLAPPABLE #-} Describe $target where
+      describe _ = "overlappable"
     |]
 
 -- | A standalone deriving declaration with a via strategy and a context
@@ -178,3 +225,18 @@ $( [d|
      coupleSum (Couple left right) = left + right
      |]
  )
+
+-- | The built-in data constructors from name quotes.
+builtinConstructors :: Q Exp
+builtinConstructors =
+  tupE [sigE (conE '[]) [t|[Int]|], conE '(), appsE [conE '(,), [|'a'|], [|True|]]]
+
+-- | 'loud' for a module that has only the class 'Loud' in scope.
+loudness :: (Loud a) => a -> Int
+loudness = loud
+
+-- | An instance of 'Loud' that binds 'hushed'. The module of the splice
+-- has no method of 'Loud' in scope.
+quoteLoud :: Name -> Q [Dec]
+quoteLoud name =
+  pure [InstanceD Nothing [] (AppT (ConT ''Loud) (ConT name)) [FunD 'hushed [Clause [WildP] (NormalB (LitE (IntegerL 21))) []]]]
