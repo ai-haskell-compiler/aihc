@@ -200,9 +200,27 @@ reduceRewritten equalities = do
     -- constructor. The given @s ~ Eval (IncAt 0 st)@ of @harpie@ reduces
     -- to @(... ': Drop_ 1 ...)@, and @DeleteDims '[0] s@ reduces only
     -- after this rule rewrites @s@.
+    --
+    -- A side can also be stuck only on variables that other rules
+    -- rewrite. The given @ls ~ Eval (GetLastPositions ds s)@ of
+    -- @harpie@ is stuck, but it reduces when the givens @ds ~ '[0]@ and
+    -- @s ~ ...@ rewrite its arguments. A chain of such rewrites can
+    -- prove an equality, thus the search keeps such a rule too.
     notIntoStuckFamily family (from, to, _)
       | mentionsFamily family from || not (mentionsFamily family to) = pure True
-      | otherwise = not . familyHead family <$> reduceTypeFamilies to
+      | otherwise = do
+          reduced <- reduceTypeFamilies to
+          if not (familyHead family reduced)
+            then pure True
+            else do
+              let otherVariableRules = [other | other@(otherFrom, _, _) <- rules, isVariable otherFrom, not (sameType otherFrom from)]
+                  rewritten = List.foldl' (\current other -> fst (rewrite other current)) to otherVariableRules
+              if sameType rewritten to
+                then pure False
+                else not . familyHead family <$> reduceTypeFamilies rewritten
+    isVariable ty = case ty of
+      TcTyVar _ -> True
+      _ -> False
     -- The rules that can change a family application in the type.
     relevantRules family candidates current =
       [ rule
