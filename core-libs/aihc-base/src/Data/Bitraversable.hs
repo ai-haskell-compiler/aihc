@@ -6,6 +6,8 @@ module Data.Bitraversable
     bisequence,
     bimapM,
     bifor,
+    firstA,
+    secondA,
     biforM,
     bimapDefault,
     bifoldMapDefault,
@@ -51,6 +53,14 @@ bifor t f g = bitraverse f g t
 -- | Alias for 'bifor'.
 biforM :: (Bitraversable t, Applicative f) => t a b -> (a -> f c) -> (b -> f d) -> f (t c d)
 biforM = bifor
+
+-- | Traverse only the first argument.
+firstA :: (Bitraversable t, Applicative f) => (a -> f c) -> t a b -> f (t c b)
+firstA f = bitraverse f pure
+
+-- | Traverse only the second argument.
+secondA :: (Bitraversable t, Applicative f) => (b -> f c) -> t a b -> f (t a c)
+secondA f = bitraverse pure f
 
 -- | A default definition of 'bimap' in terms of the 'Bitraversable' operations.
 bimapDefault :: (Bitraversable t) => (a -> b) -> (c -> d) -> t a c -> t b d

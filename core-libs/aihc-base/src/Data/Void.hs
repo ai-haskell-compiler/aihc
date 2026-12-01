@@ -1,5 +1,3 @@
-{-# LANGUAGE EmptyDataDecls #-}
-
 module Data.Void
   ( Void,
     absurd,
@@ -7,9 +5,8 @@ module Data.Void
   )
 where
 
+import GHC.Internal.Base (Void)
 import Prelude (Bool (..), Eq (..), Functor (..), Ord (..), Ordering (..), Read (..), Semigroup (..), Show (..), seq)
-
-data Void
 
 absurd :: Void -> a
 absurd impossible = impossible `seq` absurd impossible

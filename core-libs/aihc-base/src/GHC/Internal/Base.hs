@@ -6,6 +6,7 @@ module GHC.Internal.Base
   ( WithDict (withDict),
     Alternative (..),
     MonadPlus (..),
+    Void,
     module GHC.Prim.Base,
     module GHC.Prim,
     module GHC.Classes,
@@ -72,6 +73,10 @@ import GHC.Magic.Dict (WithDict (withDict))
 import GHC.Prim hiding (aihcAddWeakFinalizer#)
 import GHC.Prim.Base
 import GHC.Types
+
+-- | The type with no values. "Data.Typeable" is below "Prelude" and
+-- needs this type, thus it is here and not in "Data.Void".
+data Void
 
 -- | A monoid on applicative functors. GHC declares 'Alternative' and
 -- 'MonadPlus' in this module, and packages such as @STMonadTrans@ import
