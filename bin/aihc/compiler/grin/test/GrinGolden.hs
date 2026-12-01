@@ -26,7 +26,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
-import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), ResolveFailure (..), ResolvedModule (..), ResolvedUnit (..), builtins, collectModuleExportsWithDeps, modulesInPackage, resolveUnit)
+import Aihc.Resolve (Builtins, ModuleExports, Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -104,10 +104,10 @@ buildFcPrograms :: [Extension] -> [Text] -> Either String [Fc.Program]
 buildFcPrograms extensions sources = do
   modules <- traverse (parseFixtureModule extensions) sources
   let fixtureModules = modulesInPackage fixturePackage (map withPragmaExtensions modules)
-      fixtureExports = collectModuleExportsWithDeps (supportScopes primitiveSupport) fixtureModules
-      visibleExports = fixtureExports <> supportScopes primitiveSupport
+      prepared = prepareUnit (supportScopes primitiveSupport) fixtureModules
+      fixtureExports = preparedOwnExports prepared
   resolved <-
-    case resolveUnit (fixtureBuiltinScope visibleExports) visibleExports fixtureModules of
+    case resolvePreparedUnit (fixtureBuiltinScope prepared) prepared of
       Right result -> Right result
       Left failure -> Left ("resolve error: " <> show (failureErrors failure))
   let fixtureAsts = resolvedModules resolved
@@ -189,10 +189,11 @@ preparePrimitiveSupport :: [(FilePath, Text)] -> Either String PrimitiveSupport
 preparePrimitiveSupport sources = do
   modules <- traverse (uncurry parsePrimitiveModule) sources
   let packageModules = modulesInPackage primitivePackage (map withPragmaExtensions modules)
-      exports = collectModuleExportsWithDeps mempty packageModules
-      builtinScope = builtins primitivePackage exports ["GHC.Prim", "GHC.Types"]
+      prepared = prepareUnit mempty packageModules
+      exports = preparedOwnExports prepared
+      builtinScope = preparedBuiltins primitivePackage ["GHC.Prim", "GHC.Types"] prepared
   resolved <-
-    case resolveUnit builtinScope exports packageModules of
+    case resolvePreparedUnit builtinScope prepared of
       Right result -> Right result
       Left failure -> Left ("resolve error: " <> show (failureErrors failure))
   let primitiveAsts = resolvedModules resolved
@@ -242,9 +243,9 @@ primitivePackage = Package "aihc-prim" (PackageId "aihc-prim")
 fixturePackage :: Package
 fixturePackage = Package "" (PackageId "")
 
-fixtureBuiltinScope :: ModuleExports -> Builtins
-fixtureBuiltinScope visibleExports =
-  builtins fixturePackage visibleExports builtinFunctionModules
+fixtureBuiltinScope :: PreparedUnit -> Builtins
+fixtureBuiltinScope =
+  preparedBuiltins fixturePackage builtinFunctionModules
   where
     builtinFunctionModules = ["GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Types"]
 

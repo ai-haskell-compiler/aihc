@@ -37,7 +37,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig)
-import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), ResolveFailure (..), ResolvedModule (..), ResolvedUnit (..), builtins, collectModuleExportsWithDeps, modulesInPackage, resolveUnit)
+import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit (..), modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -330,10 +330,8 @@ resolveAndCheckTcAnnotatedCase tc =
                   any (any ((== "GHC.Prim.Show") . importDeclModule) . moduleImports) modules =
                     primitiveShowSupport
                 | otherwise = primitiveSupport
-              visibleExports =
-                collectModuleExportsWithDeps (supportScopes support) (fixtureUnits modules)
-                  <> supportScopes support
-           in case resolveUnit (fixtureBuiltinScope visibleExports) visibleExports (fixtureUnits modules) of
+              prepared = prepareUnit (supportScopes support) (fixtureUnits modules)
+           in case resolvePreparedUnit (fixtureBuiltinScope prepared) prepared of
                 Right ResolvedUnit {resolvedModules} ->
                   (,) resolvedModules <$> typecheckModuleGraph (fixtureTcConfig tc) (supportTcInterface support) resolvedModules
                 Left failure ->
@@ -415,9 +413,10 @@ preparePrimitiveSupport primitiveModules =
     Left errMsg -> Left ("parse error: " <> errMsg)
     Right modules ->
       let packageModules = modulesInPackage primitivePackage (map withPragmaExtensions modules)
-          exports = collectModuleExportsWithDeps mempty packageModules
-          builtinScope = builtins primitivePackage exports ["GHC.Prim", "GHC.Types"]
-       in case resolveUnit builtinScope exports packageModules of
+          prepared = prepareUnit mempty packageModules
+          exports = preparedOwnExports prepared
+          builtinScope = preparedBuiltins primitivePackage ["GHC.Prim", "GHC.Types"] prepared
+       in case resolvePreparedUnit builtinScope prepared of
             Right ResolvedUnit {resolvedModules} ->
               let (primitiveTcResults, tcInterface) = typecheckModuleSccWithInterface testTcConfig emptyTcInterface resolvedModules
                in if all tcModuleSuccess primitiveTcResults
@@ -449,9 +448,9 @@ primitivePackage = Package "aihc-prim" (PackageId "aihc-prim")
 fixturePackage :: Package
 fixturePackage = Package "" (PackageId "")
 
-fixtureBuiltinScope :: ModuleExports -> Builtins
-fixtureBuiltinScope visibleExports =
-  builtins fixturePackage visibleExports builtinFunctionModules
+fixtureBuiltinScope :: PreparedUnit -> Builtins
+fixtureBuiltinScope =
+  preparedBuiltins fixturePackage builtinFunctionModules
   where
     builtinFunctionModules = ["GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.Records", "GHC.Types"]
 

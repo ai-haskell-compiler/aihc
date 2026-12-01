@@ -9,7 +9,7 @@ where
 
 import Aihc.Parser (defaultConfig, parseModule)
 import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition), pattern SourceSpan)
-import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), ResolvedUnit (..), builtins, collectModuleExportsWithDeps, resolveUnit, unnamedPackage)
+import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), ResolvedUnit (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, unnamedPackage)
 import Aihc.Resolve.Syntax.Traverse (collectResolutions)
 import Aihc.Resolve.Types (resolvedOf)
 import Aihc.Testing.Extensions (fixtureExtensions)
@@ -37,8 +37,8 @@ testUntickedPromotion = do
       case parseModule defaultConfig (pragma <> source) of
         ([], modu) -> do
           let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu
-              exports = collectModuleExportsWithDeps mempty [unit]
-              result = resolveUnit (builtins unnamedPackage exports []) exports [unit]
+              prepared = prepareUnit mempty [unit]
+              result = resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared
           assertEqual "constructor resolution" expected (either (const False) (const True) result)
         (errors, _) -> assertFailure ("parse failure: " <> show errors)
     source :: Text
@@ -52,8 +52,8 @@ testInfixOperatorSpans =
   case parseModule defaultConfig source of
     ([], modu) -> do
       let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu
-          exports = collectModuleExportsWithDeps mempty [unit]
-          resolved = either failureModules resolvedModules (resolveUnit (builtins unnamedPackage exports []) exports [unit])
+          prepared = prepareUnit mempty [unit]
+          resolved = either failureModules resolvedModules (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
           uses =
             [ (line, col, endCol)
             | ann <- concatMap (collectResolutions resolvedOf . resolvedModuleSyntax) resolved,
@@ -79,11 +79,10 @@ testDependencyBackedGhcNum :: Assertion
 testDependencyBackedGhcNum =
   case (parse "GHC.Num" numSource, parse "Prelude" preludeSource) of
     (Right numModule, Right preludeModule) -> do
-      let dependencyExports = collectModuleExportsWithDeps mempty [unit numModule]
-          dependencyResult = resolveUnit (builtins unnamedPackage dependencyExports []) dependencyExports [unit numModule]
-          builtinScope = builtins unnamedPackage dependencyExports ["GHC.Num"]
-          preludeExports = collectModuleExportsWithDeps dependencyExports [unit preludeModule] <> dependencyExports
-          result = resolveUnit builtinScope preludeExports [unit preludeModule]
+      let dependency = prepareUnit mempty [unit numModule]
+          dependencyResult = resolvePreparedUnit (preparedBuiltins unnamedPackage [] dependency) dependency
+          prelude = prepareUnit (preparedOwnExports dependency) [unit preludeModule]
+          result = resolvePreparedUnit (preparedBuiltins unnamedPackage ["GHC.Num"] prelude) prelude
       case dependencyResult of
         Right _ ->
           case result of

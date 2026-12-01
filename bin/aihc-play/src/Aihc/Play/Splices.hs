@@ -29,18 +29,20 @@ import Aihc.Resolve
     ModuleUnit (..),
     Package (..),
     PackageId (..),
-    builtins,
-    collectModuleExportsWithDeps,
     lookupModuleExport,
     moduleExportKeys,
     moduleTopLevelName,
+    prepareUnit,
+    preparedBuiltins,
+    preparedOwnExports,
+    preparedVisibleExports,
   )
 import Aihc.Resolve.Types (GlobalName (..))
 import Aihc.Tc (TcInterface)
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices)
 import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Run (SpliceEnvironment (..), describeFailure, runSpliceClosure)
-import Aihc.Th.Splices (SpliceRequest (..), expandSplices, moduleSplices, spliceClosureName, spliceNameLookup, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName)
+import Aihc.Th.Splices (SpliceRequest (..), expandSplices, moduleSplices, spliceClosureName, spliceModuleName, spliceModuleText, spliceNameLookup, splicePackageId, splicePackageName)
 import Aihc.Wasm.Engine.Protocol (Engine, runClosure, startGuest)
 import Aihc.Wasm.Lir (CodeModel (..))
 import Control.Exception (IOException, bracket, try)
@@ -87,8 +89,9 @@ expandUserSplices session host package modu extensions
             Left failure -> Left [Problem "splice" Nothing (T.pack (describeFailure (failure :: IOException)))]
   where
     unit = ModuleUnit package extensions modu
-    visible = collectModuleExportsWithDeps (sessionExports session) [unit] <> sessionExports session
-    scope = builtins package visible builtinFunctionModules
+    preparedUnit = prepareUnit (sessionExports session) [unit]
+    visible = preparedVisibleExports preparedUnit
+    scope = preparedBuiltins package builtinFunctionModules preparedUnit
     ownModule = maybe "Main" (\header -> moduleHeadName header) (moduleHead modu)
     template = spliceRequestFor package ownModule modu extensions
     prepared = prepareSplices scope visible unit (moduleImports modu)
@@ -129,7 +132,7 @@ expandUserSplices session host package modu extensions
             | otherwise = pure Nothing
           fixities prefix global
             | isOwn global =
-                let prefixExports = collectModuleExportsWithDeps visible [prefixUnit package bound extensions prefix]
+                let prefixExports = preparedOwnExports (prepareUnit visible [prefixUnit package bound extensions prefix])
                  in pure (Just (lookupModuleExport (ModuleKey package ownModule) prefixExports >>= (`exportedFixity` global)))
             | otherwise = pure Nothing
           runAt index prefix current =

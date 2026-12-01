@@ -55,14 +55,16 @@ import Aihc.Resolve
     ModuleUnit (..),
     Package (..),
     PackageId (..),
+    PreparedUnit,
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit (..),
-    builtins,
     collectModuleExports,
-    collectModuleExportsWithDeps,
     exportedLocalNames,
-    resolveUnit,
+    prepareUnit,
+    preparedBuiltins,
+    preparedOwnExports,
+    resolvePreparedUnit,
     unnamedPackage,
   )
 import Aihc.Resolve.Syntax qualified as R
@@ -332,9 +334,11 @@ compileEvalCaseWithWrappers :: EvalEnvironment -> EvalCase -> Either String (Fc.
 compileEvalCaseWithWrappers env tc = do
   (modules, expr) <- parseInputs tc
   let packageModules = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition modu) modu | modu <- combineModules modules expr]
-  let fixtureExports = collectModuleExportsWithDeps (envExports env) packageModules
-      visibleExports = fixtureExports <> envExports env
-  case resolveUnit (envBuiltinScope env) visibleExports packageModules of
+  let prepared = prepareUnit (envExports env) packageModules
+      fixtureExports = preparedOwnExports prepared
+  -- The fixture modules read the builtins of the core libraries, which the
+  -- environment selected one time.
+  case resolvePreparedUnit (envBuiltinScope env) prepared of
     Right ResolvedUnit {resolvedModules} -> do
       let (tcResults, localInterface) = typecheckModulesWithInterface evalTcConfig (envInterface env) resolvedModules
       unless (all tcModuleSuccess tcResults) $
@@ -395,9 +399,9 @@ primPackageId = PackageId "aihc-prim"
 primPackage :: Package
 primPackage = Package "aihc-prim" primPackageId
 
-evalBuiltinScope :: ModuleExports -> Builtins
-evalBuiltinScope allExports =
-  builtins unnamedPackage allExports ["Control.Monad", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.String", "GHC.Real", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types"]
+evalBuiltinScope :: PreparedUnit -> Builtins
+evalBuiltinScope =
+  preparedBuiltins unnamedPackage ["Control.Monad", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.String", "GHC.Real", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types"]
 
 parseInputs :: EvalCase -> Either String ([Module], Expr)
 parseInputs tc = do
@@ -594,9 +598,10 @@ loadEvalEnvironment = do
   primModules <- loadPackageModules primPackage primRoot
   baseModules <- loadPackageModules unnamedPackage baseRoot
   let packageModules = orderPackageModules (primModules <> baseModules)
-  let exports = collectModuleExportsWithDeps mempty packageModules
-      builtinScope = evalBuiltinScope exports
-  case resolveUnit builtinScope exports packageModules of
+  let prepared = prepareUnit mempty packageModules
+      exports = preparedOwnExports prepared
+      builtinScope = evalBuiltinScope prepared
+  case resolvePreparedUnit builtinScope prepared of
     Right ResolvedUnit {resolvedModules} -> do
       let (tcResults, interface) = typecheckCoreModules resolvedModules
       unless (all tcModuleSuccess tcResults) $

@@ -54,9 +54,9 @@ import Aihc.Resolve
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit (..),
-    builtins,
-    collectModuleExportsWithDeps,
     modulesInPackage,
+    prepareUnit,
+    preparedBuiltins,
   )
 import Aihc.Tc
   ( MergeCheck (TrustMergedFacts),
@@ -164,13 +164,11 @@ withQuoteImports modu
 -- gives the module with the resolutions that succeeded.
 resolveUserModule :: Session -> Module -> [Extension] -> ([Problem], [ResolvedModule])
 resolveUserModule session modu extensions =
-  case resolveUnitQuotes Nothing scope visible units of
+  case resolveUnitQuotes Nothing (preparedBuiltins userPackage builtinFunctionModules prepared) prepared of
     Right (ResolvedUnit result) -> ([], result)
     Left failure -> (map resolveProblem (failureErrors failure), failureModules failure)
   where
-    units = modulesInPackage userPackage [(modu, extensions)]
-    visible = collectModuleExportsWithDeps (sessionExports session) units <> sessionExports session
-    scope = builtins userPackage visible builtinFunctionModules
+    prepared = prepareUnit (sessionExports session) (modulesInPackage userPackage [(modu, extensions)])
 
 resolveProblem :: ResolveError -> Problem
 resolveProblem failure =
@@ -193,10 +191,8 @@ tcProblem diagnostic =
 -- facts of the modules.
 checkModules :: Session -> Package -> [(Module, [Extension])] -> Either [Problem] ([TcSyntax.Module], TcInterface)
 checkModules session package modules = do
-  let units = modulesInPackage package modules
-      visible = collectModuleExportsWithDeps (sessionExports session) units <> sessionExports session
-      scope = builtins package visible builtinFunctionModules
-  resolved <- case resolveUnitQuotes Nothing scope visible units of
+  let prepared = prepareUnit (sessionExports session) (modulesInPackage package modules)
+  resolved <- case resolveUnitQuotes Nothing (preparedBuiltins package builtinFunctionModules prepared) prepared of
     Left failure -> Left (map resolveProblem (failureErrors failure))
     Right (ResolvedUnit result) -> Right result
   let (checked, interface) = typecheckModulesWithInterface (primTcConfig (sessionPrim session)) (sessionInterface session) resolved
