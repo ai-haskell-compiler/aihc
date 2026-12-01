@@ -33,7 +33,7 @@ import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyIne
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, sameType, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, sameType, typeMentionsMeta)
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (unless, when)
@@ -539,7 +539,12 @@ deferOrReport skolems givenPredicates stuck = do
   -- A given can also wait for a meta variable, as the given of a match on
   -- a scrutinee whose type the enclosing scope fixes does.
   let waits = not (null (predMetaVars predicate)) || not (all (null . predMetaVars) givens)
-      deferrable = waits && not (any (`elem` skolems) (predTyVars predicate))
+      -- A given that is still an unknown constraint can prove a wanted
+      -- with a skolem of the branch when it gets its form. In a local
+      -- function without a signature, the match on @EV a@ of @data EV c =
+      -- forall y. c y => EV y@ gives @t0 y@, and only a later use of the
+      -- function gives @t0@ the solution @c@.
+      deferrable = waits && (any isUnknownConstraint givens || not (any (`elem` skolems) (predTyVars predicate)))
   if deferrable
     then pure [stuck {ctPred = predicate}]
     else do

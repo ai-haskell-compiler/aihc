@@ -127,6 +127,7 @@ module Aihc.Tc.Types
     typeMentionsTyVar,
     predicateMentionsTyVar,
     typeMentionsMeta,
+    isUnknownConstraint,
     predicateMentionsMeta,
     kindMentionsUnique,
     Pred (..),
@@ -1244,6 +1245,21 @@ predicateMentionsMeta predicate =
       any (typeMentionsMeta . tvKind) variables
         || any predicateMentionsMeta antecedents
         || predicateMentionsMeta consequent
+
+-- | Whether a predicate is still an unknown constraint: a meta variable,
+-- or an application of one. Such a predicate gets its form only when the
+-- meta variable gets a solution. The @c@ of @(\\) :: HasDict c e => (c =>
+-- r) -> e -> r@ is an example.
+isUnknownConstraint :: Pred -> Bool
+isUnknownConstraint predicate =
+  case predicate of
+    IrredPred constraint -> metaHead constraint
+    _ -> False
+  where
+    metaHead ty = case ty of
+      TcMetaTv {} -> True
+      TcAppTy function _ -> metaHead function
+      _ -> False
 
 -- | Whether a type mentions one type variable.
 --

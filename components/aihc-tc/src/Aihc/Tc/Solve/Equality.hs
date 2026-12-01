@@ -112,9 +112,18 @@ data EqResult
 solveEquality :: Ct -> TcM EqResult
 solveEquality ct = do
   -- A wanted that left a scope with givens keeps them.
-  givens <- (<> map ctPred (ctBranchGivens ct)) <$> getGivenPredicates
-  proved <- solveGivenEquality givens ct
-  if proved then pure EqSolved else solveRewrittenByGivens givens ct
+  branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+  givens <- (<> branchGivens) <$> getGivenPredicates
+  -- A given that is still an unknown constraint can rewrite the wanted
+  -- when it gets its form. Thus the wanted waits for it, and does not fix
+  -- a meta variable without it. The argument @trial v@ of @trial v \\
+  -- apSingleHas@ has the given @c@ of @(\\) :: HasDict c e => (c => r) ->
+  -- e -> r@, and the functional dependency of @HasDict@ fixes @c@ later.
+  if any isUnknownConstraint branchGivens
+    then pure (EqStuck ct)
+    else do
+      proved <- solveGivenEquality givens ct
+      if proved then pure EqSolved else solveRewrittenByGivens givens ct
 
 -- | A wanted that still holds a meta variable cannot be proved from the
 -- givens as it stands: with the given @texp ~ TExp a@, the wanted
@@ -433,7 +442,10 @@ solveDecomposed ct witness pairs = do
   results <- mapM solvePair pairs
   case firstUnsolved results of
     Nothing -> do
-      givens <- getGivenPredicates
+      -- A wanted that left a scope with givens keeps them, and they can
+      -- be what proves it.
+      branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+      givens <- (<> branchGivens) <$> getGivenPredicates
       proved <- solveGivenEquality givens ct
       unless proved (bindEvidence (ctEvVar ct) (EvCoercion (Refl witness)))
       pure EqSolved
