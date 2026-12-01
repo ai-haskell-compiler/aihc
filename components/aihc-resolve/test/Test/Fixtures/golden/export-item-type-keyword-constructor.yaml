@@ -1,0 +1,22 @@
+extensions:
+- ExplicitNamespaces
+- TypeOperators
+- DataKinds
+modules:
+- |
+  {-# LANGUAGE ExplicitNamespaces, TypeOperators, DataKinds #-}
+  module Lib (Msg (Text, type (:<>:))) where
+  data Msg = Text | Msg :<>: Msg
+annotated:
+- |-
+  {-# LANGUAGE ExplicitNamespaces, TypeOperators, DataKinds #-}
+  module Lib (Msg (Text, type (:<>:))) where
+                   └─ v Lib
+  data Msg = Text | Msg :<>: Msg
+       │     │      │   │    └─ t Lib
+       │     │      │   └─ v Lib
+       │     │      └─ t Lib
+       │     └─ v Lib
+       └─ t Lib
+status: pass
+reason: An export item can give a constructor of its type with the type keyword, as GHC accepts.
