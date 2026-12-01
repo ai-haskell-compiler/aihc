@@ -1,0 +1,68 @@
+extensions:
+- MagicHash
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test (run) where
+
+  import GHC.Prim (RealWorld, State#)
+  import GHC.Types (Int (..))
+
+  type family F a
+  type instance F Int = Int
+
+  newtype Eff a = Eff (State# RealWorld -> a)
+
+  data P a = P
+
+  run :: (State# RealWorld -> Int) -> State# RealWorld -> Int
+  run f t =
+    let mk :: P a -> (State# RealWorld -> F a) -> Eff (F a)
+        mk _ g = Eff (\s -> g s)
+        un :: Eff Int -> Int
+        un (Eff g) = g t
+     in un (mk (P :: P Int) f)
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    2.tRealWorld :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tF (a : sType) :: sType @N {}
+
+  axiom 1.$ax$F$aihc-prim:GHC.Types.Int : tF tInt ~N tInt
+
+  type 1.tEff (a : sType) :: sType {}
+
+  axiom 1.$ax$Eff (a : sType) : tEff a ~R FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tState# tRealWorld) a
+
+  type 1.tP (a : sType) :: sType {
+    pub 1.cP :: ∀(a : sType). tP a
+  }
+
+  pub val 1.vrun :: (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tState# tRealWorld) tInt) → FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tState# tRealWorld) tInt
+    = λ(x : FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tState# tRealWorld) tInt) (y : tState# tRealWorld).
+      x y
+status: pass
+reason: A cast to Eff at F Int and a cast back at Int cancel, because F Int reduces to Int. The lambda between the two casts then lands on its argument.
