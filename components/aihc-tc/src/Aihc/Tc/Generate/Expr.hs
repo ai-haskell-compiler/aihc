@@ -78,7 +78,7 @@ import Aihc.Tc.Syntax.Traverse (Walk (..), Walkable, collected, idWalk, runColle
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens)
-import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkType)
+import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, mfilter, when, zipWithM)
 import Data.Bifunctor qualified as Bifunctor
@@ -1611,11 +1611,26 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
   -- Program Basic n b -> ...@ of @mb :: (forall a. Program pty n a -> ...)
   -- -> ...@ needs the given @pty ~ Basic@.
   outerGivens <- getGivenPredicates
+  -- A local given can still be an unknown constraint, as the @c@ of
+  -- @(\\) :: HasDict c e => (c => r) -> e -> r@ is until the functional
+  -- dependency of @HasDict@ fixes it. Its equalities can then rewrite the
+  -- type of the argument: with the given @Sel r ~ f@, the result @Sel r@
+  -- is @f@. When the expected type still holds a meta variable, as the
+  -- type of a @case@ scrutinee does, a unification now would fix it without
+  -- the givens. Thus the argument and all its wanteds wait for the given.
+  unknownGivenTypes <- any isUnknownConstraint <$> mapM zonkPred predicates
+  unknownGivens <-
+    if unknownGivenTypes
+      then typeMentionsMeta <$> zonkType expectedBody
+      else pure False
   let underGivens = not (null predicates) || any isEqualityGiven outerGivens
   deferred <-
-    if underGivens
-      then unifyDeferringUnderGivens sp actualTy expectedBody
-      else unifyDeferring sp (AppOrigin sp) actualTy expectedBody
+    if unknownGivens
+      then pure [(actualTy, expectedBody)]
+      else
+        if underGivens
+          then unifyDeferringUnderGivens sp actualTy expectedBody
+          else unifyDeferring sp (AppOrigin sp) actualTy expectedBody
   -- Under givens, a deferred equality can need them, as @StM m a ~ a@
   -- needs the given @Pure m a@. Then the argument gets a cast to the
   -- expected type, and the proof of the cast can use the givens.
@@ -1627,7 +1642,10 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
         pure (annotateExprCast expectedBody evidence arg', [mkWantedCt (EqPred expectedBody actualTy) evidence (AppOrigin sp) sp])
   rejectEscapingHigherRankMetas sp boundary skolems actualTy
   givenCts <- mapM makeGiven predicates
-  let (equalityCts, dictionaryCts) = partition isEqualityConstraint (argCts <> deferredCts)
+  let (equalityCts, dictionaryCts) =
+        if unknownGivens
+          then ([], argCts <> deferredCts)
+          else partition isEqualityConstraint (argCts <> deferredCts)
   residualEqualities <- concat <$> mapM (solveEqualityConstraint predicates) equalityCts
   -- A functional dependency of a local given can fix a meta variable of
   -- the given: in @coerce (Magic k)@ of the reflection trick, the given
@@ -1640,7 +1658,10 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
   -- then escapes, as GHC reports. Thus the escape check runs again, also
   -- over the givens, where such a meta variable can be.
   rejectEscapingHigherRankMetas sp boundary skolems (TcQualTy predicates actualTy)
-  residualDictionaries <- concat <$> mapM (solveDictionary predicates) dictionaryCts
+  residualDictionaries <-
+    if unknownGivens
+      then pure dictionaryCts
+      else concat <$> mapM (solveDictionary predicates) dictionaryCts
   -- A wanted that the local givens do not solve can need them and the
   -- givens of the enclosing scope together, as an instance context does.
   -- A given can also wait on a meta variable that a later argument

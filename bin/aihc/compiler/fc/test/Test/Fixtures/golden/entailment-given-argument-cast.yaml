@@ -1,0 +1,124 @@
+extensions:
+  - ConstraintKinds
+  - FlexibleInstances
+  - FunctionalDependencies
+  - GADTs
+  - RankNTypes
+  - ScopedTypeVariables
+  - TypeApplications
+  - TypeFamilies
+  - TypeOperators
+  - UndecidableInstances
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, FlexibleInstances, FunctionalDependencies, GADTs, RankNTypes, ScopedTypeVariables, TypeApplications, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    data Dict (c :: Constraint) where
+      Dict :: c => Dict c
+    newtype a :- b = Sub (a => Dict b)
+    class HasDict c e | e -> c where
+      evidence :: e -> Dict c
+    instance a => HasDict b (a :- b) where
+      evidence (Sub d) = d
+    (\\) :: HasDict c e => (c => r) -> e -> r
+    r \\ d = case evidence d of
+      Dict -> r
+    type family Sel r :: Type
+    data Var r = Var
+    bottom :: x
+    bottom = bottom
+    trial :: Var r -> Sel r
+    trial _ = bottom
+    selHas :: forall r a. () :- (Sel r ~ a)
+    selHas = bottom
+    idf :: a -> a
+    idf a = a
+    use :: forall r a. Var r -> a
+    use = idf (trial \\ selHas @r @a)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Classes
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.c$Dict$CTuple0] 2.t$Dict$CTuple0 :: sType;
+    constructors [3.c$Dict$~] 3.t$Dict$~ :: ∀(k : sType) (a : k) (b : k). sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c$Dict$~ :: ∀(k : sType) (a : k) (b : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ b) (t$Dict$~ k a b);
+    2.v$fCTuple0 :: t$Dict$CTuple0;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tDict (c : sType) :: sType {
+    pub 1.cDict :: ∀(c : sType). c → tDict c
+  }
+
+  pub type 1.t:- (a : sType) (b : sType) :: sType {}
+
+  axiom 1.$ax$:- (a : sType) (b : sType) : t:- a b ~R a → tDict b
+
+  pub type 1.t$Dict$HasDict (c : sType) (e : sType) :: sType {
+    pub 1.c$Dict$HasDict :: ∀(c : sType) (e : sType). (e → tDict c) → t$Dict$HasDict c e
+  }
+
+  pub type 1.tSel (r : sType) :: sType @N {}
+
+  pub type 1.tVar (r : sType) :: sType {
+    pub 1.cVar :: ∀(r : sType). tVar r
+  }
+
+  pub val 1.vevidence :: ∀(c : sType) (e : sType). t$Dict$HasDict c e → e → tDict c
+    = Λ(c : sType) (e : sType). λ($dHasDict : t$Dict$HasDict c e).
+      let! c$Dict$HasDict ($cevidence : e → tDict c) = $dHasDict;
+      $cevidence
+
+  pub val 1.v$fHasDictb:-ab :: ∀(a : sType) (b : sType). a → t$Dict$HasDict b (t:- a b)
+    = Λ(a : sType) (b : sType). λ($d : a).
+      c$Dict$HasDict @b @(t:- a b) (v$fHasDictb:-ab$cevidence @a @b $d)
+
+  val 1.v$fHasDictb:-ab$cevidence :: ∀(a : sType) (b : sType). a → t:- a b → tDict b
+    = Λ(a : sType) (b : sType). λ($d : a) (x : t:- a b).
+      (x ▷ axiom-co $ax$:- @a @b) $d
+
+  pub val 1.v\\ :: ∀(c : sType) (e : sType) (r : sType). t$Dict$HasDict c e → (c → r) → e → r
+    = Λ(c : sType) (e : sType) (r : sType). λ($dHasDict : t$Dict$HasDict c e) (x : c → r) (y : e).
+      let! cDict ($d : c) = vevidence @c @e $dHasDict y;
+      x $d
+
+  pub val 1.vbottom :: ∀(x : sType). x
+    = Λ(x : sType).
+      vbottom @x
+
+  pub val 1.vtrial :: ∀(r : sType). tVar r → tSel r
+    = Λ(r : sType). λ(unused x : tVar r).
+      vbottom @(tSel r)
+
+  pub val 1.vselHas :: ∀(r : sType) (a : sType). t:- t$Dict$CTuple0 (t$Dict$~ sType (tSel r) a)
+    = Λ(r : sType) (a : sType).
+      vbottom @(t:- t$Dict$CTuple0 (t$Dict$~ sType (tSel r) a))
+
+  pub val 1.vidf :: ∀(a : sType). a → a
+    = Λ(a : sType). λ(x : a).
+      x
+
+  pub val 1.vuse :: ∀(r : sType) (a : sType). tVar r → a
+    = Λ(r : sType) (a : sType).
+      vidf @(tVar r → a) (v\\ @(t$Dict$~ sType (tSel r) a) @(t:- t$Dict$CTuple0 (t$Dict$~ sType (tSel r) a)) @(tVar r → a) (v$fHasDictb:-ab @t$Dict$CTuple0 @(t$Dict$~ sType (tSel r) a) v$fCTuple0) (λ($d~ : t$Dict$~ sType (tSel r) a).
+        let $co : tSel r ~ a =
+          let! c$Dict$~ ($co{1} : tSel r ~ a) = $d~;
+          $co{1};
+        (vtrial @r) ▷ sym (fun-co (refl (tVar r)) (sym ($co)))) (vselHas @r @a))
+status: pass
+reason: The argument of idf has the given Sel r ~ a only after the HasDict functional dependency fixes c. The given proves the cast of the argument from Var r -> Sel r to Var r -> a.

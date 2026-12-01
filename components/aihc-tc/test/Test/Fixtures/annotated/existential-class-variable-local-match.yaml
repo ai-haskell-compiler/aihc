@@ -1,0 +1,33 @@
+extensions: [ConstraintKinds, ExistentialQuantification, GADTs, RankNTypes, ScopedTypeVariables]
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, ExistentialQuantification, GADTs, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  data Some c = forall y. c y => Some y
+  both :: forall c b. (forall x y. (c x, c y) => x -> y -> b) -> Some c -> Some c -> b
+  both f p q = go p q
+    where
+      go (Some a) (Some b) = f a b
+annotated:
+- |-
+  {-# LANGUAGE ConstraintKinds, ExistentialQuantification, GADTs, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  data Some c = forall y. c y => Some y
+       │        └─ type: ∀ c y. (c y) ⇒ y → Some c
+       └─ type: (Type → GHC.Types.Constraint) → Type
+  both :: forall c b. (forall x y. (c x, c y) => x -> y -> b) -> Some c -> Some c -> b
+  both f p q = go p q
+  │    │ │ └─ type: Some c
+  │    │ └─ type: Some c
+  │    └─ type: ∀ x y. (c x, c y) ⇒ x → y → b
+  └─ type: ∀ c b. (∀ x y. (c x, c y) ⇒ x → y → b) → Some c → Some c → b
+    where
+      go (Some a) (Some b) = f a b
+      │   │    │   │    │    └─ type: y → y → b; type-args: y, y; evidence: given c y, given c y
+      │   │    │   │    └─ type: y
+      │   │    │   └─ type: y → Some c; type-args: c, y; evidence: given c y
+      │   │    └─ type: y
+      │   └─ type: y → Some c; type-args: c, y; evidence: given c y
+      └─ type: Some c → Some c → b
+status: pass
+reason: A local function without a signature matches on an existential with the context c y. The given is t0 y until a later use of the function gives t0 the solution c.

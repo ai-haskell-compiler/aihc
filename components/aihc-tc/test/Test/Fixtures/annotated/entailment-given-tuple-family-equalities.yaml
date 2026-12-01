@@ -1,0 +1,137 @@
+extensions:
+- ConstraintKinds
+- DataKinds
+- FlexibleContexts
+- FlexibleInstances
+- FunctionalDependencies
+- GADTs
+- PolyKinds
+- RankNTypes
+- ScopedTypeVariables
+- TypeApplications
+- TypeFamilies
+- TypeOperators
+- UndecidableInstances
+- AllowAmbiguousTypes
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, FunctionalDependencies, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, TypeApplications, TypeFamilies, TypeOperators, UndecidableInstances, AllowAmbiguousTypes #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  data Dict (c :: Constraint) where
+    Dict :: c => Dict c
+  newtype a :- b = Sub (a => Dict b)
+  class HasDict c e | e -> c where
+    evidence :: e -> Dict c
+  instance a => HasDict b (a :- b) where
+    evidence (Sub d) = d
+  withDict :: HasDict c e => e -> (c => r) -> r
+  withDict d r = case evidence d of
+    Dict -> r
+  infixl 1 \\
+  (\\) :: HasDict c e => (c => r) -> e -> r
+  r \\ d = withDict d r
+  data Row k
+  type family Sel (r :: Row k) :: k
+  type family Del (r :: Row k) :: Row k
+  type family ApS (fs :: Row (a -> b)) (x :: a) :: Row b
+  data Var (r :: Row Type) = Var
+  data Either a b = Left a | Right b
+  bottom :: a
+  bottom = bottom
+  trial :: Var r -> Either (Var (Del r)) (Sel r)
+  trial _ = bottom
+  apSingleHas :: forall x f r. (Sel r ~ f) :- (Sel (ApS r x) ~ f x, Del (ApS r x) ~ ApS (Del r) x)
+  apSingleHas = bottom
+  use :: forall x f r. Sel r ~ f => Var (ApS r x) -> Either (Var (ApS (Del r) x)) (f x)
+  use v = case trial v \\ apSingleHas @x @f @r of
+    Right u -> Right u
+    Left w -> Left w
+annotated:
+- |-
+  {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, FunctionalDependencies, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, TypeApplications, TypeFamilies, TypeOperators, UndecidableInstances, AllowAmbiguousTypes #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  data Dict (c :: Constraint) where
+       └─ type: GHC.Types.Constraint → Type
+    Dict :: c => Dict c
+    └─ type: ∀ c. (c) ⇒ Dict c
+  newtype a :- b = Sub (a => Dict b)
+            │      └─ type: ∀ a b. ((a) ⇒ Dict b) → :- a b
+            └─ type: GHC.Types.Constraint → GHC.Types.Constraint → Type
+  class HasDict c e | e -> c where
+  └─ class methods: evidence ∷ ∀ c e. (HasDict c e) ⇒ e → Dict c; fundeps: e → c
+    evidence :: e -> Dict c
+  instance a => HasDict b (a :- b) where
+  └─ $fHasDictb:-ab ∷ ∀ a b. (a) ⇒ HasDict b (:- a b)
+    evidence (Sub d) = d
+    │         │   │    └─ type: Dict b; evidence: given a
+    │         │   └─ type: (a) ⇒ Dict b
+    │         └─ type: :- a b
+    └─ evidence ∷ :- a b → Dict b
+  withDict :: HasDict c e => e -> (c => r) -> r
+  withDict d r = case evidence d of
+  │        │ │   │    └─ type: e → Dict c; type-args: c, e; evidence: given HasDict c e
+  │        │ │   └─ type: r
+  │        │ └─ type: (c) ⇒ r
+  │        └─ type: e
+  └─ type: ∀ c e r. (HasDict c e) ⇒ e → ((c) ⇒ r) → r
+    Dict -> r
+    │       └─ type: r; evidence: given c
+    └─ type: Dict c; type-args: c; evidence: given c
+  infixl 1 \\
+  (\\) :: HasDict c e => (c => r) -> e -> r
+  r \\ d = withDict d r
+  ││    │   └─ type: (c) ⇒ r
+  ││    │   └─ type: r; evidence: given c
+  ││    │   └─ type: e → ((c) ⇒ r) → r; type-args: c, e, r; evidence: given HasDict c e
+  ││    └─ type: e
+  └─ type: (c) ⇒ r
+  └─ type: ∀ c e r. (HasDict c e) ⇒ ((c) ⇒ r) → e → r
+  data Row k
+       └─ type: Type → Type
+  type family Sel (r :: Row k) :: k
+              └─ type: Row k → k
+  type family Del (r :: Row k) :: Row k
+              └─ type: Row k → Row k
+  type family ApS (fs :: Row (a -> b)) (x :: a) :: Row b
+              └─ type: Row (a → b) → a → Row b
+  data Var (r :: Row Type) = Var
+       │                     └─ type: ∀ r. Var r
+       └─ type: Row Type → Type
+  data Either a b = Left a | Right b
+       │            │        └─ type: ∀ a b. b → Either a b
+       │            └─ type: ∀ a b. a → Either a b
+       └─ type: Type → Type → Type
+  bottom :: a
+  bottom = bottom
+  │        └─ type: a; type-args: a
+  └─ type: ∀ a. a
+  trial :: Var r -> Either (Var (Del r)) (Sel r)
+  trial _ = bottom
+  │     │   └─ type: Either (Var (Del r)) (Sel r); type-args: Either (Var (Del r)) (Sel r)
+  │     └─ type: Var r
+  └─ type: ∀ r. Var r → Either (Var (Del r)) (Sel r)
+  apSingleHas :: forall x f r. (Sel r ~ f) :- (Sel (ApS r x) ~ f x, Del (ApS r x) ~ ApS (Del r) x)
+  apSingleHas = bottom
+  │             └─ type: :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Sel (ApS r x)) (f x)) (GHC.Types.~ (Del (ApS r x)) (ApS (Del r) x))); type-args: :- (~ (Sel r) f) (CTuple2 (~ (Sel (ApS r x)) (f x)) (~ (Del (ApS r x)) (ApS (Del r) x)))
+  └─ type: ∀ k0 k1 x f r. :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Sel (ApS r x)) (f x)) (GHC.Types.~ (Del (ApS r x)) (ApS (Del r) x)))
+  use :: forall x f r. Sel r ~ f => Var (ApS r x) -> Either (Var (ApS (Del r) x)) (f x)
+  use v = case trial v \\ apSingleHas @x @f @r of
+  │   │   │    ││       │  └─ type: :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Sel (ApS r x)) (f x)) (GHC.Types.~ (Del (ApS r x)) (ApS (Del r) x))); type-args: k0, Type, x, f, r
+  │   │   │    ││       └─ type: ((GHC.Classes.CTuple2 (GHC.Types.~ (Sel (ApS r x)) (f x)) (GHC.Types.~ (Del (ApS r x)) (ApS (Del r) x))) ⇒ Either (Var (ApS (Del r) x)) (f x)) → :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Sel (ApS r x)) (f x)) (GHC.Types.~ (Del (ApS r x)) (ApS (Del r) x))) → Either (Var (ApS (Del r) x)) (f x); type-args: CTuple2 (~ (Sel (ApS r x)) (f x)) (~ (Del (ApS r x)) (ApS (Del r) x)), :- (~ (Sel r) f) (CTuple2 (~ (Sel (ApS r x)) (f x)) (~ (Del (ApS r x)) (ApS (Del r) x))), Either (Var (ApS (Del r) x)) (f x); evidence: cast($fHasDictb:-ab @~ f f @CTuple2 (~ (Sel (ApS r x)) (f x)) (~ (Del (ApS r x)) (ApS (Del r) x)) (equality @f @f), sym (HasDict refl CTuple2 (~ (Sel (ApS r x)) (f x)) (~ (Del (ApS r x)) (ApS (Del r) x)) :- ~ given Sel r ~ f refl f refl CTuple2 (~ (Sel (ApS r x)) (f x)) (~ (Del (ApS r x)) (ApS (Del r) x))))
+  │   │   │    └─ type: (GHC.Classes.CTuple2 (GHC.Types.~ (Sel (ApS r x)) (f x)) (GHC.Types.~ (Del (ApS r x)) (ApS (Del r) x))) ⇒ Either (Var (ApS (Del r) x)) (f x)
+  │   │   │    └─ type: Var (ApS r x) → Either (Var (Del (ApS r x))) (Sel (ApS r x)); type-args: ApS r x
+  │   │   └─ type: Either (Var (ApS (Del r) x)) (f x)
+  │   └─ type: Var (ApS r x)
+  └─ type: ∀ k0 x f r. ((Sel r) ~ f) ⇒ Var (ApS r x) → Either (Var (ApS (Del r) x)) (f x)
+    Right u -> Right u
+    │     │    └─ type: f x → Either (Var (ApS (Del r) x)) (f x); type-args: Var (ApS (Del r) x), f x
+    │     └─ type: f x
+    └─ type: Either (Var (ApS (Del r) x)) (f x)
+    Left w -> Left w
+    │    │    └─ type: Var (ApS (Del r) x) → Either (Var (ApS (Del r) x)) (f x); type-args: Var (ApS (Del r) x), f x
+    │    └─ type: Var (ApS (Del r) x)
+    └─ type: Either (Var (ApS (Del r) x)) (f x)
+status: pass
+reason: The given c of the (c => r) argument of \\ gets its form only after the HasDict functional dependency fixes c. Its family equalities then rewrite the argument type, so the case result type must not be fixed before that.
