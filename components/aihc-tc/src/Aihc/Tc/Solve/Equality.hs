@@ -159,8 +159,61 @@ givenRewrites givens = do
   reduced <- traverse (\(left, right, proof) -> (,,proof) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) equalities
   outside <- tyVarOccursOutsideFamilies
   parts <- concat <$> mapM (\(left, right, _) -> decompose left right) reduced
-  concat <$> mapM (orient outside) parts
+  saturated <- saturate givenSaturationRounds parts
+  concat <$> mapM (orient outside) saturated
   where
+    -- A given can fix a variable that a family argument of another given
+    -- names. Two nested GADT matches give @b ~ RingBase r@ and then @r ~
+    -- 'BoolRing@. As written, the first given only rewrites @RingBase r@
+    -- to @b@. The second given rewrites it to @b ~ RingBase 'BoolRing@,
+    -- which reduces to @b ~ 'BoolBase@, and that rewrites @b@ in the wanted
+    -- @Abstract b ~ Flag@. Thus the givens that fix a variable rewrite the
+    -- other givens, as in GHC. The original givens stay, and each round
+    -- adds only the new parts.
+    saturate :: Int -> [(TcType, TcType, ())] -> TcM [(TcType, TcType, ())]
+    saturate rounds current
+      | rounds <= 0 = pure current
+      | otherwise = do
+          let fixed =
+                [ tyVar
+                | (left, right, _) <- current,
+                  (TcTyVar tyVar, other) <- [(left, right), (right, left)],
+                  not (isRigidVariable other)
+                ]
+          rewrites <- concat <$> mapM (variableRewrite fixed) current
+          if null rewrites
+            then pure current
+            else do
+              let changed =
+                    [ (left', right')
+                    | (left, right, _) <- current,
+                      let left' = applyGivenSubst rewrites left
+                          right' = applyGivenSubst rewrites right,
+                      not (sameType left' left && sameType right' right)
+                    ]
+              reducedChanged <- traverse (\(left, right) -> (,) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) changed
+              newParts <- concat <$> mapM (uncurry decompose) reducedChanged
+              let known (left, right, _) = any (\(left', right', _) -> sameType left left' && sameType right right') current
+                  additions = [part | part@(left, right, _) <- newParts, not (sameType left right), not (known part)]
+              if null additions then pure current else saturate (rounds - 1) (current <> additions)
+    -- A rewrite of a rigid variable to a type that is not a family
+    -- application. The type must not name a variable that a given fixes.
+    -- The givens @s ~ G st@ and @st ~ Set ds l s@ make a cycle. If a
+    -- rewrite names a fixed variable, each round unrolls the cycle again.
+    variableRewrite fixed (a, b, _) =
+      case (a, b) of
+        (TcTyVar _, _) | namesNoFixed b -> do
+          family <- isTypeFamilyApplication b
+          pure [(a, b) | not family]
+        (_, TcTyVar _) | namesNoFixed a -> do
+          family <- isTypeFamilyApplication a
+          pure [(b, a) | not family]
+        _ -> pure []
+      where
+        namesNoFixed ty = not (any (`tyVarOccursIn` ty) fixed)
+    isRigidVariable ty = case ty of
+      TcTyVar _ -> True
+      _ -> False
     -- A given between two applications of one constructor gives the
     -- equalities of its arguments, as in GHC. A GADT match gives @(r ': rs)
     -- ~ ('(s, t) ': ts)@, and the parts @r ~ '(s, t)@ and @rs ~ ts@ rewrite
@@ -395,6 +448,28 @@ firstUnsolved :: [EqResult] -> Maybe EqResult
 firstUnsolved [] = Nothing
 firstUnsolved (EqSolved : rest) = firstUnsolved rest
 firstUnsolved (result : _) = Just result
+
+-- | The maximum number of rounds in which the givens that fix a variable
+-- rewrite the other givens. Each round follows one more link of a chain of
+-- givens. A limit keeps a cycle of givens from a loop.
+givenSaturationRounds :: Int
+givenSaturationRounds = 4
+
+-- | Whether a rigid variable occurs in a type, also in a family argument.
+tyVarOccursIn :: TyVarId -> TcType -> Bool
+tyVarOccursIn tyVar = go
+  where
+    go ty = case ty of
+      TcTyVar tyVar' -> tvUnique tyVar == tvUnique tyVar'
+      TcMetaTv _ -> False
+      TcArrowTy -> False
+      TcTyLit _ -> False
+      TcKindedTyCon _ kindArgs -> any go kindArgs
+      TcTyConApp _ kindArgs args -> any go kindArgs || any go args
+      TcFunTy a b -> go a || go b
+      TcForAllTy _ body -> go body
+      TcQualTy _ body -> go body
+      TcAppTy f a -> go f || go a
 
 -- | Occurs check: does meta-variable u appear in the type?
 occursIn :: Unique -> TcType -> Bool

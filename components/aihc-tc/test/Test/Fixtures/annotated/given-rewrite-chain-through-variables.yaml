@@ -31,7 +31,7 @@ annotated:
   └─ type: ∀ l ds s st. (K l, ds ~ ('GHC.Types.: 'Z 'GHC.Types.[]), l ~ (Last ds s), st ~ (Set ds l s)) ⇒ P s → P st
   h :: (K l, s ~ G st, ds ~ '[ 'Z], l ~ Last ds s, st ~ Set ds l s) => P s -> P st
   h p = u p
-  │ │   └─ type: P s → P ('GHC.Types.: (Stuck st) (Tl st)); type-args: ': (Stuck st) '[], ': 'Z '[], s, ': (Stuck st) (Tl st); evidence: cast(cast(cast(given K l, K trans (trans (given l ~ Last ds s) (Last refl ds given s ~ G st)) (Last given ds ~ ': 'Z '[] refl ': ('S (Stuck st)) (Tl st))), sym (K : Stuck sym (given st ~ Set ds l s) refl '[])), sym (K : Stuck given st ~ Set ds l s refl '[])), refl ': 'Z '[], sym (trans (trans (Last sym (given ds ~ ': 'Z '[]) refl s) (Last refl ds given s ~ G st)) (Last given ds ~ ': 'Z '[] refl ': ('S (Stuck st)) (Tl st))), sym (trans (trans (Set sym (given ds ~ ': 'Z '[]) refl ': (Stuck st) '[] refl s) (Set refl ds refl ': (Stuck st) '[] given s ~ G st)) (Set given ds ~ ': 'Z '[] refl ': (Stuck st) '[] refl ': ('S (Stuck st)) (Tl st)))
+  │ │   └─ type: P s → P st; type-args: l, ': 'Z '[], s, st; evidence: given K l, refl ': 'Z '[], trans (given l ~ Last ds s) (Last given ds ~ ': 'Z '[] refl s), trans (given st ~ Set ds l s) (Set given ds ~ ': 'Z '[] refl l refl s)
   │ └─ type: P s
   └─ type: ∀ l s st ds. (K l, s ~ (G st), ds ~ ('GHC.Types.: 'Z 'GHC.Types.[]), l ~ (Last ds s), st ~ (Set ds l s)) ⇒ P s → P st
 extensions:
