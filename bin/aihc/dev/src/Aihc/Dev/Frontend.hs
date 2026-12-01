@@ -34,7 +34,6 @@ import Aihc.Cli.Install
     configMergeCheck,
     configurePackage,
     excerptSourceLoader,
-    instanceFacts,
     interfaceInstanceProviders,
     moduleTypeInterface,
     packagePrimIdentity,
@@ -88,6 +87,7 @@ import Aihc.Tc
     TcSeverity (..),
     emptyTcInterface,
     mergeTcInterfaces,
+    tcInterfaceInstanceFacts,
     tcModuleDiagnostics,
     typecheckModuleSccWithInterface,
   )
@@ -443,7 +443,7 @@ typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependenc
                   checkedInterface = shareTcInterface newInterface
                   diagnostics = [(unitLabel unit, diagnostic) | diagnostic <- concatMap tcModuleDiagnostics checkedModules]
                   completeInterface = mergeTcInterfaces mergeCheck [importedTypes, checkedInterface]
-                  ownFacts = addReferencedFacts (typeLiteralKindTyCons kinds) supportTerms completeInterface (instanceFacts checkedInterface)
+                  ownFacts = addReferencedFacts (typeLiteralKindTyCons kinds) supportTerms completeInterface (tcInterfaceInstanceFacts checkedInterface)
                   unitTypes = map (moduleTypeInterface kinds supportTerms (resolvedUnitExports resolvedOne) resolvePackage completeInterface) sources
                   checked =
                     CheckedUnit

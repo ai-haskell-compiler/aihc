@@ -57,7 +57,6 @@ module Aihc.Cli.Install
     configMergeCheck,
     configurePackage,
     excerptSourceLoader,
-    instanceFacts,
     interfaceInstanceProviders,
     moduleTypeInterface,
     packagePrimIdentity,
@@ -260,9 +259,12 @@ import Aihc.Tc
     factEnvInterface,
     mergeTcInterfaces,
     mkTcKinds,
+    partitionTcInterfaceByModule,
     renderFunDepNames,
     renderPred,
     renderTcType,
+    tcInterfaceInstanceFacts,
+    tcInterfaceWithoutInstanceFacts,
     tcModuleBindings,
     tcModuleDiagnostics,
     tyConKey,
@@ -271,7 +273,7 @@ import Aihc.Tc
   )
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
-import Aihc.Tc.Types (TcAxiomKey (..), TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Th.Prepare (PreparedSplices (..), prepareSplices, resolveUnitQuotes)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules, quotedModuleNames)
 import Aihc.Th.Reify (exportedFixity)
@@ -3855,12 +3857,12 @@ runTypeUnit context runtimes runtime = do
             Fc.DesugarFacts
               { Fc.desugarFactsLocal = indexOf checkedInterface,
                 Fc.desugarFactsModules = LazyMap.map moduleFactsIndex importedModules,
-                Fc.desugarFactsExtra = indexOf (withoutInstanceFacts importedInstanceInterface)
+                Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
               }
-          (ownInterfaces, foreignFacts) = splitUnitInterface (packageId resolvePackage) unitNames checkedInterface
+          (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
           -- The instances go to each unit above this one, and so do the
           -- facts that have no module of the unit as their origin.
-          ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [instanceFacts checkedInterface, foreignFacts]
+          ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts checkedInterface, foreignFacts]
           unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
@@ -4147,75 +4149,6 @@ unitBackendPaths config unit = concatMap paths (sourceUnitSources unit)
             <> [outputLirPath (output source) | keepsLirText config]
             <> [outputNativePath (output source) | compileKeepNative config, not (keepNativeIsKeepLir config)]
     output source = moduleOutputPaths "" (compileTarget config) (sourceName source)
-
--- | The facts of a unit by the module that declares them, and the facts
--- that no module of the unit declares. The type checker registers such a
--- fact for a type constructor of a different module, for example a tuple.
--- Each module also keeps these facts, so its artifact is complete.
-splitUnitInterface :: PackageId -> [Text] -> TcInterface -> (Map.Map Text TcInterface, TcInterface)
-splitUnitInterface package unitNames interface =
-  (Map.fromList [(name, moduleFacts name) | name <- unitNames], foreignFacts)
-  where
-    termOrigin key = case key of
-      EntityGlobal global -> globalOrigin global
-      _ -> Nothing
-    globalOrigin global
-      | globalNamePackage global == package = Just (globalNameModule global)
-      | otherwise = Nothing
-    axiomOrigin key
-      | axiomKeyPackage key == package = Just (axiomKeyModule key)
-      | otherwise = Nothing
-    instanceOrigin ((instancePackage, instanceModule), _)
-      | instancePackage == packageIdText package = Just instanceModule
-      | otherwise = Nothing
-    foreign' :: (key -> Maybe Text) -> key -> value -> Bool
-    foreign' origin key _ = maybe True (`notElem` unitNames) (origin key)
-    foreignFacts =
-      emptyTcInterface
-        { tcInterfaceTermMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceTermMap interface),
-          tcInterfaceTyConMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceTyConMap interface),
-          tcInterfaceDataTypeMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceDataTypeMap interface),
-          tcInterfaceClassMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceClassMap interface),
-          tcInterfacePatSynMap = Map.filterWithKey (foreign' termOrigin) (tcInterfacePatSynMap interface),
-          tcInterfaceForeignImportMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceForeignImportMap interface),
-          tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
-        }
-    moduleFacts name
-      -- Most units have one module, and then no filter is necessary for
-      -- the facts with that module as their origin.
-      | [_] <- unitNames = interface
-      | otherwise =
-          let own :: (key -> Maybe Text) -> key -> value -> Bool
-              own origin key _ = maybe True (== name) (origin key)
-           in interface
-                { tcInterfaceTermMap = Map.filterWithKey (own termOrigin) (tcInterfaceTermMap interface),
-                  tcInterfaceTyConMap = Map.filterWithKey (own globalOrigin) (tcInterfaceTyConMap interface),
-                  tcInterfaceDataTypeMap = Map.filterWithKey (own globalOrigin) (tcInterfaceDataTypeMap interface),
-                  tcInterfaceClassMap = Map.filterWithKey (own globalOrigin) (tcInterfaceClassMap interface),
-                  tcInterfaceInstanceMap = Map.filterWithKey (own instanceOrigin) (tcInterfaceInstanceMap interface),
-                  tcInterfaceDataFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceDataFamilyInstanceMap interface),
-                  tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
-                  tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
-                  tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface)
-                }
-
--- | An interface without its instances and its family instances.
-withoutInstanceFacts :: TcInterface -> TcInterface
-withoutInstanceFacts interface =
-  interface
-    { tcInterfaceInstanceMap = Map.empty,
-      tcInterfaceDataFamilyInstanceMap = Map.empty,
-      tcInterfaceTypeFamilyInstanceMap = Map.empty
-    }
-
-instanceFacts :: TcInterface -> TcInterface
-instanceFacts interface =
-  emptyTcInterface
-    { tcInterfaceInstanceMap = tcInterfaceInstanceMap interface,
-      tcInterfaceDataFamilyInstanceMap = tcInterfaceDataFamilyInstanceMap interface,
-      tcInterfaceTypeFamilyInstanceMap = tcInterfaceTypeFamilyInstanceMap interface,
-      tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
-    }
 
 -- | The instance facts of a dependency, which already carries everything
 -- its own modules refer to, so it needs no extra roots.
