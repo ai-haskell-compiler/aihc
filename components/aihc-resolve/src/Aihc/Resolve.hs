@@ -12,7 +12,10 @@ module Aihc.Resolve
     preparedBuiltins,
     mapPreparedModules,
     resolvePreparedUnit,
-    ResolvedUnit (..),
+    ResolvedUnit,
+    resolvedModules,
+    selectResolvedModules,
+    resolvedModuleKey,
     ResolvedModule (..),
     ResolveFailure (..),
     ResolveError (..),
@@ -174,6 +177,20 @@ mapPreparedModules change prepared = prepared {preparedModules = map change (pre
 resolvePreparedUnit :: Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
 resolvePreparedUnit builtinScope prepared =
   resolveUnit builtinScope (preparedVisibleExports prepared) (preparedModules prepared)
+
+-- | The key of a resolved module: its package and its name.
+resolvedModuleKey :: ResolvedModule -> ModuleKey
+resolvedModuleKey modu =
+  ModuleKey (resolvedModulePackage modu) (fromMaybe "Main" (R.moduleName (resolvedModuleSyntax modu)))
+
+-- | The modules of a resolved unit that have the given keys, in the order of
+-- the keys. A key with no module adds nothing. A part of a resolved unit is
+-- also resolved, thus a type check can take one component of a unit.
+selectResolvedModules :: [ModuleKey] -> ResolvedUnit -> ResolvedUnit
+selectResolvedModules keys unit =
+  ResolvedUnit (mapMaybe (`Map.lookup` byKey) keys)
+  where
+    byKey = Map.fromList [(resolvedModuleKey modu, modu) | modu <- resolvedModules unit]
 
 -- | The resolution of 'resolvePreparedUnit', with the exports given
 -- separately.

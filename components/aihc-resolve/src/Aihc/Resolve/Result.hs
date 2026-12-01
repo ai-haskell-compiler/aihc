@@ -2,6 +2,7 @@
 module Aihc.Resolve.Result
   ( ResolvedModule (..),
     ResolvedUnit (..),
+    resolvedModules,
     ResolveFailure (..),
   )
 where
@@ -23,10 +24,16 @@ data ResolvedModule = ResolvedModule
 
 -- | A compilation unit after name resolution. Every name of every module
 -- resolved: a unit with a failed resolution is a 'ResolveFailure' instead.
-newtype ResolvedUnit = ResolvedUnit
-  { resolvedModules :: [ResolvedModule]
-  }
+--
+-- Only the resolver makes a 'ResolvedUnit'. The public API does not export
+-- its constructor. Thus, a type check that takes a 'ResolvedUnit' gets only
+-- modules that resolved.
+newtype ResolvedUnit = ResolvedUnit [ResolvedModule]
   deriving (Show)
+
+-- | The modules of a resolved unit, in dependency order.
+resolvedModules :: ResolvedUnit -> [ResolvedModule]
+resolvedModules (ResolvedUnit modules) = modules
 
 -- | A compilation unit that did not resolve. The modules carry the
 -- resolutions that succeeded and each 'ResolveError'. Tools render them.

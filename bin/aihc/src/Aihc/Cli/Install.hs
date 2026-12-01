@@ -219,7 +219,7 @@ import Aihc.Resolve
     ResolveError (..),
     ResolveFailure (..),
     ResolvedModule (..),
-    ResolvedUnit (..),
+    ResolvedUnit,
     builtins,
     exportedTerms,
     exportedTypes,
@@ -233,6 +233,7 @@ import Aihc.Resolve
     prepareUnitWithAliases,
     preparedBuiltins,
     preparedOwnExports,
+    resolvedModules,
   )
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
@@ -289,7 +290,6 @@ import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isDigit)
 import Data.Data (Data, gmapQ)
-import Data.Either (fromRight)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, isSuffixOf, nub, partition, sortOn)
@@ -446,9 +446,11 @@ instance NFData FcModule where
 
 -- | What the type-check task of a unit checks: the modules as the resolve
 -- task resolved them, or the parsed modules when the resolve artifacts were
--- reused and the unit has to be resolved again before it can be checked.
+-- reused and the unit has to be resolved again before it can be checked. A
+-- unit whose resolution failed is not checked.
 data TypeInput
   = TypeInputResolved ResolvedUnit
+  | TypeInputUnresolved ResolveFailure
   | TypeInputParsed [ModuleUnit]
 
 -- | The System FC of a unit, as the backend task takes it from the
@@ -3271,10 +3273,8 @@ runResolveUnit context runtimes runtime = do
     Nothing -> do
       let prepared = prepareInstallUnit context availableExports packageModules
           unitExports = preparedOwnExports prepared
-          (resolved, errors) =
-            case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
-              Right resolvedUnit' -> (resolvedUnit', [])
-              Left failure -> (ResolvedUnit (failureModules failure), failureErrors failure)
+          outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
+          errors = either failureErrors (const []) outcome
           success = parseSuccess && dependenciesSucceeded && null errors
       scopeHashes <-
         if success
@@ -3291,7 +3291,7 @@ runResolveUnit context runtimes runtime = do
               resolveUnitErrors = errors,
               resolveUnitSuccess = success
             },
-          TypeInputResolved resolved
+          either TypeInputUnresolved TypeInputResolved outcome
         )
   atomically $ do
     putTMVar (runtimeResolveResult runtime) result
@@ -3469,7 +3469,7 @@ expandUnitSplices context runtimes unit availableExports sources modules =
        in case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))
             Right resolved ->
-              let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes (resolvedModules resolved)
+              let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes resolved
                   errors = [("", diagnostic) | modu' <- checked, diagnostic <- tcModuleDiagnostics modu', diagSeverity diagnostic == TcError]
                in if null errors
                     then Right interface
@@ -3552,7 +3552,8 @@ exactTypedFacts provider keys =
 typeInputExactNames :: TypeInput -> [GlobalName]
 typeInputExactNames typeInput =
   case typeInput of
-    TypeInputResolved (ResolvedUnit modules) -> concatMap (resolvedExactNames . resolvedModuleSyntax) modules
+    TypeInputResolved resolved -> concatMap (resolvedExactNames . resolvedModuleSyntax) (resolvedModules resolved)
+    TypeInputUnresolved failure -> concatMap (resolvedExactNames . resolvedModuleSyntax) (failureModules failure)
     TypeInputParsed modules -> concatMap (parsedExactNames . moduleUnitAst) modules
 
 -- | The names that the exact marks of a parsed syntax tree give, in
@@ -3746,17 +3747,21 @@ runTypeUnit context runtimes runtime = do
       checkUnit = do
         let resolved =
               case typeInput of
-                TypeInputResolved result -> result
+                TypeInputResolved result -> Right result
+                TypeInputUnresolved failure -> Left failure
                 TypeInputParsed packageModules ->
                   let prepared = prepareInstallUnit context availableExports packageModules
                    in -- The unit resolved when its artifacts were written, and the
                       -- same inputs resolve the same way.
-                      fromRight (ResolvedUnit []) (resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared)
+                      resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
+            -- A unit whose resolution failed does not get here: the task
+            -- skips the check when resolve success is false. Thus, the
+            -- failure case checks no module.
             checked =
-              typecheckModuleSccWithFacts
-                (primTcConfig primIdentity)
-                importedFacts
-                (resolvedModules resolved)
+              either
+                (const ([], emptyTcInterface))
+                (typecheckModuleSccWithFacts (primTcConfig primIdentity) importedFacts)
+                resolved
             checkedDiagnostics = concatMap tcModuleDiagnostics (fst checked)
         _ <- evaluate (length checkedDiagnostics)
         pure (checked, checkedDiagnostics)
