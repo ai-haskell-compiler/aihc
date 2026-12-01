@@ -1,0 +1,35 @@
+extensions: []
+modules:
+  - |
+    module Syntax (Term (..)) where
+    data Text = Text
+    newtype Term = T {renderTerm :: Text}
+  - |
+    module Protocol (Term (..)) where
+    import Syntax (Term)
+    import qualified Syntax as S hiding (Term)
+  - |
+    module Consumer where
+    import qualified Protocol as P
+    render term = P.renderTerm (P.T term)
+annotated:
+  - |-
+    module Consumer where
+    import qualified Protocol as P
+    render term = P.renderTerm (P.T term)
+    │      └─ v 0 └─ v Syntax   │   └─ v 0
+    └─ v Consumer               └─ v Syntax
+  - |-
+    module Protocol (Term (..)) where
+    import Syntax (Term)
+    import qualified Syntax as S hiding (Term)
+  - |-
+    module Syntax (Term (..)) where
+    data Text = Text
+         │      └─ v Syntax
+         └─ t Syntax
+    newtype Term = T {renderTerm :: Text}
+            │      └─ v Syntax      └─ t Syntax
+            └─ t Syntax
+reason: an item T (..) exports the members that an import gives in scope without the type T
+status: pass

@@ -577,7 +577,7 @@ exportedScopeFor package exports extensions modu = \case
     -- @Q.C@ only, and an item @T (..)@ exports them, as in GHC. The
     -- qualified scopes come last, thus an unqualified member wins.
     bundledMemberScope name =
-      List.foldl' unionScope directMemberScope (qualifiedMemberScopes name)
+      List.foldl' unionScope directMemberScope (qualifiedMemberScopes name <> hiddenTypeMemberScopes name)
       where
         directMemberScope =
           case nameQualifier name of
@@ -621,6 +621,24 @@ exportedScopeFor package exports extensions modu = \case
           [ qualifiedScope
           | qualifiedScope <- Map.elems (scopeQualifiedModules availableScope),
             Map.lookup (nameText name) (scopeTypes qualifiedScope) == Just resolvedType
+          ]
+
+    -- An import can put the members of a type in scope without the type.
+    -- @import M (T)@ with @import qualified M as Q hiding (T)@ puts the
+    -- field @f@ of @T@ in scope as @Q.f@ only. The item @T (..)@ exports
+    -- it, as in GHC (Haskell 2010 5.2). The import does not give the type,
+    -- thus the full exports of the module give the members of the type.
+    -- A member counts only if the import gives the same entity.
+    hiddenTypeMemberScopes name =
+      case Map.lookup (nameText name) (scopeTypes (exportSource name)) of
+        Nothing -> []
+        Just resolvedType ->
+          [ hiddenTypeMembers (nameText name) full filtered
+          | importDecl <- moduleImports modu,
+            let full = lookupImportedModule package (importDeclPackage importDecl) (importDeclModule importDecl) exports,
+            Map.lookup (nameText name) (scopeTypes full) == Just resolvedType,
+            let filtered = filterImportSpec (importDeclSpec importDecl) full,
+            Map.notMember (nameText name) (scopeTypes filtered)
           ]
 
 -- | The part of a qualified scope that a @module X@ export item names: the
@@ -727,6 +745,33 @@ allTypeMembers name scope =
     constructors = Map.findWithDefault [] name (scopeConstructors scope)
     recordFields = concatMap (\constructor -> Map.findWithDefault [] constructor (scopeRecordFields scope)) constructors
     methods = Map.findWithDefault [] name (scopeMethods scope)
+
+-- | The members of a type that an import gives when it does not give the
+-- type. The first scope is the full exports of the module, and the second
+-- scope is the part that the import gives. A member name, a field selector
+-- name, or a field-only name counts only if both scopes give the same
+-- entity for it. The member facts come from the full exports.
+hiddenTypeMembers :: Text -> Scope -> Scope -> Scope
+hiddenTypeMembers name full filtered =
+  emptyScope
+    { scopeTerms = Map.filterWithKey sameEntityInFull (Map.restrictKeys (scopeTerms filtered) candidates),
+      scopeConstructors = restrictToKey name (scopeConstructors full),
+      scopeRecordFields = Map.restrictKeys (scopeRecordFields full) (Set.fromList constructors),
+      scopeMethods = restrictToKey name (scopeMethods full)
+    }
+  where
+    constructors = Map.findWithDefault [] name (scopeConstructors full)
+    members = allTypeMembers name full
+    candidates =
+      Set.fromList
+        ( members
+            <> [ selector
+               | constructor <- constructors,
+                 label <- Map.findWithDefault [] constructor (scopeRecordFields full),
+                 selector <- [fieldSelectorName label constructor, fieldOnlyName label constructor]
+               ]
+        )
+    sameEntityInFull key entity = Map.lookup key (scopeTerms full) == Just entity
 
 -- | The associated type families that a class bundles in an export or
 -- import item such as @C(..)@.
