@@ -1330,13 +1330,13 @@ allocateQuoteTypeBinders decls = do
         inner@DeclNewtype {} -> binders fieldScope scope inner
         _ -> pure scope
     binders fieldScope scope decl = do
-      let DeclExports termNames typeNames constructors recordFields _ _ _ = declExportedNames fieldScope decl
-      scope' <- foldM (\acc name -> (\entity -> insertTerm (renderUnqualifiedName name) entity acc) <$> freshLocal) scope termNames
-      scope'' <- foldM (\acc name -> (\entity -> insertType (renderUnqualifiedName name) entity acc) <$> freshLocal) scope' typeNames
+      let declared = declExportedNames fieldScope decl
+      scope' <- foldM (\acc name -> (\entity -> insertTerm (renderUnqualifiedName name) entity acc) <$> freshLocal) scope (declaredTerms declared)
+      scope'' <- foldM (\acc name -> (\entity -> insertType (renderUnqualifiedName name) entity acc) <$> freshLocal) scope' (declaredTypes declared)
       pure
         scope''
-          { scopeConstructors = constructors `Map.union` scopeConstructors scope'',
-            scopeRecordFields = recordFields `Map.union` scopeRecordFields scope''
+          { scopeConstructors = declaredConstructors declared `Map.union` scopeConstructors scope'',
+            scopeRecordFields = declaredRecordFields declared `Map.union` scopeRecordFields scope''
           }
 
 -- | Resolve the splices in the unresolved body of a quote.
