@@ -13,6 +13,7 @@ module Aihc.Resolve.Types
     GlobalName (..),
     ExactTerm (..),
     exactTerm,
+    exactBinderTerm,
     ExactType (..),
     exactType,
     LocalId (..),
@@ -34,6 +35,7 @@ import Aihc.Parser.Syntax
     Name (..),
     SourceSpan,
     TupleFlavor (..),
+    UnqualifiedName (..),
     fromAnnotation,
   )
 import Control.DeepSeq (NFData)
@@ -106,6 +108,10 @@ newtype ExactTerm = ExactTerm GlobalName
 -- | The term that a mark on the name gives, if the name has a mark.
 exactTerm :: Name -> Maybe GlobalName
 exactTerm name = listToMaybe [global | Just (ExactTerm global) <- map fromAnnotation (nameAnns name)]
+
+-- | The term that a mark on a binder gives, if the binder has a mark.
+exactBinderTerm :: UnqualifiedName -> Maybe GlobalName
+exactBinderTerm name = listToMaybe [global | Just (ExactTerm global) <- map fromAnnotation (unqualifiedNameAnns name)]
 
 -- | A mark on a type constructor occurrence that gives its top-level type
 -- or class, as 'ExactTerm' does for a term.

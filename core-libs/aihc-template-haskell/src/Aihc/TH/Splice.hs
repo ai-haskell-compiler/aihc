@@ -71,7 +71,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (Ptr, plusPtr)
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
-import Language.Haskell.TH.Syntax (Bytes (..), Dec, DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info, Loc, Name, Pat, Q, Quasi (..), Role, Type, mkName, runQ, unTypeCode)
+import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc, Name, Pat, Q, Quasi (..), Role, Type (..), mkName, nameBase, nameModule, runQ, unTypeCode)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
@@ -281,7 +281,14 @@ instance Quasi Splice where
   qReify name = Splice (askFacts "reify" (Reify name) :: IO Info)
   qReifyFixity name = Splice (askFacts "reifyFixity" (ReifyFixity name) :: IO (Maybe Fixity))
   qReifyType _ = unsupported "reifyType"
-  qReifyInstances _ _ = unsupported "reifyInstances"
+  qReifyInstances name types =
+    Splice $ do
+      info <- askFacts "reifyInstances" (Reify name)
+      case info of
+        ClassI _ instances -> pure (filter (instanceUnifies types) instances)
+        _ -> do
+          report (Report True ("The compiler can only give the instances of a class, and " ++ nameBase name ++ " is not a class."))
+          fail "Template Haskell failure"
   qReifyRoles name = Splice (askFacts "reifyRoles" (ReifyRoles name) :: IO [Role])
   qReifyAnnotations _ = unsupported "reifyAnnotations"
   qReifyModule _ = unsupported "reifyModule"
@@ -308,11 +315,102 @@ instance Quasi Splice where
   qAddCorePlugin _ = unsupported "addCorePlugin"
   qIsExtEnabled extension = Splice (elem extension <$> enabledExtensions)
   qExtsEnabled = Splice enabledExtensions
+
   -- The compiler does not keep the documentation of the source, as GHC
   -- without @-haddock@. Thus, a splice only finds the documentation that a
   -- splice of the same module added.
   qPutDoc location text = Splice (modifyIORef' spliceDocs (((location, text) :) . filter ((/= location) . fst)))
   qGetDoc location = Splice (lookup location <$> readIORef spliceDocs)
+
+-- | True when the head of an instance unifies with the types of a
+-- 'qReifyInstances' request, as with GHC. The facts of a class from
+-- @reify@ have the instances that the module of the splice can see, so
+-- this function only selects from them. The variables of the request and
+-- the variables of the instance are different variables, also when they
+-- have the same name.
+instanceUnifies :: [Type] -> Dec -> Bool
+instanceUnifies types declaration =
+  case declaration of
+    InstanceD _ _ instanceHead _
+      | arguments <- headArguments instanceHead [],
+        length arguments == length types ->
+          unify [] (zip (map (term True) types) (map (term False) arguments))
+    _ -> False
+  where
+    headArguments ty arguments =
+      case ty of
+        AppT function argument -> headArguments function (argument : arguments)
+        ParensT inner -> headArguments inner arguments
+        _ -> arguments
+
+-- | A type for the unification of 'instanceUnifies'. A variable has a
+-- side: 'True' for the request and 'False' for the instance.
+data Term
+  = TermVariable Bool Name
+  | -- | A type constructor ('False') or a promoted data constructor
+    -- ('True'), with its module and its name.
+    TermName Bool (Maybe String) String
+  | TermConstant String
+  | TermApplication Term Term
+  | -- | @_@, which unifies with each type.
+    TermWildcard
+
+-- | The term of a type. A kind annotation and parentheses have no effect
+-- on the result. The list constructor has one form, as 'ListT'.
+term :: Bool -> Type -> Term
+term side ty =
+  case ty of
+    VarT name -> TermVariable side name
+    ConT name
+      | nameBase name == "[]" -> TermConstant (show ListT)
+      | otherwise -> TermName False (nameModule name) (nameBase name)
+    PromotedT name -> TermName True (nameModule name) (nameBase name)
+    AppT function argument -> TermApplication (term side function) (term side argument)
+    AppKindT inner _ -> term side inner
+    SigT inner _ -> term side inner
+    ParensT inner -> term side inner
+    InfixT left name right -> operator (ConT name) left right
+    UInfixT left name right -> operator (ConT name) left right
+    PromotedInfixT left name right -> operator (PromotedT name) left right
+    PromotedUInfixT left name right -> operator (PromotedT name) left right
+    WildCardT -> TermWildcard
+    _ -> TermConstant (show ty)
+  where
+    operator function left right = TermApplication (TermApplication (term side function) (term side left)) (term side right)
+
+-- | True when each pair of terms unifies with one substitution. The first
+-- argument is the substitution of the pairs before.
+unify :: [((Bool, Name), Term)] -> [(Term, Term)] -> Bool
+unify _ [] = True
+unify substitution ((left, right) : rest) =
+  case (resolve left, resolve right) of
+    (TermWildcard, _) -> unify substitution rest
+    (_, TermWildcard) -> unify substitution rest
+    (TermVariable side name, TermVariable side' name')
+      | side == side' && name == name' -> unify substitution rest
+    (TermVariable side name, other) -> bind (side, name) other
+    (other, TermVariable side name) -> bind (side, name) other
+    (TermConstant constant, TermConstant constant') -> constant == constant' && unify substitution rest
+    -- A name with no module, as from @mkName@, is the name in scope with
+    -- the same text.
+    (TermName promoted home base, TermName promoted' home' base') ->
+      promoted == promoted' && base == base' && sameModule home home' && unify substitution rest
+    (TermApplication function argument, TermApplication function' argument') ->
+      unify substitution ((function, function') : (argument, argument') : rest)
+    _ -> False
+  where
+    resolve value =
+      case value of
+        TermVariable side name | Just bound <- lookup (side, name) substitution -> resolve bound
+        _ -> value
+    sameModule (Just home) (Just home') = home == home'
+    sameModule _ _ = True
+    bind variable value = not (occurs variable value) && unify ((variable, value) : substitution) rest
+    occurs variable value =
+      case resolve value of
+        TermVariable side name -> (side, name) == variable
+        TermApplication function argument -> occurs variable function || occurs variable argument
+        _ -> False
 
 -- | Each extension that is on in the module of the splice. The compiler
 -- can know an extension that 'Extension' does not have. The result does
