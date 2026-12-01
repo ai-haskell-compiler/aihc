@@ -6361,7 +6361,7 @@ isPartialWithWork env expr =
         given <- length (rights args),
         given > 0,
         given < arity ->
-          hasLets || any (not . isAtomArgument) (rights args)
+          hasLets || not (all isAtomArgument (rights args))
     _ -> False
   where
     hasLets = case expr of
