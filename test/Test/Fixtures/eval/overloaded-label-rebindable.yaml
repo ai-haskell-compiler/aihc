@@ -20,5 +20,5 @@ output: |
   True
 expression: |
   result
-status: xfail
-reason: RebindableSyntax must use the local fromLabel function. The type checker rejects the overloaded label expression.
+status: pass
+reason: Under RebindableSyntax, an overloaded label uses the local fromLabel function at the label.

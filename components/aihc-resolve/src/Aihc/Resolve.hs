@@ -1230,7 +1230,11 @@ resolveExpr expr =
     ECharHash value text -> (\typeName -> R.ECharHash typeName value text) <$> primitiveTypeName "Char#"
     EString value text -> (\conversion -> R.EString conversion value text) <$> overloadedStringConversion
     EStringHash value text -> (\typeName -> R.EStringHash typeName value text) <$> primitiveTypeName "Addr#"
-    EOverloadedLabel {} -> pure (fromParserExpr expr)
+    -- An overloaded label applies the fromLabel syntax term, as GHC does.
+    -- The expression #x is fromLabel at the label "x".
+    EOverloadedLabel label text -> do
+      method <- exprSyntaxTermName "fromLabel"
+      pure (R.EOverloadedLabel method label text)
     EIf cond trueBranch falseBranch -> do
       cond' <- resolveExpr cond
       trueBranch' <- resolveExpr trueBranch
@@ -1682,6 +1686,7 @@ builtinSyntaxTerm info name =
         "fromListN",
         "toList",
         "getField",
+        "fromLabel",
         "negate",
         "staticForm",
         "==",

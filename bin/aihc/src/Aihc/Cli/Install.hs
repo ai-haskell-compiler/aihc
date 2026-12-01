@@ -4201,7 +4201,7 @@ wiredDerivingModules =
 -- | Every module whose type interface a compilation needs without an
 -- import.
 wiredInterfaceModules :: [Text]
-wiredInterfaceModules = wiredTypeModules <> ["Control.Monad", "GHC.IsList", "GHC.Records", "GHC.StaticPtr.Internal", "Type.Reflection.Literal"] <> wiredDerivingModules
+wiredInterfaceModules = wiredTypeModules <> ["Control.Monad", "GHC.IsList", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "Type.Reflection.Literal"] <> wiredDerivingModules
 
 -- | The scope of the functions that desugaring reaches without an import.
 -- The argument is everything the unit can see, as 'preparedVisibleExports'
@@ -5812,4 +5812,4 @@ stableHash :: [BS.ByteString] -> String
 stableHash = hashChunks
 
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-67"
+packageArtifactFormatVersion = "aihc-artifacts-68"

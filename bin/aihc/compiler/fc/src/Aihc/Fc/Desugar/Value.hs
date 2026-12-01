@@ -3784,6 +3784,14 @@ desugarExpr expression =
           method' <- desugarResolvedOccurrence methodAnnotation resolution
           site <- desugarStaticSite (resolutionSpan resolution)
           ExApp (ExApp method' site) <$> desugarExpr operand
+    -- An overloaded label #x is the fromLabel occurrence at the label "x".
+    -- The type checker puts the type argument of the label on the name.
+    Syn.EOverloadedLabel (Just _) method _ _
+      | Just resolution <- syntaxResolved method,
+        resolutionNamespace resolution == ResolutionNamespaceTerm,
+        resolutionIdentifier resolution == IdentifierNamed "fromLabel" -> do
+          methodAnnotation <- requiredSyntaxAnnotation method
+          desugarResolvedOccurrence methodAnnotation resolution
     Syn.EGetField (Just _) method record field
       | Just resolution <- syntaxResolved method,
         isGetFieldResolution resolution ->
@@ -7476,6 +7484,7 @@ exprType expression =
     Syn.ENegate resultType _ _ -> resultType
     Syn.EStatic resultType _ _ -> resultType
     Syn.EGetField resultType _ _ _ -> resultType
+    Syn.EOverloadedLabel resultType _ _ _ -> resultType
     Syn.EGetFieldProjection annotation _ _ -> tcAnnType . toTcAnnotation <$> annotation
     Syn.ESectionL annotation _ _ -> tcAnnType . toTcAnnotation <$> annotation
     Syn.ESectionR annotation _ _ -> tcAnnType . toTcAnnotation <$> annotation

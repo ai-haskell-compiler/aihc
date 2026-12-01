@@ -675,7 +675,7 @@ instance Walkable Expr where
       ECharHash typeName value text -> (\typeName' -> ECharHash typeName' value text) <$> walk w typeName
       EString conversion value text -> (\conversion' -> EString conversion' value text) <$> walk w conversion
       EStringHash typeName value text -> (\typeName' -> EStringHash typeName' value text) <$> walk w typeName
-      EOverloadedLabel {} -> pure expr
+      EOverloadedLabel method label text -> (\method' -> EOverloadedLabel method' label text) <$> walk w method
       EQuasiQuote {} -> pure expr
       EIf method condition thenExpr elseExpr ->
         EIf <$> walk w method <*> walk w condition <*> walk w thenExpr <*> walk w elseExpr

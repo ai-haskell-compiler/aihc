@@ -1577,8 +1577,8 @@ data Expr
     EString (Maybe TcOccurrence) (Maybe Name) Text Text
   | -- | @"hello"#@. The name is the type @Addr#@.
     EStringHash (Maybe TcOccurrence) Name Text Text
-  | -- | @#name@
-    EOverloadedLabel Text Text
+  | -- | @#name@ under @OverloadedLabels@. The name is @fromLabel@.
+    EOverloadedLabel (Maybe TcType) Name Text Text
   | -- | @[qq| body |]@
     EQuasiQuote (Maybe TcType) Text Text
   | -- | @if c then t else e@. The type is the type of the expression. The

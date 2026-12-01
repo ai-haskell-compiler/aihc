@@ -1,0 +1,36 @@
+extensions:
+  - OverloadedLabels
+  - DataKinds
+  - FlexibleInstances
+  - MultiParamTypeClasses
+dependencies:
+  - aihc-base
+modules:
+  - |
+    {-# LANGUAGE OverloadedLabels, DataKinds, FlexibleInstances, MultiParamTypeClasses #-}
+    module Test where
+
+    import Prelude
+    import GHC.OverloadedLabels (IsLabel (..))
+
+    data Point = Point Int Int
+
+    newtype Field = Field (Point -> Int)
+
+    instance IsLabel "x" Field where
+      fromLabel = Field (\(Point x _) -> x)
+
+    instance IsLabel "y" Field where
+      fromLabel = Field (\(Point _ y) -> y)
+
+    get :: Field -> Point -> Int
+    get (Field f) = f
+
+    result :: Bool
+    result = get #x (Point 3 4) == 3 && get #y (Point 3 4) == 4
+expression: |
+  result
+output: |
+  True
+status: pass
+reason: An overloaded label is fromLabel of GHC.OverloadedLabels at the label, and the IsLabel instance of the label gives its value.
