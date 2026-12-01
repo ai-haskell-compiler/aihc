@@ -55,6 +55,8 @@ import Text.ParserCombinators.ReadPrec
     minPrec,
     pfail,
     prec,
+    readP_to_Prec,
+    readPrec_to_P,
     readPrec_to_S,
     readS_to_Prec,
     reset,

@@ -9,6 +9,7 @@ module Aihc.Resolve.Span
     peelPatternSpan,
     peelGuardQualifierSpan,
     peelImportItemSpan,
+    peelExportSpecSpan,
     rhsSpan,
     spanStartNameSpan,
     importModuleNameSpan,
@@ -20,6 +21,7 @@ where
 import Aihc.Parser.Syntax
   ( Annotation,
     Decl (..),
+    ExportSpec (..),
     GuardQualifier (..),
     ImportDecl (..),
     ImportItem (..),
@@ -72,6 +74,12 @@ peelImportItemSpan :: ImportItem -> Maybe SourceSpan
 peelImportItemSpan = go Nothing
   where
     go ambient (ImportAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
+    go ambient _ = ambient
+
+peelExportSpecSpan :: ExportSpec -> Maybe SourceSpan
+peelExportSpecSpan = go Nothing
+  where
+    go ambient (ExportAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
     go ambient _ = ambient
 
 rhsSpan :: Rhs body -> Maybe SourceSpan
