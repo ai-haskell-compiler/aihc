@@ -85,7 +85,7 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (partition)
+import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -918,19 +918,43 @@ inferRecordUpdate sp record fields = do
     updateResultType constructors scrutineeType =
       case constructors of
         Just cons@(con : _)
-          | TcTyCon tyCon arguments <- dciResTy con,
+          | TcTyConApp tyCon kindArguments arguments <- dciResTy con,
             Just universals <- mapM argumentVariable arguments,
             kept <- filter (keptBy cons universals) universals,
             not (null kept) -> do
-              (inputs, outputs) <- instantiateParameters universals (\universal -> any (sameTyVar universal) kept)
+              -- A kind variable, as @k@ in @CtxEmbedding (ctx :: Ctx k)@,
+              -- is the same in the scrutinee and in the result.
+              let kindVariables =
+                    nubBy
+                      sameTyVar
+                      [ variable
+                      | ty <- kindArguments <> map tvKind universals,
+                        variable <- tyVarsIn ty,
+                        not (any (sameTyVar variable) universals)
+                      ]
+              kindValues <- forM kindVariables $ \variable -> (tvUnique variable,) <$> freshMetaTvOfKind (tvKind variable)
+              let kindSubst = Map.fromList kindValues
+                  kindArguments' = map (applySubst kindSubst) kindArguments
+              (inputs, outputs) <- instantiateParameters kindSubst universals (\universal -> any (sameTyVar universal) kept)
               -- The branches need the kept parameters, so the scrutinee
               -- type is unified before they are checked.
-              deferred <- unifyDeferring sp (AppOrigin sp) scrutineeType (TcTyCon tyCon inputs)
+              deferred <- unifyDeferring sp (AppOrigin sp) scrutineeType (TcTyConApp tyCon kindArguments' inputs)
               shapeCts <- forM deferred $ \(left, right) -> do
                 ev <- freshEvVar
                 pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
-              pure (TcTyCon tyCon outputs, shapeCts)
+              pure (TcTyConApp tyCon kindArguments' outputs, shapeCts)
         _ -> (,[]) <$> freshMetaTv
+    tyVarsIn ty = case ty of
+      TcTyVar variable -> variable : tyVarsIn (tvKind variable)
+      TcMetaTv _ -> []
+      TcArrowTy -> []
+      TcTyLit _ -> []
+      TcKindedTyCon _ kindArgs -> concatMap tyVarsIn kindArgs
+      TcTyConApp _ kindArgs args -> concatMap tyVarsIn (kindArgs <> args)
+      TcFunTy a b -> tyVarsIn a <> tyVarsIn b
+      TcForAllTy _ body -> tyVarsIn body
+      TcQualTy _ body -> tyVarsIn body
+      TcAppTy f a -> tyVarsIn f <> tyVarsIn a
     argumentVariable argument = case argument of
       TcTyVar variable -> Just variable
       _ -> Nothing
@@ -948,7 +972,7 @@ inferRecordUpdate sp record fields = do
       IrredPred constraint -> typeMentionsTyVar universal constraint
     -- A fresh meta variable for each parameter of the scrutinee, and the
     -- same or a fresh one for each parameter of the result.
-    instantiateParameters universals isKept = go Map.empty Map.empty universals
+    instantiateParameters kindSubst universals isKept = go kindSubst kindSubst universals
       where
         go _ _ [] = pure ([], [])
         go inputSubst outputSubst (universal : rest) = do
