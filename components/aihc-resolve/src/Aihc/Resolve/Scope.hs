@@ -832,26 +832,38 @@ topLevelScope imported package extensions modu
       imported
         { scopeRecordFields =
             Map.unions
-              ( [fields | decl <- moduleDecls modu, let DeclExports _ _ _ fields _ _ _ = declExportedNames emptyScope decl]
+              ( [fields | decl <- moduleDecls modu, let fields = declaredRecordFields (declExportedNames emptyScope decl)]
                   <> [scopeRecordFields imported]
               )
         }
     addDecl scope decl =
-      let DeclExports termNames typeNames constructors recordFields methods associatedTypes fixities = declExportedNames visibleFields decl
-          scope' = List.foldl' (\acc name -> insertTerm (renderUnqualifiedName name) (qualify ResolutionNamespaceTerm name) acc) scope [name | name <- termNames, renderUnqualifiedName name `notElem` selectorLabels decl]
-          scope'' = List.foldl' (\acc name -> insertType (renderUnqualifiedName name) (qualify ResolutionNamespaceType name) acc) scope' typeNames
+      let declared = declExportedNames visibleFields decl
+          scope' = List.foldl' (\acc name -> insertTerm (renderUnqualifiedName name) (qualify ResolutionNamespaceTerm name) acc) scope [name | name <- declaredTerms declared, renderUnqualifiedName name `notElem` selectorLabels decl]
+          scope'' = List.foldl' (\acc name -> insertType (renderUnqualifiedName name) (qualify ResolutionNamespaceType name) acc) scope' (declaredTypes declared)
           -- Each data instance of a data family adds constructors to the
           -- entry of the family, so keep the constructors of all instances.
-          scope''' = scope'' {scopeConstructors = Map.unionWith (<>) (scopeConstructors scope'') constructors}
-          scope'''' = scope''' {scopeRecordFields = recordFields `Map.union` scopeRecordFields scope'''}
-          scope''''' = scope'''' {scopeMethods = methods `Map.union` scopeMethods scope''''}
-          scope'''''' = scope''''' {scopeAssociatedTypes = associatedTypes `Map.union` scopeAssociatedTypes scope'''''}
-       in scope'''''' {scopeFixities = fixities `Map.union` scopeFixities scope''''''}
+          scope''' = scope'' {scopeConstructors = Map.unionWith (<>) (scopeConstructors scope'') (declaredConstructors declared)}
+          scope'''' = scope''' {scopeRecordFields = declaredRecordFields declared `Map.union` scopeRecordFields scope'''}
+          scope''''' = scope'''' {scopeMethods = declaredMethods declared `Map.union` scopeMethods scope''''}
+          scope'''''' = scope''''' {scopeAssociatedTypes = declaredAssociatedTypes declared `Map.union` scopeAssociatedTypes scope'''''}
+       in scope'''''' {scopeFixities = declaredFixities declared `Map.union` scopeFixities scope''''''}
 
 -- | The names that one declaration adds to the module scope: terms, types,
 -- constructors by type, record fields by constructor, methods by class,
 -- associated type families by class, and operator fixities.
-data DeclExports = DeclExports [UnqualifiedName] [UnqualifiedName] (Map.Map Text [Text]) (Map.Map Text [Text]) (Map.Map Text [Text]) (Map.Map Text [Text]) (Map.Map Text OperatorFixity)
+data DeclExports = DeclExports
+  { declaredTerms :: [UnqualifiedName],
+    declaredTypes :: [UnqualifiedName],
+    -- | The constructors of each type.
+    declaredConstructors :: Map.Map Text [Text],
+    -- | The record fields of each constructor.
+    declaredRecordFields :: Map.Map Text [Text],
+    -- | The methods of each class.
+    declaredMethods :: Map.Map Text [Text],
+    -- | The associated type families of each class.
+    declaredAssociatedTypes :: Map.Map Text [Text],
+    declaredFixities :: Map.Map Text OperatorFixity
+  }
 
 declExportedNames :: Scope -> Decl -> DeclExports
 declExportedNames fieldScope decl =
@@ -859,37 +871,32 @@ declExportedNames fieldScope decl =
     DeclAnn _ inner -> declExportedNames fieldScope inner
     DeclValue valueDecl ->
       case valueDecl of
-        FunctionBind name _ -> DeclExports [name] [] Map.empty Map.empty Map.empty Map.empty Map.empty
+        FunctionBind name _ -> noDeclExports {declaredTerms = [name]}
         PatternBind _ pat _ ->
-          DeclExports (map snd (collectPatVarBinders fieldScope Nothing pat)) [] Map.empty Map.empty Map.empty Map.empty Map.empty
-    DeclTypeSig names _ -> DeclExports names [] Map.empty Map.empty Map.empty Map.empty Map.empty
+          noDeclExports {declaredTerms = (map snd (collectPatVarBinders fieldScope Nothing pat))}
+    DeclTypeSig names _ -> noDeclExports {declaredTerms = names}
     DeclForeign foreignDecl
       | foreignDirection foreignDecl == ForeignImport ->
-          DeclExports [foreignName foreignDecl] [] Map.empty Map.empty Map.empty Map.empty Map.empty
-      | otherwise -> DeclExports [] [] Map.empty Map.empty Map.empty Map.empty Map.empty
+          noDeclExports {declaredTerms = [foreignName foreignDecl]}
+      | otherwise -> noDeclExports
     DeclFixity assoc mNamespace mPrec ops
       | mNamespace /= Just IEEntityNamespaceType ->
-          DeclExports
-            []
-            []
-            Map.empty
-            Map.empty
-            Map.empty
-            Map.empty
-            (Map.fromList [(renderUnqualifiedName op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops])
-      | otherwise -> DeclExports [] [] Map.empty Map.empty Map.empty Map.empty Map.empty
+          noDeclExports
+            { declaredFixities =
+                Map.fromList [(renderUnqualifiedName op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
+            }
+      | otherwise -> noDeclExports
     DeclClass classDecl ->
       let className = binderHeadName (classDeclHead classDecl)
           methodNames = classDeclMethodNames (classDeclItems classDecl)
           associatedNames = classDeclAssociatedTypeNames (classDeclItems classDecl)
-       in DeclExports
-            methodNames
-            (className : associatedNames)
-            Map.empty
-            Map.empty
-            (Map.singleton (renderUnqualifiedName className) (map renderUnqualifiedName methodNames))
-            (Map.singleton (renderUnqualifiedName className) (map renderUnqualifiedName associatedNames))
-            (classDeclFixities (classDeclItems classDecl))
+       in noDeclExports
+            { declaredTerms = methodNames,
+              declaredTypes = className : associatedNames,
+              declaredMethods = Map.singleton (renderUnqualifiedName className) (map renderUnqualifiedName methodNames),
+              declaredAssociatedTypes = Map.singleton (renderUnqualifiedName className) (map renderUnqualifiedName associatedNames),
+              declaredFixities = classDeclFixities (classDeclItems classDecl)
+            }
     DeclTypeData dataDecl ->
       dataDeclExports (dataDeclHead dataDecl) (dataDeclConstructors dataDecl)
     DeclData dataDecl ->
@@ -897,27 +904,25 @@ declExportedNames fieldScope decl =
     DeclNewtype newtypeDecl ->
       let typeName = binderHeadName (newtypeDeclHead newtypeDecl)
           constructors = maybeToList (newtypeDeclConstructor newtypeDecl)
-       in DeclExports
-            (dataDeclTermNames constructors)
-            [typeName]
-            (constructorMap typeName (concatMap dataConDeclConstructors constructors))
-            (recordFieldMap constructors)
-            Map.empty
-            Map.empty
-            Map.empty
+       in noDeclExports
+            { declaredTerms = dataDeclTermNames constructors,
+              declaredTypes = [typeName],
+              declaredConstructors = constructorMap typeName (concatMap dataConDeclConstructors constructors),
+              declaredRecordFields = recordFieldMap constructors
+            }
     DeclDataFamilyDecl familyDecl ->
-      DeclExports [] [binderHeadName (dataFamilyDeclHead familyDecl)] Map.empty Map.empty Map.empty Map.empty Map.empty
+      noDeclExports {declaredTypes = [binderHeadName (dataFamilyDeclHead familyDecl)]}
     DeclDataFamilyInst familyInst -> dataFamilyInstExports familyInst
     DeclTypeFamilyDecl familyDecl ->
       case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
-        Just name -> DeclExports [] [name] Map.empty Map.empty Map.empty Map.empty Map.empty
-        Nothing -> DeclExports [] [] Map.empty Map.empty Map.empty Map.empty Map.empty
-    DeclTypeSyn typeSynDecl -> DeclExports [] [binderHeadName (typeSynHead typeSynDecl)] Map.empty Map.empty Map.empty Map.empty Map.empty
+        Just name -> noDeclExports {declaredTypes = [name]}
+        Nothing -> noDeclExports
+    DeclTypeSyn typeSynDecl -> noDeclExports {declaredTypes = [binderHeadName (typeSynHead typeSynDecl)]}
     DeclPatSyn patSyn ->
       let name = patSynDeclName patSyn
           fields = patSynFieldNames patSyn
-       in DeclExports (name : fields) [] Map.empty (patSynRecordFieldMap name fields) Map.empty Map.empty Map.empty
-    DeclPatSynSig names _ -> DeclExports names [] Map.empty Map.empty Map.empty Map.empty Map.empty
+       in noDeclExports {declaredTerms = name : fields, declaredRecordFields = patSynRecordFieldMap name fields}
+    DeclPatSynSig names _ -> noDeclExports {declaredTerms = names}
     -- The data family instances of a class instance bind their constructors
     -- and record fields at the top level, as @data instance@ declarations do.
     DeclInstance instanceDecl ->
@@ -925,18 +930,28 @@ declExportedNames fieldScope decl =
     _ -> noDeclExports
 
 noDeclExports :: DeclExports
-noDeclExports = DeclExports [] [] Map.empty Map.empty Map.empty Map.empty Map.empty
+noDeclExports =
+  DeclExports
+    { declaredTerms = [],
+      declaredTypes = [],
+      declaredConstructors = Map.empty,
+      declaredRecordFields = Map.empty,
+      declaredMethods = Map.empty,
+      declaredAssociatedTypes = Map.empty,
+      declaredFixities = Map.empty
+    }
 
 unionDeclExports :: DeclExports -> DeclExports -> DeclExports
-unionDeclExports (DeclExports leftTerms leftTypes leftConstructors leftFields leftMethods leftAssociated leftFixities) (DeclExports rightTerms rightTypes rightConstructors rightFields rightMethods rightAssociated rightFixities) =
+unionDeclExports left right =
   DeclExports
-    (leftTerms <> rightTerms)
-    (leftTypes <> rightTypes)
-    (Map.unionWith (<>) leftConstructors rightConstructors)
-    (Map.union leftFields rightFields)
-    (Map.union leftMethods rightMethods)
-    (Map.union leftAssociated rightAssociated)
-    (Map.union leftFixities rightFixities)
+    { declaredTerms = declaredTerms left <> declaredTerms right,
+      declaredTypes = declaredTypes left <> declaredTypes right,
+      declaredConstructors = Map.unionWith (<>) (declaredConstructors left) (declaredConstructors right),
+      declaredRecordFields = Map.union (declaredRecordFields left) (declaredRecordFields right),
+      declaredMethods = Map.union (declaredMethods left) (declaredMethods right),
+      declaredAssociatedTypes = Map.union (declaredAssociatedTypes left) (declaredAssociatedTypes right),
+      declaredFixities = Map.union (declaredFixities left) (declaredFixities right)
+    }
 
 -- | The names a data family instance inside a class instance binds.
 instanceItemDataFamilyExports :: InstanceDeclItem -> Maybe DeclExports
@@ -961,21 +976,13 @@ patSynRecordFieldMap name fields
 dataFamilyInstExports :: DataFamilyInst -> DeclExports
 dataFamilyInstExports familyInst =
   case typeFamilyHeadName (dataFamilyInstHead familyInst) of
-    Nothing -> DeclExports termNames [] Map.empty recordFields Map.empty Map.empty Map.empty
-    Just familyName ->
-      DeclExports
-        termNames
-        []
-        (constructorMap familyName constructorNames)
-        recordFields
-        Map.empty
-        Map.empty
-        Map.empty
+    Nothing -> base
+    Just familyName -> base {declaredConstructors = constructorMap familyName constructorNames}
   where
     constructors = dataFamilyInstConstructors familyInst
     termNames = dataDeclTermNames constructors
     constructorNames = concatMap dataConDeclConstructors constructors
-    recordFields = recordFieldMap constructors
+    base = noDeclExports {declaredTerms = termNames, declaredRecordFields = recordFieldMap constructors}
 
 typeFamilyHeadName :: Type -> Maybe UnqualifiedName
 typeFamilyHeadName ty =
@@ -989,14 +996,12 @@ typeFamilyHeadName ty =
 dataDeclExports :: BinderHead UnqualifiedName -> [DataConDecl] -> DeclExports
 dataDeclExports headBinder constructors =
   let typeName = binderHeadName headBinder
-   in DeclExports
-        (dataDeclTermNames constructors)
-        [typeName]
-        (constructorMap typeName (concatMap dataConDeclConstructors constructors))
-        (recordFieldMap constructors)
-        Map.empty
-        Map.empty
-        Map.empty
+   in noDeclExports
+        { declaredTerms = dataDeclTermNames constructors,
+          declaredTypes = [typeName],
+          declaredConstructors = constructorMap typeName (concatMap dataConDeclConstructors constructors),
+          declaredRecordFields = recordFieldMap constructors
+        }
 
 constructorMap :: UnqualifiedName -> [UnqualifiedName] -> Map.Map Text [Text]
 constructorMap typeName constructors =
