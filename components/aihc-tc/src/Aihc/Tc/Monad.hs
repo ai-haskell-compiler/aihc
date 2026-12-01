@@ -11,6 +11,7 @@ module Aihc.Tc.Monad
 
     -- * State
     TcState (..),
+    FamilyResultKindUse (..),
     initTcState,
 
     -- * Fresh names
@@ -654,7 +655,29 @@ data TcState = TcState
     -- | The occurrence annotation of each generalized variable of a
     -- recursive @do@ group at the knot of the group. 'inferRecStmt'
     -- takes them after the statements of the group.
-    tcsRecKnotOccurrences :: !(Map Entity TcAnnotation)
+    tcsRecKnotOccurrences :: !(Map Entity TcAnnotation),
+    -- | The uses of a closed type family whose result kind was still open
+    -- at the use. See 'FamilyResultKindUse'.
+    tcsFamilyResultKindUses :: ![FamilyResultKindUse]
+  }
+  deriving (Show)
+
+-- | A use of a closed type family whose result kind the equations of its
+-- declaration group have not given yet. The result kind of such a family
+-- is one meta-variable, and the kind variables of the family are not in
+-- it yet. Thus, the use does not take that meta-variable as its result
+-- kind. It takes a new meta-variable. When the equations give the result
+-- kind of the family, the result kind of the use is that kind, with the
+-- kind variables of the family replaced by the kind arguments of the use.
+data FamilyResultKindUse = FamilyResultKindUse
+  { -- | The result kind meta-variable of the family.
+    frkuFamilyResult :: !Unique,
+    -- | The kind variables of the family.
+    frkuVariables :: ![TyVarId],
+    -- | The kind arguments of the use, one for each kind variable.
+    frkuArguments :: ![TcType],
+    -- | The result kind of the use.
+    frkuUseResult :: !TcType
   }
   deriving (Show)
 
@@ -690,7 +713,8 @@ initTcState =
       tcsFamilyEquations = MonoidMap.empty,
       tcsForeignImports = Map.empty,
       tcsDeferredKindMetas = IntSet.empty,
-      tcsRecKnotOccurrences = Map.empty
+      tcsRecKnotOccurrences = Map.empty,
+      tcsFamilyResultKindUses = []
     }
 
 -- | Allocate a fresh 'Unique'.
