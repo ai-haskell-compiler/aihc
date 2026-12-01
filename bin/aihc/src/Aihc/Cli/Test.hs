@@ -47,9 +47,9 @@ runTest adjust options = do
 -- suites of every package of the project, one package after another, and
 -- passes over a package without a test suite. Another input builds the
 -- test suites of its package, and a package without a buildable test
--- suite is an error. The splices of the packages run in the WebAssembly
--- engine: a test suite can depend on a package with splices, as aihc
--- depends on vty-unix.
+-- suite is an error. The splices of the packages run as the command line
+-- runs them by default: a test suite can depend on a package with splices,
+-- as aihc depends on vty-unix.
 buildTests :: ProgressReporter -> TestOptions -> IO [BuiltProgram]
 buildTests reporter = buildTestsWith reporter withSplices
 

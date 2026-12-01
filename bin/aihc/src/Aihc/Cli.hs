@@ -10,7 +10,7 @@ import Aihc.Cli.Link (runLinkExe)
 import Aihc.Cli.Options (Command (..), NativeSplicePackage, SpliceOptions (..), parseCommandIO)
 import Aihc.Cli.Plan (runPlan)
 import Aihc.Cli.Repl (runReplWith)
-import Aihc.Cli.Splice (withSpliceOptions, withSplices)
+import Aihc.Cli.Splice (withSandboxedSplices, withSpliceOptions)
 import Aihc.Cli.Test (runTest)
 import Aihc.Hackage.Package (showVersion, unPackageName)
 import Control.Concurrent (myThreadId, throwTo)
@@ -45,7 +45,7 @@ runCommand (CmdBuild splices opts) = warnNativeSplices (spliceNativePackages spl
 runCommand (CmdInstall splices opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withSpliceOptions splices) opts
 runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
-runCommand (CmdRepl opts) = runReplWith withSplices opts
+runCommand (CmdRepl opts) = runReplWith withSandboxedSplices opts
 runCommand (CmdTest splices opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withSpliceOptions splices) opts
 
 -- | Tell the user that the splices of the packages have no sandbox.

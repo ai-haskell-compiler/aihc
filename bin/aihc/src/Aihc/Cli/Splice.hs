@@ -49,6 +49,7 @@
 -- get the same answers.
 module Aihc.Cli.Splice
   ( withSplices,
+    withSandboxedSplices,
     withNativeSplices,
     withSpliceOptions,
     runSplices,
@@ -89,11 +90,17 @@ import System.Directory (createDirectoryIfMissing, doesFileExist, makeAbsolute, 
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
 
--- | Make a build run the expression splices of its modules in the
--- WebAssembly sandbox. The builds that 'runSplices' starts do the same, so
--- a package of the image can also have splices.
+-- | Make a build run the expression splices of its modules as the command
+-- line does by default ('ThSandboxingOffByDefault'). The builds that
+-- 'runSplices' starts do the same, so a package of the image can also have
+-- splices.
 withSplices :: ModuleCompileConfig -> ModuleCompileConfig
-withSplices = withNativeSplices []
+withSplices = withSpliceOptions SpliceOptions {spliceSandboxing = ThSandboxingOffByDefault, spliceNativePackages = []}
+
+-- | Make a build run the expression splices of each package in the
+-- WebAssembly sandbox.
+withSandboxedSplices :: ModuleCompileConfig -> ModuleCompileConfig
+withSandboxedSplices = withNativeSplices []
 
 -- | 'withSplices' that runs the splices of the packages in the list in a
 -- native program with no sandbox, in place of the WebAssembly engine. A
@@ -169,6 +176,7 @@ spliceConfig settings origin config =
       -- cannot run the code of that target. The image of the WebAssembly
       -- engine is such a build.
       compileNativeSplicesByDefault = settingsSandboxing settings == ThSandboxingOffByDefault && hostRunsTarget (compileTarget config),
+      compileHostRunsTarget = hostRunsTarget (compileTarget config),
       -- The quotes of the copies give the names the id of the original
       -- package, as the splices of the original package see them.
       compileSpliceOrigin = (\found -> (originSplicePackage found, originPackageId found)) <$> origin
