@@ -2,6 +2,7 @@ extensions: []
 modules:
   - |
     module Test where
+    import Prelude hiding ((+))
     a + b = (a,b)
     infixr 5 +
 output: |

@@ -3,6 +3,7 @@ extensions:
 modules:
   - |
     module Test where
+    import Prelude hiding (Bool, False, True)
     data Bool = True | False
     data Nat = Z | S Nat
     data Backoff = Backoff Nat

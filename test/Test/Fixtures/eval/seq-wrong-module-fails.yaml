@@ -2,6 +2,7 @@ extensions: []
 modules:
   - |
     module Test where
+    import Prelude hiding (Bool, True, seq)
 
     data Bool = False | True
     data Unit = Unit

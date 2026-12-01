@@ -18,7 +18,7 @@ extensions:
 reason: Evaluates State# expressions and omits their runtime values.
 source: |
   module Test where
-  import GHC.Prim
+  import GHC.Prim (Int#, RealWorld, State#)
   data Box = Box Int#
   foreign import prim realWorld# :: State# RealWorld
   value :: Box

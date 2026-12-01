@@ -4,6 +4,7 @@ extensions: []
 modules:
 - |
   module Test where
+  import Prelude hiding (False, Just, Nothing, True)
   data Bool = False | True
   data Maybe a = Nothing | Just a
 

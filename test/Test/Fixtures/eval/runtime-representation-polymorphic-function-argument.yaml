@@ -4,6 +4,7 @@ extensions:
 modules:
   - |
     module Test where
+    import Prelude hiding (not)
 
     import GHC.Types (Bool(..), RuntimeRep, TYPE)
 

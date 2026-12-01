@@ -5,6 +5,7 @@ modules:
   - |
     {-# LANGUAGE ExistentialQuantification, PatternSynonyms #-}
     module Test where
+    import Prelude hiding (Bool, False, True)
     data Bool = True | False
     data Mark = Marked | Plain
     class Markable a where

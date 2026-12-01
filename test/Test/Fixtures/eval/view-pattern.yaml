@@ -4,6 +4,7 @@ modules:
   - |
     {-# LANGUAGE ViewPatterns #-}
     module Test where
+    import Prelude hiding (False, True, not)
     data Bool = True | False
     not True = False
     not False = True

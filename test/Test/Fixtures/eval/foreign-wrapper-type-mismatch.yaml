@@ -3,6 +3,7 @@ extensions:
 modules:
   - |
     module Test where
+    import Prelude hiding (Double, IO, Int)
     import GHC.Prim
     data Int = I# Int#
     data Double = D# Double#

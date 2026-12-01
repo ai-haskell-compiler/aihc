@@ -49,7 +49,7 @@ module Text.ParserCombinators.ReadP
   )
 where
 
-import Control.Applicative (Alternative (..))
+import Control.Applicative (Alternative (empty, (<|>)))
 import Control.Monad (MonadPlus (..), void)
 import Data.Char (isSpace)
 import Prelude

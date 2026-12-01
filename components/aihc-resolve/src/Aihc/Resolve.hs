@@ -509,7 +509,7 @@ resolveDeclCore termDefinition decl =
       scope <- currentScope
       sp <- currentSpan
       let rendered = renderUnqualifiedName name
-      name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceType (lookupType rendered scope) name
+      name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
       R.DeclStandaloneKindSig name' <$> resolveType kind
     DeclTypeData dataDecl ->
       R.DeclTypeData <$> resolveDataDecl "type data " dataDecl
@@ -532,7 +532,7 @@ resolveDeclCore termDefinition decl =
       sp <- currentSpan
       let name = roleAnnotationName roleAnnotation
           rendered = renderUnqualifiedName name
-      name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceType (lookupType rendered scope) name
+      name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
       pure (R.DeclRoleAnnotation (R.RoleAnnotation name' (roleAnnotationRoles roleAnnotation)))
     DeclPragma pragma
       | Just (names, typeName) <- completePragmaNames (pragmaType pragma) ->
@@ -816,7 +816,7 @@ resolveClassDecl classDecl = do
   let resolveHeadName name =
         let rendered = renderUnqualifiedName name
             span' = declKeywordNameSpan "class " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupType rendered scope) name
+         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (classDeclHead classDecl)
   context' <- traverse (mapM resolveType) (classDeclContext classDecl)
   items' <- mapM resolveClassDeclItem (classDeclItems classDecl)
@@ -2321,7 +2321,7 @@ bindPattern pat =
     PTypeBinder binder -> do
       entity <- freshLocal
       binder' <- resolveTyVarBinderKind binder
-      let binderScope = Scope Map.empty (Map.singleton (tyVarBinderName binder) entity) Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+      let binderScope = insertType (tyVarBinderName binder) entity emptyScope
       pure (binderScope, R.PTypeBinder binder')
     PTypeSyntax form ty -> do
       ty' <- resolveType ty
@@ -2392,7 +2392,7 @@ bindPattern pat =
       -- A record wildcard binds each remaining field to a variable with the
       -- field name. The pattern lists these fields as puns, so a later phase
       -- sees an ordinary record pattern.
-      let wildcardScope = Scope (Map.fromList wildcardEntries) Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+      let wildcardScope = emptyScope {scopeTerms = Map.fromList wildcardEntries}
       wildcardFields <-
         mapM
           ( \(fieldName, entity) -> do
@@ -2430,7 +2430,7 @@ bindPattern pat =
 
 termScope :: Text -> Entity -> Scope
 termScope key entity =
-  Scope (Map.singleton key entity) Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+  insertTerm key entity emptyScope
 
 resolvePatternDefinition :: TermDefinition -> Pattern -> ResolveM R.Pattern
 resolvePatternDefinition termDefinition pat =
@@ -2532,7 +2532,7 @@ resolveDataDecl keyword dataDecl = do
   let resolveHeadName name =
         let rendered = renderUnqualifiedName name
             span' = declKeywordNameSpan keyword declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupType rendered scope) name
+         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (dataDeclHead dataDecl)
   context' <- mapM resolveType (dataDeclContext dataDecl)
   kind' <- traverse resolveType (dataDeclKind dataDecl)
@@ -2551,10 +2551,19 @@ resolveDataDecl keyword dataDecl = do
 resolveTypeFamilyDecl :: TypeFamilyDecl -> ResolveM R.TypeFamilyDecl
 resolveTypeFamilyDecl familyDecl = do
   (paramScope, params') <- bindTyVarBinders (typeFamilyDeclParams familyDecl)
+  scope <- currentScope
+  -- The head is the binder of the family. It names the declaration of the
+  -- module, also when an import gives the name a different entity.
+  let definitionScope =
+        case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
+          Just name
+            | Found entity <- lookupTypeDefinition (renderUnqualifiedName name) scope ->
+                insertType (renderUnqualifiedName name) entity emptyScope
+          _ -> emptyScope
   (head', resultSig', equations') <-
     extendScope paramScope $
       (,,)
-        <$> resolveType (typeFamilyDeclHead familyDecl)
+        <$> extendScope definitionScope (resolveType (typeFamilyDeclHead familyDecl))
         <*> traverse resolveTypeFamilyResultSig (typeFamilyDeclResultSig familyDecl)
         <*> traverse (mapM resolveTypeFamilyEq) (typeFamilyDeclEquations familyDecl)
   pure
@@ -2662,7 +2671,7 @@ resolveDataFamilyDecl keyword familyDecl = do
   let resolveHeadName name =
         let rendered = renderUnqualifiedName name
             span' = declKeywordNameSpan keyword declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupType rendered scope) name
+         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (dataFamilyDeclHead familyDecl)
   kind' <- traverse resolveType (dataFamilyDeclKind familyDecl)
   pure (R.DataFamilyDecl head' kind')
@@ -2695,7 +2704,7 @@ resolveTypeSynDecl typeSynDecl = do
   let resolveHeadName name =
         let rendered = renderUnqualifiedName name
             span' = declKeywordNameSpan "type " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupType rendered scope) name
+         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (typeSynHead typeSynDecl)
   body' <- resolveType (typeSynBody typeSynDecl)
   pure (R.TypeSynDecl head' body')
@@ -2707,7 +2716,7 @@ resolveNewtypeDecl newtypeDecl = do
   let resolveHeadName name =
         let rendered = renderUnqualifiedName name
             span' = declKeywordNameSpan "newtype " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupType rendered scope) name
+         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (newtypeDeclHead newtypeDecl)
   kind' <- traverse resolveType (newtypeDeclKind newtypeDecl)
   constructor' <- traverse resolveDataConDecl (newtypeDeclConstructor newtypeDecl) >>= traverse (resolveDataConDefinitions scope (declarationFirstConstructor (maybeToList (newtypeDeclConstructor newtypeDecl))))
@@ -2952,7 +2961,7 @@ declBinderCandidate decl =
 
 topLevelTermDefinition :: Scope -> TermDefinition
 topLevelTermDefinition scope name =
-  Just (lookupTerm (renderUnqualifiedName name) scope)
+  Just (lookupTermDefinition (renderUnqualifiedName name) scope)
 
 resolveTermDefinitionAt :: Maybe SourceSpan -> TermDefinition -> UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveTermDefinitionAt span' termDefinition name =
@@ -3226,7 +3235,7 @@ resolveDataConDefinitions scope firstConstructor =
             (spanStartNameSpan span' rendered)
             (IdentifierNamed rendered)
             ResolutionNamespaceTerm
-            (lookupTerm rendered scope)
+            (lookupTermDefinition rendered scope)
             (\result -> name {R.unqualifiedNameResolution = Just result})
 
     resolveGadtFieldSelectors body =

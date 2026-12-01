@@ -4,6 +4,7 @@ modules:
   - |
     {-# LANGUAGE ViewPatterns #-}
     module Test where
+    import Prelude hiding (Bool, False, True)
     data Bool = True | False
     data Nat = Z | S Nat
     data Pair = Pair Nat Nat
