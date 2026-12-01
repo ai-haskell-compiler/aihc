@@ -9,7 +9,7 @@ where
 
 import Aihc.Parser (defaultConfig, parseModule)
 import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition), pattern SourceSpan)
-import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), ResolvedUnit (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, unnamedPackage)
+import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveError (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), ResolvedUnit (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, unnamedPackage)
 import Aihc.Resolve.Syntax.Traverse (collectResolutions)
 import Aihc.Resolve.Types (resolvedOf)
 import Aihc.Testing.Extensions (fixtureExtensions)
@@ -25,8 +25,25 @@ resolverUnitTests =
     "resolver-unit"
     [ testCase "dependency-backed GHC.Num supplies built-in fromInteger" testDependencyBackedGhcNum,
       testCase "infix operators have the spans of their tokens" testInfixOperatorSpans,
-      testCase "unticked promoted constructors require DataKinds" testUntickedPromotion
+      testCase "unticked promoted constructors require DataKinds" testUntickedPromotion,
+      testCase "a module export item names an import or the module itself" testModuleExportItem
     ]
+
+-- | The golden fixtures cannot show this error: a module export item has
+-- no name that carries a resolution. This test reads the errors directly.
+testModuleExportItem :: Assertion
+testModuleExportItem = do
+  assertEqual "module Other" ["Other"] (errorNames "module Lib (module Other) where\npresent = ()\n")
+  assertEqual "module Lib" [] (errorNames "module Lib (module Lib) where\npresent = ()\n")
+  where
+    errorNames :: Text -> [Text]
+    errorNames source =
+      case parseModule defaultConfig source of
+        ([], modu) ->
+          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu
+              prepared = prepareUnit mempty [unit]
+           in either (map resolveErrorName . failureErrors) (const []) (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
+        (errors, _) -> error ("parse failure: " <> show errors)
 
 testUntickedPromotion :: Assertion
 testUntickedPromotion = do
