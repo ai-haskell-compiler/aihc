@@ -7,6 +7,8 @@ module Aihc.Cli.Options
     PlanOptions (..),
     ReplOptions (..),
     NativeSplicePackage,
+    SpliceOptions (..),
+    ThSandboxing (..),
     TestOptions (..),
     defaultPlanOptions,
     parseCommandIO,
@@ -21,12 +23,32 @@ import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Options.Applicative qualified as OA
 
 data Command
-  = CmdBuild ![NativeSplicePackage] !BuildOptions
-  | CmdInstall ![NativeSplicePackage] !InstallOptions
+  = CmdBuild !SpliceOptions !BuildOptions
+  | CmdInstall !SpliceOptions !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
   | CmdRepl !ReplOptions
-  | CmdTest !TestOptions
+  | CmdTest !SpliceOptions !TestOptions
+  deriving (Eq, Show)
+
+-- | Where the Template Haskell splices of a build run.
+data SpliceOptions = SpliceOptions
+  { spliceSandboxing :: !ThSandboxing,
+    -- | The packages whose splices run with no sandbox, whatever
+    -- 'spliceSandboxing' is.
+    spliceNativePackages :: ![NativeSplicePackage]
+  }
+  deriving (Eq, Show)
+
+-- | The sandbox of a package that the user does not name with
+-- @--unsafe-disable-th-sandbox@ (@--th-sandboxing@).
+data ThSandboxing
+  = -- | The splices of each package run in the WebAssembly sandbox.
+    ThSandboxingOnByDefault
+  | -- | The splices of each package run as native code with no sandbox,
+    -- if the host can run the code of the target. For a different target,
+    -- the splices run in the WebAssembly sandbox.
+    ThSandboxingOffByDefault
   deriving (Eq, Show)
 
 -- | A package whose Template Haskell splices run as native code with no
@@ -251,13 +273,13 @@ commandParser =
     ( OA.command
         "build"
         ( OA.info
-            (CmdBuild <$> nativeSplicePackagesOption <*> buildOptionsParser OA.<**> OA.helper)
+            (CmdBuild <$> spliceOptionsParser <*> buildOptionsParser OA.<**> OA.helper)
             (OA.progDesc "Build one Haskell executable from a main module, or every executable of a Cabal package from a local directory or Hackage")
         )
         <> OA.command
           "install"
           ( OA.info
-              (CmdInstall <$> nativeSplicePackagesOption <*> installOptionsParser OA.<**> OA.helper)
+              (CmdInstall <$> spliceOptionsParser <*> installOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Build and install one Cabal library from a local directory or Hackage")
           )
         <> OA.command
@@ -281,7 +303,7 @@ commandParser =
         <> OA.command
           "test"
           ( OA.info
-              (CmdTest <$> testOptionsParser OA.<**> OA.helper)
+              (CmdTest <$> spliceOptionsParser <*> testOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, and run each of them")
           )
     )
@@ -471,6 +493,30 @@ executableOptions description =
             <> OA.help description
         )
     )
+
+spliceOptionsParser :: OA.Parser SpliceOptions
+spliceOptionsParser = SpliceOptions <$> thSandboxingOption <*> nativeSplicePackagesOption
+
+thSandboxingOption :: OA.Parser ThSandboxing
+thSandboxingOption =
+  OA.option
+    (OA.eitherReader parseSandboxing)
+    ( OA.long "th-sandboxing"
+        <> OA.metavar "on-by-default|off-by-default"
+        <> OA.value ThSandboxingOffByDefault
+        <> OA.showDefaultWith renderSandboxing
+        <> OA.help "Select where the Template Haskell splices of a package run. With off-by-default, the splices run as native code with no sandbox, if the host can run the code of the target. When you compile for a different target, the splices run in the WebAssembly sandbox. With on-by-default, the splices run in the WebAssembly sandbox. Then --unsafe-disable-th-sandbox can remove the sandbox for a package. WARNING: A splice with no sandbox has all the access of the user. Use off-by-default only for packages that you trust"
+    )
+  where
+    parseSandboxing text =
+      case text of
+        "on-by-default" -> Right ThSandboxingOnByDefault
+        "off-by-default" -> Right ThSandboxingOffByDefault
+        _ -> Left ("Invalid value " <> text <> ". Give on-by-default or off-by-default")
+    renderSandboxing sandboxing =
+      case sandboxing of
+        ThSandboxingOnByDefault -> "on-by-default"
+        ThSandboxingOffByDefault -> "off-by-default"
 
 nativeSplicePackagesOption :: OA.Parser [NativeSplicePackage]
 nativeSplicePackagesOption =

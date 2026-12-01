@@ -32,9 +32,15 @@
 -- artifacts of the packages that the splice package depends on, in the
 -- store.
 --
--- The user can trust a package with @--unsafe-disable-th-sandbox=PACKAGE@.
--- The splices of that package then run in a native program with no
--- sandbox, not in the WebAssembly engine. 'withNativeSplices' sets this. The splice package then also has an executable, which gives the
+-- The splices of a package run in a native program with no sandbox, not in
+-- the WebAssembly engine, in two cases:
+--
+-- * The user trusts the package with @--unsafe-disable-th-sandbox=PACKAGE@.
+-- * The build has @--th-sandboxing=off-by-default@, and the host can run
+--   the code of the target. This is the default of the command line.
+--
+-- 'withSpliceOptions' and 'withNativeSplices' set this. The splice package
+-- then also has an executable, which gives the
 -- closures of the splices to "Aihc.TH.NativeEngine". The build installs the
 -- package and builds the executable for a native target, with the same
 -- store as the build of the module. Thus, the packages that the module
@@ -43,7 +49,9 @@
 -- get the same answers.
 module Aihc.Cli.Splice
   ( withSplices,
+    withSandboxedSplices,
     withNativeSplices,
+    withSpliceOptions,
     runSplices,
   )
 where
@@ -51,7 +59,7 @@ where
 import Aihc.Cli.Build (buildWithConfig)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), installWithConfig)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readTypeArtifactFile)
-import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), defaultPlanOptions)
+import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
@@ -82,11 +90,17 @@ import System.Directory (createDirectoryIfMissing, doesFileExist, makeAbsolute, 
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
 
--- | Make a build run the expression splices of its modules. The builds
--- that 'runSplices' starts do the same, so a package of the image can also
--- have splices.
+-- | Make a build run the expression splices of its modules as the command
+-- line does by default ('ThSandboxingOffByDefault'). The builds that
+-- 'runSplices' starts do the same, so a package of the image can also have
+-- splices.
 withSplices :: ModuleCompileConfig -> ModuleCompileConfig
-withSplices = withNativeSplices []
+withSplices = withSpliceOptions SpliceOptions {spliceSandboxing = ThSandboxingOffByDefault, spliceNativePackages = []}
+
+-- | Make a build run the expression splices of each package in the
+-- WebAssembly sandbox.
+withSandboxedSplices :: ModuleCompileConfig -> ModuleCompileConfig
+withSandboxedSplices = withNativeSplices []
 
 -- | 'withSplices' that runs the splices of the packages in the list in a
 -- native program with no sandbox, in place of the WebAssembly engine. A
@@ -94,9 +108,21 @@ withSplices = withNativeSplices []
 -- target of the build if the host can run that target. Otherwise, it is
 -- for the target of the host.
 withNativeSplices :: [(PackageName, Maybe Version)] -> ModuleCompileConfig -> ModuleCompileConfig
-withNativeSplices packages config =
+withNativeSplices packages = withSpliceOptions SpliceOptions {spliceSandboxing = ThSandboxingOnByDefault, spliceNativePackages = packages}
+
+-- | Make a build run the expression splices of its modules where the
+-- options tell. With 'ThSandboxingOffByDefault', the splices of each
+-- package run in a native program with no sandbox if the host can run the
+-- code of the target. For a different target, only the packages of
+-- 'spliceNativePackages' run their splices with no sandbox.
+withSpliceOptions :: SpliceOptions -> ModuleCompileConfig -> ModuleCompileConfig
+withSpliceOptions options config =
   spliceConfig
-    SpliceSettings {settingsNativeTarget = nativeEngineTarget (compileTarget config), settingsNativePackages = packages}
+    SpliceSettings
+      { settingsNativeTarget = nativeEngineTarget (compileTarget config),
+        settingsNativePackages = spliceNativePackages options,
+        settingsSandboxing = spliceSandboxing options
+      }
     Nothing
     config
 
@@ -106,7 +132,10 @@ data SpliceSettings = SpliceSettings
   { -- | The target of the native program. A host that aihc does not
     -- support has no target.
     settingsNativeTarget :: !(Maybe NativeTarget),
-    settingsNativePackages :: ![(PackageName, Maybe Version)]
+    settingsNativePackages :: ![(PackageName, Maybe Version)],
+    -- | The sandbox of the packages that are not in
+    -- 'settingsNativePackages'.
+    settingsSandboxing :: !ThSandboxing
   }
 
 -- | Where the splices of a module run.
@@ -125,6 +154,10 @@ nativeEngineTarget target
   | Just target == hostNativeTarget = Just target
   | otherwise = hostNativeTarget
 
+-- | The host can run the code of the target. 'Llvm' is code for the host.
+hostRunsTarget :: NativeTarget -> Bool
+hostRunsTarget target = target == Llvm || Just target == hostNativeTarget
+
 -- | The target of the packages of an engine.
 engineTarget :: SpliceEngine -> NativeTarget
 engineTarget engine =
@@ -139,6 +172,11 @@ spliceConfig settings origin config =
   config
     { compileSplices = Just (runSplicesFor settings origin),
       compileNativeSplicePackages = settingsNativePackages settings,
+      -- A build for a different target keeps the sandbox, because the host
+      -- cannot run the code of that target. The image of the WebAssembly
+      -- engine is such a build.
+      compileNativeSplicesByDefault = settingsSandboxing settings == ThSandboxingOffByDefault && hostRunsTarget (compileTarget config),
+      compileHostRunsTarget = hostRunsTarget (compileTarget config),
       -- The quotes of the copies give the names the id of the original
       -- package, as the splices of the original package see them.
       compileSpliceOrigin = (\found -> (originSplicePackage found, originPackageId found)) <$> origin
@@ -148,7 +186,7 @@ spliceConfig settings origin config =
 -- splice to the action. The action runs the splices in the order of the
 -- request.
 runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = []} Nothing
+runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault} Nothing
 
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
@@ -183,12 +221,12 @@ runSplicesFor settings origin given action =
       _ -> Nothing
     request = maybe given (\found -> given {spliceRequestPackageRoot = originPackageRoot found}) ownOrigin
     -- The engine of the request: the engine of the original package for a
-    -- copy, and a native program for a package that the user trusts.
+    -- copy, and a native program for a package with no sandbox.
     chosenEngine =
       case ownOrigin of
         Just found -> Right (originEngine found)
         Nothing
-          | spliceRequestNative request -> maybe (Left "--unsafe-disable-th-sandbox needs a native target for this host, and aihc does not support this host") (Right . NativeEngine) (settingsNativeTarget settings)
+          | spliceRequestNative request -> maybe (Left "Template Haskell with no sandbox needs a native target for this host, and aihc does not support this host") (Right . NativeEngine) (settingsNativeTarget settings)
           | otherwise -> Right WasmEngine
     root = spliceRequestBuildRoot request
     resultsPath = spliceResultsPath request

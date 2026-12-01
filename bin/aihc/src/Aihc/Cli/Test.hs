@@ -15,6 +15,7 @@ module Aihc.Cli.Test
 where
 
 import Aihc.Cli.Build (BuiltProgram (..), buildTestSuites)
+import Aihc.Cli.Install (ModuleCompileConfig)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..), TestOptions (..))
 import Aihc.Cli.Progress (ProgressReporter, withProgress)
 import Aihc.Cli.Splice (withSplices)
@@ -35,9 +36,9 @@ data TestSuiteResult = TestSuiteResult
 
 -- | Build with the progress on stderr, then run each test suite with its
 -- output on stdout. The command fails when a test suite fails.
-runTest :: TestOptions -> IO ()
-runTest options = do
-  programs <- withProgress stderr (`buildTests` options)
+runTest :: (ModuleCompileConfig -> ModuleCompileConfig) -> TestOptions -> IO ()
+runTest adjust options = do
+  programs <- withProgress stderr (\reporter -> buildTestsWith reporter adjust options)
   results <- runTestSuites stdout (testArguments options) programs
   putStrLn (renderTestSummary results)
   unless (all ((== ExitSuccess) . resultExitCode) results) exitFailure
@@ -46,18 +47,23 @@ runTest options = do
 -- suites of every package of the project, one package after another, and
 -- passes over a package without a test suite. Another input builds the
 -- test suites of its package, and a package without a buildable test
--- suite is an error. The splices of the packages run in the WebAssembly
--- engine, as with build: a test suite can depend on a package with
--- splices, as aihc depends on vty-unix.
+-- suite is an error. The splices of the packages run as the command line
+-- runs them by default: a test suite can depend on a package with splices,
+-- as aihc depends on vty-unix.
 buildTests :: ProgressReporter -> TestOptions -> IO [BuiltProgram]
-buildTests reporter options
+buildTests reporter = buildTestsWith reporter withSplices
+
+-- | 'buildTests' with the change to the compile config, as 'runBuildWith'
+-- takes it. The change tells where the splices run.
+buildTestsWith :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> TestOptions -> IO [BuiltProgram]
+buildTestsWith reporter adjust options
   | testInput options == "all" = do
       project <- selectProject (planProject (testPlanOptions options))
       found <- maybe (ioError (userError "all names every package of a cabal.project, and there is no project")) pure project
       let withTests = [info | info <- Map.elems (projectPackages found), not (null (projectPackageTestSuites info))]
-      concat <$> forM withTests (\info -> buildTestSuites reporter (testBuildOptions options) {buildInput = projectPackageDirectory info} withSplices)
+      concat <$> forM withTests (\info -> buildTestSuites reporter (testBuildOptions options) {buildInput = projectPackageDirectory info} adjust)
   | otherwise = do
-      programs <- buildTestSuites reporter (testBuildOptions options) withSplices
+      programs <- buildTestSuites reporter (testBuildOptions options) adjust
       when (null programs) $
         ioError (userError (testInput options <> " has no buildable test suite"))
       pure programs

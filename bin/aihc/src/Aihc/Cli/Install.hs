@@ -591,10 +591,18 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- sandbox (@--unsafe-disable-th-sandbox@). A package without a version
     -- names each version.
     compileNativeSplicePackages :: ![(PackageName, Maybe Version)],
+    -- | The splices of each package run in a native program with no
+    -- sandbox (@--th-sandboxing=off-by-default@). "Aihc.Cli.Splice" sets
+    -- it only if the host can run the code of the target.
+    compileNativeSplicesByDefault :: !Bool,
+    -- | The host can run the code of the target, so the default splices of
+    -- the target run as native code. "Aihc.Cli.Splice" sets it. The store
+    -- key marks only the splices that do not run in this default way.
+    compileHostRunsTarget :: !Bool,
     -- | The splices of this package run with no sandbox. Such a splice can
     -- give a result that the sandbox does not allow, so the package gets a
     -- store key of its own. 'slotConfig' sets it from
-    -- 'compileNativeSplicePackages'.
+    -- 'compileNativeSplicesByDefault' and 'compileNativeSplicePackages'.
     compileNativeSplices :: !Bool,
     -- | The name of a splice package and the package id of its original
     -- package. "Aihc.Cli.Splice" sets it for the build of a splice package.
@@ -856,6 +864,8 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileObserver = Nothing,
         compileSplices = Nothing,
         compileNativeSplicePackages = [],
+        compileNativeSplicesByDefault = False,
+        compileHostRunsTarget = False,
         compileNativeSplices = False,
         compileSpliceOrigin = Nothing,
         compileQuotePackageId = Nothing,
@@ -1244,11 +1254,11 @@ slotConfig shared slot =
     plan = slotPlan slot
 
 -- | Set 'compileNativeSplices' for the package with the name and the
--- version. An executable has no version, so only a name without a version
--- selects it.
+-- version. 'compileNativeSplicesByDefault' selects each package. An
+-- executable has no version, so only a name without a version selects it.
 selectNativeSplices :: PackageName -> Maybe Version -> ModuleCompileConfig -> ModuleCompileConfig
 selectNativeSplices name version config =
-  config {compileNativeSplices = any selects (compileNativeSplicePackages config)}
+  config {compileNativeSplices = compileNativeSplicesByDefault config || any selects (compileNativeSplicePackages config)}
   where
     selects (selected, selectedVersion) = selected == name && maybe True ((== version) . Just) selectedVersion
 
@@ -2726,10 +2736,16 @@ checkPrimBoundsKeyParts config = ["check-prim-bounds" | compileCheckPrimBounds c
 codeModelKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
 codeModelKeyParts config = ["position-independent" | compileCodeModel config == Wasm.PositionIndependent]
 
--- | The key part of a build that runs splices with no sandbox. A build
--- with the sandbox adds nothing.
+-- | The key part of a build whose splices do not run in the default way
+-- of its target. For a target that the host can run, the default is a
+-- native program with no sandbox. For a different target, the default is
+-- the WebAssembly sandbox. A default build and a build with no splices add
+-- nothing, so they share their store entries.
 nativeSplicesKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
-nativeSplicesKeyParts config = ["native-splices" | compileNativeSplices config]
+nativeSplicesKeyParts config
+  | compileNativeSplices config && not (compileHostRunsTarget config) = ["native-splices"]
+  | isJust (compileSplices config) && not (compileNativeSplices config) && compileHostRunsTarget config = ["sandboxed-splices"]
+  | otherwise = []
 
 -- | The package ids that 'resolveUnitQuotes' changes in the quotes of a
 -- package: the id of the package, then the id that its quotes give.
