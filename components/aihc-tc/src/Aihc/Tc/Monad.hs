@@ -119,6 +119,10 @@ module Aihc.Tc.Monad
     useFunDepFuel,
     resetFunDepFuel,
     lookupSolvedDict,
+    lookupGivenReductions,
+    lookupHeadReduction,
+    recordHeadReduction,
+    recordGivenReductions,
     recordSolvedDict,
     isFailedDict,
     recordFailedDict,
@@ -572,6 +576,14 @@ data TcState = TcState
     -- givens and their predicate. Each key has no meta variables. See
     -- 'lookupSolvedDict'.
     tcsSolvedDicts :: !(Map ([Pred], Pred) EvTerm),
+    -- | The family reductions that the congruence solver found for the
+    -- subterms of the givens, by the given equalities and the subterm.
+    -- No key has meta variables. See 'lookupGivenReductions'.
+    tcsGivenReductions :: !(Map [(TcType, TcType, Coercion)] (Map TcType [(TcType, TcType, Coercion)])),
+    -- | The results of family reduction at the head of a type, for the
+    -- types of the current declaration. No key or value has meta
+    -- variables. See 'lookupHeadReduction'.
+    tcsHeadReductions :: !(Map TcType TcType),
     -- | The failed class wanteds of the current top-level solve, by their
     -- givens and their predicate. See 'isFailedDict'.
     tcsFailedDicts :: !(Set ([Pred], Pred)),
@@ -692,6 +704,8 @@ initTcState =
       tcsFunDepFuel = funDepFuel,
       tcsReductionOverflow = [],
       tcsSolvedDicts = Map.empty,
+      tcsGivenReductions = Map.empty,
+      tcsHeadReductions = Map.empty,
       tcsFailedDicts = Set.empty,
       tcsMetaSolutions = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
@@ -816,10 +830,35 @@ reductionOverflowed :: Pred -> TcM Bool
 reductionOverflowed predicate = lift $ gets ((predicate `elem`) . tcsReductionOverflow)
 
 -- | Give the next declaration the full fuel of functional dependency
--- improvements, and forget a reduction overflow and the solved
--- dictionaries of an earlier declaration.
+-- improvements, and forget a reduction overflow, the solved
+-- dictionaries, and the given reductions of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty})
+resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = Map.empty, tcsHeadReductions = Map.empty})
+
+-- | The family reductions of subterms that the congruence solver found
+-- before with the same given equalities. The solver proves many wanteds
+-- from one set of givens, and the search for the reductions of the
+-- subterms of the givens gives the same result each time.
+lookupGivenReductions :: [(TcType, TcType, Coercion)] -> TcM (Map TcType [(TcType, TcType, Coercion)])
+lookupGivenReductions equalities = lift $ gets (Map.findWithDefault Map.empty equalities . tcsGivenReductions)
+
+-- | The result of family reduction at the head of a type that has no meta
+-- variables, when an earlier reduction in the current declaration found
+-- it. The congruence solver reduces the same stuck family applications
+-- many times, and each attempt compares the application with all the
+-- equations of the family.
+lookupHeadReduction :: TcType -> TcM (Maybe TcType)
+lookupHeadReduction ty = lift $ gets (Map.lookup ty . tcsHeadReductions)
+
+-- | Record a result for 'lookupHeadReduction'.
+recordHeadReduction :: TcType -> TcType -> TcM ()
+recordHeadReduction ty reduced =
+  lift $ modify' (\s -> s {tcsHeadReductions = Map.insert ty reduced (tcsHeadReductions s)})
+
+-- | Record the family reductions of subterms for 'lookupGivenReductions'.
+recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenReductions equalities reductions =
+  lift $ modify' (\s -> s {tcsGivenReductions = Map.insertWith Map.union equalities reductions (tcsGivenReductions s)})
 
 -- | The evidence of a class wanted that the solver solved before with the
 -- same givens, as in the solved-dictionary cache of GHC. The cache is part
