@@ -40,7 +40,8 @@ import Aihc.Resolve
 import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..))
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteImports, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), moduleSpliceSpans, moduleSplices)
-import Data.Data (Data, gmapT)
+import Aihc.Th.Walk (gmapT)
+import Data.Data (Data)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Typeable (eqT, (:~:) (Refl))

@@ -287,6 +287,7 @@ library
     Aihc.Th.Request
     Aihc.Th.Run
     Aihc.Th.Splices
+    Aihc.Th.Walk
     Aihc.Th.Wire
     Aihc.Wasm
     Aihc.Wasm.ControlFlow
