@@ -2,6 +2,7 @@
 extensions: []
 modules:
 - |
+  {-# LANGUAGE NoMonomorphismRestriction #-}
   module Main where
   one = 1
 expected: |-

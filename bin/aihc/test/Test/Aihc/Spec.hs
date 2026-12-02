@@ -1872,7 +1872,7 @@ test_buildCxxSources getStore = do
     assertEqual "written bundles" [bundles </> "triangle"] bundleOutputs
     bundle <- either assertFailure pure =<< readLinkBundle (linkBundleManifestPath (bundles </> "triangle"))
     assertBool "the bundle asks for the C++ standard library" (any (`elem` ["-lc++", "-lstdc++"]) (linkBundleArguments bundle))
-    assertBool "the bundle lists the C++ object" (any ("cbits_triangle.o" `isSuffixOf`) (linkBundleArguments bundle))
+    assertBool "the bundle lists the archive with the C++ object" (any ("libcxx-sources.a" `isSuffixOf`) (linkBundleArguments bundle))
     let linked = root </> "linked" </> "triangle"
     runLinkExe LinkExeOptions {linkExeBundle = bundles </> "triangle", linkExeOutputFile = linked}
     (linkedStatus, linkedStdout, _) <- readProcessWithExitCode linked [] ""

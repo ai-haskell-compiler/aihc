@@ -1701,8 +1701,13 @@ withAmbientSpan sp action = local (\env -> env {tcEnvAmbientSpan = sp}) action
 withErrorTracking :: TcM a -> TcM (a, Bool)
 withErrorTracking action = do
   before <- currentErrorCount
+  deferredBefore <- getTopLevelDeferredCts
   result <- action
   after <- currentErrorCount
+  -- A region with an error already has a diagnostic. The constraints that
+  -- it deferred to the end of the module would only add more diagnostics.
+  when (after > before) $
+    lift $ modify' $ \state -> state {tcsTopLevelDeferredCts = deferredBefore}
   pure (result, after > before)
 
 -- | Run an action, then discard every change it made to the type-checker
