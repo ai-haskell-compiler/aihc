@@ -1,0 +1,45 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, ConstraintKinds, FlexibleContexts, ScopedTypeVariables, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Term = Term
+  class Subst a where
+    type SubstArg a
+    apply :: a -> SubstArg a -> a
+  type EndoSubst a = (Subst a, SubstArg a ~ a)
+  applyTerm :: forall t. (Coercible Term t, EndoSubst t) => Term -> t -> t
+  applyTerm u m = apply m (coerce u)
+status: pass
+reason: A given equality rewrites a type family application in a wanted Coercible constraint. The wanted Coercible Term (SubstArg t) becomes the given Coercible Term t. Reduced from Agda.TypeChecking.Substitute.
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, ConstraintKinds, FlexibleContexts, ScopedTypeVariables, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  │        └─ type: a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, a, b
+  └─ type: ∀ a b. (GHC.Types.Coercible a b) ⇒ a → b
+  data Term = Term
+       │      └─ type: Term
+       └─ type: Type
+  class Subst a where
+  └─ class methods: apply ∷ ∀ a. (Subst a) ⇒ a → SubstArg a → a
+    type SubstArg a
+         └─ type: Type → Type
+    apply :: a -> SubstArg a -> a
+  type EndoSubst a = (Subst a, SubstArg a ~ a)
+       └─ type: Type → GHC.Types.Constraint
+  applyTerm :: forall t. (Coercible Term t, EndoSubst t) => Term -> t -> t
+  applyTerm u m = apply m (coerce u)
+  │         │ │   │        └─ type: Term → SubstArg t; type-args: Term, SubstArg t; evidence: coercible @Term @SubstArg t
+  │         │ │   └─ type: t → SubstArg t → t; type-args: t; evidence: given Subst t
+  │         │ └─ type: t
+  │         └─ type: Term
+  └─ type: ∀ t. (GHC.Types.Coercible Term t, Subst t, (SubstArg t) ~ t) ⇒ Term → t → t

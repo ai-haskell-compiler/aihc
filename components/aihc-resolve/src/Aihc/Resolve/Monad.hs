@@ -6,6 +6,7 @@ module Aihc.Resolve.Monad
     resolveFailure,
     ModuleInfo (..),
     currentModuleInfo,
+    currentModuleScope,
     currentScope,
     currentSpan,
     withScope,
@@ -36,6 +37,9 @@ import Data.Set qualified as Set
 
 data ResolveEnv = ResolveEnv
   { envScope :: !Scope,
+    -- | The scope of the module, without local binders. A record update
+    -- label names a field, and a local binder cannot be a field.
+    envModuleScope :: !Scope,
     envModuleInfo :: !ModuleInfo,
     envSpan :: !(Maybe SourceSpan),
     -- | Whether the resolver is in the body of an expression quote, and not
@@ -88,7 +92,7 @@ instance Monad ResolveM where
 -- unused local number and every resolution that failed, in source order.
 runResolveM :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], a)
 runResolveM scope moduleInfo nextLocal action =
-  let initialEnv = ResolveEnv {envScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty}
+  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty}
       initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = []}
       (result, finalState) = unResolveM action initialEnv initialState
    in (stateNextLocal finalState, reverse (stateErrors finalState), result)
@@ -155,6 +159,10 @@ local f action =
 
 currentScope :: ResolveM Scope
 currentScope = asks envScope
+
+-- | The scope of the module, without local binders.
+currentModuleScope :: ResolveM Scope
+currentModuleScope = asks envModuleScope
 
 currentModuleInfo :: ResolveM ModuleInfo
 currentModuleInfo = asks envModuleInfo

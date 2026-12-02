@@ -1,0 +1,80 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE RankNTypes, NoImplicitPrelude #-}
+  module Test where
+  class F f
+  type Lens s a = forall f. F f => (a -> f a) -> s -> f s
+  data S = S
+  data U = U
+  modifyL :: Lens S a -> (a -> a) -> U
+  modifyL _ _ = U
+  field :: Lens S S
+  field k s = k s
+  setL :: (a -> a) -> Lens S a -> U
+  setL _ _ = U
+  update :: S -> U
+  update x =
+    let right = (`modifyL` \_ -> x)
+        left = ((\_ -> x) `setL`)
+     in case right field of
+          U -> left field
+status: pass
+reason: A section can leave out an operand of a polymorphic parameter type, such as a lens. The section type keeps that polytype, as GHC gives it with Quick Look. Reduced from Agda.TypeChecking.Monad.MetaVars.
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes, NoImplicitPrelude #-}
+  module Test where
+  class F f
+  └─ class methods:
+  type Lens s a = forall f. F f => (a -> f a) -> s -> f s
+       └─ type: Type → Type → Type
+  data S = S
+       │   └─ type: S
+       └─ type: Type
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  modifyL :: Lens S a -> (a -> a) -> U
+  modifyL _ _ = U
+  │       │ └─ type: a → a
+  │       └─ type: ∀ f. (F f) ⇒ (a → f a) → S → f S
+  └─ type: ∀ a. (∀ f. (F f) ⇒ (a → f a) → S → f S) → (a → a) → U
+  field :: Lens S S
+  field k s = k s
+  │     │ └─ type: S
+  │     └─ type: S → f S
+  └─ type: ∀ f. (F f) ⇒ (S → f S) → S → f S
+  setL :: (a -> a) -> Lens S a -> U
+  setL _ _ = U
+  │    │ └─ type: ∀ f. (F f) ⇒ (a → f a) → S → f S
+  │    └─ type: a → a
+  └─ type: ∀ a. (a → a) → (∀ f. (F f) ⇒ (a → f a) → S → f S) → U
+  update :: S -> U
+  update x =
+  │      └─ type: S
+  └─ type: S → U
+    let right = (`modifyL` \_ -> x)
+        │       │││ │         └─ type: S
+        │       │││ │         └─ type: S
+        │       │││ └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → (S → S) → U; type-args: S
+        │       └─ type: S → S
+        │       └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; term-args: ∀ f. (F f) ⇒ (S → f S) → S → f S
+        │       └─ type: S → S
+        └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U
+        left = ((\_ -> x) `setL`)
+        │      ││ │││        └─ type: (S → S) → (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; type-args: S
+        │      ││ │└─ type: S
+        │      ││ │└─ type: S
+        │      ││ └─ type: S → S
+        │      └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U; term-args: ∀ f. (F f) ⇒ (S → f S) → S → f S
+        │      └─ type: S → S
+        └─ type: (∀ f. (F f) ⇒ (S → f S) → S → f S) → U
+     in case right field of
+        │    └─ type: (S → f S) → S → f S; type-args: f; evidence: given F f
+        │    └─ type: ∀ f. (F f) ⇒ (S → f S) → S → f S
+        └─ type: U
+          U -> left field
+          │    └─ type: (S → f S) → S → f S; type-args: f; evidence: given F f
+          │    └─ type: ∀ f. (F f) ⇒ (S → f S) → S → f S
+          └─ type: U

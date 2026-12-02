@@ -1,0 +1,25 @@
+extensions:
+  - NamedFieldPuns
+modules:
+  - |
+    module Test where
+    data N = N
+    data S = S { f :: N }
+    g s@S{ f } = s { f = f }
+annotated:
+  - |-
+    module Test where
+    data N = N
+         │   └─ v Test
+         └─ t Test
+    data S = S { f :: N }
+         │   │        └─ t Test
+         │   └─ v Test
+         └─ t Test
+    g s@S{ f } = s { f = f }
+    │ │ │  └─ v 1│   │   └─ v 1
+    │ │ └─ v Test│   └─ v Test
+    │ └─ v 0     └─ v 0
+    └─ v Test
+status: pass
+reason: A record update label names the field and never a local binder. Here a field pun binds a local with the same name. Reduced from Agda.TypeChecking.Rules.Application.
