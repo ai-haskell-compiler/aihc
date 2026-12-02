@@ -46,6 +46,8 @@ _Noreturn void aihc_host_fail(const char *message) {
 
 uint64_t aihc_host_monotonic_ns(void) { return aihc_wasip3_monotonic_ns(); }
 
+/* The linker supplies this symbol at the end of the static data. */
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
 extern const char __data_end;
 
 int aihc_host_image_contains(const void *anchor, uintptr_t address,
