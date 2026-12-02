@@ -88,6 +88,9 @@
     testSuites ? null,
     testFlags ? ["--num-threads" "2" "+RTS" "-N2" "-A16m" "-RTS"],
     setup ? "",
+    # A directory with one executable for each suite, built by aihc and not
+    # by GHC. When it is null, the suites come from the GHC build of drv.
+    suiteExecutables ? null,
   }: let
     packageDirectory =
       if directory == ""
@@ -98,7 +101,10 @@
       if testSuites == null
       then availableSuites
       else testSuites;
-    buildDirectory = "${drv.intermediates}/share/haskell/${ghcVersion}/${drv.pname}-${drv.version}/dist/build";
+    suiteExecutable = suite:
+      if suiteExecutables == null
+      then "${drv.intermediates}/share/haskell/${ghcVersion}/${drv.pname}-${drv.version}/dist/build/${suite}/${suite}"
+      else "${suiteExecutables}/${suite}";
   in
     assert suites != [];
     assert builtins.all (suite: builtins.elem suite availableSuites) suites;
@@ -107,9 +113,9 @@
     # programs through it (clang runs dsymutil for a -g link on Darwin).
       pkgs.runCommandCC name {
         # GHC was on that path as well.
-        nativeBuildInputs = [hsPkgs.ghc];
+        nativeBuildInputs = pkgs.lib.optional (suiteExecutables == null) hsPkgs.ghc;
         # The binaries bake in the path of the data output of the package.
-        packageOutputs = map (output: drv.${output}) drv.outputs;
+        packageOutputs = pkgs.lib.optionals (suiteExecutables == null) (map (output: drv.${output}) drv.outputs);
       } ''
         export LANG=C.UTF-8
         export LC_ALL=C.UTF-8
@@ -121,7 +127,7 @@
         ${setup}
         ${pkgs.lib.concatMapStrings (suite: ''
             echo "Test suite ${suite}"
-            time ${buildDirectory}/${suite}/${suite} ${pkgs.lib.escapeShellArgs (["--hide-successes" "--hide-progress" "--ansi-tricks" "false"] ++ testFlags)}
+            time ${suiteExecutable suite} ${pkgs.lib.escapeShellArgs (["--hide-successes" "--hide-progress" "--ansi-tricks" "false"] ++ testFlags)}
           '')
           suites}
         touch "$out"
@@ -156,6 +162,11 @@
     export AIHC_PRIM_SRC="$coreLibsRoot/core-libs/aihc-prim"
     export AIHC_EVAL_FIXTURES=${sources.evalFixturesSrc pkgs}
     export AIHC_TEST_ROOT=${sources.aihcSrc pkgs}
+    ${pkgs.lib.optionalString (stage1 != null) ''
+      # The suites of stage 1 run in the copy of bin/aihc, which has the
+      # data files of the package.
+      export aihc_datadir="$PWD"
+    ''}
   '';
 
   mkSourceCheck = name: src: nativeBuildInputs: text:
@@ -435,13 +446,22 @@
   # of the running executable, so the test suite, which links the compiler
   # library into its own executable, could not use a store that the aihc
   # executable built. Every compiler of one aihc derivation gets one identity.
+  #
+  # On a system with an aihc release, the release compiles stage 1, and
+  # stage 1 replaces the GHC build of aihc: its executable builds the stores,
+  # and its test suites run in the aihc-tests check. See aihc-test-suites.nix.
+  stage1 = aihcTestSuites.aihc-stage1 or null;
+  compiler =
+    if stage1 == null
+    then hsPkgs.aihc
+    else stage1;
   compilerIdentitySetup = ''
-    export AIHC_COMPILER_IDENTITY=${hsPkgs.aihc}
+    export AIHC_COMPILER_IDENTITY=${compiler}
   '';
 
   aihcExe = pkgs.writeShellScript "aihc-with-memory-limit" ''
     ${compilerIdentitySetup}
-    exec ${pkgs.lib.getExe' hsPkgs.aihc "aihc"} +RTS -M4G -RTS "$@"
+    exec ${pkgs.lib.getExe' compiler "aihc"} +RTS -M4G -RTS "$@"
   '';
 
   resolveTests = mkTestRunner {
@@ -498,7 +518,9 @@
       directory = "bin/aihc";
       name = "aihc-tests-${group.name}";
       testSuites = ["spec"];
-      testFlags = ["--pattern" group.pattern "--num-threads" threads "+RTS" "-N${threads}" "-A${nursery}" "-s" "-RTS"];
+      # The aihc runtime has no -s option.
+      testFlags = ["--pattern" group.pattern "--num-threads" threads "+RTS" "-N${threads}" "-A${nursery}"] ++ pkgs.lib.optional (stage1 == null) "-s" ++ ["-RTS"];
+      suiteExecutables = stage1ExecutablesFor stage1;
       setup =
         aihcTestSetup
         + pkgs.lib.optionalString (group.seedStore or false) ''
@@ -506,6 +528,10 @@
         '';
     };
   };
+  stage1ExecutablesFor = build:
+    if build == null
+    then null
+    else "${build}/test-bin";
   aihcDevTests = mkTestRunner {
     drv = hsPkgs.aihc;
     src = sources.aihcSrc pkgs;
@@ -515,6 +541,7 @@
       testSuiteNames "${sources.aihcSrc pkgs}/bin/aihc/aihc.cabal"
     );
     setup = aihcTestSetup;
+    suiteExecutables = stage1ExecutablesFor stage1;
   };
   aihcTests = pkgs.linkFarm "aihc-tests" (
     map mkAihcTestGroup aihcTestGroups

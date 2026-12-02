@@ -105,7 +105,18 @@
 
   platform = targets.${system} or null;
 
-  buildOptions = "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O0";
+  buildOptionsAt = level: "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O${level}";
+  buildOptions = buildOptionsAt "0";
+
+  # The stage 1 compiler: the aihc package that the release compiles. Its
+  # executable builds the stores of the other checks, and the aihc-tests
+  # check runs its test suites. The level is part of the identity of an
+  # installed package, so stage 1 has its own dependency store.
+  stage1Package = {
+    name = "aihc";
+    directory = "bin/aihc";
+  };
+  stage1Level = "1";
 
   # The C libraries that the packages of the plans link: libffi for
   # aihc-testing, zlib for zlib, and curses for terminfo.
@@ -174,7 +185,7 @@
 
   # Use a main module to request the external libraries from each lock.
   # The test command still validates the original lock and builds local code.
-  seedDependencies = package: let
+  seedDependencies = level: package: let
     lock = builtins.fromTOML (builtins.readFile "${planSource}/${package.directory}/aihc.lock");
     entries = builtins.filter (entry: entry.source != "local") lock.platforms.${platform.lockPlatform};
     dependencyLock = pkgs.writeText "${package.name}-dependencies.lock" ''
@@ -189,7 +200,7 @@
   in ''
     echo "Install dependencies of ${package.name}"
     cat ${dependencyLock} > aihc.lock
-    time timeout 1800 aihc build Main.hs --only-dependencies ${buildOptions} --store "$out" \
+    time timeout 1800 aihc build Main.hs --only-dependencies ${buildOptionsAt level} --store "$out" \
       ${pkgs.lib.escapeShellArgs flags}
   '';
 
@@ -197,7 +208,7 @@
     mkdir -p "$out" "$TMPDIR/dependencies"
     cd "$TMPDIR/dependencies"
     touch Main.hs
-    ${pkgs.lib.concatMapStrings seedDependencies testedPackages}
+    ${pkgs.lib.concatMapStrings (seedDependencies "0") testedPackages}
   '';
 
   # The directories of the project packages in the lock of a package. A
@@ -234,8 +245,48 @@
       testedPackages}
     touch "$out"
   '';
+  stage1Dependencies = buildWithRelease "aihc-stage1-dependencies" ''
+    mkdir -p "$out" "$TMPDIR/dependencies"
+    cd "$TMPDIR/dependencies"
+    touch Main.hs
+    ${seedDependencies stage1Level stage1Package}
+  '';
+
+  # The output has bin/aihc, the test suite executables in test-bin, and
+  # the data files of the package in share/aihc. The compiler finds the
+  # data files through aihc_datadir, because its built-in data directory
+  # is a path that does not exist.
+  stage1 = let
+    directories = pkgs.lib.unique ([stage1Package.directory] ++ localDirectories stage1Package);
+    options = "${buildOptionsAt stage1Level} --store \"$TMPDIR/store\"";
+  in
+    buildWithRelease "aihc-stage1" ''
+      cp -R --no-preserve=mode ${testSource directories} "$TMPDIR/source"
+      cp -R --no-preserve=mode ${stage1Dependencies} "$TMPDIR/store"
+      cd "$TMPDIR/source"
+      export aihc_datadir="$PWD/bin/aihc"
+      echo "Building the aihc executable"
+      time aihc build exe:aihc ${options} -o "$TMPDIR/bin"
+      # A test pattern that selects no test builds each test suite and runs
+      # nothing.
+      echo "Building the test suites of aihc"
+      time aihc test aihc ${options} \
+        --test-option=--pattern --test-option='$0 == "no test"'
+      mkdir -p "$out/libexec" "$out/bin" "$out/test-bin" "$out/share/aihc/compiler/wasm"
+      install -m755 "$TMPDIR/bin/aihc" "$out/libexec/aihc"
+      cp "$TMPDIR"/build/*/test-bin/aihc/* "$out/test-bin/"
+      cp -R bin/aihc/compiler/wasm/runtime "$out/share/aihc/compiler/wasm/runtime"
+      cat > "$out/bin/aihc" <<EOF
+      #!${pkgs.runtimeShell}
+      export aihc_datadir="\''${aihc_datadir:-$out/share/aihc}"
+      exec "$out/libexec/aihc" "\$@"
+      EOF
+      chmod +x "$out/bin/aihc"
+      "$out/bin/aihc" --help > /dev/null
+    '';
 in
   pkgs.lib.optionalAttrs (platform != null) {
+    aihc-stage1 = stage1;
     aihc-test-suite-hackage-sources = hackageSources;
     aihc-test-suites = testSuites;
   }
