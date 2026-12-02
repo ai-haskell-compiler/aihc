@@ -325,7 +325,7 @@ collectModuleExports = collectModuleExportsWithDeps mempty
 -- compares only those. A comparison of the dependency scopes finds no
 -- difference, and they are much more numerous than the local scopes.
 collectModuleExportsWithDeps :: ModuleExports -> [ModuleUnit] -> ModuleExports
-collectModuleExportsWithDeps depExports = fst . collectUnitExports depExports []
+collectModuleExportsWithDeps depExports packageModules = fst (collectUnitExports depExports packageModules [])
 
 -- | The exports of the modules of a unit, and the boot scopes of the given
 -- boot files. Each boot file is a module unit with the name of its real
