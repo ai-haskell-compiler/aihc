@@ -160,20 +160,20 @@ import Aihc.Tc.Syntax
     recordSelectorNames,
     setDataConTc,
     termResolved,
-    typeResolved,
     tyVarBinderKind,
     tyVarBinderName,
+    typeResolved,
     unqualifiedNameAnns,
   )
 import Aihc.Tc.Syntax.FromResolved (fromResolved)
 import Aihc.Tc.Syntax.Traverse (collectResolutions, collectTcTypes)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType, typeSchemeFromType)
-import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Types
+import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
-import qualified Aihc.Tc.Zonk as Zonk
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
+import Aihc.Tc.Zonk qualified as Zonk
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, void, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Control.Monad.Trans.Class (lift)
@@ -6355,11 +6355,27 @@ registerTypeLevelDataCon constructor = do
       arity = length fieldTypes
       (packageId, moduleName') = dciOrigin constructor
       dataConTyCon = mkTyConWithNamespace ResolutionNamespaceTerm packageId moduleName' name arity
+      -- An equality of the context that gives a universal variable its
+      -- value goes into the kind, as in GHC. The GADT constructor @M1 :: M
+      -- 'A 'KR@ has the context @(f ~ 'A, t ~ 'KR)@, and the promoted
+      -- @'M1@ has the kind @M 'A 'KR@, not @forall f t. M f t@. A use of a
+      -- kind does not solve its context, thus without this step a match on
+      -- @'M1@ cannot refine the kind variables of the index.
+      (values, theta) = foldl' universalValue (Map.empty, []) (dciTheta constructor)
+      universalValue (found, kept) predicate =
+        case applySubstPred found predicate of
+          EqPred (TcTyVar variable) value
+            | any (sameTyVar variable) (dciUnivTyVars constructor),
+              not (typeMentionsTyVar variable value) ->
+                let single = Map.singleton (tvUnique variable) value
+                 in (Map.insert (tvUnique variable) value (Map.map (applySubst single) found), map (applySubstPred single) kept)
+          other -> (found, kept <> [other])
+      univTyVars = filter (\tyVar -> Map.notMember (tvUnique tyVar) values) (dciUnivTyVars constructor)
   let kindScheme =
         specifiedScheme
-          (dciUnivTyVars constructor <> dciExTyVars constructor)
-          (dciTheta constructor)
-          (foldr TcFunTy (dciResTy constructor) fieldTypes)
+          (univTyVars <> dciExTyVars constructor)
+          theta
+          (applySubst values (foldr TcFunTy (dciResTy constructor) fieldTypes))
       info =
         TyConInfo
           { tciName = name,
