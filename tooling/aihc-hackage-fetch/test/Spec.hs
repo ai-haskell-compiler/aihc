@@ -25,7 +25,7 @@ import System.Directory (createDirectory, createDirectoryIfMissing, getTemporary
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
-import Test.Tasty (defaultMain, testGroup)
+import Test.Tasty (DependencyType (AllFinish), defaultMain, dependentTestGroup, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
@@ -34,12 +34,17 @@ main =
   defaultMain . testGroup "aihc-hackage-fetch" $
     [ testCase "reads the versions Hackage lists for a package" test_readsVersionsJson,
       testCase "reads the revision a cabal file is at" test_readsCabalFileRevision,
-      testCase "answers from the cache without the network" test_answersFromCache,
-      -- One case, because both parts change the same environment variable
-      -- and tasty runs cases in parallel.
-      testCase "asks the aihc mirror by default and the base URL that AIHC_HACKAGE_URL sets" $ do
-        test_defaultHackageUrl
-        test_overrideHackageUrl,
+      -- These cases change the environment of the process. A change of one
+      -- variable can hide another variable from a different thread for a
+      -- short time. Thus the cases run in sequence.
+      dependentTestGroup
+        "environment"
+        AllFinish
+        [ testCase "answers from the cache without the network" test_answersFromCache,
+          testCase "asks the aihc mirror by default and the base URL that AIHC_HACKAGE_URL sets" $ do
+            test_defaultHackageUrl
+            test_overrideHackageUrl
+        ],
       testProperty "Hedgehog options" prop_dummy
     ]
 
@@ -94,8 +99,7 @@ test_readsCabalFileRevision = do
 -- and the failure must name what was wanted rather than report the package
 -- as one Hackage does not have: a plan that silently drops a package
 -- resolves to the wrong thing. That case is here rather than in a test of
--- its own because both set @XDG_CACHE_HOME@, and tasty runs test cases at
--- the same time. An answer that Hackage does not have a package is cached
+-- its own because both set @XDG_CACHE_HOME@. An answer that Hackage does not have a package is cached
 -- as well, because a plan asks for such packages on each run.
 test_answersFromCache :: Assertion
 test_answersFromCache =
