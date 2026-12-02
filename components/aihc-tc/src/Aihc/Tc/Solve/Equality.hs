@@ -111,32 +111,19 @@ data EqResult
 -- | Attempt to solve an equality constraint.
 solveEquality :: Ct -> TcM EqResult
 solveEquality ct
-  | null (ctBranchSkolems ct) = solveEqualityInScope ct
+  | null (ctBranchSkolems ct) || null (ctBranchOuterMetas ct) = solveEqualityInScope ct
   | otherwise = do
       -- A wanted that left a branch with a skolem must not give the skolem
       -- to a meta variable of the enclosing scope. The family application
       -- @Id t0@ of the wanted @Id t0 ~ a@ can reduce to a meta variable
       -- @n0@, which then must not become the existential @a@.
-      predicate <- zonkPred (ctPred ct)
-      let metas = case predicate of
-            EqPred left right -> typeMetas left <> typeMetas right
-            _ -> []
       result <- solveEqualityInScope ct
       case result of
         EqSolved -> do
-          solutions <- mapM (zonkType . TcMetaTv) metas
+          solutions <- mapM (zonkType . TcMetaTv) (ctBranchOuterMetas ct)
           let escapes = any (\solution -> any (`typeMentionsTyVar` solution) (ctBranchSkolems ct)) solutions
           pure (if escapes then EqError ct else EqSolved)
         _ -> pure result
-  where
-    typeMetas ty = case ty of
-      TcMetaTv u -> [u]
-      TcKindedTyCon _ kindArgs -> concatMap typeMetas kindArgs
-      TcTyConApp _ kindArgs args -> concatMap typeMetas kindArgs <> concatMap typeMetas args
-      TcFunTy a b -> typeMetas a <> typeMetas b
-      TcForAllTy _ body -> typeMetas body
-      TcAppTy f a -> typeMetas f <> typeMetas a
-      _ -> []
 
 solveEqualityInScope :: Ct -> TcM EqResult
 solveEqualityInScope ct = do

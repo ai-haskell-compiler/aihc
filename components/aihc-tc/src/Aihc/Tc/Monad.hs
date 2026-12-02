@@ -162,6 +162,8 @@ module Aihc.Tc.Monad
     localUsesFirst,
     withLocalBodyExpected,
     localBodyExpected,
+    withMonoLocalBinderTypes,
+    monoLocalBinderTypes,
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
@@ -322,7 +324,10 @@ data TcEnv = TcEnv
     tcEnvLocalUsesFirst :: !Bool,
     -- | The type that the body of the local declarations that are being
     -- checked must have, when the body is checked against a type.
-    tcEnvLocalBodyExpected :: !(Maybe TcType)
+    tcEnvLocalBodyExpected :: !(Maybe TcType),
+    -- | The types of the monomorphic binders of the enclosing local
+    -- declarations, as @where@ and @let@ give them.
+    tcEnvMonoLocalBinderTypes :: ![TcType]
   }
   deriving (Show)
 
@@ -557,7 +562,8 @@ emptyTcEnv config =
       tcEnvAmbientSpan = Nothing,
       tcEnvVisibleTerms = Set.empty,
       tcEnvLocalUsesFirst = False,
-      tcEnvLocalBodyExpected = Nothing
+      tcEnvLocalBodyExpected = Nothing,
+      tcEnvMonoLocalBinderTypes = []
     }
 
 -- | The mutable state of the type checker.
@@ -1381,6 +1387,13 @@ withLocalBodyExpected expected = local (\env -> env {tcEnvLocalBodyExpected = ex
 
 localBodyExpected :: TcM (Maybe TcType)
 localBodyExpected = asks tcEnvLocalBodyExpected
+
+-- | Add the types of monomorphic local binders for the scope of their body.
+withMonoLocalBinderTypes :: [TcType] -> TcM a -> TcM a
+withMonoLocalBinderTypes types = local (\env -> env {tcEnvMonoLocalBinderTypes = types <> tcEnvMonoLocalBinderTypes env})
+
+monoLocalBinderTypes :: TcM [TcType]
+monoLocalBinderTypes = asks tcEnvMonoLocalBinderTypes
 
 -- | Register a type family equation. A module can repeat an open family
 -- equation, and GHC accepts the copy because it is compatible with the

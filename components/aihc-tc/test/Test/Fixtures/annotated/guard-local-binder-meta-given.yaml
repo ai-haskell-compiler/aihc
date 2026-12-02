@@ -1,0 +1,35 @@
+extensions: [TypeFamilies, GADTs, KindSignatures, DataKinds]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, GADTs, KindSignatures, DataKinds #-}
+  module Test where
+  data Maybe a = Nothing | Just a
+  data N = Z | S N
+  data BT = BoolT | BVT N | ArrT BT BT
+  type family GV (tp :: BT) where
+    GV 'BoolT = ()
+    GV ('BVT w) = ()
+    GV ('ArrT i b) = GA i b
+  data GA (i :: BT) (b :: BT) = GA (GV b)
+  data TM (tp :: BT) where
+    BoolTM :: TM 'BoolT
+    BVTM :: TM ('BVT w)
+    ArrTM :: TM i -> TM b -> TM ('ArrT i b)
+  fromMaybe :: a -> Maybe a -> a
+  fromMaybe d Nothing = d
+  fromMaybe _ (Just x) = x
+  evalBV :: TM ('BVT w) -> TM ('BVT v) -> Maybe (GA ('BVT w) ('BVT v))
+  evalBV _ _ = Nothing
+  getVal :: TM tp -> GV tp
+  getVal BoolTM = ()
+  getVal BVTM = ()
+  getVal (ArrTM idx elt)
+    | BVTM <- idx,
+      BVTM <- elt =
+        fromMaybe byIndex (evalBV idx elt)
+    | _ <- idx = byIndex
+    where
+      byIndex = GA (getVal elt)
+typechecks: [true]
+status: pass
+reason: A guard with a given equality does not fix a type of a monomorphic local binder. The other guard fixes it, and the given proves the first use.
