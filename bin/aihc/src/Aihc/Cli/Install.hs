@@ -4934,9 +4934,10 @@ removeFileIfPresent path = do
   when exists (removeFile path)
 
 -- | Compile the @c-sources@, the @cxx-sources@, and the Lir units of a
--- package into its @cbits@ directory. A link takes every object there as it
--- is, so the units of the runtime reach a program whether or not a symbol
--- of theirs is referenced before them.
+-- package into its @cbits@ directory. A link takes every object of the
+-- runtime there as it is, so the units of the runtime reach a program
+-- whether or not a symbol of theirs is referenced before them. The archive
+-- of the package also holds the objects.
 --
 -- A C++ source goes through the same driver as C++, with the @cxx-options@
 -- of the package in place of its @cc-options@. As in GHC, the suffix of a

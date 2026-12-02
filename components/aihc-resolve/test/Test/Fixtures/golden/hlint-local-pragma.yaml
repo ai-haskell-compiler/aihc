@@ -1,0 +1,25 @@
+extensions: []
+modules:
+  - |
+    module Main where
+    x :: ()
+    x = y
+      where
+        {-# HLINT ignore "Use id" #-}
+        y = ()
+annotated:
+  - |
+    module Main where
+    x :: ()
+    │    └─ t Builtin ()
+    └─ v Main
+    x = y
+    │   └─ v 0
+    └─ v Main
+      where
+        {-# HLINT ignore "Use id" #-}
+        y = ()
+        │   └─ v Builtin ()
+        └─ v 0
+status: pass
+reason: GHC ignores an HLINT pragma, so the resolver accepts it in a where block without diagnostics

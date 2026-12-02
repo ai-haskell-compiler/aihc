@@ -1,6 +1,6 @@
 annotated:
 - |-
-  {-# LANGUAGE MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, UndecidableInstances #-}
+  {-# LANGUAGE MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, UndecidableInstances, NoMonomorphismRestriction #-}
   module Test where
   data A = A
        │   └─ type: A
@@ -27,7 +27,7 @@ annotated:
 extensions: [MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, UndecidableInstances]
 modules:
 - |
-  {-# LANGUAGE MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, UndecidableInstances #-}
+  {-# LANGUAGE MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, UndecidableInstances, NoMonomorphismRestriction #-}
   module Test where
   data A = A
   sh :: b -> ()

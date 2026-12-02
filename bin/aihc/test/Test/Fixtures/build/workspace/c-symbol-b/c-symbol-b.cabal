@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name: c-symbol-b
+version: 1.0.0
+build-type: Simple
+
+library
+  exposed-modules: CSymbol.B
+  hs-source-dirs: .
+  c-sources: cbits/shared.c
+  build-depends: base
+  default-language: Haskell2010

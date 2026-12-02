@@ -116,6 +116,7 @@ tests =
                 testCase "parses the test command" test_testCommandOptions,
                 testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                 testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
+                testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                 testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                 testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                 testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
@@ -1556,6 +1557,23 @@ test_buildPackageImportSameName getStore =
     assertEqual "same-name stdout" "41\n" stdout
     assertEqual "same-name stderr" "" stderr
 
+-- | Two dependencies can define one C symbol in their @c-sources@, as
+-- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.
+-- The link takes the C objects of a package from its archive, so the
+-- linker takes only one of the two definitions.
+test_buildSharedCSymbol :: IO SeedStore -> Assertion
+test_buildSharedCSymbol getStore =
+  withBuildPackageSandbox getStore "aihc-build-shared-c-symbol" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/shared-c-symbol"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    assertEqual "built executables" [binDirectory </> "shared-c-symbol"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "shared-c-symbol") [] ""
+    assertEqual "shared-c-symbol exit status" ExitSuccess status
+    assertEqual "shared-c-symbol stdout" "14\n" stdout
+    assertEqual "shared-c-symbol stderr" "" stderr
+
 -- | The main module of an executable is the module that its @main-is@
 -- file declares, and the entry calls its function @main@. One main module
 -- has a module header that CPP selects.
@@ -1854,7 +1872,7 @@ test_buildCxxSources getStore = do
     assertEqual "written bundles" [bundles </> "triangle"] bundleOutputs
     bundle <- either assertFailure pure =<< readLinkBundle (linkBundleManifestPath (bundles </> "triangle"))
     assertBool "the bundle asks for the C++ standard library" (any (`elem` ["-lc++", "-lstdc++"]) (linkBundleArguments bundle))
-    assertBool "the bundle lists the C++ object" (any ("cbits_triangle.o" `isSuffixOf`) (linkBundleArguments bundle))
+    assertBool "the bundle lists the archive with the C++ object" (any ("libcxx-sources.a" `isSuffixOf`) (linkBundleArguments bundle))
     let linked = root </> "linked" </> "triangle"
     runLinkExe LinkExeOptions {linkExeBundle = bundles </> "triangle", linkExeOutputFile = linked}
     (linkedStatus, linkedStdout, _) <- readProcessWithExitCode linked [] ""
