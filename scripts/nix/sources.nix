@@ -334,7 +334,7 @@ in rec {
         !isBuildOutput
         && (
           if type == "directory"
-          then keepsDirectory pkgs testPrefixes relPath || (inPackages && builtins.length parts <= 2)
+          then keepsDirectory pkgs testPrefixes relPath || (builtins.length parts <= 2 && keepsDirectory pkgs projectPackagePrefixes relPath)
           else relPath == "cabal.project" || inTests || (inPackages && builtins.length parts == 3 && pkgs.lib.hasSuffix ".cabal" relPath)
         );
     };
