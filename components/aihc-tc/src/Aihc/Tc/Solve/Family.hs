@@ -19,6 +19,7 @@ module Aihc.Tc.Solve.Family
     familyEquations,
     occursOutsideFamilies,
     tyVarOccursOutsideFamilies,
+    familyArgumentMentionsMeta,
   )
 where
 
@@ -235,6 +236,29 @@ tyVarOccursOutsideFamilies = do
       case leaf of
         TcTyVar tyVar' -> tvUnique tyVar == tvUnique tyVar'
         _ -> False
+
+-- | Whether a type has a saturated type family application with a meta
+-- variable in its family arguments. Such an application can reduce when
+-- the meta variable gets its solution.
+familyArgumentMentionsMeta :: TcM (TcType -> Bool)
+familyArgumentMentionsMeta = do
+  state <- lift get
+  let familyArity tyCon =
+        case stateTyCon (tyConKey tyCon) state of
+          Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
+          _ -> Nothing
+      go ty =
+        case ty of
+          TcTyCon tyCon arguments
+            | Just arity <- familyArity tyCon,
+              length arguments >= arity ->
+                any typeMentionsMeta (take arity arguments) || any go (drop arity arguments)
+            | otherwise -> any go arguments
+          TcFunTy argument result -> go argument || go result
+          TcForAllTy _ body -> go body
+          TcAppTy function argument -> go function || go argument
+          _ -> False
+  pure go
 
 -- | Whether a type has a leaf that the test accepts outside every
 -- saturated type family application.

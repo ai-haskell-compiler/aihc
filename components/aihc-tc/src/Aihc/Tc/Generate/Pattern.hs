@@ -1227,6 +1227,7 @@ constructorGiven sp constructorName predicate = do
         ctProvenance = FromCtOrigin origin,
         ctLoc = sp,
         ctBranchGivens = [],
+        ctBranchSkolems = [],
         ctWrittenPred = predicate
       }
 

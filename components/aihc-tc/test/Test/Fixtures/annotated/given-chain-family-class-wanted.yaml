@@ -1,0 +1,28 @@
+extensions: [TypeFamilies, GADTs, DataKinds, KindSignatures]
+modules:
+- |
+  module Test where
+  class Plus a where
+    plus :: a -> a -> a
+  data I = I
+  instance Plus I where
+    plus x _ = x
+  data BT = IntT | RealT
+  data SR = SRInt | SRReal
+  type family Base (sr :: SR) :: BT where
+    Base 'SRInt = 'IntT
+    Base 'SRReal = 'RealT
+  type family GV (tp :: BT) where
+    GV 'IntT = I
+    GV 'RealT = ()
+  data Repr (sr :: SR) where
+    IntR :: Repr 'SRInt
+    RealR :: Repr 'SRReal
+  data App (tp :: BT) where
+    Sum :: Repr sr -> App (Base sr)
+  ev :: App tp -> GV tp -> GV tp
+  ev (Sum IntR) v = plus v v
+  ev _ v = v
+typechecks: [true]
+status: pass
+reason: A given that fixes a variable rewrites another given, and the reduced result rewrites a class wanted.

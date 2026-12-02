@@ -1,0 +1,16 @@
+extensions: [TypeFamilies, GADTs, KindSignatures]
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  type family SymFn (sym :: Type) :: Type -> Type
+  data SomeSymFn sym = forall a . SomeSymFn (SymFn sym a)
+  data ExprSymFn t a = ExprSymFn
+  data SomeExprSymFn t = forall a . SomeExprSymFn (ExprSymFn t a)
+  data Builder t = Builder
+  type instance SymFn (Builder t) = ExprSymFn t
+  conv :: SomeExprSymFn t -> SomeSymFn (Builder t)
+  conv x = (\(SomeExprSymFn f) -> SomeSymFn f) x
+typechecks: [true]
+status: pass
+reason: A wanted with an existential of a lambda pattern can wait for a family argument that the enclosing scope fixes.

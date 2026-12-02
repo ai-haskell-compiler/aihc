@@ -110,6 +110,10 @@ data Ct = Ct
     -- waits for a meta variable of an enclosing scope. The solver of that
     -- scope uses them when the variable gets its solution.
     ctBranchGivens :: ![Ct],
+    -- | The skolems of the pattern branches that a wanted with a skolem
+    -- leaves. The solver of the enclosing scope must not give a meta
+    -- variable of that scope a type that names one of them.
+    ctBranchSkolems :: ![TyVarId],
     -- | The predicate as the constraint was made, before the solver
     -- zonked or rewrote it. A meta variable in it keeps its kind, and the
     -- kind can tell more than its solution does: the solution @(:~~:)
@@ -130,6 +134,7 @@ mkWantedCt p ev orig loc =
       ctProvenance = FromCtOrigin orig,
       ctLoc = loc,
       ctBranchGivens = [],
+      ctBranchSkolems = [],
       ctWrittenPred = p
     }
 
@@ -153,6 +158,7 @@ mkWantedEqCt actual expected ev orig loc =
             },
       ctLoc = loc,
       ctBranchGivens = [],
+      ctBranchSkolems = [],
       ctWrittenPred = EqPred (typeTraceType actual) (typeTraceType expected)
     }
 
