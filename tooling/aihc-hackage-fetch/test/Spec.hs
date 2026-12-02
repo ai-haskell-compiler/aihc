@@ -5,8 +5,13 @@ import Aihc.Hackage.Query
   ( QueryOptions (..),
     QueryVersion (..),
     cabalFileRevision,
+    defaultHackageUrl,
     defaultQueryOptions,
+    getHackageUrl,
     getQueryCacheDir,
+    hackageCabalUrl,
+    hackageUrlVariable,
+    hackageVersionsUrl,
     newHackageQueries,
     parseVersionsJson,
     queryCabalFile,
@@ -30,6 +35,11 @@ main =
     [ testCase "reads the versions Hackage lists for a package" test_readsVersionsJson,
       testCase "reads the revision a cabal file is at" test_readsCabalFileRevision,
       testCase "answers from the cache without the network" test_answersFromCache,
+      -- One case, because both parts change the same environment variable
+      -- and tasty runs cases in parallel.
+      testCase "asks the aihc mirror by default and the base URL that AIHC_HACKAGE_URL sets" $ do
+        test_defaultHackageUrl
+        test_overrideHackageUrl,
       testProperty "Hedgehog options" prop_dummy
     ]
 
@@ -126,6 +136,52 @@ test_answersFromCache =
         let message = show (err :: IOException)
         assertBool message ("the versions of no-such-package" `isInfixOf` message)
         assertBool message ("network is disabled" `isInfixOf` message)
+
+-- Without a configured base URL, the metadata requests must go to the aihc
+-- mirror. A request to a different host, or a path that the mirror does not
+-- serve, gives a 404 or a slow answer for each package of a plan.
+test_defaultHackageUrl :: Assertion
+test_defaultHackageUrl =
+  withHackageUrl Nothing $ do
+    base <- getHackageUrl
+    assertEqual "the default base URL" "https://hackage.aihc.app/hackage" base
+    assertEqual "the default base URL is the exported one" defaultHackageUrl base
+    textVersion <- version "2.1.2"
+    assertEqual
+      "the version list"
+      "https://hackage.aihc.app/hackage/package/text.json"
+      (hackageVersionsUrl base "text")
+    assertEqual
+      "the newest cabal file"
+      "https://hackage.aihc.app/hackage/package/text-2.1.2/text.cabal"
+      (hackageCabalUrl base "text" textVersion Nothing)
+    assertEqual
+      "one cabal file revision"
+      "https://hackage.aihc.app/hackage/package/text-2.1.2/revision/1.cabal"
+      (hackageCabalUrl base "text" textVersion (Just 1))
+    -- An empty value is not a base URL.
+    withHackageUrl (Just "") $ do
+      empty <- getHackageUrl
+      assertEqual "an empty value gives the default" defaultHackageUrl empty
+
+-- The environment variable must replace the base URL. A trailing slash must
+-- not give a double slash in the paths, because the mirror refuses them.
+test_overrideHackageUrl :: Assertion
+test_overrideHackageUrl =
+  withHackageUrl (Just "https://hackage.haskell.org/") $ do
+    base <- getHackageUrl
+    assertEqual "the configured base URL" "https://hackage.haskell.org" base
+    assertEqual
+      "the version list"
+      "https://hackage.haskell.org/package/text.json"
+      (hackageVersionsUrl base "text")
+
+-- | Run with 'hackageUrlVariable' set to a value, or not set.
+withHackageUrl :: Maybe String -> IO a -> IO a
+withHackageUrl value action =
+  bracket (lookupEnv hackageUrlVariable) (maybe (unsetEnv hackageUrlVariable) (setEnv hackageUrlVariable)) $ \_ -> do
+    maybe (unsetEnv hackageUrlVariable) (setEnv hackageUrlVariable) value
+    action
 
 offline :: QueryOptions
 offline = defaultQueryOptions {queryAllowNetwork = False, queryVerbose = False}
