@@ -2,7 +2,7 @@
  "schema": 1,
  "name": "aihc-web-kit",
  "version": "0.3.3-dev",
- "build": "4163f690d64d6f5e",
+ "build": "d90f43a07f5c5191",
  "entry": "aihc.js",
  "worker": "worker.js",
  "compiler": {
@@ -35,21 +35,21 @@
    "bytes": 4408747,
    "sha256": "b477dec39373c1310759276fbbb7b25932c08fc4abc70e4bc7f06f42d27e19b6",
    "group": "compiler",
-   "url": "https://assets.aihc.app/play/helper/4163f690d64d6f5e/aihc-play-component.core.wasm.gz"
+   "url": "https://assets.aihc.app/play/helper/d90f43a07f5c5191/aihc-play-component.core.wasm.gz"
   },
   {
    "path": "aihc-play-component.core2.wasm.gz",
    "bytes": 392,
    "sha256": "fda70fed1ee791bb25068e8974f2ad9f2e06896ac7d683c0df603e37cceb6f48",
    "group": "compiler",
-   "url": "https://assets.aihc.app/play/helper/4163f690d64d6f5e/aihc-play-component.core2.wasm.gz"
+   "url": "https://assets.aihc.app/play/helper/d90f43a07f5c5191/aihc-play-component.core2.wasm.gz"
   },
   {
    "path": "aihc-play-component.core3.wasm.gz",
    "bytes": 270,
    "sha256": "e4f7d01fdcc0a1ba9aab4078c5aeeacaa45a7060ba8b3f2ac26446854a38062b",
    "group": "compiler",
-   "url": "https://assets.aihc.app/play/helper/4163f690d64d6f5e/aihc-play-component.core3.wasm.gz"
+   "url": "https://assets.aihc.app/play/helper/d90f43a07f5c5191/aihc-play-component.core3.wasm.gz"
   },
   {
    "path": "aihc-play-component.js",
@@ -70,7 +70,7 @@
    "bytes": 1103710,
    "sha256": "946ad7126eafb98137c561c26d7fb1db5af3085c7b98b8e89e970cfebb76f5c0",
    "group": "compiler",
-   "url": "https://assets.aihc.app/play/helper/4163f690d64d6f5e/core.bundle.gz"
+   "url": "https://assets.aihc.app/play/helper/d90f43a07f5c5191/core.bundle.gz"
   },
   {
    "path": "engine-core.js",
@@ -95,17 +95,17 @@
   },
   {
    "path": "runtime.pack.gz",
-   "bytes": 13446006,
-   "sha256": "7ad175c704059907bdd367fabe19f69759d501d5f815107d23bac21ad7fb27e7",
+   "bytes": 13445992,
+   "sha256": "1d54149ad1414f7a48c437d34ecd9714408c5c4343ccb4dd80e8e98f87c3412b",
    "group": "linker",
-   "url": "https://assets.aihc.app/play/helper/4163f690d64d6f5e/runtime.pack.gz"
+   "url": "https://assets.aihc.app/play/helper/d90f43a07f5c5191/runtime.pack.gz"
   },
   {
    "path": "th-image.wasm.gz",
    "bytes": 5176105,
    "sha256": "58b21c6403d0c6a9452830bf50679fff3a53af7418bc3d7cf205a84c0997db3b",
    "group": "splices",
-   "url": "https://assets.aihc.app/play/helper/4163f690d64d6f5e/th-image.wasm.gz"
+   "url": "https://assets.aihc.app/play/helper/d90f43a07f5c5191/th-image.wasm.gz"
   },
   {
    "path": "tools/jco-LICENSE",
