@@ -12,11 +12,13 @@ where
 import Data.Data (Data (..), mkNoRepType)
 import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import GHC.Classes (Eq (..), Ord (..))
+import GHC.Enum (Bounded (..))
 import GHC.Err (errorWithoutStackTrace)
-import GHC.Internal.Base (id, (.))
+import GHC.Internal.Base (id, otherwise, (.))
 import GHC.Internal.Num (Num (..))
 import GHC.IsList (IsList (..))
-import GHC.Prim (ByteArray#, Int#, MutableByteArray#, compareByteArrays#, copyByteArray#, indexWord8Array#, newByteArray#, quotInt#, remInt#, sizeofByteArray#, unsafeFreezeByteArray#, word2Int#, word8ToWord#, writeWord8Array#, (+#), (-#), (<#), (==#))
+import GHC.Prim (ByteArray#, Int#, MutableByteArray#, compareByteArrays#, copyByteArray#, indexWord8Array#, newByteArray#, quotInt#, remInt#, sizeofByteArray#, unsafeFreezeByteArray#, word2Int#, word8ToWord#, writeWord8Array#, (*#), (+#), (-#), (<#), (==#))
+import GHC.Real (Integral (..))
 import GHC.ST (ST (..), runST)
 import GHC.Show (Show (..), ShowS, intToDigit, showChar, showString)
 import GHC.Types (Bool (..), Int (..), Ordering (..), isTrue#)
@@ -39,20 +41,39 @@ data MutableByteArray s = MutableByteArray (MutableByteArray# s)
 sizeofByteArray :: ByteArray -> Int
 sizeofByteArray (ByteArray bytes#) = I# (sizeofByteArray# bytes#)
 
--- | Compare two byte arrays lexicographically by their bytes. A shorter
--- prefix is less than the longer array.
+-- | Compare two byte arrays as @base@ does. The order is not
+-- lexicographic: a shorter array is less than a longer array. Only arrays
+-- of the same length are compared by their bytes.
 compareByteArrays :: ByteArray -> ByteArray -> Ordering
 compareByteArrays left@(ByteArray left#) right@(ByteArray right#) =
   case (sizeofByteArray left, sizeofByteArray right) of
-    (I# leftLength#, I# rightLength#) ->
-      let common# = if isTrue# (leftLength# <# rightLength#) then leftLength# else rightLength#
-          result# = compareByteArrays# left# 0# right# 0# common#
-       in if isTrue# (result# <# 0#)
-            then LT
-            else
-              if isTrue# (result# ==# 0#)
-                then compare (I# leftLength#) (I# rightLength#)
-                else GT
+    (I# leftLength#, I# rightLength#)
+      | isTrue# (leftLength# ==# rightLength#) ->
+          let result# = compareByteArrays# left# 0# right# 0# leftLength#
+           in if isTrue# (result# <# 0#)
+                then LT
+                else if isTrue# (result# ==# 0#) then EQ else GT
+      | otherwise -> compare (I# leftLength#) (I# rightLength#)
+
+-- | Repeat the bytes of an array a positive number of times.
+replicateByteArray :: Int -> ByteArray -> ByteArray
+replicateByteArray (I# count#) (ByteArray src#) =
+  case sizeofByteArray# src# of
+    len# ->
+      runST
+        ( ST
+            ( \s0 ->
+                case newByteArray# (count# *# len#) s0 of
+                  (# s1, marr# #) ->
+                    let copy i# s =
+                          if isTrue# (i# <# count#)
+                            then copy (i# +# 1#) (copyByteArray# src# 0# marr# (i# *# len#) len# s)
+                            else s
+                     in case copy 0# s1 of
+                          s2 -> case unsafeFreezeByteArray# marr# s2 of
+                            (# s3, arr# #) -> (# s3, ByteArray arr# #)
+            )
+        )
 
 -- | Concatenate byte arrays by copying each one into a fresh array.
 concatByteArrays :: [ByteArray] -> ByteArray
@@ -79,6 +100,14 @@ concatByteArrays arrays =
 
 instance Semigroup ByteArray where
   left <> right = concatByteArrays [left, right]
+
+  -- As in @base@, a multiplier less than 1 gives the empty array.
+  stimes count bytes
+    | total < 1 = concatByteArrays []
+    | total <= toInteger (maxBound :: Int) = replicateByteArray (fromInteger total) bytes
+    | otherwise = errorWithoutStackTrace "Data.Array.Byte#stimes: Integral overflow"
+    where
+      total = toInteger count
 
 instance Monoid ByteArray where
   mempty = concatByteArrays []
