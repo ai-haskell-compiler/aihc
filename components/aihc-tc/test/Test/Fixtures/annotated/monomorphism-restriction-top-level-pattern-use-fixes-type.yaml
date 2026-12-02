@@ -1,0 +1,16 @@
+extensions: []
+modules:
+- |
+  module Test where
+  class C a where
+    make :: a
+  instance C () where
+    make = ()
+  (pick, value) = (\x -> x, make)
+  fixed :: ()
+  fixed = pick value
+typechecks: [true]
+status: pass
+reason: A top-level pattern binding does not abstract over the class
+  constraint of value. The constraint waits for the end of the module, and
+  the use in fixed gives value the type ().

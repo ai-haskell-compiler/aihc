@@ -23,11 +23,11 @@ import Aihc.Haddock.Model
 import Aihc.Haddock.Resolve (resolveDocumentation)
 import Aihc.PackagePlan (dependencyVersionsFromManifests, packageSpecFromSource)
 import Aihc.PackagePlan.Diagnostic (renderHumanDiagnostic)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), parseInterfaceFile)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceFile)
 import Aihc.Parser.Syntax (moduleName)
 import Aihc.Resolve (ModuleUnit (..), Package (..), PackageId (..))
 import Data.ByteString qualified as BS
-import Data.Maybe (fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.FilePath (dropExtension, makeRelative, normalise, splitDirectories)
@@ -71,7 +71,10 @@ loadPackageDoc headerDir root dependencies = do
       versions = dependencyVersionsFromManifests [(packageDocName dep, packageDocVersion dep) | dep <- dependencies]
       package = Package (T.pack (pkgName spec)) (PackageId (T.pack (pkgName spec <> "-" <> pkgVersion spec)))
   parsed <- mapM (parseInterfaceFile headerDir root versions) files
-  let modules = resolveDocumentation package dependencies [(ModuleUnit package (parsedFileExtensions file) (parsedFileModule file), buildParsedModule root exposed file) | file <- parsed]
+  bootFiles <- catMaybes <$> mapM bootFileInfo files
+  boots <- mapM (parseInterfaceFile headerDir root versions) bootFiles
+  let bootUnits = [ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) | file <- boots]
+      modules = resolveDocumentation package dependencies bootUnits [(ModuleUnit package (parsedFileExtensions file) (parsedFileModule file), buildParsedModule root exposed file) | file <- parsed]
   pure
     PackageDoc
       { packageDocFormatVersion = docModelFormatVersion,

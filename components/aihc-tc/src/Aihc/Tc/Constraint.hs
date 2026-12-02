@@ -114,6 +114,9 @@ data Ct = Ct
     -- leaves. The solver of the enclosing scope must not give a meta
     -- variable of that scope a type that names one of them.
     ctBranchSkolems :: ![TyVarId],
+    -- | The meta variables of the enclosing scope that must not get one of
+    -- the 'ctBranchSkolems'.
+    ctBranchOuterMetas :: ![Unique],
     -- | The predicate as the constraint was made, before the solver
     -- zonked or rewrote it. A meta variable in it keeps its kind, and the
     -- kind can tell more than its solution does: the solution @(:~~:)
@@ -135,6 +138,7 @@ mkWantedCt p ev orig loc =
       ctLoc = loc,
       ctBranchGivens = [],
       ctBranchSkolems = [],
+      ctBranchOuterMetas = [],
       ctWrittenPred = p
     }
 
@@ -159,6 +163,7 @@ mkWantedEqCt actual expected ev orig loc =
       ctLoc = loc,
       ctBranchGivens = [],
       ctBranchSkolems = [],
+      ctBranchOuterMetas = [],
       ctWrittenPred = EqPred (typeTraceType actual) (typeTraceType expected)
     }
 

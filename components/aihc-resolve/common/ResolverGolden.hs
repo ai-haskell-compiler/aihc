@@ -43,7 +43,7 @@ import Aihc.Resolve
     Resolved (..),
     ResolvedModule (..),
     displayIdentifier,
-    prepareUnit,
+    prepareUnitWithBoots,
     preparedBuiltins,
     resolvePreparedUnit,
     resolvedModules,
@@ -89,6 +89,9 @@ data ResolverCase = ResolverCase
     casePath :: !FilePath,
     caseExtensions :: ![Extension],
     caseModules :: ![(Package, Text)],
+    -- | The @.hs-boot@ files of the modules, in the unnamed package. A
+    -- SOURCE import sees them.
+    caseBoots :: ![Text],
     caseAnnotated :: ![String],
     caseStatus :: !ExpectedStatus,
     caseReason :: !String
@@ -120,7 +123,7 @@ parseResolverCaseText path source = do
     case Y.decodeEither' (encodeUtf8 source) of
       Left err -> Left ("Invalid YAML fixture " <> path <> ": " <> Y.prettyPrintParseException err)
       Right parsed -> Right parsed
-  (extNames, modules, annotatedTexts, statusText, reasonText) <- parseYamlFixture path value
+  (extNames, modules, boots, annotatedTexts, statusText, reasonText) <- parseYamlFixture path value
   exts <- validateExtensions path extNames
   status <- parseStatus path statusText
   reason <- validateReason path status (T.unpack reasonText)
@@ -134,21 +137,23 @@ parseResolverCaseText path source = do
         casePath = relPath,
         caseExtensions = exts,
         caseModules = modules,
+        caseBoots = boots,
         caseAnnotated = annotated,
         caseStatus = status,
         caseReason = reason
       }
 
-parseYamlFixture :: FilePath -> Y.Value -> Either String ([Text], [(Package, Text)], [Text], Text, Text)
+parseYamlFixture :: FilePath -> Y.Value -> Either String ([Text], [(Package, Text)], [Text], [Text], Text, Text)
 parseYamlFixture path value =
   case parseEither
     ( withObject "resolver fixture" $ \obj -> do
         exts <- obj .: "extensions"
         modules <- obj .: "modules" >>= parseModules
+        boots <- obj .:? "boots" .!= []
         annotatedTexts <- obj .: "annotated" >>= parseAnnotatedList
         statusText <- obj .: "status"
         reasonText <- obj .:? "reason" .!= ""
-        pure (exts, modules, annotatedTexts, statusText, reasonText)
+        pure (exts, modules, boots, annotatedTexts, statusText, reasonText)
     )
     value of
     Left err -> Left ("Invalid resolver fixture schema in " <> path <> ": " <> err)
@@ -185,11 +190,13 @@ evaluateResolverCase meta =
         ]
       supportModuleCount = length supportModules
       parsedModules = map (traverse parseOne) (supportModules <> caseModules meta)
-   in case sequence parsedModules of
+      parsedBoots = map parseOne (caseBoots meta)
+   in case (,) <$> sequence parsedModules <*> sequence parsedBoots of
         Left errMsg -> (OutcomeFail, "parse error: " <> errMsg)
-        Right parsed ->
+        Right (parsed, bootAsts) ->
           let modules = [ModuleUnit package (fixtureExtensions fixtureLanguageEdition ast) ast | (package, ast) <- parsed]
-              prepared = prepareUnit mempty modules
+              boots = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition ast) ast | ast <- bootAsts]
+              prepared = prepareUnitWithBoots mempty boots modules
               builtinScope = preparedBuiltins unnamedPackage builtinModuleNames prepared
               resolved = either failureModules resolvedModules (resolvePreparedUnit builtinScope prepared)
               fixtureModules = drop supportModuleCount resolved

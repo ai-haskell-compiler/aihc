@@ -10,8 +10,9 @@
 #   revisions. The output is the part of the aihc cache that holds them.
 # * The dependency store: compile the core and Hackage libraries in the
 #   test locks. Changes to local Haskell sources do not change this store.
-# * The test suites: `aihc test PACKAGE --locked --offline` for each
-#   package, with a writable copy of the store and the Hackage cache.
+# * The test suites: one derivation for each package. Each derivation runs
+#   `aihc test PACKAGE --locked --offline` with a writable copy of the store
+#   and the Hackage cache.
 #
 # The aihc.lock file of each package gives its plan for each platform. After
 # a change to a lock, set the hash of each system to the empty string,
@@ -226,25 +227,31 @@
     entries = builtins.filter (entry: entry.source == "local") lock.platforms.${platform.lockPlatform};
   in
     map (entry: projectPackageDirectory entry.name) entries;
-  testDirectories = pkgs.lib.unique (
-    map (package: package.directory) testedPackages
-    ++ pkgs.lib.concatMap localDirectories testedPackages
-  );
+  testDirectories = package: pkgs.lib.unique ([package.directory] ++ localDirectories package);
 
-  testSuites = buildWithRelease "aihc-test-suites" ''
-    cp -R --no-preserve=mode ${testSource testDirectories} "$TMPDIR/source"
-    cp -R --no-preserve=mode ${dependencyStore} "$TMPDIR/store"
-    cd "$TMPDIR/source"
-    ${pkgs.lib.concatMapStrings (package: ''
-        echo "Testing ${package.name}"
-        ${package.setup or ""}
-        time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \
-          --test-option=--hide-successes --test-option=--hide-progress \
-          --test-option=--num-threads --test-option=4
-      '')
-      testedPackages}
-    touch "$out"
-  '';
+  # Each package has its own derivation. Nix runs these derivations at the
+  # same time. Each derivation gets only the sources of its package and of
+  # the project packages in its lock. Thus a change to one package runs only
+  # the test suites that use it.
+  testSuite = package:
+    buildWithRelease "aihc-test-suite-${package.name}" ''
+      cp -R --no-preserve=mode ${testSource (testDirectories package)} "$TMPDIR/source"
+      cp -R --no-preserve=mode ${dependencyStore} "$TMPDIR/store"
+      cd "$TMPDIR/source"
+      echo "Testing ${package.name}"
+      ${package.setup or ""}
+      time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \
+        --test-option=--hide-successes --test-option=--hide-progress \
+        --test-option=--num-threads --test-option=4
+      touch "$out"
+    '';
+
+  testSuites = pkgs.linkFarm "aihc-test-suites" (map (package: {
+      inherit (package) name;
+      path = testSuite package;
+    })
+    testedPackages);
+
   stage1Dependencies = buildWithRelease "aihc-stage1-dependencies" ''
     mkdir -p "$out" "$TMPDIR/dependencies"
     cd "$TMPDIR/dependencies"

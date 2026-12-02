@@ -1,0 +1,34 @@
+extensions: []
+modules:
+- |
+  module A where
+  a = 'a'
+- |
+  module B where
+  b = 'b'
+- |
+  module M where
+  import {-# SOURCE #-} A
+  import {-# SOURCE #-} B
+boots:
+- |
+  module B where
+  b :: Char
+  c :: Char
+annotated:
+- |-
+  module A where
+  a = 'a'
+  └─ v A
+- |-
+  module B where
+  b = 'b'
+  └─ v B
+- |-
+  module M where
+  import {-# SOURCE #-} A
+  └─ m Error has no boot file for a SOURCE import
+  import {-# SOURCE #-} B
+  └─ v Error c is exported by the boot file of B, but not by the module
+status: pass
+reason: A SOURCE import of a module without a boot file is an error. A boot file that declares a name that its module does not declare is an error.

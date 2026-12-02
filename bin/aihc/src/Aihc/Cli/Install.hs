@@ -50,6 +50,7 @@ module Aihc.Cli.Install
     -- own. An install interleaves them per unit in one task graph.
     InstanceProvider,
     PackageInputs (..),
+    SourceBoot (..),
     SourceModule (..),
     SourceUnit (..),
     UnitId (..),
@@ -71,6 +72,7 @@ module Aihc.Cli.Install
     sourceDependencyNames,
     sourceModuleUnits,
     takePackageModuleUnits,
+    takeUnitBootUnits,
     typeLiteralKindTyCons,
     typeLiteralSupportTerms,
     unitLabel,
@@ -201,7 +203,7 @@ import Aihc.PackagePlan.Project
     selectProject,
     withProject,
   )
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), moduleDepsDigest, parseInterfaceBytes)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     ImportDecl (..),
@@ -237,8 +239,8 @@ import Aihc.Resolve
     moduleExportsWithOrigins,
     moduleTopLevelName,
     modulesInPackage,
-    prepareUnit,
     prepareUnitWithAliases,
+    prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
     resolvedModules,
@@ -304,7 +306,7 @@ import Data.Char (isDigit, isSpace, toLower)
 import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (intercalate, isPrefixOf, isSuffixOf, nub, partition, sortOn)
+import Data.List (intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
@@ -367,12 +369,41 @@ data SourceModule = SourceModule
     sourceModuleDirectory :: !FilePath,
     -- | The package qualifier and name of each import.
     sourceModuleImports :: ![(Maybe Text, Text)],
+    -- | The names of the modules that the module imports with a SOURCE
+    -- pragma.
+    sourceModuleSourceImports :: ![Text],
+    -- | The @.hs-boot@ file of the module, if it has one.
+    sourceModuleBoot :: !(Maybe SourceBoot),
+    -- | The boot files of the modules of the package that the module
+    -- imports with a SOURCE pragma. 'attachImportedBoots' sets them when
+    -- it sees all the modules of the package.
+    sourceModuleImportedBoots :: ![SourceBoot],
     sourceModuleExtensions :: ![Extension],
+    -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
     -- | The request that runs the splices of the module, with no imports,
     -- pragmas, or splices yet. The resolve task of the unit adds them and
     -- runs the splices. A module with no splice to run has 'Nothing'.
     sourceModuleSpliceRequest :: !(Maybe SpliceRequest)
+  }
+
+-- | The @.hs-boot@ file of a module. A module that imports the module with
+-- a SOURCE pragma sees only the names and the fixities of the boot file.
+-- The unit of that module calculates the scope of the boot file, thus the
+-- unit depends on the imports and on the bytes of the boot file.
+data SourceBoot = SourceBoot
+  { -- | The name of the real module of the boot file.
+    sourceBootModuleName :: !Text,
+    -- | The name of the boot file in spans, relative to the package root.
+    sourceBootFileName :: !FilePath,
+    -- | A digest of everything the parse of the boot file depended on.
+    sourceBootHash :: !Text,
+    -- | The package qualifier and name of each import of the boot file,
+    -- and the implicit Prelude import.
+    sourceBootImports :: ![(Maybe Text, Text)],
+    sourceBootExtensions :: ![Extension],
+    -- | Parse the boot file again.
+    sourceBootLoad :: !(IO Module)
   }
 
 data InstalledPackage = InstalledPackage
@@ -465,7 +496,8 @@ instance NFData FcModule where
 data TypeInput
   = TypeInputResolved ResolvedUnit
   | TypeInputUnresolved ResolveFailure
-  | TypeInputParsed [ModuleUnit]
+  | -- | The boot files that the unit imports, and the modules of the unit.
+    TypeInputParsed [ModuleUnit] [ModuleUnit]
 
 -- | The System FC of a unit, as the backend task takes it from the
 -- type-check task. The Haskell AST is gone by the time this exists.
@@ -3013,6 +3045,7 @@ parseSource headerDir root versions fileInfo = do
   let name = fromMaybe "Main" (moduleName modu)
       imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]
   let load = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
+  boot <- bootFileInfo fileInfo >>= traverse (parseBoot headerDir root versions name)
   -- Built here rather than returned as a thunk: the strict fields below
   -- are what the phases after this one read instead of the parse tree,
   -- and they only run when the record is built. Left to 'pure', the
@@ -3029,11 +3062,74 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleName = name,
           sourceModuleDirectory = moduleNameDirectory name,
           sourceModuleImports = imports,
+          sourceModuleSourceImports = [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)],
+          sourceModuleBoot = fst <$> boot,
+          sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
-          sourceModuleParseDiagnostics = parseDiagnostics,
+          sourceModuleParseDiagnostics = parseDiagnostics <> foldMap snd boot,
           sourceModuleSpliceRequest = Nothing
         }
   pure (source, modu)
+
+-- | Parse the boot file of a module: the boot file record and the parse
+-- diagnostics of the boot file. The last argument is the name of the
+-- module.
+parseBoot :: FilePath -> FilePath -> DependencyVersions -> Text -> HackageCabal.FileInfo -> IO (SourceBoot, [Diagnostic])
+parseBoot headerDir root versions name fileInfo = do
+  bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
+  ParsedInterfaceFile
+    { parsedFileModule = modu,
+      parsedFileParseDiagnostics = parseDiagnostics,
+      parsedFileCppDiagnostics = cppDiagnostics,
+      parsedFileExtensions = extensions,
+      parsedFileDeps = deps
+    } <-
+    parseInterfaceBytes headerDir root versions fileInfo bytes
+  let (cppWarnings, cppErrors) = partition isCppWarning cppDiagnostics
+  mapM_ (hPutStrLn stderr . renderHumanDiagnostic) cppWarnings
+  unless (null cppErrors) $
+    ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
+  let imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]
+      implicitPrelude = [(Nothing, "Prelude") | ImplicitPrelude `elem` extensions]
+  boot <-
+    evaluate
+      SourceBoot
+        { sourceBootModuleName = name,
+          sourceBootFileName = HackageCabal.fileInfoName fileInfo,
+          sourceBootHash = moduleDepsDigest deps,
+          sourceBootImports = imports <> implicitPrelude,
+          sourceBootExtensions = extensions,
+          sourceBootLoad = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
+        }
+  pure (boot, parseDiagnostics)
+
+-- | Give each module the boot files of the modules of the package that it
+-- imports with a SOURCE pragma. A SOURCE import of a module without a boot
+-- file gets no boot file here, and the resolver reports it.
+attachImportedBoots :: [SourceModule] -> [SourceModule]
+attachImportedBoots sources = map attach sources
+  where
+    boots = Map.fromList [(sourceModuleName source, boot) | source <- sources, Just boot <- [sourceModuleBoot source]]
+    attach source = source {sourceModuleImportedBoots = mapMaybe (`Map.lookup` boots) (nub (sourceModuleSourceImports source))}
+
+-- | The boot files that the modules of a unit import with a SOURCE pragma,
+-- as module units for the resolver.
+takeUnitBootUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
+takeUnitBootUnits package sources =
+  forM (unitBoots sources) $ \boot ->
+    ModuleUnit package (sourceBootExtensions boot) <$> sourceBootLoad boot
+
+-- | The boot files that the modules of a unit import with a SOURCE pragma,
+-- each one time.
+unitBoots :: [SourceModule] -> [SourceBoot]
+unitBoots = nubBy (\left right -> sourceBootModuleName left == sourceBootModuleName right) . concatMap sourceModuleImportedBoots
+
+-- | The stamp inputs of the source files of a unit: the modules, and the
+-- boot files that the modules import.
+unitSourceHashes :: [SourceModule] -> [(Text, Text)]
+unitSourceHashes sources =
+  [("source:" <> T.pack (sourceModuleFileName source), sourceModuleHash source) | source <- sources]
+    <> [("boot:" <> T.pack (sourceBootFileName boot), sourceBootHash boot) | boot <- unitBoots sources]
 
 -- | The units of the modules of a package. The argument is the name of
 -- the package.
@@ -3041,8 +3137,9 @@ sourceModuleUnits :: Text -> [SourceModule] -> [SourceUnit]
 sourceModuleUnits ownName = sourceModuleUnitsWithReexports ownName Map.empty
 
 sourceModuleUnitsWithReexports :: Text -> Map.Map Text Text -> [SourceModule] -> [SourceUnit]
-sourceModuleUnitsWithReexports ownName reexports sources = zipWith makeUnit [0 ..] orderedComponents
+sourceModuleUnitsWithReexports ownName reexports parsedSources = zipWith makeUnit [0 ..] orderedComponents
   where
+    sources = attachImportedBoots parsedSources
     node source = (source, sourceName source, moduleDependencies source)
     moduleDependencies source =
       nub (filter (/= sourceName source) wiredTypeModules <> map (\name -> Map.findWithDefault name name reexports) (sourceLocalDependencyNames ownName source))
@@ -3276,11 +3373,14 @@ takePackageModuleUnits package sources = do
 sourceDependencyNames :: SourceModule -> [Text]
 sourceDependencyNames = map snd . sourceDependencies
 
--- | The imports of a module with their package qualifiers, and the
--- implicit Prelude import.
+-- | The imports of a module with their package qualifiers, the imports of
+-- the boot files that it imports with a SOURCE pragma, and the implicit
+-- Prelude import. The unit of the module calculates the scopes of these
+-- boot files, thus it needs the modules that they import.
 sourceDependencies :: SourceModule -> [(Maybe Text, Text)]
 sourceDependencies source =
   sourceModuleImports source
+    <> concatMap sourceBootImports (sourceModuleImportedBoots source)
     <> [(Nothing, "Prelude") | moduleUsesImplicitPrelude source]
 
 -- | The names of the imports of a module that can name a module of the
@@ -3328,10 +3428,10 @@ localReexportFacts context facts =
 
 -- | Prepare a unit of the package against the exports that it can see. The
 -- local reexports of the package are aliases of its modules.
-prepareInstallUnit :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> PreparedUnit
-prepareInstallUnit context available modules
-  | Map.null (taskLocalReexports context) = prepareUnit available modules
-  | otherwise = prepareUnitWithAliases (localReexportExports context) available modules
+prepareInstallUnit :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
+prepareInstallUnit context available boots modules
+  | Map.null (taskLocalReexports context) = prepareUnitWithBoots available boots modules
+  | otherwise = prepareUnitWithAliases (localReexportExports context) available boots modules
 
 -- | The builtins of a prepared unit of the package.
 installBuiltins :: PackageTaskContext -> PreparedUnit -> Builtins
@@ -3352,7 +3452,7 @@ runResolveUnit context runtimes runtime = do
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResults ++ [dependencyScopeHashes]))
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
-      sourceHashes = [("source:" <> T.pack (sourceModuleFileName source), sourceModuleHash source) | source <- sources]
+      sourceHashes = unitSourceHashes sources
       inputs = sortOn fst (sourceHashes <> scopeInputs <> [("options:reexports", T.pack (show (taskLocalReexports context)))])
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       stampPath = storePath </> unitResolveStampPath unit
@@ -3360,7 +3460,8 @@ runResolveUnit context runtimes runtime = do
       dependenciesSucceeded = all resolveUnitSuccess dependencyResults && all (resolvedModuleSuccess . snd) externalResolved
   -- This task owns the parse trees from here: they leave with the type
   -- input, and nothing else holds them.
-  packageModules <- takePackageModuleUnits resolvePackage sources >>= expandUnitSplices context runtimes unit availableExports sources
+  bootUnits <- takeUnitBootUnits resolvePackage sources
+  packageModules <- takePackageModuleUnits resolvePackage sources >>= expandUnitSplices context runtimes unit availableExports bootUnits sources
   reused <-
     if parseSuccess && dependenciesSucceeded
       then reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
@@ -3375,10 +3476,10 @@ runResolveUnit context runtimes runtime = do
               resolveUnitErrors = [],
               resolveUnitSuccess = True
             },
-          TypeInputParsed packageModules
+          TypeInputParsed bootUnits packageModules
         )
     Nothing -> do
-      let prepared = prepareInstallUnit context availableExports packageModules
+      let prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
           outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
           errors = either failureErrors (const []) outcome
@@ -3418,8 +3519,8 @@ runResolveUnit context runtimes runtime = do
 -- their own, only when a splice asks for the facts of a name of the
 -- module. The facts of the other modules come from the type facts of the
 -- units below.
-expandUnitSplices :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> SourceUnit -> ModuleExports -> [SourceModule] -> [ModuleUnit] -> IO [ModuleUnit]
-expandUnitSplices context runtimes unit availableExports sources modules =
+expandUnitSplices :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> SourceUnit -> ModuleExports -> [ModuleUnit] -> [SourceModule] -> [ModuleUnit] -> IO [ModuleUnit]
+expandUnitSplices context runtimes unit availableExports bootUnits sources modules =
   case compileSplices config of
     Just run | any (isJust . sourceModuleSpliceRequest) sources -> do
       importedTypes <- unitImportedTypes context runtimes unit
@@ -3529,7 +3630,7 @@ expandUnitSplices context runtimes unit availableExports sources modules =
               -- different module comes from the exports of that module.
               fixities prefix global
                 | globalNamePackage global == ownPackage && globalNameModule global == sourceModuleName source =
-                    let prefixExports = preparedOwnExports (prepareInstallUnit context availableExports [prefixModuleUnit moduleUnit bound prefix])
+                    let prefixExports = preparedOwnExports (prepareInstallUnit context availableExports bootUnits [prefixModuleUnit moduleUnit bound prefix])
                      in Just (lookupModuleExport (ModuleKey resolvePackage (sourceModuleName source)) prefixExports >>= (`exportedFixity` global))
                 | otherwise =
                     case [ key
@@ -3572,7 +3673,7 @@ expandUnitSplices context runtimes unit availableExports sources modules =
       moduleUnit {moduleUnitAst = modu {Syntax.moduleHead = fmap (\header -> header {Syntax.moduleHeadExports = Nothing}) (Syntax.moduleHead modu), Syntax.moduleDecls = prefix}}
     checkPrefix importedTypes moduleUnit modu prefix =
       let prefixUnit = prefixModuleUnit moduleUnit modu prefix
-          prepared = prepareInstallUnit context availableExports [prefixUnit]
+          prepared = prepareInstallUnit context availableExports bootUnits [prefixUnit]
        in case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))
             Right resolved ->
@@ -3661,7 +3762,7 @@ typeInputExactNames typeInput =
   case typeInput of
     TypeInputResolved resolved -> concatMap (resolvedExactNames . resolvedModuleSyntax) (resolvedModules resolved)
     TypeInputUnresolved failure -> concatMap (resolvedExactNames . resolvedModuleSyntax) (failureModules failure)
-    TypeInputParsed modules -> concatMap (parsedExactNames . moduleUnitAst) modules
+    TypeInputParsed _ modules -> concatMap (parsedExactNames . moduleUnitAst) modules
 
 -- | The names that the exact marks of a parsed syntax tree give, in
 -- source order.
@@ -3783,7 +3884,7 @@ runTypeUnit context runtimes runtime = do
       availableTypeHashes = localReexportFacts context (byModuleUnions (map typeUnitHashes dependencyResults ++ [dependencyTypeHashes]))
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResolveResults) <> dependencyExports)
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResolveResults ++ [dependencyScopeHashes]))
-      sourceHashes = [("source:" <> T.pack (sourceModuleFileName source), sourceModuleHash source) | source <- sources]
+      sourceHashes = unitSourceHashes sources
       scopeInputs = dependencyInputs "scope:" resolvePackage unitNames dependencies availableScopeHashes
       typeInputs = dependencyInputs "type:" resolvePackage unitNames dependencies availableTypeHashes
       -- The instances a unit sees come from every unit below it and from
@@ -3856,8 +3957,8 @@ runTypeUnit context runtimes runtime = do
               case typeInput of
                 TypeInputResolved result -> Right result
                 TypeInputUnresolved failure -> Left failure
-                TypeInputParsed packageModules ->
-                  let prepared = prepareInstallUnit context availableExports packageModules
+                TypeInputParsed bootUnits packageModules ->
+                  let prepared = prepareInstallUnit context availableExports bootUnits packageModules
                    in -- The unit resolved when its artifacts were written, and the
                       -- same inputs resolve the same way.
                       resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
@@ -4833,9 +4934,10 @@ removeFileIfPresent path = do
   when exists (removeFile path)
 
 -- | Compile the @c-sources@, the @cxx-sources@, and the Lir units of a
--- package into its @cbits@ directory. A link takes every object there as it
--- is, so the units of the runtime reach a program whether or not a symbol
--- of theirs is referenced before them.
+-- package into its @cbits@ directory. A link takes every object of the
+-- runtime there as it is, so the units of the runtime reach a program
+-- whether or not a symbol of theirs is referenced before them. The archive
+-- of the package also holds the objects.
 --
 -- A C++ source goes through the same driver as C++, with the @cxx-options@
 -- of the package in place of its @cc-options@. As in GHC, the suffix of a

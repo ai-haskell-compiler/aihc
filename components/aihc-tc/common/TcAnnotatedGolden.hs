@@ -37,7 +37,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig)
-import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, modulesInPackage, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
+import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, modulesInPackage, prepareUnit, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -96,6 +96,8 @@ data TcAnnotatedCase = TcAnnotatedCase
     casePath :: !FilePath,
     caseExtensions :: ![Extension],
     caseModules :: ![Text],
+    -- | The @.hs-boot@ files of the modules. A SOURCE import sees them.
+    caseBoots :: ![Text],
     caseTypechecks :: !(Maybe [Bool]),
     caseAnnotated :: !(Maybe [String]),
     casePrimitiveTerms :: !(Map Text (Text, Text, Text)),
@@ -195,11 +197,12 @@ loadTcAnnotatedCase path = do
 
 parseTcAnnotatedFixture :: FilePath -> Y.Value -> Either String TcAnnotatedCase
 parseTcAnnotatedFixture path value = do
-  (extNames, modules, annotatedTexts, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, statusText, reasonText) <-
+  (extNames, modules, boots, annotatedTexts, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, statusText, reasonText) <-
     parseEither
       ( withObject "tc annotated fixture" $ \obj -> do
           exts <- obj .: "extensions"
           mods <- obj .: "modules" >>= parseModules
+          boots <- obj .:? "boots" .!= []
           annotated <- obj .:? "annotated" >>= traverse parseAnnotatedList
           typechecks <- obj .:? "typechecks"
           case typechecks of
@@ -212,7 +215,7 @@ parseTcAnnotatedFixture path value = do
           restrictedPrimitiveTerms <- obj .:? "restricted-primitive-terms"
           status <- obj .: "status"
           reason <- obj .:? "reason" .!= ""
-          pure (exts, mods, annotated, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, status, reason)
+          pure (exts, mods, boots, annotated, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, status, reason)
       )
       value
   exts <- validateExtensions path extNames
@@ -228,6 +231,7 @@ parseTcAnnotatedFixture path value = do
         casePath = relPath,
         caseExtensions = exts,
         caseModules = modules,
+        caseBoots = boots,
         caseAnnotated = annotated,
         caseTypechecks = typechecks,
         caseDependencies = dependencies,
@@ -322,15 +326,16 @@ checkTcAnnotatedCase tc = snd <$> resolveAndCheckTcAnnotatedCase tc
 resolveAndCheckTcAnnotatedCase :: TcAnnotatedCase -> Either String ([ResolvedModule], [TcSyntax.Module])
 resolveAndCheckTcAnnotatedCase tc =
   let parsedModules = map parseOne (caseModules tc)
-   in case sequence parsedModules of
+      parsedBoots = map parseOne (caseBoots tc)
+   in case (,) <$> sequence parsedModules <*> sequence parsedBoots of
         Left errMsg -> Left ("parse error: " <> errMsg)
-        Right modules ->
+        Right (modules, boots) ->
           let support
                 | Just "GHC.Prim.Show" `notElem` map moduleName modules,
                   any (any ((== "GHC.Prim.Show") . importDeclModule) . moduleImports) modules =
                     primitiveShowSupport
                 | otherwise = primitiveSupport
-              prepared = prepareUnit (supportScopes support) (fixtureUnits modules)
+              prepared = prepareUnitWithBoots (supportScopes support) (fixtureUnits boots) (fixtureUnits modules)
            in case resolvePreparedUnit (fixtureBuiltinScope prepared) prepared of
                 Right resolvedUnit ->
                   (,) (resolvedModules resolvedUnit) <$> typecheckModuleGraph (fixtureTcConfig tc) (supportTcInterface support) resolvedUnit

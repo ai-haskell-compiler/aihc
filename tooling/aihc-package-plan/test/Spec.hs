@@ -1354,9 +1354,11 @@ test_plansWholeProjectPackages =
     assertEqual "with tests: True, each executable and test suite" ["tooldep", "testdep"] whole
 
 -- With @tests: True@, the solution has the dependencies of each component.
--- But the installation follows the dependency plans of the root. These
--- must have only the components that the command selects. Otherwise a
--- build of one executable also builds the dependencies of the test suites.
+-- The plan of the root is the plan of its library, and each selected
+-- component has its own dependencies. Thus the plan of the root has only
+-- the dependencies of the library, for each selection. Otherwise a build
+-- of one executable builds the dependencies of the test suites, and the
+-- library has different dependencies for a build and for a test.
 test_installsSelectedComponents :: Assertion
 test_installsSelectedComponents =
   withTempDir "aihc-package-project-install" $ \directory -> do
@@ -1372,9 +1374,9 @@ test_installsSelectedComponents =
     library <- installedNames id
     assertEqual "the library only" [] library
     tool <- installedNames (\r -> r {requestExecutables = Just ["tool"]})
-    assertEqual "the executable tool" ["tooldep"] tool
+    assertEqual "the library only, for the executable tool" [] tool
     tests <- installedNames (\r -> r {requestTestSuites = True})
-    assertEqual "the test suites" ["testdep"] tests
+    assertEqual "the library only, for the test suites" [] tests
 
 -- With @tests: True@, each project package is a whole package. Only a
 -- root has the components that the command selects. A project package that

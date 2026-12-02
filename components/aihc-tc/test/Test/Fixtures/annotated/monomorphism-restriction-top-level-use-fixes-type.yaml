@@ -1,0 +1,20 @@
+extensions: []
+modules:
+- |
+  module Test where
+  class C a where
+    make :: a
+    name :: a -> ()
+  instance C () where
+    make = ()
+    name _ = ()
+  value = make
+  fixed :: ()
+  fixed = value
+  named :: ()
+  named = name value
+typechecks: [true]
+status: pass
+reason: The monomorphism restriction keeps the top-level binding value
+  monomorphic. The use in fixed gives it the type (), so the use in named is
+  not ambiguous.

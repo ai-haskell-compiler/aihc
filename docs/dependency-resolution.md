@@ -369,10 +369,20 @@ Two things outside the solver change with it.
 ## Querying Hackage
 
 `Aihc.Hackage.Query` answers the solver's questions with one request per
-package. Two endpoints carry everything the solver reads:
+package. The requests go to the mirror at `https://hackage.aihc.app/hackage`.
+The mirror keeps a copy of the Hackage index, and an hourly job updates it.
+If the copy is more than three hours old, the mirror asks Hackage itself.
+To use a different base URL, set the environment variable `AIHC_HACKAGE_URL`.
+For example, set it to `https://hackage.haskell.org` to ask Hackage directly.
+The mirror does not serve source archives, so aihc downloads them from
+`https://hackage.haskell.org`.
+
+Two endpoints under the base URL carry everything the solver reads:
 
 - `/package/NAME.json` lists every version of a package and whether the
-  maintainer deprecates it. The body is a few hundred bytes.
+  maintainer deprecates it. Only `deprecated` marks a version as
+  deprecated. An `unpreferred` version stays usable. The body is a few
+  hundred bytes.
 - `/package/NAME-VERSION/NAME.cabal` is the newest revision of one cabal
   file, and `/package/NAME-VERSION/revision/N.cabal` is revision `N` of it.
 

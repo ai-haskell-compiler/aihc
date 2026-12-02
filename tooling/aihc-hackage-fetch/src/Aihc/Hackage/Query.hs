@@ -8,8 +8,11 @@
 -- 140 megabyte download and a gigabyte on disk, which is a large price for
 -- the few hundred cabal files that one plan reads.
 --
--- This module asks Hackage for one package at a time instead. Two
--- endpoints answer every question the planner has:
+-- This module asks Hackage for one package at a time instead. The questions
+-- go to the mirror at 'defaultHackageUrl', which serves the Hackage answers
+-- from a copy of the index. The environment variable @AIHC_HACKAGE_URL@
+-- sets a different base URL. Two endpoints answer every question the
+-- planner has:
 --
 --   * @\/package\/NAME.json@ gives every version of a package and whether
 --     the maintainer deprecates it. The body is a few hundred bytes.
@@ -36,6 +39,9 @@ module Aihc.Hackage.Query
     getQueryCacheDir,
 
     -- * The endpoints
+    defaultHackageUrl,
+    hackageUrlVariable,
+    getHackageUrl,
     hackageVersionsUrl,
     hackageCabalUrl,
 
@@ -56,25 +62,49 @@ import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (isDigit, isSpace, toLower)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.List (isPrefixOf, sortOn)
+import Data.List (dropWhileEnd, isPrefixOf, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
 import Data.Time.Clock (NominalDiffTime, diffUTCTime, getCurrentTime)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile, renameFile)
+import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (hClose, hPutStrLn, openBinaryTempFile, stderr)
 
--- | Where one package's versions are listed.
-hackageVersionsUrl :: String -> String
-hackageVersionsUrl name = "https://hackage.haskell.org/package/" <> name <> ".json"
+-- | The base URL of the package metadata when 'hackageUrlVariable' is not
+-- set. The mirror keeps a copy of the Hackage index that an hourly job
+-- updates. When the copy is more than three hours old, the mirror asks
+-- Hackage itself. The mirror does not serve source archives, so
+-- "Aihc.Hackage.Download" still gets them from Hackage.
+defaultHackageUrl :: String
+defaultHackageUrl = "https://hackage.aihc.app/hackage"
 
--- | Where one cabal file is served, at a numbered revision or at the
--- newest one.
-hackageCabalUrl :: String -> Version -> Maybe Int -> String
-hackageCabalUrl name version revision =
-  "https://hackage.haskell.org/package/"
+-- | The environment variable that sets the base URL of the package
+-- metadata, for example @https://hackage.haskell.org@.
+hackageUrlVariable :: String
+hackageUrlVariable = "AIHC_HACKAGE_URL"
+
+-- | The base URL of the package metadata, without a trailing slash. An
+-- empty value of 'hackageUrlVariable' counts as no value.
+getHackageUrl :: IO String
+getHackageUrl = do
+  configured <- lookupEnv hackageUrlVariable
+  pure $ case dropWhileEnd (== '/') <$> configured of
+    Just url | not (null url) -> url
+    _ -> defaultHackageUrl
+
+-- | Where one package's versions are listed, under a base URL.
+hackageVersionsUrl :: String -> String -> String
+hackageVersionsUrl base name = base <> "/package/" <> name <> ".json"
+
+-- | Where one cabal file is served, under a base URL, at a numbered
+-- revision or at the newest one.
+hackageCabalUrl :: String -> String -> Version -> Maybe Int -> String
+hackageCabalUrl base name version revision =
+  base
+    <> "/package/"
     <> name
     <> "-"
     <> showVersion version
@@ -113,6 +143,8 @@ defaultQueryOptions =
 -- the process and the disk is read once.
 data HackageQueries = HackageQueries
   { queryOptions :: !QueryOptions,
+    -- | The base URL of the metadata requests, from 'getHackageUrl'.
+    queryBaseUrl :: !String,
     queryVersionMemo :: !(IORef (Map String (Maybe [QueryVersion]))),
     queryCabalMemo :: !(IORef (Map (String, Version, Maybe Int) (Either String (Int, BS.ByteString))))
   }
@@ -127,7 +159,7 @@ data QueryVersion = QueryVersion
 
 -- | Create a handle that asks Hackage as questions arrive.
 newHackageQueries :: QueryOptions -> IO HackageQueries
-newHackageQueries opts = HackageQueries opts <$> newIORef Map.empty <*> newIORef Map.empty
+newHackageQueries opts = HackageQueries opts <$> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
 
 -- | XDG cache directory holding the answers.
 --
@@ -147,7 +179,7 @@ queryPackageVersions queries name = do
     Nothing -> do
       cacheDir <- getQueryCacheDir
       let path = cacheDir </> "versions" </> (name <> ".json")
-      body <- fetchCached queries path (hackageVersionsUrl name) ("the versions of " <> name) Mutable
+      body <- fetchCached queries path (hackageVersionsUrl (queryBaseUrl queries) name) ("the versions of " <> name) Mutable
       answer <- case body of
         NotFound -> pure Nothing
         Fetched contents ->
@@ -171,7 +203,7 @@ queryCabalFile queries name version wantedRevision = do
           -- cached for good. The newest revision changes when the
           -- maintainer revises the release.
           freshness = maybe Mutable (const Immutable) wantedRevision
-      body <- fetchCached queries path (hackageCabalUrl name version wantedRevision) description freshness
+      body <- fetchCached queries path (hackageCabalUrl (queryBaseUrl queries) name version wantedRevision) description freshness
       answer <- case body of
         NotFound -> pure (Left missing)
         Fetched contents -> do
@@ -329,7 +361,9 @@ writeFileAtomically path contents = do
   renameFile temporary path
 
 -- | Read what @\/package\/NAME.json@ says: an object of one field per
--- version, whose value is @normal@ or @deprecated@. The versions come back
+-- version, whose value is @normal@, @deprecated@ or @unpreferred@. Only
+-- @deprecated@ marks a version as deprecated. An @unpreferred@ version
+-- stays usable. The versions come back
 -- newest first, as the planner tries them in that order.
 parseVersionsJson :: BS.ByteString -> Either String [QueryVersion]
 parseVersionsJson contents = do

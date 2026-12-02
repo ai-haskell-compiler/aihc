@@ -9,6 +9,7 @@ annotated:
   └─ class methods: fromInteger ∷ ∀ a. (Num a) ⇒ Integer → a
     fromInteger :: Integer -> a
 - |-
+  {-# LANGUAGE NoMonomorphismRestriction #-}
   module Main where
   import GHC.Classes ((==))
   import GHC.Num (fromInteger)
@@ -33,6 +34,7 @@ modules:
   class Num a where
     fromInteger :: Integer -> a
 - |
+  {-# LANGUAGE NoMonomorphismRestriction #-}
   module Main where
   import GHC.Classes ((==))
   import GHC.Num (fromInteger)

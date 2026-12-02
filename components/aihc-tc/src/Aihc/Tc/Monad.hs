@@ -135,6 +135,9 @@ module Aihc.Tc.Monad
     setModuleExtensions,
     deferKindMeta,
     takeDeferredKindMetas,
+    deferTopLevelCts,
+    getTopLevelDeferredCts,
+    takeTopLevelDeferredCts,
     isPolyKindOrigin,
     getPolyKinds,
     getComponentTyCons,
@@ -162,6 +165,8 @@ module Aihc.Tc.Monad
     localUsesFirst,
     withLocalBodyExpected,
     localBodyExpected,
+    withMonoLocalBinderTypes,
+    monoLocalBinderTypes,
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
@@ -195,6 +200,7 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), displayIdentifier, globalTerm)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
+import Aihc.Tc.Constraint (Ct)
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvList, instanceInfoKey, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
@@ -322,7 +328,10 @@ data TcEnv = TcEnv
     tcEnvLocalUsesFirst :: !Bool,
     -- | The type that the body of the local declarations that are being
     -- checked must have, when the body is checked against a type.
-    tcEnvLocalBodyExpected :: !(Maybe TcType)
+    tcEnvLocalBodyExpected :: !(Maybe TcType),
+    -- | The types of the monomorphic binders of the enclosing local
+    -- declarations, as @where@ and @let@ give them.
+    tcEnvMonoLocalBinderTypes :: ![TcType]
   }
   deriving (Show)
 
@@ -557,7 +566,8 @@ emptyTcEnv config =
       tcEnvAmbientSpan = Nothing,
       tcEnvVisibleTerms = Set.empty,
       tcEnvLocalUsesFirst = False,
-      tcEnvLocalBodyExpected = Nothing
+      tcEnvLocalBodyExpected = Nothing,
+      tcEnvMonoLocalBinderTypes = []
     }
 
 -- | The mutable state of the type checker.
@@ -669,6 +679,11 @@ data TcState = TcState
     -- are therefore settled once the component is checked rather than at
     -- the point of generalization.
     tcsDeferredKindMetas :: !IntSet,
+    -- | The constraints of the top-level bindings that the monomorphism
+    -- restriction keeps monomorphic. A later use in the module can fix
+    -- their type variables. The module solves and defaults them after
+    -- all of its bindings are checked, as GHC does.
+    tcsTopLevelDeferredCts :: ![Ct],
     -- | The occurrence annotation of each generalized variable of a
     -- recursive @do@ group at the knot of the group. 'inferRecStmt'
     -- takes them after the statements of the group.
@@ -732,6 +747,7 @@ initTcState =
       tcsFamilyEquations = MonoidMap.empty,
       tcsForeignImports = Map.empty,
       tcsDeferredKindMetas = IntSet.empty,
+      tcsTopLevelDeferredCts = [],
       tcsRecKnotOccurrences = Map.empty,
       tcsFamilyResultKindUses = []
     }
@@ -1382,6 +1398,13 @@ withLocalBodyExpected expected = local (\env -> env {tcEnvLocalBodyExpected = ex
 localBodyExpected :: TcM (Maybe TcType)
 localBodyExpected = asks tcEnvLocalBodyExpected
 
+-- | Add the types of monomorphic local binders for the scope of their body.
+withMonoLocalBinderTypes :: [TcType] -> TcM a -> TcM a
+withMonoLocalBinderTypes types = local (\env -> env {tcEnvMonoLocalBinderTypes = types <> tcEnvMonoLocalBinderTypes env})
+
+monoLocalBinderTypes :: TcM [TcType]
+monoLocalBinderTypes = asks tcEnvMonoLocalBinderTypes
+
 -- | Register a type family equation. A module can repeat an open family
 -- equation, and GHC accepts the copy because it is compatible with the
 -- original. The copy gets the same axiom key, so it is not registered again.
@@ -1548,6 +1571,23 @@ takeDeferredKindMetas = lift $ do
   modify' (\state -> state {tcsDeferredKindMetas = IntSet.empty})
   pure (map Unique (IntSet.toList deferred))
 
+-- | Record constraints that the module solves after all of its bindings.
+deferTopLevelCts :: [Ct] -> TcM ()
+deferTopLevelCts cts =
+  lift $ modify' $ \state ->
+    state {tcsTopLevelDeferredCts = tcsTopLevelDeferredCts state <> cts}
+
+-- | The constraints that wait for the end of the module.
+getTopLevelDeferredCts :: TcM [Ct]
+getTopLevelDeferredCts = lift (gets tcsTopLevelDeferredCts)
+
+-- | Take the constraints that wait for the end of the module.
+takeTopLevelDeferredCts :: TcM [Ct]
+takeTopLevelDeferredCts = lift $ do
+  deferred <- gets tcsTopLevelDeferredCts
+  modify' (\state -> state {tcsTopLevelDeferredCts = []})
+  pure deferred
+
 -- | Whether the module that declares something at this origin has
 -- PolyKinds on.
 isPolyKindOrigin :: (Text, Text) -> TcM Bool
@@ -1674,8 +1714,13 @@ withAmbientSpan sp action = local (\env -> env {tcEnvAmbientSpan = sp}) action
 withErrorTracking :: TcM a -> TcM (a, Bool)
 withErrorTracking action = do
   before <- currentErrorCount
+  deferredBefore <- getTopLevelDeferredCts
   result <- action
   after <- currentErrorCount
+  -- A region with an error already has a diagnostic. The constraints that
+  -- it deferred to the end of the module would only add more diagnostics.
+  when (after > before) $
+    lift $ modify' $ \state -> state {tcsTopLevelDeferredCts = deferredBefore}
   pure (result, after > before)
 
 -- | Run an action, then discard every change it made to the type-checker

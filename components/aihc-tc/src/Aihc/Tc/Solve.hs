@@ -565,7 +565,8 @@ deferOrReport skolems givenPredicates stuck = do
       pure
         [ stuck
             { ctPred = predicate,
-              ctBranchSkolems = [skolem | familyEquality, skolem <- skolems] <> ctBranchSkolems stuck
+              ctBranchSkolems = [skolem | familyEquality, skolem <- skolems] <> ctBranchSkolems stuck,
+              ctBranchOuterMetas = [meta | familyEquality, meta <- predMetaVars predicate] <> ctBranchOuterMetas stuck
             }
         ]
     else do

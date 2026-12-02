@@ -12,6 +12,7 @@ module Aihc.PackagePlan.Source
     moduleDepsDigest,
     parseInterfaceFile,
     parseInterfaceBytes,
+    bootFileInfo,
   )
 where
 
@@ -48,7 +49,7 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Numeric (showHex)
 import System.Directory (doesFileExist)
 import System.Environment (lookupEnv)
-import System.FilePath (addTrailingPathSeparator, isRelative, makeRelative, normalise, splitDirectories, splitSearchPath, takeDirectory, takeExtension, (</>))
+import System.FilePath (addTrailingPathSeparator, isRelative, makeRelative, normalise, replaceExtension, splitDirectories, splitSearchPath, takeDirectory, takeExtension, (</>))
 
 -- | One loaded source file. 'parsedFileSource' is what the parser saw, so
 -- offsets in the module's spans index into it directly.
@@ -112,6 +113,29 @@ digestChunks =
   where
     field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
+
+-- | The file of the @.hs-boot@ or @.lhs-boot@ file of a module, if the
+-- file exists. The boot file is beside the source file of the module, as
+-- GHC requires. A boot file has no preprocessor other than CPP, also when
+-- the module has one.
+bootFileInfo :: HackageCabal.FileInfo -> IO (Maybe HackageCabal.FileInfo)
+bootFileInfo fileInfo = firstExisting ["hs-boot", "lhs-boot"]
+  where
+    firstExisting [] = pure Nothing
+    firstExisting (extension : rest) = do
+      let path = replaceExtension (HackageCabal.fileInfoPath fileInfo) extension
+      exists <- doesFileExist path
+      if exists
+        then
+          pure
+            ( Just
+                fileInfo
+                  { HackageCabal.fileInfoPath = path,
+                    HackageCabal.fileInfoName = replaceExtension (HackageCabal.fileInfoName fileInfo) extension,
+                    HackageCabal.fileInfoPreprocessor = Nothing
+                  }
+            )
+        else firstExisting rest
 
 parseInterfaceFile :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO ParsedInterfaceFile
 parseInterfaceFile headerDir packageRoot versions fileInfo = do
@@ -350,7 +374,7 @@ ancestorDirs path =
 normalizeSource :: FilePath -> Text -> Text
 normalizeSource path source =
   let withoutBom = T.dropWhile (== '\xfeff') source
-   in if takeExtension path == ".lhs"
+   in if takeExtension path `elem` [".lhs", ".lhs-boot"]
         then T.unlines (unlit (T.lines withoutBom))
         else withoutBom
 

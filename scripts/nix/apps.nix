@@ -531,7 +531,7 @@ in {
   '';
 
   # Make the Debian and RPM packages from the Linux release archive.
-  release-packages = mkAppWithInputs "release-packages" [pkgs.bash pkgs.coreutils pkgs.gnutar pkgs.gzip pkgs.nfpm] ''
+  release-packages = mkAppWithInputs "release-packages" [pkgs.bash pkgs.coreutils pkgs.gzip pkgs.nfpm] ''
     exec bash ./scripts/release-packages.sh "$@"
   '';
 

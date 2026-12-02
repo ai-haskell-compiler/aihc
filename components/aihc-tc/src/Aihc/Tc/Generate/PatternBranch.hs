@@ -44,10 +44,12 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
       -- result has that type. Thus such an equality leaves the branch
       -- with the givens.
       usesFirst <- localUsesFirst
-      resultMetas <- metaVariables <$> zonkType branchResultType
+      resultMetas <- if usesFirst then metaVariables <$> zonkType branchResultType else pure []
+      binderMetas <- localBinderMetas
+      let leavingMetas = resultMetas <> binderMetas
       (leaving, staying) <-
-        if usesFirst && givesEquality && not (null resultMetas)
-          then partitionLeaving resultMetas bodyWanteds
+        if givesEquality && not (null leavingMetas)
+          then partitionLeaving resultMetas binderMetas bodyWanteds
           else pure ([], bodyWanteds)
       let implication =
             Implication
@@ -55,7 +57,14 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
                 implGivenCts = givens,
                 implWantedCts = pcWantedCts patternCheck <> staying
               }
-          withGivens ct = ct {ctBranchGivens = givens <> ctBranchGivens ct}
+          -- A wanted that leaves keeps the skolems of the branch. The
+          -- enclosing scope must not give them to a meta variable.
+          withGivens ct =
+            ct
+              { ctBranchGivens = givens <> ctBranchGivens ct,
+                ctBranchSkolems = skolems <> ctBranchSkolems ct,
+                ctBranchOuterMetas = leavingMetas <> ctBranchOuterMetas ct
+              }
       when givesEquality noteGivenBranch
       before <- lift get
       result <- solveWithImpls [] [implication]
@@ -72,14 +81,30 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
       pure (map withGivens leaving <> srResidual final <> inertDicts (srInerts final))
   where
     skolems = pcSkolems patternCheck
+    -- The meta variables of the monomorphic local binders in scope. As in
+    -- GHC, a branch that gives an equality does not fix them. In
+    -- @getVal (ArrTM idx elt) | BVTM <- idx, BVTM <- elt = fromMaybe
+    -- byIndex (evalBV idx elt) | otherwise = byIndex where byIndex = GA
+    -- (getVal elt)@, the first guard would fix the type of @byIndex@ to
+    -- @GA ('BVT w) ('BVT v)@ with its skolems. The second guard fixes it
+    -- to @GA i b@, and the givens of the first guard then prove its use.
+    localBinderMetas = do
+      types <- monoLocalBinderTypes >>= mapM zonkType
+      pure (nub (concatMap metaVariables types))
     -- The equalities that mention a meta variable of the result type and
-    -- no skolem of the branch.
-    partitionLeaving resultMetas wanteds = do
+    -- no skolem of the branch, and the equalities that mention a meta
+    -- variable of a monomorphic local binder. The second kind can also
+    -- mention a skolem: the enclosing scope then solves it, and the skolem
+    -- must not leave through the meta variable (see 'ctBranchSkolems').
+    partitionLeaving resultMetas binderMetas wanteds = do
       tagged <- mapM (\ct -> (ct,) <$> zonkPred (ctPred ct)) wanteds
       let leaves predicate = case predicate of
             EqPred left right ->
-              any (`elem` resultMetas) (metaVariables left <> metaVariables right)
-                && not (any (\skolem -> typeMentionsTyVar skolem left || typeMentionsTyVar skolem right) skolems)
+              let metas = metaVariables left <> metaVariables right
+               in any (`elem` binderMetas) metas
+                    || ( any (`elem` resultMetas) metas
+                           && not (any (\skolem -> typeMentionsTyVar skolem left || typeMentionsTyVar skolem right) skolems)
+                       )
             _ -> False
       pure ([ct | (ct, predicate) <- tagged, leaves predicate], [ct | (ct, predicate) <- tagged, not (leaves predicate)])
     isEqPred predicate = case predicate of
