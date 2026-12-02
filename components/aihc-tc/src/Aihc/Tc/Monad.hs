@@ -135,6 +135,9 @@ module Aihc.Tc.Monad
     setModuleExtensions,
     deferKindMeta,
     takeDeferredKindMetas,
+    deferTopLevelCts,
+    getTopLevelDeferredCts,
+    takeTopLevelDeferredCts,
     isPolyKindOrigin,
     getPolyKinds,
     getComponentTyCons,
@@ -195,6 +198,7 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), displayIdentifier, globalTerm)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
+import Aihc.Tc.Constraint (Ct)
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvList, instanceInfoKey, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
@@ -669,6 +673,11 @@ data TcState = TcState
     -- are therefore settled once the component is checked rather than at
     -- the point of generalization.
     tcsDeferredKindMetas :: !IntSet,
+    -- | The constraints of the top-level bindings that the monomorphism
+    -- restriction keeps monomorphic. A later use in the module can fix
+    -- their type variables. The module solves and defaults them after
+    -- all of its bindings are checked, as GHC does.
+    tcsTopLevelDeferredCts :: ![Ct],
     -- | The occurrence annotation of each generalized variable of a
     -- recursive @do@ group at the knot of the group. 'inferRecStmt'
     -- takes them after the statements of the group.
@@ -732,6 +741,7 @@ initTcState =
       tcsFamilyEquations = MonoidMap.empty,
       tcsForeignImports = Map.empty,
       tcsDeferredKindMetas = IntSet.empty,
+      tcsTopLevelDeferredCts = [],
       tcsRecKnotOccurrences = Map.empty,
       tcsFamilyResultKindUses = []
     }
@@ -1547,6 +1557,23 @@ takeDeferredKindMetas = lift $ do
   deferred <- gets tcsDeferredKindMetas
   modify' (\state -> state {tcsDeferredKindMetas = IntSet.empty})
   pure (map Unique (IntSet.toList deferred))
+
+-- | Record constraints that the module solves after all of its bindings.
+deferTopLevelCts :: [Ct] -> TcM ()
+deferTopLevelCts cts =
+  lift $ modify' $ \state ->
+    state {tcsTopLevelDeferredCts = tcsTopLevelDeferredCts state <> cts}
+
+-- | The constraints that wait for the end of the module.
+getTopLevelDeferredCts :: TcM [Ct]
+getTopLevelDeferredCts = lift (gets tcsTopLevelDeferredCts)
+
+-- | Take the constraints that wait for the end of the module.
+takeTopLevelDeferredCts :: TcM [Ct]
+takeTopLevelDeferredCts = lift $ do
+  deferred <- gets tcsTopLevelDeferredCts
+  modify' (\state -> state {tcsTopLevelDeferredCts = []})
+  pure deferred
 
 -- | Whether the module that declares something at this origin has
 -- PolyKinds on.

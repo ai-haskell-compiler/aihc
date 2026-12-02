@@ -29,6 +29,7 @@
 -- otherwise unconstrained literal type gets the type @String@.
 module Aihc.Tc.Solve.Defaulting
   ( defaultAmbiguousMetas,
+    headNormalForm,
     isNumericClassName,
     isStandardClassName,
     standardDefaultTypeNames,
@@ -71,6 +72,11 @@ defaultAmbiguousMetas keep constraints = do
       let ambiguous = filter (`notElem` keep) (nub (concatMap predMetaVars reduced))
       results <- mapM (defaultOneMeta overloadedStrings candidates reduced) ambiguous
       pure (or results)
+
+-- | The head normal form of a constraint, after the reduction of its type
+-- family applications. The view binds no evidence.
+headNormalForm :: Pred -> TcM [Pred]
+headNormalForm = reducePredFamilies >=> reduceToHeadNormalForm reductionDepthLimit
 
 -- | Reduce a class constraint to head normal form through the instance that
 -- matches it, as Haskell 2010 section 4.5.3 does before defaulting.

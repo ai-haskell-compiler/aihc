@@ -3,7 +3,7 @@ extensions:
 - RebindableSyntax
 modules:
 - |
-  {-# LANGUAGE RebindableSyntax #-}
+  {-# LANGUAGE RebindableSyntax, NoMonomorphismRestriction #-}
   module Test where
   import GHC.Prim (Int#)
   data Integer = IS Int#
@@ -12,7 +12,7 @@ modules:
   one = 1
 annotated:
 - |-
-  {-# LANGUAGE RebindableSyntax #-}
+  {-# LANGUAGE RebindableSyntax, NoMonomorphismRestriction #-}
   module Test where
   import GHC.Prim (Int#)
   data Integer = IS Int#

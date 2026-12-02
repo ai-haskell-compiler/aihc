@@ -59,7 +59,7 @@ import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceTy
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
-import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas)
+import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
 import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reclassifyIrreduciblePred)
@@ -696,12 +696,18 @@ tcModuleBodyWithDefaults schemes m = do
   -- Rewrite rules come last: both sides of a rule are expressions over the
   -- generalized types of the values above.
   ruleDecls <- mapM (atDecl tcRulesDecl) instanceDecls
+  hadDeferredCts <- not . null <$> getTopLevelDeferredCts
+  solveTopLevelDeferredCts
+  -- The end of the module can fix the type of a restricted binding. A use
+  -- in another module reads the type from the environment.
+  when hadDeferredCts $ mapM_ (zonkGlobalTermBinder . tbKey) valueResults
+  valueResults' <- mapM (\result -> (\ty -> result {tbType = ty}) <$> zonkType (tbType result)) valueResults
   let pendingModule = valueAnnotatedModule {moduleDecls = ruleDecls}
   -- Phase 5: reject source top-level values whose finalized types are
   -- unlifted. Generated declarations without source spans are permitted so
   -- downstream passes can introduce internal unlifted bindings.
   checkTopLevelUnliftedBindings sourceGroups groupResults
-  pure (PendingModule pendingModule valueResults)
+  pure (PendingModule pendingModule valueResults')
 
 annotatePendingModule :: PendingModule -> TcM Module
 annotatePendingModule pending = do
@@ -2830,13 +2836,20 @@ solveBodyConstraintsWithGivens givens cts impls = withGivenPredicates givens $ d
   let stuck = srResidual solveResult <> flatStuck <> deferredStuck
   -- The signature makes every type variable of the binding rigid, so a
   -- meta-variable that survives the solve is ambiguous. Defaulting may make
-  -- it concrete, which lets a second attempt discharge the constraint.
-  defaulted <- defaultAmbiguousMetas [] stuck
+  -- it concrete, which lets a second attempt discharge the constraint. A
+  -- type variable of a restricted top-level binding is not ambiguous: a
+  -- later use can fix it, so its constraints wait for the end of the
+  -- module.
+  monoMetas <- topLevelMonoMetas
+  defaulted <- defaultAmbiguousMetas (Set.toList monoMetas) stuck
   remaining <-
     if defaulted
       then concat <$> mapM attemptStuckCt stuck
       else pure stuck
-  mapM_ reportUnsolvedDict remaining
+  zonkedRemaining <- mapM (\ct -> (\predicate -> ct {ctPred = predicate}) <$> zonkPred (ctPred ct)) remaining
+  let (waiting, unsolved) = partition (waitsForTopLevel monoMetas . ctPred) zonkedRemaining
+  deferTopLevelCts waiting
+  mapM_ reportUnsolvedDict unsolved
   where
     addOuterGivens implication = do
       outerGivens <- mapM givenConstraint givens
@@ -3467,7 +3480,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
         ty <- freshMetaTv
         extendTermKeyEnvPermanent key (TcMonoIdBinder ty)
         pure (binder, key, ty, Nothing)
-  ((rhs', rhsTy, pat'), failed) <-
+  ((rhs', rhsTy, pat', monoMetas), failed) <-
     withErrorTracking $ do
       (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr rhs
       patCheck <- checkPattern sp pat rhsTy
@@ -3478,17 +3491,18 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
             pure [mkWantedCt (EqPred placeholderTy ty) ev (LetOrigin sp) sp]
           [] -> pure []
       solveResult <- solveWithImpls (rhsCts <> pcWantedCts patCheck <> concat tieCts) []
-      residualPreds <- generalizableResidualPreds rhsTy solveResult
       -- The monomorphism restriction leaves a pattern binding without
-      -- quantified constraints.
+      -- quantified constraints. Its class constraints wait for the end of
+      -- the module, where a use can fix their type variables.
+      (residualPreds, monoMetas) <- restrictedResidualPreds rhsTy solveResult
       forM_ residualPreds $ \predicate ->
         emitError sp (UnsolvedWanted predicate (LetOrigin sp))
-      pure (rhs', rhsTy, annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck))
+      pure (rhs', rhsTy, annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck), monoMetas)
   if failed
     then pure (TcDeclGroupResult groupId [] Nothing)
     else do
       ignored <- patternBindEnvironmentKeys placeholders
-      schemes <- generalizeGroupAndCommitIgnoring QuantifyOwnVariables ignored [] ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
+      schemes <- generalizeGroupAndCommitIgnoring QuantifyOwnVariables ignored monoMetas ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
       case schemes of
         [] -> abortTc "pattern binding lost its generalized right-hand side"
         rhsScheme@(ForAll rhsTyVars _ _) : binderSchemes -> do
@@ -4359,8 +4373,12 @@ tcFunctionWithSig key displayName sig matches = do
 -- | Type-check a function without a type signature (infer).
 tcFunctionInfer :: Entity -> Text -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
 tcFunctionInfer key displayName matches = do
+  restriction <- tcMonomorphismRestriction
+  -- Haskell 2010 rule 1: a binding without arguments and without a
+  -- signature does not abstract over its constraints.
+  let restricted = restriction && all (null . matchPats) matches
   placeholderTy <- freshMetaTv
-  ((matches', ty, residualPreds), failed) <-
+  ((matches', ty, residualPreds, monoMetas), failed) <-
     withErrorTracking $ do
       extendTermKeyEnvPermanent key (TcMonoIdBinder placeholderTy)
       (matches', ty, cts', impls') <- tcMatches matches
@@ -4370,12 +4388,23 @@ tcFunctionInfer key displayName matches = do
       let tie = mkWantedCt (EqPred placeholderTy ty) evidence (LetOrigin Nothing) Nothing
       solveResult <- solveWithImpls (tie : cts') impls'
       rejectEscapingExistentials ty impls'
-      residualPreds <- generalizableResidualPreds ty solveResult
-      pure (matches', ty, residualPreds)
+      if restricted
+        then do
+          (residualPreds, monoMetas) <- restrictedResidualPreds ty solveResult
+          pure (matches', ty, residualPreds, monoMetas)
+        else do
+          residualPreds <- generalizableResidualPreds ty solveResult
+          pure (matches', ty, residualPreds, [])
   if failed
     then pure (Nothing, [])
     else do
-      scheme <- generalizeAndCommitIgnoring (Set.singleton key) ty residualPreds
+      scheme <-
+        if null monoMetas
+          then generalizeAndCommitIgnoring (Set.singleton key) ty residualPreds
+          else
+            generalizeGroupAndCommitIgnoring QuantifyOwnVariables (Set.singleton key) monoMetas [(ty, residualPreds)] >>= \case
+              [scheme] -> pure scheme
+              _ -> abortTc "a restricted binding lost its generalized type"
       let schemeTy = schemeToType scheme
       zonkedTy <- zonkType schemeTy
       finalizeInferredTermEnvPermanent key placeholderTy scheme
@@ -4384,6 +4413,115 @@ tcFunctionInfer key displayName matches = do
 
 generalizableResidualPreds :: TcType -> SolveResult -> TcM [Pred]
 generalizableResidualPreds inferredType solveResult = do
+  openCts <- openResidualCts inferredType solveResult
+  -- A constraint on the type variables of a restricted top-level binding
+  -- waits for the end of the module, as in GHC. A later use can still fix
+  -- these type variables.
+  monoMetas <- topLevelMonoMetas
+  let (deferredCts, polymorphicCts) = partition (waitsForTopLevel monoMetas . ctPred) openCts
+  deferTopLevelCts deferredCts
+  -- Every occurrence still needs evidence, even when equal predicates share
+  -- one constraint in the generalized type. The proof of an equality is
+  -- the coercion that the caller gives for it.
+  forM_ polymorphicCts bindGivenEvidence
+  pure (map ctPred (nubBy sameCtPred polymorphicCts))
+
+-- | The residual constraints of a binding that the monomorphism restriction
+-- applies to, and the type variables that the restriction keeps
+-- monomorphic.
+--
+-- The binding does not abstract over a class constraint. Thus, the
+-- constrained type variables stay meta-variables, and their constraints
+-- wait for the end of the module. A later use, such as @diffDays d0 d1 <=
+-- maxlag@ for @maxlag = 7@, can fix them. The binding still abstracts over
+-- an implicit parameter, as before.
+restrictedResidualPreds :: TcType -> SolveResult -> TcM ([Pred], [Unique])
+restrictedResidualPreds inferredType solveResult = do
+  openCts <- openResidualCts inferredType solveResult
+  let (parameterCts, deferredCts) = partition (isImplicitParam . ctPred) openCts
+  deferTopLevelCts deferredCts
+  forM_ parameterCts bindGivenEvidence
+  -- The type variables that the constraints constrain after their
+  -- reduction through the instances, as in GHC. In @skipSome (char '*')@,
+  -- @MonadPlus (ParsecT e s m)@ only constrains @s@, so @m@ generalizes.
+  reduced <- concat <$> mapM (headNormalForm . ctPred) deferredCts
+  pure (map ctPred (nubBy sameCtPred parameterCts), nub (concatMap predMetaVars reduced))
+  where
+    isImplicitParam predicate =
+      case predicate of
+        IParamPred {} -> True
+        _ -> False
+
+bindGivenEvidence :: Ct -> TcM ()
+bindGivenEvidence ct =
+  bindEvidence (ctEvVar ct) $ case ctPred ct of
+    predicate@EqPred {} -> EvCoercion (GivenCo predicate)
+    predicate -> EvGiven predicate
+
+sameCtPred :: Ct -> Ct -> Bool
+sameCtPred left right = ctPred left == ctPred right
+
+-- | The type variables of the restricted top-level bindings of the module
+-- that are still open.
+topLevelMonoMetas :: TcM (Set.Set Unique)
+topLevelMonoMetas = do
+  deferred <- getTopLevelDeferredCts
+  predicates <- mapM (zonkPred . ctPred) deferred
+  pure (Set.fromList (concatMap predMetaVars predicates))
+
+-- | Whether a constraint only mentions open type variables of restricted
+-- top-level bindings. Such a constraint waits for the end of the module.
+waitsForTopLevel :: Set.Set Unique -> Pred -> Bool
+waitsForTopLevel monoMetas predicate =
+  case predicateTypes of
+    -- A quantified constraint and an implicit parameter never wait.
+    Nothing -> False
+    Just types -> not (null metas) && all (`Set.member` monoMetas) metas && null (concatMap typeTyVars types)
+  where
+    metas = predMetaVars predicate
+    predicateTypes =
+      case predicate of
+        ClassPred _ arguments -> Just arguments
+        EqPred left right -> Just [left, right]
+        IParamPred {} -> Nothing
+        IrredPred constraint -> Just [constraint]
+        QuantifiedPred {} -> Nothing
+
+-- | Solve the constraints of the restricted top-level bindings after all
+-- bindings of the module are checked. The uses of the bindings fixed
+-- their type variables where they could. Defaulting then fixes each
+-- ambiguous type variable that is still open, as in GHC.
+solveTopLevelDeferredCts :: TcM ()
+solveTopLevelDeferredCts = do
+  deferred <- takeTopLevelDeferredCts
+  unless (null deferred) $ do
+    solved <- solveWithImpls deferred []
+    let stuck = srResidual solved <> inertDicts (srInerts solved)
+    defaulted <- defaultAmbiguousMetas [] stuck
+    remaining <-
+      if defaulted
+        then do
+          again <- solveWithImpls stuck []
+          pure (srResidual again <> inertDicts (srInerts again))
+        else pure stuck
+    forM_ (nubBy sameCtPred remaining) reportUnsolvedDict
+
+-- | Write the solved meta-variables into the type of a top-level binder.
+zonkGlobalTermBinder :: Entity -> TcM ()
+zonkGlobalTermBinder key = do
+  binder <- lookupTermKey key
+  case binder of
+    Just (TcIdBinder (Scheme inferred specified predicates body) closedness) -> do
+      predicates' <- mapM zonkPred predicates
+      body' <- zonkType body
+      replaceTermKeyEnvPermanent key (TcIdBinder (Scheme inferred specified predicates' body') closedness)
+    _ -> pure ()
+
+-- | The residual constraints of a binding that a caller can still supply.
+-- Defaulting fixes each ambiguous type variable first. A constraint that
+-- becomes concrete and has no instance is reported here.
+openResidualCts :: TcType -> SolveResult -> TcM [Ct]
+openResidualCts inferredType solveResult = do
   initialCts <- mapM zonkCtPred (srResidual solveResult <> inertDicts (srInerts solveResult))
   -- A meta-variable that the binding type or the environment mentions still
   -- becomes a quantified type variable, so defaulting must leave it alone.
@@ -4398,7 +4536,7 @@ generalizableResidualPreds inferredType solveResult = do
   let (callStackCts, residualCts) = partition (isDefaultedImplicitParam . ctPred) allResidualCts
   mapM_ reportUnsolvedDict callStackCts
   isFamily <- isTypeFamilyTyCon
-  let (polymorphicCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) residualCts
+  let (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) residualCts
   -- Defaulting makes an ambiguous meta-variable concrete. A constraint that
   -- became concrete this way has an instance in most cases, so give the
   -- dictionary solver a second attempt before the error report. Every
@@ -4408,23 +4546,14 @@ generalizableResidualPreds inferredType solveResult = do
     if defaulted
       then concat <$> mapM attemptDefaultedCt defaultedCts
       else pure defaultedCts
-  -- Every occurrence still needs evidence, even when equal predicates share
-  -- one constraint in the generalized type. The proof of an equality is
-  -- the coercion that the caller gives for it.
-  forM_ polymorphicCts $ \ct ->
-    bindEvidence (ctEvVar ct) $ case ctPred ct of
-      predicate@EqPred {} -> EvCoercion (GivenCo predicate)
-      predicate -> EvGiven predicate
   -- A fully concrete residual cannot be discharged by a caller-supplied
   -- dictionary, so reject it at the originating expression.
   forM_ (nubBy sameCtPred concreteCts) reportUnsolvedDict
-  pure (map ctPred (nubBy sameCtPred polymorphicCts))
+  pure openCts
   where
     zonkCtPred ct = do
       pred' <- zonkPred (ctPred ct)
       pure (ct {ctPred = pred'})
-
-    sameCtPred left right = ctPred left == ctPred right
 
     -- Solve one constraint that defaulting made concrete, and keep it only
     -- when the solver still cannot discharge it.
