@@ -1419,7 +1419,8 @@ test_buildExecutables getStore =
 
 -- | The test suites of a package build as its executables do, and each one
 -- runs in the directory of its package with the given arguments. A test
--- suite that fails gives its exit code. A project target names one test
+-- suite that fails gives its exit code. The test suite @pass@ has a @.hsc@
+-- module, and hsc2hs preprocesses it. A project target names one test
 -- suite, @all@ tests each project package that has one, and @build@ refuses
 -- a test suite.
 test_testSuites :: IO SeedStore -> Assertion
