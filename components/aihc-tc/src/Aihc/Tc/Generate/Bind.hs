@@ -466,7 +466,8 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
             decls' <- annotateLocalBindingDecls Set.empty monoBinders (concatMap (renderGroup . fst) groupResults)
             -- The body sees the placeholders of the other binders.
             polymorphicPatternBinders <- filterM (fmap (`Map.member` patternSchemes) . resolvedLocalTermKey . fst) monoBinders
-            withReboundLocalBinders polymorphicPatternBinders $ do
+            let monoTypes = [ty | (_, TcMonoIdBinder ty) <- monoBinders]
+            withReboundLocalBinders polymorphicPatternBinders . withMonoLocalBinderTypes monoTypes $ do
               (bodyResult, bodyTy, bodyCts) <- body
               pure (decls', bodyResult, bodyTy, groupCts ++ bodyCts)
 

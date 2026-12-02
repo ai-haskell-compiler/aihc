@@ -1228,6 +1228,7 @@ constructorGiven sp constructorName predicate = do
         ctLoc = sp,
         ctBranchGivens = [],
         ctBranchSkolems = [],
+        ctBranchOuterMetas = [],
         ctWrittenPred = predicate
       }
 
