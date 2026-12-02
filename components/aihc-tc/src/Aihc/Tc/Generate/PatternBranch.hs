@@ -66,8 +66,10 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
           else retryWithoutEscape before givens implication
       let final = fromMaybe result repaired
       rejectEscapingPatternType sourceSpan skolems branchResultType
-      -- The wanteds that wait on the enclosing scope continue outward.
-      pure (map withGivens leaving <> inertDicts (srInerts final))
+      -- The wanteds that wait on the enclosing scope continue outward. A
+      -- deferred equality that the solve tried again and that is still
+      -- stuck is in the residual, not in the inert set.
+      pure (map withGivens leaving <> srResidual final <> inertDicts (srInerts final))
   where
     skolems = pcSkolems patternCheck
     -- The equalities that mention a meta variable of the result type and
