@@ -1,0 +1,38 @@
+extensions: [TypeFamilies, GADTs, KindSignatures, MultiWayIf, RankNTypes]
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data Maybe a = Nothing | Just a
+  data a :~: b where
+    Refl :: a :~: a
+  data Repr a where
+    RU :: Repr ()
+  same :: Repr a -> Repr b -> Maybe (a :~: b)
+  same RU RU = Just Refl
+  type family SymFn (sym :: Type) :: Type -> Type
+  data SomeSymFn sym = forall a . SomeSymFn (Repr a) (SymFn sym a)
+  data ExprSymFn t a = ExprSymFn
+  data Builder t = Builder
+  type instance SymFn (Builder t) = ExprSymFn t
+  data Wrapper sym a where
+    Wrapper :: SymFn sym a -> Wrapper sym a
+  data Pair f g = forall a . Pair (f a) (g a)
+  mapL :: (a -> b) -> [a] -> [b]
+  mapL _ [] = []
+  mapL f (x : xs) = f x : mapL f xs
+  pairs :: sym ~ Builder t => SomeSymFn sym -> [SomeSymFn sym] -> [Maybe (Pair (Wrapper sym) (Wrapper sym))]
+  pairs defined fns =
+    let e = defined
+     in mapL
+          ( \(SomeSymFn r u) ->
+              if
+                | SomeSymFn s d <- e,
+                  Just Refl <- same r s ->
+                    Just (Pair (Wrapper u) (Wrapper d))
+                | _ <- e -> Nothing
+          )
+          fns
+typechecks: [true]
+status: pass
+reason: A guard with a given equality keeps a stuck family equality for the enclosing scope. The family argument waits for the lambda result type.
