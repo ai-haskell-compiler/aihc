@@ -27,7 +27,7 @@ import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Dict (DictResult (..), reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
@@ -538,15 +538,36 @@ deferOrReport skolems givenPredicates stuck = do
   givens <- mapM zonkPred givenPredicates
   -- A given can also wait for a meta variable, as the given of a match on
   -- a scrutinee whose type the enclosing scope fixes does.
+  familyWaits <- familyArgumentMentionsMeta
   let waits = not (null (predMetaVars predicate)) || not (all (null . predMetaVars) givens)
       -- A given that is still an unknown constraint can prove a wanted
       -- with a skolem of the branch when it gets its form. In a local
       -- function without a signature, the match on @EV a@ of @data EV c =
       -- forall y. c y => EV y@ gives @t0 y@, and only a later use of the
       -- function gives @t0@ the solution @c@.
-      deferrable = waits && (any isUnknownConstraint givens || not (any (`elem` skolems) (predTyVars predicate)))
+      --
+      -- An equality with a family application that waits for a meta
+      -- variable of the enclosing scope can also hold a skolem of the
+      -- branch. In @\(SomeExprSymFn f) -> SomeSymFn f@, the wanted @SymFn
+      -- sym0 a r ~ ExprSymFn t a r@ names the existentials @a@ and @r@.
+      -- It reduces only when the enclosing scope gives @sym0@ a solution.
+      familyEquality = case predicate of
+        EqPred left right -> familyWaits left || familyWaits right
+        _ -> False
+      deferrable =
+        waits
+          && ( any isUnknownConstraint givens
+                 || not (any (`elem` skolems) (predTyVars predicate))
+                 || familyEquality
+             )
   if deferrable
-    then pure [stuck {ctPred = predicate}]
+    then
+      pure
+        [ stuck
+            { ctPred = predicate,
+              ctBranchSkolems = [skolem | familyEquality, skolem <- skolems] <> ctBranchSkolems stuck
+            }
+        ]
     else do
       reportUnsolvedDict stuck
       pure []
