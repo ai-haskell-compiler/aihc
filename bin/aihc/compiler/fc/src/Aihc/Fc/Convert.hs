@@ -540,13 +540,21 @@ refineGivenKind env = go (Map.size (ceGivenKinds env))
       | otherwise = kind
     go _ kind = kind
 
--- | The kind of a type. The given kind equalities in scope rewrite the
--- kinds of its variables first. The type checker can give a type whose
--- variables have kinds that agree only through a given equality: under
--- the given @m ~~ m'@ with @m :: k -> TYPE rep@, a type @m b@ can have
--- @b :: Type@.
+-- | The kind of a type. The type checker can give a type whose variables
+-- have kinds that agree only through a given equality: under the given
+-- @m ~~ m'@ with @m :: k -> TYPE rep@, a type @m b@ can have @b :: Type@.
+-- If the kinds do not agree, the given kind equalities in scope rewrite
+-- the kinds of the variables. A type whose kinds agree keeps its kind, so
+-- its representation stays the variable @rep@.
 typeKindInEnv :: ConvertEnv -> TcType -> Either String TcType
-typeKindInEnv env = Tc.typeKindWith (ceKinds env) (ceKindLookup env) . refineGivenTyVarKinds env
+typeKindInEnv env ty =
+  case kindOf ty of
+    Left message
+      | refined /= ty -> either (const (Left message)) Right (kindOf refined)
+    result -> result
+  where
+    kindOf = Tc.typeKindWith (ceKinds env) (ceKindLookup env)
+    refined = refineGivenTyVarKinds env ty
 
 -- | Rewrite the kind of each variable in a type with the given kind
 -- equalities in scope.
