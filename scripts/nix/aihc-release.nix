@@ -6,6 +6,10 @@
 # To use a new release, change `version` and each `hash`. The hashes come
 # from the SHA256SUMS file of the release. Convert each one with
 # `nix hash convert --hash-algo sha256 --to sri HASH`.
+#
+# Releases after 0.3.3 have the file aihc-VERSION-TARGET.gz, which is the
+# executable compressed with gzip, and not a tar archive. When you change
+# to such a release, change `src` and `installPhase` to agree.
 pkgs: let
   version = "0.3.3";
   assets = {

@@ -10,11 +10,12 @@ name: Release
 # the packed kit in a headless browser, and compiles and runs a program there.
 # The web kit does not wait for the macOS build, which takes more time.
 #
-# A pushed tag v<version> makes a draft release with the archives, their
+# A pushed tag v<version> makes a draft release with the release files, their
 # SHA-256 sums, and a build provenance attestation. The tag must match the
 # version in bin/aihc/aihc.cabal. Then the workflow publishes the web kit to
 # https://assets.aihc.app/play/releases/<version>/, where it never changes.
-# A manual run only builds the archives and keeps them as workflow artifacts.
+# A manual run only builds the release files and keeps them as workflow
+# artifacts.
 #
 # The executable must not depend on the paths of the build. Thus stage 2
 # builds in a different checkout path, work directory, and cache directory
@@ -26,7 +27,7 @@ name: Release
 # The release-compile-stage app supplies the toolchain for each target.
 #
 # The Linux build job also makes a Debian package and an RPM package that
-# contain the same executable as the Linux archive. packaging/nfpm.yaml
+# contain the same executable as the compressed Linux executable. packaging/nfpm.yaml
 # gives their dependencies. A test installs each package in a container of
 # its distribution, and builds and runs an example with it.
 #
@@ -247,22 +248,20 @@ jobs:
             --aihc "$RUNNER_TEMP/stages/aihc-stage2" \
             --target "$TARGET"
 
-      - name: Pack the archive
+      # The release file is the executable, compressed with gzip. It is not
+      # a tar archive. Thus a user can uncompress it with one command.
+      - name: Compress the executable
         run: |
           set -euo pipefail
           name="aihc-$VERSION-$TARGET"
-          mkdir -p "$RUNNER_TEMP/archive/$name"
-          cp "$RUNNER_TEMP/stages/aihc-stage2" "$RUNNER_TEMP/archive/$name/aihc"
-          chmod 755 "$RUNNER_TEMP/archive/$name/aihc"
-          cp LICENSE "$RUNNER_TEMP/archive/$name/LICENSE"
-          tar -C "$RUNNER_TEMP/archive" -czf "$RUNNER_TEMP/$name.tar.gz" "$name"
-          echo "Wrote $name.tar.gz ($(wc -c <"$RUNNER_TEMP/$name.tar.gz" | tr -d ' ') bytes)" >>"$GITHUB_STEP_SUMMARY"
+          gzip -9 -n -c "$RUNNER_TEMP/stages/aihc-stage2" >"$RUNNER_TEMP/$name.gz"
+          echo "Wrote $name.gz ($(wc -c <"$RUNNER_TEMP/$name.gz" | tr -d ' ') bytes)" >>"$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the archive
+      - name: Upload the compressed executable
         uses: actions/upload-artifact@v7
         with:
           name: aihc-${{ env.VERSION }}-${{ env.TARGET }}
-          path: ${{ runner.temp }}/aihc-${{ env.VERSION }}-${{ env.TARGET }}.tar.gz
+          path: ${{ runner.temp }}/aihc-${{ env.VERSION }}-${{ env.TARGET }}.gz
           retention-days: 30
           if-no-files-found: error
 
@@ -271,7 +270,7 @@ jobs:
         run: |
           set -euo pipefail
           nix run .#release-packages -- \
-            --archive "$RUNNER_TEMP/aihc-$VERSION-$TARGET.tar.gz" \
+            --binary "$RUNNER_TEMP/aihc-$VERSION-$TARGET.gz" \
             --version "$VERSION" \
             --output "$RUNNER_TEMP/packages"
           {
@@ -398,28 +397,28 @@ jobs:
           path: archives
           merge-multiple: true
 
-      # The README links to releases/latest/download/aihc-TARGET.tar.gz.
+      # The README links to releases/latest/download/aihc-TARGET.gz.
       # That link needs a file name without the version.
-      - name: Copy the binary archives to names without the version
+      - name: Copy the compressed executables to names without the version
         run: |
           set -euo pipefail
           cd archives
           for target in apple-arm64 linux-amd64; do
-            cp "aihc-$VERSION-$target.tar.gz" "aihc-$target.tar.gz"
+            cp "aihc-$VERSION-$target.gz" "aihc-$target.gz"
           done
 
       - name: Write the checksums
         run: |
           set -euo pipefail
           cd archives
-          sha256sum aihc-*.tar.gz aihc*.deb aihc*.rpm >SHA256SUMS
+          sha256sum aihc-*.gz aihc*.deb aihc*.rpm >SHA256SUMS
           cat SHA256SUMS >>"$GITHUB_STEP_SUMMARY"
 
       - name: Attest the build provenance
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            archives/aihc-*.tar.gz
+            archives/aihc-*.gz
             archives/aihc*.deb
             archives/aihc*.rpm
 
@@ -445,7 +444,7 @@ jobs:
             --verify-tag \
             --title "aihc $VERSION" \
             --notes-file notes.md \
-            archives/aihc-*.tar.gz archives/aihc*.deb archives/aihc*.rpm archives/SHA256SUMS
+            archives/aihc-*.gz archives/aihc*.deb archives/aihc*.rpm archives/SHA256SUMS
           echo "Draft release v$VERSION is ready for review." >>"$GITHUB_STEP_SUMMARY"
 
   # A website pins a version of the kit. Thus the files of a version must
