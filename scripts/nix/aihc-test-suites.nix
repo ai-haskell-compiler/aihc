@@ -60,10 +60,9 @@
     "aihc"
   ];
 
-  # The packages whose test suites run. The other packages depend on tar,
-  # which has Template Haskell splices. aihc 0.3.2 plans a splice build
-  # again with no lock, and that plan asks Hackage for version lists. Thus
-  # these packages cannot build with no network yet.
+  # The packages whose test suites run. The test suites of the aihc package
+  # still build with GHC in the aihc-tests check. A package can give a
+  # setup command that runs before its test suite.
   testedPackages = [
     {
       name = "aihc-resolve";
@@ -80,6 +79,27 @@
     {
       name = "aihc-hackage";
       directory = "tooling/aihc-hackage";
+    }
+    {
+      name = "aihc-hackage-fetch";
+      directory = "tooling/aihc-hackage-fetch";
+    }
+    {
+      name = "aihc-package-plan";
+      directory = "tooling/aihc-package-plan";
+    }
+    {
+      name = "aihc-haddock";
+      directory = "bin/aihc-haddock";
+    }
+    {
+      # The suite reads the core libraries from a store. The store of the
+      # test run has them.
+      name = "aihc-play";
+      directory = "bin/aihc-play";
+      setup = ''
+        export AIHC_PLAY_STORE="$TMPDIR/store"
+      '';
     }
   ];
 
@@ -180,12 +200,33 @@
     ${pkgs.lib.concatMapStrings seedDependencies testedPackages}
   '';
 
+  # The directories of the project packages in the lock of a package. A
+  # test suite compiles them from source, so the test source must have them.
+  projectPackageDirectory = name: let
+    directories = builtins.filter (directory: builtins.pathExists "${planSource}/${directory}/${name}.cabal") (
+      map (prefix: "${prefix}/${name}") ["bin" "components" "tooling" "core-libs"]
+    );
+  in
+    if directories == []
+    then throw "aihc-test-suites: no project package ${name}"
+    else builtins.head directories;
+  localDirectories = package: let
+    lock = builtins.fromTOML (builtins.readFile "${planSource}/${package.directory}/aihc.lock");
+    entries = builtins.filter (entry: entry.source == "local") lock.platforms.${platform.lockPlatform};
+  in
+    map (entry: projectPackageDirectory entry.name) entries;
+  testDirectories = pkgs.lib.unique (
+    map (package: package.directory) testedPackages
+    ++ pkgs.lib.concatMap localDirectories testedPackages
+  );
+
   testSuites = buildWithRelease "aihc-test-suites" ''
-    cp -R --no-preserve=mode ${testSource (map (package: package.directory) testedPackages)} "$TMPDIR/source"
+    cp -R --no-preserve=mode ${testSource testDirectories} "$TMPDIR/source"
     cp -R --no-preserve=mode ${dependencyStore} "$TMPDIR/store"
     cd "$TMPDIR/source"
     ${pkgs.lib.concatMapStrings (package: ''
         echo "Testing ${package.name}"
+        ${package.setup or ""}
         time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \
           --test-option=--hide-successes --test-option=--hide-progress \
           --test-option=--num-threads --test-option=4
