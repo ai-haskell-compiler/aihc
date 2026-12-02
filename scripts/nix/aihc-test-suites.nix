@@ -43,7 +43,7 @@
   # The hash of the Hackage sources of the plans of each system.
   sourcesHashes = {
     aarch64-darwin = "sha256-G00gxa7irObuiP+RDmIU9i3dNhXtt9p285g5pu0gKfA=";
-    x86_64-linux = "sha256-Kfm2iXg1dSBuq97hpkURYWz00Hqe9mJoCUXKvDV2GOQ=";
+    x86_64-linux = "sha256-Bobbw8LYKFUeHKG3nKrKvoan10PIEDRYzlkoOEZN9aw=";
   };
 
   # The project packages that have a test suite and a plan with Hackage
@@ -267,11 +267,18 @@
       export aihc_datadir="$PWD/bin/aihc"
       echo "Building the aihc executable"
       time aihc build exe:aihc ${options} -o "$TMPDIR/bin"
-      # A test pattern that selects no test builds each test suite and runs
-      # nothing.
+      # The release has no build-only mode for aihc test. Thus aihc test
+      # builds each test suite and then runs it with a pattern that selects
+      # no test. The spec suite reads its fixtures at start, and this source
+      # has no fixtures. Thus the run can fail. The build root is new, so a
+      # test binary in it comes from this build. The checks below make sure
+      # that the build made each test binary.
       echo "Building the test suites of aihc"
       time aihc test aihc ${options} \
-        --test-option=--pattern --test-option='$0 == "no test"'
+        --test-option=--pattern --test-option='$0 == "no test"' || true
+      for suite in spec dev-spec; do
+        test -x "$TMPDIR"/build/*/test-bin/aihc/"$suite"
+      done
       mkdir -p "$out/libexec" "$out/bin" "$out/test-bin" "$out/share/aihc/compiler/wasm"
       install -m755 "$TMPDIR/bin/aihc" "$out/libexec/aihc"
       cp "$TMPDIR"/build/*/test-bin/aihc/* "$out/test-bin/"
