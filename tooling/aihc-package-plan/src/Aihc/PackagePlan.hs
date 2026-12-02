@@ -366,16 +366,18 @@ planPackages request = do
         { stanzasTests = requestTestSuites request,
           stanzasExecutables = Set.fromList . map T.pack <$> requestExecutables request
         }
-    -- The solver plans each component of a whole package, so that one
-    -- lock is correct for each command. The installation must not build
-    -- the dependencies of components that the command does not select.
-    -- Thus the plan of a whole package has only the dependencies of the
-    -- selected components. Only a root has selected components. A whole
-    -- package that is a dependency of a root gives its library, and the
-    -- solver planned only the dependencies of that library.
+    -- The solver plans the selected components of a root, and each
+    -- component of a whole package, so that one lock is correct for each
+    -- command. But the plan of a package is the plan of its library. Each
+    -- executable and each test suite has its own list of dependencies.
+    -- Thus the plan of a root has only the dependencies of its library.
+    -- Otherwise, the library of a root has different dependencies for
+    -- the build of an executable and for the build of a test suite, and
+    -- each of the two builds makes the library again. A package that is
+    -- a dependency of a root gives its library, and the solver planned
+    -- only the dependencies of that library.
     installDependencies config rootNames name assignment gpd
-      | Set.member name rootNames,
-        Set.member name (requestWholePackages request) =
+      | Set.member name rootNames =
           Map.keys
             ( candidateDependencies
                 (configPlatform config)
@@ -383,7 +385,7 @@ planPackages request = do
                 (configUnbounded config)
                 (assignmentFlags assignment)
                 (assignmentSubLibraries assignment)
-                (Just requestedStanzas)
+                Nothing
                 gpd
             )
       | otherwise = Map.keys (assignmentDependencies assignment)
