@@ -581,12 +581,32 @@ generalizeMetasOfKinds excluded scope kindTypes = do
         metaKind <- readMetaTvKind (Unique meta) >>= zonkKind
         tracked <- isTrackedKindMeta (Unique meta)
         let quantified = tracked || scope == AllKindMetas
-        if quantified && quantifiableKind kinds metaKind && not (IntSet.member meta reserved)
+        if quantified && (quantifiableKind kinds metaKind || dataKind metaKind) && not (IntSet.member meta reserved)
           then do
             variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
             writeMetaTv (Unique meta) (TcTyVar variable)
             pure [variable]
           else pure []
+  where
+    -- A meta-variable of a closed data kind becomes a variable too, as in
+    -- GHC. In @SomeMethod :: forall m . SMethod m -> SomeMethod@ of
+    -- @lsp-types@, the kind of @m@ is @Method f t@, with @f :: MessageDirection@.
+    -- The constructor quantifies @f@, and each use of the constructor has
+    -- its own @f@. A kind of the runtime representation keeps its meta, so
+    -- that its default applies.
+    dataKind kind =
+      case kind of
+        KRuntimeRep -> False
+        KLevity -> False
+        KVecCount -> False
+        KVecElem -> False
+        KConstraint -> False
+        KTYPE _ -> False
+        TcTyConApp tyCon _ _ ->
+          tyConNamespace tyCon == ResolutionNamespaceType
+            && tyConName tyCon /= "Multiplicity"
+            && null (collectMetaVars kind)
+        _ -> False
 
 -- | The kind arguments of the kinded type constructors in a type. A bare
 -- poly-kinded constructor, as the class @Top@ in @Proxy Top@, keeps its

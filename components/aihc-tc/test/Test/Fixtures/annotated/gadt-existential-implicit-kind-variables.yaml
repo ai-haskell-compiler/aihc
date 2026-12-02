@@ -1,0 +1,24 @@
+extensions: [GADTs, DataKinds, PolyKinds, StandaloneKindSignatures]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type)
+  data Dir = A | B
+  type M :: Dir -> Type
+  data M f where
+    M1 :: M A
+    M2 :: M B
+  type S :: forall f . M f -> Type
+  data S m where
+    S1 :: S M1
+    S2 :: S M2
+  data SomeS where
+    SomeS :: forall m . S m -> SomeS
+  someS1 :: SomeS
+  someS1 = SomeS S1
+  someS2 :: SomeS
+  someS2 = SomeS S2
+typechecks: [true]
+status: pass
+reason: The implicit kind variables of an existential variable are existential too.
