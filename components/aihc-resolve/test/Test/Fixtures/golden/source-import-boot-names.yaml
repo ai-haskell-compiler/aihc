@@ -1,0 +1,49 @@
+extensions: []
+modules:
+- |
+  module A where
+  data Doc = Doc
+- |
+  module B where
+  import qualified A
+  type Doc = A.Doc
+  pretty :: a -> Doc
+  pretty _ = A.Doc
+- |
+  module M where
+  import A
+  import {-# SOURCE #-} B
+  f :: a -> Doc
+  f = pretty
+boots:
+- |
+  module B where
+  import A (Doc)
+  pretty :: a -> Doc
+annotated:
+- |-
+  module A where
+  data Doc = Doc
+       │     └─ v A
+       └─ t A
+- |-
+  module B where
+  import qualified A
+  type Doc = A.Doc
+       │     └─ t A
+       └─ t B
+  pretty :: a -> Doc
+  └─ v B         └─ t B
+  pretty _ = A.Doc
+  └─ v B     └─ v A
+- |-
+  module M where
+  import A
+  import {-# SOURCE #-} B
+  f :: a -> Doc
+  └─ v M    └─ t A
+  f = pretty
+  │   └─ v B
+  └─ v M
+status: pass
+reason: A SOURCE import sees only the names of the boot file. The boot file of B does not declare Doc, thus Doc in M names A.Doc and is not ambiguous.

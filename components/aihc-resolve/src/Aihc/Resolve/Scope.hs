@@ -23,6 +23,8 @@ module Aihc.Resolve.Scope
     ModuleKey (..),
     collectModuleExports,
     collectModuleExportsWithDeps,
+    collectUnitExports,
+    bootScopesOnly,
     moduleDeclarationExports,
     resolveExportList,
     ResolvedExport (..),
@@ -31,6 +33,10 @@ module Aihc.Resolve.Scope
     moduleScope,
     moduleKey,
     matchingModuleScopes,
+    ImportMatch (..),
+    importMatches,
+    lookupImport,
+    isSourceImport,
     filterImportSpec,
     lookupImportedModule,
     emptyScope,
@@ -118,7 +124,7 @@ import Control.DeepSeq (NFData)
 import Data.Char (isUpper)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -175,10 +181,17 @@ instance NFData ModuleKey
 -- package. An unqualified import must identify one original module.
 -- Multiple reexports of that module identify the same original module.
 --
+-- The third part holds the boot scopes: what the @.hs-boot@ file of a
+-- module exports. An import with a SOURCE pragma sees the boot scope of
+-- the module and not its full scope. A boot scope uses the entities of the
+-- real module, but it has only the names and the fixities of the boot
+-- file. Only the unit that imports the module calculates its boot scope,
+-- thus a boot scope does not go to other units or to the store.
+--
 -- The '<>' operator is left-biased, as 'Map.union' is: where both sides
 -- hold a scope or an origin for the same module of the same package, the
 -- left one wins.
-data ModuleExports = ModuleExports (MonoidMap Text (Map.Map Package Scope)) (Map.Map ModuleKey (PackageId, Text))
+data ModuleExports = ModuleExports (MonoidMap Text (Map.Map Package Scope)) (Map.Map ModuleKey (PackageId, Text)) (Map.Map ModuleKey Scope)
   deriving stock (Eq, Generic)
   deriving (Semigroup, Monoid) via Generically ModuleExports
 
@@ -269,29 +282,31 @@ moduleExportsFromScopes entries =
         [(name, Map.singleton package scope) | (ModuleKey package name, scope) <- entries]
     )
     Map.empty
+    Map.empty
 
 -- | Attach the original package unit and module to module reexports.
 moduleExportsWithOrigins :: [(ModuleKey, (PackageId, Text))] -> ModuleExports -> ModuleExports
-moduleExportsWithOrigins entries (ModuleExports scopes origins) =
-  ModuleExports scopes (Map.filterWithKey (\(ModuleKey package name) origin -> origin /= (packageId package, name)) (Map.union (Map.fromList entries) origins))
+moduleExportsWithOrigins entries (ModuleExports scopes origins boots) =
+  ModuleExports scopes (Map.filterWithKey (\(ModuleKey package name) origin -> origin /= (packageId package, name)) (Map.union (Map.fromList entries) origins)) boots
 
 -- | Every module the map holds a scope for.
 moduleExportKeys :: ModuleExports -> [ModuleKey]
-moduleExportKeys (ModuleExports byName _) =
+moduleExportKeys (ModuleExports byName _ _) =
   [ModuleKey package name | (name, byPackage) <- MonoidMap.toList byName, package <- Map.keys byPackage]
 
 lookupModuleExport :: ModuleKey -> ModuleExports -> Maybe Exports
 lookupModuleExport key exports = Exports <$> lookupExportScope key exports
 
 lookupExportScope :: ModuleKey -> ModuleExports -> Maybe Scope
-lookupExportScope (ModuleKey package name) (ModuleExports byName _) =
+lookupExportScope (ModuleKey package name) (ModuleExports byName _ _) =
   Map.lookup package (MonoidMap.get name byName)
 
 filterModuleExports :: (ModuleKey -> Bool) -> ModuleExports -> ModuleExports
-filterModuleExports keep (ModuleExports byName origins) =
+filterModuleExports keep (ModuleExports byName origins boots) =
   ModuleExports
     (MonoidMap.mapWithKey (\name -> Map.filterWithKey (\package _ -> keep (ModuleKey package name))) byName)
     (Map.filterWithKey (\key _ -> keep key) origins)
+    (Map.filterWithKey (\key _ -> keep key) boots)
 
 collectModuleExports :: [ModuleUnit] -> ModuleExports
 collectModuleExports = collectModuleExportsWithDeps mempty
@@ -310,9 +325,20 @@ collectModuleExports = collectModuleExportsWithDeps mempty
 -- compares only those. A comparison of the dependency scopes finds no
 -- difference, and they are much more numerous than the local scopes.
 collectModuleExportsWithDeps :: ModuleExports -> [ModuleUnit] -> ModuleExports
-collectModuleExportsWithDeps depExports packageModules
-  | any importsSibling packageModules = closeExports emptyLocalScopes
-  | otherwise = exportScopes emptyLocalScopes
+collectModuleExportsWithDeps depExports packageModules = fst (collectUnitExports depExports packageModules [])
+
+-- | The exports of the modules of a unit, and the boot scopes of the given
+-- boot files. Each boot file is a module unit with the name of its real
+-- module. The boot scopes are a separate result, because they must not go
+-- to the units above this one.
+--
+-- A boot file can import a module of the unit, and a module of the unit
+-- can import a boot file. Thus, the boot scopes are part of the fixed
+-- point.
+collectUnitExports :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> (ModuleExports, Map.Map ModuleKey Scope)
+collectUnitExports depExports packageModules bootModules
+  | null bootModules && not (any importsSibling packageModules) = exportScopes (emptyLocalScopes, Map.empty)
+  | otherwise = closeExports (emptyLocalScopes, Map.empty)
   where
     siblingNames =
       Set.fromList [moduleKey modu | ModuleUnit {moduleUnitAst = modu} <- packageModules]
@@ -326,18 +352,19 @@ collectModuleExportsWithDeps depExports packageModules
         | ModuleUnit {moduleUnitPackage = package, moduleUnitAst = modu} <- packageModules
         ]
 
-    -- The exported scope of every module of the unit, each read against the
-    -- scopes in hand for its siblings.
-    exportScopes localScopes =
-      let exports = localScopes <> depExports
-       in moduleExportsFromScopes
-            [ (exportKey package modu, exportedScope package exports extensions modu)
-            | ModuleUnit {moduleUnitPackage = package, moduleUnitExtensions = extensions, moduleUnitAst = modu} <- packageModules
-            ]
+    -- The exported scope of every module and boot file of the unit, each
+    -- read against the scopes in hand for its siblings.
+    exportScopes (localScopes, bootScopes) =
+      let exports = localScopes <> bootScopesOnly bootScopes <> depExports
+          scopeOf ModuleUnit {moduleUnitPackage = package, moduleUnitExtensions = extensions, moduleUnitAst = modu} =
+            (exportKey package modu, exportedScope package exports extensions modu)
+       in ( moduleExportsFromScopes (map scopeOf packageModules),
+            Map.fromList (map scopeOf bootModules)
+          )
 
-    closeExports localScopes =
-      let localScopes' = exportScopes localScopes
-       in if localScopes' == localScopes then localScopes else closeExports localScopes'
+    closeExports scopes =
+      let scopes' = exportScopes scopes
+       in if scopes' == scopes then scopes else closeExports scopes'
 
     exportKey package modu = ModuleKey package (moduleKey modu)
 
@@ -645,7 +672,7 @@ exportedScopeFor package exports extensions modu =
         ]
 
     importDeclScope importDecl =
-      filterImportSpec (importDeclSpec importDecl) (lookupImportedModule package (importDeclPackage importDecl) (importDeclModule importDecl) exports)
+      filterImportSpec (importDeclSpec importDecl) (lookupImport package exports importDecl)
 
     -- Each scope that gives names unqualified. Two imports can give one
     -- name: HsLua of hslua imports 'error' from the Prelude and from
@@ -738,7 +765,7 @@ exportedScopeFor package exports extensions modu =
         Just resolvedType ->
           [ hiddenTypeMembers (nameText name) full filtered
           | importDecl <- moduleImports modu,
-            let full = lookupImportedModule package (importDeclPackage importDecl) (importDeclModule importDecl) exports,
+            let full = lookupImport package exports importDecl,
             Map.lookup (nameText name) (scopeTypes full) == Just resolvedType,
             let filtered = filterImportSpec (importDeclSpec importDecl) full,
             Map.notMember (nameText name) (scopeTypes filtered)
@@ -1325,7 +1352,7 @@ importedScope packageId exports modu =
       where
         originModule = importDeclModule importDecl
         qualifier = fromMaybe originModule (importDeclAs importDecl)
-        imported = filterImportSpec (importDeclSpec importDecl) (lookupImportedModule packageId (importDeclPackage importDecl) originModule exports)
+        imported = filterImportSpec (importDeclSpec importDecl) (lookupImport packageId exports importDecl)
 
 lookupImportedModule :: Package -> Maybe Text -> Text -> ModuleExports -> Scope
 lookupImportedModule currentPackage requestedPackage moduleName' exports =
@@ -1339,13 +1366,48 @@ matchingModuleScopes :: Package -> Maybe Text -> Text -> ModuleExports -> [Scope
 matchingModuleScopes currentPackage requestedPackage moduleName' exports =
   map snd (matchingModuleEntries currentPackage requestedPackage moduleName' exports)
 
+-- | The scope that one import declaration names, before its import list.
+-- An import with a SOURCE pragma names the boot scope of the module. The
+-- scope is empty when the import names no module, more than one module,
+-- or a module without a boot scope.
+lookupImport :: Package -> ModuleExports -> ImportDecl -> Scope
+lookupImport currentPackage exports importDecl =
+  case importMatches currentPackage exports importDecl of
+    [ImportMatch {importMatchScope = Just scope}] -> scope
+    _ -> emptyScope
+
+-- | One module that an import declaration can name.
+data ImportMatch = ImportMatch
+  { -- | The full scope of the module.
+    importMatchModuleScope :: Scope,
+    -- | The scope that the import sees: the full scope for a normal import,
+    -- and the boot scope for an import with a SOURCE pragma. It is
+    -- 'Nothing' for a SOURCE import of a module without a boot scope.
+    importMatchScope :: Maybe Scope
+  }
+
+-- | The modules that one import declaration can name.
+importMatches :: Package -> ModuleExports -> ImportDecl -> [ImportMatch]
+importMatches currentPackage exports@(ModuleExports _ _ boots) importDecl =
+  [ ImportMatch scope (if isSourceImport importDecl then Map.lookup key boots else Just scope)
+  | (key, scope) <- matchingModuleEntries currentPackage (importDeclPackage importDecl) (importDeclModule importDecl) exports
+  ]
+
+-- | Whether an import has a SOURCE pragma.
+isSourceImport :: ImportDecl -> Bool
+isSourceImport = isJust . importDeclSourcePragma
+
+-- | The boot scopes in a map of exports, without the module scopes.
+bootScopesOnly :: Map.Map ModuleKey Scope -> ModuleExports
+bootScopesOnly = ModuleExports mempty Map.empty
+
 -- | The modules that an import of a module name can name.
 --
 -- An import without a package qualifier names a module of the current
 -- package before a module of a dependency, as in GHC. Thus, a package can
 -- have its own @Prelude@ that imports the @Prelude@ of @base@.
 matchingModuleEntries :: Package -> Maybe Text -> Text -> ModuleExports -> [(ModuleKey, Scope)]
-matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports byName origins) =
+matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports byName origins _) =
   preferCurrentPackage $
     List.nubBy
       (\(left, _) (right, _) -> origin left == origin right)

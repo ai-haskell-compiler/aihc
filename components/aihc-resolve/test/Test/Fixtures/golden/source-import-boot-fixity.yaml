@@ -1,0 +1,40 @@
+extensions: []
+modules:
+- |
+  module Q where
+  infixr 6 <>
+  x <> _ = x
+- |
+  module P where
+  infixl 6 <+>
+  x <+> _ = x
+- |
+  module M where
+  import Q
+  import {-# SOURCE #-} P
+  r = 'a' <+> 'b' <> 'c'
+boots:
+- |
+  module P where
+  (<+>) :: a -> a -> a
+annotated:
+- |-
+  module M where
+  import Q
+  import {-# SOURCE #-} P
+  r = 'a' <+> 'b' <> 'c'
+  └─ v M  └─ v P  └─ v Q
+- |-
+  module P where
+  infixl 6 <+>
+  x <+> _ = x
+  │ └─ v P  └─ v 1
+  └─ v 1
+- |-
+  module Q where
+  infixr 6 <>
+  x <> _ = x
+  │ └─ v Q └─ v 0
+  └─ v 0
+status: pass
+reason: A SOURCE import sees the fixities of the boot file. The boot file gives no fixity to <+>, thus it is infixl 9 and the expression is not ambiguous.
