@@ -30,9 +30,9 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynInfo (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (Refl), EvTerm (..), EvVar)
-import {-# SOURCE #-} Aihc.Tc.Generate.Expr (inferExprAt)
+import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkExpr, inferExprAt)
 import Aihc.Tc.Generalize (environmentMetaVars)
-import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields)
+import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, synthesizedRecordLocal)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, freeTypeVars, freshKindMeta, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
@@ -73,6 +73,7 @@ import Aihc.Tc.Syntax
     peelDeclAnn,
     peelLiteralAnn,
     peelPatternAnn,
+    qualifyName,
     resolvedBinderEntity,
   )
 import Aihc.Tc.Types
@@ -84,7 +85,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -656,20 +657,52 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
     -- the @Proxy# s@ of @P (_ :: Proxy# t) x@, is not of kind 'Type'.
     scrutKind <- tcTypeKind =<< zonkType scrutTy
     sigTy <- checkSurfaceType scoped' tyAnn scrutKind
-    eqCt <- wantedEq sp scrutTy sigTy
-    before <- lift get
-    result <- solveEquality eqCt
-    solved <-
-      case result of
-        EqSolved -> pure True
-        _ -> False <$ lift (put before)
-    innerCheck <- checkPattern sp inner sigTy
-    pure
-      innerCheck
-        { pcWantedCts = [eqCt | not solved] <> pcWantedCts innerCheck,
-          pcTyVars = boundTyVars <> pcTyVars innerCheck,
-          pcPatterns = [PTypeSig (checkedPattern innerCheck) tyAnn]
-        }
+    knownScrutTy <- zonkType scrutTy
+    if isPolyType knownScrutTy && not (isPolyType sigTy)
+      then instantiatingSigPattern boundTyVars knownScrutTy sigTy
+      else equalSigPattern boundTyVars sigTy
+  where
+    -- A polymorphic scrutinee, as a lambda parameter of a higher-rank
+    -- type, can match a signature that instantiates it, as in GHC. The
+    -- pattern @(_ :: N m Term)@ matches a value of the type @forall b. D
+    -- b => N m b@. The pattern becomes the view pattern @(\v -> v) -> (p ::
+    -- N m Term)@, and the view function is checked against the type
+    -- @(forall b. D b => N m b) -> N m Term@, which instantiates the
+    -- polytype.
+    instantiatingSigPattern boundTyVars knownScrutTy sigTy = do
+      local <- synthesizedRecordLocal "$sig"
+      -- The view has the span of the signature pattern, so that its
+      -- annotations have a place in the source.
+      let viewSpan = patternOwnSpan inner <|> sp
+          spanAnnotations = map mkSpanAnnotation (maybeToList viewSpan)
+          binder = local {unqualifiedNameAnns = spanAnnotations}
+          atViewSpan wrap node = foldr wrap node spanAnnotations
+          view =
+            atViewSpan EAnn $
+              ELambdaPats Nothing [atViewSpan PAnn (PVar binder)] (atViewSpan EAnn (EVar (qualifyName Nothing binder)))
+      (view', _, viewCts) <- checkExpr (TcFunTy knownScrutTy sigTy) view
+      innerCheck <- checkPattern sp inner sigTy
+      pure
+        innerCheck
+          { pcWantedCts = viewCts <> pcWantedCts innerCheck,
+            pcTyVars = boundTyVars <> pcTyVars innerCheck,
+            pcPatterns = [PView view' (PTypeSig (checkedPattern innerCheck) tyAnn)]
+          }
+    equalSigPattern boundTyVars sigTy = do
+      eqCt <- wantedEq sp scrutTy sigTy
+      before <- lift get
+      result <- solveEquality eqCt
+      solved <-
+        case result of
+          EqSolved -> pure True
+          _ -> False <$ lift (put before)
+      innerCheck <- checkPattern sp inner sigTy
+      pure
+        innerCheck
+          { pcWantedCts = [eqCt | not solved] <> pcWantedCts innerCheck,
+            pcTyVars = boundTyVars <> pcTyVars innerCheck,
+            pcPatterns = [PTypeSig (checkedPattern innerCheck) tyAnn]
+          }
 
 -- | A fresh type variable for a pattern signature to bind, and the meta
 -- variable it stands for.

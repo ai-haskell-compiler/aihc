@@ -1,0 +1,66 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE RankNTypes, ScopedTypeVariables, NoImplicitPrelude #-}
+  module Test where
+  class D b
+  data Term = Term
+  data N m b = N b
+  instance D Term
+  bind :: ((forall b. D b => N m b) -> N m a) -> N m a
+  bind f = f (N undefinedB)
+  undefinedB :: b
+  undefinedB = undefinedB
+  ignore :: N m Term
+  ignore = bind (\(_ :: N m' Term) -> N Term)
+  use :: N m Term
+  use = bind (\(x :: N m' Term) -> x)
+status: pass
+reason: A pattern signature can instantiate a polymorphic parameter type, as in GHC. The lambda parameter has the type forall b. D b => N m b, and the signature N m' Term instantiates it. Reduced from Agda.TypeChecking.Rules.LHS.Unify.LeftInverse.
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes, ScopedTypeVariables, NoImplicitPrelude #-}
+  module Test where
+  class D b
+  └─ class methods:
+  data Term = Term
+       │      └─ type: Term
+       └─ type: Type
+  data N m b = N b
+       │       └─ type: ∀ m b. b → N m b
+       └─ type: Type → Type → Type
+  instance D Term
+  └─ $fDTerm ∷ () ⇒ D Term
+  bind :: ((forall b. D b => N m b) -> N m a) -> N m a
+  bind f = f (N undefinedB)
+  │    │   │  │ └─ type: b; type-args: b
+  │    │   │  └─ type: b → N m b; type-args: m, b
+  │    │   └─ type: ∀ b. (D b) ⇒ N m b
+  │    └─ type: (∀ b. (D b) ⇒ N m b) → N m a
+  └─ type: ∀ m a. ((∀ b. (D b) ⇒ N m b) → N m a) → N m a
+  undefinedB :: b
+  undefinedB = undefinedB
+  │            └─ type: b; type-args: b
+  └─ type: ∀ b. b
+  ignore :: N m Term
+  ignore = bind (\(_ :: N m' Term) -> N Term)
+  │        │     ││└─ type: N m Term  └─ type: Term → N m Term; type-args: m, Term
+  │        │     ││└─ type: ∀ b. (D b) ⇒ N m b
+  │        │     ││└─ type: (∀ b. (D b) ⇒ N m b) → N m Term
+  │        │     ││└─ type: ∀ b. (D b) ⇒ N m b
+  │        │     ││└─ type: N m Term; type-args: Term; evidence: $fDTerm
+  │        │     │└─ type: ∀ b. (D b) ⇒ N m b
+  │        │     └─ type: (∀ b. (D b) ⇒ N m b) → N m Term
+  │        └─ type: ((∀ b. (D b) ⇒ N m b) → N m Term) → N m Term; type-args: m, Term
+  └─ type: ∀ m. N m Term
+  use :: N m Term
+  use = bind (\(x :: N m' Term) -> x)
+  │     │     ││└─ type: (∀ b. (D b) ⇒ N m b) → N m Term
+  │     │     ││└─ type: ∀ b. (D b) ⇒ N m b
+  │     │     ││└─ type: N m Term
+  │     │     ││└─ type: ∀ b. (D b) ⇒ N m b
+  │     │     ││└─ type: N m Term; type-args: Term; evidence: $fDTerm
+  │     │     │└─ type: ∀ b. (D b) ⇒ N m b
+  │     │     └─ type: (∀ b. (D b) ⇒ N m b) → N m Term
+  │     └─ type: ((∀ b. (D b) ⇒ N m b) → N m Term) → N m Term; type-args: m, Term
+  └─ type: ∀ m. N m Term
