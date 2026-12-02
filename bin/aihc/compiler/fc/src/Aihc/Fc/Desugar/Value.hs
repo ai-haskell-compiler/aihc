@@ -5119,9 +5119,20 @@ requiredRhsType rhs =
 -- function equation so the match desugarer emits the constructor cases.
 -- The checked lambda type, when the annotation supplies it, provides the
 -- result type; otherwise the body's own annotation does.
+--
+-- The type checker can put a cast before a pattern, for example when a
+-- given equality changes the type of the argument. Then the pattern type is
+-- the cast target, and the binder has the argument type of the checked
+-- lambda type.
 desugarLambda :: Maybe TcType -> [Syn.Pattern] -> Syn.Expr -> ValueM Expr
 desugarLambda lambdaType patterns body = do
-  types <- mapM requiredPatternType patterns
+  let argumentTypes = map Just (maybe [] (fst . peelFunctions (length patterns)) lambdaType) ++ repeat Nothing
+      binderType pattern' argumentType =
+        case (patternScrutineeCast pattern', argumentType) of
+          (Just _, Just ty) -> pure ty
+          (Just _, Nothing) -> failValue "lambda pattern has a cast but the lambda has no checked argument type"
+          (Nothing, _) -> requiredPatternType pattern'
+  types <- zipWithM binderType patterns argumentTypes
   binders <- zipWithM freshPatternBinder patterns types
   direct <- sequence <$> mapM (\(pattern', binder, ty) -> directPatternBindings pattern' binder ty) (zip3 patterns binders types)
   case direct of
