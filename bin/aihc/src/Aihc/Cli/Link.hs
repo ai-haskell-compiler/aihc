@@ -82,7 +82,15 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
       else pure []
   createDirectoryIfMissing True (takeDirectory output)
   let orderedPackages = linkOrderedPackages packages
-  cObjects <- fmap concat (mapM packageCObjects orderedPackages)
+  -- The runtime units reach the program whether or not a symbol of theirs
+  -- is referenced before them, so the objects of the runtime are linked as
+  -- they are. The linker takes the C objects of each other package from
+  -- its archive only when the program needs them, as in GHC. Two packages
+  -- can define the same C symbol: @hourglass@ and @time-hourglass@ both
+  -- define @hourglass_clock_calendar@.
+  let linksCObjectsDirectly package =
+        llvmLto target lto || packageManifestName (installedManifest package) == "aihc-rts"
+  cObjects <- fmap concat (mapM packageCObjects (filter linksCObjectsDirectly orderedPackages))
   -- A link-time optimized build of the LLVM target links no archive: the
   -- archive of each package holds bitcode without a symbol table, so the
   -- link takes the wrapper objects of the package as objects; see
@@ -315,8 +323,8 @@ data LinkLibraries = LinkLibraries
   }
 
 -- | Link the objects and archives into the executable. The runtime units
--- and the entry are among the objects: the C and Lir objects of every
--- package are linked as they are, so nothing of the runtime is left to a
+-- and the entry are among the objects: the C and Lir objects of the
+-- runtime are linked as they are, so nothing of the runtime is left to a
 -- member search. A program with an input from @cxx-sources@ also links
 -- the C++ standard library of the target. The system libraries of the
 -- packages follow the archives.
