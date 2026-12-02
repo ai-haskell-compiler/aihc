@@ -1,0 +1,30 @@
+extensions: [GADTs, DataKinds, PolyKinds, StandaloneKindSignatures]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type)
+  data Dir = A | B
+  data K = KR | KN
+  type M :: Dir -> K -> Type
+  data M f t where
+    M1 :: M A KR
+    M2 :: M f KN
+  type S :: forall f t . M f t -> Type
+  data S m where
+    S1 :: S M1
+    S2 :: S M2
+  data SDir (d :: Dir) where
+    SA :: SDir A
+    SB :: SDir B
+  data SK (k :: K) where
+    SKR :: SK KR
+    SKN :: SK KN
+  dir :: forall f t (m :: M f t) . S m -> SDir f
+  dir S1 = SA
+  kind :: forall f t (m :: M f t) . S m -> SK t
+  kind S1 = SKR
+  kind S2 = SKN
+typechecks: [true]
+status: pass
+reason: A GADT match on an index refines the kind variables of the index kind.
