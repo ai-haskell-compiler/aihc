@@ -86,6 +86,7 @@ main =
       testCase "plans each component of a project package with tests: True" test_plansWholeProjectPackages,
       testCase "installs only the selected components of a whole project package" test_installsSelectedComponents,
       testCase "plans a project package that a root depends on as its library" test_plansWholeProjectDependency,
+      testCase "ignores the core library ranges only with flexible core libraries" test_coreLibsMode,
       testProperty "finds a plan exactly when one exists" prop_solvesExactlyWhenPlanExists
     ]
 
@@ -264,6 +265,7 @@ configFor roots =
   SolverConfig
     { configPlatform = (Linux, X86_64),
       configAliases = Map.fromList [(mkPackageName "base", mkPackageName "aihc-base")],
+      configUnbounded = Set.empty,
       configConstraints = [],
       configPreferences = Map.empty,
       configRoots = Map.fromList [(mkPackageName root, noStanzas) | root <- roots],
@@ -860,11 +862,11 @@ test_searchableFlags = do
   assertEqual
     "the library dependencies under the defaults"
     ["y", "z"]
-    (map unPackageName (Map.keys (candidateDependencies (Linux, X86_64) Map.empty (mkFlagAssignment []) Set.empty Nothing gpd)))
+    (map unPackageName (Map.keys (candidateDependencies (Linux, X86_64) Map.empty Set.empty (mkFlagAssignment []) Set.empty Nothing gpd)))
   assertEqual
     "the dependencies with tests requested"
     ["hspec", "y", "z"]
-    (map unPackageName (Map.keys (candidateDependencies (Linux, X86_64) Map.empty (mkFlagAssignment []) Set.empty (Just (Stanzas True False Nothing)) gpd)))
+    (map unPackageName (Map.keys (candidateDependencies (Linux, X86_64) Map.empty Set.empty (mkFlagAssignment []) Set.empty (Just (Stanzas True False Nothing)) gpd)))
 
 test_lockRoundTrip :: Assertion
 test_lockRoundTrip = do
@@ -1004,6 +1006,7 @@ test_plansLocalPackages =
               requestHackage = Just (hackageSourceFor queries),
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Just lockFile,
               requestLockMode = mode,
@@ -1080,6 +1083,7 @@ test_packageLockFixtures =
                 requestHackage = Just (hackageSourceFor queries),
                 requestPlatform = (Linux, X86_64),
                 requestConstraints = [],
+                requestCoreLibs = CoreLibsFlexible,
                 requestPins = Map.empty,
                 requestLockFile = case root of
                   RootLocal _ -> Just lockFile
@@ -1180,6 +1184,7 @@ checkHackageBootLibraryVersion directory queries = do
           requestHackage = Just (hackageSourceFor queries),
           requestPlatform = (Linux, X86_64),
           requestConstraints = [],
+          requestCoreLibs = CoreLibsFlexible,
           requestPins = Map.empty,
           requestLockFile = Nothing,
           requestLockMode = LockNormal,
@@ -1285,6 +1290,7 @@ test_plansProject =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
@@ -1373,6 +1379,7 @@ test_plansWholeProjectDependency =
               requestHackage = Nothing,
               requestPlatform = (Linux, X86_64),
               requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
               requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
@@ -1385,6 +1392,41 @@ test_plansWholeProjectDependency =
       "the dependencies of the library of lib"
       ["aihc-base", "aihc-prim"]
       (map (unPackageName . planName) (planDependencyPlans libPlan))
+
+-- The root needs versions of base and template-haskell that aihc does not
+-- have. A strict plan fails. A flexible plan takes the standins.
+test_coreLibsMode :: Assertion
+test_coreLibsMode =
+  withTempDir "aihc-package-core-libs" $ \directory -> do
+    let root = directory </> "root"
+    createDirectoryIfMissing True root
+    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base <4, template-haskell ==2.21.*"])
+    let request mode =
+          PlanRequest
+            { requestRoots = [RootLocal root],
+              requestGoals = [],
+              requestExecutables = Nothing,
+              requestTestSuites = False,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Nothing,
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestCoreLibs = mode,
+              requestPins = Map.empty,
+              requestLockFile = Nothing,
+              requestLockMode = LockNormal,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
+            }
+    strict <- try (planPackages (request CoreLibsStrict)) :: IO (Either IOException PlannedPackages)
+    assertBool "a strict plan fails" (either (const True) (const False) strict)
+    flexible <- planPackages (request CoreLibsFlexible)
+    assertBool
+      "a flexible plan has the standins"
+      (all (`Map.member` plannedSolution flexible) (map mkPackageName ["aihc-base", "aihc-template-haskell"]))
 
 -- | A project with the package root and two local dependencies. The
 -- executable of root uses tooldep and its test suite uses testdep. The
@@ -1415,6 +1457,7 @@ writeWholeProjectFixture directory = do
         requestHackage = Nothing,
         requestPlatform = (Linux, X86_64),
         requestConstraints = [],
+        requestCoreLibs = CoreLibsFlexible,
         requestPins = Map.empty,
         requestLockFile = Nothing,
         requestLockMode = LockNormal,

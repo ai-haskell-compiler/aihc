@@ -237,6 +237,9 @@ data SolverConfig = SolverConfig
     -- | Package names that stand for another package: @base@ for
     -- @aihc-base@. A dependency on the left is a dependency on the right.
     configAliases :: !(Map PackageName PackageName),
+    -- | Packages, after aliasing, whose dependents can use each version.
+    -- The solver ignores the version ranges of the dependencies on them.
+    configUnbounded :: !(Set PackageName),
     configConstraints :: ![Constraint],
     configPreferences :: !(Map PackageName Preference),
     -- | The packages to plan, and which of their optional components
@@ -528,7 +531,7 @@ unavailablePackages inputs config =
           dependent = DependentPackage name (candidateVersion candidate) flags
       pure
         [ (dependency, dependent, dependencyRange)
-        | (dependency, dependencyRange) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) flags (demandedSubLibraries config name) root gpd)
+        | (dependency, dependencyRange) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd)
         ]
 
 -- | The candidates and cabal files already fetched.
@@ -1023,7 +1026,7 @@ expandPackage inputs config name version = do
           (\(range, new) (_, old) -> (range, old <> new))
           [ ((dependency, showVersionRange range), (range, [Map.fromList flags]))
           | flags <- assignments,
-            (dependency, range) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (completeFlags setup flags) (demandedSubLibraries config name) root gpd)
+            (dependency, range) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) (completeFlags setup flags) (demandedSubLibraries config name) root gpd)
           ]
   forM_ (Map.toAscList grouped) $ \((dependency, _), (range, under)) -> do
     universe <- universeOf inputs config (VarPackage dependency)
@@ -1085,7 +1088,7 @@ extractSolution inputs config = do
             assignmentRevision = revision,
             assignmentFlags = flags,
             assignmentSource = candidateSource candidate,
-            assignmentDependencies = candidateDependencies (configPlatform config) (configAliases config) flags (demandedSubLibraries config name) root gpd,
+            assignmentDependencies = candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd,
             assignmentUsedSubLibraries = usedSubLibraries (configPlatform config) (configAliases config) flags (demandedSubLibraries config name) root gpd,
             assignmentSubLibraries = demandedSubLibraries config name
           }
@@ -1452,14 +1455,15 @@ unbuildableLibraries (os, arch) flags demanded gpd =
 -- | The packages a candidate needs under one flag assignment, after
 -- aliasing, each with the intersection of the ranges the components
 -- demand. A dependency on the package itself, which a sub-library or an
--- executable states, is not a dependency of the plan.
-candidateDependencies :: (OS, Arch) -> Map PackageName PackageName -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> Map PackageName VersionRange
-candidateDependencies platform aliases flags demanded root gpd =
+-- executable states, is not a dependency of the plan. A dependency on an
+-- unbounded package can use each version.
+candidateDependencies :: (OS, Arch) -> Map PackageName PackageName -> Set PackageName -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> Map PackageName VersionRange
+candidateDependencies platform aliases unbounded flags demanded root gpd =
   Map.map
     simplifyVersionRange
     ( Map.fromListWith
         intersectVersionRanges
-        [ (resolved, if name == ghcPrim then anyVersion else range)
+        [ (resolved, if name == ghcPrim || Set.member resolved unbounded then anyVersion else range)
         | build <- contributingBuildInfos platform flags demanded root gpd,
           Dependency packageName range _ <- dependencies build,
           let name = mkPackageName (T.unpack packageName)
@@ -1569,7 +1573,7 @@ verifySolution inputs initial recorded = do
             assignmentRevision = revision,
             assignmentFlags = full,
             assignmentSource = candidateSource candidate,
-            assignmentDependencies = candidateDependencies (configPlatform config) (configAliases config) full (demandedSubLibraries subConfig name) root gpd,
+            assignmentDependencies = candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) full (demandedSubLibraries subConfig name) root gpd,
             assignmentUsedSubLibraries = usedSubLibraries (configPlatform config) (configAliases config) full (demandedSubLibraries subConfig name) root gpd,
             assignmentSubLibraries = demandedSubLibraries subConfig name
           }

@@ -20,6 +20,9 @@ module Aihc.PackagePlan
     PlanRequest (..),
     PlanRoot (..),
     LockMode (..),
+    CoreLibsMode (..),
+    parseCoreLibsMode,
+    renderCoreLibsMode,
     PlannedPackages (..),
     planPackages,
     PackagePlan (..),
@@ -167,6 +170,43 @@ data LockMode
     LockUpdate [PackageName]
   deriving (Eq, Show)
 
+-- | How the plan uses the version ranges of the dependencies on the core
+-- libraries.
+data CoreLibsMode
+  = -- | Obey each range. A package that needs a different version of a core
+    -- library than aihc has gets no plan.
+    CoreLibsStrict
+  | -- | Ignore each range on @base@, @ghc-prim@, @ghc-bignum@,
+    -- @ghc-internal@, @template-haskell@ and @rts@, and on their standins.
+    CoreLibsFlexible
+  deriving (Eq, Show)
+
+-- | Parse a value of @--core-libs@.
+parseCoreLibsMode :: String -> Either String CoreLibsMode
+parseCoreLibsMode text =
+  case text of
+    "strict" -> Right CoreLibsStrict
+    "flexible" -> Right CoreLibsFlexible
+    _ -> Left ("Invalid value " <> text <> ". Give strict or flexible")
+
+renderCoreLibsMode :: CoreLibsMode -> String
+renderCoreLibsMode mode =
+  case mode of
+    CoreLibsStrict -> "strict"
+    CoreLibsFlexible -> "flexible"
+
+-- | The standins whose ranges a mode ignores.
+unboundedCoreLibs :: CoreLibsMode -> Set.Set PackageName
+unboundedCoreLibs mode =
+  case mode of
+    CoreLibsStrict -> Set.empty
+    CoreLibsFlexible ->
+      Set.fromList
+        ( map
+            (canonicalPackageName . mkPackageName)
+            ["base", "ghc-prim", "ghc-bignum", "ghc-internal", "template-haskell", "rts"]
+        )
+
 data PlanRequest = PlanRequest
   { requestRoots :: ![PlanRoot],
     -- | Packages to plan besides the roots, each with the range it must
@@ -199,6 +239,7 @@ data PlanRequest = PlanRequest
     requestHackage :: !(Maybe HackageSource),
     requestPlatform :: !(OS, Arch),
     requestConstraints :: ![Constraint],
+    requestCoreLibs :: !CoreLibsMode,
     -- | Hackage releases that the plan must take at a version and a
     -- revision, when it needs them. The solver reads no version list and no
     -- revision list for them, as for the entries of a lock file. The
@@ -282,6 +323,7 @@ planPackages request = do
         SolverConfig
           { configPlatform = requestPlatform request,
             configAliases = packageAliases,
+            configUnbounded = unboundedCoreLibs (requestCoreLibs request),
             configConstraints =
               requestConstraints request
                 <> [ConstraintVersion name (thisVersion version) | (name, Right (Just version)) <- roots],
@@ -338,6 +380,7 @@ planPackages request = do
             ( candidateDependencies
                 (configPlatform config)
                 (configAliases config)
+                (configUnbounded config)
                 (assignmentFlags assignment)
                 (assignmentSubLibraries assignment)
                 (Just requestedStanzas)

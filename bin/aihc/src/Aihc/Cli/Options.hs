@@ -19,6 +19,7 @@ where
 
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel, defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
+import Aihc.PackagePlan (CoreLibsMode (..), parseCoreLibsMode, renderCoreLibsMode)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -181,7 +182,8 @@ data PlanCommandOptions = PlanCommandOptions
     planCommandUpdate :: !Bool,
     -- | Solve these packages and their dependents afresh, and write
     -- @aihc.lock@.
-    planCommandUpdatePackages :: ![String]
+    planCommandUpdatePackages :: ![String],
+    planCommandCoreLibs :: !CoreLibsMode
   }
   deriving (Eq, Show)
 
@@ -210,14 +212,17 @@ data PlanOptions = PlanOptions
     planOffline :: !Bool,
     -- | Hackage releases at a version and a revision that the plan takes
     -- with no version list. The Template Haskell build sets them.
-    planPins :: !(Map PackageName (Version, Int))
+    planPins :: !(Map PackageName (Version, Int)),
+    -- | Obey or ignore the version ranges of the dependencies on the core
+    -- libraries.
+    planCoreLibs :: !CoreLibsMode
   }
   deriving (Eq, Show)
 
 -- | Take the lock as it is, or solve and write it. A library caller gets
 -- no project: only the command line looks for @cabal.project@.
 defaultPlanOptions :: PlanOptions
-defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty
+defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty CoreLibsFlexible
 
 -- | Link an executable from a bundle that @build --no-link@ wrote.
 data LinkExeOptions = LinkExeOptions
@@ -461,6 +466,7 @@ planCommandOptionsParser =
     <*> lockedOption
     <*> updateOption
     <*> updatePackageOptions
+    <*> coreLibsOption
 
 -- | Look for @cabal.project@ from the working directory up, unless an
 -- option names the project file or turns the project off.
@@ -557,6 +563,19 @@ planOptionsParser =
     <*> pure True
     <*> offlineOption
     <*> pure Map.empty
+    <*> coreLibsOption
+
+-- | The @--core-libs@ option of the commands that plan.
+coreLibsOption :: OA.Parser CoreLibsMode
+coreLibsOption =
+  OA.option
+    (OA.eitherReader parseCoreLibsMode)
+    ( OA.long "core-libs"
+        <> OA.metavar "strict|flexible"
+        <> OA.value CoreLibsFlexible
+        <> OA.showDefaultWith renderCoreLibsMode
+        <> OA.help "Select how the plan uses the version ranges of the dependencies on base, ghc-prim, ghc-bignum, ghc-internal, template-haskell, and rts. With strict, the plan obeys the ranges. With flexible, the plan ignores the ranges"
+    )
 
 lockedOption :: OA.Parser Bool
 lockedOption =
