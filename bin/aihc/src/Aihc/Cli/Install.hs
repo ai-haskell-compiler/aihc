@@ -1413,10 +1413,15 @@ prepareExecutable shared graph slot = do
       outputRoot = componentOutputRoot component
   dependencies <- mapM (fmap preparedPackage . atomically . readTMVar . slotPrepared) closure
   (ownFiles, ownCInfo) <- componentInputs component dependencies
-  headerDirs <- (<>) <$> dependencyIncludeDirs dependencies <*> dependencyExternalIncludeDirs dependencies
-  let files = map (appendIncludeDirs headerDirs) ownFiles
+  storeHeaderDirs <- dependencyIncludeDirs dependencies
+  headerHash <- includeDirectoriesHash storeHeaderDirs
+  headerDirs <- (storeHeaderDirs <>) <$> dependencyExternalIncludeDirs dependencies
+  let versions = dependencyVersionsFromManifests [(installedName dependency, installedVersion dependency) | dependency <- dependencies]
       cCompileInfo = ownCInfo {HackageCabal.cCompileIncludeDirs = nub (HackageCabal.cCompileIncludeDirs ownCInfo <> headerDirs)}
-      finished compiledModules = do
+  -- The modules of an executable or a test suite can be @.hsc@ or other
+  -- preprocessor inputs, as the modules of a library can.
+  files <- preprocessPackage config versions (componentSourceRoot component) outputRoot [] Nothing headerHash cCompileInfo (map (appendIncludeDirs headerDirs) ownFiles)
+  let finished compiledModules = do
         let names = map sourceName (compiledSources compiledModules)
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
         cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
@@ -1444,7 +1449,7 @@ prepareExecutable shared graph slot = do
         moduleBuildReexports = Map.empty,
         moduleBuildItem = componentItem component,
         moduleBuildFiles = files,
-        moduleBuildVersions = dependencyVersionsFromManifests [(installedName dependency, installedVersion dependency) | dependency <- dependencies],
+        moduleBuildVersions = versions,
         moduleBuildCapiOptions = capiStubOptions files cCompileInfo,
         moduleBuildPrimIdentity = dependencyPrimIdentity package dependencies,
         moduleBuildOrder = executableSlotOrder slot,
