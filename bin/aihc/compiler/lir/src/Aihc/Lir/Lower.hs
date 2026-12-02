@@ -1994,6 +1994,7 @@ data FunctionCtx = FunctionCtx
     -- carry its table, so its safepoints pass it to the collector.
     ctxSrt :: !Operand,
     ctxCodeSlot :: !(Maybe Operand),
+    ctxCompactResult :: !(Maybe Operand),
     ctxForeignFrame :: !(Maybe Operand),
     ctxRoots :: !(Maybe Operand)
   }
@@ -2067,7 +2068,8 @@ lowerFunction env function = do
       count -> Just . typedOperand <$> emitValue "roots" Ptr (StackAlloc (toInteger (8 * count)) (byteAlignment 8))
   foreignFrame <- if hasForeignCall needsForeignFrame (grinFunctionBody function) then Just . typedOperand <$> emitValue "foreign_frame" Ptr (StackAlloc 40 (byteAlignment 8)) else pure Nothing
   codeSlot <- if hasForeignCall needsCodeSlot (grinFunctionBody function) then Just . typedOperand <$> emitValue "function_pointer" Ptr (StackAlloc 8 (byteAlignment 8)) else pure Nothing
-  let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxForeignFrame = foreignFrame}
+  compactResult <- if hasExpression isCompactResult (grinFunctionBody function) then Just . typedOperand <$> emitValue "compact_result" Ptr (StackAlloc 8 (byteAlignment 8)) else pure Nothing
+  let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxCompactResult = compactResult, ctxForeignFrame = foreignFrame}
       valueEnv = Map.fromList [(var, Typed (OperandVar lirVar) ty) | (var, lirVar, ty) <- parameters]
       replay = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
   modify' (\state -> state {stateReplay = Just (fromMaybe replay frameReplay)})
@@ -2144,12 +2146,25 @@ needsForeignFrame target = case target of
   _ -> True
 
 hasForeignCall :: (GrinForeignTarget -> Bool) -> GrinExpr -> Bool
-hasForeignCall predicate expression = case expression of
+hasForeignCall predicate = hasExpression $ \expression -> case expression of
   GrinForeignCallExpr call _ -> predicate (grinForeignCallTarget call)
-  GrinBind _ value body -> hasForeignCall predicate value || hasForeignCall predicate body
-  GrinStoreRecUnchecked _ body -> hasForeignCall predicate body
-  GrinIfWhnf _ ready slow -> hasForeignCall predicate ready || hasForeignCall predicate slow
-  GrinCase _ _ alternatives -> any (hasForeignCall predicate . grinAltRhs) alternatives
+  _ -> False
+
+hasExpression :: (GrinExpr -> Bool) -> GrinExpr -> Bool
+hasExpression predicate expression =
+  predicate expression || case expression of
+    GrinBind _ value body -> descend value || descend body
+    GrinStoreRecUnchecked _ body -> descend body
+    GrinIfWhnf _ ready slow -> descend ready || descend slow
+    GrinCase _ _ alternatives -> any (descend . grinAltRhs) alternatives
+    _ -> False
+  where
+    descend = hasExpression predicate
+
+isCompactResult :: GrinExpr -> Bool
+isCompactResult expression = case expression of
+  GrinPrimitiveCall _ name _ ->
+    name `elem` ["compactGetFirstBlock#", "compactGetNextBlock#", "compactFixupPointers#"]
   _ -> False
 
 compileExpr :: FunctionCtx -> ValueEnv -> GrinExpr -> LowerM ()
@@ -3606,6 +3621,18 @@ extendForeignResult foreignTy (Typed operand actual) =
 compilePrimitive :: FunctionCtx -> ValueEnv -> [GrinVar] -> GrinRep -> Text -> [GrinValue] -> LowerM ValueEnv
 compilePrimitive ctx env vars runtimeRep name arguments =
   case (name, arguments) of
+    ("compactGetFirstBlock#", [owner]) ->
+      compactBlockResult "aihc_compact_get_first_block" [owner]
+    ("compactGetNextBlock#", [owner, previous]) ->
+      compactBlockResult "aihc_compact_get_next_block" [owner, previous]
+    ("compactFixupPointers#", [first, oldRoot]) -> do
+      firstAddress <- pointerValue ctx env first
+      oldAddress <- pointerValue ctx env oldRoot
+      slot <- compactResultSlot
+      capability <- currentCapability
+      owner <- callSynced capability "aihc_compact_fixup_pointers" [Ptr, Ptr, Ptr, Ptr] [Ptr] [capability, firstAddress, oldAddress, slot]
+      newAddress <- loadSlot AnyRegion "compact_root" Ptr slot 0
+      bind [Typed owner Ptr, newAddress]
     -- A reservation before the call covers the array, so the array starts
     -- at the heap pointer. The header has the same two slots that
     -- aihc_byte_array_initialize writes: the info table and the size. The
@@ -4170,6 +4197,13 @@ compilePrimitive ctx env vars runtimeRep name arguments =
             _ -> failWith (LowerUnsupportedExpression ("runtime primitive result arity " <> name))
       | otherwise -> failWith (LowerUnsupportedPrimitive name)
   where
+    compactResultSlot = maybe (failWith (LowerUnsupportedExpression "compact primitive has no result slot")) pure (ctxCompactResult ctx)
+    compactBlockResult symbol values = do
+      addresses <- mapM (pointerValue ctx env) values
+      slot <- compactResultSlot
+      address <- callRuntime symbol (replicate (length addresses + 1) Ptr) [Ptr] (addresses <> [slot])
+      used <- loadSlot AnyRegion "compact_used" I64 slot 0
+      bind [Typed address Ptr, used]
     bind = bindVars env vars
     word value = materialize ctx env value >>= coerce I64
     widen (Typed flag _) = emitValue "wide" I64 (Convert ZExt I1 flag I64)
@@ -4989,7 +5023,9 @@ boxedArrayFreezePrimitives =
 
 identityPrimitives :: [Text]
 identityPrimitives =
-  [ "int2Word#",
+  [ "anyToAddr#",
+    "addrToAny#",
+    "int2Word#",
     "word2Int#",
     "word8ToWord#",
     "word32ToWord#",

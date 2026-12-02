@@ -218,6 +218,12 @@ module GHC.Prim
     compactContainsAny#,
     compactResize#,
     compactSize#,
+    compactGetFirstBlock#,
+    compactGetNextBlock#,
+    compactAllocateBlock#,
+    compactFixupPointers#,
+    anyToAddr#,
+    addrToAny#,
     aihcCompactAdd#,
     aihcCompactAddWithSharing#,
     MutVar#,
@@ -831,6 +837,26 @@ foreign import prim compactContainsAny# :: a -> State# RealWorld -> (# State# Re
 foreign import prim compactResize# :: Compact# -> Word# -> State# RealWorld -> State# RealWorld
 
 foreign import prim compactSize# :: Compact# -> State# RealWorld -> (# State# RealWorld, Word# #)
+
+-- | Get the first block image. Keep the region alive while you use the address.
+-- Do not write to exported blocks.
+foreign import prim compactGetFirstBlock# :: Compact# -> State# RealWorld -> (# State# RealWorld, Addr#, Word# #)
+
+foreign import prim compactGetNextBlock# :: Compact# -> Addr# -> State# RealWorld -> (# State# RealWorld, Addr#, Word# #)
+
+-- | Allocate space for one block image. The garbage collector cannot see it.
+foreign import prim compactAllocateBlock# :: Word# -> Addr# -> State# RealWorld -> (# State# RealWorld, Addr# #)
+
+-- | Import trusted block images from the same executable.
+-- A null result address reports an invalid image.
+-- Raw address fields keep their original values.
+foreign import prim compactFixupPointers# :: Addr# -> Addr# -> State# RealWorld -> (# State# RealWorld, Compact#, Addr# #)
+
+-- | Get the address of an evaluated value. The address does not keep it alive.
+-- Use the address only while the value stays there.
+foreign import prim anyToAddr# :: a -> State# RealWorld -> (# State# RealWorld, Addr# #)
+
+foreign import prim addrToAny# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Addr# -> (# a #)
 
 foreign import prim aihcCompactCanCopy# :: Any -> State# RealWorld -> (# State# RealWorld, Int# #)
 

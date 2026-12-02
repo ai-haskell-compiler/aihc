@@ -39,6 +39,8 @@ module GHC.Conc.Sync
     pseq,
     withMVar,
     modifyMVar_,
+    setAllocationCounter,
+    getAllocationCounter,
   )
 where
 
@@ -46,6 +48,7 @@ import Aihc.Prim.IO (stmWait#)
 import Control.Applicative (Alternative (..))
 import Control.Concurrent.MVar (modifyMVar_, withMVar)
 import Control.Monad (MonadPlus (..), ap, liftM2)
+import Data.Int (Int64)
 import GHC.Exception (ErrorCall (..), Exception (..), SomeException)
 import GHC.IO (IO (..), catch, mask, throwIO)
 import GHC.IO.Exception (AsyncException (ThreadKilled), BlockedIndefinitelyOnMVar (..), BlockedIndefinitelyOnSTM (..))
@@ -422,3 +425,13 @@ foreign import ccall unsafe "aihc_processor_count"
 numCapabilities :: Int
 numCapabilities = unsafePerformIO getNumCapabilities
 {-# NOINLINE numCapabilities #-}
+
+-- | Set the allocation counter of the current thread.
+-- On aihc, this operation does nothing.
+setAllocationCounter :: Int64 -> IO ()
+setAllocationCounter _ = return ()
+
+-- | Return the allocation counter of the current thread.
+-- On aihc, the value is always 0.
+getAllocationCounter :: IO Int64
+getAllocationCounter = return 0

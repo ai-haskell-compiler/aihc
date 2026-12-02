@@ -15,7 +15,7 @@ module System.Mem
   )
 where
 
-import Data.Int (Int64)
+import GHC.Conc.Sync (getAllocationCounter, setAllocationCounter)
 import Prelude
 
 -- | Request a major garbage collection.
@@ -37,16 +37,6 @@ performBlockingMajorGC = return ()
 -- On aihc, this operation does nothing.
 performMinorGC :: IO ()
 performMinorGC = return ()
-
--- | Set the allocation counter of the current thread.
--- On aihc, this operation does nothing.
-setAllocationCounter :: Int64 -> IO ()
-setAllocationCounter _ = return ()
-
--- | Return the allocation counter of the current thread.
--- On aihc, the value is always 0.
-getAllocationCounter :: IO Int64
-getAllocationCounter = return 0
 
 -- | Enable the allocation limit of the current thread.
 -- On aihc, this operation does nothing.

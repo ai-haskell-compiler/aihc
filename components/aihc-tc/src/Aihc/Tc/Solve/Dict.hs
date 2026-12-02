@@ -1414,7 +1414,9 @@ givenRewriteRuleSets givens = do
   -- A rule is compared with a wanted whose families are reduced, so its
   -- sides are reduced too. The proof still names the given as written.
   reduced <- traverse (\(left, right, proof) -> (,,proof) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) decomposed
-  let equalities = decomposed <> [equality | equality@(left, right, _) <- reduced, (left, right) `notElem` [(l, r) | (l, r, _) <- decomposed]]
+  let reducedEqualities = decomposed <> [equality | equality@(left, right, _) <- reduced, (left, right) `notElem` [(l, r) | (l, r, _) <- decomposed]]
+  derived <- substitutedEqualities reducedEqualities
+  let equalities = reducedEqualities <> derived
   oriented <- mapM orient equalities
   let familyRules = concat [rules | (rules, _, _) <- oriented]
       variableRules = concat [rules | (_, rules, _) <- oriented]
@@ -1431,6 +1433,42 @@ givenRewriteRuleSets givens = do
         ]
   pure (familyRules : renamingRules <> [familyRules <> [rule] | rule <- variableRules])
   where
+    -- A given that fixes a variable rewrites the other givens, and the
+    -- result can reduce. Two nested GADT matches give @tp ~ Base sr@ and
+    -- then @sr ~ 'SRInt@. The second given rewrites the first to @tp ~
+    -- Base 'SRInt@, which reduces to @tp ~ 'IntT@. Only that equality
+    -- rewrites the wanted @Num (GroundValue tp)@ to @Num (GroundValue
+    -- 'IntT)@. The proof names the givens as written.
+    substitutedEqualities equalities = do
+      substitution <- fmap concat . sequence $
+        [ do
+            family <- isTypeFamilyApplication to
+            pure [(TcTyVar variable, to, proof) | not family]
+        | (left, right, given) <- equalities,
+          (TcTyVar variable, to, proof) <- [(left, right, given), (right, left, Sym given)],
+          not (isTyVar to),
+          not (containsType (TcTyVar variable) to)
+        ]
+      if null substitution
+        then pure []
+        else fmap concat . sequence $
+          [ do
+              left'' <- reduceTypeFamilies left'
+              right'' <- reduceTypeFamilies right'
+              pure
+                [ (left'', right'', Trans (Sym leftProof) (Trans proof rightProof))
+                | not (sameType left'' right''),
+                  (left'', right'') `notElem` [(l, r) | (l, r, _) <- equalities]
+                ]
+          | (left, right, proof) <- equalities,
+            let (left', leftProof) = rewriteWithRules substitution left
+                (right', rightProof) = rewriteWithRules substitution right,
+            not (sameType left' left && sameType right' right)
+          ]
+    isTyVar ty =
+      case ty of
+        TcTyVar _ -> True
+        _ -> False
     -- For each variable of each class, the rules that rewrite all the
     -- variables of the class to that variable. The root of a class is the
     -- left side of a given, and the last target. Thus the given @a ~ b@

@@ -16,6 +16,10 @@
 -- to @Eq v@ for the group test only. Once the variable is concrete, the
 -- caller solves the original wanted again.
 --
+-- The group test also reduces the type family applications in each
+-- wanted, before and after each instance step. Thus @Show [Element [v]]@
+-- becomes @Show v@ when an equation gives @Element [a] = a@.
+--
 -- The default list comes from the module @default@ declaration. A module
 -- without one uses @(Integer, Double)@.
 --
@@ -37,8 +41,10 @@ import Aihc.Tc.Generalize (predMetaVars)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshEvVar, getClassInstances, getDefaultTypes, getOverloadedStrings, lookupTyCon, stringType, tcSpeculate, writeMetaTv)
 import Aihc.Tc.Solve.Dict (DictResult (..), mostSpecificInstances, solveDict)
+import Aihc.Tc.Solve.Family (reducePredFamilies)
 import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), Unique, applySubstPred)
 import Aihc.Tc.Zonk (zonkPred)
+import Control.Monad ((>=>))
 import Data.List (nub)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
@@ -56,7 +62,7 @@ import Data.Text (Text)
 defaultAmbiguousMetas :: [Unique] -> [Ct] -> TcM Bool
 defaultAmbiguousMetas keep constraints = do
   zonked <- mapM (zonkPred . ctPred) constraints
-  reduced <- concat <$> mapM (reduceToHeadNormalForm reductionDepthLimit) zonked
+  reduced <- concat <$> mapM (reducePredFamilies >=> reduceToHeadNormalForm reductionDepthLimit) zonked
   overloadedStrings <- getOverloadedStrings
   candidates <- defaultCandidateTypes overloadedStrings
   if null candidates
@@ -87,7 +93,7 @@ reduceToHeadNormalForm depth predicate =
           case mostSpecificInstances args instances of
             [instanceInfo]
               | Just substitution <- matchTypes (iiHead instanceInfo) args ->
-                  concat <$> mapM (reduceToHeadNormalForm (depth - 1) . applySubstPred substitution) (iiContext instanceInfo)
+                  concat <$> mapM (reducePredFamilies . applySubstPred substitution >=> reduceToHeadNormalForm (depth - 1)) (iiContext instanceInfo)
             _ -> pure [predicate]
     _ -> pure [predicate]
 

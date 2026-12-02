@@ -12,6 +12,7 @@ library
 test-suite pass
   type: exitcode-stdio-1.0
   main-is: Pass.hs
+  other-modules: Letters
   hs-source-dirs: test
   build-depends:
     base,
