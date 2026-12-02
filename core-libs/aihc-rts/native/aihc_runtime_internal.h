@@ -440,6 +440,13 @@ AihcValue *aihc_gc_allocate_pinned_aligned(AihcCapability *capability,
 AihcValue *aihc_compact_new(AihcCapability *capability, uint64_t bytes);
 uint64_t aihc_compact_resize(AihcCapability *capability, AihcValue *compact,
                              uint64_t bytes);
+void *aihc_compact_get_first_block(AihcValue *compact, uint64_t *used);
+void *aihc_compact_get_next_block(AihcValue *compact, const void *previous,
+                                  uint64_t *used);
+void *aihc_compact_allocate_block(uint64_t bytes, const void *previous);
+AihcValue *aihc_compact_fixup_pointers(AihcCapability *capability,
+                                       const void *first, const void *old_root,
+                                       AihcSlot *new_root);
 uint64_t aihc_compact_size(AihcValue *compact);
 int64_t aihc_compact_contains(AihcValue *compact, AihcValue *value);
 int64_t aihc_compact_contains_any(AihcValue *value);
@@ -480,6 +487,7 @@ typedef enum {
   AIHC_REGION_PINNED,
   AIHC_REGION_STACK,
   AIHC_REGION_COMPACT,
+  AIHC_REGION_COMPACT_IMPORT,
 } AihcRegionKind;
 
 /* The number of regions that hold the given bytes. */
@@ -607,6 +615,10 @@ void aihc_gc_walk_objects(AihcCapability *capability, AihcObjectVisitor visitor,
 /* The host side of the region table. Map count regions at a region
    boundary, or give null when the host has no room. The content of the
    mapping is unspecified. */
+/* Test whether the executable image contains the complete range. */
+int aihc_host_image_contains(const void *anchor, uintptr_t address,
+                             size_t size);
+
 /* Give the region table its lock on a machine with workers. */
 void aihc_regions_set_lock(void *lock);
 uint8_t *aihc_host_map_regions(size_t count);

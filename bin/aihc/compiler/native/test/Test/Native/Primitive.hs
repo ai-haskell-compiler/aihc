@@ -149,7 +149,7 @@ runtimePrimitiveNames =
 
 controlPrimitiveNames :: [Text]
 controlPrimitiveNames =
-  ["aihcExit#", "unsafeCoerce#", "raise#", "raiseIO#", "catch#", "runRW#", "keepAlive#", "seq#", "prompt#"]
+  ["aihcExit#", "unsafeCoerce#", "raise#", "raiseIO#", "catch#", "runRW#", "keepAlive#", "seq#", "prompt#", "compactFixupPointers#"]
 
 runtimeCallSymbol :: NativeRuntimeCall -> Text
 runtimeCallSymbol = grinForeignCallSymbol . nativeRuntimeCallForeignCall

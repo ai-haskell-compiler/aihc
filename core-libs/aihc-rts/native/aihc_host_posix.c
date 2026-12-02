@@ -1,3 +1,8 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+#define _GNU_SOURCE
+#endif
+
 /* clock_gettime and CLOCK_MONOTONIC need a POSIX feature level under
    -std=c11 on glibc. The name is reserved by design: it is the macro the
    standard defines for this purpose. */
@@ -27,6 +32,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach/vm_prot.h>
+#elif defined(__linux__)
+#include <link.h>
+#endif
+
 extern char **environ;
 
 static AihcIoHandle aihc_standard_input = {.backend_token = 0,
@@ -45,6 +57,91 @@ _Noreturn void aihc_exit_process(int64_t status) {
   aihc_runtime_statistics_report();
   exit((int)status);
 }
+
+#if defined(__APPLE__) || defined(__linux__)
+static int aihc_image_range_contains(uintptr_t start, uint64_t length,
+                                     uintptr_t address, size_t size) {
+  return address >= start && address - start < length &&
+         size <= length - (address - start);
+}
+
+#endif
+
+#if defined(__APPLE__)
+int aihc_host_image_contains(const void *anchor, uintptr_t address,
+                             size_t size) {
+  const struct mach_header *header = _dyld_get_image_header(0);
+  if (header == NULL || header->magic != MH_MAGIC_64) {
+    return 0;
+  }
+  intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+  const uint8_t *commands =
+      (const uint8_t *)header + sizeof(struct mach_header_64);
+  int found_anchor = 0;
+  int found_address = 0;
+  for (uint32_t index = 0; index < header->ncmds; ++index) {
+    const struct load_command *command = (const struct load_command *)commands;
+    if (command->cmd == LC_SEGMENT_64) {
+      const struct segment_command_64 *segment =
+          (const struct segment_command_64 *)command;
+      uintptr_t start = (uintptr_t)segment->vmaddr + (uintptr_t)slide;
+      if ((segment->initprot & VM_PROT_READ) != 0) {
+        found_anchor |= aihc_image_range_contains(start, segment->vmsize,
+                                                  (uintptr_t)anchor, 1);
+        found_address |=
+            aihc_image_range_contains(start, segment->vmsize, address, size);
+      }
+    }
+    commands += command->cmdsize;
+  }
+  return found_anchor && found_address;
+}
+#elif defined(__linux__)
+typedef struct {
+  uintptr_t anchor;
+  uintptr_t address;
+  size_t size;
+  int found;
+} AihcImageProbe;
+
+static int aihc_image_probe(struct dl_phdr_info *image, size_t info_size,
+                            void *context) {
+  (void)info_size;
+  AihcImageProbe *probe = context;
+  int found_anchor = 0;
+  int found_address = 0;
+  for (size_t index = 0; index < image->dlpi_phnum; ++index) {
+    const ElfW(Phdr) *segment = &image->dlpi_phdr[index];
+    if (segment->p_type == PT_LOAD && (segment->p_flags & PF_R) != 0) {
+      uintptr_t start = image->dlpi_addr + segment->p_vaddr;
+      found_anchor |=
+          aihc_image_range_contains(start, segment->p_memsz, probe->anchor, 1);
+      found_address |= aihc_image_range_contains(start, segment->p_memsz,
+                                                 probe->address, probe->size);
+    }
+  }
+  if (found_anchor) {
+    probe->found = found_address;
+  }
+  return found_anchor;
+}
+
+int aihc_host_image_contains(const void *anchor, uintptr_t address,
+                             size_t size) {
+  AihcImageProbe probe = {
+      .anchor = (uintptr_t)anchor, .address = address, .size = size};
+  dl_iterate_phdr(aihc_image_probe, &probe);
+  return probe.found;
+}
+#else
+int aihc_host_image_contains(const void *anchor, uintptr_t address,
+                             size_t size) {
+  (void)anchor;
+  (void)address;
+  (void)size;
+  return 0;
+}
+#endif
 
 /* Workers. See "Workers" in docs/multi-threaded-rts-design.md. */
 /* The wake-up descriptors: one pipe for each capability. The idle wait

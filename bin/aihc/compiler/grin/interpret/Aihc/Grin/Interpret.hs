@@ -1530,7 +1530,7 @@ evalPrimitive "realWorld#" [] = pure []
 evalPrimitive "noDuplicate#" [] = pure []
 evalPrimitive "compactNew#" [size] = do
   bytes <- expectIntPrimitiveArgument "compactNew#" size
-  let header = 80
+  let header = 128
       capacity = compactCapacity bytes header
   reference <- liftEvalIO (newIORef (CompactBlocks capacity capacity capacity header))
   pure [RuntimeCompact (GrinCompact reference)]
@@ -2407,7 +2407,7 @@ checkedByteArraySize symbol size
   | otherwise = pure (fromInteger size)
 
 compactBlockHeader :: Integer
-compactBlockHeader = 32
+compactBlockHeader = 80
 
 compactCapacity :: Integer -> Integer -> Integer
 compactCapacity bytes header = min (1024 * 1024) (roundCompactBytes (bytes + header))

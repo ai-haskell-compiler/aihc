@@ -822,6 +822,7 @@ nativeRuntimePrimitiveCalls =
     machineCall "newDelayTVar#" "aihc_tvar_delay" [GrinForeignInt64, GrinForeignWord64, GrinForeignWord64] GrinForeignAddr,
     machineCall "stmActive#" "aihc_stm_active" [] GrinForeignWord64,
     machineCall "newMutVar#" "aihc_mutvar_new" [GrinForeignWord64] GrinForeignAddr,
+    call "compactAllocateBlock#" "aihc_compact_allocate_block" [GrinForeignWord64, GrinForeignAddr] GrinForeignAddr,
     machineCall "compactNew#" "aihc_compact_new" [GrinForeignWord64] GrinForeignAddr,
     call "compactContains#" "aihc_compact_contains" [GrinForeignAddr, GrinForeignAddr] GrinForeignInt64,
     call "compactContainsAny#" "aihc_compact_contains_any" [GrinForeignAddr] GrinForeignInt64,
