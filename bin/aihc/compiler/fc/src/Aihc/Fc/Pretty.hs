@@ -14,6 +14,7 @@
 module Aihc.Fc.Pretty
   ( renderProgram,
     renderProgramSections,
+    renderExpr,
     reservedWords,
     globalReferences,
   )
@@ -179,6 +180,10 @@ coercionLocals proof = case proof of
 
 renderProgram :: Program -> Text
 renderProgram = renderDoc . prettyProgram
+
+-- | Use the names of the program to show one expression.
+renderExpr :: Program -> Expr -> Text
+renderExpr program = renderDoc . prettyExprWith (scopeIndexFromProgram program)
 
 renderDoc :: Doc ann -> Text
 renderDoc = renderStrict . layoutPretty (LayoutOptions (AvailablePerLine 120 1))

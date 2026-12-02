@@ -48,6 +48,14 @@ main =
           testCase "types reports a type error" $ do
             output <- run getSession CommandTypes "x = True + ()"
             assertBool "the error names the stage" ("\"stage\":\"typecheck\"" `T.isInfixOf` output),
+          testCase "fc shows the case expression for if" $ do
+            output <- runNamed getSession "fc" "if True then False else True"
+            assertBool "the output contains a case" ("\"fc\":\"case " `T.isInfixOf` output)
+            assertBool "the expression has no diagnostics" ("\"errors\":[]" `T.isInfixOf` output),
+          testCase "fc reports the position of an unknown name" $ do
+            output <- runNamed getSession "fc" "\\x ->\n  missing"
+            assertBool "the name error has the position in the expression" ("\"line\":2, \"col\":3" `T.isInfixOf` output)
+            assertBool "the error names the stage" ("\"stage\":\"resolve\"" `T.isInfixOf` output),
           -- Defect: compile can accept a main value that has no IO type.
           testCase "compile rejects a main value without IO" $ do
             output <- compile getSession "main = True"
@@ -65,9 +73,10 @@ main =
     run getSession command source = do
       session <- getSession
       renderJson <$> runCommand session noSpliceHost command source
-    compile getSession source =
-      case parseCommand "compile" of
-        Nothing -> assertFailure "The compile command is absent." >> pure ""
+    compile getSession = runNamed getSession "compile"
+    runNamed getSession name source =
+      case parseCommand name of
+        Nothing -> assertFailure ("The command is absent: " <> T.unpack name) >> pure ""
         Just command -> run getSession command source
 
 openSession :: IO Session
