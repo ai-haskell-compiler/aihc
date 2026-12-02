@@ -357,8 +357,7 @@ in {
   # The web kit: aihc-play compiled by aihc to wasm32-wasip3 and transpiled
   # by jco, with the browser tools and the JavaScript glue. The build reads
   # Hackage for the dependencies of aihc-play, so it is an app and not a
-  # derivation. The release workflow packs the output. The deploy workflow
-  # adds the output to the site of the guide.
+  # derivation. The release workflow packs the output.
   build-web-kit =
     mkAppWithInputs "build-web-kit" [
       pkgs.bash

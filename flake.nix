@@ -31,7 +31,7 @@
       inherit (core) projectHsPackages;
       inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension;
       inherit (haskell) mkHsPkgsForChecks;
-      inherit (docs) mkManual mkGuide;
+      inherit (docs) mkManual;
     };
     mkAihcRelease = import ./scripts/nix/aihc-release.nix;
     # The release executable exists only for some systems.

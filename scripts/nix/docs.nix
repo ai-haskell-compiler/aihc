@@ -16,21 +16,6 @@
         --config-file mkdocs.yml \
         --site-dir "$out"
     '';
-
-  # The Lazy Reader. The web kit of its playgrounds is not part of this
-  # derivation: the deploy workflow builds it with
-  # `nix run .#build-web-kit` and adds it to the site.
-  mkGuide = pkgs: guideSrc:
-    pkgs.runCommand "aihc-lazy-reader" {
-      nativeBuildInputs = [pkgs.python3Packages.mkdocs-material];
-    } ''
-      cp -R --no-preserve=mode ${guideSrc} guide
-      cd guide
-      mkdocs build \
-        --strict \
-        --config-file mkdocs.yml \
-        --site-dir "$out"
-    '';
 in {
-  inherit mkManual mkGuide;
+  inherit mkManual;
 }

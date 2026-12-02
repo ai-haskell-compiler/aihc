@@ -6,7 +6,6 @@
   mkEditorGrammars,
   mkLirExtension,
   mkManual,
-  mkGuide,
 }: pkgs: let
   hsPkgs = mkHsPkgsForChecks pkgs;
   wasmLd = pkgs.writeShellScriptBin "wasm-ld" ''
@@ -1199,12 +1198,6 @@
 
   manual = mkManual pkgs pipelineExamples editorGrammars;
 
-  # The Lazy Reader, without the web kit of its playgrounds. The kit needs
-  # the Hackage packages that aihc-play depends on and jco from npm, so the
-  # deploy workflow builds it with `nix run .#build-web-kit` and adds it to
-  # this site.
-  guide = mkGuide pkgs (sources.guideSrc pkgs);
-
   # Every example uses LLVM and the available host-native backend. Nix
   # schedules independent examples in parallel against the immutable shared
   # library and runtime artifacts.
@@ -1368,7 +1361,7 @@ in {
       wit-bindings = witBindings;
       cabal-format = cabalFormat;
       core-libraries-install = coreLibrariesInstall;
-      inherit manual guide;
+      inherit manual;
     }
     // ghcTestSuites
     // pkgs.lib.optionalAttrs (aihcTestSuites ? aihc-test-suites) {
@@ -1376,7 +1369,7 @@ in {
     };
   packages =
     {
-      inherit manual guide pipelineExamples;
+      inherit manual pipelineExamples;
       hackage-checks = hackageChecks;
       examples-tests = examplesTests;
       wasip3-example-test = wasip3ExampleTest;

@@ -10,17 +10,6 @@ on:
     paths:
       - .github/workflows/docs-preview.yml
       - docs/aihc-manual/**
-      - docs/aihc-guide/**
-      - bin/aihc-play/**
-      - web-kit/**
-      - scripts/build-web-kit.sh
-      - scripts/build-play-tools.mjs
-      - scripts/transpile-play.mjs
-      - scripts/pack-web-kit-runtime.mjs
-      - scripts/publish-play-tools.sh
-      - scripts/publish-play-helper.sh
-      - scripts/write-web-kit-manifest.mjs
-      - scripts/nix/play-tools.nix
       - editors/grammars/**
       - flake.lock
       - flake.nix
@@ -63,36 +52,6 @@ jobs:
           nix build .#manual --out-link manual-result
           cp -rL manual-result manual-preview
           chmod -R u+w manual-preview
-
-      # The guide and its web kit go under lazy-reader/ of the
-      # same preview.
-      - name: Publish the browser tools to R2
-        if: github.event.action != 'closed'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: nix run .#publish-play-tools
-
-      - name: Build The Lazy Reader
-        env:
-          AIHC_PLAY_TOOLS_URL: https://assets.aihc.app/play
-          AIHC_PLAY_HELPER_URL: https://assets.aihc.app/play/helper
-        if: github.event.action != 'closed'
-        run: |
-          nix build .#guide --out-link guide-result
-          cp -rL guide-result manual-preview/lazy-reader
-          chmod -R u+w manual-preview/lazy-reader
-          nix run .#build-web-kit -- --output manual-preview/lazy-reader/play/kit
-
-      # Each build makes new compressed kit files of about 19 MiB. A
-      # commit of each build made the gh-pages history grow to 680 MiB.
-      # The files go to R2, and the preview branch keeps only the small files.
-      - name: Publish the helper files to R2
-        if: github.event.action != 'closed'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: nix run .#publish-play-helper -- manual-preview/lazy-reader/play/kit
 
       - name: Publish preview
         uses: rossjrw/pr-preview-action@873417d2df72380da1f3978378fb58560bcde976 # v1.8.2
