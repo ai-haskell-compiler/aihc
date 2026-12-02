@@ -248,10 +248,11 @@ visibleParameters dataType =
 -- | A constructor of a data type. The function gives the renaming of a
 -- constructor that has the form of a Haskell 98 constructor: it replaces
 -- the variables of the constructor with the variables of the declaration.
--- A constructor with no renaming gets the form of a GADT constructor.
+-- A constructor in GADT syntax or with no renaming gets the form of a GADT
+-- constructor, as in GHC.
 constructorTree :: (DataConInfo -> Maybe (Map (Unique, Text) TyVarId)) -> DataConInfo -> Either Text Tree
 constructorTree renamingOf given =
-  case renamingOf constructor of
+  case if dciGadtSyntax constructor then Nothing else renamingOf constructor of
     Just renaming -> do
       let fields = map (substituteField renaming) (dciFields constructor)
           theta = map (substitutePred renaming) (dciTheta constructor)
@@ -474,8 +475,8 @@ dataConstructorType given =
 -- @AtomicGet :: forall s m a. (a ~ s) => AtomicState s m a@. GHC gives the
 -- written form, @forall s m. AtomicState s m s@, and Template Haskell code
 -- reads the indices from the result type. Thus the equality goes back into
--- the type. Such a variable is not one that the signature writes, and only
--- a constructor with such a variable has 'dciVisibleTyVars'.
+-- the type. Such a variable is not one that the signature writes. Each
+-- constructor in GADT syntax has 'dciVisibleTyVars'.
 writtenForm :: DataConInfo -> DataConInfo
 writtenForm constructor =
   case dciVisibleTyVars constructor of
