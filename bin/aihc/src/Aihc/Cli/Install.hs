@@ -38,6 +38,7 @@ module Aihc.Cli.Install
     inProgressItem,
     planProgressItems,
     planRequestFor,
+    planPackagesChecked,
     runInstall,
     runInstallWith,
     sourceFileModuleName,
@@ -180,6 +181,14 @@ import Aihc.PackagePlan
     sourceTreeDigest,
   )
 import Aihc.PackagePlan.Diagnostic (Diagnostic, DiagnosticSourceMap, isCppWarning, renderHumanDiagnostic)
+import Aihc.PackagePlan.Incompatibility
+  ( FoundIncompatibility (..),
+    Incompatibility (..),
+    findIncompatibilities,
+    incompatibilityConstraint,
+    knownIncompatibilities,
+    renderIncompatibilityConstraint,
+  )
 import Aihc.PackagePlan.Lock (lockFileName)
 import Aihc.PackagePlan.Project
   ( Project (..),
@@ -291,7 +300,7 @@ import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isDigit)
+import Data.Char (isDigit, isSpace, toLower)
 import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -320,7 +329,7 @@ import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, cr
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isRelative, makeRelative, normalise, pathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
-import System.IO (IOMode (ReadWriteMode), hClose, hPutStrLn, openBinaryTempFile, openFile, stderr, stdout)
+import System.IO (IOMode (ReadWriteMode), hClose, hFlush, hPutStrLn, isEOF, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
 
@@ -791,7 +800,7 @@ planInstall reporter options = do
   unless (null components) $
     ioError (userError (installPackageTarget options <> " names an executable or a test suite, and install builds the library of a package. Use build for an executable and test for a test suite"))
   request <- planRequestFor hackageSource (installPlanOptions options) (cabalPlatformForTarget (installTarget options)) project (maybe [] pure (installWorkspace options)) lockDirectory verbose
-  planned <- planPackages request {requestRoots = [root]}
+  planned <- planPackagesChecked reporter request {requestRoots = [root]}
   plan <- case plannedRoots planned of
     [rootPlan] -> pure rootPlan
     _ -> ioError (userError "The plan has no root")
@@ -1017,6 +1026,69 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestPkgConfigModules = pkgConfigModules,
         requestVerbose = verbose
       }
+
+-- | 'planPackages', and then a check of the plan for each known
+-- incompatibility. If the reporter can ask a question, the user can add
+-- the constraints that correct the incompatibilities. Then the plan is
+-- solved again. If not, a message gives the constraints. A locked plan
+-- cannot change, so it only gets the message.
+planPackagesChecked :: ProgressReporter -> PlanRequest -> IO PlannedPackages
+planPackagesChecked reporter request = do
+  planned <- planPackages request
+  case findIncompatibilities knownIncompatibilities (plannedSolution planned) of
+    [] -> pure planned
+    found
+      | progressInteractive reporter && requestLockMode request /= LockLocked -> do
+          accepted <- progressPause reporter (askToFixIncompatibilities found)
+          if accepted
+            then planPackages request {requestConstraints = requestConstraints request <> map (incompatibilityConstraint . foundIncompatibility) found}
+            else pure planned
+      | otherwise -> do
+          progressReport reporter (ProgressLog (incompatibilityWarning found))
+          pure planned
+
+-- | Ask on stdout whether to add the constraints that correct the
+-- incompatibilities. The default answer is yes. At the end of the input,
+-- the answer is the default.
+askToFixIncompatibilities :: [FoundIncompatibility] -> IO Bool
+askToFixIncompatibilities found = do
+  putStr (unlines (map (("Known incompatibility: " <>) . describeIncompatibility) found))
+  putStr ("Add " <> renderFixes found <> " to the plan? [Y/n] ")
+  hFlush stdout
+  end <- isEOF
+  if end
+    then putStrLn "" >> pure True
+    else do
+      answer <- map toLower . filter (not . isSpace) <$> getLine
+      pure (answer `elem` ["", "y", "yes"])
+
+incompatibilityWarning :: [FoundIncompatibility] -> String
+incompatibilityWarning found =
+  intercalate
+    "\n"
+    ( map (("Warning: known incompatibility: " <>) . describeIncompatibility) found
+        <> [ "The build will likely fail.",
+             "To fix this, pass " <> unwords ["--constraint \"" <> renderIncompatibilityConstraint (foundIncompatibility entry) <> "\"" | entry <- found] <> "."
+           ]
+    )
+
+describeIncompatibility :: FoundIncompatibility -> String
+describeIncompatibility entry =
+  unPackageName (incompatibilityPackage incompatibility)
+    <> "-"
+    <> showVersion (foundPackageVersion entry)
+    <> " does not work with "
+    <> unPackageName (incompatibilityDependency incompatibility)
+    <> "-"
+    <> showVersion (foundDependencyVersion entry)
+    <> "."
+  where
+    incompatibility = foundIncompatibility entry
+
+renderFixes :: [FoundIncompatibility] -> String
+renderFixes found =
+  (if length found == 1 then "the constraint " else "the constraints ")
+    <> intercalate ", " ["\"" <> renderIncompatibilityConstraint (foundIncompatibility entry) <> "\"" | entry <- found]
 
 -- | The modules that @pkg-config --list-all@ names. When the program is
 -- not available, no module is, as for cabal-install. When the program

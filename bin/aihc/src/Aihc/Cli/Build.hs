@@ -47,6 +47,7 @@ import Aihc.Cli.Install
     installPlans,
     installTargetRoot,
     newModuleCompileConfig,
+    planPackagesChecked,
     planProgressItems,
     planRequestFor,
     sourceFileModuleName,
@@ -66,7 +67,6 @@ import Aihc.PackagePlan
     PlanRequest (..),
     PlannedPackages (..),
     planBuildContext,
-    planPackages,
   )
 import Aihc.PackagePlan.Project (ProjectComponent (..))
 import Aihc.Resolve (Package (..), PackageId (..))
@@ -222,7 +222,7 @@ mainModuleTarget options config storeTargetRoot = do
       buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
       output = fromMaybe (dropExtension (buildInput options)) (buildOutput options)
   request <- planRequestFor hackageSource (buildPlanOptions options) (cabalPlatformForTarget target) Nothing (maybe [] pure (buildWorkspace options)) (Just currentDirectory) (compileVerbose config)
-  component <- mainModuleExecutable options currentDirectory buildRoot request
+  component <- mainModuleExecutable (compileProgress config) options currentDirectory buildRoot request
   pure
     ( buildLocations storeTargetRoot buildRoot True,
       [ExecutableTarget (takeFileName output) component output]
@@ -257,7 +257,8 @@ packageTargets kind options config storeTargetRoot = do
   -- of its own package finds it in the source tree.
   request <- planRequestFor hackageSource (buildPlanOptions options) platform project (maybe [] pure (buildWorkspace options)) lockDirectory (compileVerbose config)
   planned <-
-    planPackages
+    planPackagesChecked
+      (compileProgress config)
       request
         { requestRoots = [rootPackage],
           -- The test suites contribute their dependencies in place of the

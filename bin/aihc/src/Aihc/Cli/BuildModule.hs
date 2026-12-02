@@ -13,13 +13,14 @@ where
 import Aihc.Cli.Install
   ( ExecutableComponent (..),
     InstalledPackage (..),
+    planPackagesChecked,
   )
 import Aihc.Cli.Options (BuildOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..))
-import Aihc.Cli.Progress (ProgressItem (..))
+import Aihc.Cli.Progress (ProgressItem (..), ProgressReporter)
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, VersionRange, anyVersion, mkPackageName, parseDependencyString, unPackageName)
-import Aihc.PackagePlan (PackagePlan, PlanRequest (..), PlannedPackages (..), canonicalPackageName, planPackages)
+import Aihc.PackagePlan (PackagePlan, PlanRequest (..), PlannedPackages (..), canonicalPackageName)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
@@ -72,15 +73,15 @@ type InstalledModuleIndex = Map.Map Text [InstalledModule]
 -- the given directory. The packages the constraints name are planned
 -- here. The modules are found when the packages below the executable are
 -- known, because an import of an installed module ends the search.
-mainModuleExecutable :: BuildOptions -> FilePath -> FilePath -> PlanRequest -> IO ExecutableComponent
-mainModuleExecutable options sourceRoot outputRoot request = do
+mainModuleExecutable :: ProgressReporter -> BuildOptions -> FilePath -> FilePath -> PlanRequest -> IO ExecutableComponent
+mainModuleExecutable reporter options sourceRoot outputRoot request = do
   constraints <- mapM parsePackageConstraint (buildPackageConstraints options)
   let goals =
         [ (canonicalPackageName (mkPackageName (T.unpack (constraintName constraint))), constraintRange constraint)
         | constraint <- constraints <> map implicitConstraint ["aihc-base", "aihc-prim"]
         ]
       sourceDirectories = case buildSourceDirectories options of [] -> ["."]; values -> values
-  planned <- planPackages request {requestGoals = goals}
+  planned <- planPackagesChecked reporter request {requestGoals = goals}
   plans <- mapM (plannedPackage planned . fst) goals
   pure
     ExecutableComponent

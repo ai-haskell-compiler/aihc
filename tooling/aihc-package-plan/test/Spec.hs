@@ -24,6 +24,7 @@ import Aihc.Hackage.Package
   )
 import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), defaultQueryOptions, getQueryCacheDir, newHackageQueries)
 import Aihc.PackagePlan
+import Aihc.PackagePlan.Incompatibility
 import Aihc.PackagePlan.Lock
 import Aihc.PackagePlan.Project
 import Aihc.PackagePlan.Solver
@@ -74,6 +75,7 @@ main =
       testCase "reports an unknown package" test_reportsUnknownPackage,
       testCase "avoids and reports a package that aihc cannot build" test_reportsUnsupportedPackage,
       testCase "applies version and flag constraints" test_appliesConstraints,
+      testCase "finds a known incompatibility and its fix" test_findsKnownIncompatibility,
       testCase "only searches flags that guard build-depends" test_searchableFlags,
       testCase "round-trips the lock file" test_lockRoundTrip,
       testCase "reads the flags of a lock in the JSON format 1" test_readsJsonLock,
@@ -820,6 +822,33 @@ test_appliesConstraints = do
   unconstrained <- expectSolution (solveWith packages (configFor ["root"]))
   assertEqual "by default the flag stays on" [("root", "0.1"), ("x", "2.0"), ("y", "1.0")] (chosen unconstrained)
   assertEqual "a searched flag at its default is recorded" [("fast", True)] (flagsOf unconstrained "x")
+
+test_findsKnownIncompatibility :: Assertion
+test_findsKnownIncompatibility = do
+  let packages =
+        universe
+          [ ("root", "0.1", False, local, cabalFile "root" "0.1" [] ["build-depends: recaptcha"]),
+            ("recaptcha", "0.1.0.4", False, hackage, cabalFile "recaptcha" "0.1.0.4" [] ["build-depends: xhtml"]),
+            ("xhtml", "3000.4.0.0", False, hackage, cabalFile "xhtml" "3000.4.0.0" [] []),
+            ("xhtml", "3000.2.2.1", False, hackage, cabalFile "xhtml" "3000.2.2.1" [] [])
+          ]
+  solution <- expectSolution (solveWith packages (configFor ["root"]))
+  let found = findIncompatibilities knownIncompatibilities solution
+  assertEqual
+    "the plan has the incompatibility"
+    [("recaptcha", "0.1.0.4", "xhtml", "3000.4.0.0")]
+    [ ( unPackageName (incompatibilityPackage (foundIncompatibility entry)),
+        showVersion (foundPackageVersion entry),
+        unPackageName (incompatibilityDependency (foundIncompatibility entry)),
+        showVersion (foundDependencyVersion entry)
+      )
+    | entry <- found
+    ]
+  assertEqual "the fix is a constraint argument" ["xhtml <3000.3"] (map (renderIncompatibilityConstraint . foundIncompatibility) found)
+  let fixed = (configFor ["root"]) {configConstraints = map (incompatibilityConstraint . foundIncompatibility) found}
+  fixedSolution <- expectSolution (solveWith packages fixed)
+  assertEqual "the fix selects an older xhtml" [("recaptcha", "0.1.0.4"), ("root", "0.1"), ("xhtml", "3000.2.2.1")] (chosen fixedSolution)
+  assertEqual "the fixed plan has no incompatibility" [] (findIncompatibilities knownIncompatibilities fixedSolution)
 
 test_searchableFlags :: Assertion
 test_searchableFlags = do

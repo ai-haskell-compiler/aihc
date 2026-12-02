@@ -78,7 +78,9 @@ runExplorerBuild input target directory level send = do
               modifyMVar_ progress (pure . advance event)
               state <- readMVar progress
               send (BuildProgress level (renderProgress state)),
-            progressColor = False
+            progressColor = False,
+            progressInteractive = False,
+            progressPause = id
           }
       options =
         BuildOptions

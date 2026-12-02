@@ -19,17 +19,18 @@ module Aihc.Cli.Plan
 where
 
 import Aihc.Cli.Hackage (defaultHackageSource)
-import Aihc.Cli.Install (TargetRoot (..), cabalPlatformForTarget, installTargetRoot, planRequestFor)
+import Aihc.Cli.Install (TargetRoot (..), cabalPlatformForTarget, installTargetRoot, planPackagesChecked, planRequestFor)
 import Aihc.Cli.Options (PlanCommandOptions (..), PlanOptions (..), defaultPlanOptions)
 import Aihc.Hackage.Package (PackageName, showVersion, unPackageName)
-import Aihc.PackagePlan (PlanRequest (..), PlannedPackages (..), planPackages)
+import Aihc.Cli.Progress (ProgressReporter (..), quietProgress)
+import Aihc.PackagePlan (PlanRequest (..), PlannedPackages (..))
 import Aihc.PackagePlan.Project (ProjectComponent (..))
 import Aihc.PackagePlan.Solver (Assignment (..), CandidateSource (..))
 import Control.Monad (when)
 import Data.List (intercalate, nub, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
-import System.IO (hPutStrLn, stderr)
+import System.IO (hIsTerminalDevice, hPutStrLn, stderr, stdout)
 
 -- | One package of a plan.
 data PlanRow = PlanRow
@@ -82,8 +83,12 @@ planPackageRows options = do
       -- write the lock of that platform.
       (if usesLock then lockDirectory else Nothing)
       verbose
+  -- The rows go to stdout. Thus the command asks a question only when
+  -- stdout is a terminal, and a message goes to stderr.
+  interactive <- hIsTerminalDevice stdout
   planned <-
-    planPackages
+    planPackagesChecked
+      (quietProgress stderr) {progressInteractive = interactive}
       request
         { requestRoots = [root],
           -- A test suite target alone takes no executable.
