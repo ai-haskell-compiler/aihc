@@ -200,8 +200,28 @@
     ${pkgs.lib.concatMapStrings seedDependencies testedPackages}
   '';
 
+  # The directories of the project packages in the lock of a package. A
+  # test suite compiles them from source, so the test source must have them.
+  projectPackageDirectory = name: let
+    directories = builtins.filter (directory: builtins.pathExists "${planSource}/${directory}/${name}.cabal") (
+      map (prefix: "${prefix}/${name}") ["bin" "components" "tooling" "core-libs"]
+    );
+  in
+    if directories == []
+    then throw "aihc-test-suites: no project package ${name}"
+    else builtins.head directories;
+  localDirectories = package: let
+    lock = builtins.fromTOML (builtins.readFile "${planSource}/${package.directory}/aihc.lock");
+    entries = builtins.filter (entry: entry.source == "local") lock.platforms.${platform.lockPlatform};
+  in
+    map (entry: projectPackageDirectory entry.name) entries;
+  testDirectories = pkgs.lib.unique (
+    map (package: package.directory) testedPackages
+    ++ pkgs.lib.concatMap localDirectories testedPackages
+  );
+
   testSuites = buildWithRelease "aihc-test-suites" ''
-    cp -R --no-preserve=mode ${testSource (map (package: package.directory) testedPackages)} "$TMPDIR/source"
+    cp -R --no-preserve=mode ${testSource testDirectories} "$TMPDIR/source"
     cp -R --no-preserve=mode ${dependencyStore} "$TMPDIR/store"
     cd "$TMPDIR/source"
     ${pkgs.lib.concatMapStrings (package: ''
