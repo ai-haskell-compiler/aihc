@@ -741,7 +741,10 @@ putDataConInfo table info =
 
 getDataConInfo :: PartTable -> Get.Get DataConInfo
 getDataConInfo table = do
-  expectArray 10
+  -- An artifact of an older compiler has 9 fields and no GADT syntax
+  -- flag. The released aihc that builds the test suites writes them.
+  length' <- getArrayLength
+  unless (length' == 9 || length' == 10) (fail "unexpected CBOR array length")
   dciName <- getText
   dciOrigin <- getOrigin
   dciUnivTyVars <- getList (getTyVar table)
@@ -751,7 +754,7 @@ getDataConInfo table = do
   dciFields <- getList (getDataConFieldInfo table)
   dciResTy <- getType table
   dciSourceForm <- getDataConSourceForm
-  dciGadtSyntax <- getBool
+  dciGadtSyntax <- if length' >= 10 then getBool else pure False
   pure DataConInfo {dciName, dciOrigin, dciUnivTyVars, dciExTyVars, dciVisibleTyVars, dciTheta, dciFields, dciResTy, dciSourceForm, dciGadtSyntax}
 
 putDataConFieldInfo :: PartIndex -> DataConFieldInfo -> Builder.Builder
