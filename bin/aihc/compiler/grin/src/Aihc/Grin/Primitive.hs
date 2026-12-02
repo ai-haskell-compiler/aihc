@@ -62,6 +62,7 @@ primitiveHeapWords name =
       ("makeStableName#", 4),
       -- Compact blocks charge the heap outside the nursery.
       ("compactNew#", 0),
+      ("compactFixupPointers#", 0),
       ("compactResize#", 0),
       ("aihcCompactClone#", 0),
       ("newMutVar#", 3),
@@ -89,7 +90,7 @@ allocatingPrimitives =
           referencePrimitives,
           transactionPrimitives,
           concurrencyPrimitives,
-          ["compactNew#", "compactResize#", "aihcCompactClone#"],
+          ["compactNew#", "compactResize#", "aihcCompactClone#", "compactFixupPointers#"],
           controlPrimitives
         ]
     )

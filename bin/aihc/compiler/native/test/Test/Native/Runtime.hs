@@ -25,6 +25,7 @@ tests =
     [ runtimeProgramTest "Lir runtime units implement mutable references" [] mutVarSource,
       runtimeProgramTest "Lir runtime units implement byte arrays" [] byteArraySource,
       runtimeProgramTest "a compact member keeps all region blocks alive" [] compactRegionSource,
+      runtimeProgramTest "compact import fixes pointers after collection and rejects invalid images" [] compactImportSource,
       runtimeProgramTest
         "Lir runtime units parse the RTS options"
         ["+RTS", "-M2k", "-RTS", "kept", "--RTS", "+RTS", "-M1X"]
@@ -466,6 +467,60 @@ compactRegionSource =
       "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
       "  if (aihc_region_kind(first) == AIHC_REGION_COMPACT) return 6;",
       "  if (aihc_region_kind(second) == AIHC_REGION_COMPACT) return 7;",
+      "  return 0;",
+      "}"
+    ]
+
+compactImportSource :: String
+compactImportSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "#include <string.h>",
+      "static const uint8_t fields[] = {1, 0};",
+      "static const AihcInfo info = {.identity = (uintptr_t)&info, .field_is_pointer = fields, .field_count = 2, .object_kind = AIHC_OBJECT_NODE};",
+      "static void *copy_block(const void *source, uint64_t size, void *previous) {",
+      "  void *copy = aihc_compact_allocate_block(size, previous);",
+      "  memcpy(copy, source, (size_t)size);",
+      "  return copy;",
+      "}",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_ensure_heap(capability, 3, 0, NULL, NULL);",
+      "  AihcValue *original = aihc_gc_allocate(capability, 3);",
+      "  original->header = (AihcSlot)(uintptr_t)&info;",
+      "  original->fields[0] = 0;",
+      "  original->fields[1] = 27;",
+      "  AihcValue *region = aihc_compact_new(capability, 0);",
+      "  AihcValue *first = aihc_compact_clone(capability, region, original);",
+      "  aihc_compact_resize(capability, region, 0);",
+      "  AihcValue *second = aihc_compact_clone(capability, region, original);",
+      "  aihc_compact_clone(capability, region, original);",
+      "  first->fields[0] = aihc_tag_pointer(second, 2);",
+      "  second->fields[0] = aihc_tag_pointer(first, 3);",
+      "  uint64_t size_first, size_second, size_end;",
+      "  void *source_first = aihc_compact_get_first_block(region, &size_first);",
+      "  void *source_second = aihc_compact_get_next_block(region, source_first, &size_second);",
+      "  if (aihc_compact_get_next_block(region, source_second, &size_end) || size_end) return 1;",
+      "  void *input_first = copy_block(source_first, size_first, NULL);",
+      "  copy_block(source_second, size_second, input_first);",
+      "  void *invalid = copy_block(source_first, size_first, NULL);",
+      "  copy_block(source_second, size_second, invalid);",
+      "  uintptr_t offset = (uintptr_t)first - (uintptr_t)source_first;",
+      "  AihcValue *bad = (AihcValue *)((uint8_t *)invalid + offset);",
+      "  bad->fields[0] = (AihcSlot)(uintptr_t)first + sizeof(AihcSlot);",
+      "  const void *old_root = (const void *)(uintptr_t)aihc_tag_pointer(first, 3);",
+      "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
+      "  AihcSlot root;",
+      "  if (aihc_compact_fixup_pointers(capability, invalid, old_root, &root) || root) return 2;",
+      "  AihcValue *copy = aihc_compact_fixup_pointers(capability, input_first, old_root, &root);",
+      "  if (!copy || !root || root == (uintptr_t)old_root || aihc_tag_of(root) != 3) return 3;",
+      "  aihc_gc_collect_generation(capability, 2, 1, &root, NULL);",
+      "  AihcValue *value = aihc_untag(root);",
+      "  AihcValue *child = aihc_untag(value->fields[0]);",
+      "  if (!aihc_compact_contains(copy, value) || !aihc_compact_contains(copy, child)) return 4;",
+      "  if (child->fields[0] != root || aihc_tag_of(value->fields[0]) != 2) return 5;",
+      "  if (value->fields[1] != 27 || child->fields[1] != 27) return 6;",
       "  return 0;",
       "}"
     ]

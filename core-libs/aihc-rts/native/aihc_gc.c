@@ -165,6 +165,7 @@ typedef struct AihcCompactBlock {
   struct AihcCompactBlock *next;
   size_t used;
   size_t capacity;
+  _Alignas(8) size_t image_offset;
 } AihcCompactBlock;
 
 typedef struct {
@@ -180,6 +181,40 @@ static const AihcInfo aihc_compact_info = {
     .object_kind = AIHC_OBJECT_NODE,
     .field_count = (sizeof(AihcCompact) - sizeof(AihcSlot)) / sizeof(AihcSlot),
 };
+
+/* The copied bytes start here. The allocator metadata stays in the prefix
+   of the run. The executable address gives the change in load address. */
+typedef struct {
+  uint64_t magic;
+  uint64_t address;
+  uint64_t executable;
+  uint64_t used;
+  uint64_t next_capacity;
+} AihcCompactImage;
+
+#define AIHC_COMPACT_IMAGE_MAGIC UINT64_C(0x41494843434e4601)
+
+static AihcCompactImage *aihc_compact_image(AihcCompactBlock *block) {
+  return (AihcCompactImage *)((uint8_t *)block + block->image_offset);
+}
+
+static void aihc_compact_write_image(AihcCompactBlock *block,
+                                     size_t next_capacity) {
+  AihcCompactImage *image = aihc_compact_image(block);
+  *image = (AihcCompactImage){.magic = AIHC_COMPACT_IMAGE_MAGIC,
+                              .address = (uintptr_t)image,
+                              .executable = (uintptr_t)&aihc_compact_info,
+                              .used = block->used - block->image_offset,
+                              .next_capacity = next_capacity};
+}
+
+static void aihc_compact_release_blocks(AihcCompactBlock *block) {
+  while (block != NULL) {
+    AihcCompactBlock *next = block->next;
+    aihc_regions_release(block);
+    block = next;
+  }
+}
 
 static AihcCompactBlock *aihc_compact_block(const AihcValue *value) {
   return aihc_region_run_base(value);
@@ -3552,12 +3587,7 @@ AihcByteArray *aihc_pinned_array_containing(const void *buffer,
 
 void aihc_pinned_block_release(AihcPinnedBlock *block) {
   if (aihc_region_kind(block) == AIHC_REGION_COMPACT) {
-    AihcCompactBlock *part = aihc_region_run_base(block);
-    while (part != NULL) {
-      AihcCompactBlock *next = part->next;
-      aihc_regions_release(part);
-      part = next;
-    }
+    aihc_compact_release_blocks(aihc_region_run_base(block));
     return;
   }
   void *allocation = aihc_pinned_allocation(block);
@@ -5915,28 +5945,35 @@ static size_t aihc_compact_capacity(uint64_t bytes, size_t overhead) {
   return aihc_regions_for_bytes((size_t)bytes + overhead) * AIHC_REGION_BYTES;
 }
 
-static AihcCompactBlock *aihc_compact_block_new(size_t capacity,
-                                                AihcValue *owner) {
-  AihcCompactBlock *block = aihc_regions_acquire(
-      aihc_regions_for_bytes(capacity), AIHC_REGION_COMPACT);
-  *block = (AihcCompactBlock){
-      .owner = owner, .used = sizeof(AihcCompactBlock), .capacity = capacity};
+static size_t aihc_compact_prefix(int first) {
+  return sizeof(AihcCompactBlock) +
+         (first ? sizeof(AihcPinnedBlock) + sizeof(AihcCompact) : 0);
+}
+
+static AihcCompactBlock *aihc_compact_block_new(size_t capacity, int first,
+                                                AihcRegionKind kind) {
+  AihcCompactBlock *block =
+      aihc_regions_acquire(aihc_regions_for_bytes(capacity), kind);
+  size_t offset = aihc_compact_prefix(first);
+  *block = (AihcCompactBlock){.used = offset + sizeof(AihcCompactImage),
+                              .capacity = capacity,
+                              .image_offset = offset};
+  aihc_compact_write_image(block, 0);
   return block;
 }
 
-AihcValue *aihc_compact_new(AihcCapability *capability, uint64_t bytes) {
-  size_t capacity = aihc_compact_capacity(bytes, sizeof(AihcCompactBlock) +
-                                                     sizeof(AihcPinnedBlock) +
-                                                     sizeof(AihcCompact));
-  AihcCompactBlock *first = aihc_compact_block_new(capacity, NULL);
+static AihcValue *aihc_compact_adopt(AihcCapability *capability,
+                                     AihcCompactBlock *first,
+                                     AihcCompactBlock *last, size_t capacity,
+                                     size_t next_capacity) {
   AihcPinnedBlock *pinned = (AihcPinnedBlock *)(first + 1);
   AihcCompact *owner =
       (AihcCompact *)aihc_pinned_block_adopt(capability, pinned, capacity);
   first->owner = (AihcValue *)owner;
-  first->used += sizeof(*pinned) + sizeof(*owner);
   owner->header = (AihcSlot)(uintptr_t)&aihc_compact_info;
-  owner->next_capacity = capacity;
-  owner->last = first;
+  owner->next_capacity = next_capacity;
+  aihc_compact_image(first)->next_capacity = next_capacity;
+  owner->last = last;
   owner->capacity = capacity;
 
   /* A compact region can have users on different capabilities. Its objects
@@ -5949,6 +5986,14 @@ AihcValue *aihc_compact_new(AihcCapability *capability, uint64_t bytes) {
   return (AihcValue *)owner;
 }
 
+AihcValue *aihc_compact_new(AihcCapability *capability, uint64_t bytes) {
+  size_t capacity = aihc_compact_capacity(bytes, aihc_compact_prefix(1) +
+                                                     sizeof(AihcCompactImage));
+  AihcCompactBlock *first =
+      aihc_compact_block_new(capacity, 1, AIHC_REGION_COMPACT);
+  return aihc_compact_adopt(capability, first, first, capacity, capacity);
+}
+
 static AihcCompactBlock *aihc_compact_append(AihcCapability *capability,
                                              AihcCompact *owner,
                                              size_t capacity) {
@@ -5959,7 +6004,8 @@ static AihcCompactBlock *aihc_compact_append(AihcCapability *capability,
     aihc_fail("compact region is too large");
   }
   AihcCompactBlock *block =
-      aihc_compact_block_new(capacity, (AihcValue *)owner);
+      aihc_compact_block_new(capacity, 0, AIHC_REGION_COMPACT);
+  block->owner = (AihcValue *)owner;
   owner->last->next = block;
   owner->last = block;
   AihcMachine *machine = capability->machine;
@@ -5984,9 +6030,11 @@ static AihcCompactBlock *aihc_compact_append(AihcCapability *capability,
 uint64_t aihc_compact_resize(AihcCapability *capability, AihcValue *compact,
                              uint64_t bytes) {
   AihcCompact *owner = (AihcCompact *)compact;
-  size_t capacity = aihc_compact_capacity(bytes, sizeof(AihcCompactBlock));
+  size_t capacity = aihc_compact_capacity(bytes, aihc_compact_prefix(0) +
+                                                     sizeof(AihcCompactImage));
   aihc_compact_append(capability, owner, capacity);
   owner->next_capacity = capacity;
+  aihc_compact_image(aihc_compact_block(compact))->next_capacity = capacity;
   return 0;
 }
 
@@ -6048,21 +6096,27 @@ AihcValue *aihc_compact_clone(AihcCapability *capability, AihcValue *compact,
   AihcCompact *owner = (AihcCompact *)compact;
   AihcValue *source = aihc_untag_pointer(tagged);
   uint64_t words = aihc_value_words(source);
-  if (words > (SIZE_MAX - sizeof(AihcCompactBlock)) / sizeof(AihcSlot)) {
+  size_t overhead = aihc_compact_prefix(0) + sizeof(AihcCompactImage);
+  if (words > (SIZE_MAX - overhead) / sizeof(AihcSlot)) {
     aihc_fail("compact object is too large");
   }
   size_t bytes = (size_t)words * sizeof(AihcSlot);
   AihcCompactBlock *block = owner->last;
   if (bytes > block->capacity - block->used) {
     size_t minimum =
-        aihc_regions_for_bytes(bytes + sizeof(*block)) * AIHC_REGION_BYTES;
+        aihc_regions_for_bytes(bytes + overhead) * AIHC_REGION_BYTES;
     size_t capacity = owner->next_capacity;
     block = aihc_compact_append(capability, owner,
                                 minimum > capacity ? minimum : capacity);
   }
   AihcValue *copy = (AihcValue *)((uint8_t *)block + block->used);
   block->used += bytes;
+  aihc_compact_image(block)->used = block->used - block->image_offset;
   memcpy(copy, source, bytes);
+  if (aihc_value_info_table(copy) == &aihc_frozen_byte_array_info) {
+    size_t end = sizeof(AihcByteArray) + ((AihcByteArray *)copy)->size;
+    memset((uint8_t *)copy + end, 0, bytes - end);
+  }
   /* The caller can collect while it evaluates each field. It replaces
      each empty slot with a pointer to a member of this region. */
   for (int64_t field = aihc_compact_next_pointer(copy, 0); field >= 0;
@@ -6071,6 +6125,309 @@ AihcValue *aihc_compact_clone(AihcCapability *capability, AihcValue *compact,
   }
   return (AihcValue *)(uintptr_t)aihc_tag_pointer(
       copy, aihc_tag_of((AihcSlot)(uintptr_t)tagged));
+}
+
+static void *aihc_compact_export(AihcCompactBlock *block, uint64_t *used) {
+  *used = block == NULL ? 0 : block->used - block->image_offset;
+  return block == NULL ? NULL : aihc_compact_image(block);
+}
+
+/* An incoming address must point to the first byte of a block image. */
+static AihcCompactBlock *aihc_compact_find_image(const void *image,
+                                                 AihcRegionKind kind) {
+  AihcRegionLocation region = aihc_region_location(image);
+  if (region.kind != kind) {
+    return NULL;
+  }
+  AihcCompactBlock *block = region.base;
+  return aihc_compact_image(block) == image ? block : NULL;
+}
+
+void *aihc_compact_get_first_block(AihcValue *compact, uint64_t *used) {
+  return aihc_compact_export(aihc_compact_block(compact), used);
+}
+
+void *aihc_compact_get_next_block(AihcValue *compact, const void *previous,
+                                  uint64_t *used) {
+  AihcCompactBlock *block =
+      aihc_compact_find_image(previous, AIHC_REGION_COMPACT);
+  return aihc_compact_export(
+      block != NULL && block->owner == compact ? block->next : NULL, used);
+}
+
+void *aihc_compact_allocate_block(uint64_t bytes, const void *previous) {
+  int first = previous == NULL;
+  AihcCompactBlock *before =
+      aihc_compact_find_image(previous, AIHC_REGION_COMPACT_IMPORT);
+  if (!first && (before == NULL || before->next != NULL)) {
+    aihc_fail("invalid previous compact import block");
+  }
+  size_t offset = aihc_compact_prefix(first);
+  if (bytes > SIZE_MAX - offset) {
+    aihc_fail("compact import block is too large");
+  }
+  size_t capacity =
+      aihc_regions_for_bytes(offset + (size_t)bytes) * AIHC_REGION_BYTES;
+  AihcCompactBlock *block =
+      aihc_compact_block_new(capacity, first, AIHC_REGION_COMPACT_IMPORT);
+  block->used = offset + (size_t)bytes;
+  if (before != NULL) {
+    before->next = block;
+  }
+  return aihc_compact_image(block);
+}
+
+typedef struct {
+  AihcCompactBlock *block;
+  uintptr_t old_start;
+  size_t used;
+  uint8_t *starts;
+} AihcCompactRelocation;
+
+static int aihc_compact_relocation_order(const void *left, const void *right) {
+  uintptr_t a = ((const AihcCompactRelocation *)left)->old_start;
+  uintptr_t b = ((const AihcCompactRelocation *)right)->old_start;
+  return (a > b) - (a < b);
+}
+
+/* Check a serialized header before the runtime reads the info table. */
+static size_t aihc_compact_import_words(AihcValue *value, size_t words,
+                                        uintptr_t slide) {
+  if (value->header > UINTPTR_MAX ||
+      (value->header & AIHC_HEADER_TAG_MASK) != 0) {
+    return 0;
+  }
+  uintptr_t address = (uintptr_t)value->header + slide;
+  if (address % _Alignof(AihcInfo) != 0) {
+    return 0;
+  }
+  value->header = (AihcSlot)address;
+  const AihcInfo *info = (const AihcInfo *)address;
+  if (info == &aihc_frozen_array_info) {
+    return words >= 2 && value->fields[0] <= words - 2
+               ? (size_t)value->fields[0] + 2
+               : 0;
+  }
+  if (info == &aihc_frozen_byte_array_info) {
+    return words >= 3 && value->fields[0] <= (words - 2) * sizeof(AihcSlot)
+               ? (size_t)aihc_byte_array_object_words(value->fields[0])
+               : 0;
+  }
+  if (!aihc_host_image_contains(&aihc_compact_info, (uintptr_t)info,
+                                sizeof(*info)) ||
+      info->identity != (uintptr_t)info ||
+      info->object_kind != AIHC_OBJECT_NODE ||
+      info->needs_eval != AIHC_NEEDS_EVAL_NONE || info->srt != NULL ||
+      info->frame_kind != AIHC_FRAME_NONE || info->backend_entry != NULL ||
+      info->remaining_arity != 0 || info->field_count >= words) {
+    return 0;
+  }
+  if (info->field_is_pointer != NULL && info->field_count != 0 &&
+      !aihc_host_image_contains(&aihc_compact_info,
+                                (uintptr_t)info->field_is_pointer,
+                                info->field_count)) {
+    return 0;
+  }
+  return (size_t)info->field_count + 1;
+}
+
+static int aihc_compact_read_image(AihcCompactRelocation *entry,
+                                   AihcCompactBlock *block) {
+  size_t used = block->used - block->image_offset;
+  if (used < sizeof(AihcCompactImage) || used % sizeof(AihcSlot) != 0) {
+    return 0;
+  }
+  const AihcCompactImage *image = aihc_compact_image(block);
+  if (image->magic != AIHC_COMPACT_IMAGE_MAGIC || image->used != used ||
+      image->executable == 0 || image->executable > UINTPTR_MAX ||
+      (image->executable & AIHC_HEADER_TAG_MASK) != 0 || image->address == 0 ||
+      image->address > UINTPTR_MAX - used ||
+      image->address % sizeof(AihcSlot) != 0) {
+    return 0;
+  }
+  uintptr_t slide =
+      (uintptr_t)&aihc_compact_info - (uintptr_t)image->executable;
+  size_t slots = used / sizeof(AihcSlot);
+  uint8_t *starts = calloc(slots, sizeof(*starts));
+  if (starts == NULL) {
+    aihc_fail("out of memory for compact pointer fixup");
+  }
+  *entry = (AihcCompactRelocation){.block = block,
+                                   .old_start = (uintptr_t)image->address,
+                                   .used = used,
+                                   .starts = starts};
+  for (size_t index = sizeof(*image) / sizeof(AihcSlot); index < slots;) {
+    AihcValue *value = (AihcValue *)((AihcSlot *)image + index);
+    size_t words = aihc_compact_import_words(value, slots - index, slide);
+    if (words == 0) {
+      return 0;
+    }
+    starts[index] = 1;
+    index += words;
+  }
+  return 1;
+}
+
+static AihcSlot aihc_compact_relocate(const AihcCompactRelocation *table,
+                                      size_t count, AihcSlot old) {
+  if (old > UINTPTR_MAX) {
+    return 0;
+  }
+  uintptr_t address = (uintptr_t)aihc_untag(old);
+  size_t low = 0;
+  while (low < count) {
+    size_t middle = low + (count - low) / 2;
+    const AihcCompactRelocation *entry = &table[middle];
+    if (address < entry->old_start) {
+      count = middle;
+    } else {
+      size_t offset = address - entry->old_start;
+      if (offset >= entry->used) {
+        low = middle + 1;
+      } else {
+        return entry->starts[offset / sizeof(AihcSlot)]
+                   ? aihc_tag_pointer(
+                         (AihcValue *)((uint8_t *)aihc_compact_image(
+                                           entry->block) +
+                                       offset),
+                         aihc_tag_of(old))
+                   : 0;
+      }
+    }
+  }
+  return 0;
+}
+
+static int aihc_compact_fixup_fields(const AihcCompactRelocation *table,
+                                     size_t count, int *has_empty_fields) {
+  for (size_t index = 0; index < count; ++index) {
+    const AihcCompactRelocation *entry = &table[index];
+    AihcSlot *slots = (AihcSlot *)aihc_compact_image(entry->block);
+    for (size_t slot = sizeof(AihcCompactImage) / sizeof(AihcSlot);
+         slot < entry->used / sizeof(*slots); ++slot) {
+      if (!entry->starts[slot]) {
+        continue;
+      }
+      AihcValue *object = (AihcValue *)(slots + slot);
+      for (int64_t field = aihc_compact_next_pointer(object, 0); field >= 0;
+           field = aihc_compact_next_pointer(object, (uint64_t)field + 1)) {
+        AihcSlot old = object->fields[field];
+        if (old == 0) {
+          *has_empty_fields = 1;
+        } else {
+          AihcSlot relocated = aihc_compact_relocate(table, count, old);
+          if (relocated == 0) {
+            return 0;
+          }
+          object->fields[field] = relocated;
+        }
+      }
+    }
+  }
+  return 1;
+}
+
+/* A failed compactAdd can leave an incomplete object. A root must not reach
+   an empty field, but an unused object can contain one. */
+static int aihc_compact_complete(AihcValue *root) {
+  AihcAddressSet seen = {0};
+  AihcValueWorklist pending = {0};
+  aihc_address_set_insert(&seen, root);
+  aihc_value_worklist_push(&pending, root);
+  int complete = 1;
+  while (complete && pending.count != 0) {
+    AihcValue *value = pending.items[--pending.count];
+    for (int64_t field = aihc_compact_next_pointer(value, 0); field >= 0;
+         field = aihc_compact_next_pointer(value, (uint64_t)field + 1)) {
+      AihcValue *child = aihc_untag(value->fields[field]);
+      if (child == NULL) {
+        complete = 0;
+        break;
+      }
+      if (aihc_address_set_insert(&seen, child)) {
+        aihc_value_worklist_push(&pending, child);
+      }
+    }
+  }
+  free(pending.items);
+  free(seen.slots);
+  return complete;
+}
+
+AihcValue *aihc_compact_fixup_pointers(AihcCapability *capability,
+                                       const void *first_image,
+                                       const void *old_root,
+                                       AihcSlot *new_root) {
+  *new_root = 0;
+  AihcCompactBlock *first =
+      aihc_compact_find_image(first_image, AIHC_REGION_COMPACT_IMPORT);
+  if (first == NULL || first->image_offset != aihc_compact_prefix(1)) {
+    return NULL;
+  }
+
+  AihcCompactBlock *last = first;
+  size_t count = 0;
+  size_t capacity = 0;
+  for (AihcCompactBlock *block = first; block != NULL; block = block->next) {
+    if (block->capacity > SIZE_MAX - capacity) {
+      aihc_fail("compact region is too large");
+    }
+    capacity += block->capacity;
+    last = block;
+    ++count;
+  }
+  AihcCompactRelocation *table = calloc(count, sizeof(*table));
+  if (table == NULL) {
+    aihc_fail("out of memory for compact pointer fixup");
+  }
+  size_t index = 0;
+  uint64_t executable = aihc_compact_image(first)->executable;
+  uint64_t preferred = aihc_compact_image(first)->next_capacity;
+  int valid = preferred != 0 && preferred <= AIHC_COMPACT_MAX_BLOCK &&
+              preferred % AIHC_REGION_BYTES == 0;
+  for (AihcCompactBlock *block = first; valid && block != NULL;
+       block = block->next) {
+    if (aihc_compact_image(block)->executable != executable ||
+        !aihc_compact_read_image(&table[index++], block)) {
+      valid = 0;
+      break;
+    }
+  }
+  AihcSlot root = 0;
+  if (valid) {
+    qsort(table, count, sizeof(*table), aihc_compact_relocation_order);
+    for (size_t i = 1; i < count; ++i) {
+      if (table[i].old_start < table[i - 1].old_start + table[i - 1].used) {
+        valid = 0;
+        break;
+      }
+    }
+  }
+  if (valid) {
+    int has_empty_fields = 0;
+    root = aihc_compact_relocate(table, count, (uintptr_t)old_root);
+    valid = root != 0 &&
+            aihc_compact_fixup_fields(table, count, &has_empty_fields) &&
+            (!has_empty_fields || aihc_compact_complete(aihc_untag(root)));
+  }
+  for (size_t i = 0; i < count; ++i) {
+    free(table[i].starts);
+  }
+  free(table);
+  if (!valid) {
+    aihc_compact_release_blocks(first);
+    return NULL;
+  }
+
+  AihcValue *owner =
+      aihc_compact_adopt(capability, first, last, capacity, (size_t)preferred);
+  for (AihcCompactBlock *block = first; block != NULL; block = block->next) {
+    block->owner = owner;
+    aihc_compact_write_image(block, block == first ? (size_t)preferred : 0);
+    aihc_regions_set_kind(block, AIHC_REGION_COMPACT);
+  }
+  *new_root = root;
+  return owner;
 }
 
 /* A large object or a large pinned block gets regions of its own. Its
