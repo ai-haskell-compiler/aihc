@@ -60,10 +60,9 @@
     "aihc"
   ];
 
-  # The packages whose test suites run. The other packages depend on tar,
-  # which has Template Haskell splices. aihc 0.3.2 plans a splice build
-  # again with no lock, and that plan asks Hackage for version lists. Thus
-  # these packages cannot build with no network yet.
+  # The packages whose test suites run. The test suites of the aihc package
+  # still build with GHC in the aihc-tests check. A package can give a
+  # setup command that runs before its test suite.
   testedPackages = [
     {
       name = "aihc-resolve";
@@ -80,6 +79,27 @@
     {
       name = "aihc-hackage";
       directory = "tooling/aihc-hackage";
+    }
+    {
+      name = "aihc-hackage-fetch";
+      directory = "tooling/aihc-hackage-fetch";
+    }
+    {
+      name = "aihc-package-plan";
+      directory = "tooling/aihc-package-plan";
+    }
+    {
+      name = "aihc-haddock";
+      directory = "bin/aihc-haddock";
+    }
+    {
+      # The suite reads the core libraries from a store. The store of the
+      # test run has them.
+      name = "aihc-play";
+      directory = "bin/aihc-play";
+      setup = ''
+        export AIHC_PLAY_STORE="$TMPDIR/store"
+      '';
     }
   ];
 
@@ -186,6 +206,7 @@
     cd "$TMPDIR/source"
     ${pkgs.lib.concatMapStrings (package: ''
         echo "Testing ${package.name}"
+        ${package.setup or ""}
         time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \
           --test-option=--hide-successes --test-option=--hide-progress \
           --test-option=--num-threads --test-option=4

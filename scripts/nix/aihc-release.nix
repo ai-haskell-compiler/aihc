@@ -7,15 +7,15 @@
 # from the SHA256SUMS file of the release. Convert each one with
 # `nix hash convert --hash-algo sha256 --to sri HASH`.
 pkgs: let
-  version = "0.3.2";
+  version = "0.3.3";
   assets = {
     aarch64-darwin = {
       target = "apple-arm64";
-      hash = "sha256-fq6yRy/94lmC8kJPKxNhPMNxzsd0C8K2EJ8ghwRcjFI=";
+      hash = "sha256-42uwwJgBDBNqh07tV3mOOKLJfhOGLNiOghtzYrjgKNw=";
     };
     x86_64-linux = {
       target = "linux-amd64";
-      hash = "sha256-QB+d06YeqaFOzQXpegrawECT96PSwM0XkbmhsibWDgc=";
+      hash = "sha256-hc8/+/YUQn+a9r4QGO1PZVmZF6yb30YLkodiOuHZD7w=";
     };
   };
   asset = assets.${pkgs.stdenv.hostPlatform.system} or null;

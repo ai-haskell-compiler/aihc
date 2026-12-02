@@ -1332,6 +1332,8 @@
       resolve-tests = resolveTests;
       tc-tests = tcTests;
       testing-tests = testingTests;
+      play-tests = playTests;
+      haddock-tests = haddockTests;
     };
 in {
   checks =
@@ -1339,8 +1341,6 @@ in {
       vscode-lir = mkLirExtension pkgs;
       aihc-grammars = editorGrammars;
       aihc-tests = aihcTests;
-      play-tests = playTests;
-      haddock-tests = haddockTests;
       unicode-generated = unicodeGenerated;
       nix-lint = nixLint;
       nix-format = nixFormat;
