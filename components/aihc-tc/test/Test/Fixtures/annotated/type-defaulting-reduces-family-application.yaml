@@ -1,0 +1,36 @@
+extensions:
+- MagicHash
+- TypeFamilies
+modules:
+- |
+  module GHC.Num where
+  import GHC.Prim (Int#)
+  data Integer = IS Int#
+  class Num a where
+    fromInteger :: Integer -> a
+  instance Num Integer where
+    fromInteger x = x
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Main where
+  import GHC.Classes (Eq (..))
+  import GHC.Num (Integer, Num)
+  import GHC.Types (Bool (..))
+  type family Element mono
+  type instance Element [a] = a
+  class MonoFoldable mono where
+    toList :: mono -> [Element mono]
+  instance MonoFoldable [a] where
+    toList xs = xs
+  instance Eq Integer where
+    _ == _ = True
+  instance Eq a => Eq [a] where
+    [] == [] = True
+    (x : _) == (y : _) = x == y
+    _ == _ = False
+  check :: Bool
+  check = toList [1] == [1]
+typechecks: [true, true]
+reason: defaulting reduces Eq [Element [t]] to Eq t, so the ambiguous numeric
+  variable defaults to Integer
+status: pass
