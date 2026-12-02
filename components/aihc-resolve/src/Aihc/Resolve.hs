@@ -3170,12 +3170,16 @@ resolveTermUseAtName name = do
 
 -- | Resolve the label of a record field in a record update. A field
 -- without a selector function has no term with its label, so the label
--- names it before any term.
+-- names it before any term. A local binder cannot be a field, thus the
+-- label skips the local binders, as in GHC. For example, the label in
+-- @g s\@S { f } = s { f = f }@ names the field and not the pun binder.
 resolveFieldLabelAtName :: Name -> ResolveM R.Name
 resolveFieldLabelAtName name = do
   scope <- currentScope
   case fieldOnlyCandidates scope name of
-    [] -> resolveTermUseAtName name
+    [] -> do
+      moduleScope' <- currentModuleScope
+      withScope moduleScope' (resolveTermUseAtName name)
     (_, entity) : _ -> resolveFieldEntityAtName name entity
 
 -- | The fields with the label of a name that modules declare with
