@@ -1,0 +1,25 @@
+extensions:
+  - PolyKinds
+  - RankNTypes
+  - TypeOperators
+  - FlexibleInstances
+  - UndecidableInstances
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes, TypeOperators, FlexibleInstances, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (TYPE, Type, type (~~))
+    newtype Codensity (m :: k -> TYPE rep) a = Codensity
+      { runCodensity :: forall b. (a -> m b) -> m b }
+    infixr 0 $
+    ($) :: forall r a (b :: TYPE r). (a -> b) -> a -> b
+    f $ x = f x
+    infixr 9 .
+    (.) :: (b -> c) -> (a -> b) -> a -> c
+    (f . g) x = f (g x)
+    class Loc (m :: Type -> Type) where
+      loc :: m a -> m a
+    instance (m ~~ m', Loc m') => Loc (Codensity (m :: k -> TYPE rep)) where
+      loc m = Codensity (\c -> runCodensity m $ loc . c)
+status: pass
+reason: the given m ~~ m' equates the kinds of m and m', so the FC conversion finds the kind of m b when the type checker gives b the refined kind Type
