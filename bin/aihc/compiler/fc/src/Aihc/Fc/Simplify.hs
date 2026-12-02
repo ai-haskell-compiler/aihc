@@ -2560,9 +2560,12 @@ localCandidateEnv env binder rhs body
   | isLiftedBinder (spEnv env) binder,
     not (isStrictBinder (spEnv env) binder),
     functionArity rhs > 0,
-    Set.notMember name mentioned,
     reducing || tiny,
-    not (largeJoinPoint env name rhs body) =
+    not (largeJoinPoint env name rhs body),
+    -- The free names of the right-hand side are a set that the
+    -- candidate keeps. Thus the test comes last, so that a binding that
+    -- is not a candidate does not make the set.
+    Set.notMember name mentioned =
       env
         { spInline = Map.insert name (Candidate rhs (if reducing then SitesReducing else SitesUnconditional) False guidance) (spInline env),
           spLocalCandidates = Map.insert name mentioned (spLocalCandidates env)
@@ -2593,8 +2596,10 @@ largeJoinPoint env name rhs body =
     Occurrences uses _ ->
       uses > 1
         && size > joinSmallSize
-        && joinCopyGrowth env name rhs body > joinCopyLimit
+        -- The test of the tail calls is a cheaper walk than the growth,
+        -- which sizes the body again for each call.
         && onlyTailCalls name (functionArity rhs) body
+        && joinCopyGrowth env name rhs body > joinCopyLimit
   where
     size = exprSize (spEnv env) (lambdaBody rhs)
     lambdaBody expr =
@@ -4944,9 +4949,13 @@ joinCopyGrowth env name rhs expr
         ExLam _ inner -> lambdaInner inner
         _ -> e
     calls = joinCalls name (length parameters) expr
+    knownOf arguments = Map.fromList [(binderName binder, value) | (binder, argument) <- zip parameters arguments, Just value <- [argumentKnown env argument]]
+    -- Calls that know the same arguments give copies of the same size.
+    -- Thus each different set of known arguments sizes the body once.
+    knownSizes = Map.fromSet (exprSizeWith (spEnv env) `flip` body) (Set.fromList (filter (not . Map.null) (map knownOf calls)))
     callSize arguments =
-      let known = Map.fromList [(binderName binder, value) | (binder, argument) <- zip parameters arguments, Just value <- [argumentKnown env argument]]
-       in if Map.null known then size else exprSizeWith (spEnv env) known body
+      let known = knownOf arguments
+       in if Map.null known then size else knownSizes Map.! known
     lambdaBinders e =
       case e of
         ExLam binder inner -> binder : lambdaBinders inner
