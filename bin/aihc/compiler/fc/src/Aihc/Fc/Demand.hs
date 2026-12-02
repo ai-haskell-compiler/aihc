@@ -180,7 +180,7 @@ demandProgram :: PackageId -> DemandRewrites -> Program -> (Program, DemandRepor
 demandProgram primPackage rewrites program =
   let types = typeEnvFromProgram primPackage program
       signatures = topLevelSignatures types (programDecls program)
-      env = (analysisEnv types signatures) {envRewrites = rewrites, envAnalysisOnly = False}
+      env = (analysisEnv types signatures) {envRewrites = rewrites, envAnalysisOnly = False, envMentions = Just (localMentions (programDecls program))}
       supply = maxLocalUnique program + 1
       (decls, final) = runState (traverse (rewriteDecl env) (programDecls program)) (DemandState supply 0 0)
       strictValues = length [() | signature <- Map.elems signatures, any isStrict (signatureDemands signature)]
@@ -225,7 +225,13 @@ data Env = Env
     envRefine :: !Bool,
     -- | The functions of the enclosing recursive groups: the top-level
     -- value itself and the binders of each enclosing @rec@.
-    envLoops :: !(Set Name)
+    envLoops :: !(Set Name),
+    -- | The names that the right-hand side of each local binder mentions.
+    -- Two binders of the same name get the union of their names. A walk
+    -- for a variable can pass over a right-hand side that does not
+    -- mention the variable. 'Nothing' gives no names, and each walk then
+    -- enters each right-hand side.
+    envMentions :: !(Maybe (Map Name (Set Name)))
   }
 
 -- | An environment for the analysis only, with the given signatures.
@@ -241,7 +247,8 @@ analysisEnv types signatures =
       envThunks = MonoidMap.empty,
       envExcluded = MonoidMap.empty,
       envRefine = True,
-      envLoops = Set.empty
+      envLoops = Set.empty,
+      envMentions = Nothing
     }
 
 extendType :: Env -> Binder -> Env
@@ -384,16 +391,23 @@ takenApart env0 name con = go env0 (Set.singleton name)
                 || any (go env inner . altRhs) alternatives
         ExLam _ body -> go env aliases body
         ExTyLam _ body -> go env aliases body
-        ExLet (Bind binder rhs) body -> go env aliases rhs || go (lazySignature env binder rhs) aliases body
+        ExLet (Bind binder rhs) body -> goRhs env aliases binder rhs || go (lazySignature env binder rhs) aliases body
         ExRec binds body ->
           let inner = lazyRecursiveSignatures env binds
-           in any (go inner aliases . bindRhs) binds || go inner aliases body
+           in any (\bind -> goRhs inner aliases (bindBinder bind) (bindRhs bind)) binds || go inner aliases body
         ExApp {} -> goCall env aliases expr
         ExTyApp {} -> goCall env aliases expr
         ExAbsurd scrutinee _ -> go env aliases scrutinee
         ExCast body _ -> go env aliases body
         ExForeignCall _ _ arguments -> any (go env aliases) arguments
         _ -> False
+    -- A right-hand side that mentions no alias cannot take one apart: a
+    -- case needs an alias as its scrutinee, a call needs an alias as an
+    -- argument, and only such a case makes a new alias.
+    goRhs env aliases binder rhs =
+      case envMentions env >>= Map.lookup (binderName binder) of
+        Just mentioned | Set.disjoint mentioned aliases -> False
+        _ -> go env aliases rhs
     goCall env aliases expr =
       let (function, arguments) = castedSpine expr
           values = rights arguments
@@ -420,6 +434,52 @@ takenApart env0 name con = go env0 (Set.singleton name)
         ExVar var -> Set.member var aliases
         ExCast inner _ -> isVariable aliases inner
         _ -> False
+
+-- | The names that the right-hand side of each local binder of the
+-- declarations mentions. One walk from the leaves up gives the names of
+-- each right-hand side, so the cost does not grow with the depth of the
+-- local functions.
+localMentions :: [Decl] -> Map Name (Set Name)
+localMentions decls = snd (List.foldl' declaration (Set.empty, Map.empty) decls)
+  where
+    declaration (_, found) decl =
+      case decl of
+        DeclVal value -> go found (valBody value)
+        _ -> (Set.empty, found)
+    record binder names = Map.insertWith Set.union (binderName binder) names
+    go found expr =
+      case expr of
+        ExVar name -> (Set.singleton name, found)
+        ExLit {} -> (Set.empty, found)
+        ExCoercion {} -> (Set.empty, found)
+        ExApp function argument -> both found function argument
+        ExTyApp function _ -> go found function
+        ExLam _ body -> go found body
+        ExTyLam _ body -> go found body
+        ExLet (Bind binder rhs) body ->
+          let (rhsNames, afterRhs) = go found rhs
+              (bodyNames, afterBody) = go (record binder rhsNames afterRhs) body
+           in (Set.union rhsNames bodyNames, afterBody)
+        ExRec binds body ->
+          let step (names, current) bind =
+                let (rhsNames, after) = go current (bindRhs bind)
+                 in (Set.union names rhsNames, record (bindBinder bind) rhsNames after)
+              (bindNames, afterBinds) = List.foldl' step (Set.empty, found) binds
+              (bodyNames, afterBody) = go afterBinds body
+           in (Set.union bindNames bodyNames, afterBody)
+        ExCase scrutinee _ alternatives ->
+          List.foldl'
+            (\(names, current) alternative -> let (altNames, after) = go current (altRhs alternative) in (Set.union names altNames, after))
+            (go found scrutinee)
+            alternatives
+        ExAbsurd scrutinee _ -> go found scrutinee
+        ExCast body _ -> go found body
+        ExForeignCall _ _ arguments ->
+          List.foldl' (\(names, current) argument -> let (argNames, after) = go current argument in (Set.union names argNames, after)) (Set.empty, found) arguments
+    both found left right =
+      let (leftNames, afterLeft) = go found left
+          (rightNames, afterRight) = go afterLeft right
+       in (Set.union leftNames rightNames, afterRight)
 
 -- | The signatures in scope under a let, as 'bindSignature' gives them,
 -- but computed only when a call of the function needs them.
@@ -868,7 +928,10 @@ walkArguments env argumentsAllowed result = go
             (demand', Just argumentTy, Just _)
               | isStrict demand',
                 argumentsAllowed,
-                not (Set.disjoint (Map.keysSet (teBinders (envTypes env))) (exprValueNames argument')),
+                -- The names of the argument are few, and the binders in
+                -- scope can be many. Thus the test looks up each name, and
+                -- does not make the set of the binders.
+                not (Map.null (Map.restrictKeys (teBinders (envTypes env)) (exprValueNames argument'))),
                 isLiftedType (envTypes env) argumentTy,
                 not (isValueLike env argument') -> do
                   name <- freshName
