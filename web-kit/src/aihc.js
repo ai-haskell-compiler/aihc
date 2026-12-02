@@ -88,8 +88,7 @@ export async function createCompiler(manifestUrl, { workerUrl } = {}) {
   // Download and start the front end of the compiler.
   const load = () => send({ op: "load" });
 
-  // Send one command of the helper protocol: parse, names, types, or
-  // compile. The answer is the JSON value of the helper.
+  // Send a helper command. The helper returns its JSON answer.
   const request = (command, source) => send({ op: "request", command, source });
 
   // Type-check one module.

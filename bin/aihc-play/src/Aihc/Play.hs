@@ -2,7 +2,7 @@
 
 -- | The commands of the helper.
 --
--- Each command takes the source of one module and gives one JSON value.
+-- Each command takes Haskell source and gives one JSON value.
 module Aihc.Play
   ( Command (..),
     parseCommand,
@@ -15,7 +15,7 @@ module Aihc.Play
   )
 where
 
-import Aihc.Play.Compile (compileProgram)
+import Aihc.Play.Compile (compileProgram, desugarExpression)
 import Aihc.Play.Json (Json (..))
 import Aihc.Play.Names (occurrenceJson, occurrences)
 import Aihc.Play.Session
@@ -32,6 +32,8 @@ data Command
     CommandNames
   | -- | The source with the inferred signatures.
     CommandTypes
+  | -- | The System FC form of one expression.
+    CommandFc
   | -- | The WASM assembly of an executable.
     CommandCompile
   deriving (Eq, Show)
@@ -42,6 +44,7 @@ parseCommand name =
     "parse" -> Just CommandParse
     "names" -> Just CommandNames
     "types" -> Just CommandTypes
+    "fc" -> Just CommandFc
     "compile" -> Just CommandCompile
     _ -> Nothing
 
@@ -51,6 +54,14 @@ runCommand :: Session -> SpliceHost -> Command -> Text -> IO Json
 runCommand session host command source =
   case command of
     CommandParse -> pure (result [("tree", treeJson (abridgedTree parsed))] parseProblems)
+    CommandFc ->
+      case parseUserExpression source of
+        Left problems -> pure (result [] problems)
+        Right (modu, expressionExtensions) ->
+          withSplices userPackage modu expressionExtensions [] $ \expandedModule ->
+            case desugarExpression session expandedModule expressionExtensions of
+              Left problems -> result [] problems
+              Right body -> result [("fc", JString body)] []
     CommandCompile
       | not (null parseProblems) -> pure (result [] parseProblems)
       | otherwise -> expanded (Package "exe" (PackageId "exe")) [] $ \modu -> compileProgram session modu extensions
@@ -79,10 +90,11 @@ runCommand session host command source =
     noSignatures = [("source", JString source), ("signatures", JArray [])]
     -- Run the splices, then the command. A problem of a splice gives the
     -- empty fields of the command.
-    expanded package empty continue = do
-      outcome <- expandUserSplices session host package (withQuoteImports parsed) extensions
+    expanded package = withSplices package parsed extensions
+    withSplices package modu exts empty continue = do
+      outcome <- expandUserSplices session host package (withQuoteImports modu) exts
       pure $ case outcome of
         Left problems -> result empty problems
-        Right modu -> continue modu
+        Right expandedModule -> continue expandedModule
     result fields problems =
       JObject (("ok", JBool True) : fields <> [("errors", JArray (map problemJson problems))])

@@ -16,6 +16,8 @@ module Aihc.Play.Session
     problemJson,
     userPackage,
     parseUserModule,
+    parseUserExpression,
+    expressionName,
     resolveUserModule,
     resolveProblem,
     typecheckUserModule,
@@ -28,7 +30,7 @@ module Aihc.Play.Session
 where
 
 import Aihc.Cli.PlayBundle (BundleStats, LoadedBundle (..), loadBundle)
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParseResult (..), ParserConfig (..), defaultConfig, parseExpr, parseModule)
 import Aihc.Parser.Syntax
   ( Extension (..),
     LanguageEdition (..),
@@ -44,6 +46,7 @@ import Aihc.Parser.Syntax
     sourceSpanStartCol,
     sourceSpanStartLine,
   )
+import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Play.Json (Json (..))
 import Aihc.Prim.Wiring (builtinFunctionModules, primTcConfig, primTcWiring)
@@ -152,6 +155,23 @@ parseUserModule source =
   let extensions = headerExtensions GHC2021Edition source
       (problems, modu) = parseWith "Main.hs" extensions source
    in (problems, modu, effectiveExtensions GHC2021Edition (moduleLanguagePragmas modu))
+
+-- | Put one expression in a module for the compiler pipeline.
+parseUserExpression :: Text -> Either [Problem] (Module, [Extension])
+parseUserExpression source =
+  case parseExpr config source of
+    ParseErr errors -> Left [Problem "parse" (Just span') message | (span', message) <- errors]
+    ParseOk expression -> Right (Syntax.Module [] Nothing [] [] [declaration expression], extensions)
+  where
+    extensions = effectiveExtensions GHC2021Edition []
+    config = defaultConfig {parserSourceName = "Expression.hs", parserExtensions = extensions}
+    declaration expression =
+      Syntax.DeclValue
+        (Syntax.PatternBind Syntax.NoMultiplicityTag (Syntax.PVar (Syntax.mkUnqualifiedName Syntax.NameVarId expressionName)) (Syntax.UnguardedRhs [] expression Nothing))
+
+-- | A source identifier cannot refer to this name.
+expressionName :: Text
+expressionName = "$playExpression"
 
 -- | The module with the imports of the quote library when it has a
 -- quote. Name resolution changes each quote into calls of that library.
