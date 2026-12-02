@@ -58,6 +58,21 @@
   coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir"];
 
   projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
+
+  # The type checker tests compile the wiring and read the primitive modules.
+  tcSharedSources = [
+    "bin/aihc/prim-wiring/"
+    "core-libs/aihc-prim/src/Aihc/Prim/IO.hs"
+    "core-libs/aihc-prim/src/GHC/Classes.hs"
+    "core-libs/aihc-prim/src/GHC/Prim.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Base.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/IO.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Integer.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Natural.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Show.hs"
+    "core-libs/aihc-prim/src/GHC/Tuple.hs"
+    "core-libs/aihc-prim/src/GHC/Types.hs"
+  ];
 in rec {
   # Source filtering: only include relevant files for each component.
   # This prevents rebuilds when unrelated files change.
@@ -74,29 +89,13 @@ in rec {
     ".yml"
   ];
 
-  tcSrc =
-    mkRootSubsetSrc [
-      "components/aihc-tc/"
-      # The test suites compile the core library wiring of the compiler in
-      # place.
-      "bin/aihc/prim-wiring/"
-      "core-libs/aihc-prim/src/Aihc/Prim/IO.hs"
-      "core-libs/aihc-prim/src/GHC/Classes.hs"
-      "core-libs/aihc-prim/src/GHC/Prim.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Base.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/IO.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Integer.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Natural.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Show.hs"
-      "core-libs/aihc-prim/src/GHC/Tuple.hs"
-      "core-libs/aihc-prim/src/GHC/Types.hs"
-    ] [
-      ".hs"
-      ".hs-boot"
-      ".cabal"
-      ".yaml"
-      ".yml"
-    ];
+  tcSrc = mkRootSubsetSrc (["components/aihc-tc/"] ++ tcSharedSources) [
+    ".hs"
+    ".hs-boot"
+    ".cabal"
+    ".yaml"
+    ".yml"
+  ];
 
   baseSrc = mkComponentSrc "/core-libs/aihc-base" [
     ".hs"
@@ -316,9 +315,9 @@ in rec {
     };
 
   # Include the Cabal files that cabal.project names. Include full source
-  # only for the test packages and the source directory that aihc-tc shares.
+  # for the test packages and the modules that the type checker tests use.
   projectTestSrc = packageDirectories: pkgs: let
-    testPrefixes = map (directory: directory + "/") packageDirectories ++ ["bin/aihc/prim-wiring/"];
+    testPrefixes = map (directory: directory + "/") packageDirectories ++ tcSharedSources;
   in
     pkgs.lib.cleanSourceWith {
       src = pkgs.lib.cleanSource root;
