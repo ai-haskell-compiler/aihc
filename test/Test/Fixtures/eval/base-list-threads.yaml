@@ -1,0 +1,19 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.Conc.Sync (listThreads, myThreadId)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      self <- myThreadId
+      threads <- listThreads
+      print (self `elem` threads)
+stdout: |
+  True
+expression: main
+output: |
+  ()
+status: pass
+reason: GHC.Conc.Sync.listThreads is in base 4.18 and later, and its result contains the calling thread, as in GHC
