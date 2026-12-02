@@ -9,6 +9,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Roles (RoleFacts (..), isPhantomParameter)
 import Aihc.Tc.Roles qualified as Roles
+import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
@@ -34,8 +35,41 @@ isCoercibleClass constructor = do
 -- The callback solves an inner pair whose head is a rigid type variable.
 -- Only a given can relate such a pair, and a quantified given needs the
 -- full given machinery.
+--
+-- A given equality with a type family application on one side rewrites
+-- that application to the other side. With the givens @Coercible Term t@
+-- and @SubstArg t ~ t@, the wanted @Coercible Term (SubstArg t)@ becomes
+-- the given. The evidence of a @Coercible@ constraint has no proof term,
+-- thus the rewrite needs no cast.
 solveCoercible :: TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
 solveCoercible coercibleClass givens solveNested wantedLeft wantedRight = do
+  family <- isTypeFamilyTyCon
+  rewrites <- mapM normalizeRewrite (givenFamilyRewrites family givens)
+  solveCoercibleWith rewrites coercibleClass givens solveNested wantedLeft wantedRight
+  where
+    normalizeRewrite (from, to) = (,) <$> (reduceTypeFamilies =<< zonkType from) <*> (reduceTypeFamilies =<< zonkType to)
+
+-- | The given equalities that rewrite a type family application. The
+-- other side must not be a family application too, so that each rewrite
+-- goes in one direction.
+givenFamilyRewrites :: (TyCon -> Bool) -> [Pred] -> [(TcType, TcType)]
+givenFamilyRewrites family givens =
+  [ rewrite
+  | EqPred left right <- givens,
+    rewrite <- case (familyApplication left, familyApplication right) of
+      (True, False) -> [(left, right)]
+      (False, True) -> [(right, left)]
+      _ -> []
+  ]
+  where
+    familyApplication ty =
+      case ty of
+        TcTyConApp tyCon _ _ -> family tyCon
+        TcAppTy function _ -> familyApplication function
+        _ -> False
+
+solveCoercibleWith :: [(TcType, TcType)] -> TyCon -> [Pred] -> (TcType -> TcType -> TcM Bool) -> TcType -> TcType -> TcM Bool
+solveCoercibleWith rewrites coercibleClass givens solveNested wantedLeft wantedRight = do
   edges <- mapM normalizeEdge [(left, right) | ClassPred className [left, right] <- givens, className == coercibleClass]
   -- The first pass does not unify a meta variable at a representational
   -- position. A nominal position can then give the variable its type, as
@@ -45,7 +79,7 @@ solveCoercible coercibleClass givens solveNested wantedLeft wantedRight = do
   if waited then pure True else go False edges [] False wantedLeft wantedRight
   where
     normalizeEdge (left, right) = (,) <$> normalize left <*> normalize right
-    normalize = reduceTypeFamilies <=< zonkType
+    normalize = reduceTypeFamilies . applyGivenSubst rewrites <=< reduceTypeFamilies <=< zonkType
     go wait edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
       right <- normalize rawRight
