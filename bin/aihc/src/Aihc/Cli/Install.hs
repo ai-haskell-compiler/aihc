@@ -1010,6 +1010,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestHackage = hackage,
         requestPlatform = platform,
         requestConstraints = concat constraints,
+        requestCoreLibs = planCoreLibs options,
         requestPins = planPins options,
         requestLockFile = if planUseLock options then (</> lockFileName) <$> lockDirectory else Nothing,
         requestLockMode = lockMode,

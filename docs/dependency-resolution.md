@@ -120,6 +120,13 @@ does nothing but call those lookups.
   `aihc-prim`, say) are followed, and the boot library names are aliases:
   a dependency on `base` is a dependency on `aihc-base`, which is the name
   the plan and the lock use.
+- **Core-library ranges**: `--core-libs=flexible` is the default. With
+  this mode, the plan ignores the version range of each dependency on
+  `base`, `ghc-prim`, `ghc-bignum`, `ghc-internal`, `template-haskell`, and
+  `rts`, and on their standins. Thus, a package that needs a different GHC
+  release than the emulated release can get a plan. With
+  `--core-libs=strict`, the plan obeys each range. A dependency on
+  `ghc-prim` ignores its range in the two modes.
 - **Platform**: the target OS and architecture, and the emulated compiler
   version. All `os`, `arch`, and `impl` conditions are closed by these, as the
   existing condition evaluator already does.

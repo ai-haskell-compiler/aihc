@@ -70,7 +70,8 @@ planPackageRows options = do
         { planConstraints = planCommandConstraints options,
           planLocked = planCommandLocked options,
           planUpdate = planCommandUpdate options,
-          planUpdatePackages = planCommandUpdatePackages options
+          planUpdatePackages = planCommandUpdatePackages options,
+          planCoreLibs = planCommandCoreLibs options
         }
       (cabalPlatformForTarget (planCommandTarget options))
       project
