@@ -1,0 +1,19 @@
+extensions: [TypeFamilies, DataKinds, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, DataKinds, KindSignatures #-}
+  module Test where
+  data Nat = Zero | Suc Nat
+  data Proxy (n :: Nat) = Proxy
+  data Unit = Unit
+  type family Arity t :: Nat where
+    Arity (a -> b) = 'Suc (Arity b)
+    Arity a = 'Zero
+  arity :: Proxy (Arity t) -> t -> Unit
+  arity _ _ = Unit
+  pair = arity (Proxy :: Proxy ('Suc ('Suc 'Zero))) (,)
+typechecks: [true]
+status: pass
+reason: The fields of a boxed tuple have the kind Type. Thus the field types
+  of (,) match the equation Arity (a -> b), and Arity reduces to 'Suc ('Suc
+  'Zero), as in GHC.
