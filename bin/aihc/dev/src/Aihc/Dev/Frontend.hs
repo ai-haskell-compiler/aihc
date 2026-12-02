@@ -48,6 +48,7 @@ import Aihc.Cli.Install
     sourceDependencyNames,
     sourceModuleUnits,
     takePackageModuleUnits,
+    takeUnitBootUnits,
     typeLiteralKindTyCons,
     typeLiteralSupportTerms,
     unitLabel,
@@ -74,7 +75,7 @@ import Aihc.Resolve
     ResolvedModule (..),
     ResolvedUnit,
     filterModuleExports,
-    prepareUnit,
+    prepareUnitWithBoots,
     preparedOwnExports,
     preparedVisibleExports,
     resolvePreparedUnit,
@@ -382,7 +383,8 @@ resolveUnits jobs resolvePackage dependencyExports units = do
           below <- readBelow results unit
           let availableExports = mconcat (map resolvedUnitExports below) <> dependencyExports
           packageModules <- takePackageModuleUnits resolvePackage (sourceUnitSources unit)
-          let prepared = prepareUnit availableExports packageModules
+          bootUnits <- takeUnitBootUnits resolvePackage (sourceUnitSources unit)
+          let prepared = prepareUnitWithBoots availableExports bootUnits packageModules
               exports = preparedOwnExports prepared
               builtinScope = builtinFunctionScope resolvePackage (preparedVisibleExports prepared)
               result = resolvePreparedUnit builtinScope prepared

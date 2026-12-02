@@ -6,6 +6,7 @@ module Aihc.Resolve
     PreparedUnit,
     prepareUnit,
     prepareUnitWithAliases,
+    prepareUnitWithBoots,
     preparedModules,
     preparedOwnExports,
     preparedVisibleExports,
@@ -59,6 +60,8 @@ module Aihc.Resolve
     filterModuleExports,
     collectModuleExports,
     collectModuleExportsWithDeps,
+    collectUnitExports,
+    bootScopesOnly,
     moduleDeclarationExports,
     resolveExportList,
     ResolvedExport (..),
@@ -116,34 +119,43 @@ data PreparedUnit = PreparedUnit
     preparedOwnExports :: ModuleExports,
     -- | The exports that the modules of the unit can see: the exports of
     -- the unit, and the exports of its dependencies. A module of the unit
-    -- has priority over a module of a dependency with the same key.
+    -- has priority over a module of a dependency with the same key. They
+    -- also include the boot scopes that the SOURCE imports of the unit see.
     preparedVisibleExports :: ModuleExports
   }
 
--- | Prepare a unit against the exports of its dependencies.
+-- | Prepare a unit against the exports of its dependencies. The unit has
+-- no SOURCE import.
 prepareUnit :: ModuleExports -> [ModuleUnit] -> PreparedUnit
-prepareUnit dependencyExports modules =
-  preparedWith id dependencyExports modules (collectModuleExportsWithDeps dependencyExports modules)
+prepareUnit dependencyExports = prepareUnitWithBoots dependencyExports []
+
+-- | Prepare a unit against the exports of its dependencies. The boot files
+-- are the @.hs-boot@ files of the modules that the unit imports with a
+-- SOURCE pragma. Each boot file is a module unit with the name of its real
+-- module. The real module can be in this unit or in a dependency.
+prepareUnitWithBoots :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
+prepareUnitWithBoots dependencyExports boots modules =
+  preparedWith id dependencyExports modules (collectUnitExports dependencyExports modules boots)
 
 -- | Prepare a unit whose package also gives other names to some of its
 -- modules. The function adds these aliases to a map of exports. The
 -- exports of the unit and the aliases can refer to each other, thus the
 -- preparation finds a fixed point. The own exports of the unit do not
--- include the aliases.
-prepareUnitWithAliases :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> PreparedUnit
-prepareUnitWithAliases aliases dependencyExports modules =
-  preparedWith aliases dependencyExports modules (close mempty)
+-- include the aliases. The boot files are as in 'prepareUnitWithBoots'.
+prepareUnitWithAliases :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
+prepareUnitWithAliases aliases dependencyExports boots modules =
+  preparedWith aliases dependencyExports modules (close (mempty, Map.empty))
   where
-    close previous =
-      let next = collectModuleExportsWithDeps (aliases (previous <> dependencyExports)) modules
+    close previous@(previousOwn, _) =
+      let next = collectUnitExports (aliases (previousOwn <> dependencyExports)) modules boots
        in if next == previous then next else close next
 
-preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> ModuleExports -> PreparedUnit
-preparedWith aliases dependencyExports modules ownExports =
+preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> (ModuleExports, Map.Map ModuleKey Scope) -> PreparedUnit
+preparedWith aliases dependencyExports modules (ownExports, bootScopes) =
   PreparedUnit
     { preparedModules = modules,
       preparedOwnExports = ownExports,
-      preparedVisibleExports = aliases (ownExports <> dependencyExports)
+      preparedVisibleExports = bootScopesOnly bootScopes <> aliases (ownExports <> dependencyExports)
     }
 
 -- | The builtins of a prepared unit: the names that the given modules
@@ -288,7 +300,7 @@ spliceBodyImports builtinsScope exports unit bodies =
         _ | importDeclModule importDecl == "Prelude" -> True
         Just ImportSpec {importSpecHiding = False, importSpecItems = []} -> True
         _ ->
-          case matchingModuleScopes (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports of
+          case [scope | ImportMatch {importMatchScope = Just scope} <- importMatches (moduleUnitPackage unit) exports importDecl] of
             [scope] ->
               let imported = filterImportSpec (importDeclSpec importDecl) scope
                   entities = Map.elems (scopeTerms imported) <> Map.elems (scopeTypes imported)
@@ -434,17 +446,41 @@ resolveModuleImports package exports imports =
   where
     resolved = map resolveModuleImport imports
 
-    resolveModuleImport importDecl
-      | [originScope] <- matches =
-          annotateMissingImportItems originScope importDecl
-      | null matches = missingModule "not found" importDecl
-      | otherwise = missingModule "ambiguous" importDecl
-      where
-        matches = matchingModuleScopes package (importDeclPackage importDecl) (importDeclModule importDecl) exports
+    resolveModuleImport importDecl =
+      case importMatches package exports importDecl of
+        [ImportMatch {importMatchModuleScope = moduleScope', importMatchScope = Just originScope}] ->
+          case bootExportErrors importDecl moduleScope' originScope of
+            [] -> annotateMissingImportItems originScope importDecl
+            errors@(firstError : _) ->
+              let (annotated, itemErrors) = annotateMissingImportItems originScope importDecl
+               in (annotated {R.importDeclError = Just firstError}, errors <> itemErrors)
+        [ImportMatch {importMatchScope = Nothing}] -> missingModule "has no boot file for a SOURCE import" importDecl
+        [] -> missingModule "not found" importDecl
+        _ -> missingModule "ambiguous" importDecl
 
     missingModule message importDecl =
       let resolveError = missingModuleImport message importDecl
        in ((fromParserImportDecl importDecl) {R.importDeclError = Just resolveError}, [resolveError])
+
+-- | The names that a boot file exports and that its real module does not
+-- export with the same entity, as errors at a SOURCE import. A boot file
+-- only repeats what its real module has. The first scope is the scope of
+-- the real module and the second scope is the boot scope.
+bootExportErrors :: ImportDecl -> Scope -> Scope -> [ResolveError]
+bootExportErrors importDecl moduleScope' bootScope
+  | not (isSourceImport importDecl) = []
+  | otherwise =
+      missing ResolutionNamespaceTerm scopeTerms <> missing ResolutionNamespaceType scopeTypes
+  where
+    missing namespace select =
+      [ resolveErrorAt
+          (importModuleNameSpan importDecl)
+          (IdentifierNamed name)
+          namespace
+          (T.unpack name <> " is exported by the boot file of " <> T.unpack (importDeclModule importDecl) <> ", but not by the module")
+      | (name, entity) <- Map.toAscList (select bootScope),
+        Map.lookup name (select moduleScope') /= Just entity
+      ]
 
 missingModuleImport :: String -> ImportDecl -> ResolveError
 missingModuleImport message importDecl =

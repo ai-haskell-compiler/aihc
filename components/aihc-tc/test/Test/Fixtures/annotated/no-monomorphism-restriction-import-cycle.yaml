@@ -60,3 +60,6 @@ status: pass
 reason: Module Z has the monomorphism restriction and module B does not.
   The two modules are an import cycle, but each module keeps its own flags.
   Thus, the local binding in B abstracts over its class constraint.
+boots:
+- |
+  module B where

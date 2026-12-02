@@ -60,3 +60,7 @@ annotated:
     └─ type: ∀ k0 r' e e' r. (r' ~ ('GHC.Types.: e' r)) ⇒ E e r → E e r'
 status: pass
 reason: A module of an import cycle uses a pattern synonym of a module that it imports without a SOURCE pragma. The type checker checks the pattern synonym first, so the use gives the universal type arguments first, then the existential type arguments.
+boots:
+- |
+  module B where
+  data S

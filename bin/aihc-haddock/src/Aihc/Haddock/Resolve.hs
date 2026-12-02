@@ -12,8 +12,11 @@ import Data.Maybe (fromMaybe, isNothing)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
-resolveDocumentation :: R.Package -> [PackageDoc] -> [(R.ModuleUnit, ModuleDoc)] -> [ModuleDoc]
-resolveDocumentation package dependencies inputs = map complete local
+-- | The documentation of the modules of a package. The module units
+-- without documentation are the boot files of the package. A SOURCE import
+-- sees them.
+resolveDocumentation :: R.Package -> [PackageDoc] -> [R.ModuleUnit] -> [(R.ModuleUnit, ModuleDoc)] -> [ModuleDoc]
+resolveDocumentation package dependencies boots inputs = map complete local
   where
     publicModules =
       Map.fromList
@@ -28,8 +31,8 @@ resolveDocumentation package dependencies inputs = map complete local
           moduleDocExposed modu
         ]
     dependencyPackage dep = R.Package (packageDocName dep) (R.PackageId (packageDocName dep <> "-" <> packageDocVersion dep))
-    ownExports = R.collectModuleExportsWithDeps dependencyExports (map fst inputs)
-    visibleExports = ownExports <> dependencyExports
+    (ownExports, bootScopes) = R.collectUnitExports dependencyExports (map fst inputs) boots
+    visibleExports = R.bootScopesOnly bootScopes <> ownExports <> dependencyExports
     local = [(unit, identify unit modu) | (unit, modu) <- inputs]
     identify unit modu = modu {moduleDocDecls = map attach (moduleDocDecls modu)}
       where
