@@ -184,6 +184,7 @@ import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (elemIndex, find, mapAccumL, nub, nubBy, partition, sortOn, zip4, (\\))
+import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -6381,7 +6382,7 @@ registerTypeLevelDataCon constructor = do
       -- @'M1@ has the kind @M 'A 'KR@, not @forall f t. M f t@. A use of a
       -- kind does not solve its context, thus without this step a match on
       -- @'M1@ cannot refine the kind variables of the index.
-      (values, theta) = foldl' universalValue (Map.empty, []) (dciTheta constructor)
+      (values, theta) = List.foldl' universalValue (Map.empty, []) (dciTheta constructor)
       universalValue (found, kept) predicate =
         case applySubstPred found predicate of
           EqPred (TcTyVar variable) value
