@@ -1,6 +1,6 @@
 # The nfpm configuration of the Debian and RPM packages of aihc.
 # scripts/release-packages.sh sets the environment variables and runs nfpm
-# in the unpacked archive. The packages contain the static release
+# in a directory with the uncompressed executable and the LICENSE file. The packages contain the static release
 # executable, which carries the core libraries.
 #
 # aihc runs clang to compile and link, and ar (or llvm-ar) to make archives.

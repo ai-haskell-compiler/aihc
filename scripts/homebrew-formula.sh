@@ -49,7 +49,7 @@ if [ -z "$version" ] || [ -z "$sums" ]; then
 fi
 
 sum_of() {
-	local file="aihc-$version-$1.tar.gz"
+	local file="aihc-$version-$1.gz"
 	local sum
 	sum="$(awk -v file="$file" '$2 == file || $2 == "*" file {print $1}' "$sums")"
 	if ! [[ "$sum" =~ ^[0-9a-f]{64}$ ]]; then
@@ -73,20 +73,24 @@ class Aihc < Formula
 
   on_macos do
     on_arm do
-      url "$base/aihc-$version-apple-arm64.tar.gz"
+      url "$base/aihc-$version-apple-arm64.gz"
       sha256 "$apple_sum"
     end
   end
 
   on_linux do
     on_intel do
-      url "$base/aihc-$version-linux-amd64.tar.gz"
+      url "$base/aihc-$version-linux-amd64.gz"
       sha256 "$linux_sum"
     end
   end
 
+  # Homebrew uncompresses the .gz file to a file with the same name
+  # without .gz. gzip does not keep the mode of the executable.
   def install
-    bin.install "aihc"
+    target = OS.mac? ? "apple-arm64" : "linux-amd64"
+    bin.install "aihc-#{version}-#{target}" => "aihc"
+    chmod 0755, bin/"aihc"
   end
 
   def caveats
