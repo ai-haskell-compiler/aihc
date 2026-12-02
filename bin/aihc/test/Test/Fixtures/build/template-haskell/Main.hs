@@ -18,7 +18,7 @@ import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
-import Lower (Fam (..), Mode (..), Op (..), lowerFile)
+import Lower (Fam (..), Index (..), Mode (..), Op (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -525,6 +525,19 @@ main = do
   print $(builtinConstructors)
   print ($(conE '[]) :: [Bool], $(conE '(,,)) 'x' () "y")
   print (loudness (Weight 1))
+  -- The reify of a data type gives each constructor in GADT syntax as a
+  -- GADT constructor, as GHC does. The result type has the index.
+  putStrLn $(do
+               TyConI (DataD _ _ _ _ constructors _) <- reify ''Index
+               let index result = case result of
+                     AppT (ConT _) (ConT name) -> nameBase name
+                     AppT (ConT _) (VarT _) -> "variable"
+                     _ -> "other"
+                   form constructor = case constructor of
+                     GadtC [name] [] result -> nameBase name <> " " <> index result
+                     ForallC [_] [] (GadtC [name] [] result) -> "forall " <> nameBase name <> " " <> index result
+                     _ -> "other"
+               lift (unwords (map form constructors)))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)

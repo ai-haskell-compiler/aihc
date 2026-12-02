@@ -4,7 +4,7 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Mode (..), Op (..), lowerFile, lowerValue) where
+module Lower (Fam (..), Index (..), Mode (..), Op (..), lowerFile, lowerValue) where
 
 import Language.Haskell.TH
 
@@ -19,6 +19,12 @@ data instance Fam Int = FamInt Int Bool
 -- reify of a splice in "Main".
 data Op s a where
   Get :: Op s s
+
+-- | GADT constructors with a fixed index and with a free index, for the
+-- reify of a splice in "Main".
+data Index a where
+  IndexInt :: Index Int
+  IndexAny :: Index a
 
 $( pure
      [ SigD (mkName "lowerValue") (ConT ''Int),

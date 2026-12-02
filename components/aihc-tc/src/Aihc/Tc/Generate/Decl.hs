@@ -6860,10 +6860,12 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
         schemeTyVars = inferredTyVars <> specifiedTyVars
         visibleTyVars = [tyVar | unique <- nub writtenUniques, tyVar <- schemeTyVars, tvUnique tyVar == unique]
     mapM_ (\n -> extendResolvedTermEnvPermanent n (TcIdBinder gadtScheme Closed)) names
-    unless (map tvUnique visibleTyVars == map tvUnique specifiedTyVars) $
-      forM_ names $ \n -> do
-        constructorKey <- resolvedUnqualifiedTermKey n
-        setConVisibleTyVars constructorKey visibleTyVars
+    -- Each GADT constructor keeps its visible binders, also when they are
+    -- the specified binders. Template Haskell uses them to find the
+    -- universal variables that the signature does not write.
+    forM_ names $ \n -> do
+      constructorKey <- resolvedUnqualifiedTermKey n
+      setConVisibleTyVars constructorKey visibleTyVars
     case names of
       (n : _) -> do
         constructorKey <- resolvedUnqualifiedTermKey n
@@ -7126,11 +7128,14 @@ checkedDataConInfos :: TyCon -> DataConDecl -> TcM [DataConInfo]
 checkedDataConInfos tyCon declaration = do
   let (sourceForm, sourceFields, _) = dataConSourceLayout declaration
       origin = (tyConPackageId tyCon, tyConModuleName tyCon)
+      gadtSyntax = case peelDataConAnn declaration of
+        GadtCon {} -> True
+        _ -> False
   constructorNames <- dataConNames declaration
-  mapM (checkedDataConInfo origin sourceForm sourceFields) constructorNames
+  mapM (checkedDataConInfo origin sourceForm gadtSyntax sourceFields) constructorNames
 
-checkedDataConInfo :: (PackageId, Text) -> DataConSourceForm -> [(Maybe Text, BangType)] -> Text -> TcM DataConInfo
-checkedDataConInfo origin@(originPackage, originModule) sourceForm sourceFields constructorName = do
+checkedDataConInfo :: (PackageId, Text) -> DataConSourceForm -> Bool -> [(Maybe Text, BangType)] -> Text -> TcM DataConInfo
+checkedDataConInfo origin@(originPackage, originModule) sourceForm gadtSyntax sourceFields constructorName = do
   maybeBinder <- lookupTermKey (GlobalTerm originPackage originModule constructorName)
   case maybeBinder of
     Just (TcIdBinder (ForAll tyVars predicates constructorType) _) -> do
@@ -7150,7 +7155,8 @@ checkedDataConInfo origin@(originPackage, originModule) sourceForm sourceFields 
                 dciTheta = predicates,
                 dciFields = zipWith checkedFieldInfo sourceFields argumentTypes,
                 dciResTy = resultType,
-                dciSourceForm = sourceForm
+                dciSourceForm = sourceForm,
+                dciGadtSyntax = gadtSyntax
               }
     Just TcMonoIdBinder {} ->
       abortTc ("data constructor has a monomorphic binder: " <> T.unpack constructorName)

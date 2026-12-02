@@ -265,7 +265,7 @@ data DataConInfo = DataConInfo
     -- universal variable for each index that is not a variable. In
     -- @NatLT :: NatRepr y -> NatComparison x (x + (y + 1))@, the
     -- binders are @x@ and @y@. 'Nothing' means the specified binders of
-    -- the term scheme.
+    -- the term scheme. A constructor in GADT syntax always has them.
     dciVisibleTyVars :: !(Maybe [TyVarId]),
     -- | Constructor constraints (given on match).
     dciTheta :: ![Pred],
@@ -273,7 +273,11 @@ data DataConInfo = DataConInfo
     dciFields :: ![DataConFieldInfo],
     -- | Result type (may mention universals).
     dciResTy :: !TcType,
-    dciSourceForm :: !DataConSourceForm
+    dciSourceForm :: !DataConSourceForm,
+    -- | Whether the declaration writes the constructor in GADT syntax, as
+    -- @C :: Int -> T Int@. Template Haskell gives such a constructor the
+    -- form of a GADT constructor.
+    dciGadtSyntax :: !Bool
   }
   deriving (Eq, Show, Read, Generic)
 
