@@ -1981,13 +1981,19 @@ inferPostfixSection sp inner op = do
 -- | A section operand of a polymorphic parameter type, such as a lens
 -- in @(.^ l)@, is checked against that polytype like an application
 -- argument. Inference would instantiate the operand.
+--
+-- The left-out operand can also have a polymorphic parameter type, as
+-- the lens in @(f \`over\`)@. Then the section type keeps that polytype
+-- as its parameter type. GHC gives the same type with Quick Look. A meta
+-- variable cannot stand for a polytype, thus the operator type must give
+-- the section type.
 inferBinarySectionL :: Maybe SourceSpan -> Expr -> Name -> TcM (Expr, TcType, [Ct])
 inferBinarySectionL sp inner op = do
   (op', opTy, opCts) <- inferOperator sp op
   zonkedOpTy <- zonkType opTy
   case zonkedOpTy of
     TcFunTy innerExpected sectionTy@(TcFunTy argumentTy _)
-      | isPolyType innerExpected -> do
+      | isPolyType innerExpected || isPolyType argumentTy -> do
           (inner', innerCts) <- checkHigherRankArgument sp innerExpected inner
           let pending = pendingAnnotation sectionTy [] [] [argumentTy]
           pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op'), sectionTy, opCts <> innerCts)
@@ -2003,13 +2009,15 @@ inferBinarySectionL sp inner op = do
           op'' = annotateOperatorCast operatorTy evidence op'
       pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), sectionTy, opCts <> innerCts <> [wanted])
 
+-- | A right section. Each operand of a polymorphic parameter type is
+-- handled as in 'inferBinarySectionL'.
 inferSectionR :: Maybe SourceSpan -> Name -> Expr -> TcM (Expr, TcType, [Ct])
 inferSectionR sp op inner = do
   (op', opTy, opCts) <- inferOperator sp op
   zonkedOpTy <- zonkType opTy
   case zonkedOpTy of
     TcFunTy argumentTy (TcFunTy innerExpected resultTy)
-      | isPolyType innerExpected -> do
+      | isPolyType innerExpected || isPolyType argumentTy -> do
           (inner', innerCts) <- checkHigherRankArgument sp innerExpected inner
           let sectionTy = TcFunTy argumentTy resultTy
               pending = pendingAnnotation sectionTy [] [] [argumentTy]
