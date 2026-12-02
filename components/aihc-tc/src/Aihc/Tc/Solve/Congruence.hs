@@ -471,7 +471,9 @@ rewriteDepth = 3
 allGivenEqualities :: [Pred] -> TcM [(TcType, TcType, Coercion)]
 allGivenEqualities predicates = do
   let roots = [(predicate, EvGiven predicate) | predicate <- predicates]
-  equalities <- sharedVariableEqualities . concat <$> traverse (givenEqualities []) roots
+  written <- concat <$> traverse (givenEqualities []) roots
+  reduced <- concat <$> traverse reducedGivenEquality written
+  let equalities = sharedVariableEqualities (written <> reduced)
   stuck <- concat <$> traverse (stuckGivenConstraints []) roots
   if null stuck
     then pure equalities
@@ -501,6 +503,37 @@ allGivenEqualities predicates = do
                     _ -> pure []
           )
           (directReductions <> rewritten)
+
+-- | A given equality whose sides reduce, as GHC canonicalizes it. The
+-- reduced sides with the same constructor head give the equalities of
+-- their arguments. In @Agda@, the given @Arity (a -> t) ~ 'Suc 'Zero@
+-- reduces to @'Suc (Arity t) ~ 'Suc 'Zero@. Its argument equality @Arity
+-- t ~ 'Zero@ then rewrites @IsZero (Arity t)@ to @'True@. The System FC
+-- lint compares the types up to the same reductions, so the reduced
+-- equality keeps the proof of the given.
+reducedGivenEquality :: (TcType, TcType, Coercion) -> TcM [(TcType, TcType, Coercion)]
+reducedGivenEquality (left, right, proof) = do
+  family <- isTypeFamilyTyCon
+  if not (mentionsFamily family left || mentionsFamily family right)
+    then pure []
+    else do
+      left' <- reduceTypeFamilies left
+      right' <- reduceTypeFamilies right
+      if sameType left' left && sameType right' right
+        then pure []
+        else ((left', right', proof) :) <$> arguments family left' right' proof
+  where
+    arguments family a b co
+      | familyHead family a || familyHead family b = pure []
+      | otherwise = case (a, b) of
+          (TcTyConApp leftCon _ _, TcTyConApp rightCon _ _)
+            | leftCon == rightCon -> do
+                children <- decomposeNominalEquality a b
+                concat
+                  <$> traverse
+                    (\(index, (x, y)) -> ((x, y, NthCo index co) :) <$> arguments family x y (NthCo index co))
+                    [(index, pair) | pairs <- maybe [] pure children, (index, pair) <- zip [0 ..] (reverse pairs), not (uncurry sameType pair)]
+          _ -> pure []
 
 -- | Two given equalities with the same rigid variable on one side also
 -- give the equality of their other sides, as in GHC. Two GADT matches on

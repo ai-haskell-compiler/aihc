@@ -1,0 +1,17 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test where
+  data Box a = Box a
+  data Flag = Yes | No
+  check :: Flag -> Box _ -> Flag
+  check flag box = case flag of
+    Yes -> retry flag box
+    No -> No
+  retry flag box = check No box
+typechecks: [true]
+status: pass
+reason: A binding with a partial signature and a binding with no signature
+  are one recursive group. As in GHC, the type checker infers the group
+  together, so the use of retry in check has a type.

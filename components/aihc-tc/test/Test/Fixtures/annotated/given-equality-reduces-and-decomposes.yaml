@@ -1,0 +1,26 @@
+extensions: [TypeFamilies, DataKinds, KindSignatures, PolyKinds]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  data Nat = Zero | Suc Nat
+  data Flag = Yes | No
+  data Proxy t = Proxy
+  data Unit = Unit
+  data Other = Other
+  type family Arity t :: Nat where
+    Arity (a -> b) = 'Suc (Arity b)
+    Arity a = 'Zero
+  type family IsZero (n :: Nat) :: Flag where
+    IsZero 'Zero = 'Yes
+    IsZero n = 'No
+  type family Pick (b :: Flag) (x :: k) (y :: k) :: k where
+    Pick 'Yes x y = x
+    Pick 'No x y = y
+  one :: Arity (a -> t) ~ 'Suc 'Zero => Proxy (a -> t) -> Pick (IsZero (Arity t)) Unit Other
+  one _ = Unit
+typechecks: [true]
+status: pass
+reason: The given Arity (a -> t) ~ 'Suc 'Zero reduces to 'Suc (Arity t) ~
+  'Suc 'Zero. As in GHC, its argument equality Arity t ~ 'Zero rewrites the
+  result type to Unit.

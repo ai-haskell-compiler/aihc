@@ -3338,8 +3338,17 @@ tcDeclGroup sigs (groupId, group) =
 tcDeclComponent :: Map Entity CheckedSig -> [(Int, DeclGroup)] -> TcM [TcDeclGroupResult]
 tcDeclComponent signatures groups = do
   keys <- concat <$> mapM (declGroupBinderKeys . snd) groups
-  checkComponent (all (`Map.notMember` signatures) keys)
+  checkComponent (all (maybe True inferableSignature . (`Map.lookup` signatures)) keys)
   where
+    -- As in GHC, a binding with a partial signature is inferred together
+    -- with the other members of its group. The signature only gives the
+    -- shape of the placeholder. A signature with a context or with scoped
+    -- type variables is still checked alone.
+    inferableSignature sig =
+      checkedSigPartial sig
+        && null (checkedSigScopedNames sig)
+        && null (schemePreds (checkedSigScheme sig))
+    schemePreds (Scheme _ _ preds _) = preds
     checkComponent canInferTogether
       | canInferTogether,
         length groups > 1,
@@ -3347,9 +3356,17 @@ tcDeclComponent signatures groups = do
           -- Each body can use every member through its monomorphic placeholder.
           placeholders <- forM functions $ \(_, binder, _, _) -> do
             key <- resolvedUnqualifiedTermKey binder
-            ty <- freshMetaTv
-            extendTermKeyEnvPermanent key (TcMonoIdBinder ty)
-            pure (key, ty)
+            case Map.lookup key signatures of
+              Nothing -> do
+                ty <- freshMetaTv
+                extendTermKeyEnvPermanent key (TcMonoIdBinder ty)
+                pure (key, ty)
+              Just sig -> do
+                -- The partial signature registered a binder before the
+                -- group check. The placeholder replaces it.
+                (ty, _) <- instantiate (checkedSigScheme sig)
+                replaceTermKeyEnvPermanent key (TcMonoIdBinder ty)
+                pure (key, ty)
           ((inferred, predicates), failed) <- withErrorTracking $ do
             inferred <- forM (zip functions placeholders) $ \((_, _, matches, _), (_, placeholder)) -> do
               (matches', ty, constraints, implications) <- tcMatches matches

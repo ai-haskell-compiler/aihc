@@ -2225,12 +2225,27 @@ inferTuple sp syntax flavor elems = do
   -- A bare name lookup can find a different constructor with the same name.
   tc <- registeredWiredTyCon wired
   -- A tuple section such as @(0,)@ is a function of its missing fields.
+  -- A boxed tuple has fields of kind Type. A field type can have an open
+  -- kind, as a section field or a lambda variable does. Without the kind,
+  -- a closed family such as Agda's @Arity (t0 -> t1 -> (t0, t1))@ cannot
+  -- match its equation for @a -> b@.
+  kindCts <- case flavor of
+    Boxed -> do
+      kinds <- getKinds
+      concat <$> mapM (fieldKind (typeKind kinds)) tys
+    Unboxed -> pure []
   let tupleTy = TcTyCon tc tys
       missingTys = [ty | (Nothing, ty, _) <- results]
       sectionTy = foldr TcFunTy tupleTy missingTys
       pending = pendingAnnotation sectionTy tys [] []
-  pure (atSpan sp (ETuple (Just (fromTcAnnotation pending)) syntax flavor elems'), sectionTy, cts)
+  pure (atSpan sp (ETuple (Just (fromTcAnnotation pending)) syntax flavor elems'), sectionTy, cts <> kindCts)
   where
+    fieldKind expected ty = do
+      kind <- tcTypeKind ty
+      deferred <- unifyDeferring sp (AppOrigin sp) kind expected
+      forM deferred $ \(left, right) -> do
+        evidence <- freshEvVar
+        pure (mkWantedCt (EqPred left right) evidence (AppOrigin sp) sp)
     inferElem Nothing = do
       ty <- freshMetaTv
       pure (Nothing, ty, [])

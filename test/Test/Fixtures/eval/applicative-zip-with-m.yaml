@@ -1,0 +1,22 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    import Control.Monad (zipWithM, zipWithM_)
+    data Box a = Box a deriving Show
+    instance Functor Box where
+      fmap f (Box x) = Box (f x)
+    instance Applicative Box where
+      pure = Box
+      Box f <*> Box x = Box (f x)
+    pairs = zipWithM (\x y -> Box (x + y)) [1, 2, 3 :: Int] [10, 20]
+    units = zipWithM_ (\x y -> Box (x, y)) "ab" [True]
+    main = print pairs >> print units
+expression: main
+stdout: |
+  Box [11,22]
+  Box ()
+output: ()
+status: pass
+reason: zipWithM and zipWithM_ accept an Applicative instance without a Monad
+  instance, as in GHC.
