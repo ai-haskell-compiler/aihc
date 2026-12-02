@@ -9,6 +9,7 @@ module GHC.Conc.Sync
     fromThreadId,
     killThread,
     labelThread,
+    listThreads,
     myThreadId,
     showThreadId,
     threadLabel,
@@ -165,6 +166,14 @@ labelThread _ _ = return ()
 -- 'Nothing'. GHC gives the same result for a thread without a label.
 threadLabel :: ThreadId -> IO (Maybe String)
 threadLabel _ = return Nothing
+
+-- | List the threads that are alive.
+--
+-- GHC reads all threads from its runtime. The aihc runtime has no operation
+-- that lists its threads. Thus the result contains only the calling thread.
+-- GHC also gives only a snapshot for debug tools.
+listThreads :: IO [ThreadId]
+listThreads = fmap (: []) myThreadId
 
 -- | The reason that a thread cannot run.
 data BlockReason
