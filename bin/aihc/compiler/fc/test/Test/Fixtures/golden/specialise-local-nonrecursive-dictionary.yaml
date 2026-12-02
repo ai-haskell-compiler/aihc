@@ -1,0 +1,92 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (both) where
+
+  import GHC.Prim ((+#))
+  import GHC.Types (Bool (..), Int (..))
+
+  class Weight a where
+    weight :: a -> Int
+
+  instance Weight Bool where
+    weight b = case b of
+      True -> I# 1#
+      False -> I# 0#
+
+  plus :: Int -> Int -> Int
+  plus x y = case x of
+    I# a -> case y of
+      I# b -> I# (a +# b)
+
+  both :: Bool -> Bool -> Int
+  both a b = plus (twice a) (twice b)
+    where
+      twice y = plus (weight y) (weight y)
+passes:
+- specialise
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.t$Dict$Weight (a : sType) :: sType {
+    1.c$Dict$Weight :: ∀(a : sType). (a → tInt) → t$Dict$Weight a
+  }
+
+  val 1.vweight :: ∀(a : sType). t$Dict$Weight a → a → tInt
+    = Λ(a : sType). λ($dWeight : t$Dict$Weight a).
+      let! c$Dict$Weight ($cweight : a → tInt) = $dWeight;
+      $cweight
+
+  pub val 1.v$fWeightBool :: t$Dict$Weight tBool
+    = c$Dict$Weight @tBool v$fWeightBool$cweight
+
+  val 1.v$fWeightBool$cweight :: tBool → tInt
+    = λ(x : tBool).
+      case x of {
+        cTrue →
+          cI# lit (1#cIntRep) :: tInt#;
+        cFalse →
+          cI# lit (0#cIntRep) :: tInt#
+      }
+
+  val 1.vplus :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (a : tInt#) = x;
+      let! cI# (b : tInt#) = y;
+      cI# (prim +# a b)
+
+  pub val 1.vboth :: tBool → tBool → tInt
+    = λ(x : tBool) (y : tBool).
+      let $stwice : tBool → tInt =
+        λ(x{1} : tBool).
+          vplus (vweight @tBool v$fWeightBool x{1}) (vweight @tBool v$fWeightBool x{1});
+      vplus ($stwice x) ($stwice y)
+status: pass
+reason: The local function 'twice' is not recursive, and the type checker generalizes it over 'Weight a'. Both calls give the instance for Bool. The pass makes one copy of 'twice' with that dictionary in place of the parameter, so the copy has no type or dictionary parameter.
