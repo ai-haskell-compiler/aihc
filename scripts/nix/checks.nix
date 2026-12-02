@@ -26,12 +26,14 @@
   # This example uses more than the temporary 100 MB heap limit.
   disabledExampleNames = ["unboxed-tail-recursion"];
   exampleNames = builtins.filter (name: !builtins.elem name disabledExampleNames) allExampleNames;
+  # No example runs in the PR gate. The daily Hackage workflow builds the
+  # examples-tests, wasip3-example-test, and hackage-checks packages.
   # An example that names Hackage packages waits for the install chain of
-  # those packages, which ends well after every other check. The PR gate
-  # runs the other examples; these run with the Hackage install matrix in
-  # the daily Hackage workflow, through the hackage-checks package.
+  # those packages. These examples are in the hackage-checks package, with
+  # the Hackage install matrix. The other examples are in the other two
+  # packages. Those examples use only the core libraries.
   hackageExampleNames = builtins.filter (name: (exampleExtraHackagePackages.${name} or []) != []) exampleNames;
-  gateExampleNames = builtins.filter (name: !builtins.elem name hackageExampleNames) exampleNames;
+  coreExampleNames = builtins.filter (name: !builtins.elem name hackageExampleNames) exampleNames;
   # These examples check that Haskell threads run on several OS threads, or
   # they need the ticker. A wasm32-wasip3 program has one capability and no
   # ticker, so they do not run there. stm-retry-timer-wake needs a commit to
@@ -41,7 +43,7 @@
   # WASI has no call that duplicates a descriptor, so this example does not
   # run on wasm32-wasip3.
   descriptorExampleNames = ["system-io-duplicate"];
-  wasip3GateExampleNames = builtins.filter (name: !builtins.elem name (threadedExampleNames ++ descriptorExampleNames)) gateExampleNames;
+  wasip3CoreExampleNames = builtins.filter (name: !builtins.elem name (threadedExampleNames ++ descriptorExampleNames)) coreExampleNames;
   # The test C sources include the runtime headers by name, as the tests
   # compile them with the include directories of the aihc-rts package.
   cTidyCompilerFlags =
@@ -462,12 +464,29 @@
   # Only CLI tests need the installed core library stores.
   # Both evaluator modes reuse one core library environment.
   # Backend tests do not retain that environment during garbage collection.
+  # The CLI tests are in three groups, because one group was the longest
+  # check. The three groups do an equal quantity of work.
   aihcTestGroups = [
     {
-      name = "cli";
-      pattern = ''$2 == "spec"'';
+      name = "cli-build";
+      pattern = ''$2 == "spec" && $4 == "build"'';
       seedStore = true;
       threads = 4;
+      nursery = "64m";
+    }
+    {
+      name = "cli-engine";
+      pattern = ''$2 == "spec" && $4 == "install" && $5 == "engine"'';
+      seedStore = true;
+      threads = 4;
+      nursery = "64m";
+    }
+    {
+      name = "cli-install";
+      pattern = ''$2 == "spec" && $4 != "build" && !($4 == "install" && $5 == "engine")'';
+      seedStore = true;
+      threads = 4;
+      nursery = "64m";
     }
     {
       name = "compiler";
@@ -1047,7 +1066,7 @@
       path = mkExampleTest exampleName target;
     })
     backends)
-  gateExampleNames;
+  coreExampleNames;
 
   mkGhcExampleTest = exampleName:
     mkSourceCheck "aihc-ghc-example-${exampleName}" (exampleSources.${exampleName}) [pkgs.coreutils pkgs.diffutils (projectHsPackages pkgs).ghc] ''
@@ -1182,7 +1201,7 @@
   # Every example uses LLVM and the available host-native backend. Nix
   # schedules independent examples in parallel against the immutable shared
   # library and runtime artifacts.
-  examplesTests = assert gateExampleNames != [];
+  examplesTests = assert coreExampleNames != [];
     pkgs.linkFarm "aihc-examples-tests" exampleCases;
 
   wasip3ExampleInputs = [
@@ -1230,13 +1249,13 @@
       name = exampleName;
       path = mkWasip3ExampleTest exampleName;
     })
-    wasip3GateExampleNames;
+    wasip3CoreExampleNames;
 
   # Every example gets one incremental WASI smoke test. Nix schedules these
   # derivations in parallel against the immutable shared library and runtime
   # artifacts. Whole-program linking has focused CLI coverage because it
   # intentionally recompiles the merged dependency bodies.
-  wasip3ExampleTest = assert wasip3GateExampleNames != [];
+  wasip3ExampleTest = assert wasip3CoreExampleNames != [];
     pkgs.linkFarm "aihc-wasip3-example-test" wasip3ExampleCases;
   # Compile every example for one target without linking. Each example gets a
   # relocatable bundle that `aihc link-exe`, or the C driver for the target,
@@ -1342,8 +1361,6 @@ in {
       wit-bindings = witBindings;
       cabal-format = cabalFormat;
       core-libraries-install = coreLibrariesInstall;
-      examples-tests = examplesTests;
-      wasip3-example-test = wasip3ExampleTest;
       inherit manual;
     }
     // ghcTestSuites
@@ -1354,6 +1371,8 @@ in {
     {
       inherit manual pipelineExamples;
       hackage-checks = hackageChecks;
+      examples-tests = examplesTests;
+      wasip3-example-test = wasip3ExampleTest;
       docs = manual;
       default = manual;
       cross-examples-apple-arm64 = crossExampleBundlesFor "apple-arm64";

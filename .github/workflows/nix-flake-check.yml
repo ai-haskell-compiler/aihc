@@ -76,10 +76,9 @@ jobs:
 
       - name: Run flake checks
         env:
-          # The self-hosted runners have 16-32 threads, so the previous cap of 4
-          # left most of the machine idle: the example and hackage-install
-          # derivations fan out to ~60 independent builds that then drained
-          # through four slots. Hosted fallback runners have 4 cores, so they
-          # keep the old cap.
+          # The self-hosted runners have 16-32 threads, so a cap of 4 leaves
+          # most of the machine idle. The test derivations and the core
+          # library stores are independent builds. Hosted fallback runners
+          # have 4 cores, so they keep the cap of 4.
           MAX_JOBS: ${{ needs.select-runner.outputs.use_self_hosted == 'true' && 12 || 4 }}
         run: nix flake check --max-jobs "$MAX_JOBS" --print-build-logs
