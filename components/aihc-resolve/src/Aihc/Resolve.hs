@@ -833,7 +833,9 @@ ignoredPragmaKeywords =
     "OPTIONS",
     "OPTIONS_GHC",
     "OPTIONS_HADDOCK",
-    "INCLUDE"
+    "INCLUDE",
+    -- GHC ignores the pragmas of the HLint tool.
+    "HLINT"
   ]
 
 resolveValueDecl :: TermDefinition -> ValueDecl -> ResolveM R.ValueDecl
