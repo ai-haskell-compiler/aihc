@@ -259,48 +259,59 @@
     ${seedDependencies stage1Level stage1Package}
   '';
 
-  # The output has bin/aihc, the test suite executables in test-bin, and
-  # the data files of the package in share/aihc. The compiler finds the
-  # data files through aihc_datadir, because its built-in data directory
-  # is a path that does not exist.
-  stage1 = let
-    directories = pkgs.lib.unique ([stage1Package.directory] ++ localDirectories stage1Package);
-    options = "${buildOptionsAt stage1Level} --store \"$TMPDIR/store\"";
-  in
-    buildWithRelease "aihc-stage1" ''
-      cp -R --no-preserve=mode ${testSource directories} "$TMPDIR/source"
-      cp -R --no-preserve=mode ${stage1Dependencies} "$TMPDIR/store"
-      cd "$TMPDIR/source"
-      export aihc_datadir="$PWD/bin/aihc"
-      echo "Building the aihc executable"
-      time aihc build exe:aihc ${options} -o "$TMPDIR/bin"
-      # The release has no build-only mode for aihc test. Thus aihc test
-      # builds each test suite and then runs it with a pattern that selects
-      # no test. The spec suite reads its fixtures at start, and this source
-      # has no fixtures. Thus the run can fail. The build root is new, so a
-      # test binary in it comes from this build. The checks below make sure
-      # that the build made each test binary.
-      echo "Building the test suites of aihc"
-      time aihc test aihc ${options} \
-        --test-option=--pattern --test-option='$0 == "no test"' || true
-      for suite in spec dev-spec; do
-        test -x "$TMPDIR"/build/*/test-bin/aihc/"$suite"
-      done
-      mkdir -p "$out/libexec" "$out/bin" "$out/test-bin" "$out/share/aihc/compiler/wasm"
-      install -m755 "$TMPDIR/bin/aihc" "$out/libexec/aihc"
-      cp "$TMPDIR"/build/*/test-bin/aihc/* "$out/test-bin/"
-      cp -R bin/aihc/compiler/wasm/runtime "$out/share/aihc/compiler/wasm/runtime"
-      cat > "$out/bin/aihc" <<EOF
-      #!${pkgs.runtimeShell}
-      export aihc_datadir="\''${aihc_datadir:-$out/share/aihc}"
-      exec "$out/libexec/aihc" "\$@"
-      EOF
-      chmod +x "$out/bin/aihc"
-      "$out/bin/aihc" --help > /dev/null
-    '';
+  # Stage 1 has two derivations, and Nix builds them at the same time. The
+  # stores need only the executable, so they do not wait for the test
+  # suites. Each derivation compiles the library of aihc once.
+  stage1Directories = pkgs.lib.unique ([stage1Package.directory] ++ localDirectories stage1Package);
+  stage1Options = "${buildOptionsAt stage1Level} --store \"$TMPDIR/store\"";
+  stage1Setup = ''
+    cp -R --no-preserve=mode ${testSource stage1Directories} "$TMPDIR/source"
+    cp -R --no-preserve=mode ${stage1Dependencies} "$TMPDIR/store"
+    cd "$TMPDIR/source"
+    export aihc_datadir="$PWD/bin/aihc"
+  '';
+
+  # The output has bin/aihc and the data files of the package in
+  # share/aihc. The compiler finds the data files through aihc_datadir,
+  # because its built-in data directory is a path that does not exist.
+  stage1 = buildWithRelease "aihc-stage1" ''
+    ${stage1Setup}
+    echo "Building the aihc executable"
+    time aihc build exe:aihc ${stage1Options} -o "$TMPDIR/bin"
+    mkdir -p "$out/libexec" "$out/bin" "$out/share/aihc/compiler/wasm"
+    install -m755 "$TMPDIR/bin/aihc" "$out/libexec/aihc"
+    cp -R bin/aihc/compiler/wasm/runtime "$out/share/aihc/compiler/wasm/runtime"
+    cat > "$out/bin/aihc" <<EOF
+    #!${pkgs.runtimeShell}
+    export aihc_datadir="\''${aihc_datadir:-$out/share/aihc}"
+    exec "$out/libexec/aihc" "\$@"
+    EOF
+    chmod +x "$out/bin/aihc"
+    "$out/bin/aihc" --help > /dev/null
+  '';
+
+  # The output has the test suite executables in test-bin.
+  stage1Tests = buildWithRelease "aihc-stage1-tests" ''
+    ${stage1Setup}
+    # The release has no build-only mode for aihc test. Thus aihc test
+    # builds each test suite and then runs it with a pattern that selects
+    # no test. The spec suite reads its fixtures at start, and this source
+    # has no fixtures. Thus the run can fail. The build root is new, so a
+    # test binary in it comes from this build. The checks below make sure
+    # that the build made each test binary.
+    echo "Building the test suites of aihc"
+    time aihc test aihc ${stage1Options} \
+      --test-option=--pattern --test-option='$0 == "no test"' || true
+    for suite in spec dev-spec; do
+      test -x "$TMPDIR"/build/*/test-bin/aihc/"$suite"
+    done
+    mkdir -p "$out/test-bin"
+    cp "$TMPDIR"/build/*/test-bin/aihc/* "$out/test-bin/"
+  '';
 in
   pkgs.lib.optionalAttrs (platform != null) {
     aihc-stage1 = stage1;
+    aihc-stage1-tests = stage1Tests;
     aihc-test-suite-hackage-sources = hackageSources;
     aihc-test-suites = testSuites;
   }

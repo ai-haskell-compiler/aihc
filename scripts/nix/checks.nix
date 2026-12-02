@@ -453,6 +453,7 @@
   # stage 1 replaces the GHC build of aihc: its executable builds the stores,
   # and its test suites run in the aihc-tests check. See aihc-test-suites.nix.
   stage1 = aihcTestSuites.aihc-stage1 or null;
+  stage1Tests = aihcTestSuites.aihc-stage1-tests or null;
   compiler =
     if stage1 == null
     then hsPkgs.aihc
@@ -539,7 +540,7 @@
       testSuites = ["spec"];
       # The aihc runtime has no -s option.
       testFlags = ["--pattern" group.pattern "--num-threads" threads "+RTS" "-N${threads}" "-A${nursery}"] ++ pkgs.lib.optional (stage1 == null) "-s" ++ ["-RTS"];
-      suiteExecutables = stage1ExecutablesFor stage1;
+      suiteExecutables = stage1ExecutablesFor stage1Tests;
       setup =
         aihcTestSetup
         + pkgs.lib.optionalString (group.seedStore or false) ''
@@ -560,7 +561,7 @@
       testSuiteNames "${sources.aihcSrc pkgs}/bin/aihc/aihc.cabal"
     );
     setup = aihcTestSetup;
-    suiteExecutables = stage1ExecutablesFor stage1;
+    suiteExecutables = stage1ExecutablesFor stage1Tests;
   };
   aihcTests = pkgs.linkFarm "aihc-tests" (
     map mkAihcTestGroup aihcTestGroups
