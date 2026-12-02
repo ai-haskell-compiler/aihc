@@ -1,0 +1,105 @@
+modules:
+  - |
+    {-# LANGUAGE BangPatterns #-}
+    {-# LANGUAGE MagicHash #-}
+    {-# LANGUAGE UnboxedTuples #-}
+    module Test where
+
+    import Control.Exception (CompactionFailed, catch)
+    import GHC.Exts
+    import GHC.IO (IO (..))
+    import GHC.StableName (makeStableName)
+
+    data Region = Region Compact#
+    data Link = Link Int Link
+    data Pair = Pair Link Link
+    data Array = Array (Array# Link)
+    data ByteArray = ByteArray ByteArray#
+    data Mutable = Mutable (MutableArray# RealWorld Link)
+
+    new :: IO Region
+    new = IO (\s -> case compactNew# 0## s of
+      (# next, r #) -> (# next, Region r #))
+
+    add :: Region -> a -> IO a
+    add (Region r) x = IO (compactAdd# r x)
+
+    addShared :: Region -> a -> IO a
+    addShared (Region r) x = IO (compactAddWithSharing# r x)
+
+    member :: Region -> a -> IO Bool
+    member (Region r) x = IO (\s -> case compactContains# r x s of
+      (# next, bit #) -> (# next, isTrue# bit #))
+
+    memberAny :: a -> IO Bool
+    memberAny x = IO (\s -> case compactContainsAny# x s of
+      (# next, bit #) -> (# next, isTrue# bit #))
+
+    size :: Region -> IO Word
+    size (Region r) = IO (\s -> case compactSize# r s of
+      (# next, bytes #) -> (# next, W# bytes #))
+
+    grow :: Region -> IO ()
+    grow (Region r) = IO (\s -> case compactResize# r 1048576## s of
+      next -> (# next, () #))
+
+    cycleWith :: Int -> Link
+    cycleWith n = let x = Link n x in x
+    {-# NOINLINE cycleWith #-}
+
+    makeArray :: Link -> IO Array
+    makeArray link = IO (\s -> case newArray# 1# link s of
+      (# next, source #) -> case freezeArray# source 0# 1# next of
+        (# done, frozen #) -> (# done, Array frozen #))
+
+    makeBytes :: IO ByteArray
+    makeBytes = IO (\s -> case newByteArray# 1# s of
+      (# next, bytes #) -> case writeWord8Array# bytes 0# (wordToWord8# 7##) next of
+        written -> case unsafeFreezeByteArray# bytes written of
+          (# done, frozen #) -> (# done, ByteArray frozen #))
+
+    main :: IO ()
+    main = do
+      r <- new
+      other <- new
+      let !source = cycleWith 21
+      Pair left right <- addShared r (Pair source source)
+      print =<< sequence [member r left, member other left, memberAny left, memberAny source]
+      case left of
+        Link n next -> do
+          a <- makeStableName left
+          b <- makeStableName right
+          c <- makeStableName next
+          print (n, a == b, a == c)
+      Array array <- makeArray source
+      Array copy <- addShared r (Array array)
+      case indexArray# copy 0# of
+        (# link #) -> print =<< member r link
+      ByteArray bytes <- makeBytes >>= add r
+      print (W# (word8ToWord# (indexWord8Array# bytes 0#)))
+      before <- size r
+      grow r
+      after <- size r
+      print (before > 0 && after > before)
+      rejected <- (add r (Just id) >> pure False) `catch` reject
+      print rejected
+      mutable <- IO (\s -> case newArray# 1# source s of
+        (# next, array #) -> (# next, Mutable array #))
+      print =<< ((add r mutable >> pure False) `catch` reject)
+
+    reject :: CompactionFailed -> IO Bool
+    reject _ = pure True
+stdout: |
+  [True,False,True,False]
+  (21,True,True)
+  True
+  7
+  True
+  True
+  True
+output: |
+  ()
+expression: main
+evaluators: [grin]
+status: pass
+reason: Copies preserve cycles and region membership. The region accepts frozen arrays. It rejects mutable arrays and functions.

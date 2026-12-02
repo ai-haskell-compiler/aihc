@@ -126,7 +126,7 @@ tests =
 
 -- | Array copies and initializers use the write barrier but do not allocate.
 nonallocatingPrimitives :: [Text]
-nonallocatingPrimitives = ["copyArray#", "copyMutableArray#", "copySmallArray#", "copySmallMutableArray#", "aihcInitArrayClone#", "aihcInitArrayResize#"]
+nonallocatingPrimitives = ["copyArray#", "copyMutableArray#", "copySmallArray#", "copySmallMutableArray#", "aihcInitArrayClone#", "aihcInitArrayFrozenClone#", "aihcInitArrayResize#"]
 
 -- | The primitives whose lowering is handed the machine pointer, and so can
 -- reach @aihc_gc_allocate@: the runtime calls that pass it, and the CPS
@@ -180,9 +180,9 @@ arrayRuntimeSymbols =
   [ ("newArray#", "aihc_array_new"),
     ("copyArray#", "aihc_array_copy"),
     ("copyMutableArray#", "aihc_array_copy"),
-    ("cloneArray#", "aihc_array_clone"),
+    ("cloneArray#", "aihc_array_clone_frozen"),
     ("cloneMutableArray#", "aihc_array_clone"),
-    ("freezeArray#", "aihc_array_clone"),
+    ("freezeArray#", "aihc_array_clone_frozen"),
     ("thawArray#", "aihc_array_clone"),
     ("shrinkSmallMutableArray#", "aihc_array_shrink"),
     ("resizeSmallMutableArray#", "aihc_array_resize")

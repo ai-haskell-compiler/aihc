@@ -29,7 +29,20 @@ extern func @aihc_memory_move(ptr, ptr, i64) cc c
 ; The info table of every array. The collector reaches an array's elements
 ; from the length rather than from field_is_pointer, which stays null as it
 ; does for the C table this replaces.
-data @aihc_array_info align 8 = {
+export data @aihc_array_info align 8 = {
+  ptr null,   ; identity
+  ptr null,   ; field_is_pointer
+  code null,  ; backend_entry
+  ptr null,   ; srt
+  i16 1,      ; field_count
+  i8 0,       ; remaining_arity
+  i8 @AIHC_FRAME_NONE,      ; frame_kind
+  i8 @AIHC_OBJECT_ARRAY,    ; object_kind
+  i8 @AIHC_NEEDS_EVAL_NONE, ; needs_eval
+  i16 0                     ; constructor_index
+}
+
+export data @aihc_frozen_array_info align 8 = {
   ptr null,   ; identity
   ptr null,   ; field_is_pointer
   code null,  ; backend_entry
@@ -177,6 +190,14 @@ entry:
   return %clone
 }
 
+export func @aihc_array_clone_frozen(%capability: ptr, %source: ptr, %offset: i64, %count: i64) -> ptr cc c {
+entry:
+  %clone = call @aihc_array_clone(%capability, %source, %offset, %count)
+  %header = ptr.to_int @aihc_frozen_array_info
+  store i64 %header, [%clone] align 8
+  return %clone
+}
+
 ; Drop the tail of a mutable array. The length lives in the object, and the
 ; collector reaches the elements from it, so the dropped slots stop being
 ; roots as soon as the length changes.
@@ -212,6 +233,14 @@ export func @aihc_array_initialize_clone(%capability: ptr, %memory: ptr, %source
 entry:
   %clone = call @aihc_array_initialize(%memory, %count, 0)
   %ignored = call @aihc_array_copy(%capability, %source, %offset, %clone, 0, %count)
+  return %clone
+}
+
+export func @aihc_array_initialize_frozen_clone(%capability: ptr, %memory: ptr, %source: ptr, %offset: i64, %count: i64) -> ptr cc c {
+entry:
+  %clone = call @aihc_array_initialize_clone(%capability, %memory, %source, %offset, %count)
+  %header = ptr.to_int @aihc_frozen_array_info
+  store i64 %header, [%clone] align 8
   return %clone
 }
 

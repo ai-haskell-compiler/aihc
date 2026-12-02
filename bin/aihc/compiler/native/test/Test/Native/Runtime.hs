@@ -24,6 +24,7 @@ tests =
     "native runtime"
     [ runtimeProgramTest "Lir runtime units implement mutable references" [] mutVarSource,
       runtimeProgramTest "Lir runtime units implement byte arrays" [] byteArraySource,
+      runtimeProgramTest "a compact member keeps all region blocks alive" [] compactRegionSource,
       runtimeProgramTest
         "Lir runtime units parse the RTS options"
         ["+RTS", "-M2k", "-RTS", "kept", "--RTS", "+RTS", "-M1X"]
@@ -430,6 +431,41 @@ nurseryBlockSource =
       "  if (aihc_array_elements(array)[999] != 17) return 4;",
       "  if (capability->machine->gc_count != collections + 1) return 5;",
       "  if (((AihcValue *)(uintptr_t)root)->fields[0] != 8192) return 6;",
+      "  return 0;",
+      "}"
+    ]
+
+compactRegionSource :: String
+compactRegionSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "static const uint8_t fields[] = {1, 0};",
+      "static const AihcInfo info = {.field_is_pointer = fields, .field_count = 2, .object_kind = AIHC_OBJECT_NODE};",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_ensure_heap(capability, 3, 0, NULL, NULL);",
+      "  AihcValue *original = aihc_gc_allocate(capability, 3);",
+      "  original->header = (AihcSlot)(uintptr_t)&info;",
+      "  original->fields[0] = 0;",
+      "  original->fields[1] = 27;",
+      "  AihcValue *region = aihc_compact_new(capability, 0);",
+      "  AihcValue *first = aihc_compact_clone(capability, region, original);",
+      "  uint64_t before = aihc_compact_size(region);",
+      "  aihc_compact_resize(capability, region, 0);",
+      "  AihcValue *second = aihc_compact_clone(capability, region, original);",
+      "  aihc_compact_set_pointer(first, 0, second);",
+      "  aihc_compact_set_pointer(second, 0, first);",
+      "  if (aihc_compact_size(region) <= before) return 1;",
+      "  if (aihc_compact_contains_any(original) || !aihc_compact_contains(region, second)) return 2;",
+      "  AihcSlot root = (AihcSlot)(uintptr_t)second;",
+      "  aihc_gc_collect_generation(capability, 2, 1, &root, NULL);",
+      "  if (root != (AihcSlot)(uintptr_t)second) return 3;",
+      "  if (!aihc_compact_contains(region, first) || aihc_compact_get_pointer(second, 0) != first) return 4;",
+      "  if (first->fields[1] != 27) return 5;",
+      "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
+      "  if (aihc_region_kind(first) == AIHC_REGION_COMPACT) return 6;",
+      "  if (aihc_region_kind(second) == AIHC_REGION_COMPACT) return 7;",
       "  return 0;",
       "}"
     ]

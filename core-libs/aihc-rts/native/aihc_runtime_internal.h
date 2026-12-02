@@ -436,6 +436,21 @@ _Static_assert(offsetof(AihcPinnedBlock, object) == 16,
 AihcValue *aihc_gc_allocate_pinned(AihcCapability *capability, uint64_t words);
 AihcValue *aihc_gc_allocate_pinned_aligned(AihcCapability *capability,
                                            uint64_t words, uint64_t alignment);
+/* Compact regions use fixed blocks. The copy operations do not collect. */
+AihcValue *aihc_compact_new(AihcCapability *capability, uint64_t bytes);
+uint64_t aihc_compact_resize(AihcCapability *capability, AihcValue *compact,
+                             uint64_t bytes);
+uint64_t aihc_compact_size(AihcValue *compact);
+int64_t aihc_compact_contains(AihcValue *compact, AihcValue *value);
+int64_t aihc_compact_contains_any(AihcValue *value);
+int64_t aihc_compact_can_copy(AihcValue *value);
+int64_t aihc_compact_next_pointer(AihcValue *value, uint64_t start);
+AihcValue *aihc_compact_get_pointer(AihcValue *value, uint64_t field);
+uint64_t aihc_compact_set_pointer(AihcValue *copy, uint64_t field,
+                                  AihcValue *child);
+AihcValue *aihc_compact_clone(AihcCapability *capability, AihcValue *compact,
+                              AihcValue *tagged);
+
 /* Give a block of the pinned list back: a region run to the region table, a
    C allocation to the C allocator. */
 void aihc_pinned_block_release(AihcPinnedBlock *block);
@@ -464,6 +479,7 @@ typedef enum {
   AIHC_REGION_LARGE,
   AIHC_REGION_PINNED,
   AIHC_REGION_STACK,
+  AIHC_REGION_COMPACT,
 } AihcRegionKind;
 
 /* The number of regions that hold the given bytes. */

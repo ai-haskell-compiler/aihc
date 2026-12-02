@@ -60,6 +60,10 @@ primitiveHeapWords name =
       ("newDelayTVar#", 8),
       ("newPromptTag#", 1),
       ("makeStableName#", 4),
+      -- Compact blocks charge the heap outside the nursery.
+      ("compactNew#", 0),
+      ("compactResize#", 0),
+      ("aihcCompactClone#", 0),
       ("newMutVar#", 3),
       -- A transaction variable is a mutable reference, and both make it
       -- with aihc_mutvar_new.
@@ -85,6 +89,7 @@ allocatingPrimitives =
           referencePrimitives,
           transactionPrimitives,
           concurrencyPrimitives,
+          ["compactNew#", "compactResize#", "aihcCompactClone#"],
           controlPrimitives
         ]
     )
@@ -231,4 +236,4 @@ uncheckedByteArrayLimit = 1024
 
 -- | Initialization must precede the next operation that can collect.
 primitiveInitializes :: Text -> Bool
-primitiveInitializes name = name `elem` ["aihcInitArray#", "aihcInitArrayClone#", "aihcInitArrayResize#", "aihcInitByteArray#", "aihcInitByteArrayResize#"]
+primitiveInitializes name = name `elem` ["aihcInitArray#", "aihcInitArrayClone#", "aihcInitArrayFrozenClone#", "aihcInitArrayResize#", "aihcInitByteArray#", "aihcInitByteArrayResize#"]

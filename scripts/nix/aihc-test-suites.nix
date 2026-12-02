@@ -120,7 +120,8 @@
       # The C libraries of the packages.
       export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" systemLibraries}''${CPATH:+:$CPATH}"
       export LIBRARY_PATH="${pkgs.lib.makeLibraryPath systemLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
-      export AIHC_CORE_LIBS_ROOT="$PWD"
+      # Use the core libraries that the released compiler includes.
+      unset AIHC_CORE_LIBS_ROOT
       ${pkgs.lib.concatMapStrings (package: ''
           echo "Testing ${package}"
           time timeout 1800 aihc test ${package} --locked --offline \

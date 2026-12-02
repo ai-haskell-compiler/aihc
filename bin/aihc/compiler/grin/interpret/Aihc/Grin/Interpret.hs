@@ -1,3 +1,4 @@
+{-# LANGUAGE ExistentialQuantification #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -108,6 +109,7 @@ data RuntimeValue
   | RuntimeAddress !(Ptr ())
   | RuntimeArray !GrinArray
   | RuntimeByteArray !GrinByteArray
+  | RuntimeCompact !GrinCompact
   | RuntimeIOError !Integer
   | RuntimeIOHandle !GrinIOHandle
   | RuntimeIORequest !GrinIORequest
@@ -135,18 +137,34 @@ instance Show GrinContinuation where
 
 newtype GrinMutVar = GrinMutVar (IORef RuntimeValue)
 
-newtype GrinStableName = GrinStableName (Host.StableName RuntimeValue)
+data GrinStableName
+  = forall a. GrinStableName !(Host.StableName a)
+  | GrinLocationName !Int
 
 instance Eq GrinStableName where
   GrinStableName left == GrinStableName right = Host.eqStableName left right
+  GrinLocationName left == GrinLocationName right = left == right
+  _ == _ = False
 
 instance Show GrinStableName where
   show _ = "<stable-name>"
 
-newtype GrinArray = GrinArray (IORef [RuntimeValue])
+data GrinCompact = GrinCompact !(IORef CompactBlocks)
+  deriving (Eq)
+
+instance Show GrinCompact where
+  show _ = "<compact>"
+
+data CompactBlocks = CompactBlocks !Integer !Integer !Integer !Integer
+
+data GrinArray = GrinArray !(IORef [RuntimeValue]) !(IORef Bool) !(Maybe GrinCompact)
+
+newGrinArray :: Bool -> Maybe GrinCompact -> [RuntimeValue] -> EvalM GrinArray
+newGrinArray frozen owner elements =
+  liftEvalIO (GrinArray <$> newIORef elements <*> newIORef frozen <*> pure owner)
 
 instance Eq GrinArray where
-  GrinArray left == GrinArray right = left == right
+  GrinArray left _ _ == GrinArray right _ _ = left == right
 
 instance Show GrinArray where
   show _ = "<array>"
@@ -161,6 +179,8 @@ data GrinByteArray = GrinByteArray
   { grinByteArraySize :: !(IORef Int),
     grinByteArrayContents :: !(Ptr ()),
     grinByteArrayPinned :: !Bool,
+    grinByteArrayFrozen :: !(IORef Bool),
+    grinByteArrayCompact :: !(Maybe GrinCompact),
     grinByteArrayAlignment :: !Int
   }
 
@@ -229,6 +249,7 @@ data Machine = Machine
     machineGlobals :: !(Map Text RuntimeValue),
     machineHeap :: !(IntMap HeapCell),
     machineNextLocation :: !Int,
+    machineCompactLocations :: !(IntMap GrinCompact),
     machineMVars :: !(IntMap GrinMVarState),
     machineNextMVar :: !Int,
     -- | The next number for a prompt tag or a capture.
@@ -400,6 +421,7 @@ initialMachine streams program allocations =
             | ((_, node), location) <- zip globalNodes [0 ..]
             ],
       machineNextLocation = length globalNodes + 1,
+      machineCompactLocations = IntMap.empty,
       machineMVars = IntMap.empty,
       machineNextMVar = 0,
       machineNextPromptNumber = 0,
@@ -1135,6 +1157,7 @@ isLiftedRuntimeValue value =
     RuntimeArray {} -> False
     RuntimeIOHandle {} -> False
     RuntimeByteArray {} -> False
+    RuntimeCompact {} -> False
     RuntimeIOError {} -> False
     RuntimeIORequest {} -> False
     RuntimeMVar {} -> False
@@ -1505,9 +1528,94 @@ evalPrimitive "chr#" [value] = do
     else throwInterpret (InterpretPrimitiveTypeError "chr#" (RuntimeLit (GrinLitInt IntRep intValue)))
 evalPrimitive "realWorld#" [] = pure []
 evalPrimitive "noDuplicate#" [] = pure []
+evalPrimitive "compactNew#" [size] = do
+  bytes <- expectIntPrimitiveArgument "compactNew#" size
+  let header = 80
+      capacity = compactCapacity bytes header
+  reference <- liftEvalIO (newIORef (CompactBlocks capacity capacity capacity header))
+  pure [RuntimeCompact (GrinCompact reference)]
+evalPrimitive "compactResize#" [RuntimeCompact (GrinCompact reference), size] = do
+  bytes <- expectIntPrimitiveArgument "compactResize#" size
+  let capacity = compactCapacity bytes compactBlockHeader
+  liftEvalIO (modifyIORef' reference (\(CompactBlocks total _ _ _) -> CompactBlocks (total + capacity) capacity capacity compactBlockHeader))
+  pure []
+evalPrimitive "compactSize#" [RuntimeCompact (GrinCompact reference)] = do
+  CompactBlocks total _ _ _ <- liftEvalIO (readIORef reference)
+  pure [RuntimeLit (GrinLitInt WordRep total)]
+evalPrimitive "compactContains#" [RuntimeCompact owner, value] = do
+  member <- compactOwner value
+  pure [intRuntimeValue (if member == Just owner then 1 else 0)]
+evalPrimitive "compactContainsAny#" [value] = do
+  member <- compactOwner value
+  pure [intRuntimeValue (if member == Nothing then 0 else 1)]
+evalPrimitive "aihcCompactCanCopy#" [value] = do
+  node <- compactNode value
+  allowed <- case node of
+    RuntimeNode (GrinConstructor _ 0) _ -> pure True
+    RuntimeArray (GrinArray _ frozen _) -> liftEvalIO (readIORef frozen)
+    RuntimeByteArray array
+      | not (grinByteArrayPinned array) -> liftEvalIO (readIORef (grinByteArrayFrozen array))
+    _ -> pure False
+  pure [intRuntimeValue (if allowed then 1 else 0)]
+evalPrimitive "aihcCompactNextPointer#" [value, startValue] = do
+  start <- expectIntPrimitiveArgument "aihcCompactNextPointer#" startValue
+  node <- compactNode value
+  next <- case node of
+    RuntimeNode _ fields -> pure (nextCompactField start (drop (fromInteger start) fields))
+    RuntimeArray (GrinArray reference _ _) -> do
+      count <- length <$> liftEvalIO (readIORef reference)
+      let field = max start 1
+      pure (if field <= toInteger count then field else -1)
+    _ -> pure (-1)
+  pure [intRuntimeValue next]
+evalPrimitive "aihcCompactGetPointer#" [value, index] = do
+  field <- expectIntPrimitiveArgument "aihcCompactGetPointer#" index
+  node <- compactNode value
+  case node of
+    RuntimeNode _ fields -> pure [fields !! fromInteger field]
+    RuntimeArray array -> (: []) <$> readArrayElement "aihcCompactGetPointer#" array (field - 1)
+    _ -> throwInterpret (InterpretPrimitiveTypeError "aihcCompactGetPointer#" value)
+evalPrimitive "aihcCompactSetPointer#" [copy, index, child] = do
+  field <- expectIntPrimitiveArgument "aihcCompactSetPointer#" index
+  case copy of
+    RuntimeLocation location -> do
+      node <- compactNode copy
+      case node of
+        RuntimeNode tag fields -> do
+          let (prefix, suffix) = splitAt (fromInteger field) fields
+          writeCell location (HeapValue (RuntimeNode tag (prefix <> [child] <> drop 1 suffix)))
+        _ -> throwInterpret (InterpretPrimitiveTypeError "aihcCompactSetPointer#" copy)
+    RuntimeArray array -> writeArrayElement "aihcCompactSetPointer#" array (field - 1) child
+    _ -> throwInterpret (InterpretPrimitiveTypeError "aihcCompactSetPointer#" copy)
+  pure []
+evalPrimitive "aihcCompactClone#" [RuntimeCompact owner, value] = do
+  node <- compactNode value
+  case node of
+    RuntimeNode tag fields -> do
+      chargeCompact owner (8 * (1 + toInteger (length fields)))
+      location <- allocateLocation (HeapValue (RuntimeNode tag (map clearCompactPointer fields)))
+      modifyMachine $ \machine ->
+        machine {machineCompactLocations = IntMap.insert location owner (machineCompactLocations machine)}
+      pure [RuntimeLocation location]
+    RuntimeArray (GrinArray reference _ _) -> do
+      fields <- liftEvalIO (readIORef reference)
+      chargeCompact owner (8 * (2 + toInteger (length fields)))
+      array <- newGrinArray True (Just owner) (map (const RuntimeStateToken) fields)
+      pure [RuntimeArray array]
+    RuntimeByteArray source -> do
+      size <- liftEvalIO (readIORef (grinByteArraySize source))
+      chargeCompact owner (16 + 8 * ((max 1 (toInteger size) + 7) `div` 8))
+      copy <- resizeByteArray "aihcCompactClone#" source (toInteger size)
+      liftEvalIO (writeIORef (grinByteArrayFrozen copy) True)
+      pure [RuntimeByteArray copy {grinByteArrayCompact = Just owner}]
+    _ -> throwInterpret (InterpretPrimitiveTypeError "aihcCompactClone#" value)
 evalPrimitive "makeStableName#" [value] = do
-  name <- liftEvalIO (Host.makeStableName value)
-  pure [RuntimeStableName (GrinStableName name)]
+  name <- case value of
+    RuntimeLocation location -> pure (GrinLocationName location)
+    RuntimeArray (GrinArray reference _ _) -> GrinStableName <$> liftEvalIO (Host.makeStableName reference)
+    RuntimeByteArray array -> GrinStableName <$> liftEvalIO (Host.makeStableName (grinByteArraySize array))
+    _ -> GrinStableName <$> liftEvalIO (Host.makeStableName value)
+  pure [RuntimeStableName name]
 evalPrimitive "getMaskingState#" [] = do
   state <- currentMaskState
   pure [RuntimeLit (GrinLitInt IntRep state)]
@@ -1535,12 +1643,15 @@ evalPrimitive "aihcThreadIdNumber#" [thread] = do
   threadId <- expectThreadPrimitiveArgument "aihcThreadIdNumber#" thread
   pure [RuntimeLit (GrinLitInt Word64Rep (toInteger threadId))]
 evalPrimitive "stableNameToInt#" [name] = do
-  GrinStableName stableName <- expectStableNamePrimitiveArgument "stableNameToInt#" name
-  pure [intRuntimeValue (toInteger (Host.hashStableName stableName))]
+  stableName <- expectStableNamePrimitiveArgument "stableNameToInt#" name
+  let hash = case stableName of
+        GrinLocationName location -> toInteger location
+        GrinStableName reference -> negate (1 + toInteger (Host.hashStableName reference))
+  pure [intRuntimeValue hash]
 evalPrimitive "eqStableName#" [left, right] = do
-  GrinStableName leftName <- expectStableNamePrimitiveArgument "eqStableName#" left
-  GrinStableName rightName <- expectStableNamePrimitiveArgument "eqStableName#" right
-  pure [intRuntimeValue (if Host.eqStableName leftName rightName then 1 else 0)]
+  leftName <- expectStableNamePrimitiveArgument "eqStableName#" left
+  rightName <- expectStableNamePrimitiveArgument "eqStableName#" right
+  pure [intRuntimeValue (if leftName == rightName then 1 else 0)]
 evalPrimitive "raise#" [exception] =
   throwE (EvalRaised exception)
 evalPrimitive "raiseIO#" [exception] =
@@ -1726,7 +1837,7 @@ evalPrimitive "tryPutMVar#" [mvarValue, value] = do
 evalPrimitive name [size, initialValue]
   | name `elem` ["newArray#", "newSmallArray#"] = do
       count <- checkedArraySize name =<< expectIntPrimitiveArgument name size
-      array <- GrinArray <$> liftEvalIO (newIORef (replicate count initialValue))
+      array <- newGrinArray False Nothing (replicate count initialValue)
       pure [RuntimeArray array]
 evalPrimitive name [arrayValue, indexValue]
   | name `elem` ["indexArray#", "readArray#", "indexSmallArray#", "readSmallArray#"] = do
@@ -1749,7 +1860,8 @@ evalPrimitive name [arrayValue, indexValue, expected, replacement]
       pure [intRuntimeValue (if succeeded then 0 else 1), if succeeded then replacement else current]
 evalPrimitive name [arrayValue]
   | name `elem` boxedArrayIdentityPrimitives = do
-      array <- expectArrayPrimitiveArgument name arrayValue
+      array@(GrinArray _ frozen _) <- expectArrayPrimitiveArgument name arrayValue
+      liftEvalIO (writeIORef frozen (name `elem` ["unsafeFreezeArray#", "unsafeFreezeSmallArray#"]))
       pure [RuntimeArray array]
 evalPrimitive name [value]
   | name `elem` boxedArraySizePrimitives = do
@@ -1775,10 +1887,10 @@ evalPrimitive name [sourceValue, sourceOffset, targetValue, targetOffset, length
 evalPrimitive name [arrayValue, offsetValue, lengthValue]
   | name `elem` boxedArrayClonePrimitives = do
       elements <- boxedArraySlice name arrayValue offsetValue lengthValue
-      array <- GrinArray <$> liftEvalIO (newIORef elements)
+      array <- newGrinArray (name `elem` ["cloneArray#", "cloneSmallArray#", "freezeArray#", "freezeSmallArray#"]) Nothing elements
       pure [RuntimeArray array]
 evalPrimitive "shrinkSmallMutableArray#" [arrayValue, sizeValue] = do
-  GrinArray reference <- expectArrayPrimitiveArgument "shrinkSmallMutableArray#" arrayValue
+  GrinArray reference _ _ <- expectArrayPrimitiveArgument "shrinkSmallMutableArray#" arrayValue
   elements <- liftEvalIO (readIORef reference)
   count <- checkedArraySize "shrinkSmallMutableArray#" =<< expectIntPrimitiveArgument "shrinkSmallMutableArray#" sizeValue
   if count > length elements
@@ -1789,7 +1901,7 @@ evalPrimitive "resizeSmallMutableArray#" [arrayValue, sizeValue, initialValue] =
   elements <- readBoxedArray "resizeSmallMutableArray#" arrayValue
   count <- checkedArraySize "resizeSmallMutableArray#" =<< expectIntPrimitiveArgument "resizeSmallMutableArray#" sizeValue
   let resized = take count (elements <> replicate count initialValue)
-  array <- GrinArray <$> liftEvalIO (newIORef resized)
+  array <- newGrinArray False Nothing resized
   pure [RuntimeArray array]
 evalPrimitive "newByteArray#" [size] = do
   byteArray <- allocateByteArray "newByteArray#" False 8 =<< expectIntPrimitiveArgument "newByteArray#" size
@@ -1830,9 +1942,11 @@ evalPrimitive "resizeMutableByteArray#" [value, newSize] = do
   pure [RuntimeByteArray resized]
 evalPrimitive "unsafeFreezeByteArray#" [value] = do
   byteArray <- expectByteArrayPrimitiveArgument "unsafeFreezeByteArray#" value
+  liftEvalIO (writeIORef (grinByteArrayFrozen byteArray) True)
   pure [RuntimeByteArray byteArray]
 evalPrimitive "unsafeThawByteArray#" [value] = do
   byteArray <- expectByteArrayPrimitiveArgument "unsafeThawByteArray#" value
+  liftEvalIO (writeIORef (grinByteArrayFrozen byteArray) False)
   pure [RuntimeByteArray byteArray]
 evalPrimitive "sizeofByteArray#" [value] = do
   byteArray <- expectByteArrayPrimitiveArgument "sizeofByteArray#" value
@@ -2267,11 +2381,14 @@ allocateByteArray symbol pinned alignment requestedSize = do
   let contents = alignPtr raw alignment
   liftEvalIO (fillBytes contents 0 size)
   sizeReference <- liftEvalIO (newIORef size)
+  frozen <- liftEvalIO (newIORef False)
   pure
     GrinByteArray
       { grinByteArraySize = sizeReference,
         grinByteArrayContents = contents,
         grinByteArrayPinned = pinned,
+        grinByteArrayFrozen = frozen,
+        grinByteArrayCompact = Nothing,
         grinByteArrayAlignment = alignment
       }
 
@@ -2288,6 +2405,55 @@ checkedByteArraySize symbol size
   | size < 0 || size > toInteger (maxBound :: Int) =
       throwInterpret (InterpretInvalidByteArrayRange symbol 0 size 0)
   | otherwise = pure (fromInteger size)
+
+compactBlockHeader :: Integer
+compactBlockHeader = 32
+
+compactCapacity :: Integer -> Integer -> Integer
+compactCapacity bytes header = min (1024 * 1024) (roundCompactBytes (bytes + header))
+
+roundCompactBytes :: Integer -> Integer
+roundCompactBytes bytes = ((bytes + 65535) `div` 65536) * 65536
+
+chargeCompact :: GrinCompact -> Integer -> EvalM ()
+chargeCompact (GrinCompact reference) bytes =
+  liftEvalIO $ modifyIORef' reference $ \(CompactBlocks total preferred capacity used) ->
+    if bytes <= capacity - used
+      then CompactBlocks total preferred capacity (used + bytes)
+      else
+        let next = max preferred (roundCompactBytes (compactBlockHeader + bytes))
+         in CompactBlocks (total + next) preferred next (compactBlockHeader + bytes)
+
+compactOwner :: RuntimeValue -> EvalM (Maybe GrinCompact)
+compactOwner (RuntimeLocation location) = getsMachine (IntMap.lookup location . machineCompactLocations)
+compactOwner (RuntimeArray (GrinArray _ _ owner)) = pure owner
+compactOwner (RuntimeByteArray array) = pure (grinByteArrayCompact array)
+compactOwner _ = pure Nothing
+
+compactNode :: RuntimeValue -> EvalM RuntimeValue
+compactNode value@(RuntimeLocation location) = do
+  cell <- readCell location
+  case cell of
+    HeapValue node -> pure node
+    _ -> pure value
+compactNode value = pure value
+
+nextCompactField :: Integer -> [RuntimeValue] -> Integer
+nextCompactField _ [] = -1
+nextCompactField index (field : rest)
+  | isCompactPointer field = index
+  | otherwise = nextCompactField (index + 1) rest
+
+clearCompactPointer :: RuntimeValue -> RuntimeValue
+clearCompactPointer value
+  | isCompactPointer value = RuntimeStateToken
+  | otherwise = value
+
+isCompactPointer :: RuntimeValue -> Bool
+isCompactPointer RuntimeLit {} = False
+isCompactPointer RuntimeAddress {} = False
+isCompactPointer RuntimeStateToken = False
+isCompactPointer _ = True
 
 checkedArraySize :: Text -> Integer -> EvalM Int
 checkedArraySize name size
@@ -2329,7 +2495,7 @@ boxedArrayClonePrimitives =
 
 readBoxedArray :: Text -> RuntimeValue -> EvalM [RuntimeValue]
 readBoxedArray name value = do
-  GrinArray reference <- expectArrayPrimitiveArgument name value
+  GrinArray reference _ _ <- expectArrayPrimitiveArgument name value
   liftEvalIO (readIORef reference)
 
 -- | The @length@ elements of an array that start at @offset@.
@@ -2350,14 +2516,14 @@ expectArrayPrimitiveArgument name value =
     other -> throwInterpret (InterpretPrimitiveTypeError name other)
 
 readArrayElement :: Text -> GrinArray -> Integer -> EvalM RuntimeValue
-readArrayElement name (GrinArray reference) index = do
+readArrayElement name (GrinArray reference _ _) index = do
   values <- liftEvalIO (readIORef reference)
   case listElement index values of
     Just value -> pure value
     Nothing -> throwInterpret (InterpretInvalidArrayIndex name index (length values))
 
 writeArrayElement :: Text -> GrinArray -> Integer -> RuntimeValue -> EvalM ()
-writeArrayElement name (GrinArray reference) index value = do
+writeArrayElement name (GrinArray reference _ _) index value = do
   values <- liftEvalIO (readIORef reference)
   case replaceListElement index value values of
     Just updated -> liftEvalIO (writeIORef reference updated)
@@ -3430,6 +3596,7 @@ renderRawValueM value = do
     RuntimeArray {} -> pure "<array>"
     RuntimeIOHandle {} -> pure "<io-handle>"
     RuntimeByteArray {} -> pure "<byte-array>"
+    RuntimeCompact {} -> pure "<compact>"
     RuntimeIOError {} -> pure "<io-error>"
     RuntimeIORequest {} -> pure "<io-request>"
     RuntimeMVar {} -> pure "<mvar>"

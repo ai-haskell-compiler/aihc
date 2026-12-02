@@ -164,12 +164,16 @@ insertDynamic expression = case expression of
       rhs <- insertDynamic (grinAltRhs alternative)
       pure alternative {grinAltRhs = rhs}
 
+frozenArrayClones :: [Text]
+frozenArrayClones = ["cloneArray#", "cloneSmallArray#", "freezeArray#", "freezeSmallArray#"]
+
 -- | Initialization writes into the address returned by allocation.
 -- These primitives do not allocate or collect.
 initializationHelpers :: [([Text], Text, Int)]
 initializationHelpers =
   [ (["newArray#", "newSmallArray#"], "aihcInitArray#", 3),
-    (filter (`notElem` ["newArray#", "newSmallArray#", "resizeSmallMutableArray#"]) arrayCountPrimitives, "aihcInitArrayClone#", 4),
+    (frozenArrayClones, "aihcInitArrayFrozenClone#", 4),
+    (["cloneMutableArray#", "cloneSmallMutableArray#", "thawArray#", "thawSmallArray#"], "aihcInitArrayClone#", 4),
     (["resizeSmallMutableArray#"], "aihcInitArrayResize#", 4),
     (["newByteArray#", "newPinnedByteArray#", "newAlignedPinnedByteArray#"], "aihcInitByteArray#", 4),
     (["resizeMutableByteArray#"], "aihcInitByteArrayResize#", 3),
@@ -184,6 +188,7 @@ initializePrimitive name arguments = case (name, arguments) of
   ("resizeMutableByteArray#", _) -> ("aihcInitByteArrayResize#", arguments)
   ("resizeSmallMutableArray#", _) -> ("aihcInitArrayResize#", arguments)
   _ | name `elem` ["newArray#", "newSmallArray#"] -> ("aihcInitArray#", arguments)
+  _ | name `elem` frozenArrayClones -> ("aihcInitArrayFrozenClone#", arguments)
   _ -> ("aihcInitArrayClone#", arguments)
   where
     literal = GrinLitValue . GrinLitInt IntRep
