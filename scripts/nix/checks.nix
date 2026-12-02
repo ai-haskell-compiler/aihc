@@ -1321,7 +1321,7 @@
     inherit pkgs;
     aihc = import ./aihc-release.nix pkgs;
     planSource = sources.projectPlanSrc pkgs;
-    testSource = sources.projectTestSrc pkgs;
+    testSource = directories: sources.projectTestSrc directories pkgs;
   };
   # On a system with a release, the released aihc runs these test suites,
   # and GHC does not build them. Another system keeps the GHC builds.

@@ -56,6 +56,23 @@
   # Foreign.C.Error names one, and its wrapper is compiled against it.
   # The runtime package aihc-rts is C, headers and Lir units.
   coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir"];
+
+  projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
+
+  # The type checker tests compile the wiring and read the primitive modules.
+  tcSharedSources = [
+    "bin/aihc/prim-wiring/"
+    "core-libs/aihc-prim/src/Aihc/Prim/IO.hs"
+    "core-libs/aihc-prim/src/GHC/Classes.hs"
+    "core-libs/aihc-prim/src/GHC/Prim.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Base.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/IO.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Integer.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Natural.hs"
+    "core-libs/aihc-prim/src/GHC/Prim/Show.hs"
+    "core-libs/aihc-prim/src/GHC/Tuple.hs"
+    "core-libs/aihc-prim/src/GHC/Types.hs"
+  ];
 in rec {
   # Source filtering: only include relevant files for each component.
   # This prevents rebuilds when unrelated files change.
@@ -72,29 +89,13 @@ in rec {
     ".yml"
   ];
 
-  tcSrc =
-    mkRootSubsetSrc [
-      "components/aihc-tc/"
-      # The test suites compile the core library wiring of the compiler in
-      # place.
-      "bin/aihc/prim-wiring/"
-      "core-libs/aihc-prim/src/Aihc/Prim/IO.hs"
-      "core-libs/aihc-prim/src/GHC/Classes.hs"
-      "core-libs/aihc-prim/src/GHC/Prim.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Base.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/IO.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Integer.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Natural.hs"
-      "core-libs/aihc-prim/src/GHC/Prim/Show.hs"
-      "core-libs/aihc-prim/src/GHC/Tuple.hs"
-      "core-libs/aihc-prim/src/GHC/Types.hs"
-    ] [
-      ".hs"
-      ".hs-boot"
-      ".cabal"
-      ".yaml"
-      ".yml"
-    ];
+  tcSrc = mkRootSubsetSrc (["components/aihc-tc/"] ++ tcSharedSources) [
+    ".hs"
+    ".hs-boot"
+    ".cabal"
+    ".yaml"
+    ".yml"
+  ];
 
   baseSrc = mkComponentSrc "/core-libs/aihc-base" [
     ".hs"
@@ -302,35 +303,38 @@ in rec {
       filter = path: type: let
         baseName = baseNameOf path;
         relPath = pkgs.lib.removePrefix ((toString root) + "/") (toString path);
-        prefixes = ["bin/" "components/" "tooling/" "core-libs/"];
-        inPackages = builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) prefixes;
+        inPackages = builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) projectPackagePrefixes;
         isFixture = pkgs.lib.hasInfix "/test/Test/Fixtures/" (toString path) || pkgs.lib.hasInfix "/fixtures/" (toString path);
       in
         if type == "directory"
-        then !isFixture && keepsDirectory pkgs prefixes relPath
+        then !isFixture && keepsDirectory pkgs projectPackagePrefixes relPath
         else
           relPath
           == "cabal.project"
           || (inPackages && !isFixture && (pkgs.lib.hasSuffix ".cabal" baseName || baseName == "aihc.lock"));
     };
 
-  # The project packages with their test suites and fixtures, for a build of
-  # the test suites with aihc. Build output and editor files stay out.
-  projectTestSrc = pkgs:
+  # Include the Cabal files that cabal.project names. Include full source
+  # for the test packages and the modules that the type checker tests use.
+  projectTestSrc = packageDirectories: pkgs: let
+    testPrefixes = map (directory: directory + "/") packageDirectories ++ tcSharedSources;
+  in
     pkgs.lib.cleanSourceWith {
       src = pkgs.lib.cleanSource root;
       filter = path: type: let
         relPath = pkgs.lib.removePrefix ((toString root) + "/") (toString path);
-        prefixes = ["bin/" "components/" "tooling/" "core-libs/" "test/"];
+        parts = pkgs.lib.splitString "/" relPath;
+        inTests = builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) testPrefixes;
+        inPackages = builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) projectPackagePrefixes;
         isBuildOutput =
           builtins.any (part: builtins.elem part ["dist-newstyle" ".aihc-target" "node_modules"])
-          (pkgs.lib.splitString "/" relPath);
+          parts;
       in
         !isBuildOutput
         && (
           if type == "directory"
-          then keepsDirectory pkgs prefixes relPath
-          else relPath == "cabal.project" || builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) prefixes
+          then keepsDirectory pkgs testPrefixes relPath || (builtins.length parts <= 2 && keepsDirectory pkgs projectPackagePrefixes relPath)
+          else relPath == "cabal.project" || inTests || (inPackages && builtins.length parts == 3 && pkgs.lib.hasSuffix ".cabal" relPath)
         );
     };
 

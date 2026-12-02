@@ -1,16 +1,17 @@
 # Build and run the test suites of the project packages with a released
 # aihc, not with GHC.
 #
-# Two derivations do the work:
+# Three derivations do the work:
 #
 # * The Hackage sources: a fixed-output derivation that runs
 #   `aihc plan PACKAGE --locked` for each package. Planning downloads each
 #   release of the plan, and a locked plan reads only answers that do not
 #   change: the release archives and the cabal files at their locked
 #   revisions. The output is the part of the aihc cache that holds them.
+# * The dependency store: compile the core and Hackage libraries in the
+#   test locks. Changes to local Haskell sources do not change this store.
 # * The test suites: `aihc test PACKAGE --locked --offline` for each
-#   package, with a copy of that cache and no network. All packages share
-#   one store, so each dependency compiles one time.
+#   package, with a writable copy of the store and the Hackage cache.
 #
 # The aihc.lock file of each package gives its plan for each platform. After
 # a change to a lock, set the hash of each system to the empty string,
@@ -22,15 +23,21 @@
   aihc,
   # cabal.project, the cabal files, and the aihc.lock files.
   planSource,
-  # The sources of the project packages and their test fixtures.
+  # A function that selects the sources and fixtures for the test packages.
   testSource,
 }: let
   inherit (pkgs.stdenv.hostPlatform) system;
 
   # The aihc target of each system that has a plan in the lock files.
   targets = {
-    aarch64-darwin = "apple-arm64";
-    x86_64-linux = "linux-amd64";
+    aarch64-darwin = {
+      target = "apple-arm64";
+      lockPlatform = "osx-aarch64";
+    };
+    x86_64-linux = {
+      target = "linux-amd64";
+      lockPlatform = "linux-x86_64";
+    };
   };
 
   # The hash of the Hackage sources of the plans of each system.
@@ -57,9 +64,28 @@
   # which has Template Haskell splices. aihc 0.3.2 plans a splice build
   # again with no lock, and that plan asks Hackage for version lists. Thus
   # these packages cannot build with no network yet.
-  testedPackages = ["aihc-resolve" "aihc-tc" "aihc-testing" "aihc-hackage"];
+  testedPackages = [
+    {
+      name = "aihc-resolve";
+      directory = "components/aihc-resolve";
+    }
+    {
+      name = "aihc-tc";
+      directory = "components/aihc-tc";
+    }
+    {
+      name = "aihc-testing";
+      directory = "tooling/aihc-testing";
+    }
+    {
+      name = "aihc-hackage";
+      directory = "tooling/aihc-hackage";
+    }
+  ];
 
-  target = targets.${system} or null;
+  platform = targets.${system} or null;
+
+  buildOptions = "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O0";
 
   # The C libraries that the packages of the plans link: libffi for
   # aihc-testing, zlib for zlib, and curses for terminfo.
@@ -81,7 +107,7 @@
       export AIHC_CORE_LIBS_ROOT="$PWD"
       ${pkgs.lib.concatMapStrings (package: ''
           echo "Getting the Hackage sources of ${package}"
-          aihc plan ${package} --locked --target ${target} > /dev/null
+          aihc plan ${package} --locked --target ${platform.target} > /dev/null
         '')
         packages}
       # Only the release archives and the cabal files at a locked revision.
@@ -91,8 +117,8 @@
       find "$XDG_CACHE_HOME/aihc/hackage-query/cabal" -name '*-r[0-9]*.cabal' -exec cp {} "$out/hackage-query/cabal/" \;
     '';
 
-  testSuites =
-    pkgs.runCommandCC "aihc-test-suites" {
+  buildWithRelease = name: command:
+    pkgs.runCommandCC name {
       # aihc compiles C with clang and archives with the LLVM tools. Some
       # Hackage dependencies have Happy or Alex sources, as the grammar of
       # pretty-show, a dependency of hedgehog.
@@ -112,28 +138,63 @@
       export XDG_CACHE_HOME="$TMPDIR/cache"
       mkdir -p "$XDG_CACHE_HOME/aihc"
       cp -R --no-preserve=mode ${hackageSources}/. "$XDG_CACHE_HOME/aihc/"
-      cp -R --no-preserve=mode ${testSource} "$TMPDIR/source"
-      cd "$TMPDIR/source"
-      # A test suite that aihc builds finds the data files of its package
-      # with this variable.
-      export aihc_datadir="$PWD/bin/aihc"
       # The C libraries of the packages.
       export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" systemLibraries}''${CPATH:+:$CPATH}"
       export LIBRARY_PATH="${pkgs.lib.makeLibraryPath systemLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
       # Use the core libraries that the released compiler includes.
       unset AIHC_CORE_LIBS_ROOT
-      ${pkgs.lib.concatMapStrings (package: ''
-          echo "Testing ${package}"
-          time timeout 1800 aihc test ${package} --locked --offline \
-            --store "$TMPDIR/store" --build-root "$TMPDIR/build" -O0 \
-            --test-option=--hide-successes --test-option=--hide-progress \
-            --test-option=--num-threads --test-option=4
-        '')
-        testedPackages}
-      touch "$out"
+      ${command}
     '';
+
+  # The release accepts inline tables in its lock format.
+  renderLockValue = value:
+    if builtins.isAttrs value
+    then "{${pkgs.lib.concatStringsSep ", " (pkgs.lib.mapAttrsToList (key: item: "${builtins.toJSON key} = ${renderLockValue item}") value)}}"
+    else builtins.toJSON value;
+
+  # Use a main module to request the external libraries from each lock.
+  # The test command still validates the original lock and builds local code.
+  seedDependencies = package: let
+    lock = builtins.fromTOML (builtins.readFile "${planSource}/${package.directory}/aihc.lock");
+    entries = builtins.filter (entry: entry.source != "local") lock.platforms.${platform.lockPlatform};
+    dependencyLock = pkgs.writeText "${package.name}-dependencies.lock" ''
+      format = ${toString lock.format}
+      compiler = ${builtins.toJSON lock.compiler}
+      [platforms]
+      ${platform.lockPlatform} = [
+      ${pkgs.lib.concatMapStringsSep "\n" (entry: "  ${renderLockValue entry},") entries}
+      ]
+    '';
+    flags = pkgs.lib.concatMap (entry: ["--package" entry.name]) entries;
+  in ''
+    echo "Install dependencies of ${package.name}"
+    cat ${dependencyLock} > aihc.lock
+    time timeout 1800 aihc build Main.hs --only-dependencies ${buildOptions} --store "$out" \
+      ${pkgs.lib.escapeShellArgs flags}
+  '';
+
+  dependencyStore = buildWithRelease "aihc-test-suite-dependencies" ''
+    mkdir -p "$out" "$TMPDIR/dependencies"
+    cd "$TMPDIR/dependencies"
+    touch Main.hs
+    ${pkgs.lib.concatMapStrings seedDependencies testedPackages}
+  '';
+
+  testSuites = buildWithRelease "aihc-test-suites" ''
+    cp -R --no-preserve=mode ${testSource (map (package: package.directory) testedPackages)} "$TMPDIR/source"
+    cp -R --no-preserve=mode ${dependencyStore} "$TMPDIR/store"
+    cd "$TMPDIR/source"
+    ${pkgs.lib.concatMapStrings (package: ''
+        echo "Testing ${package.name}"
+        time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \
+          --test-option=--hide-successes --test-option=--hide-progress \
+          --test-option=--num-threads --test-option=4
+      '')
+      testedPackages}
+    touch "$out"
+  '';
 in
-  pkgs.lib.optionalAttrs (target != null) {
+  pkgs.lib.optionalAttrs (platform != null) {
     aihc-test-suite-hackage-sources = hackageSources;
     aihc-test-suites = testSuites;
   }
