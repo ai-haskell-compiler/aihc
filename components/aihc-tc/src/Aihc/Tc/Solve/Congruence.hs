@@ -106,7 +106,7 @@ proveFromEqualitiesDirect equalities left right
       kinds <- getKinds
       kindEnv <- getKindLookup
       kindEqualities <- concat <$> mapM (\(a, b, _) -> givenKindEqualities (a, b)) equalities
-      let context = KindContext kinds kindEnv (rewriteGivenKind kindEqualities)
+      let context = KindContext kinds kindEnv Nothing
       closed <- closeWithProjections context vertices graph
       let closedComponents = components closed
       case connectedProof closed closedComponents left right of
@@ -146,7 +146,20 @@ proveFromEqualitiesDirect equalities left right
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
           expandedClosed <- closeWithProjections context expandedVertices expanded
-          pure (connectedProof expandedClosed (components expandedClosed) left right)
+          case connectedProof expandedClosed (components expandedClosed) left right of
+            Just proof -> pure (Just proof)
+            Nothing
+              | null kindEqualities -> pure Nothing
+              | otherwise -> do
+                  -- A kind argument can also be equal by a kind equality
+                  -- of the givens, which has no evidence (see
+                  -- 'givenKindProof'). The closure tries this rule only
+                  -- when all other rules fail. A proof that a projection
+                  -- of a given gives must take precedence, because the
+                  -- System FC lint checks the kinds of its endpoints.
+                  let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindEqualities))
+                  lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
+                  pure (connectedProof lenientClosed (components lenientClosed) left right)
     -- A projection only adds an edge when its two outer types are
     -- connected, and most pairs of vertices never are. Thus the
     -- projections of a pair are made only when the closure connects the
@@ -766,8 +779,9 @@ symmetric proof = case proof of
 -- | The kinds that congruence needs to find the implicit kind arguments
 -- of a type constructor application. The function rewrites a kind with
 -- the kind equalities that the givens imply. These equalities have no
--- evidence of their own (see 'Aihc.Tc.Kind.refineGivenKind').
-data KindContext = KindContext TcKinds KindLookup (TcType -> TcType)
+-- evidence of their own (see 'Aihc.Tc.Kind.refineGivenKind'). Without
+-- the function, each kind argument needs a proof.
+data KindContext = KindContext TcKinds KindLookup (Maybe (TcType -> TcType))
 
 -- | Add the congruences of the pairs of vertices and the projections until
 -- no edge joins two components. A round compares each pair with the
@@ -980,10 +994,10 @@ kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs r
 -- Type -> Type@ gives @k ~ Type@. Thus @Codensity \@k v@ and @Codensity
 -- \@Type v'@ are equal, as in the instances of @Control.Monad.Codensity@.
 -- The type checker keeps no evidence for such a kind equality.
-givenKindProof :: (TcType -> TcType) -> TcType -> TcType -> Maybe Coercion
-givenKindProof refineKind leftKind rightKind
-  | sameType (refineKind leftKind) (refineKind rightKind) = Just (Refl leftKind)
-  | otherwise = Nothing
+givenKindProof :: Maybe (TcType -> TcType) -> TcType -> TcType -> Maybe Coercion
+givenKindProof refineKind leftKind rightKind = do
+  refine <- refineKind
+  if sameType (refine leftKind) (refine rightKind) then Just (Refl leftKind) else Nothing
 
 application :: TcType -> Maybe (TcType, TcType)
 application ty =
