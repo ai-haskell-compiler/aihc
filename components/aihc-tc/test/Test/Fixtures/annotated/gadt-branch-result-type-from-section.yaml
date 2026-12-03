@@ -48,11 +48,11 @@ annotated:
   └─ type: ∀ ctx w a. (Functor ctx) ⇒ w → Accum w a → ctx () → Box (ctx a)
     Add _ -> Box ()
     │   │    │   └─ type: ()
-    │   │    └─ type: () → Box (); type-args: ()
+    │   │    └─ type: a → Box a; type-args: a
     │   └─ type: w
     └─ type: w → Accum w a; type-args: w, a; evidence: given a ~ ()
     Look -> Box e
-    │       └─ type: w → Box w; type-args: w
+    │       └─ type: a → Box a; type-args: a
     └─ type: Accum w a; type-args: w, a; evidence: given a ~ w
 extensions: [GADTs, RankNTypes]
 modules:

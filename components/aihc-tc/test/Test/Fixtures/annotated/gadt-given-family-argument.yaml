@@ -19,7 +19,7 @@ annotated:
           └─ type: Type → Type
   g :: R (L (M t)) -> I t
   g (C x) = I x
-  │  │ │    └─ type: Snd r → I (Snd r); type-args: Snd r
+  │  │ │    └─ type: t → I t; type-args: t
   │  │ └─ type: Snd r
   │  └─ type: Snd r → R (L (M t)); type-args: L (M t), r; evidence: given L (M t) ~ L r
   └─ type: ∀ t. R (L (M t)) → I t

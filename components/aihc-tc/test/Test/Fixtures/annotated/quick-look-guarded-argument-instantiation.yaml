@@ -37,7 +37,7 @@ annotated:
   │   └─ type: b
   └─ type: ∀ b. b → Oracle b
     Just Same -> Hit c
-    │    │       └─ type: t → Answer t t; type-args: t, t; evidence: refl t
+    │    │       └─ type: b → Answer t b; type-args: t, b; evidence: sym (given b ~ t)
     │    └─ type: Same t b; type-args: t, b; evidence: given b ~ t
     └─ type: Maybe (Same t b)
     Nothing -> Miss

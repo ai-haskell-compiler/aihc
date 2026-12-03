@@ -20,8 +20,8 @@ annotated:
     └─ type: ∀ $parameter. ($parameter ~ Bool) ⇒ T $parameter
   eqT :: T a -> T b -> Maybe (a :~: b)
   eqT TB TB = Just Refl
-  │   │  │    │    └─ type: :~: Bool Bool; type-args: Bool, Bool; evidence: refl Bool
-  │   │  │    └─ type: :~: Bool Bool → Maybe (:~: Bool Bool); type-args: :~: Bool Bool
+  │   │  │    │    └─ type: :~: a b; type-args: a, b; evidence: trans (given b ~ Bool) (sym (given a ~ Bool))
+  │   │  │    └─ type: :~: a b → Maybe (:~: a b); type-args: :~: a b
   │   │  └─ type: T b; type-args: b; evidence: given b ~ Bool
   │   └─ type: T a; type-args: a; evidence: given a ~ Bool
   └─ type: ∀ a b. T a → T b → Maybe (:~: a b)
