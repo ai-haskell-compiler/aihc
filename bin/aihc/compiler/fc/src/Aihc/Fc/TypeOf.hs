@@ -153,7 +153,7 @@ addImports env imports =
     { teHeaders = importHeaders imports `Map.union` teHeaders env,
       teSynonyms = importSynonyms imports `Map.union` teSynonyms env,
       teAxioms = importAxioms imports `Map.union` teAxioms env,
-      teFamilyAxioms = List.foldl' addFamilyAxiom (teFamilyAxioms env) (Map.elems (importAxioms imports)),
+      teFamilyAxioms = addImportedFamilyAxioms (teFamilyAxioms env) (Map.elems (importAxioms imports)),
       teBinders = importBinders imports `Map.union` teBinders env,
       teConRepresentations = importConRepresentations imports `Map.union` teConRepresentations env,
       teConStrictFields = importConStrictFields imports `Map.union` teConStrictFields env,
@@ -204,13 +204,37 @@ addFamilyAxiom families declaration
           | otherwise -> Map.insertWith (\_ equations -> insertEquation declaration equations) family [declaration] families
         Nothing -> families
 
+-- | Register the nominal axioms of the imports. Each pass makes its type
+-- environment again from the imports, so the equations of each family are
+-- sorted one time and not inserted one by one. A stable sort keeps the
+-- order of 'addFamilyAxiom': equal indices stay in the order of the list.
+addImportedFamilyAxioms :: Map Name [AxiomDecl] -> [AxiomDecl] -> Map Name [AxiomDecl]
+addImportedFamilyAxioms families declarations =
+  Map.foldlWithKey' addFamily families grouped
+  where
+    -- Each list holds its equations in the reverse order of the input.
+    grouped =
+      Map.fromListWith
+        (<>)
+        [ (family, [declaration])
+        | declaration <- declarations,
+          axiomRole declaration == Nominal,
+          Just family <- [typeHead (axiomLeft declaration)]
+        ]
+    addFamily current family equations =
+      case Map.lookup family current of
+        Nothing -> Map.insert family (List.sortOn equationIndex (reverse equations)) current
+        Just _ -> List.foldl' addFamilyAxiom current (reverse equations)
+
 -- | Put an equation after each equation whose index is not larger.
 insertEquation :: AxiomDecl -> [AxiomDecl] -> [AxiomDecl]
 insertEquation declaration equations =
   let (before, after) = span ((<= equationIndex declaration) . equationIndex) equations
    in before <> (declaration : after)
-  where
-    equationIndex = typeFamilyAxiomIndex . nameText . axiomName
+
+-- | The position of an equation in its closed family.
+equationIndex :: AxiomDecl -> Int
+equationIndex = typeFamilyAxiomIndex . nameText . axiomName
 
 -- | The type constructor at the head of a type application.
 typeHead :: Type -> Maybe Name
