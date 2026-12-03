@@ -839,28 +839,33 @@ coercionEndpoints env coercion =
 -- result, such as the @k@ of @Param :: forall k. Nat -> k -> k@, can
 -- become a function kind. It is not a parameter of the constructor, but it
 -- can take more arguments: @Param n f a@ with @f :: k0 -> Type@.
+-- | Check the kinds of the endpoints of each argument coercion. Each side
+-- has its own kind: a dependent binder, as the kind argument @t@ of @C \@t
+-- m@, takes the left endpoint on the left side and the right endpoint on
+-- the right side. A proof of @t ~ 'KN@ and of @m ~ 'MN@ then relates @C
+-- \@t m@, where @m :: Method t@, to @C \@'KN 'MN@.
 checkTyConCoercion :: TypeEnv -> Type -> [(Type, Type)] -> Either LintError ()
-checkTyConCoercion env = go
+checkTyConCoercion env header = go header header
   where
-    go _ [] = Right ()
-    go ty ((left, right) : rest) =
+    go _ _ [] = Right ()
+    go leftTy rightTy ((left, right) : rest) = do
+      (leftExpected, leftRest) <- step leftTy left
+      (rightExpected, rightRest) <- step rightTy right
+      checkCoercionArgumentKind env leftExpected left
+      checkCoercionArgumentKind env rightExpected right
+      go leftRest rightRest rest
+    step ty argument =
       case viewForAll env ty of
-        Just (binder, body) -> do
-          checkCoercionArgumentKind env (binderType binder) left right
-          go (substType (binderName binder) left body) rest
+        Just (binder, body) -> Right (binderType binder, substType (binderName binder) argument body)
         Nothing ->
           case viewFun env ty of
-            Just (_, _, expected, result) -> do
-              checkCoercionArgumentKind env expected left right
-              go result rest
+            Just (_, _, expected, result) -> Right (expected, result)
             Nothing -> Left (LintFailure "type constructor coercion arity mismatch")
 
-checkCoercionArgumentKind :: TypeEnv -> Type -> Type -> Type -> Either LintError ()
-checkCoercionArgumentKind env expected left right = do
-  leftKind <- lintType env left
-  rightKind <- lintType env right
-  unless (kindsEqual env expected leftKind) (Left (KindMismatch "type constructor coercion argument" expected leftKind))
-  unless (kindsEqual env expected rightKind) (Left (KindMismatch "type constructor coercion argument" expected rightKind))
+checkCoercionArgumentKind :: TypeEnv -> Type -> Type -> Either LintError ()
+checkCoercionArgumentKind env expected argument = do
+  kind <- lintType env argument
+  unless (kindsEqual env expected kind) (Left (KindMismatch "type constructor coercion argument" expected kind))
 
 representationOf :: TypeEnv -> Type -> Either LintError Type
 representationOf env ty = do

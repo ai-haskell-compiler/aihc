@@ -886,16 +886,32 @@ congruence context prove left right =
   case (left, right) of
     (TcFunTy a b, TcFunTy c d) ->
       FunCo <$> prove a c <*> prove b d
+    -- Two applications that keep their kind arguments, as the promoted
+    -- @'Custom \@t1 s@ and @'Custom \@t2 s@, need a proof of each pair of
+    -- kind arguments. The visible arguments do not give them.
+    (TcTyConApp leftCon leftKinds leftArgs, TcTyConApp rightCon rightKinds rightArgs)
+      | leftCon == rightCon,
+        length leftArgs == length rightArgs,
+        not (null leftKinds),
+        length leftKinds == length rightKinds ->
+          TyConAppCo leftCon leftArgs
+            <$> traverse (uncurry prove) (zip leftArgs rightArgs)
+            <*> traverse (uncurry keptKindProof) (zip leftKinds rightKinds)
     (TcTyCon leftCon leftArgs, TcTyCon rightCon rightArgs)
       | leftCon == rightCon,
         length leftArgs == length rightArgs ->
-          ( TyConAppCo leftCon leftArgs
-              <$> traverse (uncurry prove) (zip leftArgs rightArgs)
-              <*> pure (kindArgumentProofs context prove leftCon leftArgs rightArgs)
-          )
-            <|> applicationCongruence
+          -- Without the proofs of the kind arguments, the application
+          -- congruence would also give an ill-kinded coercion.
+          case kindArgumentProofs context prove leftCon leftArgs rightArgs of
+            Nothing -> Nothing
+            Just kindProofs ->
+              (TyConAppCo leftCon leftArgs <$> traverse (uncurry prove) (zip leftArgs rightArgs) <*> pure kindProofs)
+                <|> applicationCongruence
     _ -> applicationCongruence
   where
+    keptKindProof leftKind rightKind
+      | sameType leftKind rightKind = Just (Refl leftKind)
+      | otherwise = prove leftKind rightKind
     -- A given can equate partial family applications even when their arguments differ.
     applicationCongruence = do
       (leftFunction, leftArgument) <- application left
@@ -917,13 +933,20 @@ congruence context prove left right =
 -- arguments, as in @a ~~ a@ and @a ~~ b@ with @a :: k0@ and @b :: k1@.
 -- A proof of @k0 ~ k1@ from the graph then relates the kind arguments.
 -- When the kind arguments are equal, the list is empty.
-kindArgumentProofs :: KindContext -> (TcType -> TcType -> Maybe Coercion) -> TyCon -> [TcType] -> [TcType] -> [Coercion]
+--
+-- Two kind arguments that differ need a proof. Without one, the sides are
+-- not proved equal yet: the closure can find the proof later, from a
+-- projection of a given. A GADT match gives @Method t ~ Method 'KN@ and
+-- @m ~ 'MN@. The proof of @C \@t m ~ C \@'KN 'MN@ then needs @t ~ 'KN@,
+-- which the projection of the first given gives. A reflexive kind proof
+-- would give an ill-kinded coercion.
+kindArgumentProofs :: KindContext -> (TcType -> TcType -> Maybe Coercion) -> TyCon -> [TcType] -> [TcType] -> Maybe [Coercion]
 kindArgumentProofs (KindContext kinds kindEnv) prove tyCon leftArgs rightArgs =
   case (kindEnv (tyConKey tyCon), kindArguments leftArgs, kindArguments rightArgs) of
     (Just (ForAll quantified _ _), Right leftKinds, Right rightKinds)
       | any (differs leftKinds rightKinds) quantified ->
-          map (proof leftKinds rightKinds) quantified
-    _ -> []
+          traverse (proof leftKinds rightKinds) quantified
+    _ -> Just []
   where
     -- The arguments alone do not always determine a kind argument. In
     -- the partial application @M1 (K1 a)@, the kind of @K1 a@ contains
@@ -938,14 +961,15 @@ kindArgumentProofs (KindContext kinds kindEnv) prove tyCon leftArgs rightArgs =
       case (Map.lookup (tvUnique tyVar) leftKinds, Map.lookup (tvUnique tyVar) rightKinds) of
         (Just leftKind, Just rightKind) -> not (sameType leftKind rightKind)
         _ -> False
-    -- A kind argument without a proof stays reflexive, as it was before
-    -- the kind arguments had proofs.
+    -- A kind argument that only one side determines stays reflexive.
     proof leftKinds rightKinds tyVar =
       case (Map.lookup (tvUnique tyVar) leftKinds, Map.lookup (tvUnique tyVar) rightKinds) of
-        (Just leftKind, Just rightKind) -> fromMaybe (Refl leftKind) (prove leftKind rightKind)
-        (Just leftKind, Nothing) -> Refl leftKind
-        (Nothing, Just rightKind) -> Refl rightKind
-        _ -> Refl (TcTyVar tyVar)
+        (Just leftKind, Just rightKind)
+          | sameType leftKind rightKind -> Just (Refl leftKind)
+          | otherwise -> prove leftKind rightKind
+        (Just leftKind, Nothing) -> Just (Refl leftKind)
+        (Nothing, Just rightKind) -> Just (Refl rightKind)
+        _ -> Just (Refl (TcTyVar tyVar))
 
 application :: TcType -> Maybe (TcType, TcType)
 application ty =

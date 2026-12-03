@@ -1,0 +1,71 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures #-}
+    module Test where
+    import GHC.Types (Type)
+    data K = KN | KR
+    data Method (t :: K) where
+      MN :: Method KN
+      MR :: Method KR
+    type SMethod :: forall t . Method t -> Type
+    data SMethod m where
+      SMN :: SMethod MN
+      SMR :: SMethod MR
+    type C :: forall t. Method t -> Type
+    data C m where
+      IsN :: C (m :: Method KN)
+      IsR :: C (m :: Method KR)
+    split :: SMethod (m :: Method t) -> C m
+    split SMN = IsN
+    split SMR = IsR
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tK :: sType {
+    pub 1.cKN :: tK;
+    pub 1.cKR :: tK
+  }
+
+  pub type 1.tMethod (t : tK) :: sType {
+    pub 1.cMN :: ∀(t : tK). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t ~ cKN) (tMethod t);
+    pub 1.cMR :: ∀(t : tK). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t ~ cKR) (tMethod t)
+  }
+
+  pub type 1.tSMethod (t : tK) (m : tMethod t) :: sType {
+    pub 1.cSMN :: ∀(t : tK) (m : tMethod t). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cKN) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cMN) (tSMethod t m));
+    pub 1.cSMR :: ∀(t : tK) (m : tMethod t). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cKR) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cMR) (tSMethod t m))
+  }
+
+  pub type 1.tC (t : tK) (m : tMethod t) :: sType {
+    pub 1.cIsN :: ∀(t : tK) (m : tMethod t) (m{1} : tMethod cKN). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cKN) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ m{1}) (tC t m));
+    pub 1.cIsR :: ∀(t : tK) (m : tMethod t) (m{1} : tMethod cKR). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cKR) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ m{1}) (tC t m))
+  }
+
+  pub val 1.vsplit :: ∀(t : tK) (m : tMethod t). tSMethod t m → tC t m
+    = Λ(t : tK) (m : tMethod t). λ(x : tSMethod t m).
+      case x of {
+        cSMN ($co : tMethod t ~ tMethod cKN) ($co{1} : m ~ cMN) →
+          (cIsN @cKN @cMN @cMN (coercion (refl (tMethod cKN))) (coercion (refl cMN))) ▷ sym (tycon-co tC (nth-co 0 ($co)) ($co{1}));
+        cSMR ($co : tMethod t ~ tMethod cKR) ($co{1} : m ~ cMR) →
+          (cIsR @cKR @cMR @cMR (coercion (refl (tMethod cKR))) (coercion (refl cMR))) ▷ sym (tycon-co tC (nth-co 0 ($co)) ($co{1}))
+      }
+status: pass
+reason: A match on SMN gives Method t ~ Method KN and m ~ MN. The cast of IsN to C t m needs the kind proof t ~ KN, which a projection of the first given gives. The congruence now waits for that proof, and the System FC lint checks each endpoint of a type constructor coercion against its own kind. Before the fix, the kind proof was refl t, and the lint rejected the coercion. Reduced from splitServerMethod in lsp-types Language.LSP.Protocol.Message.Parsing.

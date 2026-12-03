@@ -1,0 +1,147 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures, RankNTypes, PatternGuards #-}
+    module Test where
+    import GHC.Types (Type, Symbol)
+    data K = KN | KR
+    data Method (t :: K) where
+      MN :: Method KN
+      Custom :: Symbol -> Method t
+    type SMethod :: forall t . Method t -> Type
+    data SMethod m where
+      SMN :: SMethod MN
+      SCustom :: Proxy s -> SMethod (Custom s)
+    type C :: forall t. Method t -> Type
+    data C m where
+      IsN :: C (m :: Method KN)
+      IsE :: C (Custom s)
+    data HEq (a :: k1) (b :: k2) where
+      HRefl :: HEq a a
+    data CustomEq m1 m2 where
+      CustomEq :: (m1 ~ (Custom s :: Method t1), m2 ~ (Custom s :: Method t2)) => (t1 ~ t2 => HEq m1 m2) -> CustomEq m1 m2
+    data Maybe a = Nothing | Just a
+    data Proxy (s :: Symbol) = Proxy
+    data Eq1 (a :: k) (b :: k) where
+      Refl :: Eq1 a a
+    same :: Proxy a -> Proxy b -> Maybe (Eq1 a b)
+    same _ _ = Nothing
+    split :: SMethod (m :: Method t) -> C m
+    split SMN = IsN
+    split (SCustom _) = IsE
+    mEq :: SMethod (m1 :: Method t1) -> SMethod (m2 :: Method t2) -> Maybe (CustomEq m1 m2)
+    mEq m1 m2 = go (split m1) (split m2)
+      where
+        go IsE IsE
+          | SCustom p1 <- m1, SCustom p2 <- m2 =
+              case same p1 p2 of
+                Just Refl -> Nothing
+                _ -> Nothing
+        go _ _ = Nothing
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tSymbol :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tK :: sType {
+    pub 1.cKN :: tK;
+    pub 1.cKR :: tK
+  }
+
+  pub type 1.tMethod (t : tK) :: sType {
+    pub 1.cMN :: ∀(t : tK). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t ~ cKN) (tMethod t);
+    pub 1.cCustom :: ∀(t : tK). tSymbol → tMethod t
+  }
+
+  pub type 1.tSMethod (t : tK) (m : tMethod t) :: sType {
+    pub 1.cSMN :: ∀(t : tK) (m : tMethod t). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cKN) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cMN) (tSMethod t m));
+    pub 1.cSCustom :: ∀(t : tK) (m : tMethod t) (s : tSymbol). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cCustom t s) (tProxy s → tSMethod t m)
+  }
+
+  pub type 1.tC (t : tK) (m : tMethod t) :: sType {
+    pub 1.cIsN :: ∀(t : tK) (m : tMethod t) (m{1} : tMethod cKN). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cKN) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ m{1}) (tC t m));
+    pub 1.cIsE :: ∀(t : tK) (m : tMethod t) (s : tSymbol). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cCustom t s) (tC t m)
+  }
+
+  pub type 1.tHEq (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    pub 1.cHRefl :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tHEq k1 k2 a b))
+  }
+
+  pub type 1.tCustomEq (t1 : tK) (t2 : tK) (m1 : tMethod t1) (m2 : tMethod t2) :: sType {
+    pub 1.cCustomEq :: ∀(t1 : tK) (m1 : tMethod t1) (t2 : tK) (m2 : tMethod t2) (s : tSymbol). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m1 ~ cCustom t1 s) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m2 ~ cCustom t2 s) ((FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t1 ~ t2) (tHEq (tMethod t1) (tMethod t2) m1 m2)) → tCustomEq t1 t2 m1 m2))
+  }
+
+  pub type 1.tMaybe (a : sType) :: sType {
+    pub 1.cNothing :: ∀(a : sType). tMaybe a;
+    pub 1.cJust :: ∀(a : sType). a → tMaybe a
+  }
+
+  pub type 1.tProxy (s : tSymbol) :: sType {
+    pub 1.cProxy :: ∀(s : tSymbol). tProxy s
+  }
+
+  pub type 1.tEq1 (k : sType) (a : k) (b : k) :: sType {
+    pub 1.cRefl :: ∀(k : sType) (a : k) (b : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tEq1 k a b)
+  }
+
+  pub val 1.vsame :: ∀(a : tSymbol) (b : tSymbol). tProxy a → tProxy b → tMaybe (tEq1 tSymbol a b)
+    = Λ(a : tSymbol) (b : tSymbol). λ(unused x : tProxy a) (unused y : tProxy b).
+      cNothing @(tEq1 tSymbol a b)
+
+  pub val 1.vsplit :: ∀(t : tK) (m : tMethod t). tSMethod t m → tC t m
+    = Λ(t : tK) (m : tMethod t). λ(x : tSMethod t m).
+      case x of {
+        cSMN ($co : tMethod t ~ tMethod cKN) ($co{1} : m ~ cMN) →
+          (cIsN @cKN @cMN @cMN (coercion (refl (tMethod cKN))) (coercion (refl cMN))) ▷ sym (tycon-co tC (nth-co 0 ($co)) ($co{1}));
+        cSCustom @(s : tSymbol) ($co : m ~ cCustom t s) (unused _pat : tProxy s) →
+          (cIsE @t @(cCustom t s) @s (coercion (refl (cCustom t s)))) ▷ sym (tycon-co tC (refl t) ($co))
+      }
+
+  pub val 1.vmEq :: ∀(t1 : tK) (m1 : tMethod t1) (t2 : tK) (m2 : tMethod t2). tSMethod t1 m1 → tSMethod t2 m2 → tMaybe (tCustomEq t1 t2 m1 m2)
+    = Λ(t1 : tK) (m1 : tMethod t1) (t2 : tK) (m2 : tMethod t2). λ(x : tSMethod t1 m1) (y : tSMethod t2 m2).
+      (λ(x{1} : tC t1 m1) (y{1} : tC t2 m2).
+        case x{1} of {
+          cIsE @(s : tSymbol) (unused $co : m1 ~ cCustom t1 s) →
+            case y{1} of {
+              cIsE @(s{1} : tSymbol) (unused $co{1} : m2 ~ cCustom t2 s{1}) →
+                case x of {
+                  cSCustom @(s{2} : tSymbol) (unused $co{2} : m1 ~ cCustom t1 s{2}) (p1 : tProxy s{2}) →
+                    case y of {
+                      cSCustom @(s{3} : tSymbol) (unused $co{3} : m2 ~ cCustom t2 s{3}) (p2 : tProxy s{3}) →
+                        case vsame @s{2} @s{3} p1 p2 of {
+                          cJust (_pat : tEq1 tSymbol s{2} s{3}) →
+                            let! cRefl (unused $co{4} : s{3} ~ s{2}) = _pat;
+                            cNothing @(tCustomEq t1 t2 m1 m2);
+                          _ →
+                            cNothing @(tCustomEq t1 t2 m1 m2)
+                        };
+                      _ →
+                        cNothing @(tCustomEq t1 t2 m1 m2)
+                    };
+                  _ →
+                    cNothing @(tCustomEq t1 t2 m1 m2)
+                };
+              _ →
+                cNothing @(tCustomEq t1 t2 m1 m2)
+            };
+          _ →
+            cNothing @(tCustomEq t1 t2 m1 m2)
+        }) (vsplit @t1 @m1 x) (vsplit @t2 @m2 y)
+status: pass
+reason: The promoted Custom keeps its kind argument, so Custom t1 s and Custom t2 s are two types. Congruence now proves the kept kind arguments equal. Before the fix, congruence took them as one type, and the System FC lint rejected the transitivity of the proof. Reduced from mEqServer in lsp-types Language.LSP.Protocol.Message.Parsing.
