@@ -64,5 +64,5 @@ expected: |-
 
   pub val 1.vf :: ∀(s : sType) (m : sType). t$Dict$C s → FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tM s ~ m) (s → m → s)
     = Λ(s : sType) (m : sType). λ($dC : t$Dict$C s) ($co : tM s ~ m) (x : s) (y : m).
-      vfromB @s $dC ((cBox @(tW s) @m (vweight @(tW s) @(tM s) (vtoB @s $dC x)) y) ▷ tycon-co tBox (refl (tW s)) (sym ($co)))
+      vfromB @s $dC (cBox @(tW s) @(tM s) (vweight @(tW s) @(tM s) (vtoB @s $dC x)) (y ▷ sym ($co)))
 status: pass

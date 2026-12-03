@@ -1201,6 +1201,19 @@ applicationSpine expected ambient expr = do
         (op', opTy, opCts) <- inferOperator sp op
         pure (EVar op', opTy, opCts, nameTypeArgs op')
   let instantiationVariables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables headTypeArgs))
+      -- A data constructor gets its result type from the expected type
+      -- before its arguments are checked, as in GHC. In @Just (CustomEq
+      -- HRefl)@ under the givens of a GADT match, the expected @Maybe
+      -- (CustomEq m1 m2)@ gives the argument the rigid @m1@ and @m2@.
+      -- Otherwise the field @t1 ~ t2 => HEq m1 m2@ of @CustomEq@ fixes the
+      -- kinds @t1 := t2@ without the given, and the branch fails.
+      --
+      -- An application with @$@ is an application, as in GHC: @Just $
+      -- Left $ CustomEq HRefl@ is @Just (Left (CustomEq HRefl))@.
+      constructorHead = case (spineHead, frames) of
+        (SpineHeadExpr headSyntax, _) -> isConstructorArgument headSyntax
+        (SpineHeadOperator _ op, SpineValueArg _ lhs : _) -> isDollarOperator op && isConstructorArgument lhs
+        _ -> False
   -- Fix the result before a guarded argument can fix it outside the
   -- givens of a later lambda or do block.
   -- An expression is checked against a qualified type under its givens,
@@ -1208,7 +1221,7 @@ applicationSpine expected ambient expr = do
   case (qualifiedBody <$> expected, spineResultType headTy frames) of
     (Just expectedTy, Just resultType)
       | not (isPolyType expectedTy),
-        any frameNeedsExpectedType frames || spineHasQualifiedParameter headTy frames -> do
+        any frameNeedsExpectedType frames || spineHasQualifiedParameter headTy frames || constructorHead -> do
           quickLookUnify instantiationVariables expectedTy resultType
           -- A GADT constructor relates its result to its fields by an
           -- equality: @(:*) :: (ys ~ (x ': xs)) => f x -> NP f xs -> NP f
@@ -1324,6 +1337,15 @@ isConstructorArgument expr =
     EPragma _ inner -> isConstructorArgument inner
     EAnn _ inner -> isConstructorArgument inner
     ETc _ inner -> isConstructorArgument inner
+    _ -> False
+
+-- | Whether a name is the operator @$@ of the base library. It is in
+-- @GHC.Internal.Base@, and a test can declare it in @GHC.Base@.
+isDollarOperator :: Name -> Bool
+isDollarOperator name =
+  case syntaxResolution name of
+    Just Resolved {resolutionTarget = EntityGlobal global} ->
+      globalNameText global == "$" && globalNameModule global `elem` ["GHC.Base", "GHC.Internal.Base"]
     _ -> False
 
 -- | Whether an argument is an operator section.

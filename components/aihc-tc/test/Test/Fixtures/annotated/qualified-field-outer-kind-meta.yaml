@@ -1,0 +1,47 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, PolyKinds, RankNTypes #-}
+    module Test where
+    import GHC.Types (Type, Symbol)
+    data K = KN | KR
+    data Method (t :: K) = Custom Symbol
+    data HEq (a :: k1) (b :: k2) where
+      HRefl :: HEq a a
+    data CustomEq m1 m2 where
+      CustomEq :: (m1 ~ (Custom s :: Method t1), m2 ~ (Custom s :: Method t2)) => (t1 ~ t2 => HEq m1 m2) -> CustomEq m1 m2
+    data Maybe a = Nothing | Just a
+    mk :: forall s (t1 :: K) (t2 :: K). Maybe (CustomEq (Custom s :: Method t1) (Custom s :: Method t2))
+    mk = Just (CustomEq HRefl)
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, RankNTypes #-}
+  module Test where
+  import GHC.Types (Type, Symbol)
+  data K = KN | KR
+       │   │    └─ type: K
+       │   └─ type: K
+       └─ type: Type
+  data Method (t :: K) = Custom Symbol
+       └─ type: K → Type └─ type: ∀ t. GHC.Types.Symbol → Method t
+  data HEq (a :: k1) (b :: k2) where
+       └─ type: k1 → k2 → Type
+    HRefl :: HEq a a
+    └─ type: ∀ k1 a k2 b. (k2 ~ k1, b ~ a) ⇒ HEq a b
+  data CustomEq m1 m2 where
+       └─ type: Method t1 → Method t2 → Type
+    CustomEq :: (m1 ~ (Custom s :: Method t1), m2 ~ (Custom s :: Method t2)) => (t1 ~ t2 => HEq m1 m2) -> CustomEq m1 m2
+    └─ type: ∀ t1 m1 t2 m2 s. (m1 ~ ('Custom s), m2 ~ ('Custom s)) ⇒ ((t1 ~ t2) ⇒ HEq m1 m2) → CustomEq m1 m2
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+  mk :: forall s (t1 :: K) (t2 :: K). Maybe (CustomEq (Custom s :: Method t1) (Custom s :: Method t2))
+  mk = Just (CustomEq HRefl)
+  │    │     └─ type: ((t1 ~ t2) ⇒ HEq ('Custom s) ('Custom s)) → CustomEq ('Custom s) ('Custom s); type-args: t1, 'Custom s, t2, 'Custom s, s; evidence: refl 'Custom s, refl 'Custom s
+  │    │     └─ type: HEq ('Custom s) ('Custom s); type-args: Method t1, 'Custom s, Method t2, 'Custom s; evidence: sym (Method given t1 ~ t2), sym (Custom refl s)
+  │    │     └─ type: (t1 ~ t2) ⇒ HEq ('Custom s) ('Custom s)
+  │    └─ type: CustomEq ('Custom s) ('Custom s) → Maybe (CustomEq ('Custom s) ('Custom s)); type-args: CustomEq ('Custom s) ('Custom s)
+  └─ type: ∀ s t1 t2. Maybe (CustomEq ('Custom s) ('Custom s))
+status: pass
+reason: The constructor Just takes its result type from the expected type of mk before its argument is checked, as in GHC. The argument CustomEq HRefl then has the expected type, and its field t1 ~ t2 => HEq m1 m2 is checked with the rigid t1 and t2. Before the fix, the check of HRefl fixed t1 := t2, and mk failed with a type mismatch. Reduced from mEqServer in lsp-types Language.LSP.Protocol.Message.Parsing.

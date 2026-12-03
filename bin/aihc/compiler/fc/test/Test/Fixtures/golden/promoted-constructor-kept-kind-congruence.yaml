@@ -117,19 +117,19 @@ expected: |-
     = Λ(t1 : tK) (m1 : tMethod t1) (t2 : tK) (m2 : tMethod t2). λ(x : tSMethod t1 m1) (y : tSMethod t2 m2).
       (λ(x{1} : tC t1 m1) (y{1} : tC t2 m2).
         case x{1} of {
-          cIsE @(s : tSymbol) (unused $co : m1 ~ cCustom t1 s) →
+          cIsE @(s : tSymbol) ($co : m1 ~ cCustom t1 s) →
             case y{1} of {
-              cIsE @(s{1} : tSymbol) (unused $co{1} : m2 ~ cCustom t2 s{1}) →
+              cIsE @(s{1} : tSymbol) ($co{1} : m2 ~ cCustom t2 s{1}) →
                 case x of {
-                  cSCustom @(s{2} : tSymbol) (unused $co{2} : m1 ~ cCustom t1 s{2}) (p1 : tProxy s{2}) →
+                  cSCustom @(s{2} : tSymbol) ($co{2} : m1 ~ cCustom t1 s{2}) (p1 : tProxy s{2}) →
                     case y of {
-                      cSCustom @(s{3} : tSymbol) (unused $co{3} : m2 ~ cCustom t2 s{3}) (p2 : tProxy s{3}) →
+                      cSCustom @(s{3} : tSymbol) ($co{3} : m2 ~ cCustom t2 s{3}) (p2 : tProxy s{3}) →
                         case vsame @s{2} @s{3} p1 p2 of {
                           cJust (_pat : tEq1 tSymbol s{2} s{3}) →
-                            let! cRefl (unused $co{4} : s{3} ~ s{2}) = _pat;
-                            cNothing @(tCustomEq t1 t2 m1 m2);
+                            let! cRefl ($co{4} : s{3} ~ s{2}) = _pat;
+                            (cNothing @(tCustomEq t1 t2 (cCustom t1 s) (cCustom t2 s))) ▷ sym (tycon-co tMaybe (tycon-co tCustomEq (refl t1) (refl t2) ($co) (trans ($co{1}) (sym (tycon-co cCustom (refl t2) (trans (trans (nth-co 0 (sym (trans (sym ($co{2})) ($co)))) (sym ($co{4}))) (sym (nth-co 0 (sym (trans (sym ($co{3})) ($co{1})))))))))));
                           _ →
-                            cNothing @(tCustomEq t1 t2 m1 m2)
+                            (cNothing @(tCustomEq t1 t2 (cCustom t1 s) (cCustom t2 s{3}))) ▷ sym (tycon-co tMaybe (tycon-co tCustomEq (refl t1) (refl t2) ($co) ($co{3})))
                         };
                       _ →
                         cNothing @(tCustomEq t1 t2 m1 m2)

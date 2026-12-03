@@ -32,7 +32,7 @@ import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, unifyKinds, zon
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, TcState (..), abortTc, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupSolvedDict, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
-import Aihc.Tc.Solve.Congruence (allGivenEqualities, proveGivenEquality, rewriteApplicationPrefix, stuckGivenConstraints)
+import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
@@ -166,7 +166,12 @@ superClassCanGive source target =
         _ -> Nothing
 
 solveNormalizedDict :: [Pred] -> [Pred] -> Ct -> TcM DictResult
-solveNormalizedDict visited givens ct
+solveNormalizedDict visited givens ct = do
+  kindContext <- currentKindContext
+  solveNormalizedDictWith kindContext visited givens ct
+
+solveNormalizedDictWith :: KindContext -> [Pred] -> [Pred] -> Ct -> TcM DictResult
+solveNormalizedDictWith kindContext visited givens ct
   -- Each level of 'visited' is one step of instance or superclass
   -- reduction. An instance such as @instance Loop [a] => Loop a@ makes a
   -- larger wanted at each step, and the reduction does not end. GHC stops
@@ -470,7 +475,7 @@ solveNormalizedDict visited givens ct
     -- predicate along the congruence of the given coercions.
     tryIrreducibleRules _ _ reduced [] = pure (DictStuck ct {ctPred = IrredPred reduced})
     tryIrreducibleRules visited' localGivens reduced (rules : rest) = do
-      let (rewritten, proof) = rewriteWithRules rules reduced
+      let (rewritten, proof) = rewriteWithRules kindContext rules reduced
       if sameType rewritten reduced
         then tryIrreducibleRules visited' localGivens reduced rest
         else do
@@ -509,7 +514,7 @@ solveNormalizedDict visited givens ct
               pure DictSolved
             Nothing -> pure (DictStuck ct)
     tryRuleSets visited' zonkedGivens allGivens className args (rules : rest) = do
-      let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules rules) args)
+      let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext rules) args)
       -- The rules rewrite the givens as well as the wanted: with the
       -- given @d ~ Maybe x@ a wanted @C (Maybe x)@ names no @d@, but the
       -- given @C d@ rewrites to @C (Maybe x)@ and solves it. The given
@@ -550,7 +555,7 @@ solveNormalizedDict visited givens ct
           -- after @Payload f a@ reduces to @Apply (TagOf f) a@. The proof
           -- still names the given as written.
           constraint <- reduceTypeFamilies written
-          let (rewritten, proof) = rewriteWithRules rules constraint
+          let (rewritten, proof) = rewriteWithRules kindContext rules constraint
           if sameType rewritten constraint
             then rewrittenIrreducibleGiven visited' rules target rest
             else do
@@ -566,7 +571,7 @@ solveNormalizedDict visited givens ct
         -- the given @Gen (m a)@ rewrites to @Gen (m ())@, and its
         -- superclass is the wanted @Str (m ())@.
         ClassPred givenClass givenArgs
-          | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules rules) givenArgs),
+          | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext rules) givenArgs),
             not (and (zipWith sameType rewrittenArgs givenArgs)) -> do
               let evidence = EvCast (EvGiven given) (TyConAppCo givenClass givenArgs coercions [])
               found <- superclassEvidence [] visited' target evidence (ClassPred givenClass rewrittenArgs)
@@ -599,7 +604,7 @@ solveNormalizedDict visited givens ct
       where
         searchStuck _ [] = pure Nothing
         searchStuck rules ((constraint, evidence) : rest) = do
-          let (rewritten, proof) = rewriteWithRules rules constraint
+          let (rewritten, proof) = rewriteWithRules kindContext rules constraint
           if sameType rewritten constraint
             then searchStuck rules rest
             else do
@@ -631,7 +636,7 @@ solveNormalizedDict visited givens ct
         | given@(ClassPred givenClass givenArgs) <- allGivens,
           givenClass == className,
           not (and (zipWith sameType givenArgs args)),
-          let (rewrittenGivenArgs, givenCoercions) = unzip (map (rewriteWithRules rules) givenArgs)
+          let (rewrittenGivenArgs, givenCoercions) = unzip (map (rewriteWithRules kindContext rules) givenArgs)
         ]
 
     tryRewrittenWanted visited' zonkedGivens allGivens className args rest rewrittenArgs coercions = do
@@ -762,7 +767,7 @@ solveNormalizedDict visited givens ct
         rewrittenProjection classVisited' projection superClass =
           case superClass of
             ClassPred superClassName superClassArgs
-              | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules rules) superClassArgs),
+              | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext rules) superClassArgs),
                 not (and (zipWith sameType rewrittenArgs superClassArgs)) -> do
                   normalized <- normalizeGiven (ClassPred superClassName rewrittenArgs)
                   let evidence = EvCast projection (TyConAppCo superClassName superClassArgs coercions [])
@@ -967,7 +972,7 @@ solveNormalizedDict visited givens ct
           ruleSets <- givenRewriteRuleSets allGivens
           pure $ case ruleSets of
             familyRules@(_ : _) : _
-              | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules familyRules) arguments),
+              | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext familyRules) arguments),
                 not (and (zipWith sameType rewrittenArgs arguments)) ->
                   Just (rewrittenArgs, coercions)
             _ -> Nothing
@@ -1409,6 +1414,7 @@ typeableArguments ty =
 -- to a type that is not a variable rewrites to that type.
 givenRewriteRuleSets :: [Pred] -> TcM [[(TcType, TcType, Coercion)]]
 givenRewriteRuleSets givens = do
+  kindContext <- currentKindContext
   written <- allGivenEqualities givens
   decomposed <- concat <$> mapM (decomposeGiven (8 :: Int)) written
   -- A rule is compared with a wanted whose families are reduced, so its
@@ -1427,8 +1433,8 @@ givenRewriteRuleSets givens = do
       renamedFamilyRules renaming =
         [ (from', to', Trans (Sym fromProof) (Trans proof toProof))
         | (from, to, proof) <- familyRules,
-          let (from', fromProof) = rewriteWithRules renaming from
-              (to', toProof) = rewriteWithRules renaming to,
+          let (from', fromProof) = rewriteWithRules kindContext renaming from
+              (to', toProof) = rewriteWithRules kindContext renaming to,
           not (sameType from' from && sameType to' to)
         ]
   pure (familyRules : renamingRules <> [familyRules <> [rule] | rule <- variableRules])
@@ -1440,6 +1446,7 @@ givenRewriteRuleSets givens = do
     -- rewrites the wanted @Num (GroundValue tp)@ to @Num (GroundValue
     -- 'IntT)@. The proof names the givens as written.
     substitutedEqualities equalities = do
+      kindContext <- currentKindContext
       substitution <- fmap concat . sequence $
         [ do
             family <- isTypeFamilyApplication to
@@ -1461,8 +1468,8 @@ givenRewriteRuleSets givens = do
                   (left'', right'') `notElem` [(l, r) | (l, r, _) <- equalities]
                 ]
           | (left, right, proof) <- equalities,
-            let (left', leftProof) = rewriteWithRules substitution left
-                (right', rightProof) = rewriteWithRules substitution right,
+            let (left', leftProof) = rewriteWithRules kindContext substitution left
+                (right', rightProof) = rewriteWithRules kindContext substitution right,
             not (sameType left' left && sameType right' right)
           ]
     isTyVar ty =
@@ -1632,8 +1639,8 @@ canonicalPred predicate =
 -- | Rewrite every occurrence of a rule's left side, outermost first, and
 -- prove the result equal to the original by congruence. Types under a
 -- binder stay as they are.
-rewriteWithRules :: [(TcType, TcType, Coercion)] -> TcType -> (TcType, Coercion)
-rewriteWithRules rules = go
+rewriteWithRules :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> (TcType, Coercion)
+rewriteWithRules context rules = go
   where
     go ty =
       case [(to, proof) | (from, to, proof) <- rules, sameType from ty] of
@@ -1648,7 +1655,7 @@ rewriteWithRules rules = go
               let (arguments', proofs) = unzip (map go arguments)
                in if and (zipWith sameType arguments' arguments)
                     then (ty, Refl ty)
-                    else (TcTyConApp tyCon kindArguments arguments', TyConAppCo tyCon arguments proofs [])
+                    else rewriteTyConArguments context rules tyCon kindArguments arguments arguments' proofs
             TcAppTy function argument ->
               let (function', functionProof) = go function
                   (argument', argumentProof) = go argument

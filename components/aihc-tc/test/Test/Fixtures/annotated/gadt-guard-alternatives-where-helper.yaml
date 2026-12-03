@@ -21,8 +21,8 @@ annotated:
        └─ type: Type
   isA :: T s -> Maybe (s :~: A)
   isA TA = Just Refl
-  │   │    │    └─ type: :~: A A; type-args: A, A; evidence: refl A
-  │   │    └─ type: :~: A A → Maybe (:~: A A); type-args: :~: A A
+  │   │    │    └─ type: :~: s A; type-args: s, A; evidence: sym (given s ~ A)
+  │   │    └─ type: :~: s A → Maybe (:~: s A); type-args: :~: s A
   │   └─ type: T s; type-args: s; evidence: given s ~ A
   └─ type: ∀ s. T s → Maybe (:~: s A)
   isA _ = Nothing
@@ -31,8 +31,8 @@ annotated:
   └─ type: ∀ s. T s → Maybe (:~: s A)
   isB :: T s -> Maybe (s :~: B)
   isB TB = Just Refl
-  │   │    │    └─ type: :~: B B; type-args: B, B; evidence: refl B
-  │   │    └─ type: :~: B B → Maybe (:~: B B); type-args: :~: B B
+  │   │    │    └─ type: :~: s B; type-args: s, B; evidence: sym (given s ~ B)
+  │   │    └─ type: :~: s B → Maybe (:~: s B); type-args: :~: s B
   │   └─ type: T s; type-args: s; evidence: given s ~ B
   └─ type: ∀ s. T s → Maybe (:~: s B)
   isB _ = Nothing

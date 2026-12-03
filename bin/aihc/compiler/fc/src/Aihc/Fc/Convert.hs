@@ -35,6 +35,7 @@ module Aihc.Fc.Convert
     liftedRepType,
     typeRep,
     extraKindVars,
+    extraKindVarsCovering,
     invisibleKindArgs,
     visibleArgumentKinds,
     typeKindInEnv,

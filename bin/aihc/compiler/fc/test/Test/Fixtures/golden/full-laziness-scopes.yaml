@@ -100,7 +100,7 @@ expected: |-
     = Λ(a : sType). λ(x : tEqual a tNat) (y : tNat).
       let! cRefl ($co : tNat ~ a) = x;
       cHolder @a (λ(y{1} : a).
-        (cPair @tNat (vcount y) (y{1} ▷ sym ($co))) ▷ sym (tycon-co tPair (sym ($co))))
+        cPair @a ((vcount y) ▷ $co) y{1})
 
   pub val 1.vid :: ∀(a : sType). a → a
     = Λ(a : sType). λ(x : a).
