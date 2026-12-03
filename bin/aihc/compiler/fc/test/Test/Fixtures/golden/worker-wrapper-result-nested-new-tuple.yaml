@@ -63,11 +63,11 @@ expected: |-
     = λ(x : tInt).
       (λ(s : tState# tRealWorld).
         let! cI# (x{1} : tInt#) = x;
-        let! cTuple3# (component : tState# tRealWorld) (field : tInt) (field{1} : tInt) = v$wnext x{1} s;
-        cTuple2# @(cTupleRep (c[] tRuntimeRep)) @(cBoxedRep cLifted) @(tState# tRealWorld) @(tTuple2 tInt tInt) component (c(,) @tInt @tInt field field{1})) ▷ sym (axiom-co $ax$IO @(tTuple2 tInt tInt))
+        let! cTuple3# (component : tState# tRealWorld) (field : tInt) (field{1} : tInt#) = v$wnext x{1} s;
+        cTuple2# @(cTupleRep (c[] tRuntimeRep)) @(cBoxedRep cLifted) @(tState# tRealWorld) @(tTuple2 tInt tInt) component (c(,) @tInt @tInt field (cI# field{1}))) ▷ sym (axiom-co $ax$IO @(tTuple2 tInt tInt))
 
-  val 1.v$wnext :: FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep))))) (tState# tRealWorld) (tTuple3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep sLiftedRep (tState# tRealWorld) tInt tInt))
+  val 1.v$wnext :: FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep cIntRep (c[] tRuntimeRep))))) (tState# tRealWorld) (tTuple3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep cIntRep (tState# tRealWorld) tInt tInt#))
     = λ(x : tInt#) (s : tState# tRealWorld).
-      cTuple3# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @sLiftedRep @(tState# tRealWorld) @tInt @tInt s (cI# x) (cI# (prim +# x lit (1#cIntRep) :: tInt#))
+      cTuple3# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @cIntRep @(tState# tRealWorld) @tInt @tInt# s (cI# x) (prim +# x lit (1#cIntRep) :: tInt#)
 status: pass
-reason: The module uses only the unboxed pair. The worker of next must still return the fields of the pair in an unboxed triple of State#, Int and Int, and the program must import the triple.
+reason: The module uses only the unboxed pair. The worker of next must still return the fields of the pair in an unboxed triple of State#, Int and Int#, and the program must import the triple. The second field of the pair is built in each tail, so the worker returns its field too.
