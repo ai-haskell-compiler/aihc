@@ -530,7 +530,11 @@ lintForeignCall env call types arguments = do
   when (isJust (viewForAll env instantiated)) (Left (LintFailure ("foreign call has too few type arguments: " <> show (foreignCallName call))))
   -- The declared type gives the arity. A type argument can be a function
   -- type, and the call does not take the arguments of that function.
-  let arity = length (foreignArgumentTypes env (foreignTypeBody env (foreignCallType call)))
+  -- An export call takes only the exported value. Its type is the type of
+  -- that value to the same type, and that type can be a function type.
+  let arity
+        | isExportCall call = 1
+        | otherwise = length (foreignArgumentTypes env (foreignTypeBody env (foreignCallType call)))
   unless (length arguments == arity) (Left (LintFailure ("foreign call has " <> show (length arguments) <> " arguments for an arity of " <> show arity <> ": " <> show (foreignCallName call))))
   foldM applyValueArgument instantiated arguments
   where
@@ -876,3 +880,10 @@ representationOf env ty = do
 
 eitherToList :: Either LintError a -> [LintError]
 eitherToList = either pure (const [])
+
+-- | A foreign export is a call with the export target.
+isExportCall :: ForeignCall -> Bool
+isExportCall call =
+  case foreignCallConvention call of
+    CCall specification -> ccallTarget specification == CCallExport
+    _ -> False
