@@ -1,0 +1,88 @@
+extensions: []
+scope: module
+modules:
+- |
+  module Lib (Box(..), unbox, wrapBox) where
+  import GHC.Types (Bool(..))
+  data Box = Box Bool
+  unbox :: Box -> Bool
+  {-# NOINLINE unbox #-}
+  unbox x = case x of
+    Box b -> b
+  wrapBox :: Bool -> Box
+  {-# NOINLINE wrapBox #-}
+  wrapBox b = Box b
+- |
+  module Test where
+  import GHC.Types (Bool(..))
+  import Lib (unbox, wrapBox)
+  data Pair = Pair Bool
+  use :: Pair -> Bool
+  use p = unbox (case p of
+    Pair b -> wrapBox b)
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Lib
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tBox :: sType {
+    pub 1.cBox :: tBool → tBox
+  }
+
+  pub val 1.vunbox noinline :: tBox → tBool
+    = λ(x : tBox).
+      let! cBox (b : tBool) = x;
+      b
+
+  pub val 1.vwrapBox noinline :: tBool → tBox
+    = λ(x : tBool).
+      cBox x
+  scope 1 = "" Lib
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [1.cBox] 1.tBox :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    1.vunbox :: tBox → tBool;
+    1.vwrapBox :: tBool → tBox
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  import strict-parameters
+    1.vunbox [strict]
+
+  pub type 2.tPair :: sType {
+    pub 2.cPair :: tBool → tPair
+  }
+
+  pub val 2.vuse :: tPair → tBool
+    = λ(x : tPair).
+      let! cPair (b : tBool) = x;
+      vunbox (vwrapBox b)
+status: pass
+reason: The interface of Lib gives the strict parameter of unbox, a value that it does not offer. Test calls unbox, and no grafted value or rule names it. The graft still gives Test the fact, so the simplifier moves the case out of the argument that unbox evaluates.

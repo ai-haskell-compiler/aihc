@@ -68,6 +68,9 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
+  import strict-parameters
+    1.vpick [strict, lazy]
+
   pub val 2.vuse :: tBool → tBool
     = λ(x : tBool).
       vpick x cTrue

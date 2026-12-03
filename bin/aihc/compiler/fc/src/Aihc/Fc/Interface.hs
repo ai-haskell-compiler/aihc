@@ -399,7 +399,9 @@ data InterfaceIndex = InterfaceIndex
     indexOffered :: !(Map.Map Name Offer),
     -- | The rules of the interfaces, by the head of the left-hand side. A
     -- rule without a head does not come in.
-    indexRules :: !(Map.Map Name [IndexedRule])
+    indexRules :: !(Map.Map Name [IndexedRule]),
+    -- | The strict parameters of the values of the interfaces.
+    indexStrictParameters :: !(Map.Map Name [Bool])
   }
 
 data IndexedInterface = IndexedInterface
@@ -428,7 +430,8 @@ interfaceIndex primPackage interfaces =
   InterfaceIndex
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
       indexOffered = Map.unionsWith joinOffers [Map.fromList [(valName declaration, offer number declaration) | DeclVal declaration <- programDecls interface] | (number, interface) <- numbered],
-      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]]
+      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
+      indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces]
     }
   where
     numbered = zip [0 ..] interfaces
@@ -440,12 +443,23 @@ interfaceIndex primPackage interfaces =
 graftIndexed :: InterfaceIndex -> Program -> Grafted
 graftIndexed index program =
   Grafted
-    { graftedProgram = mergePrograms (program : map restrict touched),
+    { graftedProgram = withStrictParameters (mergePrograms (program : map restrict touched)),
       graftedExported = Set.filter exported wanted,
       graftedPrivate = Set.filter (not . exported) wanted
     }
   where
     own = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
+    -- The strict parameters of each value of another module that the
+    -- program or a grafted value names. An interface that gives the
+    -- program no declaration does not come in, and a value that the
+    -- program calls directly is not in the imports of a grafted value.
+    -- Thus the index gives these facts too.
+    withStrictParameters merged =
+      let named = foldMap declValueNames (programDecls merged)
+          declared = Set.fromList [valName declaration | DeclVal declaration <- programDecls merged]
+          strict = Map.withoutKeys (Map.restrictKeys (indexStrictParameters index) named) declared
+          imports = programImports merged
+       in merged {programImports = imports {importStrictParameters = Map.union (importStrictParameters imports) strict}}
     -- The program keeps its own declaration of a name that an interface
     -- also declares.
     offered name
