@@ -43,7 +43,7 @@ annotated:
     HSNil :: HSet '[]
     └─ type: ∀ elems. (elems ~ 'GHC.Types.[]) ⇒ HSet elems
     HSCons :: e -> HSet elems -> HSet (e ': elems)
-    └─ type: ∀ elems elems e. (elems ~ ('GHC.Types.: e elems)) ⇒ e → HSet elems → HSet elems
+    └─ type: ∀ elems e elems. (elems ~ ('GHC.Types.: e elems)) ⇒ e → HSet elems → HSet elems
   class HRemove els1 els2 (i :: N) | els1 i -> els2 where
   └─ class methods: hremove ∷ ∀ els1 els2 i proxy. (HRemove els1 els2 i) ⇒ proxy i → HSet els1 → HSet els2; fundeps: els1 i → els2
     hremove :: proxy i -> HSet els1 -> HSet els2
@@ -62,7 +62,7 @@ annotated:
     │       │      │ │       └─ type: HSet elsx → Box; type-args: elsx
     │       │      │ └─ type: HSet elems
     │       │      └─ type: e
-    │       └─ type: e → HSet elems → HSet ('GHC.Types.: e els); type-args: ': e els, elems, e; evidence: given ': e els ~ ': e elems
+    │       └─ type: e → HSet elems → HSet ('GHC.Types.: e els); type-args: ': e els, e, elems; evidence: given ': e els ~ ': e elems
     └─ dropAt ∷ HSet (': e els) → Box
 status: pass
 reason: a given equality from a GADT match makes the determiners of a wanted equal to those of a given for fundep improvement

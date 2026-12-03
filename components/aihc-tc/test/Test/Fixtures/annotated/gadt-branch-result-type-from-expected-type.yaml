@@ -10,22 +10,22 @@ annotated:
   data NS (f :: k -> Type) (xs :: [k]) where
        └─ type: (k → Type) → [k] → Type
     Z :: f x -> NS f (x ': xs)
-    └─ type: ∀ k f xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NS f xs
+    └─ type: ∀ k f xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NS f xs
     S :: NS f xs -> NS f (x ': xs)
-    └─ type: ∀ k f xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ NS f xs → NS f xs
+    └─ type: ∀ k f xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ NS f xs → NS f xs
   data NP (f :: k -> Type) (xs :: [k]) where
        └─ type: (k → Type) → [k] → Type
     Nil :: NP f '[]
     └─ type: ∀ k f xs. (xs ~ 'GHC.Types.[]) ⇒ NP f xs
     (:*) :: f x -> NP f xs -> NP f (x ': xs)
-    └─ type: ∀ k f xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NP f xs → NP f xs
+    └─ type: ∀ k f xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NP f xs → NP f xs
   infixr 5 :*
   data SList (xs :: [k]) where
        └─ type: [k] → Type
     SNil :: SList '[]
     └─ type: ∀ k xs. (xs ~ 'GHC.Types.[]) ⇒ SList xs
     SCons :: SList (x ': xs)
-    └─ type: ∀ k xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ SList xs
+    └─ type: ∀ k xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ SList xs
   newtype K (a :: Type) (b :: k) = K a
           └─ type: Type → k → Type └─ type: ∀ k a b. a → K a b
   unK :: K a b -> a
@@ -55,10 +55,10 @@ annotated:
   hd = Comp . (\ns -> case ns of Z fx -> Some fx; S _ -> None)
   │    │    │  ││     │          │ │     │        │ │    └─ type: Opt (f x); type-args: f x
   │    │    │  ││     │          │ │     │        │ └─ type: NS f xs
-  │    │    │  ││     │          │ │     │        └─ type: NS f xs → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, xs, x; evidence: given ': x xs ~ ': x xs
+  │    │    │  ││     │          │ │     │        └─ type: NS f xs → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, x, xs; evidence: given ': x xs ~ ': x xs
   │    │    │  ││     │          │ │     └─ type: f x → Opt (f x); type-args: f x
   │    │    │  ││     │          │ └─ type: f x
-  │    │    │  ││     │          └─ type: f x → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, xs, x; evidence: given ': x xs ~ ': x xs
+  │    │    │  ││     │          └─ type: f x → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, x, xs; evidence: given ': x xs ~ ': x xs
   │    │    │  ││     └─ type: Opt (f x)
   │    │    │  │└─ type: NS f ('GHC.Types.: x xs)
   │    │    │  └─ type: NS f ('GHC.Types.: x xs) → Opt (f x)
@@ -78,22 +78,22 @@ annotated:
     └─ type: SList xs; type-args: k0, xs; evidence: given xs ~ '[]
     SCons -> fn (Comp . (\ns -> case ns of Z fx -> Some fx; S _ -> None) . unK) :* tl
     │        │   │    │  ││     │          │ │     │        │ │    │     │ │    │  └─ type: NP (-.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f)) xs; type-args: -.-> (K (NS f (': x xs))) (:.: Opt f), xs
-    │        │   │    │  ││     │          │ │     │        │ │    │     │ │    └─ type: -.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f) x → NP (-.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f)) xs → NP (-.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f)) ('GHC.Types.: x xs); type-args: k0, -.-> (K (NS f (': x xs))) (:.: Opt f), ': x xs, xs, x; evidence: refl ': x xs
+    │        │   │    │  ││     │          │ │     │        │ │    │     │ │    └─ type: -.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f) x → NP (-.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f)) xs → NP (-.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f)) ('GHC.Types.: x xs); type-args: k0, -.-> (K (NS f (': x xs))) (:.: Opt f), ': x xs, x, xs; evidence: refl ': x xs
     │        │   │    │  ││     │          │ │     │        │ │    │     │ └─ type: K (NS f ('GHC.Types.: x xs)) x → NS f ('GHC.Types.: x xs); type-args: k0, NS f (': x xs), x
     │        │   │    │  ││     │          │ │     │        │ │    │     └─ type: (NS f ('GHC.Types.: x xs) → Opt (f x)) → (K (NS f ('GHC.Types.: x xs)) x → NS f ('GHC.Types.: x xs)) → K (NS f ('GHC.Types.: x xs)) x → Opt (f x); type-args: NS f (': x xs), Opt (f x), K (NS f (': x xs)) x
     │        │   │    │  ││     │          │ │     │        │ │    └─ type: Opt (f x); type-args: f x
     │        │   │    │  ││     │          │ │     │        │ └─ type: NS f xs
-    │        │   │    │  ││     │          │ │     │        └─ type: NS f xs → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, xs, x; evidence: given ': x xs ~ ': x xs
+    │        │   │    │  ││     │          │ │     │        └─ type: NS f xs → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, x, xs; evidence: given ': x xs ~ ': x xs
     │        │   │    │  ││     │          │ │     └─ type: f x → Opt (f x); type-args: f x
     │        │   │    │  ││     │          │ └─ type: f x
-    │        │   │    │  ││     │          └─ type: f x → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, xs, x; evidence: given ': x xs ~ ': x xs
+    │        │   │    │  ││     │          └─ type: f x → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, x, xs; evidence: given ': x xs ~ ': x xs
     │        │   │    │  ││     └─ type: Opt (f x)
     │        │   │    │  │└─ type: NS f ('GHC.Types.: x xs)
     │        │   │    │  └─ type: NS f ('GHC.Types.: x xs) → Opt (f x)
     │        │   │    └─ type: (Opt (f x) → :.: Opt f x) → (K (NS f ('GHC.Types.: x xs)) x → Opt (f x)) → K (NS f ('GHC.Types.: x xs)) x → :.: Opt f x; type-args: Opt (f x), :.: Opt f x, K (NS f (': x xs)) x
     │        │   └─ type: Opt (f x) → :.: Opt f x; type-args: Type, k0, Opt, f, x
     │        └─ type: (K (NS f ('GHC.Types.: x xs)) x → :.: Opt f x) → -.-> (K (NS f ('GHC.Types.: x xs))) (:.: Opt f) x; type-args: k0, K (NS f (': x xs)), x, :.: Opt f
-    └─ type: SList xs; type-args: k0, xs, xs, x; evidence: given xs ~ ': x xs
+    └─ type: SList xs; type-args: k0, xs, x, xs; evidence: given xs ~ ': x xs
 extensions: [DataKinds, PolyKinds, GADTs, TypeOperators, KindSignatures, RankNTypes, ScopedTypeVariables]
 modules:
 - |

@@ -10,9 +10,9 @@ annotated:
   data NS (f :: k -> Type) (xs :: [k]) where
        └─ type: (k → Type) → [k] → Type
     Z :: f x -> NS f (x ': xs)
-    └─ type: ∀ k f xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NS f xs
+    └─ type: ∀ k f xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NS f xs
     S :: NS f xs -> NS f (x ': xs)
-    └─ type: ∀ k f xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ NS f xs → NS f xs
+    └─ type: ∀ k f xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ NS f xs → NS f xs
   constOpt :: Opt () -> b -> Opt ()
   constOpt x _ = x
   │        │ └─ type: b

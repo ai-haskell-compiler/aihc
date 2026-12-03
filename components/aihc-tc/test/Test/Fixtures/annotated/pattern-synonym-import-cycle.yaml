@@ -46,7 +46,7 @@ annotated:
     data M e r where
          └─ type: k0 → [k0] → Type
       MYes :: E e r -> M e (e' ': r)
-      └─ type: ∀ k0 e r r e'. (r ~ ('GHC.Types.: e' r)) ⇒ E e r → M e r
+      └─ type: ∀ k0 e r e' r. (r ~ ('GHC.Types.: e' r)) ⇒ E e r → M e r
     match :: E e r -> M e r
     match = match
     │       └─ type: E e r → M e r; type-args: k0, e, r
@@ -54,7 +54,7 @@ annotated:
     pattern There :: () => (r' ~ (e' ': r)) => E e r -> E e r'
     pattern There e <- (match -> MYes e)
     │                   ││        │    └─ type: E e r
-    │                   ││        └─ type: E e r → M e r'; type-args: k0, e, r', r, e'; evidence: given r' ~ ': e' r
+    │                   ││        └─ type: E e r → M e r'; type-args: k0, e, r', e', r; evidence: given r' ~ ': e' r
     │                   └─ type: E e r'
     │                   └─ type: E e r' → M e r'; type-args: k0, e, r'
     └─ type: ∀ k0 r' e e' r. (r' ~ ('GHC.Types.: e' r)) ⇒ E e r → E e r'

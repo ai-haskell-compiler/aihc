@@ -25,14 +25,14 @@ annotated:
     Nil :: HList '[]
     └─ type: ∀ as. (as ~ 'GHC.Types.[]) ⇒ HList as
     (:>) :: a -> HList as -> HList (a ': as)
-    └─ type: ∀ as as a. (as ~ ('GHC.Types.: a as)) ⇒ a → HList as → HList as
+    └─ type: ∀ as a as. (as ~ ('GHC.Types.: a as)) ⇒ a → HList as → HList as
   data Lens s t a b where
        └─ type: Type → Type → Type → Type → Type
     Lens :: (s -> (c, a)) -> ((c, b) -> t) -> Lens s t a b
     └─ type: ∀ s t a b c. (s → (c, a)) → ((c, b) → t) → Lens s t a b
   headLens :: (as ~ (a ': rest), bs ~ (b ': rest)) => Lens (HList as) (HList bs) a b
   headLens = Lens (\(x :> xs) -> (xs, x)) (\(xs, x') -> x' :> xs)
-  │          │     │││ │  │      │         ││││   │         └─ type: b → HList rest → HList ('GHC.Types.: b rest); type-args: ': b rest, rest, b; evidence: refl ': b rest
+  │          │     │││ │  │      │         ││││   │         └─ type: b → HList rest → HList ('GHC.Types.: b rest); type-args: ': b rest, b, rest; evidence: refl ': b rest
   │          │     │││ │  │      │         ││││   └─ type: b
   │          │     │││ │  │      │         ││└─ type: HList rest
   │          │     │││ │  │      │         │└─ type: (HList rest, b)
@@ -40,7 +40,7 @@ annotated:
   │          │     │││ │  │      │         └─ type: (HList rest, b) → HList ('GHC.Types.: b rest)
   │          │     │││ │  │      └─ type: (HList as, a); type-args: HList as, a
   │          │     │││ │  └─ type: HList as
-  │          │     │││ └─ type: a → HList as → HList ('GHC.Types.: a rest); type-args: ': a rest, as, a; evidence: given ': a rest ~ ': a as
+  │          │     │││ └─ type: a → HList as → HList ('GHC.Types.: a rest); type-args: ': a rest, a, as; evidence: given ': a rest ~ ': a as
   │          │     ││└─ type: a
   │          │     │└─ type: HList ('GHC.Types.: a rest)
   │          │     └─ type: HList ('GHC.Types.: a rest) → (HList rest, a)
