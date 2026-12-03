@@ -59,6 +59,7 @@ import GHC.Prim
     acoshDouble#,
     acoshFloat#,
     and#,
+    andI#,
     asinDouble#,
     asinFloat#,
     asinhDouble#,
@@ -96,6 +97,7 @@ import GHC.Prim
     minusFloat#,
     negateDouble#,
     negateFloat#,
+    orI#,
     or#,
     plusFloat#,
     powerFloat#,
@@ -117,6 +119,7 @@ import GHC.Prim
     word64ToWord#,
     wordToWord32#,
     wordToWord64#,
+    (*#),
     (*##),
     (**##),
     (+#),
@@ -641,6 +644,74 @@ instance RealFrac Double where
   round value = fromInteger (roundFromTruncation truncateDouble value)
   ceiling value = fromInteger (ceilingFromTruncation truncateDouble value)
   floor value = fromInteger (floorFromTruncation truncateDouble value)
+
+-- | The conversions of a floating point value to an 'Int', as GHC.Float
+-- gives them. The general methods go through 'Integer': a fast path, a
+-- path through the mantissa and the exponent, and a path for a large
+-- integer. Each method is thus a case with three results. Rasterific
+-- calls twelve of them in a chain of strict lets, and the copies made the
+-- optimized program exponential in size. These functions give the result
+-- from one machine conversion, with no case. A value outside the 'Int'
+-- range gives an unspecified result, as in GHC.
+floorFloatInt :: Float -> Int
+floorFloatInt (F# value) =
+  let whole = float2Int# value
+   in I# (whole -# ltFloat# value (int2Float# whole))
+
+ceilingFloatInt :: Float -> Int
+ceilingFloatInt (F# value) =
+  let whole = float2Int# value
+   in I# (whole +# ltFloat# (int2Float# whole) value)
+
+truncateFloatInt :: Float -> Int
+truncateFloatInt (F# value) = I# (float2Int# value)
+
+-- | Round half to even. The fraction is exact, because the truncated
+-- value is a float. The step is one away from zero.
+roundFloatInt :: Float -> Int
+roundFloatInt (F# value) =
+  let whole = float2Int# value
+      fraction = fabsFloat# (minusFloat# value (int2Float# whole))
+      step = 1# -# (2# *# ltFloat# value (int2Float# 0#))
+      half = divideFloat# (int2Float# 1#) (int2Float# 2#)
+      away = orI# (gtFloat# fraction half) (andI# (eqFloat# fraction half) (andI# whole 1#))
+   in I# (whole +# (step *# away))
+
+floorDoubleInt :: Double -> Int
+floorDoubleInt (D# value) =
+  let whole = double2Int# value
+   in I# (whole -# (value <## int2Double# whole))
+
+ceilingDoubleInt :: Double -> Int
+ceilingDoubleInt (D# value) =
+  let whole = double2Int# value
+   in I# (whole +# (int2Double# whole <## value))
+
+truncateDoubleInt :: Double -> Int
+truncateDoubleInt (D# value) = I# (double2Int# value)
+
+-- | Round half to even. The fraction is exact, because the truncated
+-- value is a double. The step is one away from zero.
+roundDoubleInt :: Double -> Int
+roundDoubleInt (D# value) =
+  let whole = double2Int# value
+      fraction = fabsDouble# (value -## int2Double# whole)
+      step = 1# -# (2# *# (value <## 0.0##))
+      away = orI# (fraction >## 0.5##) (andI# (fraction ==## 0.5##) (andI# whole 1#))
+   in I# (whole +# (step *# away))
+
+{-# RULES
+"floor/Float->Int" floor = floorFloatInt
+"ceiling/Float->Int" ceiling = ceilingFloatInt
+"truncate/Float->Int" truncate = truncateFloatInt
+"round/Float->Int" round = roundFloatInt
+"floor/Double->Int" floor = floorDoubleInt
+"ceiling/Double->Int" ceiling = ceilingDoubleInt
+"truncate/Double->Int" truncate = truncateDoubleInt
+"round/Double->Int" round = roundDoubleInt
+"fromIntegral/Int->Float" fromIntegral = int2Float
+"fromIntegral/Int->Double" fromIntegral = int2Double
+  #-}
 
 -- | The atan2 of GHC.Float, for both floating point types.
 atan2Value :: (RealFloat a) => a -> a -> a
