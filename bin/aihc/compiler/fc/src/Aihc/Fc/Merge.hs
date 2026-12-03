@@ -29,11 +29,11 @@ mergePrograms programs =
         { importConRepresentations = notDeclared (Map.unions (map (importConRepresentations . programImports) programs)),
           importConStrictFields = notDeclared (Map.unions (map (importConStrictFields . programImports) programs)),
           importDataCons = notDeclared (Map.unions (map (importDataCons . programImports) programs)),
-          importDemands = notDeclared (Map.unions (map (importDemands . programImports) programs)),
           importHeaders = notDeclared (Map.unions (map (importHeaders . programImports) programs)),
           importSynonyms = notDeclared (Map.unions (map (importSynonyms . programImports) programs)),
           importAxioms = notDeclared (Map.unions (map (importAxioms . programImports) programs)),
-          importBinders = Map.unions (map (importBinders . programImports) programs)
+          importBinders = Map.unions (map (importBinders . programImports) programs),
+          importStrictParameters = notDeclared (Map.unions (map (importStrictParameters . programImports) programs))
         }
 
 -- | The top-level names a declaration binds.

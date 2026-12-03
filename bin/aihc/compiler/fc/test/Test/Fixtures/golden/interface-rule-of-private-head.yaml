@@ -74,11 +74,14 @@ expected: |-
     3.cFalse :: tBool;
     3.cLifted :: tLevity;
     1.vfast :: tBool → tBool;
-    demand [1] 1.vinner :: tBool → tBool
+    1.vinner :: tBool → tBool
 
   import synonyms
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
+
+  import strict-parameters
+    1.vinner [strict]
 
   pub val 2.vresult :: tBool
     = vfast cFalse

@@ -107,7 +107,8 @@ importGroup = do
       keyword "synonyms" *> importEntries importedSynonym,
       keyword "axioms" *> importEntries importedAxiom,
       keyword "type-binders" *> importEntries (importedBinder SortTypeVariable),
-      keyword "value-binders" *> importEntries (importedBinder SortValue)
+      keyword "value-binders" *> importEntries (importedBinder SortValue),
+      keyword "strict-parameters" *> importEntries importedStrictParameters
     ]
 
 importEntries :: Parser entry -> Parser [entry]
@@ -115,7 +116,6 @@ importEntries entry = entry `MP.sepBy1` symbol ";"
 
 importedHeader :: Parser (Imports -> Imports)
 importedHeader = do
-  demands <- MP.option [] (keyword "demand" *> brackets (int `MP.sepBy` symbol ","))
   dataCons <- MP.optional (keyword "constructors" *> brackets (topName SortDataConstructor `MP.sepBy` symbol ","))
   strictFields <- constructorStrictFields
   representation <- constructorRepresentation
@@ -127,10 +127,15 @@ importedHeader = do
           { importHeaders = Map.insert name ty (importHeaders imports),
             importConRepresentations = if representation == HeapConstructor then importConRepresentations imports else Map.insert name representation (importConRepresentations imports),
             importConStrictFields = if null strictFields then importConStrictFields imports else Map.insert name strictFields (importConStrictFields imports),
-            importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons,
-            importDemands = if null demands then importDemands imports else Map.insert name (map (/= 0) demands) (importDemands imports)
+            importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
           }
     )
+
+importedStrictParameters :: Parser (Imports -> Imports)
+importedStrictParameters = do
+  name <- topName SortValue
+  parameters <- brackets (((True <$ keyword "strict") MP.<|> (False <$ keyword "lazy")) `MP.sepBy` symbol ",")
+  pure (\imports -> imports {importStrictParameters = Map.insert name parameters (importStrictParameters imports)})
 
 importedSynonym :: Parser (Imports -> Imports)
 importedSynonym = do

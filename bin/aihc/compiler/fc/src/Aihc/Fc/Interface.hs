@@ -49,7 +49,7 @@ module Aihc.Fc.Interface
   )
 where
 
-import Aihc.Fc.Demand (interfaceDemands, topLevelSignatures)
+import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
 import Aihc.Fc.Imports (exprReferences, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
@@ -120,21 +120,27 @@ defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit
 --
 -- A rule is offered when every value it names is public in this module.
 -- The consumer calls those values, and it needs no body to fire the rule.
+--
+-- The interface also gives the strict parameters of each public value that
+-- it does not offer. A consumer that calls such a value then evaluates a
+-- strict argument before the call, and does not build a thunk of it. The
+-- callers of a balance function of @containers@ are an example: each step
+-- of an insert gives it the result of the next step.
 moduleInterface :: PackageId -> InterfacePolicy -> Program -> Program
-moduleInterface primPackage policy program = withDemands (restrictProgram primPackage keep program)
+moduleInterface primPackage policy program = withStrictParameters (restrictProgram primPackage keep program)
   where
+    withStrictParameters interface =
+      let imports = programImports interface
+       in interface {programImports = imports {importStrictParameters = Map.union strictParameters (importStrictParameters imports)}}
+    strictParameters =
+      Map.fromList
+        [ (name, map isStrict demands)
+        | (name, Signature demands) <- Map.toList (topLevelSignatures env (programDecls program)),
+          Set.member name public,
+          Set.notMember name selected,
+          any isStrict demands
+        ]
     env = typeEnvFromProgram primPackage program
-    -- Whether each public value evaluates each parameter. A consumer that
-    -- calls the value can then evaluate such an argument before the call,
-    -- and a rule of the consumer sees through the evaluation. The
-    -- interface gives the flags of every public value, also of a value
-    -- whose body it does not offer.
-    demands =
-      Map.mapMaybe
-        interfaceDemands
-        (Map.restrictKeys (topLevelSignatures env (programDecls program)) public)
-    withDemands interface =
-      interface {programImports = (programImports interface) {importDemands = Map.union demands (importDemands (programImports interface))}}
     values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program]
     public = Map.keysSet (Map.filter ((== Pub) . valVis) values)
     privateConstructors = Set.fromList [conName constructor | DeclType declaration <- programDecls program, constructor <- typeCons declaration, conVis constructor == Private]
@@ -394,8 +400,8 @@ data InterfaceIndex = InterfaceIndex
     -- | The rules of the interfaces, by the head of the left-hand side. A
     -- rule without a head does not come in.
     indexRules :: !(Map.Map Name [IndexedRule]),
-    -- | Whether each value of the interfaces evaluates each parameter.
-    indexDemands :: !(Map.Map Name [Bool])
+    -- | The strict parameters of the values of the interfaces.
+    indexStrictParameters :: !(Map.Map Name [Bool])
   }
 
 data IndexedInterface = IndexedInterface
@@ -425,7 +431,7 @@ interfaceIndex primPackage interfaces =
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
       indexOffered = Map.unionsWith joinOffers [Map.fromList [(valName declaration, offer number declaration) | DeclVal declaration <- programDecls interface] | (number, interface) <- numbered],
       indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
-      indexDemands = Map.unions [importDemands (programImports interface) | interface <- interfaces]
+      indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces]
     }
   where
     numbered = zip [0 ..] interfaces
@@ -437,21 +443,23 @@ interfaceIndex primPackage interfaces =
 graftIndexed :: InterfaceIndex -> Program -> Grafted
 graftIndexed index program =
   Grafted
-    { graftedProgram = withDemands (mergePrograms (program : map restrict touched)),
+    { graftedProgram = withStrictParameters (mergePrograms (program : map restrict touched)),
       graftedExported = Set.filter exported wanted,
       graftedPrivate = Set.filter (not . exported) wanted
     }
   where
     own = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
-    -- The demands of each value of another module that the program or a
-    -- grafted value names. A value whose body comes in gets its signature
-    -- from the body.
-    withDemands merged =
+    -- The strict parameters of each value of another module that the
+    -- program or a grafted value names. An interface that gives the
+    -- program no declaration does not come in, and a value that the
+    -- program calls directly is not in the imports of a grafted value.
+    -- Thus the index gives these facts too.
+    withStrictParameters merged =
       let named = foldMap declValueNames (programDecls merged)
           declared = Set.fromList [valName declaration | DeclVal declaration <- programDecls merged]
-          demands = Map.withoutKeys (Map.restrictKeys (indexDemands index) named) declared
+          strict = Map.withoutKeys (Map.restrictKeys (indexStrictParameters index) named) declared
           imports = programImports merged
-       in merged {programImports = imports {importDemands = Map.union (importDemands imports) demands}}
+       in merged {programImports = imports {importStrictParameters = Map.union (importStrictParameters imports) strict}}
     -- The program keeps its own declaration of a name that an interface
     -- also declares.
     offered name

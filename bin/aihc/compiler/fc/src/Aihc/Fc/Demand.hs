@@ -89,7 +89,6 @@ module Aihc.Fc.Demand
     Signature (..),
     Signatures,
     topLevelSignatures,
-    interfaceDemands,
     functionSignature,
     recursiveSignatures,
     productConstructor,
@@ -184,8 +183,7 @@ demandProgram primPackage rewrites program =
       env = (analysisEnv types signatures) {envRewrites = rewrites, envAnalysisOnly = False, envMentions = Just (localMentions (programDecls program))}
       supply = maxLocalUnique program + 1
       (decls, final) = runState (traverse (rewriteDecl env) (programDecls program)) (DemandState supply 0 0)
-      declared = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
-      strictValues = length [() | signature <- Map.elems (Map.restrictKeys signatures declared), any isStrict (signatureDemands signature)]
+      strictValues = length [() | signature <- Map.elems signatures, any isStrict (signatureDemands signature)]
       report = DemandReport strictValues (dsStrictLets final) (dsStrictArguments final)
    in -- A pass that rewrites nothing leaves each body as it is, so it does
       -- not tidy the program again.
@@ -264,9 +262,13 @@ extendTypes env binders =
 
 -- | The signature of every top-level value, in dependency order, so that
 -- a value sees the signatures of the values it calls.
+--
+-- The signatures start with those of the imported values that the
+-- environment knows. See 'importStrictParameters'.
 topLevelSignatures :: TypeEnv -> [Decl] -> Signatures
-topLevelSignatures types decls = List.foldl' addComponent (importedSignatures types) (stronglyConnComp graph)
+topLevelSignatures types decls = List.foldl' addComponent imported (stronglyConnComp graph)
   where
+    imported = Map.map (Signature . map (\strict -> if strict then Strict else Lazy)) (teStrictParameters types)
     declarations = [declaration | DeclVal declaration <- decls]
     names = Set.fromList (map valName declarations)
     graph =
@@ -279,18 +281,6 @@ topLevelSignatures types decls = List.foldl' addComponent (importedSignatures ty
           Map.insert (valName declaration) (lambdaSignature (analysisEnv types current) (valBody declaration)) current
         CyclicSCC members ->
           fixSignatures (analysisEnv types current) [(valName declaration, valBody declaration) | declaration <- members]
-
--- | The signatures of the imported values. The interface of the module
--- that declares a value gives whether the value evaluates each parameter.
-importedSignatures :: TypeEnv -> Signatures
-importedSignatures types = Map.map (Signature . map (\strict -> if strict then Strict else Lazy)) (teDemands types)
-
--- | Whether a value evaluates each of its parameters, as an interface
--- gives it. A value that evaluates no parameter has no entry.
-interfaceDemands :: Signature -> Maybe [Bool]
-interfaceDemands (Signature demands)
-  | any isStrict demands = Just (map isStrict demands)
-  | otherwise = Nothing
 
 -- | The signature of a local function, with the signatures in scope.
 functionSignature :: TypeEnv -> Signatures -> Expr -> Signature

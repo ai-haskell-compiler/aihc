@@ -35,7 +35,7 @@ where
 import Aihc.Native.MachO (writeArm64MachO)
 import Aihc.Native.Object
 import Control.Monad.ST (ST)
-import Data.Bits (complement, popCount, shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (complement, countTrailingZeros, popCount, shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -729,15 +729,22 @@ logicalImmediate :: Int -> Integer -> Maybe Word32
 logicalImmediate width value
   | bits == 0 || bits == widthMask = Nothing
   | otherwise =
-      case [rotation | rotation <- [0 .. size - 1], rotateRight run rotation == element] of
-        rotation : _ ->
+      if rotateRight run rotation == element
+        then
           Just
             ( (if size == 64 then 0x00400000 else 0)
                 .|. fromIntegral rotation `shiftL` 16
                 .|. (sizeField .|. fromIntegral (ones - 1)) `shiftL` 10
             )
-        [] -> Nothing
+        else Nothing
   where
+    -- The run of ones starts at a one whose lower neighbour, in the
+    -- rotation of the element, is a zero. A rotation right by @r@ moves
+    -- the start of @run@ from bit 0 to bit @size - r@. The test above
+    -- rejects an element that is not one rotated run.
+    rotation = (size - countTrailingZeros starts) `mod` size
+    starts = element .&. complement (rotateLeftOne element)
+    rotateLeftOne word = ((word `shiftL` 1) .|. (word `shiftR` (size - 1))) .&. elementMask
     widthMask = ones64 width
     bits = fromIntegral value .&. widthMask :: Word64
     size = elementSize width

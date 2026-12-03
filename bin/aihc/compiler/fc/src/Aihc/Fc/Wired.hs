@@ -3,6 +3,7 @@
 -- | Wired GHC.Types names for System FC.
 module Aihc.Fc.Wired
   ( wiredGhcTypes,
+    isWiredGhcTypes,
     typeSynonym,
     typeConstructor,
     functionArrowConstructor,
@@ -39,6 +40,16 @@ equalityRep package =
 wiredGhcTypes :: PackageId -> Text -> Sort -> Name
 wiredGhcTypes package name sort =
   Name name sort (OriginTop package ghcTypesModule)
+
+-- | Whether a name is 'wiredGhcTypes' of the package, the text and the
+-- sort. The test makes no name, and the text decides most tests.
+isWiredGhcTypes :: PackageId -> Text -> Sort -> Name -> Bool
+isWiredGhcTypes package text sort name =
+  nameText name == text
+    && nameSort name == sort
+    && case nameOrigin name of
+      OriginTop namePackage moduleName' -> namePackage == package && moduleName' == ghcTypesModule
+      OriginLocal {} -> False
 
 typeSynonym :: PackageId -> Type
 typeSynonym package =

@@ -248,7 +248,7 @@ encodeImports imports =
         encodeMap (pure . encodeConRepresentation) (importConRepresentations imports),
         encodeMap (pure . encodeInts) (importConStrictFields imports),
         encodeMap (encodeList encodeName) (importDataCons imports),
-        encodeMap (pure . encodeInts . map fromEnum) (importDemands imports)
+        encodeMap (pure . encodeInts . map fromEnum) (importStrictParameters imports)
       ]
 
 -- | A map keyed by names, in the order of its keys. The decoder rebuilds

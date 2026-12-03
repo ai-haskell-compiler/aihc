@@ -169,7 +169,7 @@ importsForNames available names =
       importConRepresentations = Map.restrictKeys (teConRepresentations available) names,
       importConStrictFields = Map.restrictKeys (teConStrictFields available) names,
       importDataCons = Map.restrictKeys (teDataCons available) names,
-      importDemands = Map.restrictKeys (teDemands available) names
+      importStrictParameters = Map.restrictKeys (teStrictParameters available) names
     }
 
 mergeImports :: Imports -> Imports -> Imports
@@ -182,7 +182,7 @@ mergeImports preferred fallback =
       importConRepresentations = Map.union (importConRepresentations preferred) (importConRepresentations fallback),
       importConStrictFields = Map.union (importConStrictFields preferred) (importConStrictFields fallback),
       importDataCons = Map.union (importDataCons preferred) (importDataCons fallback),
-      importDemands = Map.union (importDemands preferred) (importDemands fallback)
+      importStrictParameters = Map.union (importStrictParameters preferred) (importStrictParameters fallback)
     }
 
 -- | Return one entry for each import declaration that has no use.
@@ -511,5 +511,5 @@ pruneImports program = program {programImports = imports'}
           importConRepresentations = Map.restrictKeys (importConRepresentations imports) used,
           importConStrictFields = Map.restrictKeys (importConStrictFields imports) used,
           importDataCons = Map.restrictKeys (importDataCons imports) used,
-          importDemands = Map.restrictKeys (importDemands imports) used
+          importStrictParameters = Map.restrictKeys (importStrictParameters imports) used
         }

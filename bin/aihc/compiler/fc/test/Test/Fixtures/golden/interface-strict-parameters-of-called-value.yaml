@@ -12,9 +12,6 @@ modules:
   wrapBox :: Bool -> Box
   {-# NOINLINE wrapBox #-}
   wrapBox b = Box b
-  {-# RULES
-  "unbox/wrapBox" forall b. unbox (wrapBox b) = b
-    #-}
 - |
   module Test where
   import GHC.Types (Bool(..))
@@ -55,11 +52,6 @@ expected: |-
   pub val 1.vwrapBox noinline :: tBool → tBox
     = λ(x : tBool).
       cBox x
-
-  rule "unbox/wrapBox" λ(b : tBool).
-    vunbox (vwrapBox b)
-   = b
-   :: tBool
   scope 1 = "" Lib
   scope 2 = "" Test
   scope 3 = "aihc-prim" GHC.Types
@@ -74,12 +66,15 @@ expected: |-
     3.sType :: sType;
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cLifted :: tLevity;
-    demand [1] 1.vunbox :: tBox → tBool;
+    1.vunbox :: tBox → tBool;
     1.vwrapBox :: tBool → tBox
 
   import synonyms
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
+
+  import strict-parameters
+    1.vunbox [strict]
 
   pub type 2.tPair :: sType {
     pub 2.cPair :: tBool → tPair
@@ -88,11 +83,6 @@ expected: |-
   pub val 2.vuse :: tPair → tBool
     = λ(x : tPair).
       let! cPair (b : tBool) = x;
-      b
-
-  rule "unbox/wrapBox" λ(b : tBool).
-    vunbox (vwrapBox b)
-   = b
-   :: tBool
+      vunbox (vwrapBox b)
 status: pass
-reason: The interface of Lib gives that unbox evaluates its parameter. Thus the simplifier of Test moves the case out of the argument, and the rule of unbox fires on the call that is left. Without the demand the argument stays under the case, and the rule does not match.
+reason: The interface of Lib gives the strict parameter of unbox, a value that it does not offer. Test calls unbox, and no grafted value or rule names it. The graft still gives Test the fact, so the simplifier moves the case out of the argument that unbox evaluates.

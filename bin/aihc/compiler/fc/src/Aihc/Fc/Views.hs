@@ -15,6 +15,8 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Tc.Types (Unique (..))
+import Data.Foldable (toList)
+import Data.List qualified as List
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -97,65 +99,70 @@ exprMentionsAny names = if Set.null names then const False else go
 -- | The largest local unique of the program.
 -- Compute the maximum directly. No set of names is necessary.
 maxLocalUnique :: Program -> Int
-maxLocalUnique = largest declaration . programDecls
+maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
   where
-    largest f = foldl' (\result value -> max result (f value)) 0
-    nameUnique name = case nameOrigin name of
-      OriginLocal (Unique unique) -> max 0 unique
-      OriginTop {} -> 0
-    declaration decl = case decl of
-      DeclVal value -> max (ty True (valType value)) (expression (valBody value))
-      DeclRule rule -> maximum [largest (binder True) (ruleTypeBinders rule <> ruleBinders rule), ty True (ruleType rule), expression (ruleLhs rule), expression (ruleRhs rule)]
-      DeclType value -> maximum [largest (binder False) (typeBinders value), ty False (typeResult value), largest (ty True . conType) (typeCons value)]
-      DeclSynonym value -> maximum [largest (binder False) (synBinders value), ty False (synResult value), ty True (synBody value)]
-      DeclAxiom value -> maximum [largest (binder False) (axiomBinders value), ty False (axiomLeft value), ty False (axiomRight value)]
-    binder includeTypes value = max (nameUnique (binderName value)) (ty includeTypes (binderType value))
+    -- Each step takes the largest unique so far and gives the new largest
+    -- one, so the walk makes no list and no box.
+    many :: (Int -> a -> Int) -> Int -> [a] -> Int
+    many f = List.foldl' f
+    nameUnique !acc name = case nameOrigin name of
+      OriginLocal (Unique unique) -> max acc unique
+      OriginTop {} -> acc
+    declaration !acc decl = case decl of
+      DeclVal value -> expression (ty True acc (valType value)) (valBody value)
+      DeclRule rule -> expression (expression (ty True (many (binder True) acc (ruleTypeBinders rule <> ruleBinders rule)) (ruleType rule)) (ruleLhs rule)) (ruleRhs rule)
+      DeclType value -> many (\current con -> ty True current (conType con)) (ty False (many (binder False) acc (typeBinders value)) (typeResult value)) (typeCons value)
+      DeclSynonym value -> ty True (ty False (many (binder False) acc (synBinders value)) (synResult value)) (synBody value)
+      DeclAxiom value -> ty False (ty False (many (binder False) acc (axiomBinders value)) (axiomLeft value)) (axiomRight value)
+    binder includeTypes !acc value = ty includeTypes (nameUnique acc (binderName value)) (binderType value)
     -- Keep the same type-binder scope as the reference and binder walks.
-    ty includeBinders value = case value of
-      TyVar name -> nameUnique name
-      TyCon name -> nameUnique name
-      TyLit name _ -> nameUnique name
-      TyApp function argument -> max (ty includeBinders function) (ty includeBinders argument)
-      TyFun r1 r2 argument result -> largest (ty includeBinders) [r1, r2, argument, result]
-      TyForAll bound body -> maximum [if includeBinders then nameUnique (binderName bound) else 0, ty includeBinders (binderType bound), ty includeBinders body]
-      TyEq left right -> max (ty includeBinders left) (ty includeBinders right)
-    expression expr = case expr of
-      ExVar name -> nameUnique name
-      ExLit value resultType -> max (literal value) (ty True resultType)
-      ExCoercion proof -> coercion proof
-      ExApp function argument -> max (expression function) (expression argument)
-      ExTyApp function argument -> max (expression function) (ty True argument)
-      ExLam bound body -> max (binder True bound) (expression body)
-      ExTyLam bound body -> max (binder True bound) (expression body)
-      ExLet bound body -> max (binding bound) (expression body)
-      ExRec binds body -> max (largest binding binds) (expression body)
-      ExAbsurd scrutinee resultType -> max (expression scrutinee) (ty True resultType)
-      ExCase scrutinee bound alternatives -> maximum [expression scrutinee, largest (binder True) bound, largest alternative alternatives]
-      ExCast body proof -> max (expression body) (coercion proof)
-      ExForeignCall call types arguments -> maximum [ty True (foreignCallType call), largest dependency (foreignCallDependencies call), largest (ty True) types, largest expression arguments]
-    binding value = max (binder True (bindBinder value)) (expression (bindRhs value))
-    alternative value = maximum [patternUnique (altCon value), largest (binder True) (altTypeBinders value <> altBinders value), expression (altRhs value)]
-    patternUnique con = case con of
-      AltData name -> nameUnique name
-      AltLit value -> literal value
-      AltDefault -> 0
-    literal value = case value of
-      LitInt representation _ -> ty False representation
-      LitChar representation _ -> ty False representation
-      LitAddr representation _ -> ty False representation
-    dependency value = case value of
-      ForeignAxiom name -> nameUnique name
-      ForeignConstructor name -> nameUnique name
-    coercion proof = case proof of
-      CoVar name -> nameUnique name
-      CoRefl value -> ty False value
-      CoSym inner -> coercion inner
-      CoTrans left right -> max (coercion left) (coercion right)
-      CoApp function argument -> max (coercion function) (coercion argument)
-      CoFun domain range -> max (coercion domain) (coercion range)
-      CoForAll bound body -> max (ty False (binderType bound)) (coercion body)
-      CoNth _ inner -> coercion inner
-      CoLeft inner -> coercion inner
-      CoRight inner -> coercion inner
-      CoTyConApp name arguments -> max (nameUnique name) (largest coercion arguments)
-      CoAxiom name arguments -> max (nameUnique name) (largest (ty False) arguments)
+    ty includeBinders !acc value = case value of
+      TyVar name -> nameUnique acc name
+      TyCon name -> nameUnique acc name
+      TyLit name _ -> nameUnique acc name
+      TyApp function argument -> ty includeBinders (ty includeBinders acc function) argument
+      TyFun r1 r2 argument result -> many (ty includeBinders) acc [r1, r2, argument, result]
+      TyForAll bound body ->
+        let withBinder = if includeBinders then nameUnique acc (binderName bound) else acc
+         in ty includeBinders (ty includeBinders withBinder (binderType bound)) body
+      TyEq left right -> ty includeBinders (ty includeBinders acc left) right
+    expression !acc expr = case expr of
+      ExVar name -> nameUnique acc name
+      ExLit value resultType -> ty True (literal acc value) resultType
+      ExCoercion proof -> coercion acc proof
+      ExApp function argument -> expression (expression acc function) argument
+      ExTyApp function argument -> ty True (expression acc function) argument
+      ExLam bound body -> expression (binder True acc bound) body
+      ExTyLam bound body -> expression (binder True acc bound) body
+      ExLet bound body -> expression (binding acc bound) body
+      ExRec binds body -> expression (many binding acc binds) body
+      ExAbsurd scrutinee resultType -> ty True (expression acc scrutinee) resultType
+      ExCase scrutinee bound alternatives -> many alternative (maybe id (flip (binder True)) bound (expression acc scrutinee)) (toList alternatives)
+      ExCast body proof -> coercion (expression acc body) proof
+      ExForeignCall call types arguments -> many expression (many (ty True) (many dependency (ty True acc (foreignCallType call)) (foreignCallDependencies call)) types) arguments
+    binding !acc value = expression (binder True acc (bindBinder value)) (bindRhs value)
+    alternative !acc value = expression (many (binder True) (patternUnique acc (altCon value)) (altTypeBinders value <> altBinders value)) (altRhs value)
+    patternUnique !acc con = case con of
+      AltData name -> nameUnique acc name
+      AltLit value -> literal acc value
+      AltDefault -> acc
+    literal !acc value = case value of
+      LitInt representation _ -> ty False acc representation
+      LitChar representation _ -> ty False acc representation
+      LitAddr representation _ -> ty False acc representation
+    dependency !acc value = case value of
+      ForeignAxiom name -> nameUnique acc name
+      ForeignConstructor name -> nameUnique acc name
+    coercion !acc proof = case proof of
+      CoVar name -> nameUnique acc name
+      CoRefl value -> ty False acc value
+      CoSym inner -> coercion acc inner
+      CoTrans left right -> coercion (coercion acc left) right
+      CoApp function argument -> coercion (coercion acc function) argument
+      CoFun domain range -> coercion (coercion acc domain) range
+      CoForAll bound body -> coercion (ty False acc (binderType bound)) body
+      CoNth _ inner -> coercion acc inner
+      CoLeft inner -> coercion acc inner
+      CoRight inner -> coercion acc inner
+      CoTyConApp name arguments -> many coercion (nameUnique acc name) arguments
+      CoAxiom name arguments -> many (ty False) (nameUnique acc name) arguments

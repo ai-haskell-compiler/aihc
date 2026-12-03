@@ -1631,30 +1631,26 @@ maxLocalUnique program = maximum (0 : concatMap (mapMaybe localUniqueOf . declNa
         _ -> []
 
 exprNames :: Expr -> Set Name
-exprNames = go
+exprNames expr0 = go Set.empty expr0
   where
-    go expr =
+    -- The walk adds each name to one set, and makes no set for each node.
+    go :: Set Name -> Expr -> Set Name
+    go !names expr =
       case expr of
-        ExVar name -> Set.singleton name
-        ExLit {} -> Set.empty
-        ExCoercion {} -> Set.empty
-        ExApp function argument -> go function <> go argument
-        ExTyApp function _ -> go function
-        ExLam binder body -> Set.insert (binderName binder) (go body)
-        ExTyLam binder body -> Set.insert (binderName binder) (go body)
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExLet bind body -> Set.insert (binderName (bindBinder bind)) (go (bindRhs bind) <> go body)
+        ExVar name -> Set.insert name names
+        ExLit {} -> names
+        ExCoercion {} -> names
+        ExApp function argument -> go (go names function) argument
+        ExTyApp function _ -> go names function
+        ExLam binder body -> go (Set.insert (binderName binder) names) body
+        ExTyLam binder body -> go (Set.insert (binderName binder) names) body
+        ExAbsurd scrutinee _ -> go names scrutinee
+        ExCast body _ -> go names body
+        ExLet bind body -> go (go (Set.insert (binderName (bindBinder bind)) names) (bindRhs bind)) body
         ExRec binds body ->
-          Set.fromList (map (binderName . bindBinder) binds)
-            <> foldMap (go . bindRhs) binds
-            <> go body
+          go (List.foldl' (\current bind -> go (Set.insert (binderName (bindBinder bind)) current) (bindRhs bind)) names binds) body
         ExCase scrutinee binder (NE.toList -> alternatives) ->
-          foldMap (Set.singleton . binderName) binder
-            <> go scrutinee
-            <> foldMap alternativeNames alternatives
-        ExForeignCall _ _ arguments -> foldMap go arguments
-    alternativeNames alternative =
-      Set.fromList (map binderName (altTypeBinders alternative))
-        <> Set.fromList (map binderName (altBinders alternative))
-        <> go (altRhs alternative)
+          List.foldl' alternativeNames (go (maybe names (\named -> Set.insert (binderName named) names) binder) scrutinee) alternatives
+        ExForeignCall _ _ arguments -> List.foldl' go names arguments
+    alternativeNames names alternative =
+      go (List.foldl' (\current named -> Set.insert (binderName named) current) names (altTypeBinders alternative <> altBinders alternative)) (altRhs alternative)

@@ -215,11 +215,8 @@ genImports = do
   binders <- genMap genLocalName genType
   strictFields <- Map.fromList <$> (traverse (\name -> (,) name <$> genStrictFields) =<< Gen.subsequence (Map.keys headers))
   dataCons <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 0 3) (dataNameTop . ("ImportedC" <>) <$> genSuffix)) =<< Gen.subsequence [name | name <- Map.keys headers, nameSort name == SortTypeConstructor])
-  -- The text format gives the demands of a value with its header, and it
-  -- writes no empty list. Thus each list is not empty, and only a header
-  -- has one.
-  demands <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 1 4) Gen.bool) =<< Gen.subsequence (Map.keys headers))
-  pure (Imports headers synonyms axioms binders mempty (Map.filter (not . null) strictFields) dataCons demands)
+  strictParameters <- genMap (valueNameTop . ("strictV" <>) <$> genSuffix) (Gen.list (Range.linear 0 4) Gen.bool)
+  pure (Imports headers synonyms axioms binders mempty (Map.filter (not . null) strictFields) dataCons strictParameters)
   where
     genMap makeName makeValue = Map.fromList <$> Gen.list (Range.linear 0 5) ((,) <$> makeName <*> makeValue)
     genHeaderName = do

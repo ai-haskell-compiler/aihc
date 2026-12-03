@@ -62,11 +62,14 @@ expected: |-
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cLifted :: tLevity;
     3.cTrue :: tBool;
-    demand [1, 0] 1.vpick :: tBool → tBool → tBool
+    1.vpick :: tBool → tBool → tBool
 
   import synonyms
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
+
+  import strict-parameters
+    1.vpick [strict, lazy]
 
   pub val 2.vuse :: tBool → tBool
     = λ(x : tBool).

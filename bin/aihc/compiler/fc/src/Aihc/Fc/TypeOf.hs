@@ -73,13 +73,13 @@ data TypeEnv = TypeEnv
     teConRepresentations :: Map Name ConRepresentation,
     -- | The strict fields of each constructor that has one.
     teConStrictFields :: Map Name [Int],
+    -- | The strict value parameters of each imported value that has one.
+    -- See 'importStrictParameters'.
+    teStrictParameters :: Map Name [Bool],
     -- | Every constructor of each data type that has one. A primitive
     -- type has no constructor, so a type with none is not recorded, and
     -- its constructors are not known.
     teDataCons :: Map Name [Name],
-    -- | Whether each imported value evaluates each parameter. See
-    -- 'importDemands'.
-    teDemands :: Map Name [Bool],
     -- | The term binders in scope that hold a value in weak-head normal
     -- form. Only the lint fills this set.
     teEvaluated :: Set.Set Name
@@ -97,8 +97,8 @@ emptyTypeEnv primPackage =
       teBinders = Map.empty,
       teConRepresentations = Map.empty,
       teConStrictFields = Map.empty,
+      teStrictParameters = Map.empty,
       teDataCons = Map.empty,
-      teDemands = Map.empty,
       teEvaluated = Set.empty
     }
 
@@ -113,8 +113,8 @@ unionTypeEnv left right =
       teBinders = teBinders left `Map.union` teBinders right,
       teConRepresentations = teConRepresentations left `Map.union` teConRepresentations right,
       teConStrictFields = teConStrictFields left `Map.union` teConStrictFields right,
+      teStrictParameters = teStrictParameters left `Map.union` teStrictParameters right,
       teDataCons = teDataCons left `Map.union` teDataCons right,
-      teDemands = teDemands left `Map.union` teDemands right,
       teEvaluated = teEvaluated left `Set.union` teEvaluated right
     }
 
@@ -163,8 +163,8 @@ addImports env imports =
       teBinders = importBinders imports `Map.union` teBinders env,
       teConRepresentations = importConRepresentations imports `Map.union` teConRepresentations env,
       teConStrictFields = importConStrictFields imports `Map.union` teConStrictFields env,
-      teDataCons = importDataCons imports `Map.union` teDataCons env,
-      teDemands = importDemands imports `Map.union` teDemands env
+      teStrictParameters = importStrictParameters imports `Map.union` teStrictParameters env,
+      teDataCons = importDataCons imports `Map.union` teDataCons env
     }
 
 addDecl :: TypeEnv -> Decl -> TypeEnv
@@ -367,7 +367,7 @@ representationFromKind :: TypeEnv -> Type -> Maybe Type
 representationFromKind env kind =
   case kind of
     TyApp (TyCon name) representation
-      | name == typeConstructor (tePrimPackage env) -> Just representation
+      | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
     _
       | unfolded <- unfoldType env kind,
         unfolded /= kind ->
@@ -375,7 +375,7 @@ representationFromKind env kind =
       | otherwise ->
           case reduceType env kind of
             TyApp (TyCon name) representation
-              | name == typeConstructor (tePrimPackage env) -> Just representation
+              | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
             _ -> Nothing
 
 repOf :: TypeEnv -> Type -> Maybe Type
@@ -545,8 +545,39 @@ foreignArgumentTypes env ty =
 reduceSynonyms :: TypeEnv -> Type -> Type
 reduceSynonyms = reduceTypeWith False
 
+-- | Reduce a type: unfold its synonyms, apply its type lambdas, make each
+-- saturated arrow a function type, and, when the flag is set, rewrite each
+-- family application with its equations. A type that has nothing to
+-- reduce is the result as it is, so the walk makes no copy of it.
 reduceTypeWith :: Bool -> TypeEnv -> Type -> Type
-reduceTypeWith families env ty =
+reduceTypeWith families env ty
+  | reducible families env ty = reduceTypeStep families env ty
+  | otherwise = ty
+
+-- | Whether 'reduceTypeStep' can change a type: the type names a synonym,
+-- the arrow constructor or, when the flag is set, a family, or it applies
+-- a type lambda. The walk allocates nothing.
+reducible :: Bool -> TypeEnv -> Type -> Bool
+reducible families env = go
+  where
+    go ty =
+      case ty of
+        TyVar {} -> False
+        TyLit {} -> False
+        TyCon name ->
+          Map.member name (teSynonyms env)
+            || (families && (Map.member name (teFamilyAxioms env) || builtinFamilyName name))
+            || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name
+        TyApp TyForAll {} _ -> True
+        TyApp function argument -> go function || go argument
+        TyFun r1 r2 argument result -> go r1 || go r2 || go argument || go result
+        TyForAll binder body -> go (binderType binder) || go body
+        TyEq left right -> go left || go right
+
+-- | One step of 'reduceTypeWith' on a type that can reduce. The parts of
+-- the type go through 'reduceTypeWith' again.
+reduceTypeStep :: Bool -> TypeEnv -> Type -> Type
+reduceTypeStep families env ty =
   case ty of
     TyVar {} -> ty
     TyLit {} -> ty
@@ -807,7 +838,7 @@ saturatedArrow :: TypeEnv -> Type -> Type
 saturatedArrow env ty =
   case ty of
     TyApp (TyApp (TyCon name) argument) result
-      | name == functionArrowConstructor (tePrimPackage env),
+      | isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name,
         Just r1 <- repOf env argument,
         Just r2 <- repOf env result ->
           TyFun r1 r2 argument result
