@@ -130,7 +130,8 @@ pruneImportEntries reaches imports =
       importBinders = kept (importBinders imports),
       importConRepresentations = kept (importConRepresentations imports),
       importConStrictFields = kept (importConStrictFields imports),
-      importDataCons = kept (importDataCons imports)
+      importDataCons = kept (importDataCons imports),
+      importDemands = kept (importDemands imports)
     }
   where
     kept :: Map Name a -> Map Name a

@@ -275,7 +275,12 @@ data Imports = Imports
     importConStrictFields :: Map Name [Int],
     -- | Every constructor of each imported data type that has one. A
     -- type that is absent has constructors that no pass knows.
-    importDataCons :: Map Name [Name]
+    importDataCons :: Map Name [Name],
+    -- | Whether each imported value evaluates each of its parameters, one
+    -- flag for each lambda of its body, when a call gives it all of them.
+    -- The module that declares a value finds the flags, and its interface
+    -- gives them. A value that evaluates no parameter is absent.
+    importDemands :: Map Name [Bool]
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
   deriving anyclass (NFData)

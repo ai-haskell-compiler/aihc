@@ -77,6 +77,9 @@ data TypeEnv = TypeEnv
     -- type has no constructor, so a type with none is not recorded, and
     -- its constructors are not known.
     teDataCons :: Map Name [Name],
+    -- | Whether each imported value evaluates each parameter. See
+    -- 'importDemands'.
+    teDemands :: Map Name [Bool],
     -- | The term binders in scope that hold a value in weak-head normal
     -- form. Only the lint fills this set.
     teEvaluated :: Set.Set Name
@@ -95,6 +98,7 @@ emptyTypeEnv primPackage =
       teConRepresentations = Map.empty,
       teConStrictFields = Map.empty,
       teDataCons = Map.empty,
+      teDemands = Map.empty,
       teEvaluated = Set.empty
     }
 
@@ -110,6 +114,7 @@ unionTypeEnv left right =
       teConRepresentations = teConRepresentations left `Map.union` teConRepresentations right,
       teConStrictFields = teConStrictFields left `Map.union` teConStrictFields right,
       teDataCons = teDataCons left `Map.union` teDataCons right,
+      teDemands = teDemands left `Map.union` teDemands right,
       teEvaluated = teEvaluated left `Set.union` teEvaluated right
     }
 
@@ -158,7 +163,8 @@ addImports env imports =
       teBinders = importBinders imports `Map.union` teBinders env,
       teConRepresentations = importConRepresentations imports `Map.union` teConRepresentations env,
       teConStrictFields = importConStrictFields imports `Map.union` teConStrictFields env,
-      teDataCons = importDataCons imports `Map.union` teDataCons env
+      teDataCons = importDataCons imports `Map.union` teDataCons env,
+      teDemands = importDemands imports `Map.union` teDemands env
     }
 
 addDecl :: TypeEnv -> Decl -> TypeEnv

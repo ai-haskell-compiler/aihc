@@ -79,7 +79,7 @@ program = do
     imports <- foldr ($) emptyImports . concat <$> MP.many importGroup
     Program imports <$> MP.many declaration
   where
-    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 
 primitiveEntry :: Parser (Name, ForeignCall)
 primitiveEntry = do
@@ -115,6 +115,7 @@ importEntries entry = entry `MP.sepBy1` symbol ";"
 
 importedHeader :: Parser (Imports -> Imports)
 importedHeader = do
+  demands <- MP.option [] (keyword "demand" *> brackets (int `MP.sepBy` symbol ","))
   dataCons <- MP.optional (keyword "constructors" *> brackets (topName SortDataConstructor `MP.sepBy` symbol ","))
   strictFields <- constructorStrictFields
   representation <- constructorRepresentation
@@ -126,7 +127,8 @@ importedHeader = do
           { importHeaders = Map.insert name ty (importHeaders imports),
             importConRepresentations = if representation == HeapConstructor then importConRepresentations imports else Map.insert name representation (importConRepresentations imports),
             importConStrictFields = if null strictFields then importConStrictFields imports else Map.insert name strictFields (importConStrictFields imports),
-            importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
+            importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons,
+            importDemands = if null demands then importDemands imports else Map.insert name (map (/= 0) demands) (importDemands imports)
           }
     )
 

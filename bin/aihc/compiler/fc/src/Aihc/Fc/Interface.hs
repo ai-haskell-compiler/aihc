@@ -49,6 +49,7 @@ module Aihc.Fc.Interface
   )
 where
 
+import Aihc.Fc.Demand (interfaceDemands, topLevelSignatures)
 import Aihc.Fc.Imports (exprReferences, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
@@ -120,9 +121,20 @@ defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit
 -- A rule is offered when every value it names is public in this module.
 -- The consumer calls those values, and it needs no body to fire the rule.
 moduleInterface :: PackageId -> InterfacePolicy -> Program -> Program
-moduleInterface primPackage policy program = restrictProgram primPackage keep program
+moduleInterface primPackage policy program = withDemands (restrictProgram primPackage keep program)
   where
     env = typeEnvFromProgram primPackage program
+    -- Whether each public value evaluates each parameter. A consumer that
+    -- calls the value can then evaluate such an argument before the call,
+    -- and a rule of the consumer sees through the evaluation. The
+    -- interface gives the flags of every public value, also of a value
+    -- whose body it does not offer.
+    demands =
+      Map.mapMaybe
+        interfaceDemands
+        (Map.restrictKeys (topLevelSignatures env (programDecls program)) public)
+    withDemands interface =
+      interface {programImports = (programImports interface) {importDemands = Map.union demands (importDemands (programImports interface))}}
     values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program]
     public = Map.keysSet (Map.filter ((== Pub) . valVis) values)
     privateConstructors = Set.fromList [conName constructor | DeclType declaration <- programDecls program, constructor <- typeCons declaration, conVis constructor == Private]
@@ -381,7 +393,9 @@ data InterfaceIndex = InterfaceIndex
     indexOffered :: !(Map.Map Name Offer),
     -- | The rules of the interfaces, by the head of the left-hand side. A
     -- rule without a head does not come in.
-    indexRules :: !(Map.Map Name [IndexedRule])
+    indexRules :: !(Map.Map Name [IndexedRule]),
+    -- | Whether each value of the interfaces evaluates each parameter.
+    indexDemands :: !(Map.Map Name [Bool])
   }
 
 data IndexedInterface = IndexedInterface
@@ -410,7 +424,8 @@ interfaceIndex primPackage interfaces =
   InterfaceIndex
     { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
       indexOffered = Map.unionsWith joinOffers [Map.fromList [(valName declaration, offer number declaration) | DeclVal declaration <- programDecls interface] | (number, interface) <- numbered],
-      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]]
+      indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (exprValueNames (ruleRhs rule))]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
+      indexDemands = Map.unions [importDemands (programImports interface) | interface <- interfaces]
     }
   where
     numbered = zip [0 ..] interfaces
@@ -422,12 +437,21 @@ interfaceIndex primPackage interfaces =
 graftIndexed :: InterfaceIndex -> Program -> Grafted
 graftIndexed index program =
   Grafted
-    { graftedProgram = mergePrograms (program : map restrict touched),
+    { graftedProgram = withDemands (mergePrograms (program : map restrict touched)),
       graftedExported = Set.filter exported wanted,
       graftedPrivate = Set.filter (not . exported) wanted
     }
   where
     own = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
+    -- The demands of each value of another module that the program or a
+    -- grafted value names. A value whose body comes in gets its signature
+    -- from the body.
+    withDemands merged =
+      let named = foldMap declValueNames (programDecls merged)
+          declared = Set.fromList [valName declaration | DeclVal declaration <- programDecls merged]
+          demands = Map.withoutKeys (Map.restrictKeys (indexDemands index) named) declared
+          imports = programImports merged
+       in merged {programImports = imports {importDemands = Map.union (importDemands imports) demands}}
     -- The program keeps its own declaration of a name that an interface
     -- also declares.
     offered name

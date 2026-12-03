@@ -237,7 +237,7 @@ prettyImports scopes imports =
     <> prettyImportGroup "value-binders" valueBinderEntries
   where
     headerEntries =
-      map (\(name, ty) -> prettyDataCons scopes (Map.lookup name (importDataCons imports)) <> prettyConStrictFields (Map.findWithDefault [] name (importConStrictFields imports)) <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports)) <> prettyTopName scopes name <+> "::" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importHeaders imports))
+      map (\(name, ty) -> prettyDemands (Map.findWithDefault [] name (importDemands imports)) <> prettyDataCons scopes (Map.lookup name (importDataCons imports)) <> prettyConStrictFields (Map.findWithDefault [] name (importConStrictFields imports)) <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports)) <> prettyTopName scopes name <+> "::" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importHeaders imports))
     synonymEntries =
       map (\(name, ty) -> prettyTopName scopes name <+> "=" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importSynonyms imports))
     axiomEntries =
@@ -322,6 +322,13 @@ prettyConDecl scopes declaration =
     <> prettyTopName scopes (conName declaration)
     <> " :: "
     <> prettyTypeWith scopes PrecForAll (conType declaration)
+
+-- | Whether a value evaluates each parameter: @demand [1, 0]@, or nothing
+-- when it evaluates none.
+prettyDemands :: [Bool] -> Doc ann
+prettyDemands demands
+  | null demands = mempty
+  | otherwise = "demand [" <> hsep (punctuate "," (map (pretty . fromEnum) demands)) <> "] "
 
 prettyConStrictFields :: [Int] -> Doc ann
 prettyConStrictFields fields

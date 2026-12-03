@@ -60,7 +60,7 @@ formatMagic = "aihc-system-fc"
 
 -- | The version of the format. Change it when the layout changes.
 formatVersion :: Int
-formatVersion = 4
+formatVersion = 5
 
 -- | The name of the System FC file in the directory of a module.
 --
@@ -247,7 +247,8 @@ encodeImports imports =
         encodeMap encodeType (importBinders imports),
         encodeMap (pure . encodeConRepresentation) (importConRepresentations imports),
         encodeMap (pure . encodeInts) (importConStrictFields imports),
-        encodeMap (encodeList encodeName) (importDataCons imports)
+        encodeMap (encodeList encodeName) (importDataCons imports),
+        encodeMap (pure . encodeInts . map fromEnum) (importDemands imports)
       ]
 
 -- | A map keyed by names, in the order of its keys. The decoder rebuilds
@@ -651,6 +652,7 @@ getImports tables =
       <*!> getMap getConRepresentation
       <*!> getMap getInts
       <*!> getMap (getList (getName tables))
+      <*!> getMap (map (/= 0) <$!> getInts)
   where
     getMap getValue = Map.fromDistinctAscList <$!> getList ((,) <$!> getName tables <*!> getValue)
 

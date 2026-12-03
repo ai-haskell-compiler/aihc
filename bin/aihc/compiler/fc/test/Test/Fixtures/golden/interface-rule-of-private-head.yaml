@@ -74,7 +74,7 @@ expected: |-
     3.cFalse :: tBool;
     3.cLifted :: tLevity;
     1.vfast :: tBool → tBool;
-    1.vinner :: tBool → tBool
+    demand [1] 1.vinner :: tBool → tBool
 
   import synonyms
     3.sLiftedRep = cBoxedRep cLifted;

@@ -62,7 +62,7 @@ expected: |-
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cLifted :: tLevity;
     3.cTrue :: tBool;
-    1.vpick :: tBool → tBool → tBool
+    demand [1, 0] 1.vpick :: tBool → tBool → tBool
 
   import synonyms
     3.sLiftedRep = cBoxedRep cLifted;

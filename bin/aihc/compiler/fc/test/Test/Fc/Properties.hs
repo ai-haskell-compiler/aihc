@@ -165,7 +165,7 @@ localValueWith unique text = Name text SortValue (OriginLocal (Unique unique))
 identityProgram :: Program
 identityProgram =
   Program
-    { programImports = Imports mempty mempty mempty mempty mempty mempty mempty,
+    { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty,
       programDecls =
         [ DeclType
             TypeDecl
@@ -215,7 +215,11 @@ genImports = do
   binders <- genMap genLocalName genType
   strictFields <- Map.fromList <$> (traverse (\name -> (,) name <$> genStrictFields) =<< Gen.subsequence (Map.keys headers))
   dataCons <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 0 3) (dataNameTop . ("ImportedC" <>) <$> genSuffix)) =<< Gen.subsequence [name | name <- Map.keys headers, nameSort name == SortTypeConstructor])
-  pure (Imports headers synonyms axioms binders mempty (Map.filter (not . null) strictFields) dataCons)
+  -- The text format gives the demands of a value with its header, and it
+  -- writes no empty list. Thus each list is not empty, and only a header
+  -- has one.
+  demands <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 1 4) Gen.bool) =<< Gen.subsequence (Map.keys headers))
+  pure (Imports headers synonyms axioms binders mempty (Map.filter (not . null) strictFields) dataCons demands)
   where
     genMap makeName makeValue = Map.fromList <$> Gen.list (Range.linear 0 5) ((,) <$> makeName <*> makeValue)
     genHeaderName = do
@@ -454,7 +458,7 @@ genTidyProgram = do
       functionType = TyFun lifted lifted valueType valueType
   pure
     Program
-      { programImports = Imports mempty mempty mempty mempty mempty mempty mempty,
+      { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty,
         programDecls =
           [ DeclVal
               ValDecl
