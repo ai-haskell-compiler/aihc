@@ -361,7 +361,7 @@ representationFromKind :: TypeEnv -> Type -> Maybe Type
 representationFromKind env kind =
   case kind of
     TyApp (TyCon name) representation
-      | name == typeConstructor (tePrimPackage env) -> Just representation
+      | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
     _
       | unfolded <- unfoldType env kind,
         unfolded /= kind ->
@@ -369,7 +369,7 @@ representationFromKind env kind =
       | otherwise ->
           case reduceType env kind of
             TyApp (TyCon name) representation
-              | name == typeConstructor (tePrimPackage env) -> Just representation
+              | isWiredGhcTypes (tePrimPackage env) "TYPE" SortTypeConstructor name -> Just representation
             _ -> Nothing
 
 repOf :: TypeEnv -> Type -> Maybe Type
@@ -801,7 +801,7 @@ saturatedArrow :: TypeEnv -> Type -> Type
 saturatedArrow env ty =
   case ty of
     TyApp (TyApp (TyCon name) argument) result
-      | name == functionArrowConstructor (tePrimPackage env),
+      | isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name,
         Just r1 <- repOf env argument,
         Just r2 <- repOf env result ->
           TyFun r1 r2 argument result
