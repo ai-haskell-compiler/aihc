@@ -4072,33 +4072,31 @@ onlyCalled name expr =
 -- | How many occurrences of the name stand in the head of an application
 -- that gives it at least the given number of value arguments.
 saturatedCalls :: Name -> Int -> Expr -> Int
-saturatedCalls name arity = go
+saturatedCalls name arity = go 0
   where
-    go expr =
-      case castedSpine expr of
-        (ExVar var, args)
-          | var == name,
-            length [() | Right _ <- args] >= arity ->
-              1 + sum (map argument args)
-        (function, args) -> bare function + sum (map argument args)
-    argument = either (const 0) go
-    -- 'castedSpine' leaves no application, type application or cast in
-    -- the head of the spine.
-    bare expr =
+    -- The walk adds to one count, and walks an application spine through
+    -- its casts without a list of its arguments. It counts the value
+    -- arguments of the spine on the way to the head.
+    go :: Int -> Expr -> Int
+    go !count expr = spine count 0 expr
+    spine :: Int -> Int -> Expr -> Int
+    spine !count !values expr =
       case expr of
-        ExVar {} -> 0
-        ExLit {} -> 0
-        ExCoercion {} -> 0
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) + go body
-        ExRec binds body -> sum (map (go . bindRhs) binds) + go body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee + sum (map (go . altRhs) alternatives)
-        ExForeignCall _ _ arguments -> sum (map go arguments)
-        ExApp {} -> 0
-        ExTyApp {} -> 0
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast {} -> 0
+        ExApp function argument -> spine (go count argument) (values + 1) function
+        ExTyApp function _ -> spine count values function
+        ExCast body _ -> spine count values body
+        ExVar var
+          | var == name && values >= arity -> count + 1
+          | otherwise -> count
+        ExLit {} -> count
+        ExCoercion {} -> count
+        ExLam _ body -> go count body
+        ExTyLam _ body -> go count body
+        ExLet bind body -> go (go count (bindRhs bind)) body
+        ExRec binds body -> go (List.foldl' (\current bind -> go current (bindRhs bind)) count binds) body
+        ExCase scrutinee _ (NE.toList -> alternatives) -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go count scrutinee) alternatives
+        ExForeignCall _ _ arguments -> List.foldl' go count arguments
+        ExAbsurd scrutinee _ -> go count scrutinee
 
 -- | Fold calls exposed by substitution without another function inliner
 -- walk. Keep the strict operands of lazy constructor arguments bound.
