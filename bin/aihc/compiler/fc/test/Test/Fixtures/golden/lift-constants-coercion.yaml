@@ -7,7 +7,7 @@ modules:
     Refl :: Equal a a
   data Box a = Box a
   local :: Equal a () -> () -> Box a
-  local Refl _ = Box ()
+  local Refl _ = let b = Box () in b
 passes:
 - lift-constants
 expected: |-

@@ -1207,9 +1207,13 @@ applicationSpine expected ambient expr = do
       -- (CustomEq m1 m2)@ gives the argument the rigid @m1@ and @m2@.
       -- Otherwise the field @t1 ~ t2 => HEq m1 m2@ of @CustomEq@ fixes the
       -- kinds @t1 := t2@ without the given, and the branch fails.
-      constructorHead = case spineHead of
-        SpineHeadExpr headSyntax -> isConstructorArgument headSyntax
-        SpineHeadOperator {} -> False
+      --
+      -- An application with @$@ is an application, as in GHC: @Just $
+      -- Left $ CustomEq HRefl@ is @Just (Left (CustomEq HRefl))@.
+      constructorHead = case (spineHead, frames) of
+        (SpineHeadExpr headSyntax, _) -> isConstructorArgument headSyntax
+        (SpineHeadOperator _ op, SpineValueArg _ lhs : _) -> isDollarOperator op && isConstructorArgument lhs
+        _ -> False
   -- Fix the result before a guarded argument can fix it outside the
   -- givens of a later lambda or do block.
   -- An expression is checked against a qualified type under its givens,
@@ -1333,6 +1337,15 @@ isConstructorArgument expr =
     EPragma _ inner -> isConstructorArgument inner
     EAnn _ inner -> isConstructorArgument inner
     ETc _ inner -> isConstructorArgument inner
+    _ -> False
+
+-- | Whether a name is the operator @$@ of the base library. It is in
+-- @GHC.Internal.Base@, and a test can declare it in @GHC.Base@.
+isDollarOperator :: Name -> Bool
+isDollarOperator name =
+  case syntaxResolution name of
+    Just Resolved {resolutionTarget = EntityGlobal global} ->
+      globalNameText global == "$" && globalNameModule global `elem` ["GHC.Base", "GHC.Internal.Base"]
     _ -> False
 
 -- | Whether an argument is an operator section.

@@ -69,7 +69,7 @@ expected: |-
       case veqTypeRep @k{1} @k @a{1} @a rep x of {
         cJust (_pat : t:~~: k{1} k a{1} a) →
           let! cHRefl ($co : k ~ k{1}) ($co{1} : a ~ a{1}) = _pat;
-          (cJust @(tTypeRep k{1} a{1}) rep) ▷ sym (tycon-co tMaybe (tycon-co tTypeRep ($co) ($co{1})));
+          cJust @(tTypeRep k a) (rep ▷ sym (tycon-co tTypeRep ($co) ($co{1})));
         cNothing →
           cNothing @(tTypeRep k a)
       }
