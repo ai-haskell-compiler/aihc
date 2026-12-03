@@ -6,7 +6,10 @@ module Aihc.Tc.Solve.Congruence
     allGivenEqualities,
     applyGivenSubst,
     rewriteApplicationPrefix,
+    rewriteTyConArguments,
     stuckGivenConstraints,
+    KindContext,
+    currentKindContext,
   )
 where
 
@@ -17,7 +20,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
-import Aihc.Tc.Types
+import Aihc.Tc.Types hiding (typeShape)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, when)
@@ -27,7 +30,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
@@ -35,6 +38,11 @@ import Data.Set qualified as Set
 -- | The vertices are types up to the kinds of their variable occurrences:
 -- an occurrence that a given kind refinement rewrote is the same vertex as
 -- the one in the given that mentions it.
+-- | The graph keeps the kind arguments of a promoted constructor in its
+-- vertex. See 'kindedTypeShape'.
+typeShape :: TcType -> TypeShape
+typeShape = kindedTypeShape
+
 type ProofGraph = MonoidMap TypeShape [(TcType, Coercion)]
 
 -- | Every graph edge proves equality between its two vertices.
@@ -253,6 +261,49 @@ typeMentionsMetaUnique unique = go
       TcQualTy {} -> True
       TcAppTy function argument -> go function || go argument
 
+-- | The result of a rewrite of the arguments of a constructor application,
+-- and its proof.
+--
+-- A rewrite of an argument can change its kind, as the given @m ~
+-- 'Method_X@ does for @m :: Method f t@. The kind arguments that the
+-- arguments give then change too, as the @t@ of @TMessage \@f \@t m@, and
+-- they need a proof. The proof comes from a given kind equality, as
+-- @Method f t ~ Method f 'Notification@, or from one of its arguments.
+-- Without a proof the application is not rewritten. An application that
+-- keeps its kind arguments keeps them.
+rewriteTyConArguments :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> (TcType, Coercion)
+rewriteTyConArguments context rules current constructor kindArguments arguments rewritten proofs
+  | tyConKeepsKindArguments constructor && not (null kindArguments) =
+      (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
+  | otherwise =
+      case kindArgumentProofs context proveKind constructor arguments rewritten of
+        Just [] -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
+        Just kindProofs -> (TcTyConApp constructor [] rewritten, TyConAppCo constructor arguments proofs kindProofs)
+        Nothing -> (current, Refl current)
+  where
+    proveKind left right
+      | sameType left right = Just (Refl left)
+      | otherwise =
+          listToMaybe
+            ( [proof | (a, b, proof) <- both, sameType a left, sameType b right]
+                <> [ NthCo index proof
+                   | (TcTyCon leftCon leftArgs, TcTyCon rightCon rightArgs, proof) <- both,
+                     leftCon == rightCon,
+                     length leftArgs == length rightArgs,
+                     (index, (a, b)) <- zip [0 ..] (reverse (zip leftArgs rightArgs)),
+                     sameType a left,
+                     sameType b right
+                   ]
+            )
+    both = rules <> [(b, a, Sym proof) | (a, b, proof) <- rules]
+
+-- | The kinds of the current module, for a strict proof of kind arguments.
+currentKindContext :: TcM KindContext
+currentKindContext = do
+  kinds <- getKinds
+  kindEnv <- getKindLookup
+  pure (KindContext kinds kindEnv True)
+
 -- | A given can expose a family equation inside a larger type.
 --
 -- One rewrite can leave the type stuck, and a second rewrite then lets it
@@ -284,6 +335,11 @@ typeMentionsMetaUnique unique = go
 -- otherwise reduces again for each subterm of the givens.
 reduceRewritten :: [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
 reduceRewritten equalities = do
+  context <- currentKindContext
+  reduceRewrittenWith context equalities
+
+reduceRewrittenWith :: KindContext -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
+reduceRewrittenWith context equalities = do
   family <- isTypeFamilyTyCon
   searchRules <- filterM (notIntoStuckFamily family) rules
   pure $ \ty ->
@@ -385,7 +441,7 @@ reduceRewritten equalities = do
             let (rewritten, proofs) = unzip (map (rewrite rule) arguments)
              in if and (zipWith sameType rewritten arguments)
                   then (current, Refl current)
-                  else (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
+                  else rewriteTyConArguments context rules current constructor kindArguments arguments rewritten proofs
           TcFunTy argument result ->
             let (argument', argumentProof) = rewrite rule argument
                 (result', resultProof) = rewrite rule result

@@ -39,7 +39,7 @@ annotated:
   mk :: forall s (t1 :: K) (t2 :: K). Maybe (CustomEq (Custom s :: Method t1) (Custom s :: Method t2))
   mk = Just (CustomEq HRefl)
   │    │     └─ type: ((t1 ~ t2) ⇒ HEq ('Custom s) ('Custom s)) → CustomEq ('Custom s) ('Custom s); type-args: t1, 'Custom s, t2, 'Custom s, s; evidence: refl 'Custom s, refl 'Custom s
-  │    │     └─ type: HEq ('Custom s) ('Custom s); type-args: Method t1, 'Custom s, Method t2, 'Custom s; evidence: sym (Method given t1 ~ t2), refl 'Custom s
+  │    │     └─ type: HEq ('Custom s) ('Custom s); type-args: Method t1, 'Custom s, Method t2, 'Custom s; evidence: sym (Method given t1 ~ t2), sym (Custom refl s)
   │    │     └─ type: (t1 ~ t2) ⇒ HEq ('Custom s) ('Custom s)
   │    └─ type: CustomEq ('Custom s) ('Custom s) → Maybe (CustomEq ('Custom s) ('Custom s)); type-args: CustomEq ('Custom s) ('Custom s)
   └─ type: ∀ s t1 t2. Maybe (CustomEq ('Custom s) ('Custom s))
