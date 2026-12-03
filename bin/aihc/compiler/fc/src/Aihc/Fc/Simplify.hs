@@ -2877,9 +2877,9 @@ alternativeEnv env0 scrutinee binder alternatives alternative =
     -- The binders of the strict fields of the constructor.
     strictBinders =
       case altCon alternative of
-        AltData con ->
-          let strict = Map.findWithDefault [] con (teConStrictFields (spEnv env))
-           in [binderName field | (position, field) <- zip [0 ..] (altBinders alternative), position `elem` strict]
+        AltData con
+          | Just strict@(_ : _) <- Map.lookup con (teConStrictFields (spEnv env)) ->
+              [binderName field | (position, field) <- zip [0 ..] (altBinders alternative), position `elem` strict]
         _ -> []
 
 -- | Strip the casts on an expression. The coercions come innermost
@@ -4881,7 +4881,7 @@ strictFieldVariables env = go
               direct =
                 case function of
                   ExVar con
-                    | Just strict <- Map.lookup con (teConStrictFields env) ->
+                    | Just strict@(_ : _) <- Map.lookup con (teConStrictFields env) ->
                         Set.fromList [name | (position, value) <- zip [0 ..] values, position `elem` strict, ExVar name <- [peelCast value]]
                   _ -> Set.empty
            in direct <> go function <> foldMap go values
