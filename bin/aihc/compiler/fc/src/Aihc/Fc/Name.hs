@@ -88,7 +88,11 @@ data Name = Name
     nameOrigin :: !Origin
   }
   deriving stock (Show, Read, Generic)
-  deriving anyclass (NFData)
+
+-- Each field is strict, and weak head normal form is normal form for each
+-- field, so weak head normal form is normal form for a name.
+instance NFData Name where
+  rnf name = name `seq` ()
 
 -- Compare origins before text. Different local uniques need no text comparison.
 instance Eq Name where

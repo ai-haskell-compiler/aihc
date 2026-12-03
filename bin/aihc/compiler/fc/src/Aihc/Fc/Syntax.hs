@@ -43,7 +43,7 @@ module Aihc.Fc.Syntax
 where
 
 import Aihc.Fc.Name
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..))
 import Data.ByteString (ByteString)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
@@ -114,13 +114,13 @@ exprHasFreeName test = go Set.empty
 
 -- | A type. Kinds are types.
 data Type
-  = TyVar Name
-  | TyCon Name
-  | TyApp Type Type
+  = TyVar !Name
+  | TyCon !Name
+  | TyApp !Type !Type
   | -- | @FUN r1 r2 a b@.
-    TyFun Type Type Type Type
-  | TyForAll Binder Type
-  | TyEq Type Type
+    TyFun !Type !Type !Type !Type
+  | TyForAll !Binder !Type
+  | TyEq !Type !Type
   | -- | A type-level literal, and the type constructor that is its kind:
     -- @Natural@, @Symbol@ or @Char@. It is a form of its own rather than
     -- a nullary 'TyCon' named after the value, so that no synthesized
@@ -129,25 +129,35 @@ data Type
     -- named rather than derived so that a literal refers to its sort the
     -- way every other type refers to a constructor, and the scope,
     -- import and lint machinery needs no special case.
-    TyLit Name TyLit
+    TyLit !Name !TyLit
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+-- Each field of a type, a binder, and a literal is strict, and weak head
+-- normal form is normal form for each field. Thus weak head normal form
+-- is normal form for all three. The share pass makes equal types one
+-- object, so a walk of a type would visit a shared part again at each use.
+instance NFData Type where
+  rnf ty = ty `seq` ()
 
 -- | A type-level literal, by sort: a natural at kind @Natural@, a string
 -- at kind @Symbol@ and a character at kind @Char@.
 data TyLit
-  = TyLitNat Integer
-  | TyLitSymbol Text
-  | TyLitChar Char
+  = TyLitNat !Integer
+  | TyLitSymbol !Text
+  | TyLitChar !Char
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData TyLit where
+  rnf literal = literal `seq` ()
 
 data Binder = Binder
-  { binderName :: Name,
-    binderType :: Type
+  { binderName :: !Name,
+    binderType :: !Type
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
-  deriving anyclass (NFData)
+
+instance NFData Binder where
+  rnf binder = binder `seq` ()
 
 data Expr
   = ExVar Name
