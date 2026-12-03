@@ -670,8 +670,10 @@ specialiseBinding isRecursive scope binding@(Bind binder rhs) body =
     -- A trivial argument goes into the copy as it is. Any other argument
     -- is bound once before the copy, so the copy does not build it again
     -- on each iteration.
+    -- A coercion goes into the coercions of the copy, so it is never bound.
     bindDictionary (dictionary, argument)
       | isTrivial argument = pure (dictionary, argument, Nothing)
+      | ExCoercion {} <- argument = pure (dictionary, argument, Nothing)
       | otherwise = do
           bindName <- fresh (binderName dictionary)
           pure (dictionary, ExVar bindName, Just argument)
@@ -685,6 +687,13 @@ data Prefix = Prefix
 
 prefixLength :: Prefix -> Int
 prefixLength prefix = length (prefixTypes prefix) + length (prefixDictionaries prefix)
+
+-- | Whether a type is an equality, the type of a coercion parameter.
+isEqualityType :: Type -> Bool
+isEqualityType ty =
+  case ty of
+    TyEq {} -> True
+    _ -> False
 
 -- | Which parameter a recursive call gives for each slot of the prefix.
 -- A type slot has to get its own type variable. A dictionary slot can get
@@ -706,15 +715,22 @@ recursiveAliases prefix = zipWithM alias [0 ..]
           | slot < length types, types !! slot == variable -> Just (slot, slot)
         Right (ExVar variable)
           | slot >= length types, Just source <- List.elemIndex variable dictionaries -> Just (slot, length types + source)
+        Right (ExCoercion (CoVar variable))
+          | slot >= length types, Just source <- List.elemIndex variable dictionaries -> Just (slot, length types + source)
         _ -> Nothing
 
 -- | Peel the static prefix off a right-hand side. 'Nothing' when there is
 -- no dictionary parameter, because a copy at a type alone changes no code.
+--
+-- A parameter of an equality is part of the prefix too. The type checker
+-- gives a local binding such a parameter when it abstracts over a part of
+-- an equality that it cannot solve, as in @PrimState m ~ s@ next to the
+-- dictionaries of @m@. A copy gets the coercion of the call in its place.
 staticPrefix :: Expr -> Maybe (Prefix, Expr)
 staticPrefix rhs =
   let (types, afterTypes) = peelTypes rhs
       (dictionaries, inner) = peelDictionaries afterTypes
-   in if null dictionaries then Nothing else Just (Prefix types dictionaries, inner)
+   in if not (any (isDictionaryType . binderType) dictionaries) then Nothing else Just (Prefix types dictionaries, inner)
   where
     peelTypes expr =
       case expr of
@@ -723,7 +739,7 @@ staticPrefix rhs =
     peelDictionaries expr =
       case expr of
         ExLam binder body
-          | isDictionaryType (binderType binder) ->
+          | isDictionaryType (binderType binder) || isEqualityType (binderType binder) ->
               let (more, rest) = peelDictionaries body in (binder : more, rest)
         _ -> ([], expr)
 
@@ -807,6 +823,7 @@ staticKey scope = all static
         ExTyApp function ty -> exprStatic function && typeStatic ty
         ExApp function argument -> exprStatic function && exprStatic argument
         ExCast body coercion -> exprStatic body && coercionStatic coercion
+        ExCoercion coercion -> coercionStatic coercion
         _ -> False
     nameStatic name =
       case nameOrigin name of
