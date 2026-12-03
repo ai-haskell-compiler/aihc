@@ -115,7 +115,7 @@ indexError index size = error ("Aihc.Lir.Flat: index " <> show index <> " is out
 -- | A new array of integers, with each element set to a value.
 newInts :: Int -> Int -> ST s (STUArray s Int Int)
 newInts size value = do
-  let count@(I# count#) = max 0 size
+  let !count@(I# count#) = max 0 size
   array <- ST $ \state -> case newByteArray# (count# *# 8#) state of
     (# state', bytes #) -> (# state', STUArray 0 (count - 1) count bytes #)
   forUpTo count (\index -> writeInt array index value)
