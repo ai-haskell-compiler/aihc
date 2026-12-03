@@ -90,7 +90,7 @@ import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), exprSize, exprSizeWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
+import Aihc.Fc.Size (Known (..), exprSize, exprSizeWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, continuationCopies, continuationSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
@@ -160,6 +160,9 @@ simplifyProgram primPackage phase siteLimit program =
             spSpeculative = False,
             spLazyField = False,
             spCaseContext = Nothing,
+            spWeight = 1,
+            spTailCost = 0,
+            spInScrutinee = False,
             spLocalCandidates = Map.empty,
             spFacts = emptyFacts,
             spEscapes = True,
@@ -304,7 +307,12 @@ data Guidance = Guidance
     -- | The uses of each value parameter in the body.
     guidanceParameters :: Map Name ParameterGuidance,
     -- | Whether the body binds a local recursive group. See 'keepsLoop'.
-    guidanceLoops :: !Bool
+    guidanceLoops :: !Bool,
+    -- | The tail leaves of the body under its lambdas, at arguments that
+    -- are not known. A site whose copy has more than one leaf charges
+    -- the continuation of the site for each new leaf. See
+    -- 'contextGrowth'.
+    guidanceLeaves :: !Int
   }
   deriving (Eq, Show)
 
@@ -312,10 +320,11 @@ data Guidance = Guidance
 candidateGuidance :: TypeEnv -> Map Name Int -> Expr -> Guidance
 candidateGuidance env arities body =
   Guidance
-    { guidanceSize = exprSize env body,
+    { guidanceSize = inlineSize env body,
       guidanceTailsKnown = tailsKnownIn env arities (underLambdas body),
       guidanceParameters = Map.fromList [(binderName binder, parameter binder) | binder <- parameters body],
-      guidanceLoops = hasRecursiveGroup body
+      guidanceLoops = hasRecursiveGroup body,
+      guidanceLeaves = inlineTailLeaves env (underValueLambdas body)
     }
   where
     parameters expr =
@@ -379,6 +388,15 @@ callArgumentCounts name expr0 = go expr0 []
         ExForeignCall _ _ args -> foldr go rest args
         ExAbsurd scrutinee _ -> go scrutinee rest
         _ -> rest
+
+-- | A body under its value lambdas, with its type lambdas in place, so
+-- that the kinds of its type variables stay in scope.
+underValueLambdas :: Expr -> Expr
+underValueLambdas expr =
+  case expr of
+    ExLam _ body -> underValueLambdas body
+    ExTyLam binder body -> ExTyLam binder (underValueLambdas body)
+    _ -> expr
 
 -- | An expression under the lets and recursive groups around it.
 underLets :: Expr -> Expr
@@ -524,6 +542,27 @@ data Simpl = Simpl
     -- in its tails, whose results the case takes apart as well. Nothing
     -- in any other position. See 'resultDiscount'.
     spCaseContext :: !(Maybe [Alt]),
+    -- | How many times the size of the expression under simplification
+    -- counts in the size of the value around it. The body of a strict
+    -- let counts once for each tail leaf of its right-hand side, and an
+    -- alternative once for each tail leaf of its scrutinee, unless the
+    -- CPS conversion shares them. See 'continuationEnv'. A site charges
+    -- its growth this many times. The field is lazy: most sites do not
+    -- read it.
+    spWeight :: Int,
+    -- | What one more tail leaf of the expression under simplification
+    -- adds to the size of the value around it: the continuation that the
+    -- CPS conversion copies into each leaf. It is zero where the
+    -- expression is not in the tail of a strict let right-hand side or a
+    -- scrutinee. A copy with several tail leaves at a site charges this
+    -- for each leaf more than the call has. The field is lazy, and only a
+    -- site whose copy adds tail leaves reads it. See 'contextGrowth'.
+    spTailCost :: Int,
+    -- | Whether the expression under simplification is in the tail of the
+    -- scrutinee of a case. A copy there whose every tail is a known
+    -- constructor adds no copy of the alternatives: the case of the case
+    -- selects one alternative in each tail.
+    spInScrutinee :: !Bool,
     -- | The local functions in 'spInline', each with the free names of
     -- its body. A binder that binds one of those names again removes the
     -- candidate, because a copy under that binder would capture the name.
@@ -613,7 +652,11 @@ simplifyExpr env0 expr =
     ExTyLam binder body -> ExTyLam binder <$> simplifyExpr (extendTypeBinder env binder) body
     ExLet bind body -> do
       let binder = bindBinder bind
-      rhs <- simplifyExpr (localFunctionEnv (rhsEnv env (binderName binder)) bind body) (bindRhs bind)
+      let strict = isStrictBinder (spEnv env) binder
+          rhsContext
+            | strict = (rhsEnv env (binderName binder)) {spTailCost = strictRhsTailCost env body}
+            | otherwise = rhsEnv env (binderName binder)
+      rhs <- simplifyExpr (localFunctionEnv rhsContext bind body) (bindRhs bind)
       let continue env' rhs'
             | isTrivial rhs' = simplifyExpr env' (substExpr (Map.singleton (binderName binder) rhs') body)
             -- Normalize safe constructor fields before the body, so that
@@ -640,7 +683,10 @@ simplifyExpr env0 expr =
                 maybe (keep env' rhs') (fields env') bound
             | otherwise = keep env' rhs'
           keep env' rhs' = do
-                body' <- simplifyExpr (localCandidateEnv (bindingEnv env' binder rhs') binder rhs' body) body
+                let bodyContext
+                      | strict = continuationEnv env' (inlineTailLeaves (spEnv env') rhs') [body]
+                      | otherwise = env'
+                body' <- simplifyExpr (localCandidateEnv (bindingEnv bodyContext binder rhs') binder rhs' body) body
                 mkLet env' (Bind binder rhs') body'
           fields env' (binds, value) = do
             let fieldsEnv = List.foldl' (\scope field -> bindingEnv scope (bindBinder field) (bindRhs field)) env' binds
@@ -705,9 +751,9 @@ simplifyExpr env0 expr =
       | (ExVar name, args) <- collectSpine (fromMaybe scrutinee (pushHeadCasts scrutinee)),
         Just candidate <- Map.lookup name (spInline env),
         takesArgument env name candidate args ->
-          inlineScrutinee (noOneShot env) name candidate args binder alternatives
+          inlineScrutinee (noOneShot env) (spTailCost env) name candidate args binder alternatives
       | otherwise -> do
-          scrutinee' <- simplifyExpr (noOneShot env) scrutinee
+          scrutinee' <- simplifyExpr (noOneShot env) {spTailCost = scrutineeTailCost env alternatives, spInScrutinee = True} scrutinee
           if isChain scrutinee'
             then do
               chain <- freshenExpr scrutinee'
@@ -1947,38 +1993,52 @@ nestedComponentCase env scrutinee binder alternatives
 -- The site is decided from the guidance before the copy is made. The
 -- alternatives are simplified once, after the decision, in the position
 -- they end up in.
-inlineScrutinee :: Simpl -> Name -> Candidate -> [Arg] -> Maybe Binder -> NE.NonEmpty Alt -> SimplM Expr
-inlineScrutinee env name candidate args binder originalAlternatives = do
+inlineScrutinee :: Simpl -> Int -> Name -> Candidate -> [Arg] -> Maybe Binder -> NE.NonEmpty Alt -> SimplM Expr
+inlineScrutinee env caseTail name candidate args binder originalAlternatives = do
   let remaining = fromMaybe originalAlternatives (NE.nonEmpty (normalizeCaseAlternatives (spEnv env) binder (NE.toList originalAlternatives)))
       alternatives = NE.toList remaining
+      -- The case is in the position of the site, and the copy is in the
+      -- scrutinee of the case. See 'spTailCost'.
+      caseEnv = env {spTailCost = caseTail}
+      scrutineeEnv = env {spTailCost = scrutineeTailCost caseEnv remaining}
   args' <- mapM (either (pure . Left) (fmap Right . simplifyExpr env)) args
   let original = rebuildSpine (ExVar name) args'
       reduction = siteReduction env candidate args'
       discount = resultDiscount env candidate alternatives
-  growth <- subtract discount <$> estimateGrowth env name candidate args' reduction
-  verdict <- if keepsLoop env name candidate args' reduction then pure Nothing else decideSite env candidate reduction growth
+      -- When every tail of the copy is a known constructor, each tail
+      -- selects one alternative: the case of the case puts it there, or
+      -- a call of its join point when it is large. The tails of the case
+      -- are then about those of the copy. Else the size counts every
+      -- alternative once for each tail of the copy.
+      scrutineeExtra growth leaves
+        | guidanceTailsKnown (candidateGuidanceOf candidate) = siteExtra caseEnv growth (leaves - length alternatives)
+        | otherwise = siteExtra scrutineeEnv growth (leaves - 1)
+  (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
+  let growth = local - discount
+  verdict <- if keepsLoop env name candidate args' reduction then pure Nothing else decideSite env candidate reduction growth (scrutineeExtra growth (addedLeaves + 1))
   case verdict of
     Nothing -> do
-      alternatives' <- mapM (simplifyAlt env original binder alternatives) remaining
+      alternatives' <- mapM (simplifyAlt caseEnv original binder alternatives) remaining
       pure (mkCase (spEnv env) original binder alternatives')
     Just charge -> do
       before <- get
-      inlined <- inlineCandidate env {spCaseContext = Just alternatives} name candidate args'
+      inlined <- inlineCandidate scrutineeEnv {spCaseContext = Just alternatives} name candidate args'
       paid <- gets (nestedPaid before)
-      let callGrowth = exprSize (spEnv env) inlined - exprSize (spEnv env) original - callDiscount env candidate args'
-      reduced <- caseOfKnown env inlined binder alternatives
+      let callGrowth = inlineSize (spEnv env) inlined - inlineSize (spEnv env) original - callDiscount env candidate args'
+          inlinedLeaves = inlineTailLeaves (spEnv env) inlined
+      reduced <- caseOfKnown caseEnv inlined binder alternatives
       case reduced of
         -- One alternative replaces the case and the call.
         Just result -> do
-          recordSite charge paid (callGrowth - discount)
-          simplifyExpr env result
+          recordSite charge paid (callGrowth - discount) (siteExtra caseEnv (callGrowth - discount) (inlineTailLeaves (spEnv env) result - inlineTailLeaves (spEnv env) (ExCase original binder remaining)))
+          simplifyExpr caseEnv result
         Nothing -> do
-          pushed <- caseOfCase env inlined binder remaining (recordSite charge paid callGrowth)
+          pushed <- caseOfCase caseEnv inlined binder remaining (recordSite charge paid callGrowth (scrutineeExtra callGrowth inlinedLeaves))
           case pushed of
             Just result -> pure result
             Nothing -> do
-              recordSite charge paid callGrowth
-              alternatives' <- mapM (simplifyAlt env inlined binder alternatives) remaining
+              recordSite charge paid callGrowth (siteExtra scrutineeEnv callGrowth (inlinedLeaves - 1))
+              alternatives' <- mapM (simplifyAlt caseEnv inlined binder alternatives) remaining
               pure (mkCase (spEnv env) inlined binder alternatives')
 
 -- | The allowance the sites inside a copy took, from the state before
@@ -2023,11 +2083,11 @@ resultDiscount env candidate alternatives =
           max 0 (spDiscount (spFixed env) + caseSize - sum [selectedSize con - size | (con, size) <- tails])
     _ -> 0
   where
-    altSizes = [exprSize (spEnv env) (altRhs alternative) | alternative <- alternatives]
+    altSizes = [inlineSize (spEnv env) (altRhs alternative) | alternative <- alternatives]
     caseSize = 1 + sum (map (1 +) altSizes)
     selectedSize con =
       case [alternative | alternative <- alternatives, altCon alternative == con] ++ [alternative | alternative <- alternatives, altCon alternative == AltDefault] of
-        alternative : _ -> exprSize (spEnv env) (altRhs alternative)
+        alternative : _ -> inlineSize (spEnv env) (altRhs alternative)
         [] -> caseSize
 
 -- | The growth a copy of a candidate is expected to cause at a site,
@@ -2053,21 +2113,31 @@ resultDiscount env candidate alternatives =
 -- one body often give the same arguments to the same callee. A local
 -- candidate is measured each time, because its binder types can depend
 -- on the scope of the site.
-estimateGrowth :: Simpl -> Name -> Candidate -> [Arg] -> Reduction -> SimplM Int
+estimateGrowth :: Simpl -> Name -> Candidate -> [Arg] -> Reduction -> SimplM (Int, Int)
 estimateGrowth env name candidate args reduction = do
   residual <- residualSize
-  pure
-    ( residual
-        - length applied
-        + sum (map contribution applied)
-        - callSize
-        - callDiscount env candidate args
-    )
+  let local =
+        residual
+          - length applied
+          + sum (map contribution applied)
+          - callSize
+          - callDiscount env candidate args
+  pure (local, copyLeaves - 1)
   where
     body = candidateBody candidate
     applied = valueArguments body args
+    -- The tail leaves of the copy: those of the body under the lambdas
+    -- the arguments remove. A lambda that stays is one leaf.
+    copyLeaves
+      | guidanceLeaves (candidateGuidanceOf candidate) <= 1 = 1
+      | otherwise = inlineTailLeavesWith (spEnv env) known (applyLambdas (length applied) body)
+    applyLambdas count expr =
+      case expr of
+        ExTyLam binder inner -> ExTyLam binder (applyLambdas count inner)
+        ExLam _ inner | count > 0 -> applyLambdas (count - 1) inner
+        _ -> expr
     -- The head and each value argument: what 'exprSize' gives the call.
-    callSize = 1 + sum [1 + exprSize (spEnv env) argument | Right argument <- args]
+    callSize = 1 + sum [1 + inlineSize (spEnv env) argument | Right argument <- args]
     known
       | reduction == NoReduction = Map.empty
       | otherwise =
@@ -2079,14 +2149,14 @@ estimateGrowth env name candidate args reduction = do
             ]
     residualSize
       | Map.null known = pure (guidanceSize (candidateGuidanceOf candidate))
-      | OriginLocal {} <- nameOrigin name = pure (exprSizeWith (spEnv env) known body)
+      | OriginLocal {} <- nameOrigin name = pure (inlineSizeWith (spEnv env) known body)
       | otherwise = do
           sizes <- gets ssResidualSizes
           let key = (name, Map.toList known)
           case Map.lookup key sizes of
             Just size -> pure size
             Nothing -> do
-              let size = exprSizeWith (spEnv env) known body
+              let size = inlineSizeWith (spEnv env) known body
               modify' (\current -> current {ssResidualSizes = Map.insert key size (ssResidualSizes current)})
               pure size
     contribution (binder, argument)
@@ -2097,7 +2167,7 @@ estimateGrowth env name candidate args reduction = do
       | Map.member (binderName binder) known,
         (ExVar con, fields) <- collectSpine (fst (peelCasts argument)),
         isConstructorName con =
-          sum [1 + exprSize (spEnv env) field | Right field <- fields, not (isTrivial field)]
+          sum [1 + inlineSize (spEnv env) field | Right field <- fields, not (isTrivial field)]
       -- A consumed function: no let, and at its one call the lambdas it
       -- lands on go with the call, its head and its arguments. The lets
       -- around a function float out of it, see 'floatValueLets'.
@@ -2107,8 +2177,8 @@ estimateGrowth env name candidate args reduction = do
         parameterUsedOnce parameter,
         calls <- length [() | k <- [1 .. arity], length (filter (>= k) (parameterCallArities parameter)) == 1],
         calls > 0 =
-          exprSize (spEnv env) argument - 3 * calls - 1
-      | otherwise = 1 + exprSize (spEnv env) argument
+          inlineSize (spEnv env) argument - 3 * calls - 1
+      | otherwise = 1 + inlineSize (spEnv env) argument
 
 -- | The constructor or literal an argument is known to be at a site: a
 -- constructor application, a literal, or a variable that names a known
@@ -2276,21 +2346,31 @@ hasRecursiveGroup expr =
 -- pragma asks for the copy, and a copy of a few nodes must not starve
 -- the other sites of the value. Any other site is taken when its
 -- expected growth fits the site limit and the allowance.
-decideSite :: Simpl -> Candidate -> Reduction -> Int -> SimplM (Maybe Charge)
-decideSite env candidate reduction growth
-  | reduction /= NoReduction,
-    candidateSites candidate /= SitesUnconditional,
-    growth <= reducingLimit =
-      pure (Just ChargeExempt)
-  | otherwise =
-      case candidateSites candidate of
-        SitesUnconditional -> pure (Just ChargeAllowance)
-        SitesRequested
-          | growth <= spRequestedSiteLimit (spFixed env) -> pure (Just ChargeExempt)
-          | otherwise -> measured
-        SitesMeasured -> measured
-        SitesReducing -> pure Nothing
+decideSite :: Simpl -> Candidate -> Reduction -> Int -> Int -> SimplM (Maybe Charge)
+decideSite env candidate reduction growth extra = do
+  verdict <- localVerdict
+  case verdict of
+    Just charge | extra > 0 -> do
+      allowance <- gets ssAllowance
+      let fits = case charge of
+            ChargeAllowance -> max 0 growth + extra <= allowance
+            ChargeExempt -> extra <= allowance
+      pure (if fits then verdict else Nothing)
+    _ -> pure verdict
   where
+    localVerdict
+      | reduction /= NoReduction,
+        candidateSites candidate /= SitesUnconditional,
+        growth <= reducingLimit =
+          pure (Just ChargeExempt)
+      | otherwise =
+          case candidateSites candidate of
+            SitesUnconditional -> pure (Just ChargeAllowance)
+            SitesRequested
+              | growth <= spRequestedSiteLimit (spFixed env) -> pure (Just ChargeExempt)
+              | otherwise -> measured
+            SitesMeasured -> measured
+            SitesReducing -> pure Nothing
     reducingLimit
       | reduction == StrongReduction && candidateRequested candidate = spReducingSiteLimit (spFixed env)
       | otherwise = spSiteLimit (spFixed env)
@@ -2303,14 +2383,18 @@ decideSite env candidate reduction growth
 -- | Record a taken site with the growth its copy measured, after the
 -- copy is simplified. The growth is what the result adds over the call
 -- it replaces, less the discounts of the call; what the sites inside the
--- copy paid is in it, and is not charged twice.
-recordSite :: Charge -> Int -> Int -> SimplM ()
-recordSite charge paid growth =
+-- copy paid is in it, and is not charged twice. The extra growth is what
+-- the context adds to the growth (see 'siteExtra'). It always charges
+-- the allowance, also at a site that is free of it: the policy that makes
+-- a site free looks at the copy, not at the continuation the copy
+-- multiplies.
+recordSite :: Charge -> Int -> Int -> Int -> SimplM ()
+recordSite charge paid growth extra =
   case charge of
     ChargeExempt ->
-      modify' (\st -> st {ssAllowance = ssAllowance st + paid, ssInlined = ssInlined st + 1, ssExempt = ssExempt st + max 0 growth})
+      modify' (\st -> st {ssAllowance = ssAllowance st + paid - extra, ssInlined = ssInlined st + 1, ssExempt = ssExempt st + max 0 growth})
     ChargeAllowance ->
-      modify' (\st -> st {ssAllowance = ssAllowance st - (growth - paid), ssInlined = ssInlined st + 1})
+      modify' (\st -> st {ssAllowance = ssAllowance st - (growth + extra - paid), ssInlined = ssInlined st + 1})
 
 -- | How a call reduces its callee. A call reduces its callee when it gives
 -- a known constructor to a parameter that the callee scrutinises. The
@@ -2837,9 +2921,14 @@ alternativeEnv env0 scrutinee binder alternatives alternative =
       spExcluded = exclusions,
       spFacts = facts,
       spLocals = locals,
-      spEvaluated = List.foldl' (flip Set.insert) (spEvaluated env) (map binderName (foldr (:) [] binder) <> maybe [] pure scrutineeName <> strictBinders <> unliftedBinders)
+      spEvaluated = List.foldl' (flip Set.insert) (spEvaluated env) (map binderName (foldr (:) [] binder) <> maybe [] pure scrutineeName <> strictBinders <> unliftedBinders),
+      -- The CPS conversion copies a small alternative into each tail leaf
+      -- of the scrutinee. See 'continuationEnv'.
+      spWeight = spWeight continuation,
+      spTailCost = spTailCost continuation
     }
   where
+    continuation = continuationEnv env0 (inlineTailLeaves (spEnv env0) scrutinee) (map altRhs alternatives)
     allBinders = foldr (:) [] binder <> altTypeBinders alternative <> altBinders alternative
     env = shadowNames (map binderName allBinders) env0
     !types = extendBinders (spEnv env) allBinders
@@ -2924,26 +3013,98 @@ extendTypeBinder env binder = env {spEnv = extendBinder (spEnv env) binder}
 -- fewer, and the first lambda of the binding has been passed.
 passLambda :: Simpl -> Simpl
 passLambda env
-  | spCredit env == 0 && spInside env && isNothing (spCaseContext env) && not (spLazyField env) = env
-  | otherwise = env {spCredit = max 0 (spCredit env - 1), spInside = True, spCaseContext = Nothing, spLazyField = False}
+  | spCredit env == 0 && spInside env && isNothing (spCaseContext env) && not (spLazyField env) = env {spTailCost = 0, spInScrutinee = False}
+  | otherwise = env {spCredit = max 0 (spCredit env - 1), spInside = True, spCaseContext = Nothing, spLazyField = False, spTailCost = 0, spInScrutinee = False}
+
+-- | The largest weight or tail cost that a context records. The CPS size
+-- of a chain of strict lets grows as a product, and the bound keeps the
+-- products of the context in range. A site in such a context does not
+-- fit any allowance.
+costBound :: Int
+costBound = 2 ^ (30 :: Int)
+
+-- | A cost of the context multiplied by a count of tail leaves, within
+-- 'costBound'.
+scaleCost :: Int -> Int -> Int
+scaleCost cost count = min costBound (min costBound cost * min costBound count)
+
+-- | The tail cost of the right-hand side of a strict let: what one more
+-- tail leaf of the right-hand side adds. The CPS conversion copies a
+-- small body into each leaf, with the cost of each tail leaf of the body
+-- in the context of the let. It shares a large body in a join point, and
+-- a new leaf then adds a join call. See 'continuationSize'. The body is
+-- measured as it stands before its simplification.
+strictRhsTailCost :: Simpl -> Expr -> Int
+strictRhsTailCost env body = continuationTailCost env [body] (inlineSize (spEnv env) body) (inlineTailLeaves (spEnv env) body)
+
+-- | The tail cost of the scrutinee of a case: what one more tail leaf of
+-- the scrutinee adds, as for 'strictRhsTailCost', with the alternatives
+-- as the continuation. The alternatives are measured as they stand
+-- before their simplification.
+scrutineeTailCost :: Simpl -> NE.NonEmpty Alt -> Int
+scrutineeTailCost env alternatives =
+  continuationTailCost env (map altRhs (NE.toList alternatives)) (sum [1 + altSize alternative | alternative <- NE.toList alternatives]) (max 1 (sum (map altLeaves (NE.toList alternatives))))
+  where
+    altEnv alternative = List.foldl' extendBinder (spEnv env) (altTypeBinders alternative)
+    altSize alternative = inlineSize (altEnv alternative) (altRhs alternative)
+    altLeaves alternative = inlineTailLeaves (altEnv alternative) (altRhs alternative)
+
+-- | What a second tail leaf in front of a continuation adds, from the
+-- size and the tail leaves of the continuation. See 'strictRhsTailCost'.
+continuationTailCost :: Simpl -> [Expr] -> Int -> Int -> Int
+continuationTailCost env continuation size leaves
+  | continuationCopies 2 continuation == 1 = scaleCost (spWeight env) (continuationSize 2 continuation size - size)
+  | otherwise = min costBound (scaleCost (spWeight env) size + scaleCost (spTailCost env) leaves)
+
+-- | The environment of a continuation after the given number of tail
+-- leaves: the body of a strict let, or an alternative of a case. The
+-- continuation counts once for each leaf, unless the CPS conversion
+-- shares it. See 'continuationCopies'.
+continuationEnv :: Simpl -> Int -> [Expr] -> Simpl
+continuationEnv env leaves continuation =
+  env {spWeight = scaleCost (spWeight env) copies, spTailCost = scaleCost (spTailCost env) copies}
+  where
+    copies = continuationCopies leaves continuation
+
+-- | The growth of a site in the value around it, from its local growth
+-- and the change in the number of tail leaves at the site: the local
+-- growth counts once for each time the context counts the site, and
+-- each new tail leaf gets a copy of the continuation. See 'spWeight' and
+-- 'spTailCost'. A site that adds no tail leaf and has a weight of one
+-- reads neither cost.
+contextGrowth :: Simpl -> Int -> Int -> Int
+contextGrowth env growth addedLeaves =
+  weighted + leafCost
+  where
+    weighted
+      | growth > 0 = scaleCost (spWeight env) growth
+      | otherwise = growth
+    leafCost
+      | addedLeaves > 0 = scaleCost (spTailCost env) addedLeaves
+      | otherwise = 0
+
+-- | What the context of a site adds to its local growth. See
+-- 'contextGrowth'. It is never less than zero.
+siteExtra :: Simpl -> Int -> Int -> Int
+siteExtra env growth addedLeaves = contextGrowth env growth addedLeaves - growth
 
 -- | The environment of a part that is not in leading position, such as
 -- the head or an argument of an application: no lambda in it is known to
 -- be entered once.
 noOneShot :: Simpl -> Simpl
 noOneShot env
-  | spCredit env == 0 && not (spInside env) && isNothing (spCaseContext env) = env
-  | otherwise = env {spCredit = 0, spInside = False, spCaseContext = Nothing}
+  | spCredit env == 0 && not (spInside env) && isNothing (spCaseContext env) = env {spTailCost = 0, spInScrutinee = False}
+  | otherwise = env {spCredit = 0, spInside = False, spCaseContext = Nothing, spTailCost = 0, spInScrutinee = False}
 
 -- | The environment of the right-hand side of a local binder: its
 -- credit from the analysis of the body, when it has one.
 rhsEnv :: Simpl -> Name -> Simpl
-rhsEnv env name = env {spCredit = Map.findWithDefault 0 name (spCredits env), spInside = False, spCaseContext = Nothing}
+rhsEnv env name = env {spCredit = Map.findWithDefault 0 name (spCredits env), spInside = False, spCaseContext = Nothing, spTailCost = 0, spInScrutinee = False}
 
 -- | The environment of a top-level body with the given credit: the
 -- credits of its local binders come from one analysis of the body.
 bodyEnv :: Simpl -> Int -> Expr -> Simpl
-bodyEnv env credit body = env {spCredit = credit, spInside = False, spCredits = snd (callArityAnalysis credit False body), spCaseContext = Nothing}
+bodyEnv env credit body = env {spCredit = credit, spInside = False, spCredits = snd (callArityAnalysis credit False body), spCaseContext = Nothing, spWeight = 1, spTailCost = 0, spInScrutinee = False}
 
 -- | Simplify an application. The head and the arguments are not in
 -- leading position, but what the application becomes is: a copy of the
@@ -3182,16 +3343,23 @@ inlineSite env name candidate original args' = do
       || boringLazyField env candidate reduction args'
       then pure Nothing
       else do
-        growth <- estimateGrowth env name candidate args' reduction
-        decideSite env candidate reduction (growth - discount)
+        (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
+        let growth = local - discount
+        decideSite env candidate reduction growth (siteExtra env growth (leavesAt addedLeaves))
   case verdict of
     Nothing -> pure original
     Just charge -> do
       before <- get
       result <- inlineCandidate env name candidate args'
       paid <- gets (nestedPaid before)
-      recordSite charge paid (exprSize (spEnv env) result - exprSize (spEnv env) original - callDiscount env candidate args' - discount)
+      let growth = inlineSize (spEnv env) result - inlineSize (spEnv env) original - callDiscount env candidate args' - discount
+      recordSite charge paid growth (siteExtra env growth (leavesAt (inlineTailLeaves (spEnv env) result - inlineTailLeaves (spEnv env) original)))
       pure result
+  where
+    -- See 'spInScrutinee'.
+    leavesAt added
+      | spInScrutinee env && guidanceTailsKnown (candidateGuidanceOf candidate) = 0
+      | otherwise = added
 
 -- | Whether a site is a call in a field of a constructor application that
 -- a copy does not help, as in GHC, where such a context is boring: the
@@ -3836,6 +4004,9 @@ constantCallPattern env headExpr' args' =
                 spInside = False,
                 spCredits = Map.empty,
                 spCaseContext = Nothing,
+                spWeight = 1,
+                spTailCost = 0,
+                spInScrutinee = False,
                 spLocalCandidates = Map.empty,
                 spFacts = emptyFacts,
                 spEscapes = True,

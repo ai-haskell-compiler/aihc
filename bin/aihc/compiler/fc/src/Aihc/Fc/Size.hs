@@ -1,21 +1,40 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The size of System FC code, as the optimizer measures it.
 --
 -- The size follows the lowered code, not the tree. A type, a coercion, and
--- a type application have no size. The GRIN CPS conversion copies the
+-- a type application have no size. The GRIN CPS conversion copies a small
 -- continuation of a case in bind position into each of its alternatives,
--- so a case whose scrutinee has several tail leaves counts its
--- alternatives once for each leaf, and the body of a strict let counts
--- once for each leaf of its right-hand side. A case of a case is then not
--- free, and the inliner's growth is the growth of the object.
+-- and it puts a large one in a join point that each alternative calls.
+-- A case whose scrutinee has several tail leaves therefore counts its
+-- alternatives once for each leaf, or once with a join call for each
+-- leaf, and the body of a strict let does the same for the leaves of its
+-- right-hand side. A case of a case is then not free, and the inliner's
+-- growth is the growth of the object.
+--
+-- The rewrites of the simplifier that compare the forms of a case of a
+-- case ('exprSize') count each continuation once for each leaf, also a
+-- large one: their size rules depend on that count. The inliner and the
+-- program size ('inlineSize') count a large continuation once, as the
+-- CPS conversion makes it. Otherwise a chain of strict lets whose
+-- right-hand sides have several leaves has a size that grows as a
+-- product, far above the size of its code, and the limits of the
+-- inliner stop working.
 module Aihc.Fc.Size
   ( programSize,
     exprSize,
     exprSizeWith,
+    inlineSize,
+    inlineSizeWith,
     Known (..),
     tailLeaves,
     tailLeavesWith,
+    inlineTailLeaves,
+    inlineTailLeavesWith,
+    sharesContinuation,
+    continuationCopies,
+    continuationSize,
     isStrictBinder,
     isLiftedBinder,
     isLiftedType,
@@ -31,27 +50,51 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
+import Data.Set (Set)
+import Data.Set qualified as Set
+
+-- | How a size counts the continuation of a case in bind position after
+-- several tail leaves.
+data Model
+  = -- | Once for each leaf.
+    CopiedContinuations
+  | -- | Once for each leaf, or once with a join call for each leaf when the
+    -- CPS conversion shares it. See 'continuationSize'.
+    SharedContinuations
 
 -- | The size of a program: the sum of the sizes of its value bodies, plus
--- one for each value.
+-- one for each value. See 'inlineSize'.
 programSize :: PackageId -> Program -> Int
 programSize primPackage program =
-  sum [1 + exprSize env (valBody declaration) | DeclVal declaration <- programDecls program]
+  sum [1 + inlineSize env (valBody declaration) | DeclVal declaration <- programDecls program]
   where
     env = typeEnvFromProgram primPackage program
 
--- | The number of nodes of an expression that reach the lowered code. A
--- type, a coercion, and a type application have no size.
+-- | The number of nodes of an expression that reach the lowered code, as
+-- the size rules of the case of a case count them. A type, a coercion,
+-- and a type application have no size.
 --
--- The GRIN CPS conversion copies the continuation of a case in bind
--- position into each of its alternatives. A case whose scrutinee has
--- several tail leaves therefore counts its alternatives once for each
--- leaf, and the body of a strict let counts once for each leaf of its
--- right-hand side. The size then follows the lowered code, and a case of
--- a case is not free. The environment gives the kinds of the type
--- variables in scope, which decide whether a let is strict.
+-- A case whose scrutinee has several tail leaves counts its alternatives
+-- once for each leaf, and the body of a strict let counts once for each
+-- leaf of its right-hand side. The size of a case of a case then shows
+-- the copies of the continuation, and the size rules of the simplifier
+-- choose between the copies and a join point with it. The environment
+-- gives the kinds of the type variables in scope, which decide whether a
+-- let is strict.
 exprSize :: TypeEnv -> Expr -> Int
 exprSize env = exprSizeWith env Map.empty
+
+-- | The number of nodes of an expression in the lowered code, as the
+-- inliner counts them. The GRIN CPS conversion copies a small
+-- continuation of a case in bind position into each of its alternatives,
+-- and shares a large one in a join point. A case whose scrutinee has
+-- several tail leaves therefore counts its alternatives once for each
+-- leaf, or once with a join call for each leaf, and the body of a strict
+-- let does the same for the leaves of its right-hand side. See
+-- 'continuationSize'.
+inlineSize :: TypeEnv -> Expr -> Int
+inlineSize env = inlineSizeWith env Map.empty
 
 -- | What a variable is known to hold: a constructor or a literal, and
 -- for each field of the constructor what it holds in turn, when that is
@@ -68,8 +111,20 @@ data Known = Known !AltCon [Maybe Known]
 -- site that gives a known constructor to a parameter the body
 -- scrutinises, without the copy.
 exprSizeWith :: TypeEnv -> Map Name Known -> Expr -> Int
-exprSizeWith = go
+exprSizeWith = sizeWith CopiedContinuations
+
+-- | 'inlineSize' with some cases decided, as in 'exprSizeWith'.
+inlineSizeWith :: TypeEnv -> Map Name Known -> Expr -> Int
+inlineSizeWith = sizeWith SharedContinuations
+
+sizeWith :: Model -> TypeEnv -> Map Name Known -> Expr -> Int
+sizeWith model = go
   where
+    continuation leaves rest size =
+      case model of
+        CopiedContinuations -> leaves * size
+        SharedContinuations -> continuationSize leaves rest size
+    leavesOf = leavesWith model
     go env known expr =
       case expr of
         ExVar {} -> 1
@@ -80,13 +135,13 @@ exprSizeWith = go
         ExLam _ body -> 1 + go env known body
         ExTyLam binder body -> go (extendBinder env binder) known body
         ExLet bind body
-          | isStrictBinder env (bindBinder bind) -> 1 + go env known (bindRhs bind) + tailLeavesWith env known (bindRhs bind) * go env known body
+          | isStrictBinder env (bindBinder bind) -> 1 + go env known (bindRhs bind) + continuation (leavesOf env known (bindRhs bind)) [body] (go env known body)
           | otherwise -> 1 + go env known (bindRhs bind) + go env known body
         ExRec binds body -> 1 + sum (map (go env known . bindRhs) binds) + go env known body
         ExCase scrutinee binder alternatives
           | Just (alternative, known') <- selected known scrutinee binder alternatives -> altSize env known' alternative
           | otherwise ->
-              go env known scrutinee + tailLeavesWith env known scrutinee * sum [1 + altSize env known alternative | alternative <- NE.toList alternatives]
+              go env known scrutinee + continuation (leavesOf env known scrutinee) (map altRhs (NE.toList alternatives)) (sum [1 + altSize env known alternative | alternative <- NE.toList alternatives])
         ExAbsurd scrutinee _ -> 1 + go env known scrutinee
         ExCast body _ -> go env known body
         ExForeignCall _ _ arguments -> 1 + sum (map (go env known) arguments)
@@ -121,15 +176,30 @@ scrutineeVariable expr =
     ExCast body _ -> scrutineeVariable body
     _ -> Nothing
 
--- | The number of paths through the tail of an expression: one for a
--- value or a call, the sum over the alternatives of a case, and the
--- product of the right-hand side and the body of a strict let.
+-- | The number of paths through the tail of an expression, as
+-- 'exprSize' counts them: one for a value or a call, the sum over the
+-- alternatives of a case, and the product of the right-hand side and the
+-- body of a strict let.
 tailLeaves :: TypeEnv -> Expr -> Int
 tailLeaves env = tailLeavesWith env Map.empty
 
 -- | 'tailLeaves' with some cases decided, as in 'exprSizeWith'.
 tailLeavesWith :: TypeEnv -> Map Name Known -> Expr -> Int
-tailLeavesWith = go
+tailLeavesWith = leavesWith CopiedContinuations
+
+-- | The number of paths through the tail of an expression, as
+-- 'inlineSize' counts them: as 'tailLeaves', but the body of a strict let
+-- that the CPS conversion shares counts its leaves once. See
+-- 'continuationCopies'.
+inlineTailLeaves :: TypeEnv -> Expr -> Int
+inlineTailLeaves env = inlineTailLeavesWith env Map.empty
+
+-- | 'inlineTailLeaves' with some cases decided, as in 'exprSizeWith'.
+inlineTailLeavesWith :: TypeEnv -> Map Name Known -> Expr -> Int
+inlineTailLeavesWith = leavesWith SharedContinuations
+
+leavesWith :: Model -> TypeEnv -> Map Name Known -> Expr -> Int
+leavesWith model = go
   where
     go env known expr =
       case expr of
@@ -137,13 +207,107 @@ tailLeavesWith = go
           | Just (alternative, known') <- selected known scrutinee binder alternatives -> altLeaves env known' alternative
           | otherwise -> max 1 (sum [altLeaves env known alternative | alternative <- NE.toList alternatives])
         ExLet bind body
-          | isStrictBinder env (bindBinder bind) -> go env known (bindRhs bind) * go env known body
+          | isStrictBinder env (bindBinder bind) -> copies (go env known (bindRhs bind)) [body] * go env known body
           | otherwise -> go env known body
         ExRec _ body -> go env known body
         ExCast body _ -> go env known body
         ExTyLam binder body -> go (extendBinder env binder) known body
         _ -> 1
     altLeaves env known alternative = go (List.foldl' extendBinder env (altTypeBinders alternative)) known (altRhs alternative)
+    copies leaves rest =
+      case model of
+        CopiedContinuations -> leaves
+        SharedContinuations -> continuationCopies leaves rest
+
+-- | The size of the GRIN call of the join point that the CPS conversion
+-- makes for a shared continuation, when the continuation is too large
+-- for 'continuationShape' to count its captures: the call, a typical
+-- number of captured values, and the result.
+largeJoinCallSize :: Int
+largeJoinCallSize = 8
+
+-- | The largest continuation whose captured values 'continuationShape'
+-- counts. The CPS conversion shares a larger one unless it captures
+-- almost every value it uses.
+shapeLimit :: Int
+shapeLimit = 64
+
+-- | The size of the GRIN call of the join point that shares a
+-- continuation after the given number of tail leaves, when the CPS
+-- conversion shares it. It shares the continuation when the copies that
+-- the other leaves need cost more than the join calls. A join call
+-- passes the captured values and the result. See @transformTail@ in
+-- "Aihc.Grin.Cps".
+sharedJoinCall :: Int -> [Expr] -> Maybe Int
+sharedJoinCall leaves continuation
+  | leaves <= 1 = Nothing
+  | otherwise =
+      case continuationShape continuation of
+        Nothing -> Just largeJoinCallSize
+        Just (nodes, captures)
+          | (leaves - 1) * nodes > leaves * call -> Just call
+          | otherwise -> Nothing
+          where
+            call = 2 + captures
+
+-- | Whether the CPS conversion shares a continuation, the given
+-- expressions, after the given number of tail leaves. See
+-- 'sharedJoinCall'.
+sharesContinuation :: Int -> [Expr] -> Bool
+sharesContinuation leaves continuation = isJust (sharedJoinCall leaves continuation)
+
+-- | How many times the code has a continuation after the given number
+-- of tail leaves: once for each leaf, or once when the CPS conversion
+-- shares it.
+continuationCopies :: Int -> [Expr] -> Int
+continuationCopies leaves continuation
+  | sharesContinuation leaves continuation = 1
+  | otherwise = leaves
+
+-- | The size of a continuation of the given size after the given number
+-- of tail leaves: a copy for each leaf, or one shared copy and a join call
+-- for each leaf.
+continuationSize :: Int -> [Expr] -> Int -> Int
+continuationSize leaves continuation size =
+  case sharedJoinCall leaves continuation of
+    Just call -> size + leaves * call
+    Nothing -> leaves * size
+
+-- | The number of nodes of a continuation and the number of local
+-- values it captures: the local variables that it uses and does not
+-- bind. Nothing when the continuation has more than 'shapeLimit' nodes:
+-- the walk stops there, so its cost does not depend on the size of the
+-- continuation. A binder anywhere in the continuation counts as bound in
+-- all of it.
+continuationShape :: [Expr] -> Maybe (Int, Int)
+continuationShape = go 0 Set.empty Set.empty
+  where
+    go :: Int -> Set Name -> Set Name -> [Expr] -> Maybe (Int, Int)
+    go !count used bound pending
+      | count > shapeLimit = Nothing
+      | otherwise =
+          case pending of
+            [] -> Just (count, Set.size (used `Set.difference` bound))
+            expr : rest ->
+              case expr of
+                ExVar name
+                  | OriginLocal {} <- nameOrigin name -> go (count + 1) (Set.insert name used) bound rest
+                ExApp function argument -> go (count + 1) used bound (function : argument : rest)
+                ExTyApp function _ -> go count used bound (function : rest)
+                ExLam binder body -> go (count + 1) used (Set.insert (binderName binder) bound) (body : rest)
+                ExTyLam _ body -> go count used bound (body : rest)
+                ExLet bind body -> go (count + 1) used (Set.insert (binderName (bindBinder bind)) bound) (bindRhs bind : body : rest)
+                ExRec binds body -> go (count + 1) used (foldr (Set.insert . binderName . bindBinder) bound binds) (map bindRhs binds <> (body : rest))
+                ExCase scrutinee binder alternatives ->
+                  go
+                    (count + 1)
+                    used
+                    (foldr Set.insert bound (map binderName (maybe [] pure binder <> concatMap altBinders (NE.toList alternatives))))
+                    (scrutinee : map altRhs (NE.toList alternatives) <> rest)
+                ExAbsurd scrutinee _ -> go (count + 1) used bound (scrutinee : rest)
+                ExCast body _ -> go count used bound (body : rest)
+                ExForeignCall _ _ arguments -> go (count + 1) used bound (arguments <> rest)
+                _ -> go (count + 1) used bound rest
 
 -- | A binder that a let evaluates before its body: one whose type is not
 -- lifted.
