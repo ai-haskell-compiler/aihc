@@ -1,0 +1,44 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type, Symbol)
+    data D = D1 | D2
+    data Method (f :: D) = Custom Symbol
+    type family Params (m :: Method f) :: Type where
+      Params (Custom s) = ()
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tSymbol :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tD :: sType {
+    pub 1.cD1 :: tD;
+    pub 1.cD2 :: tD
+  }
+
+  pub type 1.tMethod (f : tD) :: sType {
+    pub 1.cCustom :: ∀(f : tD). tSymbol → tMethod f
+  }
+
+  pub type 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
+
+  axiom 1.$ax$Params$0 (s : tSymbol) (k0 : tD) : tParams k0 (cCustom k0 s) ~N tUnit
+status: pass
+reason: The kind argument of the promoted constructor Custom on the left side is a variable of the equation, as in GHC. Before the fix, the equation did not bind the kind meta of kind D, and FC failed because the kind argument still had a meta variable.

@@ -1351,11 +1351,16 @@ defaultGlobalKindMetas initialKeys = do
       -- x)@ with @ApplyTyConAux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)@, only the
       -- kind arguments of @ApplyTyConAux2@ name @r@. The equation binds it,
       -- as GHC does, and does not default it.
+      --
+      -- The group is complete here, thus a use-site meta is open too. In
+      -- @MessageParams ('Custom s)@ with @'Custom :: forall f t. Symbol ->
+      -- Method f t@, the kind arguments @f :: D@ and @t :: K@ of @'Custom@
+      -- are use-site metas, and the equation binds them.
       kindArgumentVariables <-
         if polyKinds || hasKindVariables
           then do
             zonkedLeft <- zonkType (tfiiLeft info)
-            generalizeMetasOfKinds [] DeclarationKindMetas (typeKindArguments zonkedLeft)
+            generalizeMetasOfKinds [] AllKindMetas (typeKindArguments zonkedLeft)
           else pure []
       tyVars <- mapM defaultTyVarKinds (tfiiTyVars info <> dependentVariables <> kindArgumentVariables)
       -- A kind meta-variable can stand in a type position of a side. The

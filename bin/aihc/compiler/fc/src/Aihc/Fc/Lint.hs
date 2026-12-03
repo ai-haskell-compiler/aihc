@@ -290,7 +290,7 @@ lintType env ty =
         Nothing -> Left (UnboundName name)
         Just kind -> Right kind
     TyCon name ->
-      case lookupHeaderType env name of
+      case lookupTypeHeader env name of
         Nothing -> Left (UnboundName name)
         Just kind -> Right kind
     -- A literal's kind is the type constructor it names, which must be
@@ -810,7 +810,7 @@ coercionEndpoints env coercion =
       _ <- lintType env (quantified right)
       Right (quantified left, quantified right)
     CoTyConApp name arguments -> do
-      header <- case lookupHeaderType env name of
+      header <- case lookupTypeHeader env name of
         Nothing -> Left (UnboundName name)
         Just ty -> Right ty
       pairs <- mapM (coercionEndpoints env) arguments
