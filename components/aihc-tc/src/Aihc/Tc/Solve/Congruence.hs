@@ -267,8 +267,7 @@ typeMentionsMetaUnique unique = go
 -- arguments give then change too, as the @t@ of @TMessage \@f \@t m@, and
 -- they need a proof. The proof comes from a given kind equality, as
 -- @Method f t ~ Method f 'Notification@, or from one of its arguments.
--- Without a proof the application is not rewritten. An application that
--- keeps its kind arguments keeps them.
+-- An application that keeps its kind arguments keeps them.
 rewriteTyConArguments :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> (TcType, Coercion)
 rewriteTyConArguments context rules current constructor kindArguments arguments rewritten proofs
   | tyConKeepsKindArguments constructor && not (null kindArguments) =
@@ -277,7 +276,10 @@ rewriteTyConArguments context rules current constructor kindArguments arguments 
       case kindArgumentProofs context proveKind constructor arguments rewritten of
         Just [] -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
         Just kindProofs -> (TcTyConApp constructor [] rewritten, TyConAppCo constructor arguments proofs kindProofs)
-        Nothing -> (current, Refl current)
+        -- The rules can lack the kind equality, as a rewrite of a
+        -- dictionary with the family rules alone. The rewrite then keeps
+        -- reflexive kind proofs, as before the kind arguments had proofs.
+        Nothing -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
   where
     proveKind left right
       | sameType left right = Just (Refl left)
