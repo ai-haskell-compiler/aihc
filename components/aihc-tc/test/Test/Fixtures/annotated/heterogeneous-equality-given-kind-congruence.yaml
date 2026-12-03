@@ -1,0 +1,57 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes, TypeOperators, FlexibleInstances, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (TYPE, Type, type (~~))
+    newtype Codensity (m :: k -> TYPE rep) a = Codensity
+      { runCodensity :: forall b. (a -> m b) -> m b }
+    class Lift (t :: (Type -> Type) -> Type -> Type) where
+      lift :: m a -> t m a
+    instance Lift Codensity where
+      lift m = Codensity (\_ -> lift2 m)
+    lift2 :: m a -> m b
+    lift2 = lift2
+    class Base (f :: Type -> Type) where
+      base :: () -> f a
+    instance (v ~~ v', Base v') => Base (Codensity (v :: k -> TYPE rep)) where
+      base u = lift (base u)
+annotated:
+- |-
+  {-# LANGUAGE PolyKinds, RankNTypes, TypeOperators, FlexibleInstances, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (TYPE, Type, type (~~))
+  newtype Codensity (m :: k -> TYPE rep) a = Codensity
+          │                                  └─ type: ∀ k rep m a. (∀ b. (a → m b) → m b) → Codensity m a
+          └─ type: (k → GHC.Types.TYPE rep) → Type → Type
+    { runCodensity :: forall b. (a -> m b) -> m b }
+  class Lift (t :: (Type -> Type) -> Type -> Type) where
+  └─ class methods: lift ∷ ∀ t m a. (Lift t) ⇒ m a → t m a
+    lift :: m a -> t m a
+  instance Lift Codensity where
+  └─ $fLiftCodensity ∷ () ⇒ Lift Codensity
+    lift m = Codensity (\_ -> lift2 m)
+    │    │   ││          │││    └─ type: m a → m b; type-args: Type, m, a, b
+    │    │   ││          │└─ type: a → m b
+    │    │   ││          │└─ type: a → m b
+    │    │   ││          └─ type: (a → m b) → m b
+    │    │   └─ type: (∀ b. (a → m b) → m b) → Codensity m a; type-args: Type, 'BoxedRep 'Lifted, m, a
+    │    │   └─ type: ∀ b. (a → m b) → m b
+    │    └─ type: m a
+    └─ lift ∷ ∀ m a. m a → Codensity m a
+  lift2 :: m a -> m b
+  lift2 = lift2
+  │       └─ type: m a → m b; type-args: k0, m, a, b
+  └─ type: ∀ k0 m a b. m a → m b
+  class Base (f :: Type -> Type) where
+  └─ class methods: base ∷ ∀ f a. (Base f) ⇒ () → f a
+    base :: () -> f a
+  instance (v ~~ v', Base v') => Base (Codensity (v :: k -> TYPE rep)) where
+  └─ $fBaseCodensityv ∷ ∀ k rep v' v. (v ~ v', Base v') ⇒ Base (Codensity v)
+    base u = lift (base u)
+    │    │   │     └─ type: () → v' a; type-args: v', a; evidence: given Base v'
+    │    │   └─ type: v' a → Codensity v' a; type-args: Codensity, v', a; evidence: $fLiftCodensity
+    │    └─ type: ()
+    └─ base ∷ ∀ a. () → Codensity v a
+status: pass
+reason: The heterogeneous given v ~~ v' relates Codensity at two kinds, and no projection gives the kind equality. Congruence then takes the kind arguments as reflexive in a second pass. Without the second pass, the strict kind proofs of congruence refuse the proof, and base fails with a type mismatch. Reduced from the MonadIO instance of Codensity in kan-extensions.

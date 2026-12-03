@@ -97,7 +97,23 @@ proveFromEqualitiesDirect equalities left right
       rightIsolated <- isolatedIn right left
       if leftIsolated || rightIsolated then pure Nothing else prove
   where
+    -- The first pass proves each differing kind argument (see
+    -- 'kindArgumentProofs'). A heterogeneous given, as @m ~~ m'@ of
+    -- @Codensity@ in @kan-extensions@, relates two kinds that no projection
+    -- gives. Then a second pass takes such kind arguments as reflexive, as
+    -- before the kind arguments had proofs. Only a graph with two
+    -- applications of one constructor can need it.
     prove = do
+      strict <- proveWith True
+      case strict of
+        Just proof -> pure (Just proof)
+        Nothing
+          | sameHeadTwice -> proveWith False
+          | otherwise -> pure Nothing
+    sameHeadTwice =
+      let heads = [tyConKey tyCon | vertex <- concatMap Map.elems (map subterms (left : right : concat [[a, b] | (a, b, _) <- equalities])), TcTyCon tyCon _ <- [vertex]]
+       in length heads /= Set.size (Set.fromList heads)
+    proveWith strictKinds = do
       -- Taking a function type apart names the arrow, so the constructor
       -- has to be declared even though no source syntax mentioned it.
       _ <- arrowType
@@ -105,7 +121,7 @@ proveFromEqualitiesDirect equalities left right
           vertices = Map.elems (Map.unions (map subterms (left : right : concat [[a, b] | (a, b, _) <- equalities])))
       kinds <- getKinds
       kindEnv <- getKindLookup
-      let context = KindContext kinds kindEnv
+      let context = KindContext kinds kindEnv strictKinds
       closed <- closeWithProjections context vertices graph
       let closedComponents = components closed
       case connectedProof closed closedComponents left right of
@@ -764,7 +780,10 @@ symmetric proof = case proof of
 
 -- | The kinds that congruence needs to find the implicit kind arguments
 -- of a type constructor application.
-data KindContext = KindContext TcKinds KindLookup
+--
+-- With strict kinds, a differing kind argument needs a proof. Otherwise it
+-- is reflexive when no proof is found.
+data KindContext = KindContext TcKinds KindLookup Bool
 
 -- | Add the congruences of the pairs of vertices and the projections until
 -- no edge joins two components. A round compares each pair with the
@@ -941,7 +960,7 @@ congruence context prove left right =
 -- which the projection of the first given gives. A reflexive kind proof
 -- would give an ill-kinded coercion.
 kindArgumentProofs :: KindContext -> (TcType -> TcType -> Maybe Coercion) -> TyCon -> [TcType] -> [TcType] -> Maybe [Coercion]
-kindArgumentProofs (KindContext kinds kindEnv) prove tyCon leftArgs rightArgs =
+kindArgumentProofs (KindContext kinds kindEnv strictKinds) prove tyCon leftArgs rightArgs =
   case (kindEnv (tyConKey tyCon), kindArguments leftArgs, kindArguments rightArgs) of
     (Just (ForAll quantified _ _), Right leftKinds, Right rightKinds)
       | any (differs leftKinds rightKinds) quantified ->
@@ -966,7 +985,8 @@ kindArgumentProofs (KindContext kinds kindEnv) prove tyCon leftArgs rightArgs =
       case (Map.lookup (tvUnique tyVar) leftKinds, Map.lookup (tvUnique tyVar) rightKinds) of
         (Just leftKind, Just rightKind)
           | sameType leftKind rightKind -> Just (Refl leftKind)
-          | otherwise -> prove leftKind rightKind
+          | strictKinds -> prove leftKind rightKind
+          | otherwise -> Just (fromMaybe (Refl leftKind) (prove leftKind rightKind))
         (Just leftKind, Nothing) -> Just (Refl leftKind)
         (Nothing, Just rightKind) -> Just (Refl rightKind)
         _ -> Just (Refl (TcTyVar tyVar))
