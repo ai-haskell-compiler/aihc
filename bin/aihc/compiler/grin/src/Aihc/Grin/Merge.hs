@@ -24,6 +24,10 @@ import Aihc.Grin.Gc (GcGrinProgram (..))
 import Aihc.Grin.Syntax
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
 import Data.ByteString (ByteString)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -36,27 +40,119 @@ import Data.Text qualified as T
 -- that each call one of the merged functions. Thus, the merge repeats until
 -- a round finds no identical functions. Each round removes at least one
 -- function, so the repetition ends.
+--
+-- Only the key of a function that refers to a removed function changes in a
+-- round. Thus, a round computes the keys of these functions again, and it
+-- looks only at the groups of these keys. The first round looks at all
+-- groups. The functions get their new references once, after the last round.
 mergeIdenticalFunctions :: GcGrinProgram -> GcGrinProgram
 mergeIdenticalFunctions gc
   | Map.null replacements = gc
-  | otherwise = mergeIdenticalFunctions (replaceFunctions replacements gc)
+  | otherwise = replaceFunctions replacements gc
   where
     program = gcGrinProgram gc
     exported = Set.fromList (grinExportedFunctions program)
-    groups =
-      Map.fromListWith
-        (flip (<>))
-        [ (functionKey gc function, [grinFunctionName function])
-        | function <- grinFunctions program,
+    -- The candidates in program order. The first function of a group in
+    -- program order stays.
+    candidates =
+      IntMap.fromList
+        [ (index, (grinFunctionName function, functionKey gc function))
+        | (index, function) <- zip [0 ..] (grinFunctions program),
           not (Set.member (grinFunctionName function) exported)
         ]
-    -- The first function of a group in program order stays.
-    replacements =
-      Map.fromList
-        [ (removed, kept)
-        | kept : others <- Map.elems groups,
-          removed <- others
+    groups = Map.fromListWith IntSet.union [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
+    users =
+      Map.fromListWith
+        IntSet.union
+        [ (referenced, IntSet.singleton index)
+        | (index, (_, key)) <- IntMap.toList candidates,
+          referenced <- keyFunctions key
         ]
+    replacements = mergeRounds candidates groups users (Map.keys groups) Map.empty
+
+-- | The state of the merge rounds: the key of each remaining candidate by its
+-- position in the program, the candidates of each key, and the candidates
+-- whose keys refer to each function.
+mergeRounds ::
+  IntMap (FunctionName, Key) ->
+  Map Key IntSet ->
+  Map FunctionName IntSet ->
+  [Key] ->
+  Map FunctionName FunctionName ->
+  Map FunctionName FunctionName
+mergeRounds keys groups users dirty done
+  | Map.null merged = done
+  | otherwise = mergeRounds keys' groups'' users' dirty' done'
+  where
+    -- The kept and removed positions of each group that has more than one
+    -- function.
+    merges =
+      [ (kept, removed)
+      | key <- Set.toList (Set.fromList dirty),
+        Just members <- [Map.lookup key groups],
+        (kept, removed) <- maybe [] pure (IntSet.minView members),
+        not (IntSet.null removed)
+      ]
+    nameAt index = fst (keys IntMap.! index)
+    merged =
+      Map.fromList
+        [ (nameAt removed, nameAt kept)
+        | (kept, others) <- merges,
+          removed <- IntSet.toList others
+        ]
+    removedPositions = IntSet.unions (map snd merges)
+    rename name = Map.findWithDefault name name merged
+    done' = Map.union (Map.map rename done) merged
+    keysLeft = IntMap.withoutKeys keys removedPositions
+    groups' = foldr (\(kept, _) -> Map.insert (snd (keys IntMap.! kept)) (IntSet.singleton kept)) groups merges
+    affected =
+      IntSet.toList
+        ( IntSet.intersection
+            (IntMap.keysSet keysLeft)
+            (IntSet.unions [Map.findWithDefault IntSet.empty removed users | removed <- Map.keys merged])
+        )
+    changed =
+      [ (index, name, old, renameKey name rename old)
+      | index <- affected,
+        let (name, old) = keysLeft IntMap.! index
+      ]
+    keys' = foldr (\(index, name, _, new) -> IntMap.insert index (name, new)) keysLeft changed
+    groups'' =
+      foldr
+        (\(index, _, _, new) -> Map.insertWith IntSet.union new (IntSet.singleton index))
+        (foldr (\(index, _, old, _) -> Map.update (nonEmpty . IntSet.delete index) old) groups' changed)
+        changed
+    nonEmpty set = if IntSet.null set then Nothing else Just set
+    users' =
+      Map.foldrWithKey
+        (\removed kept -> Map.insertWith IntSet.union kept (Map.findWithDefault IntSet.empty removed users))
+        (Map.withoutKeys users (Map.keysSet merged))
+        merged
+    dirty' = [new | (_, _, _, new) <- changed]
+
+-- | The functions that a key refers to.
+keyFunctions :: Key -> [FunctionName]
+keyFunctions key = go key []
+  where
+    go current rest =
+      case current of
+        KeyNode _ parts -> foldr go rest parts
+        KeyFunction name -> name : rest
+        _ -> rest
+
+-- | The key of a function after each reference to a removed function refers
+-- to its replacement. The key is then the same as the key of the function
+-- with the new references.
+renameKey :: FunctionName -> (FunctionName -> FunctionName) -> Key -> Key
+renameKey self rename = go
+  where
+    go key =
+      case key of
+        KeyNode index parts -> KeyNode index (map go parts)
+        KeyFunction name ->
+          let name' = rename name
+           in if name' == self then KeySelf else KeyFunction name'
+        _ -> key
 
 -- | Remove the replaced functions and make each reference to one of them
 -- refer to its replacement.
