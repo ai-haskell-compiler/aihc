@@ -1,0 +1,39 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE TypeFamilies #-}
+    module Prim where
+    import Prelude
+
+    data Ref s = Ref
+
+    class Monad m => PM m where
+      type PS m
+
+    data World = World
+
+    instance PM IO where
+      type PS IO = World
+
+    newRef :: PM m => m (Ref (PS m))
+    newRef = pure Ref
+
+    readRef :: PM m => Ref (PS m) -> m Int
+    readRef _ = pure 7
+  - |
+    module Test where
+    import Prelude
+    import Prim
+
+    main :: IO ()
+    main = do
+      r <- newRef
+      let go n = readRef r
+      v <- go ()
+      print v
+expression: main
+stdout: |
+  7
+output: ()
+status: pass
+reason: The local binding go keeps the equality Ref (PS m) ~ Ref World. The binding abstracts over its part PS m ~ World. The evidence of the whole equality names the evidence of its parts, and System FC must get that evidence. The family comes from an other module.

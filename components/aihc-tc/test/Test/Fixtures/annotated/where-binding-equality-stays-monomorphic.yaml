@@ -19,9 +19,9 @@ modules:
     where
       go n = writeRef r
 status: pass
-reason: A where binding does not generalize the type variable of a retained equality.
+reason: A where binding that uses an outer variable checks without an escape. The binding abstracts over the part St b ~ s of its equality Ref (St b) ~ Ref s, as GHC does without MonoLocalBinds.
 annotated:
-- |
+- |-
   module Test where
   data N = N
        │   └─ type: N
@@ -51,11 +51,11 @@ annotated:
   └─ type: ∀ m. (Mon m) ⇒ Ref (St m) → m N
   test :: Ref s -> M s N
   test r = go N
-  │    │   └─ type: N → M s N; type-args: N
+  │    │   └─ type: N → M s N; type-args: N, M s; evidence: refl s, $fMonMs @s
   │    └─ type: Ref s
   └─ type: ∀ s. Ref s → M s N
     where
       go n = writeRef r
-      │  │   └─ type: Ref (St (M s)) → M s N; type-args: M s; evidence: $fMonMs @s
+      │  │   └─ type: Ref (St b) → b N; type-args: b; evidence: given Mon b
       │  └─ type: a
-      └─ type: ∀ a. a → M s N
+      └─ type: ∀ a b. ((St b) ~ s, Mon b) ⇒ a → b N

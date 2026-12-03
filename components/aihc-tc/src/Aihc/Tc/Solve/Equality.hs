@@ -6,6 +6,7 @@ module Aihc.Tc.Solve.Equality
   ( solveEquality,
     solveGivenEquality,
     givenRewrites,
+    splitStuckEquality,
     EqResult (..),
   )
 where
@@ -17,10 +18,10 @@ import Aihc.Tc.Kind (kindedTyConAt, tcTypeKind, unifyKindsAt)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities, proveGivenEquality)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (unless, zipWithM_)
+import Control.Monad (replicateM, unless, zipWithM, zipWithM_)
 import Data.Map.Strict qualified as Map
 
 -- | Preserve a proof from the current signature or pattern scope.
@@ -471,6 +472,60 @@ solveDecomposed ct witness pairs = do
     solvePair (left, right) = do
       evidence <- freshEvVar
       solveEquality (ct {ctPred = EqPred left right, ctEvVar = evidence})
+
+-- | Split a stuck equality into the equalities of its parts, as GHC keeps
+-- them.
+--
+-- The solver keeps a whole equality when one of its parts is stuck. A
+-- local binding group cannot abstract over the equality @m [Q] ~ m (Con
+-- a)@, thus it keeps @m@ and @a@ monomorphic. The part @[Q] ~ Con a@ waits
+-- on a type family, and the group can abstract over it. Then a sibling
+-- with a signature does not capture @m@. Agda has this form in
+-- @Agda.Syntax.Translation.AbstractToConcrete@.
+--
+-- The result gives the parts that are not solved. The evidence of the
+-- equality comes from the evidence of its parts. Only a type constructor
+-- application, a function type, or a type application is split, because
+-- its congruence coercion has the same form as the type.
+splitStuckEquality :: Ct -> TcM [Ct]
+splitStuckEquality ct = case ctPred ct of
+  EqPred rawLeft rawRight -> do
+    left <- zonkType rawLeft >>= reduceTypeFamilies
+    right <- zonkType rawRight >>= reduceTypeFamilies
+    isFamily <- isTypeFamilyTyCon
+    case congruence isFamily left right of
+      Nothing -> pure [ct]
+      Just (pairs, coercion) -> do
+        evidences <- replicateM (length pairs) freshEvVar
+        results <- zipWithM solvePart pairs evidences
+        bindEvidence (ctEvVar ct) (EvCoercion (coercion (map CoVar evidences)))
+        concat <$> mapM remaining results
+  _ -> pure [ct]
+  where
+    solvePart (left, right) evidence = solveEquality (ct {ctPred = EqPred left right, ctEvVar = evidence})
+    remaining result = case result of
+      EqSolved -> pure []
+      EqStuck stuck -> splitStuckEquality stuck
+      EqError err -> pure [err]
+    congruence isFamily left right = case (left, right) of
+      (TcTyConApp leftCon leftKinds leftArgs, TcTyConApp rightCon rightKinds rightArgs)
+        | leftCon == rightCon,
+          not (isFamily leftCon),
+          not (null leftArgs),
+          length leftArgs == length rightArgs ->
+            let kindPairs = pairedKindArguments leftKinds rightKinds
+                build coercions =
+                  let (kindCoercions, argCoercions) = splitAt (length kindPairs) coercions
+                   in TyConAppCo leftCon leftArgs argCoercions kindCoercions
+             in Just (kindPairs <> zip leftArgs rightArgs, build)
+      (TcFunTy leftArg leftResult, TcFunTy rightArg rightResult) ->
+        Just ([(leftArg, rightArg), (leftResult, rightResult)], binary FunCo left)
+      (TcAppTy leftFunction leftArg, TcAppTy rightFunction rightArg) ->
+        Just ([(leftFunction, rightFunction), (leftArg, rightArg)], binary AppCo left)
+      _ -> Nothing
+    -- Each congruence gets one proof for each of its two parts.
+    binary congruenceCo _ [first, second] = congruenceCo first second
+    binary _ ty _ = Refl ty
 
 firstUnsolved :: [EqResult] -> Maybe EqResult
 firstUnsolved [] = Nothing
