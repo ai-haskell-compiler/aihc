@@ -696,13 +696,23 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
         case result of
           EqSolved -> pure True
           _ -> False <$ lift (put before)
-      innerCheck <- checkPattern sp inner sigTy
-      pure
-        innerCheck
-          { pcWantedCts = [eqCt | not solved] <> pcWantedCts innerCheck,
-            pcTyVars = boundTyVars <> pcTyVars innerCheck,
-            pcPatterns = [PTypeSig (checkedPattern innerCheck) tyAnn]
-          }
+      -- A given can make the two types differ after the solution. In
+      -- @Right (a :: x)@ with the scrutinee type @r .! l@ and the given @r
+      -- .! l ~ t@, the signature binds @x@ to @t@. The binder then needs a
+      -- cast, and the view pattern of 'instantiatingSigPattern' supplies
+      -- it, as the coercion of the signature pattern does in GHC.
+      knownScrutTy <- zonkType scrutTy
+      knownSigTy <- zonkType sigTy
+      if solved && knownScrutTy /= knownSigTy
+        then instantiatingSigPattern boundTyVars knownScrutTy knownSigTy
+        else do
+          innerCheck <- checkPattern sp inner sigTy
+          pure
+            innerCheck
+              { pcWantedCts = [eqCt | not solved] <> pcWantedCts innerCheck,
+                pcTyVars = boundTyVars <> pcTyVars innerCheck,
+                pcPatterns = [PTypeSig (checkedPattern innerCheck) tyAnn]
+              }
 
 -- | A fresh type variable for a pattern signature to bind, and the meta
 -- variable it stands for.

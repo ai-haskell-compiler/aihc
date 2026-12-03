@@ -1,0 +1,81 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, ScopedTypeVariables, RankNTypes, FlexibleContexts, FlexibleInstances, MultiParamTypeClasses, UndecidableInstances, UndecidableSuperClasses, TypeApplications, AllowAmbiguousTypes, TypeOperators #-}
+    module Test where
+    import GHC.Types (Type, Symbol)
+    type family (r :: [Type]) .! (l :: Symbol) :: Type
+    class (r .! l ~ a) => HasType l a r
+    instance (r .! l ~ a) => HasType l a r
+    data Either a b = Left a | Right b
+    data V (r :: [Type]) = V
+    trial :: forall r l. V r -> Either () (r .! l)
+    trial v = trial @r @l v
+    use :: forall l t r. HasType l t r => V r -> (forall x. x -> x -> t) -> t
+    use v f = case trial @r @l v of
+      Right (a :: x) -> f @x a a
+      _ -> use @l v f
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tSymbol :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.t.! (r : t[] sType) (l : tSymbol) :: sType @N @N {}
+
+  pub type 1.t$Dict$HasType (l : tSymbol) (a : sType) (r : t[] sType) :: sType {
+    pub 1.c$Dict$HasType :: ∀(l : tSymbol) (a : sType) (r : t[] sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t.! r l ~ a) (t$Dict$HasType l a r)
+  }
+
+  pub type 1.tEither (a : sType) (b : sType) :: sType {
+    pub 1.cLeft :: ∀(a : sType) (b : sType). a → tEither a b;
+    pub 1.cRight :: ∀(a : sType) (b : sType). b → tEither a b
+  }
+
+  pub type 1.tV (r : t[] sType) :: sType {
+    pub 1.cV :: ∀(r : t[] sType). tV r
+  }
+
+  pub val 1.v$fHasTypelar :: ∀(r : t[] sType) (l : tSymbol) (a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t.! r l ~ a) (t$Dict$HasType l a r)
+    = Λ(r : t[] sType) (l : tSymbol) (a : sType). λ($co : t.! r l ~ a).
+      c$Dict$HasType @l @a @r (coercion ($co))
+
+  pub val 1.vtrial :: ∀(r : t[] sType) (l : tSymbol). tV r → tEither tUnit (t.! r l)
+    = Λ(r : t[] sType) (l : tSymbol). λ(x : tV r).
+      vtrial @r @l x
+
+  pub val 1.vuse :: ∀(l : tSymbol) (t : sType) (r : t[] sType). t$Dict$HasType l t r → tV r → (∀(x : sType). x → x → t) → t
+    = Λ(l : tSymbol) (t : sType) (r : t[] sType). λ($dHasType : t$Dict$HasType l t r) (x : tV r)
+    (y : ∀(x{1} : sType). x{1} → x{1} → t).
+      case vtrial @r @l x of {
+        cRight (_pat : t.! r l) →
+          let _pat{1} : t =
+            (λ($sig : t.! r l).
+              let $co : t.! r l ~ t =
+                let! c$Dict$HasType ($co{1} : t.! r l ~ t) = $dHasType;
+                $co{1};
+              $sig ▷ $co) _pat;
+          y @t _pat{1} _pat{1};
+        _ →
+          vuse @l @t @r $dHasType x (Λ(x{1} : sType).
+            y @x{1})
+      }
+status: pass
+reason: The pattern signature binds x to t through the superclass equality of the given HasType, but the field has the type r .! l. The binder gets a cast with the proof of the given, as in GHC. Before the fix, the binder had the type r .! l and the body used it at the type t, and the System FC lint rejected the case alternative binder. This blocked row-types.
