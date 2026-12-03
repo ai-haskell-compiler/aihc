@@ -481,22 +481,32 @@ data ForeignSafety
   deriving anyclass (NFData)
 
 -- | The value names that occur free in an expression.
+--
+-- The walk adds each free occurrence to one set, and keeps the binders in
+-- scope on its path in another. Thus it makes no set for each node.
 exprFreeNames :: Expr -> Set Name
-exprFreeNames = go
+exprFreeNames expr0 = go Set.empty Set.empty expr0
   where
-    go expr =
+    go :: Set Name -> Set Name -> Expr -> Set Name
+    go !bound !found expr =
       case expr of
-        ExVar name -> Set.singleton name
-        ExLit {} -> Set.empty
-        ExCoercion {} -> Set.empty
-        ExApp function argument -> go function <> go argument
-        ExTyApp function _ -> go function
-        ExLam binder body -> Set.delete (binderName binder) (go body)
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> Set.delete (binderName (bindBinder bind)) (go body)
-        ExRec binds body -> (foldMap (go . bindRhs) binds <> go body) `Set.difference` Set.fromList (map (binderName . bindBinder) binds)
-        ExCase scrutinee binder alternatives -> go scrutinee <> (foldMap alternative alternatives `Set.difference` foldMap (Set.singleton . binderName) binder)
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExForeignCall _ _ arguments -> foldMap go arguments
-    alternative alt = go (altRhs alt) `Set.difference` Set.fromList (map binderName (altBinders alt))
+        ExVar name
+          | Set.member name bound || Set.member name found -> found
+          | otherwise -> Set.insert name found
+        ExLit {} -> found
+        ExCoercion {} -> found
+        ExApp function argument -> go bound (go bound found function) argument
+        ExTyApp function _ -> go bound found function
+        ExLam binder body -> go (Set.insert (binderName binder) bound) found body
+        ExTyLam _ body -> go bound found body
+        ExLet bind body -> go (Set.insert (binderName (bindBinder bind)) bound) (go bound found (bindRhs bind)) body
+        ExRec binds body ->
+          let inner = List.foldl' (\names bind -> Set.insert (binderName (bindBinder bind)) names) bound binds
+           in List.foldl' (\current bind -> go inner current (bindRhs bind)) (go inner found body) binds
+        ExCase scrutinee binder (first :| rest) ->
+          let inner = maybe bound (\named -> Set.insert (binderName named) bound) binder
+           in List.foldl' (alternative inner) (go bound found scrutinee) (first : rest)
+        ExAbsurd scrutinee _ -> go bound found scrutinee
+        ExCast body _ -> go bound found body
+        ExForeignCall _ _ arguments -> List.foldl' (go bound) found arguments
+    alternative bound found alt = go (List.foldl' (\names named -> Set.insert (binderName named) names) bound (altBinders alt)) found (altRhs alt)

@@ -353,24 +353,32 @@ parameterGuidance candidate binder = guidanceParameters (candidateGuidanceOf can
 
 -- | The value argument count at each call of the given name.
 callArgumentCounts :: Name -> Expr -> [Int]
-callArgumentCounts name = go
+callArgumentCounts name expr0 = go expr0 []
   where
-    go expr =
-      case castedSpine expr of
-        (ExVar var, args)
-          | var == name -> length [() | Right _ <- args] : arguments args
-        (function, args) -> bare function <> arguments args
-    arguments args = concat [go argument | Right argument <- args]
-    bare expr =
+    -- The walk puts the counts in front of the counts that come after
+    -- them, so it appends no lists. It walks an application spine through
+    -- its casts without a list of its arguments, and counts the value
+    -- arguments on the way to the head. The order is the order of the
+    -- calls in the expression: the head of a spine before its arguments.
+    go :: Expr -> [Int] -> [Int]
+    go expr rest = spine expr 0 rest
+    spine :: Expr -> Int -> [Int] -> [Int]
+    spine expr !values rest =
       case expr of
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) <> go inner
-        ExRec binds inner -> concatMap (go . bindRhs) binds <> go inner
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> concatMap (go . altRhs) alternatives
-        ExForeignCall _ _ args -> concatMap go args
-        ExAbsurd scrutinee _ -> go scrutinee
-        _ -> []
+        ExApp function argument -> spine function (values + 1) (go argument rest)
+        ExTyApp function _ -> spine function values rest
+        ExCast body _ -> spine body values rest
+        ExVar var
+          | var == name -> values : rest
+          | otherwise -> rest
+        ExLam _ inner -> go inner rest
+        ExTyLam _ inner -> go inner rest
+        ExLet bind inner -> go (bindRhs bind) (go inner rest)
+        ExRec binds inner -> foldr (go . bindRhs) (go inner rest) binds
+        ExCase scrutinee _ alternatives -> go scrutinee (foldr (go . altRhs) rest alternatives)
+        ExForeignCall _ _ args -> foldr go rest args
+        ExAbsurd scrutinee _ -> go scrutinee rest
+        _ -> rest
 
 -- | An expression under the lets and recursive groups around it.
 underLets :: Expr -> Expr
@@ -2869,9 +2877,9 @@ alternativeEnv env0 scrutinee binder alternatives alternative =
     -- The binders of the strict fields of the constructor.
     strictBinders =
       case altCon alternative of
-        AltData con ->
-          let strict = Map.findWithDefault [] con (teConStrictFields (spEnv env))
-           in [binderName field | (position, field) <- zip [0 ..] (altBinders alternative), position `elem` strict]
+        AltData con
+          | Just strict@(_ : _) <- Map.lookup con (teConStrictFields (spEnv env)) ->
+              [binderName field | (position, field) <- zip [0 ..] (altBinders alternative), position `elem` strict]
         _ -> []
 
 -- | Strip the casts on an expression. The coercions come innermost
@@ -4064,41 +4072,77 @@ floatValueLets env expr =
 
 -- | Whether the name occurs in the expression, and each occurrence is
 -- the head of a call with at least one value argument.
+--
+-- One walk answers the question, and it stops at the first occurrence
+-- that is not such a call. An occurrence in a coercion is not a call.
 onlyCalled :: Name -> Expr -> Bool
-onlyCalled name expr =
-  case occurrences name expr of
-    Occurrences count _ -> count > 0 && saturatedCalls name 1 expr == count
+onlyCalled name expr = go NoCall expr == SomeCalls
+  where
+    go :: CallUses -> Expr -> CallUses
+    go uses current = spine uses 0 current
+    spine :: CallUses -> Int -> Expr -> CallUses
+    spine uses !values current
+      | uses == OtherUse = OtherUse
+      | otherwise =
+          case current of
+            ExApp function argument -> spine (go uses argument) (values + 1) function
+            ExTyApp function _ -> spine uses values function
+            ExCast body coercion -> spine (inCoercion uses coercion) values body
+            ExVar var
+              | var /= name -> uses
+              | values >= 1 -> SomeCalls
+              | otherwise -> OtherUse
+            ExCoercion coercion -> inCoercion uses coercion
+            ExLit {} -> uses
+            ExLam _ body -> go uses body
+            ExTyLam _ body -> go uses body
+            ExLet bind body -> go (go uses (bindRhs bind)) body
+            ExRec binds body -> go (List.foldl' (\found bind -> go found (bindRhs bind)) uses binds) body
+            ExCase scrutinee _ alternatives -> List.foldl' (\found alternative -> go found (altRhs alternative)) (go uses scrutinee) (NE.toList alternatives)
+            ExForeignCall _ _ arguments -> List.foldl' go uses arguments
+            ExAbsurd scrutinee _ -> go uses scrutinee
+    inCoercion uses coercion
+      | name `elem` coercionVariables coercion = OtherUse
+      | otherwise = uses
+
+-- | The uses of a name that 'onlyCalled' has found so far.
+data CallUses
+  = -- | No use.
+    NoCall
+  | -- | Only calls with a value argument.
+    SomeCalls
+  | -- | A use that is not such a call.
+    OtherUse
+  deriving (Eq)
 
 -- | How many occurrences of the name stand in the head of an application
 -- that gives it at least the given number of value arguments.
 saturatedCalls :: Name -> Int -> Expr -> Int
-saturatedCalls name arity = go
+saturatedCalls name arity = go 0
   where
-    go expr =
-      case castedSpine expr of
-        (ExVar var, args)
-          | var == name,
-            length [() | Right _ <- args] >= arity ->
-              1 + sum (map argument args)
-        (function, args) -> bare function + sum (map argument args)
-    argument = either (const 0) go
-    -- 'castedSpine' leaves no application, type application or cast in
-    -- the head of the spine.
-    bare expr =
+    -- The walk adds to one count, and walks an application spine through
+    -- its casts without a list of its arguments. It counts the value
+    -- arguments of the spine on the way to the head.
+    go :: Int -> Expr -> Int
+    go !count expr = spine count 0 expr
+    spine :: Int -> Int -> Expr -> Int
+    spine !count !values expr =
       case expr of
-        ExVar {} -> 0
-        ExLit {} -> 0
-        ExCoercion {} -> 0
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) + go body
-        ExRec binds body -> sum (map (go . bindRhs) binds) + go body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee + sum (map (go . altRhs) alternatives)
-        ExForeignCall _ _ arguments -> sum (map go arguments)
-        ExApp {} -> 0
-        ExTyApp {} -> 0
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast {} -> 0
+        ExApp function argument -> spine (go count argument) (values + 1) function
+        ExTyApp function _ -> spine count values function
+        ExCast body _ -> spine count values body
+        ExVar var
+          | var == name && values >= arity -> count + 1
+          | otherwise -> count
+        ExLit {} -> count
+        ExCoercion {} -> count
+        ExLam _ body -> go count body
+        ExTyLam _ body -> go count body
+        ExLet bind body -> go (go count (bindRhs bind)) body
+        ExRec binds body -> go (List.foldl' (\current bind -> go current (bindRhs bind)) count binds) body
+        ExCase scrutinee _ (NE.toList -> alternatives) -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go count scrutinee) alternatives
+        ExForeignCall _ _ arguments -> List.foldl' go count arguments
+        ExAbsurd scrutinee _ -> go count scrutinee
 
 -- | Fold calls exposed by substitution without another function inliner
 -- walk. Keep the strict operands of lazy constructor arguments bound.
@@ -4837,7 +4881,7 @@ strictFieldVariables env = go
               direct =
                 case function of
                   ExVar con
-                    | Just strict <- Map.lookup con (teConStrictFields env) ->
+                    | Just strict@(_ : _) <- Map.lookup con (teConStrictFields env) ->
                         Set.fromList [name | (position, value) <- zip [0 ..] values, position `elem` strict, ExVar name <- [peelCast value]]
                   _ -> Set.empty
            in direct <> go function <> foldMap go values
@@ -6743,7 +6787,7 @@ occurrencesUnder bounded credit0 inside0 name expr0 =
             Found count' seen' -> binders rest count' seen'
       | otherwise = Found count seenRepeated
     branches :: Int -> Bool -> Bool -> [Alt] -> Int -> Bool -> Found
-    branches credit inside repeated alternatives !count !seenRepeated
+    branches !credit inside repeated alternatives !count !seenRepeated
       | bounded && count >= 2 = Found count seenRepeated
       | alternative : rest <- alternatives =
           case go credit inside repeated (altRhs alternative) count seenRepeated of

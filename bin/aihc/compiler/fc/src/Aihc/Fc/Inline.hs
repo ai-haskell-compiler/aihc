@@ -1030,47 +1030,54 @@ dropUnused st
 -- of an application that gives it every parameter. A value of arity zero
 -- is called by every occurrence.
 countTopCalls :: Map Name Int -> Expr -> MonoidMap Name (Sum Int)
-countTopCalls arities = go
+countTopCalls arities expr0 = go mempty expr0
   where
-    go expr =
-      case castedSpine expr of
-        (ExVar name, args)
-          | Just arity <- Map.lookup name arities,
-            length [() | Right _ <- args] >= arity ->
-              MonoidMap.adjust (+ 1) name (arguments args)
-        (function, args) -> bare function <> arguments args
-    arguments args = mconcat [go argument | Right argument <- args]
-    bare expr =
+    -- The walk adds each call to one map, and walks an application spine
+    -- through its casts without a list of its arguments.
+    go :: MonoidMap Name (Sum Int) -> Expr -> MonoidMap Name (Sum Int)
+    go counts expr = spine counts 0 expr
+    spine :: MonoidMap Name (Sum Int) -> Int -> Expr -> MonoidMap Name (Sum Int)
+    spine counts !values expr =
       case expr of
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
-        ExRec binds body -> go body <> foldMap (go . bindRhs) binds
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExForeignCall _ _ args -> foldMap go args
-        _ -> mempty
+        ExApp function argument -> spine (go counts argument) (values + 1) function
+        ExTyApp function _ -> spine counts values function
+        ExCast body _ -> spine counts values body
+        ExVar name
+          | Just arity <- Map.lookup name arities,
+            values >= arity ->
+              MonoidMap.adjust (+ 1) name counts
+          | otherwise -> counts
+        ExAbsurd scrutinee _ -> go counts scrutinee
+        ExLam _ body -> go counts body
+        ExTyLam _ body -> go counts body
+        ExLet bind body -> go (go counts (bindRhs bind)) body
+        ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
+        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
+        ExForeignCall _ _ args -> List.foldl' go counts args
+        _ -> counts
 
 countTopUses :: Expr -> MonoidMap Name (Sum Int)
-countTopUses = go
+countTopUses expr0 = go mempty expr0
   where
-    go expr =
+    -- The walk adds each use to one map.
+    go :: MonoidMap Name (Sum Int) -> Expr -> MonoidMap Name (Sum Int)
+    go counts expr =
       case expr of
         ExVar name
-          | isTop name -> MonoidMap.singleton name 1
-          | otherwise -> mempty
-        ExLit {} -> mempty
-        ExCoercion {} -> mempty
-        ExApp function argument -> go function <> go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
-        ExRec binds body -> go body <> foldMap (go . bindRhs) binds
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExForeignCall _ _ arguments -> foldMap go arguments
+          | isTop name -> MonoidMap.adjust (+ 1) name counts
+          | otherwise -> counts
+        ExLit {} -> counts
+        ExCoercion {} -> counts
+        ExApp function argument -> go (go counts function) argument
+        ExTyApp function _ -> go counts function
+        ExLam _ body -> go counts body
+        ExTyLam _ body -> go counts body
+        ExLet bind body -> go (go counts (bindRhs bind)) body
+        ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
+        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
+        ExAbsurd scrutinee _ -> go counts scrutinee
+        ExCast body _ -> go counts body
+        ExForeignCall _ _ arguments -> List.foldl' go counts arguments
     isTop name =
       case nameOrigin name of
         OriginTop {} -> True
