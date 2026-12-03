@@ -28,7 +28,7 @@ import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), Dat
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
-import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, unifyKinds, zonkKind)
+import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, TcState (..), abortTc, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupSolvedDict, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
@@ -1437,8 +1437,20 @@ givenRewriteRuleSets givens = do
               (to', toProof) = rewriteWithRules kindContext renaming to,
           not (sameType from' from && sameType to' to)
         ]
-  pure (familyRules : renamingRules <> [familyRules <> [rule] | rule <- variableRules])
+  pure (familyRules : renamingRules <> [familyRules <> [rule] <> kindRules variableRules rule | rule <- variableRules])
   where
+    -- A heterogeneous given changes the kind of its variable. The match on
+    -- @SMA :: SMethod 'MA@ gives @m ~ 'MA@ with @m :: Method k0 k1@, and
+    -- the kind equality gives @k0 ~ 'FC@ and @k1 ~ 'TN@. The rewrite of
+    -- @Cap \@k0 \@k1 m@ to @Cap \@'FC \@'TN 'MA@ must prove its kind
+    -- arguments from these equalities. Thus the set of a variable rule
+    -- also has the rules of the variables in the kind of that variable.
+    kindRules rules (TcTyVar variable, _, _) =
+      [ rule
+      | rule@(TcTyVar kindVariable, _, _) <- rules,
+        tvUnique kindVariable `elem` typeVariableUniques (tvKind variable)
+      ]
+    kindRules _ _ = []
     -- A given that fixes a variable rewrites the other givens, and the
     -- result can reduce. Two nested GADT matches give @tp ~ Base sr@ and
     -- then @sr ~ 'SRInt@. The second given rewrites the first to @tp ~
