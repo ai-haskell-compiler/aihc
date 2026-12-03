@@ -353,24 +353,32 @@ parameterGuidance candidate binder = guidanceParameters (candidateGuidanceOf can
 
 -- | The value argument count at each call of the given name.
 callArgumentCounts :: Name -> Expr -> [Int]
-callArgumentCounts name = go
+callArgumentCounts name expr0 = go expr0 []
   where
-    go expr =
-      case castedSpine expr of
-        (ExVar var, args)
-          | var == name -> length [() | Right _ <- args] : arguments args
-        (function, args) -> bare function <> arguments args
-    arguments args = concat [go argument | Right argument <- args]
-    bare expr =
+    -- The walk puts the counts in front of the counts that come after
+    -- them, so it appends no lists. It walks an application spine through
+    -- its casts without a list of its arguments, and counts the value
+    -- arguments on the way to the head. The order is the order of the
+    -- calls in the expression: the head of a spine before its arguments.
+    go :: Expr -> [Int] -> [Int]
+    go expr rest = spine expr 0 rest
+    spine :: Expr -> Int -> [Int] -> [Int]
+    spine expr !values rest =
       case expr of
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) <> go inner
-        ExRec binds inner -> concatMap (go . bindRhs) binds <> go inner
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> concatMap (go . altRhs) alternatives
-        ExForeignCall _ _ args -> concatMap go args
-        ExAbsurd scrutinee _ -> go scrutinee
-        _ -> []
+        ExApp function argument -> spine function (values + 1) (go argument rest)
+        ExTyApp function _ -> spine function values rest
+        ExCast body _ -> spine body values rest
+        ExVar var
+          | var == name -> values : rest
+          | otherwise -> rest
+        ExLam _ inner -> go inner rest
+        ExTyLam _ inner -> go inner rest
+        ExLet bind inner -> go (bindRhs bind) (go inner rest)
+        ExRec binds inner -> foldr (go . bindRhs) (go inner rest) binds
+        ExCase scrutinee _ alternatives -> go scrutinee (foldr (go . altRhs) rest alternatives)
+        ExForeignCall _ _ args -> foldr go rest args
+        ExAbsurd scrutinee _ -> go scrutinee rest
+        _ -> rest
 
 -- | An expression under the lets and recursive groups around it.
 underLets :: Expr -> Expr
@@ -6741,7 +6749,7 @@ occurrencesUnder bounded credit0 inside0 name expr0 =
             Found count' seen' -> binders rest count' seen'
       | otherwise = Found count seenRepeated
     branches :: Int -> Bool -> Bool -> [Alt] -> Int -> Bool -> Found
-    branches credit inside repeated alternatives !count !seenRepeated
+    branches !credit inside repeated alternatives !count !seenRepeated
       | bounded && count >= 2 = Found count seenRepeated
       | alternative : rest <- alternatives =
           case go credit inside repeated (altRhs alternative) count seenRepeated of
