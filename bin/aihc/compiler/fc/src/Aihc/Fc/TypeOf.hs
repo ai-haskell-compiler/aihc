@@ -253,7 +253,9 @@ promotedKind header
     (context, result) = splitEqualities body
     universals = Set.fromList [name | TyVar name <- resultArguments result]
     (values, consumed) = List.foldl' universalValue (Map.empty, Set.empty) (zip [0 :: Int ..] (map snd context))
-    kept = filter ((`Map.notMember` values) . binderName) binders
+    -- The kind of a kept binder can name a variable that has a value, as
+    -- the @k@ of @(a :: k)@ with the equality @k ~ Type@.
+    kept = [binder {binderType = substTypes values (binderType binder)} | binder <- binders, binderName binder `Map.notMember` values]
     universalValue (found, used) (position, equality) =
       case substTypes found equality of
         TyEq (TyVar variable) value
