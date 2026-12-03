@@ -6574,12 +6574,18 @@ registerRecordSelectors origin declarations constructors = do
       GadtCon {} -> True
       _ -> False
     -- The value that an equality of the context gives a universal variable.
+    --
+    -- A universal variable that the signature writes is not a variable of
+    -- the GADT result: its equality is a written context. In @CustomEq ::
+    -- (m1 ~ 'Custom s, ..) => .. -> CustomEq m1 m2@ of @lsp-types@, the
+    -- selector has the type @CustomEq m1 m2 -> ..@, as in GHC.
     universalValues constructor =
       Map.fromList
         [ (tvUnique variable, value)
         | gadtSyntax,
           EqPred (TcTyVar variable) value <- dciTheta constructor,
-          any (sameTyVar variable) (dciUnivTyVars constructor)
+          any (sameTyVar variable) (dciUnivTyVars constructor),
+          not (any (sameTyVar variable) (fromMaybe [] (dciVisibleTyVars constructor)))
         ]
     selectorResultType constructor = applySubst (universalValues constructor) (dciResTy constructor)
     registerSelector determinedExistentials (label, (constructor, field) : _) = do

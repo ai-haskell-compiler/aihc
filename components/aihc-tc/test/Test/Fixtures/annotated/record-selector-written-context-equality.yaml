@@ -1,0 +1,28 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs #-}
+    module Test where
+    data N = N
+    data T a where
+      C :: (a ~ N) => { get :: a } -> T a
+    run :: T b -> b
+    run t = get t
+annotated:
+- |-
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data N = N
+       │   └─ type: N
+       └─ type: Type
+  data T a where
+       └─ type: Type → Type
+    C :: (a ~ N) => { get :: a } -> T a
+    └─ type: ∀ a. (a ~ N) ⇒ a → T a
+  run :: T b -> b
+  run t = get t
+  │   │   └─ type: T b → b; type-args: b
+  │   └─ type: T b
+  └─ type: ∀ b. T b → b
+status: pass
+reason: The signature of C writes the context equality a ~ N. A written equality does not go into the type of a record selector, as in GHC, so get has the type T a -> a. Before the fix, the selector had the type T N -> N, and run failed. Reduced from runCustomEq of CustomEq in lsp-types Language.LSP.Protocol.Message.Parsing.
