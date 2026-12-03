@@ -1,3 +1,6 @@
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
+
 -- | Flat containers on unboxed arrays.
 --
 -- A compiler pass that runs on every function of every module cannot afford
@@ -13,14 +16,28 @@
 --
 -- The loops are monomorphic in 'ST' on purpose: a loop that is polymorphic
 -- in the monad allocates a closure for each step.
+--
+-- The element operations are monomorphic too, and they use the primitive
+-- operations of the arrays directly. The 'MArray' and 'IArray' classes of
+-- @array@ give each access a dictionary, and a compiler that does not
+-- specialise the access then allocates a thunk for the bounds, the size,
+-- and the index of each read. Each operation still checks its index.
 module Aihc.Lir.Flat
   ( -- * Arrays
     boxedArray,
+    boxedAt,
     newInts,
-    newBools,
-    newWords,
+    readInt,
+    writeInt,
     freezeInts,
+    (!),
     lengthOf,
+
+    -- * Flags
+    newFlags,
+    readFlag,
+    writeFlag,
+    flagAt,
 
     -- * Loops
     forUpTo,
@@ -64,38 +81,96 @@ where
 
 import Control.Monad (when)
 import Control.Monad.ST (ST)
-import Data.Array.Base (getNumElements)
-import Data.Array.ST (STUArray, newArray, readArray, writeArray)
-import Data.Array.Unboxed (Array, UArray, bounds, listArray, (!))
-import Data.Array.Unsafe (unsafeFreeze)
+import Data.Array.Base (STUArray (..), UArray (..))
+import Data.Array.Unboxed (Array, listArray)
 import Data.Bits (complement, countTrailingZeros, shiftL, (.&.), (.|.))
 import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
-import Data.Word (Word64)
+import GHC.Arr qualified as Arr
+import GHC.Exts (Int (..), indexArray#, indexIntArray#, newByteArray#, readIntArray#, unsafeFreezeByteArray#, writeIntArray#, (*#))
+import GHC.ST (ST (..))
 
 -- | These wrappers fix the array type, which the class of the operation
 -- leaves open. Every array starts at index zero.
 boxedArray :: Int -> [e] -> Array Int e
 boxedArray size = listArray (0, size - 1)
 
-{-# INLINE newInts #-}
+-- | The element at an index of a boxed array.
+{-# INLINE boxedAt #-}
+boxedAt :: Array Int e -> Int -> e
+boxedAt (Arr.Array _ _ size array) index@(I# index#) =
+  checkIndex index size (case indexArray# array index# of (# element #) -> element)
+
+-- | Check that an index is inside an array of the given size, and give the
+-- answer when it is.
+{-# INLINE checkIndex #-}
+checkIndex :: Int -> Int -> a -> a
+checkIndex index size answer
+  | index >= 0 && index < size = answer
+  | otherwise = indexError index size
+
+{-# NOINLINE indexError #-}
+indexError :: Int -> Int -> a
+indexError index size = error ("Aihc.Lir.Flat: index " <> show index <> " is outside an array of " <> show size <> " elements")
+
+-- | A new array of integers, with each element set to a value.
 newInts :: Int -> Int -> ST s (STUArray s Int Int)
-newInts size = newArray (0, size - 1)
+newInts size value = do
+  let !count@(I# count#) = max 0 size
+  array <- ST $ \state -> case newByteArray# (count# *# 8#) state of
+    (# state', bytes #) -> (# state', STUArray 0 (count - 1) count bytes #)
+  forUpTo count (\index -> writeInt array index value)
+  pure array
 
-{-# INLINE newBools #-}
-newBools :: Int -> Bool -> ST s (STUArray s Int Bool)
-newBools size = newArray (0, size - 1)
+{-# INLINE readInt #-}
+readInt :: STUArray s Int Int -> Int -> ST s Int
+readInt (STUArray _ _ size bytes) index@(I# index#) =
+  checkIndex index size $ ST $ \state -> case readIntArray# bytes index# state of
+    (# state', element #) -> (# state', I# element #)
 
-{-# INLINE newWords #-}
-newWords :: Int -> ST s (STUArray s Int Word64)
-newWords size = newArray (0, size - 1) 0
+{-# INLINE writeInt #-}
+writeInt :: STUArray s Int Int -> Int -> Int -> ST s ()
+writeInt (STUArray _ _ size bytes) index@(I# index#) (I# element) =
+  checkIndex index size $ ST $ \state -> case writeIntArray# bytes index# element state of
+    state' -> (# state', () #)
 
+-- | Freeze an array of integers. The array must not change after this.
 {-# INLINE freezeInts #-}
 freezeInts :: STUArray s Int Int -> ST s (UArray Int Int)
-freezeInts = unsafeFreeze
+freezeInts (STUArray low high size bytes) = ST $ \state -> case unsafeFreezeByteArray# bytes state of
+  (# state', frozen #) -> (# state', UArray low high size frozen #)
+
+-- | The element at an index of a frozen array of integers.
+{-# INLINE (!) #-}
+(!) :: UArray Int Int -> Int -> Int
+(!) (UArray _ _ size bytes) index@(I# index#) = checkIndex index size (I# (indexIntArray# bytes index#))
+
+infixl 9 !
+
+-- | How many elements a mutable array of integers holds.
+{-# INLINE intsSize #-}
+intsSize :: STUArray s Int Int -> Int
+intsSize (STUArray _ _ size _) = size
 
 {-# INLINE lengthOf #-}
 lengthOf :: UArray Int Int -> Int
-lengthOf array = snd (bounds array) + 1
+lengthOf (UArray _ _ size _) = size
+
+-- | An array of flags is an array of integers that holds zero or one.
+{-# INLINE newFlags #-}
+newFlags :: Int -> Bool -> ST s (STUArray s Int Int)
+newFlags size flag = newInts size (fromEnum flag)
+
+{-# INLINE readFlag #-}
+readFlag :: STUArray s Int Int -> Int -> ST s Bool
+readFlag array index = (/= 0) <$> readInt array index
+
+{-# INLINE writeFlag #-}
+writeFlag :: STUArray s Int Int -> Int -> Bool -> ST s ()
+writeFlag array index flag = writeInt array index (fromEnum flag)
+
+{-# INLINE flagAt #-}
+flagAt :: UArray Int Int -> Int -> Bool
+flagAt array index = array ! index /= 0
 
 -- | Run an action on every number below a limit, lowest first.
 {-# INLINE forUpTo #-}
@@ -121,11 +196,11 @@ forEach items act = go 0 items
 
 {-# INLINE addTo #-}
 addTo :: STUArray s Int Int -> Int -> Int -> ST s ()
-addTo array index by = readArray array index >>= writeArray array index . (+ by)
+addTo array index by = readInt array index >>= writeInt array index . (+ by)
 
 -- | Turn counts into offsets, in place.
 scanSums :: STUArray s Int Int -> Int -> ST s ()
-scanSums array count = forUpTo count (\index -> readArray array index >>= addTo array (index + 1))
+scanSums array count = forUpTo count (\index -> readInt array index >>= addTo array (index + 1))
 
 -- | Rows of values in one array: row @i@ holds the values from
 -- @offsets ! i@ up to @offsets ! (i + 1)@.
@@ -160,13 +235,13 @@ buildRows rowCount walk = do
   walk (\row _ -> addTo offsets (row + 1) 1)
   scanSums offsets rowCount
   cursor <- newInts (rowCount + 1) 0
-  forUpTo (rowCount + 1) (\index -> readArray offsets index >>= writeArray cursor index)
-  total <- readArray offsets rowCount
+  forUpTo (rowCount + 1) (\index -> readInt offsets index >>= writeInt cursor index)
+  total <- readInt offsets rowCount
   values <- newInts total 0
   walk $ \row value -> do
-    at <- readArray cursor row
-    writeArray cursor row (at + 1)
-    writeArray values at value
+    at <- readInt cursor row
+    writeInt cursor row (at + 1)
+    writeInt values at value
   Rows <$> freezeInts offsets <*> freezeInts values
 
 -- | A growable array of integers. The count lives in the first element, so
@@ -180,22 +255,22 @@ newIntBuffer capacity = IntBuffer <$> (newInts (max 4 capacity + 1) 0 >>= newSTR
 pushInt :: IntBuffer s -> Int -> ST s ()
 pushInt (IntBuffer arrayRef) value = do
   array <- readSTRef arrayRef
-  count <- readArray array 0
-  capacity <- getNumElements array
+  count <- readInt array 0
+  let capacity = intsSize array
   target <-
     if count + 1 < capacity
       then pure array
       else do
         bigger <- newInts (capacity * 2) 0
-        forUpTo capacity (\index -> readArray array index >>= writeArray bigger index)
+        forUpTo capacity (\index -> readInt array index >>= writeInt bigger index)
         writeSTRef arrayRef bigger
         pure bigger
-  writeArray target (count + 1) value
-  writeArray target 0 (count + 1)
+  writeInt target (count + 1) value
+  writeInt target 0 (count + 1)
 
 {-# INLINE bufferLength #-}
 bufferLength :: IntBuffer s -> ST s Int
-bufferLength (IntBuffer arrayRef) = readSTRef arrayRef >>= (`readArray` 0)
+bufferLength (IntBuffer arrayRef) = readSTRef arrayRef >>= (`readInt` 0)
 
 -- | Freeze a buffer, and give the position and the value of each element to
 -- a function on the way.
@@ -205,7 +280,7 @@ freezeBufferWith rename buffer@(IntBuffer arrayRef) = do
   count <- bufferLength buffer
   array <- readSTRef arrayRef
   result <- newInts count 0
-  forUpTo count (\index -> readArray array (index + 1) >>= writeArray result index . rename index)
+  forUpTo count (\index -> readInt array (index + 1) >>= writeInt result index . rename index)
   freezeInts result
 
 -- | Leave a value as it is.
@@ -234,20 +309,20 @@ freezeTableWith rename table@(Table offsets values) = do
   Rows <$> freezeBufferWith keep offsets <*> freezeBufferWith (const rename) values
 
 -- | One set of values for each row: one bit for each value, in rows of
--- @stride@ words.
-data Bits s = Bits !(STUArray s Int Word64) !Int
+-- @stride@ words. A word is an 'Int' of 64 bits.
+data Bits s = Bits !(STUArray s Int Int) !Int
 
 newBits :: Int -> Int -> ST s (Bits s)
-newBits rowCount valueCount = Bits <$> newWords (rowCount * stride) <*> pure stride
+newBits rowCount valueCount = Bits <$> newInts (rowCount * stride) 0 <*> pure stride
   where
     stride = max 1 ((valueCount + 63) `div` 64)
 
 {-# INLINE changeBit #-}
-changeBit :: (Word64 -> Word64 -> Word64) -> Bits s -> Int -> Int -> ST s ()
+changeBit :: (Int -> Int -> Int) -> Bits s -> Int -> Int -> ST s ()
 changeBit change (Bits array stride) row value = do
   let index = row * stride + (value `div` 64)
-  word <- readArray array index
-  writeArray array index (change word (1 `shiftL` (value `mod` 64)))
+  word <- readInt array index
+  writeInt array index (change word (1 `shiftL` (value `mod` 64)))
 
 setBit, clearBit :: Bits s -> Int -> Int -> ST s ()
 setBit = changeBit (.|.)
@@ -256,16 +331,16 @@ clearBit = changeBit (\word bit -> word .&. complement bit)
 -- | Empty one row.
 {-# INLINE clearRow #-}
 clearRow :: Bits s -> Int -> ST s ()
-clearRow (Bits array stride) row = forUpTo stride (\word -> writeArray array (row * stride + word) 0)
+clearRow (Bits array stride) row = forUpTo stride (\word -> writeInt array (row * stride + word) 0)
 
 -- | Add every value of one row to another row.
 {-# INLINE unionRow #-}
 unionRow :: Bits s -> Int -> Bits s -> Int -> ST s ()
 unionRow (Bits into stride) row (Bits from _) fromRow =
   forUpTo stride $ \word -> do
-    there <- readArray from (fromRow * stride + word)
-    here <- readArray into (row * stride + word)
-    writeArray into (row * stride + word) (here .|. there)
+    there <- readInt from (fromRow * stride + word)
+    here <- readInt into (row * stride + word)
+    writeInt into (row * stride + word) (here .|. there)
 
 -- | Copy one row over another, and say whether that row changed.
 {-# INLINE replaceRow #-}
@@ -275,9 +350,9 @@ replaceRow (Bits into stride) row (Bits from _) fromRow = go 0 False
     go word changed
       | word >= stride = pure changed
       | otherwise = do
-          there <- readArray from (fromRow * stride + word)
-          here <- readArray into (row * stride + word)
-          when (here /= there) (writeArray into (row * stride + word) there)
+          there <- readInt from (fromRow * stride + word)
+          here <- readInt into (row * stride + word)
+          when (here /= there) (writeInt into (row * stride + word) there)
           go (word + 1) (changed || here /= there)
 
 -- | Run an action on every value of one row, lowest first.
@@ -285,7 +360,7 @@ replaceRow (Bits into stride) row (Bits from _) fromRow = go 0 False
 forBits :: Bits s -> Int -> (Int -> ST s ()) -> ST s ()
 forBits (Bits array stride) row act =
   forUpTo stride $ \word -> do
-    bits <- readArray array (row * stride + word)
+    bits <- readInt array (row * stride + word)
     values (word * 64) bits
   where
     values base bits

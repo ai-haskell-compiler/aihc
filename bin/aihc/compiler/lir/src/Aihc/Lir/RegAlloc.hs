@@ -68,9 +68,8 @@ import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative (Const (..))
 import Control.Monad (unless, when, (>=>))
 import Control.Monad.ST (ST, runST)
-import Data.Array.ST (STUArray, readArray, writeArray)
-import Data.Array.Unboxed (Array, UArray, elems, listArray, (!))
-import Data.Array.Unsafe (unsafeFreeze)
+import Data.Array.ST (STUArray)
+import Data.Array.Unboxed (Array, UArray, elems, listArray)
 import Data.Bits (complement, countTrailingZeros, shiftL, (.&.), (.|.))
 import Data.Foldable (for_, traverse_)
 import Data.IntMap.Strict (IntMap)
@@ -144,16 +143,16 @@ allocateRegistersFor target signatures function =
   Allocation
     { allocationRegisters =
         Map.fromDistinctAscList
-          [ (encNames encoded ! value, registers ! register)
+          [ (boxedAt (encNames encoded) value, boxedAt registers register)
           | value <- [0 .. encValues encoded - 1],
             let register = assigned ! value,
             register >= 0
           ],
-      allocationSpills = [encNames encoded ! value | value <- elems (encDefinitions encoded), assigned ! value < 0],
-      allocationUsed = [register | (index, register) <- zip [0 ..] pool, used ! index],
+      allocationSpills = [boxedAt (encNames encoded) value | value <- elems (encDefinitions encoded), assigned ! value < 0],
+      allocationUsed = [register | (index, register) <- zip [0 ..] pool, flagAt used index],
       allocationColdSaves =
         IntMap.fromList
-          [ (number, [(registers ! register, if keeper < 0 then Nothing else Just (registers ! keeper)) | (register, keeper) <- saves])
+          [ (number, [(boxedAt registers register, if keeper < 0 then Nothing else Just (boxedAt registers keeper)) | (register, keeper) <- saves])
           | (number, saves) <- callSaves
           ]
     }
@@ -176,7 +175,7 @@ allocateRegistersFor target signatures function =
 -- | The live interval of every value of the function, in name order.
 functionIntervals :: Function -> [Interval]
 functionIntervals function =
-  [ Interval {intervalVar = encNames encoded ! value, intervalStart = starts ! value, intervalEnd = ends ! value}
+  [ Interval {intervalVar = boxedAt (encNames encoded) value, intervalStart = starts ! value, intervalEnd = ends ! value}
   | value <- [0 .. encValues encoded - 1]
   ]
   where
@@ -336,9 +335,9 @@ encodeFunction argumentCarrier resultCarrier signatures function = runST $ do
         case Map.lookup var known of
           Just identifier -> pure identifier
           Nothing -> do
-            identifier <- readArray nextIdentifier 0
+            identifier <- readInt nextIdentifier 0
             writeSTRef identifiers (Map.insert var identifier known)
-            writeArray nextIdentifier 0 (identifier + 1)
+            writeInt nextIdentifier 0 (identifier + 1)
             pure identifier
       internOperand operand =
         case operand of
@@ -360,7 +359,7 @@ encodeFunction argumentCarrier resultCarrier signatures function = runST $ do
         openRow readTable
         forOperationOperands (pushRead readTable) operation
         let callee arguments convention = do
-              writeArray conventions number ((if cold then coldConvention else id) (conventionOf convention))
+              writeInt conventions number ((if cold then coldConvention else id) (conventionOf convention))
               hintOperands callHints (argumentCarrier convention) arguments
               forEach results (pushHint callHints resultCarrier)
         case (operation, results) of
@@ -375,15 +374,15 @@ encodeFunction argumentCarrier resultCarrier signatures function = runST $ do
         pushInt copies resultValue
         pushInt copies sourceValue
       goBlock index start block = do
-        writeArray blockStart index start
+        writeInt blockStart index start
         openRow parameterTable
         traverse_ (\(var, _) -> intern var >>= pushValue parameterTable) (blockParameters block)
-        first <- readArray blockRanges index
+        first <- readInt blockRanges index
         forEach (blockInstructions block) (goInstruction (blockCold block) first)
-        writeArray blockRanges (index + 1) (first + length (blockInstructions block))
+        writeInt blockRanges (index + 1) (first + length (blockInstructions block))
         let terminator = blockTerminator block
             terminatorPosition = start + 1 + length (blockInstructions block)
-        writeArray terminatorPositions index terminatorPosition
+        writeInt terminatorPositions index terminatorPosition
         openRow terminatorReadTable
         forTerminatorOperands (pushRead terminatorReadTable) terminator
         openRow targetTable
@@ -405,18 +404,18 @@ encodeFunction argumentCarrier resultCarrier signatures function = runST $ do
       goBlocks index start (block : rest) = goBlock index start block >>= \next -> goBlocks (index + 1) next rest
   forEach (functionParameters function) $ \position (var, _) -> do
     value <- intern var
-    writeArray parameters position value
+    writeInt parameters position value
     pushHintValue callHints (argumentCarrier (functionConvention function)) position value
   _ <- goBlocks 0 1 blocks
   -- The values take their rank in name order.
   known <- readSTRef identifiers
   let valueCount = Map.size known
   rankArray <- newInts valueCount 0
-  forEach (Map.elems known) (flip (writeArray rankArray))
+  forEach (Map.elems known) (flip (writeInt rankArray))
   ranks <- freezeInts rankArray
   let rename value = if value < 0 then value else ranks ! value
       renamePairs at value = if even at then rename value else value
-  forUpTo parameterCount (\at -> readArray parameters at >>= writeArray parameters at . rename)
+  forUpTo parameterCount (\at -> readInt parameters at >>= writeInt parameters at . rename)
   blockParameterRows <- freezeTableWith rename parameterTable
   terminatorReadRows <- freezeTableWith rename terminatorReadTable
   resultRows <- freezeTableWith rename resultTable
@@ -432,17 +431,17 @@ encodeFunction argumentCarrier resultCarrier signatures function = runST $ do
   definitions <- newInts valueCount 0
   definitionCount <- newInts 1 0
   definer <- newInts valueCount (-1)
-  let take' value = readArray definitionCount 0 >>= \at -> writeArray definitions at value >> writeArray definitionCount 0 (at + 1)
-  forUpTo parameterCount (readArray parameters >=> take')
+  let take' value = readInt definitionCount 0 >>= \at -> writeInt definitions at value >> writeInt definitionCount 0 (at + 1)
+  forUpTo parameterCount (readInt parameters >=> take')
   forUpTo blockCount $ \index -> do
     forRow blockParameterRows index take'
     forUpTo (blockRangesFrozen ! (index + 1) - blockRangesFrozen ! index) $ \offset ->
       forRow resultRows (blockRangesFrozen ! index + offset) $ \value -> do
         take' value
-        writeArray definer value (blockRangesFrozen ! index + offset)
-  lastTerminator <- if blockCount == 0 then pure (-1) else readArray terminatorPositions (blockCount - 1)
+        writeInt definer value (blockRangesFrozen ! index + offset)
+  lastTerminator <- if blockCount == 0 then pure (-1) else readInt terminatorPositions (blockCount - 1)
   Encoded (listArray (0, valueCount - 1) (Map.keys known)) valueCount (lastTerminator + 2) blockCount
-    <$> readArray exitCount 0
+    <$> readInt exitCount 0
     <*> freezeInts parameters
     <*> freezeInts definitions
     <*> freezeInts blockStart
@@ -492,10 +491,10 @@ functionSpans encoded = do
   starts <- newInts (encValues encoded) maxBound
   ends <- newInts (encValues encoded) minBound
   let touch position value = do
-        start <- readArray starts value
-        when (position < start) (writeArray starts value position)
-        end <- readArray ends value
-        when (position > end) (writeArray ends value position)
+        start <- readInt starts value
+        when (position < start) (writeInt starts value position)
+        end <- readInt ends value
+        when (position > end) (writeInt ends value position)
   -- A parameter is defined before the first block.
   forUpTo (lengthOf (encParameters encoded)) (touch 0 . (encParameters encoded !))
   live <- liveness encoded
@@ -580,7 +579,7 @@ reachNone = 2
 -- registers before the operand and the rest of the pool. When nothing
 -- acceptable is free, the acceptable interval that reaches furthest goes to
 -- a frame slot; it is the one whose register would sit idle the longest.
-runAllocation :: Encoded -> Int -> Int -> Bool -> Bool -> (UArray Int Int, UArray Int Bool, [(Int, [(Int, Int)])])
+runAllocation :: Encoded -> Int -> Int -> Bool -> Bool -> (UArray Int Int, UArray Int Int, [(Int, [(Int, Int)])])
 runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $ do
   let valueCount = encValues encoded
   (starts, ends, live) <- functionSpans encoded
@@ -594,12 +593,12 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
   forUpTo (lengthOf (encParameters encoded)) $ \at -> do
     let parameter = encParameters encoded ! at
     when (rowTo hints parameter == rowFrom hints parameter) $
-      readArray counted parameter >>= writeArray counted parameter . max 0 . subtract 2
+      readInt counted parameter >>= writeInt counted parameter . max 0 . subtract 2
   costs <- freezeInts counted
   partners <- buildRows valueCount (\act -> forJumpPairs encoded act >> forJumpPairs encoded (flip act) >> forCopyPairs encoded act >> forCopyPairs encoded (flip act))
   order <- orderByStart encoded starts hints partners
   assigned <- newInts valueCount (-1)
-  used <- newBools poolSize False
+  used <- newFlags poolSize False
   -- The value in each register, or -1, and the registers in use, in the
   -- order their intervals end.
   holder <- newInts poolSize (-1)
@@ -613,7 +612,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
       -- Whether a value may live in the register at a pool index.
       {-# INLINE accepts #-}
       accepts value register = do
-        earned <- readArray earns value
+        earned <- readFlag earns value
         let preserved = register >= volatileCount
         pure $ case reachOf value of
           reach
@@ -625,9 +624,9 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
       usable value register
         | register < 0 = pure False
         | otherwise = do
-            taken <- readArray holder register
+            taken <- readInt holder register
             if taken >= 0 then pure False else accepts value register
-      valueIn index = readArray active index >>= readArray holder
+      valueIn index = readInt active index >>= readInt holder
       -- The active intervals that end before this one starts give their
       -- registers back. An interval that ends exactly where the next begins
       -- does so too: the value an instruction consumes hands its register to
@@ -636,34 +635,34 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
       -- definition keeps its register, so two values one instruction defines
       -- never share.
       expire position = do
-        count <- readArray activeCount 0
+        count <- readInt activeCount 0
         let finished index
               | index >= count = pure index
               | otherwise = do
                   value <- valueIn index
                   if ends ! value < position || (ends ! value == position && starts ! value < ends ! value)
-                    then readArray active index >>= \register -> writeArray holder register (-1) >> finished (index + 1)
+                    then readInt active index >>= \register -> writeInt holder register (-1) >> finished (index + 1)
                     else pure index
         done <- finished 0
         when (done > 0) (dropActive 0 done count)
       -- Take a run of registers out of the active list, and close the gap.
       dropActive at gone count = do
-        forUpTo (count - at - gone) (\step -> readArray active (at + gone + step) >>= writeArray active (at + step))
-        writeArray activeCount 0 (count - gone)
+        forUpTo (count - at - gone) (\step -> readInt active (at + gone + step) >>= writeInt active (at + step))
+        writeInt activeCount 0 (count - gone)
       -- The active list stays sorted by end; a new interval goes before the
       -- ones that end where it ends.
       activate value register = do
-        count <- readArray activeCount 0
+        count <- readInt activeCount 0
         let place index
               | index >= count = pure index
               | otherwise = valueIn index >>= \other -> if ends ! value <= ends ! other then pure index else place (index + 1)
         at <- place 0
-        forDownFrom count (at + 1) (\index -> readArray active (index - 1) >>= writeArray active index)
-        writeArray active at register
-        writeArray activeCount 0 (count + 1)
-        writeArray holder register value
-        writeArray used register True
-        writeArray assigned value register
+        forDownFrom count (at + 1) (\index -> readInt active (index - 1) >>= writeInt active index)
+        writeInt active at register
+        writeInt activeCount 0 (count + 1)
+        writeInt holder register value
+        writeFlag used register True
+        writeInt assigned value register
       -- The first register of a row that the value may take now. The row
       -- gives a register through @pick@, which is the identity for a hint of
       -- the value and the assignment for a partner or an operand.
@@ -702,13 +701,13 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
         where
           go at total
             | at >= rowTo partners value = pure total
-            | otherwise = readArray assigned (rowAt partners at) >>= \other -> go (at + 1) (if other == register then total + 1 else total)
+            | otherwise = readInt assigned (rowAt partners at) >>= \other -> go (at + 1) (if other == register then total + 1 else total)
       firstFree value register
         | register >= poolSize = pure (-1)
         | otherwise = usable value register >>= \ok -> if ok then pure register else firstFree value (register + 1)
       hinted weigh value =
         searchRowWith weigh hints value pure value
-          `orElse` searchRowWith weigh partners value (readArray assigned) value
+          `orElse` searchRowWith weigh partners value (readInt assigned) value
           `orElse` searchRowWith weigh partners value (\partner -> searchRowWith weigh hints partner pure value) value
       -- A value that lives across a cold call and takes no hint prefers a
       -- preserved register. When none is free, the value needs a save in
@@ -719,7 +718,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
                        then firstFree value volatileCount `orElse` hinted False value
                        else pure (-1)
                    )
-          `orElse` searchRow (encReads encoded) (encDefiner encoded ! value) (readArray assigned) value
+          `orElse` searchRow (encReads encoded) (encDefiner encoded ! value) (readInt assigned) value
           `orElse` firstFree value 0
       -- The acceptable interval with the fewest touches for its length loses
       -- its register: a spilled value costs a memory access at each touch,
@@ -731,23 +730,23 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
       -- that one first.
       density value = (costs ! value * 1024) `div` (ends ! value - starts ! value + 1)
       spill value = do
-        count <- readArray activeCount 0
+        count <- readInt activeCount 0
         let victim index best
               | index < 0 = pure best
               | otherwise = do
-                  register <- readArray active index
+                  register <- readInt active index
                   ok <- accepts value register
-                  candidate <- readArray holder register
+                  candidate <- readInt holder register
                   let better = case best of
                         Nothing -> True
                         Just (_, other) -> density candidate < density other
                   victim (index - 1) (if ok && better then Just (index, candidate) else best)
         found <- victim (count - 1) Nothing
         for_ found $ \(at, loser) -> do
-          register <- readArray active at
+          register <- readInt active at
           when (density loser < density value || (density loser == density value && ends ! loser > ends ! value)) $ do
-            writeArray assigned loser (-1)
-            writeArray holder register (-1)
+            writeInt assigned loser (-1)
+            writeInt holder register (-1)
             dropActive at 1 count
             activate value register
   forUpTo valueCount $ \at -> do
@@ -756,7 +755,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
     register <- preferred value
     if register >= 0 then activate value register else spill value
   saves <- coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends order live assigned used
-  (,,) <$> freezeInts assigned <*> unsafeFreeze used <*> pure saves
+  (,,) <$> freezeInts assigned <*> freezeInts used <*> pure saves
 
 -- | The saves of every cold call, by the number of the call: the pool index
 -- of each value that lives across the call in a register the call clobbers,
@@ -769,7 +768,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
 -- register keeps a value when the call is a C call, no interval holds the
 -- register at the call, and the register costs the function nothing more:
 -- the convention does not charge for it, or the function saves it already.
-coldSaves :: Encoded -> Int -> Int -> Bool -> Bool -> UArray Int Int -> UArray Int Int -> UArray Int Int -> Maybe (Bits s, Bits s) -> STUArray s Int Int -> STUArray s Int Bool -> ST s [(Int, [(Int, Int)])]
+coldSaves :: Encoded -> Int -> Int -> Bool -> Bool -> UArray Int Int -> UArray Int Int -> UArray Int Int -> Maybe (Bits s, Bits s) -> STUArray s Int Int -> STUArray s Int Int -> ST s [(Int, [(Int, Int)])]
 coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends order live assigned used
   | not (any isColdCall (elems (encInstructionCall encoded))) = pure []
   | otherwise = do
@@ -786,18 +785,18 @@ coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends o
         forBlockInstructions encoded index $ \number position ->
           when (isColdCall (encInstructionCall encoded ! number)) $ do
             let admit = do
-                  at <- readArray cursor 0
+                  at <- readInt cursor 0
                   when (at < valueCount && starts ! (order ! at) <= position) $ do
                     let value = order ! at
-                    register <- readArray assigned value
-                    when (register >= 0) (readArray reach register >>= writeArray reach register . max (ends ! value))
-                    writeArray cursor 0 (at + 1)
+                    register <- readInt assigned value
+                    when (register >= 0) (readInt reach register >>= writeInt reach register . max (ends ! value))
+                    writeInt cursor 0 (at + 1)
                     admit
             admit
             forUpTo keepers $ \bit -> do
               let register = volatileCount + bit
-              held <- (>= position) <$> readArray reach register
-              saved <- if preservedCost then readArray used register else pure True
+              held <- (>= position) <$> readInt reach register
+              saved <- if preservedCost then readFlag used register else pure True
               when (not held && saved) (addTo free number (1 `shiftL` bit))
       -- The values live after each cold call, from a walk back through
       -- every block that has one.
@@ -816,7 +815,7 @@ coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends o
             when (isColdCall convention) $ do
               clobbered <- newSTRef []
               forBits scratch 0 $ \value -> do
-                register <- readArray assigned value
+                register <- readInt assigned value
                 when (register >= 0 && (convention == callColdAihc || register < volatileCount)) $
                   modifySTRef' clobbered (register :)
               registers <- reverse <$> readSTRef clobbered
@@ -827,12 +826,12 @@ coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends o
                   allowed
                     | pairedSaves = count `mod` 2
                     | otherwise = count
-              mask <- if convention == callColdC then readArray free number else pure 0
+              mask <- if convention == callColdC then readInt free number else pure 0
               let place _ _ [] = pure []
                   place left bits (register : rest)
                     | left > 0 && bits /= 0 = do
                         let bit = countTrailingZeros bits
-                        writeArray used (volatileCount + bit) True
+                        writeFlag used (volatileCount + bit) True
                         ((register, volatileCount + bit) :) <$> place (left - 1) (bits .&. complement (1 `shiftL` bit)) rest
                     | otherwise = ((register, -1) :) <$> place left bits rest
               pairs <- place allowed mask registers
@@ -888,7 +887,7 @@ callCrossings encoded live = do
           forBits scratch 0 $ \value ->
             if isColdCall convention
               then addTo cold value 1
-              else readArray crossed value >>= writeArray crossed value . (.|. if convention == callAihc then crossesAihc else crossesC)
+              else readInt crossed value >>= writeInt crossed value . (.|. if convention == callAihc then crossesAihc else crossesC)
         forRow (encReads encoded) number (setBit scratch 0)
   (,) <$> freezeInts crossed <*> freezeInts cold
 
@@ -912,14 +911,14 @@ orElse first second = first >>= \register -> if register >= 0 then pure register
 -- Several values that share a register pay the save and the restores once
 -- between them, so a value that clears the bar alone is never a loss and a
 -- register that several values share is a gain beyond what the bar counts.
-earnedRegisters :: Encoded -> Bool -> ST s (STUArray s Int Bool)
+earnedRegisters :: Encoded -> Bool -> ST s (STUArray s Int Int)
 earnedRegisters encoded preservedCost = do
-  earns <- newBools (encValues encoded) True
+  earns <- newFlags (encValues encoded) True
   when preservedCost $ do
     counts <- accessCounts encoded
     forUpTo (encValues encoded) $ \value -> do
-      count <- readArray counts value
-      writeArray earns value (count > 1 + encExits encoded)
+      count <- readInt counts value
+      writeFlag earns value (count > 1 + encExits encoded)
   pure earns
 
 -- | How often the function touches each value, weighted by the loops that
@@ -931,7 +930,7 @@ accessCounts encoded = do
   depths <- loopDepths encoded
   counts <- newInts (encValues encoded) 0
   forBlocks encoded $ \index -> do
-    depth <- readArray depths index
+    depth <- readInt depths index
     -- A touch inside a loop happens once for every turn of the loop, so it
     -- counts for more. The weight is a power of ten per loop that encloses
     -- the block, which is the usual guess in the absence of a profile, and
@@ -968,23 +967,23 @@ loopDepths encoded = do
   forBlocks encoded $ \source ->
     forRow (encTargets encoded) source $ \head' ->
       when (head' <= source) $ do
-        number <- readArray edge 0
-        writeArray edge 0 (number + 1)
-        writeArray marks head' number
+        number <- readInt edge 0
+        writeInt edge 0 (number + 1)
+        writeInt marks head' number
         addTo depths head' 1
         let visit block top = do
-              mark <- readArray marks block
+              mark <- readInt marks block
               if mark == number
                 then pure top
                 else do
-                  writeArray marks block number
+                  writeInt marks block number
                   addTo depths block 1
-                  writeArray stack top block
+                  writeInt stack top block
                   pure (top + 1)
             drain top
               | top <= 0 = pure ()
               | otherwise = do
-                  block <- readArray stack (top - 1)
+                  block <- readInt stack (top - 1)
                   let push at next
                         | at >= rowTo predecessors block = pure next
                         | otherwise = visit (rowAt predecessors at) next >>= push (at + 1)
@@ -1011,29 +1010,29 @@ orderByStart encoded starts hints partners = do
   -- The parameters come first, in their order: a parameter that must move
   -- to a preserved register then cannot take the register an earlier
   -- parameter arrives in. The other values follow by start.
-  isParameter <- newBools (encValues encoded) False
-  forUpTo parameterCount (\at -> writeArray isParameter (encParameters encoded ! at) True)
+  isParameter <- newFlags (encValues encoded) False
+  forUpTo parameterCount (\at -> writeFlag isParameter (encParameters encoded ! at) True)
   leadCursor <- newInts (positionCount + 1) 0
   restCursor <- newInts (positionCount + 1) 0
   let cursorFor value = if leads value then leadCursor else restCursor
       forOthers act = forUpTo (encValues encoded) $ \value -> do
-        parameter <- readArray isParameter value
+        parameter <- readFlag isParameter value
         unless parameter (act value)
   forOthers (\value -> addTo (cursorFor value) (starts ! value) 1)
   total <- newInts 1 parameterCount
   forUpTo (positionCount + 1) $ \position -> do
-    leaders <- readArray leadCursor position
-    rest <- readArray restCursor position
-    placed <- readArray total 0
-    writeArray leadCursor position placed
-    writeArray restCursor position (placed + leaders)
-    writeArray total 0 (placed + leaders + rest)
+    leaders <- readInt leadCursor position
+    rest <- readInt restCursor position
+    placed <- readInt total 0
+    writeInt leadCursor position placed
+    writeInt restCursor position (placed + leaders)
+    writeInt total 0 (placed + leaders + rest)
   order <- newInts (encValues encoded) 0
-  forUpTo parameterCount (\at -> writeArray order at (encParameters encoded ! at))
+  forUpTo parameterCount (\at -> writeInt order at (encParameters encoded ! at))
   forOthers $ \value -> do
-    at <- readArray (cursorFor value) (starts ! value)
-    writeArray (cursorFor value) (starts ! value) (at + 1)
-    writeArray order at value
+    at <- readInt (cursorFor value) (starts ! value)
+    writeInt (cursorFor value) (starts ! value) (at + 1)
+    writeInt order at value
   freezeInts order
 
 -- Uses
