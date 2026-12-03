@@ -90,7 +90,7 @@ import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), exprSize, exprSizeWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, continuationCopies, continuationSize)
+import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
@@ -683,11 +683,11 @@ simplifyExpr env0 expr =
                 maybe (keep env' rhs') (fields env') bound
             | otherwise = keep env' rhs'
           keep env' rhs' = do
-                let bodyContext
-                      | strict = continuationEnv env' (inlineTailLeaves (spEnv env') rhs') [body]
-                      | otherwise = env'
-                body' <- simplifyExpr (localCandidateEnv (bindingEnv bodyContext binder rhs') binder rhs' body) body
-                mkLet env' (Bind binder rhs') body'
+            let bodyContext
+                  | strict = continuationEnv env' (inlineTailLeaves (spEnv env') rhs') [body]
+                  | otherwise = env'
+            body' <- simplifyExpr (localCandidateEnv (bindingEnv bodyContext binder rhs') binder rhs' body) body
+            mkLet env' (Bind binder rhs') body'
           fields env' (binds, value) = do
             let fieldsEnv = List.foldl' (\scope field -> bindingEnv scope (bindBinder field) (bindRhs field)) env' binds
                 keepField field inner
@@ -5677,7 +5677,6 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
                 -- binder is the constructor applied to the field binders.
                 caseBinds <- caseBinderBind False (map (ExVar . binderName) fieldBinders)
                 Just (foldr ExLet body (binds <> fieldBinds <> caseBinds))
-
   where
     -- 'Nothing' when the type of a field that needs a let is not known.
     -- Otherwise the binder of the let, or 'Nothing' inside for a field
