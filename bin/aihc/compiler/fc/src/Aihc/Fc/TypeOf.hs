@@ -539,8 +539,39 @@ foreignArgumentTypes env ty =
 reduceSynonyms :: TypeEnv -> Type -> Type
 reduceSynonyms = reduceTypeWith False
 
+-- | Reduce a type: unfold its synonyms, apply its type lambdas, make each
+-- saturated arrow a function type, and, when the flag is set, rewrite each
+-- family application with its equations. A type that has nothing to
+-- reduce is the result as it is, so the walk makes no copy of it.
 reduceTypeWith :: Bool -> TypeEnv -> Type -> Type
-reduceTypeWith families env ty =
+reduceTypeWith families env ty
+  | reducible families env ty = reduceTypeStep families env ty
+  | otherwise = ty
+
+-- | Whether 'reduceTypeStep' can change a type: the type names a synonym,
+-- the arrow constructor or, when the flag is set, a family, or it applies
+-- a type lambda. The walk allocates nothing.
+reducible :: Bool -> TypeEnv -> Type -> Bool
+reducible families env = go
+  where
+    go ty =
+      case ty of
+        TyVar {} -> False
+        TyLit {} -> False
+        TyCon name ->
+          Map.member name (teSynonyms env)
+            || (families && (Map.member name (teFamilyAxioms env) || builtinFamilyName name))
+            || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name
+        TyApp TyForAll {} _ -> True
+        TyApp function argument -> go function || go argument
+        TyFun r1 r2 argument result -> go r1 || go r2 || go argument || go result
+        TyForAll binder body -> go (binderType binder) || go body
+        TyEq left right -> go left || go right
+
+-- | One step of 'reduceTypeWith' on a type that can reduce. The parts of
+-- the type go through 'reduceTypeWith' again.
+reduceTypeStep :: Bool -> TypeEnv -> Type -> Type
+reduceTypeStep families env ty =
   case ty of
     TyVar {} -> ty
     TyLit {} -> ty
