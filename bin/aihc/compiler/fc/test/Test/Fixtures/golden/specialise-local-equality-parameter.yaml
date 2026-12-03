@@ -1,0 +1,91 @@
+extensions:
+- TypeFamilies
+scope: module
+modules:
+- |
+  module Test (test) where
+  data N = N
+  data Ref s = Ref
+  data M s a = M
+  class Mon m where
+    type St m
+    pureM :: a -> m a
+  instance Mon (M s) where
+    type St (M s) = s
+    pureM _ = M
+  writeRef :: Mon m => Ref (St m) -> m N
+  writeRef _ = pureM N
+  both :: M s N -> M s N -> M s N
+  both _ y = y
+  test :: Ref s -> M s N
+  test r = both (go N) (go N)
+    where
+      go n = writeRef r
+passes:
+- specialise
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tN :: sType {
+    pub 1.cN :: tN
+  }
+
+  type 1.tRef (s : sType) :: sType {
+    pub 1.cRef :: ∀(s : sType). tRef s
+  }
+
+  type 1.tM (s : sType) (a : sType) :: sType {
+    pub 1.cM :: ∀(s : sType) (a : sType). tM s a
+  }
+
+  type 1.t$Dict$Mon (m : sType → sType) :: sType {
+    1.c$Dict$Mon :: ∀(m : sType → sType). (∀(a : sType). a → m a) → t$Dict$Mon m
+  }
+
+  type 1.tSt (m : sType → sType) :: sType @N {}
+
+  axiom 1.$ax$St$M$s (s : sType) : tSt (tM s) ~N s
+
+  pub val 1.vpureM :: ∀(m : sType → sType) (a : sType). t$Dict$Mon m → a → m a
+    = Λ(m : sType → sType) (a : sType). λ($dMon : t$Dict$Mon m).
+      let! c$Dict$Mon ($cpureM : ∀(a{1} : sType). a{1} → m a{1}) = $dMon;
+      $cpureM @a
+
+  pub val 1.v$fMonMs :: ∀(s : sType). t$Dict$Mon (tM s)
+    = Λ(s : sType).
+      c$Dict$Mon @(tM s) (v$fMonMs$cpureM @s)
+
+  val 1.v$fMonMs$cpureM :: ∀(s : sType) (a : sType). a → tM s a
+    = Λ(s : sType) (a : sType). λ(unused x : a).
+      cM @s @a
+
+  val 1.vwriteRef :: ∀(m : sType → sType). t$Dict$Mon m → tRef (tSt m) → m tN
+    = Λ(m : sType → sType). λ($dMon : t$Dict$Mon m) (unused x : tRef (tSt m)).
+      vpureM @m @tN $dMon cN
+
+  val 1.vboth :: ∀(s : sType). tM s tN → tM s tN → tM s tN
+    = Λ(s : sType). λ(unused x : tM s tN) (y : tM s tN).
+      y
+
+  pub val 1.vtest :: ∀(s : sType). tRef s → tM s tN
+    = Λ(s : sType). λ(x : tRef s).
+      let $sgo : tN → tM s tN =
+        λ(unused x{1} : tN).
+          vwriteRef @(tM s) (v$fMonMs @s) (x ▷ sym (tycon-co tRef (refl s)));
+      vboth @s ($sgo cN) ($sgo cN)
+status: pass
+reason: The local binding 'go' abstracts over the part 'St m ~ s' of an equality, so it has a coercion parameter next to its dictionary parameter. Each call gives a static coercion and the instance for 'M s'. The pass makes one copy of 'go' with them in place of the parameters.
