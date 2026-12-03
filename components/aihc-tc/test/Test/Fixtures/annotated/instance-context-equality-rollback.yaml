@@ -36,7 +36,7 @@ annotated:
   instance (a ~ Flag, Missing a) => Build (Box a) where
   └─ $fBuildBoxa ∷ ∀ a. (a ~ Flag, Missing a) ⇒ Build (Box a)
     build = Box On
-    │       └─ type: Flag → Box Flag; type-args: Flag
+    │       └─ type: a → Box a; type-args: a
     └─ build ∷ Box a
   discard :: Box a -> Flag
   discard _ = On

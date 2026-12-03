@@ -20,8 +20,8 @@ annotated:
     └─ type: ∀ a. (a ~ Bool) ⇒ T a
   same :: T a -> T b -> Maybe (a :~: b)
   same TB TB = Just Refl
-  │    │  │    │    └─ type: :~: Bool Bool; type-args: Bool, Bool; evidence: refl Bool
-  │    │  │    └─ type: :~: Bool Bool → Maybe (:~: Bool Bool); type-args: :~: Bool Bool
+  │    │  │    │    └─ type: :~: a b; type-args: a, b; evidence: trans (given b ~ Bool) (sym (given a ~ Bool))
+  │    │  │    └─ type: :~: a b → Maybe (:~: a b); type-args: :~: a b
   │    │  └─ type: T b; type-args: b; evidence: given b ~ Bool
   │    └─ type: T a; type-args: a; evidence: given a ~ Bool
   └─ type: ∀ a b. T a → T b → Maybe (:~: a b)
@@ -50,11 +50,11 @@ annotated:
     │    └─ type: T ty → T t → Maybe (:~: ty t); type-args: ty, t
     └─ type: K c
       Just Refl -> K new
-      │    │       └─ type: Field t → K (Field t); type-args: Field t
+      │    │       └─ type: Field ty → K (Field ty); type-args: Field ty
       │    └─ type: :~: ty t; type-args: ty, t; evidence: given t ~ ty
       └─ type: Maybe (:~: ty t)
       _ -> K old
-      │    └─ type: c → K c; type-args: c
+      │    └─ type: Field ty → K (Field ty); type-args: Field ty
       └─ type: Maybe (:~: ty t)
 extensions: []
 modules:

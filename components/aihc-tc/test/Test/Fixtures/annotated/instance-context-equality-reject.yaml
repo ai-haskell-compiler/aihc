@@ -45,7 +45,7 @@ annotated:
   instance (a ~ Flag) => Build (Box a) where
   └─ $fBuildBoxa ∷ ∀ a. (a ~ Flag) ⇒ Build (Box a)
     build = Box On
-    │       └─ type: Flag → Box Flag; type-args: Flag
+    │       └─ type: a → Box a; type-args: a
     └─ build ∷ Box a
   concrete :: Box Other
   concrete = build

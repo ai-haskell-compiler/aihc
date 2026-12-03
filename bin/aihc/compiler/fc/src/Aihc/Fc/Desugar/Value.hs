@@ -7181,16 +7181,20 @@ convertCoercionAtKind expectedKind coercion =
         pure (CoForAll binder converted, bindings)
     Ev.TyConAppCo tyCon types arguments kindProofs -> do
       env <- gets vsConvertEnv
-      kinds <- liftEither (invisibleKindArgs env tyCon types expectedKind)
       argumentKinds <- liftEither (visibleArgumentKinds env tyCon types expectedKind)
       converted <- zipWithM convertCoercionWithExpectedKind (map Just argumentKinds <> repeat Nothing) arguments
-      -- The type checker gives a proof for each kind argument only when
-      -- the two sides have different kind arguments.
+      -- The type checker gives a proof for each kind argument when the two
+      -- sides have different kind arguments, and when the application keeps
+      -- kind arguments that the visible arguments do not give, as the
+      -- promoted @'Custom \@t s@. Otherwise the arguments give the kinds.
       kindConverted <-
         if null kindProofs
-          then pure [(CoRefl kind, []) | kind <- kinds]
-          else
-            if length kindProofs == length kinds
+          then do
+            kinds <- liftEither (invisibleKindArgs env tyCon types expectedKind)
+            pure [(CoRefl kind, []) | kind <- kinds]
+          else do
+            variables <- liftEither (extraKindVarsCovering env tyCon (length types) [])
+            if length kindProofs == length variables
               then mapM convertCoercion kindProofs
               else failValue ("kind argument proofs do not match the kind arguments of " <> T.unpack (tyConName tyCon))
       typeEnv <- gets vsTypeEnv

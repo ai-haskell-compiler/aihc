@@ -383,7 +383,7 @@ reduceRewritten equalities = do
             let (rewritten, proofs) = unzip (map (rewrite rule) arguments)
              in if and (zipWith sameType rewritten arguments)
                   then (current, Refl current)
-                  else (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs [])
+                  else (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
           TcFunTy argument result ->
             let (argument', argumentProof) = rewrite rule argument
                 (result', resultProof) = rewrite rule result
