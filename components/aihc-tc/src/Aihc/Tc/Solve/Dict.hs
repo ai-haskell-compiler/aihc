@@ -1655,7 +1655,7 @@ rewriteWithRules context rules = go
               let (arguments', proofs) = unzip (map go arguments)
                in if and (zipWith sameType arguments' arguments)
                     then (ty, Refl ty)
-                    else rewriteTyConArguments context rules ty tyCon kindArguments arguments arguments' proofs
+                    else rewriteTyConArguments context rules tyCon kindArguments arguments arguments' proofs
             TcAppTy function argument ->
               let (function', functionProof) = go function
                   (argument', argumentProof) = go argument

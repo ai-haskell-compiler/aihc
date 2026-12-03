@@ -268,8 +268,8 @@ typeMentionsMetaUnique unique = go
 -- they need a proof. The proof comes from a given kind equality, as
 -- @Method f t ~ Method f 'Notification@, or from one of its arguments.
 -- An application that keeps its kind arguments keeps them.
-rewriteTyConArguments :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> (TcType, Coercion)
-rewriteTyConArguments context rules current constructor kindArguments arguments rewritten proofs
+rewriteTyConArguments :: KindContext -> [(TcType, TcType, Coercion)] -> TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> (TcType, Coercion)
+rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
   | tyConKeepsKindArguments constructor && not (null kindArguments) =
       (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
   | otherwise =
@@ -441,7 +441,7 @@ reduceRewrittenWith context equalities = do
             let (rewritten, proofs) = unzip (map (rewrite rule) arguments)
              in if and (zipWith sameType rewritten arguments)
                   then (current, Refl current)
-                  else rewriteTyConArguments context rules current constructor kindArguments arguments rewritten proofs
+                  else rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
           TcFunTy argument result ->
             let (argument', argumentProof) = rewrite rule argument
                 (result', resultProof) = rewrite rule result
