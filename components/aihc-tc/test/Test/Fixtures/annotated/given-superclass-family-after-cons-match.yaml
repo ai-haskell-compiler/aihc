@@ -40,10 +40,10 @@ annotated:
        └─ type: k → Type
 
   -- The given reduces as it stands, with no other given equality.
-  nil :: SameShapeAs '[] ys => Proxy ys -> Proxy '[]
+  nil :: SameShapeAs '[] (ys :: [b]) => Proxy ys -> Proxy ('[] :: [b])
   nil p = p
   │   └─ type: Proxy ys
-  └─ type: ∀ k0 k0 k1 ys. (SameShapeAs 'GHC.Types.[] ys) ⇒ Proxy ys → Proxy 'GHC.Types.[]
+  └─ type: ∀ k0 b ys. (SameShapeAs 'GHC.Types.[] ys) ⇒ Proxy ys → Proxy 'GHC.Types.[]
 
   -- The match on @x :* xs@ gives @xs ~ (x ': xs')@. Then the superclass
   -- @SameShapeAs xs ys@ gives @ys ~ (Head ys ': Tail ys)@. With both, the
@@ -114,7 +114,7 @@ modules:
   data Proxy (a :: k) = Proxy
 
   -- The given reduces as it stands, with no other given equality.
-  nil :: SameShapeAs '[] ys => Proxy ys -> Proxy '[]
+  nil :: SameShapeAs '[] (ys :: [b]) => Proxy ys -> Proxy ('[] :: [b])
   nil p = p
 
   -- The match on @x :* xs@ gives @xs ~ (x ': xs')@. Then the superclass
