@@ -2294,14 +2294,16 @@ desugarMatchColumns resultType fallback binders@(argument : arguments) argumentT
   | argumentType : restTypes <- argumentTypes,
     isSigmaType argumentType,
     representative : _ <- [pattern' | (match, _) <- works, pattern' : _ <- [Syn.matchPats match], patternHasInstantiation pattern'],
-    Just annotation <- patternAnnotation representative = do
+    Just annotation <- patternInstantiationAnnotation representative = do
       -- The type checker instantiated the scrutinee type for the match.
       types <- mapM convertCheckedType (tcAnnTypeArgs annotation)
       evidence <- mapM desugarEvidence (tcAnnEvidenceTerms annotation)
       let body = tcAnnType annotation
       field <- freshBinder "$pattern_value" body
       let applied = foldl ExApp (foldl ExTyApp (ExVar (binderName argument)) types) evidence
-      result <- desugarMatchArguments resultType fallback (field : arguments) (body : restTypes) works
+      -- The instantiated column matches the patterns under the
+      -- instantiation. An annotation outside it has the polytype.
+      result <- desugarMatchArguments resultType fallback (field : arguments) (body : restTypes) (map instantiatedMatchWork works)
       pure (ExLet (Bind field applied) result)
   -- Each existential pattern has its own type variables and dictionaries.
   -- Keep repeated constructors separate when they bind existential type variables.
@@ -3252,6 +3254,40 @@ patternHasInstantiation pattern' = case pattern' of
   Syn.PAnn _ inner -> patternHasInstantiation inner
   Syn.PParen inner -> patternHasInstantiation inner
   _ -> False
+
+-- | The annotation of the instantiation of a pattern: its type arguments,
+-- its evidence and the instantiated type. A lambda parameter has the
+-- polytype as an annotation outside the instantiation, thus the outermost
+-- annotation is not always the instantiation.
+patternInstantiationAnnotation :: Syn.Pattern -> Maybe TcAnnotation
+patternInstantiationAnnotation pattern' = case pattern' of
+  Syn.PTc Syn.PatternInstantiation inner -> patternAnnotation inner
+  Syn.PTc _ inner -> patternInstantiationAnnotation inner
+  Syn.PAnn _ inner -> patternInstantiationAnnotation inner
+  Syn.PParen inner -> patternInstantiationAnnotation inner
+  _ -> Nothing
+
+-- | Replace the first pattern of a match with the pattern under its
+-- instantiation, when it has one. The annotation of the instantiation goes
+-- too: its evidence is what the match applies the value to, not evidence
+-- that the pattern binds (see 'patternGivenPredicates').
+instantiatedMatchWork :: MatchWork -> MatchWork
+instantiatedMatchWork (match, locals) =
+  case Syn.matchPats match of
+    pattern' : rest
+      | Just inner <- underInstantiation pattern' -> (match {Syn.matchPats = inner : rest}, locals)
+    _ -> (match, locals)
+  where
+    underInstantiation current = case current of
+      Syn.PTc Syn.PatternInstantiation inner -> Just (skipApplication inner)
+      Syn.PTc _ inner -> underInstantiation inner
+      Syn.PAnn _ inner -> underInstantiation inner
+      Syn.PParen inner -> underInstantiation inner
+      _ -> Nothing
+    skipApplication current = case current of
+      Syn.PTc (Syn.PatternType _) inner -> inner
+      Syn.PAnn annotation inner -> Syn.PAnn annotation (skipApplication inner)
+      _ -> current
 
 patternGivenPredicates :: Syn.Pattern -> [Pred]
 patternGivenPredicates = go
@@ -5131,6 +5167,12 @@ desugarLambda lambdaType patterns body = do
         case (patternScrutineeCast pattern', argumentType) of
           (Just _, Just ty) -> pure ty
           (Just _, Nothing) -> failValue "lambda pattern has a cast but the lambda has no checked argument type"
+          -- A parameter of a polytype keeps the polytype. The pattern can
+          -- match an instance of it, as the list pattern of @\[x] -> ..@
+          -- against @forall b. C b => [b]@. The match then applies the
+          -- parameter to the type arguments and the evidence that the type
+          -- checker gives (see 'desugarMatchColumns').
+          (Nothing, Just ty) | isSigmaType ty -> pure ty
           (Nothing, _) -> requiredPatternType pattern'
   types <- zipWithM binderType patterns argumentTypes
   binders <- zipWithM freshPatternBinder patterns types
@@ -5693,16 +5735,15 @@ desugarDoStatements resultType end statements =
 -- | The continuation of a bind statement. The failure expression, when the
 -- type checker gives one, is the default alternative of the pattern match.
 --
--- The type checker can put a cast before the pattern, for example when a
--- given equality changes the type of the bound value. Then the pattern type
--- is the cast target, and the lambda binder has the argument type of the
--- continuation that the method takes.
+-- The lambda binder has the argument type of the continuation that the
+-- method takes. The type checker can put a cast before the pattern, for
+-- example when a given equality changes the type of the bound value. Then
+-- the pattern type is the cast target. The pattern type is also not always
+-- the type of the value: in @~P{ f = x } <- m@ with a record pattern
+-- synonym @P@, the lazy pattern has the type of the builder of @P@.
 desugarDoPatternContinuation :: Syn.Name -> TcAnnotation -> Syn.Pattern -> Maybe Expr -> ValueM Expr -> ValueM Expr
 desugarDoPatternContinuation methodName annotation pattern' failure rest = do
-  ty <-
-    case patternScrutineeCast pattern' of
-      Just _ -> doBindArgumentType methodName annotation
-      Nothing -> requiredPatternType pattern'
+  ty <- doBindArgumentType methodName annotation
   binder <- freshPatternBinder pattern' ty
   locals <- directPatternBindings pattern' binder ty
   case locals of
