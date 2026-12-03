@@ -26,6 +26,10 @@
 -- The dictionary is then a known constructor in the body, and the
 -- simplifier resolves the selection to the instance method.
 --
+-- A local function without recursion gets the same copies. The type
+-- checker generalizes it in the same way, and when it is too large to
+-- inline at each call, its body otherwise keeps the dictionary parameter.
+--
 -- The static prefix of a binding is its leading type parameters and the
 -- value parameters that follow them while their type is a dictionary.
 -- A binding is specialised when it is alone in its group, has a
@@ -95,7 +99,8 @@ type Arg = Either Type Expr
 -- | A fresh unique for each new binder, and the report so far.
 type SpecM = State (Int, SpecialiseReport)
 
--- | Specialise every local recursive function of the program.
+-- | Specialise every local function of the program that is alone in its
+-- group, recursive or not.
 specialiseProgram :: Program -> (Program, SpecialiseReport)
 specialiseProgram program =
   let (decls, (_, report)) = runState (mapM onDecl (programDecls program)) (maxLocalUnique program + 1, mempty)
@@ -597,13 +602,13 @@ specialiseExpr scope expr =
     ExLet (Bind binder rhs) body -> do
       rhs' <- specialiseExpr scope rhs
       body' <- specialiseExpr (bind binder scope) body
-      pure (ExLet (Bind binder rhs') body')
+      specialiseBinding False scope (Bind binder rhs') body'
     ExRec binds body -> do
       let inner = List.foldl' (flip (bind . bindBinder)) scope binds
       binds' <- mapM (\(Bind binder rhs) -> Bind binder <$> specialiseExpr inner rhs) binds
       body' <- specialiseExpr inner body
       case binds' of
-        [one] -> specialiseRec scope one body'
+        [one] -> specialiseBinding True scope one body'
         _ -> pure (ExRec binds' body')
     ExCase scrutinee binder alternatives -> do
       scrutinee' <- specialiseExpr scope scrutinee
@@ -620,24 +625,29 @@ specialiseExpr scope expr =
     bind binder = Set.insert (binderName binder)
 
 -- | Specialise one binding that is alone in its group, when its calls
--- permit it. The scope is the one at the group, without the binding.
-specialiseRec :: Set Name -> Bind -> Expr -> SpecM Expr
-specialiseRec scope binding@(Bind binder rhs) body =
+-- permit it. The flag tells whether the group is recursive. A local
+-- function without recursion gets copies too: the type checker generalizes
+-- it in the same way, and a copy that is too large to inline at each call
+-- otherwise keeps a dictionary parameter. The scope is the one at the
+-- group, without the binding.
+specialiseBinding :: Bool -> Set Name -> Bind -> Expr -> SpecM Expr
+specialiseBinding isRecursive scope binding@(Bind binder rhs) body =
   case plan of
-    Nothing -> pure (ExRec [binding] body)
+    Nothing -> pure (group binding body)
     Just (prefix, inner, calls, keys) -> do
       copies <- mapM (makeCopy prefix inner) keys
       let names = Map.fromList [(key, binderName (bindBinder copy)) | (key, _, copy) <- copies]
           body' = rewriteCalls name (prefixLength prefix) (names Map.!) body
-          wrap (_, lets, copy) rest = foldr ExLet (ExRec [copy] rest) lets
+          wrap (_, lets, copy) rest = foldr ExLet (group copy rest) lets
       state (\(supply, report) -> ((), (supply, report <> SpecialiseReport 1 (length copies) (length calls))))
       pure (foldr wrap body' copies)
   where
+    group one rest = if isRecursive then ExRec [one] rest else ExLet one rest
     name = binderName binder
     plan = do
       (prefix, inner) <- staticPrefix rhs
       let count = prefixLength prefix
-      recursive <- occurrences name count inner
+      recursive <- if isRecursive then occurrences name count inner else Just []
       aliases <- concat <$> mapM (recursiveAliases prefix) recursive
       calls <- occurrences name count body
       if null calls then Nothing else Just ()

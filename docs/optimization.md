@@ -108,7 +108,7 @@ after each pass under `--lint`.
 | `PassCse` | Use a let in scope for an equal pure expression, and bind a safe primitive call that one path calculates more than one time. `Aihc.Fc.Cse`. |
 | `PassDemand rewrites` | Demand analysis, then a case for every strict let, and with `StrictLetsAndArguments` for every strict argument of a saturated call. `Aihc.Fc.Demand`. |
 | `PassWorkerWrapper scope` | Split each function in the scope that takes apart a strict parameter of a type with one constructor, or that returns a constructor of such a type, into a worker that takes and returns fields and an `INLINE` wrapper. The scope is every function without a pragma, or, in the late run, the local recursive functions and the top-level `INLINE` functions that another value calls. `Aihc.Fc.WorkerWrapper`. |
-| `PassSpecialise` | Copy each local recursive function whose calls give a constant dictionary, with the dictionary in place of the parameter. `Aihc.Fc.Specialise`. |
+| `PassSpecialise` | Copy each local function, recursive or not, whose calls give a constant dictionary, with the dictionary in place of the parameter. `Aihc.Fc.Specialise`. |
 | `PassTopSpecialise` | Specialize closed dictionary calls before the final fusion and worker/wrapper passes. `Aihc.Fc.Specialise`. |
 | `PassCallPatterns phase` | Copy each local loop whose calls give a constructor in a position, with the fields in place of the parameter, in rounds with a simplifying walk in a phase. `Aihc.Fc.CallPattern`. |
 
@@ -752,12 +752,19 @@ The dictionary is then a known constructor in the body, and the case of
 known constructor in the simplifier resolves the selection to the
 instance method, which the inliner copies or calls directly.
 
+A local function without recursion gets the same copies. The type checker
+generalizes it in the same way. When it is too large to inline at each
+call, its body otherwise keeps the dictionary parameter, and each step of
+an inner loop in it calls the methods of the dictionary as unknown
+functions. The register allocator had such functions over `MArray`: each
+step of its loops built a thunk, a closure, and a boxed `Int`.
+
 The static prefix of a binding is its leading type parameters and the
 value parameters that follow them while their type is a dictionary, an
 application of a `$Dict$` type constructor. A binding is specialised when
 all of these hold:
 
-- It is alone in its recursive group.
+- It is alone in its group, recursive or not.
 - It has at least one dictionary parameter. A copy at a type alone
   changes no code.
 - Every recursive call in its body gives its own prefix: the type
