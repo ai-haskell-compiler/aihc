@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "aihc-baseline": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796278927,
+        "narHash": "sha256-6haiLDxt0U8SZc5nS3bk0/FkHazQ7koYcx5I4doZIqg=",
+        "owner": "ai-haskell-compiler",
+        "repo": "aihc",
+        "rev": "16c313a174ea2c8ce65d3760f226787083c74b6a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ai-haskell-compiler",
+        "repo": "aihc",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1792116957,
@@ -18,6 +34,7 @@
     },
     "root": {
       "inputs": {
+        "aihc-baseline": "aihc-baseline",
         "nixpkgs": "nixpkgs"
       }
     }

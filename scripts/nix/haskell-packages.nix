@@ -1,6 +1,9 @@
 {
   projectHsPackages,
   sources,
+  # The sources of an earlier commit, or null. The check builds of the
+  # project packages start from the build directories of that commit.
+  baselineSources ? null,
 }: let
   checkedPackageNames = [
     "aihc"
@@ -206,6 +209,12 @@ in rec {
     enableCoverage ? false,
     enableSeparateIntermediates ? false,
     warningsAsErrors ? false,
+    # The package set of the baseline sources, or null. Each checked package
+    # copies the build directory of its baseline package before it builds.
+    # GHC then compiles again only the modules whose source, flags or
+    # dependency interfaces changed. A wrong baseline cannot change the
+    # result: it can only make GHC compile more modules.
+    previousPackages ? null,
   }: let
     hsLib = pkgs.haskell.lib;
     localPackageNames = (builtins.attrNames componentSpecs) ++ ["aihc-hackage" "aihc-hackage-fetch" "aihc-http" "aihc-package-plan"];
@@ -217,7 +226,12 @@ in rec {
         })
       else drv;
 
-    mkComponent = final: name: spec: let
+    # A checked package has two derivations. `name` builds the library and
+    # the executables. `name-tests` starts from the build directory of
+    # `name` and adds the test suites. Thus a derivation that needs only the
+    # compiler, such as a core library store, does not wait for the test
+    # suites to compile and link.
+    mkComponent = final: withTests: name: spec: let
       prepareChecks = enableSeparateIntermediates && builtins.elem name checkedPackageNames;
       baseDrv =
         final.callCabal2nixWithOptions
@@ -254,14 +268,19 @@ in rec {
         if prepareChecks
         then
           hsLib.dontHaddock (
-            hsLib.overrideCabal warningsAdjusted (_old: {
+            hsLib.overrideCabal warningsAdjusted (old: {
               doInstallIntermediates = true;
               enableSeparateIntermediatesOutput = true;
+              # Cabal computes the unit id of the library from the
+              # configuration, and --enable-tests changes it. A new unit id
+              # makes GHC compile every module again. A fixed id lets the
+              # tests derivation reuse the library of `name`.
+              configureFlags = (old.configureFlags or []) ++ ["--ipid=${name}-checks"];
             })
           )
         else warningsAdjusted;
       checksAdjusted =
-        if prepareChecks
+        if withTests
         then
           hsLib.overrideCabal intermediatesAdjusted (old: {
             # Build test components into the reusable intermediates, but leave
@@ -279,6 +298,9 @@ in rec {
                 export AIHC_EVAL_FIXTURES="$TMPDIR/empty-eval-fixtures"
                 mkdir -p "$AIHC_EVAL_FIXTURES"
               '';
+            # The library and the executables are already in the build
+            # directory of the package without tests.
+            previousIntermediates = final.${name}.intermediates;
           })
         else hsLib.dontCheck intermediatesAdjusted;
       haddockMode =
@@ -288,8 +310,26 @@ in rec {
           then "do"
           else "dont"
         else "leave";
+      plain = applyHaddockMode hsLib haddockMode checksAdjusted;
+      previous = previousPackages."${name}-tests";
+      # When the package and its dependencies are the same as in the
+      # baseline, the plain derivation is the baseline derivation, and the
+      # Nix cache has it. Only a changed package builds again. The tests
+      # derivation of an unchanged package is then also the same as in the
+      # baseline.
+      usePrevious =
+        !withTests
+        && prepareChecks
+        && previousPackages != null
+        && previousPackages ? "${name}-tests"
+        && plain.drvPath != previousPackages.${name}.drvPath;
     in
-      applyHaddockMode hsLib haddockMode checksAdjusted;
+      if usePrevious
+      then
+        hsLib.overrideCabal plain (_old: {
+          previousIntermediates = previous.intermediates;
+        })
+      else plain;
   in
     (projectHsPackages pkgs).override {
       overrides = final: prev:
@@ -351,14 +391,30 @@ in rec {
             ))
           ));
         }
-        // builtins.mapAttrs (mkComponent final) componentSpecs;
+        // builtins.mapAttrs (mkComponent final false) componentSpecs
+        // pkgs.lib.optionalAttrs enableSeparateIntermediates (
+          pkgs.lib.mapAttrs' (name: spec: pkgs.lib.nameValuePair "${name}-tests" (mkComponent final true name spec))
+          (pkgs.lib.filterAttrs (name: _: builtins.elem name checkedPackageNames) componentSpecs)
+        );
     };
 
   mkHsPkgs = pkgs: mkHsPkgsVariant pkgs {};
 
-  mkHsPkgsForChecks = pkgs:
-    mkHsPkgsVariant pkgs {
+  mkHsPkgsForChecks = pkgs: let
+    options = {
       enableSeparateIntermediates = true;
       warningsAsErrors = true;
     };
+    # The same package set, built from the baseline sources and with no
+    # baseline of its own. Its outputs change only when the baseline
+    # commit, nixpkgs or this Nix code changes, so the Nix cache has them.
+    baseline = import ./haskell-packages.nix {
+      inherit projectHsPackages;
+      sources = baselineSources;
+    };
+  in
+    mkHsPkgsVariant pkgs (options
+      // pkgs.lib.optionalAttrs (baselineSources != null) {
+        previousPackages = baseline.mkHsPkgsVariant pkgs options;
+      });
 }

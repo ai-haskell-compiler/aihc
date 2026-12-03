@@ -13,6 +13,13 @@
 # * The test suites: one derivation for each package. Each derivation runs
 #   `aihc test PACKAGE --locked --offline` with a writable copy of the store
 #   and the Hackage cache.
+# * The baseline build roots: one derivation for each package. Each one
+#   compiles the test suites of the package from the sources of the
+#   baseline commit, and runs no test. A test suite derivation starts from
+#   this build root. aihc compares the content of each source and each
+#   dependency with its stamps, so it compiles again only the modules that
+#   changed after the baseline. A wrong build root can only make aihc
+#   compile more modules.
 #
 # The aihc.lock file of each package gives its plan for each platform. After
 # a change to a lock, set the hash of each system to the empty string,
@@ -26,6 +33,8 @@
   planSource,
   # A function that selects the sources and fixtures for the test packages.
   testSource,
+  # The same function for the sources of the baseline commit.
+  baselineTestSource,
 }: let
   inherit (pkgs.stdenv.hostPlatform) system;
 
@@ -44,7 +53,7 @@
   # The hash of the Hackage sources of the plans of each system.
   sourcesHashes = {
     aarch64-darwin = "sha256-G00gxa7irObuiP+RDmIU9i3dNhXtt9p285g5pu0gKfA=";
-    x86_64-linux = "sha256-Kfm2iXg1dSBuq97hpkURYWz00Hqe9mJoCUXKvDV2GOQ=";
+    x86_64-linux = "sha256-Bobbw8LYKFUeHKG3nKrKvoan10PIEDRYzlkoOEZN9aw=";
   };
 
   # The project packages that have a test suite and a plan with Hackage
@@ -218,20 +227,47 @@
     map (entry: projectPackageDirectory entry.name) entries;
   testDirectories = package: pkgs.lib.unique ([package.directory] ++ localDirectories package);
 
+  testCommand = package: ''
+    time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \
+      --test-option=--hide-successes --test-option=--hide-progress \
+      --test-option=--num-threads --test-option=4'';
+
+  # The build root of the test suites of a package, compiled from the
+  # baseline sources. No test runs. The build can fail, for example when the
+  # baseline lock names a release that the Hackage sources do not have.
+  # Then the build root has only the modules that compiled, and that is
+  # still correct.
+  baselineBuildRoot = package:
+    buildWithRelease "aihc-test-suite-baseline-${package.name}" ''
+      cp -R --no-preserve=mode ${baselineTestSource (testDirectories package)} "$TMPDIR/source"
+      cp -R --no-preserve=mode ${dependencyStore} "$TMPDIR/store"
+      cd "$TMPDIR/source"
+      ${package.setup or ""}
+      ${testCommand package} --test-option=--pattern --test-option=__nix-build-tests-without-running__ || true
+      mkdir -p "$TMPDIR/build"
+      cp -R "$TMPDIR/build" "$out"
+    '';
+
   # Each package has its own derivation. Nix runs these derivations at the
   # same time. Each derivation gets only the sources of its package and of
   # the project packages in its lock. Thus a change to one package runs only
-  # the test suites that use it.
-  testSuite = package:
+  # the test suites that use it. A package whose sources are the same as in
+  # the baseline does not start from the baseline build root, so its
+  # derivation stays the same when only the baseline moves.
+  testSuite = package: let
+    source = testSource (testDirectories package);
+    unchanged = source.outPath == (baselineTestSource (testDirectories package)).outPath;
+  in
     buildWithRelease "aihc-test-suite-${package.name}" ''
-      cp -R --no-preserve=mode ${testSource (testDirectories package)} "$TMPDIR/source"
+      cp -R --no-preserve=mode ${source} "$TMPDIR/source"
       cp -R --no-preserve=mode ${dependencyStore} "$TMPDIR/store"
+      ${pkgs.lib.optionalString (!unchanged) ''
+        cp -R --no-preserve=mode ${baselineBuildRoot package} "$TMPDIR/build"
+      ''}
       cd "$TMPDIR/source"
       echo "Testing ${package.name}"
       ${package.setup or ""}
-      time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \
-        --test-option=--hide-successes --test-option=--hide-progress \
-        --test-option=--num-threads --test-option=4
+      ${testCommand package}
       touch "$out"
     '';
 
