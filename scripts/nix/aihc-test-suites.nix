@@ -93,15 +93,6 @@
       name = "aihc-haddock";
       directory = "bin/aihc-haddock";
     }
-    {
-      # The suite reads the core libraries from a store. The store of the
-      # test run has them.
-      name = "aihc-play";
-      directory = "bin/aihc-play";
-      setup = ''
-        export AIHC_PLAY_STORE="$TMPDIR/store"
-      '';
-    }
   ];
 
   platform = targets.${system} or null;

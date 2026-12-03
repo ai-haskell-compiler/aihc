@@ -1326,7 +1326,6 @@
       resolve-tests = resolveTests;
       tc-tests = tcTests;
       testing-tests = testingTests;
-      play-tests = playTests;
       haddock-tests = haddockTests;
     };
 in {
@@ -1343,6 +1342,7 @@ in {
       wit-bindings = witBindings;
       cabal-format = cabalFormat;
       core-libraries-install = coreLibrariesInstall;
+      play-tests = playTests;
       inherit manual;
     }
     // ghcTestSuites
