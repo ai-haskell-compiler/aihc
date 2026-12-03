@@ -1,5 +1,5 @@
 # Build the packages of an aihc.lock file with aihc, one derivation for
-# each package.
+# each package, and build local packages on top of them.
 #
 # The lock gives each fact that Nix needs, so the evaluation reads no
 # other file and runs no build:
@@ -108,16 +108,9 @@
     done
   '';
 
-  # Build the packages of the entries into a store that has the entries of
-  # the given stores. The output has only the new entries.
-  #
-  # A main module with no imports requests the packages. Each entry is a
-  # goal, so the plan agrees with the lock. The entries and the stores are
-  # sorted, so that two locks with the same packages give one derivation.
-  buildEntries = name: lock: unsortedEntries: unsortedStores: let
-    entries = lib.sort (a: b: a.name < b.name) unsortedEntries;
-    stores = lib.sort (a: b: a < b) (map toString unsortedStores);
-  in
+  # A derivation that runs a script with aihc and the tools that its builds
+  # need. The script starts with the environment of aihc.
+  runAihc = name: script:
     pkgs.runCommandCC name {
       # aihc compiles C with clang and archives with the LLVM tools. Some
       # Hackage packages have Happy or Alex sources, as the grammar of
@@ -143,6 +136,19 @@
       unset AIHC_CORE_LIBS_ROOT
       export CPATH="${lib.makeSearchPathOutput "dev" "include" systemLibraries}''${CPATH:+:$CPATH}"
       export LIBRARY_PATH="${lib.makeLibraryPath systemLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+      ${script}'';
+
+  # Build the packages of the entries into a store that has the entries of
+  # the given stores. The output has only the new entries.
+  #
+  # A main module with no imports requests the packages. Each entry is a
+  # goal, so the plan agrees with the lock. The entries and the stores are
+  # sorted, so that two locks with the same packages give one derivation.
+  buildEntries = name: lock: unsortedEntries: unsortedStores: let
+    entries = lib.sort (a: b: a.name < b.name) unsortedEntries;
+    stores = lib.sort (a: b: a < b) (map toString unsortedStores);
+  in
+    runAihc name ''
       ${cacheCommands entries}
       ${linkCommands stores}
       mkdir "$TMPDIR/main"
@@ -220,6 +226,37 @@
     # aihc cache at "$XDG_CACHE_HOME/aihc".
     cache = cacheCommands entries;
   };
+
+  # Build the executables of a local package with the plan of its lock.
+  #
+  # `src` has the package, the local packages of its lock, and the project
+  # file, if it has one. aihc runs in `src` with `input` as its input, as a
+  # package directory or a project target. The core and Hackage packages
+  # come from the derivations of `forLock`. Thus a change to the local
+  # sources builds only the local packages. The output has the executables
+  # in "$out/bin".
+  buildPackage = {
+    name,
+    src,
+    input,
+    lockFile,
+    # The executables to build. An empty list builds each executable.
+    executables ? [],
+  }: let
+    locked = forLock lockFile;
+  in
+    runAihc name ''
+      ${locked.cache}
+      # The entries of the dependencies are links. The build writes the
+      # entries of the local packages beside them.
+      cp -R --no-preserve=mode ${locked.store} "$TMPDIR/store"
+      cp -R --no-preserve=mode ${src} "$TMPDIR/source"
+      cd "$TMPDIR/source"
+      aihc build ${lib.escapeShellArg input} --locked --offline \
+        --target ${platform.target} --store "$TMPDIR/store" --build-root "$TMPDIR/build" \
+        --output "$out/bin" \
+        ${lib.escapeShellArgs (buildFlags ++ lib.concatMap (executable: ["--executable" executable]) executables)}
+    '';
 in {
-  inherit platform forLock;
+  inherit platform runAihc forLock buildPackage;
 }
