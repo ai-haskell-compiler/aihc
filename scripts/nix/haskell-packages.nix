@@ -217,7 +217,12 @@ in rec {
         })
       else drv;
 
-    mkComponent = final: name: spec: let
+    # A checked package has two derivations. `name` builds the library and
+    # the executables. `name-tests` starts from the build directory of
+    # `name` and adds the test suites. Thus a derivation that needs only the
+    # compiler, such as a core library store, does not wait for the test
+    # suites to compile and link.
+    mkComponent = final: withTests: name: spec: let
       prepareChecks = enableSeparateIntermediates && builtins.elem name checkedPackageNames;
       baseDrv =
         final.callCabal2nixWithOptions
@@ -254,14 +259,19 @@ in rec {
         if prepareChecks
         then
           hsLib.dontHaddock (
-            hsLib.overrideCabal warningsAdjusted (_old: {
+            hsLib.overrideCabal warningsAdjusted (old: {
               doInstallIntermediates = true;
               enableSeparateIntermediatesOutput = true;
+              # Cabal computes the unit id of the library from the
+              # configuration, and --enable-tests changes it. A new unit id
+              # makes GHC compile every module again. A fixed id lets the
+              # tests derivation reuse the library of `name`.
+              configureFlags = (old.configureFlags or []) ++ ["--ipid=${name}-checks"];
             })
           )
         else warningsAdjusted;
       checksAdjusted =
-        if prepareChecks
+        if withTests
         then
           hsLib.overrideCabal intermediatesAdjusted (old: {
             # Build test components into the reusable intermediates, but leave
@@ -279,6 +289,9 @@ in rec {
                 export AIHC_EVAL_FIXTURES="$TMPDIR/empty-eval-fixtures"
                 mkdir -p "$AIHC_EVAL_FIXTURES"
               '';
+            # The library and the executables are already in the build
+            # directory of the package without tests.
+            previousIntermediates = final.${name}.intermediates;
           })
         else hsLib.dontCheck intermediatesAdjusted;
       haddockMode =
@@ -351,7 +364,11 @@ in rec {
             ))
           ));
         }
-        // builtins.mapAttrs (mkComponent final) componentSpecs;
+        // builtins.mapAttrs (mkComponent final false) componentSpecs
+        // pkgs.lib.optionalAttrs enableSeparateIntermediates (
+          pkgs.lib.mapAttrs' (name: spec: pkgs.lib.nameValuePair "${name}-tests" (mkComponent final true name spec))
+          (pkgs.lib.filterAttrs (name: _: builtins.elem name checkedPackageNames) componentSpecs)
+        );
     };
 
   mkHsPkgs = pkgs: mkHsPkgsVariant pkgs {};

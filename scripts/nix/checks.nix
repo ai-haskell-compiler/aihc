@@ -446,16 +446,16 @@
   '';
 
   resolveTests = mkTestRunner {
-    drv = hsPkgs.aihc-resolve;
+    drv = hsPkgs.aihc-resolve-tests;
     src = sources.resolveSrc pkgs;
   };
   tcTests = mkTestRunner {
-    drv = hsPkgs.aihc-tc;
+    drv = hsPkgs.aihc-tc-tests;
     src = sources.tcSrc pkgs;
     directory = "components/aihc-tc";
   };
   testingTests = mkTestRunner {
-    drv = hsPkgs.aihc-testing;
+    drv = hsPkgs.aihc-testing-tests;
     src = sources.testingSrc pkgs;
     directory = "tooling/aihc-testing";
   };
@@ -511,7 +511,7 @@
   in {
     inherit (group) name;
     path = mkTestRunner {
-      drv = hsPkgs.aihc;
+      drv = hsPkgs.aihc-tests;
       src = sources.aihcSrc pkgs;
       directory = "bin/aihc";
       name = "aihc-tests-${group.name}";
@@ -525,7 +525,7 @@
     };
   };
   aihcDevTests = mkTestRunner {
-    drv = hsPkgs.aihc;
+    drv = hsPkgs.aihc-tests;
     src = sources.aihcSrc pkgs;
     directory = "bin/aihc";
     name = "aihc-tests-dev";
@@ -544,14 +544,14 @@
     ]
   );
   haddockTests = mkTestRunner {
-    drv = hsPkgs.aihc-haddock;
+    drv = hsPkgs.aihc-haddock-tests;
     src = sources.haddockSrc pkgs;
   };
   # The suite writes the bundle of the core libraries from a store and
   # checks the helper over it, so it gets the seed store with the native
   # aihc-base.
   playTests = mkTestRunner {
-    drv = hsPkgs.aihc-play;
+    drv = hsPkgs.aihc-play-tests;
     src = sources.playSrc pkgs;
     directory = "bin/aihc-play";
     setup = ''
@@ -626,39 +626,21 @@
     test "$failed" -eq 0
   '';
 
+  # The other core libraries, installed on top of the toolchain of the host
+  # backend. The toolchain derivation already installs aihc-prim and
+  # aihc-base with --lint, so this check does not compile them again.
   coreLibrariesInstall =
     pkgs.runCommand "aihc-core-libraries-install" {
       src = coreLibrariesSource;
-      nativeBuildInputs = [
-        pkgs.findutils
-        pkgs.llvmPackages.bintools
-        pkgs.llvmPackages.clang
-      ];
+      nativeBuildInputs = coreLibraryInstallInputs ++ [pkgs.findutils];
     } ''
       cd "$src"
-      export LANG=C.UTF-8
-      export LC_ALL=C.UTF-8
+      ${coreLibraryInstallSetup}
       store="$TMPDIR/store"
-      mkdir -p "$store"
+      cp -R --no-preserve=mode ${exampleToolchainFor hostBackendTarget} "$store"
 
-      # aihc-prim depends on aihc-rts, whose C sources take the C compiler of
-      # the target, so this runs for the host backend: cross compiling the
-      # runtime would make the check need a C toolchain for a foreign
-      # platform. The cross-examples package covers apple-arm64 with the
-      # macOS SDK.
-      ${aihcExe} install core-libs/aihc-prim --store "$store" --immutable --keep-core --keep-grin --lint --target ${hostBackendTarget}
-
-      test -n "$(find "$store" -path '*/GHC/Prim/core.fc' -print -quit)"
-      test -n "$(find "$store" -path '*/GHC/Prim/plain.grin' -print -quit)"
-      test -n "$(find "$store" -path '*/GHC/Prim/GHC.Prim.o' -print -quit)"
-      test -n "$(find "$store" -path '*/lib/libaihc-prim.a' -print -quit)"
-      test -n "$(find "$store" -path '*/lib/libaihc-rts.a' -print -quit)"
-      # The Lir units compile to one object: rts.lir includes them all.
-      test -n "$(find "$store" -path '*/cbits/native_rts.o' -print -quit)"
-      test -z "$(find "$store" -type f -name 'core.bad' -print -quit)"
-
-      # aihc-template-haskell depends on base, so this install builds aihc-base
-      # too, for the same host backend.
+      # aihc-template-haskell depends on base, so this install reuses the
+      # aihc-base of the toolchain.
       ${aihcExe} install core-libs/aihc-template-haskell --store "$store" --immutable --keep-core --lint --target ${hostBackendTarget}
 
       test -n "$(find "$store" -path '*/Language/Haskell/TH/core.fc' -print -quit)"
@@ -1344,7 +1326,6 @@
       resolve-tests = resolveTests;
       tc-tests = tcTests;
       testing-tests = testingTests;
-      play-tests = playTests;
       haddock-tests = haddockTests;
     };
 in {
@@ -1361,6 +1342,7 @@ in {
       wit-bindings = witBindings;
       cabal-format = cabalFormat;
       core-libraries-install = coreLibrariesInstall;
+      play-tests = playTests;
       inherit manual;
     }
     // ghcTestSuites
