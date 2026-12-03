@@ -4072,10 +4072,48 @@ floatValueLets env expr =
 
 -- | Whether the name occurs in the expression, and each occurrence is
 -- the head of a call with at least one value argument.
+--
+-- One walk answers the question, and it stops at the first occurrence
+-- that is not such a call. An occurrence in a coercion is not a call.
 onlyCalled :: Name -> Expr -> Bool
-onlyCalled name expr =
-  case occurrences name expr of
-    Occurrences count _ -> count > 0 && saturatedCalls name 1 expr == count
+onlyCalled name expr = go NoCall expr == SomeCalls
+  where
+    go :: CallUses -> Expr -> CallUses
+    go uses current = spine uses 0 current
+    spine :: CallUses -> Int -> Expr -> CallUses
+    spine uses !values current
+      | uses == OtherUse = OtherUse
+      | otherwise =
+          case current of
+            ExApp function argument -> spine (go uses argument) (values + 1) function
+            ExTyApp function _ -> spine uses values function
+            ExCast body coercion -> spine (inCoercion uses coercion) values body
+            ExVar var
+              | var /= name -> uses
+              | values >= 1 -> SomeCalls
+              | otherwise -> OtherUse
+            ExCoercion coercion -> inCoercion uses coercion
+            ExLit {} -> uses
+            ExLam _ body -> go uses body
+            ExTyLam _ body -> go uses body
+            ExLet bind body -> go (go uses (bindRhs bind)) body
+            ExRec binds body -> go (List.foldl' (\found bind -> go found (bindRhs bind)) uses binds) body
+            ExCase scrutinee _ alternatives -> List.foldl' (\found alternative -> go found (altRhs alternative)) (go uses scrutinee) (NE.toList alternatives)
+            ExForeignCall _ _ arguments -> List.foldl' go uses arguments
+            ExAbsurd scrutinee _ -> go uses scrutinee
+    inCoercion uses coercion
+      | name `elem` coercionVariables coercion = OtherUse
+      | otherwise = uses
+
+-- | The uses of a name that 'onlyCalled' has found so far.
+data CallUses
+  = -- | No use.
+    NoCall
+  | -- | Only calls with a value argument.
+    SomeCalls
+  | -- | A use that is not such a call.
+    OtherUse
+  deriving (Eq)
 
 -- | How many occurrences of the name stand in the head of an application
 -- that gives it at least the given number of value arguments.
