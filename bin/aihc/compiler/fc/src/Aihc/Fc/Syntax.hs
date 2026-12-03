@@ -275,7 +275,12 @@ data Imports = Imports
     importConStrictFields :: Map Name [Int],
     -- | Every constructor of each imported data type that has one. A
     -- type that is absent has constructors that no pass knows.
-    importDataCons :: Map Name [Name]
+    importDataCons :: Map Name [Name],
+    -- | Whether each value parameter of an imported value is strict, for
+    -- each value whose module found a strict parameter. The module that
+    -- defines the value finds this, and a caller can evaluate a strict
+    -- argument before the call. See 'Aihc.Fc.Interface.moduleInterface'.
+    importStrictParameters :: Map Name [Bool]
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
   deriving anyclass (NFData)

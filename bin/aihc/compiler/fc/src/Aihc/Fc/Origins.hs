@@ -40,6 +40,7 @@ importsOrigins imports =
     <> foldMap (\(name, declaration) -> nameOriginPair name <> axiomOrigins declaration) (Map.toList (importAxioms imports))
     <> foldMap (\(name, ty) -> nameOriginPair name <> typeOrigins ty) (Map.toList (importBinders imports))
     <> foldMap (foldMap nameOriginPair) (Map.elems (importDataCons imports))
+    <> foldMap nameOriginPair (Map.keys (importStrictParameters imports))
 
 axiomOrigins :: AxiomDecl -> Set (PackageId, Text)
 axiomOrigins declaration =

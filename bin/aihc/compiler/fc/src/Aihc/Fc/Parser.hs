@@ -79,7 +79,7 @@ program = do
     imports <- foldr ($) emptyImports . concat <$> MP.many importGroup
     Program imports <$> MP.many declaration
   where
-    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 
 primitiveEntry :: Parser (Name, ForeignCall)
 primitiveEntry = do
@@ -107,7 +107,8 @@ importGroup = do
       keyword "synonyms" *> importEntries importedSynonym,
       keyword "axioms" *> importEntries importedAxiom,
       keyword "type-binders" *> importEntries (importedBinder SortTypeVariable),
-      keyword "value-binders" *> importEntries (importedBinder SortValue)
+      keyword "value-binders" *> importEntries (importedBinder SortValue),
+      keyword "strict-parameters" *> importEntries importedStrictParameters
     ]
 
 importEntries :: Parser entry -> Parser [entry]
@@ -129,6 +130,12 @@ importedHeader = do
             importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
           }
     )
+
+importedStrictParameters :: Parser (Imports -> Imports)
+importedStrictParameters = do
+  name <- topName SortValue
+  parameters <- brackets (((True <$ keyword "strict") MP.<|> (False <$ keyword "lazy")) `MP.sepBy` symbol ",")
+  pure (\imports -> imports {importStrictParameters = Map.insert name parameters (importStrictParameters imports)})
 
 importedSynonym :: Parser (Imports -> Imports)
 importedSynonym = do

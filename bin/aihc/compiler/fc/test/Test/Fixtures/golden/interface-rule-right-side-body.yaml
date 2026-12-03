@@ -82,6 +82,9 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
+  import strict-parameters
+    1.vwrap [strict]
+
   pub val 2.vresult :: tBool
     = cFalse
 

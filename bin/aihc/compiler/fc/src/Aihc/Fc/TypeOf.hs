@@ -73,6 +73,9 @@ data TypeEnv = TypeEnv
     teConRepresentations :: Map Name ConRepresentation,
     -- | The strict fields of each constructor that has one.
     teConStrictFields :: Map Name [Int],
+    -- | The strict value parameters of each imported value that has one.
+    -- See 'importStrictParameters'.
+    teStrictParameters :: Map Name [Bool],
     -- | Every constructor of each data type that has one. A primitive
     -- type has no constructor, so a type with none is not recorded, and
     -- its constructors are not known.
@@ -94,6 +97,7 @@ emptyTypeEnv primPackage =
       teBinders = Map.empty,
       teConRepresentations = Map.empty,
       teConStrictFields = Map.empty,
+      teStrictParameters = Map.empty,
       teDataCons = Map.empty,
       teEvaluated = Set.empty
     }
@@ -109,6 +113,7 @@ unionTypeEnv left right =
       teBinders = teBinders left `Map.union` teBinders right,
       teConRepresentations = teConRepresentations left `Map.union` teConRepresentations right,
       teConStrictFields = teConStrictFields left `Map.union` teConStrictFields right,
+      teStrictParameters = teStrictParameters left `Map.union` teStrictParameters right,
       teDataCons = teDataCons left `Map.union` teDataCons right,
       teEvaluated = teEvaluated left `Set.union` teEvaluated right
     }
@@ -158,6 +163,7 @@ addImports env imports =
       teBinders = importBinders imports `Map.union` teBinders env,
       teConRepresentations = importConRepresentations imports `Map.union` teConRepresentations env,
       teConStrictFields = importConStrictFields imports `Map.union` teConStrictFields env,
+      teStrictParameters = importStrictParameters imports `Map.union` teStrictParameters env,
       teDataCons = importDataCons imports `Map.union` teDataCons env
     }
 
