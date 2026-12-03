@@ -4630,9 +4630,12 @@ sinkGroupWith mode rhsNames binds wrap expr0
 -- | Whether a lazy value is so cheap that two evaluations of it cost less
 -- than a thunk: a small case on a primitive operand whose alternatives
 -- bind primitive results, read memory, and give a literal, a variable, a
--- constructor of trivial arguments, or a call of a function that never
+-- constructor of primitive arguments, or a call of a function that never
 -- returns. It allocates nothing but its result and calls nothing that
--- returns.
+-- returns. A field of the constructor can be a safe primitive call, as
+-- in @W32# (and# x mask)@. The encoder of @JuicyPixels@ masks its bit
+-- data in such a let, and every guard uses it. Each call allocated a
+-- thunk and a box for the mask.
 --
 -- A read of memory with the token @realWorld#@ is the form of
 -- @accursedUnutterablePerformIO@, which reads memory that does not change.
@@ -4654,8 +4657,11 @@ repeatableValue env expr = exprSize (spEnv env) expr <= repeatableSize && go (sp
           not (isLiftedBinder typeEnv binder) && primitive rhs && go (extendBinder typeEnv binder) inner
         _
           | (ExVar head', args) <- collectSpine value,
+            isConstructorName head' ->
+              all (either (const True) primitive) args
+          | (ExVar _, args) <- collectSpine value,
             all (either (const True) isTrivial) args ->
-              isConstructorName head' || diverges typeEnv (spDiverging (spFixed env)) value
+              diverges typeEnv (spDiverging (spFixed env)) value
           | otherwise -> False
     primitive value =
       isTrivial value
@@ -6678,6 +6684,9 @@ isSafePrimitive name =
     safePrefixes =
       [ "plus",
         "minus",
+        -- The narrow subtractions, such as @subWord32#@ and @subInt8#@,
+        -- wrap around and cannot fail.
+        "sub",
         "times",
         "negate",
         "eq",
