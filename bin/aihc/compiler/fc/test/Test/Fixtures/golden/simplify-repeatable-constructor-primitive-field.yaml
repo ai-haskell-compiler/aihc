@@ -1,0 +1,82 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (Bits (..), Out (..), serialize) where
+
+  import GHC.Prim (Int#, Word8#, andWord8#, subWord8#, uncheckedShiftLWord8#, wordToWord8#, (+#), (<#))
+
+  data Bits = Bits Word8#
+
+  data Out = Done Word8# | Later Bits | More Word8#
+
+  serialize :: Bits -> Int# -> Int# -> Out
+  serialize bits count used =
+    let clean = case bits of
+          Bits v -> Bits (andWord8# v (subWord8# (uncheckedShiftLWord8# (wordToWord8# 1##) count) (wordToWord8# 1##)))
+     in case count +# used of
+          8# -> case clean of Bits w -> Done w
+          total -> case total <# 8# of
+            1# -> Later clean
+            _ -> case clean of Bits w -> More w
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    <# = 2.v<# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    andWord8# = 2.vandWord8# :: FUN @cWord8Rep @sLiftedRep tWord8# (FUN @cWord8Rep @cWord8Rep tWord8# tWord8#);
+    subWord8# = 2.vsubWord8# :: FUN @cWord8Rep @sLiftedRep tWord8# (FUN @cWord8Rep @cWord8Rep tWord8# tWord8#);
+    uncheckedShiftLWord8# = 2.vuncheckedShiftLWord8# :: FUN @cWord8Rep @sLiftedRep tWord8# (FUN @cIntRep @cWord8Rep tInt# tWord8#)
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    2.tWord8# :: tTYPE cWord8Rep;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cWord8Rep :: tRuntimeRep
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tBits :: sType {
+    pub 1.cBits :: FUN @cWord8Rep @sLiftedRep tWord8# tBits
+  }
+
+  pub type 1.tOut :: sType {
+    pub 1.cDone :: FUN @cWord8Rep @sLiftedRep tWord8# tOut;
+    pub 1.cLater :: tBits → tOut;
+    pub 1.cMore :: FUN @cWord8Rep @sLiftedRep tWord8# tOut
+  }
+
+  pub val 1.vserialize :: tBits → FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# tOut)
+    = λ(x : tBits) (y : tInt#) (z : tInt#).
+      case prim +# y z as (_scrut : tInt#) of {
+        8#cIntRep →
+          let! cBits (v : tWord8#) = x;
+          cDone (prim andWord8# v (prim subWord8# (prim uncheckedShiftLWord8# lit (1#cWord8Rep) :: tWord8# y) lit (1#cWord8Rep) :: tWord8#));
+        _ →
+          case prim <# _scrut lit (8#cIntRep) :: tInt# of {
+            1#cIntRep →
+              cLater (let! cBits (v : tWord8#) = x;
+              cBits (prim andWord8# v (prim subWord8# (prim uncheckedShiftLWord8# lit (1#cWord8Rep) :: tWord8# y) lit (1#cWord8Rep) :: tWord8#)));
+            _ →
+              let! cBits (v : tWord8#) = x;
+              cMore (prim andWord8# v (prim subWord8# (prim uncheckedShiftLWord8# lit (1#cWord8Rep) :: tWord8# y) lit (1#cWord8Rep) :: tWord8#))
+          }
+      }
+status: pass
+lint: pass
+reason: A small lazy mask of a constructor field must move into each branch that uses it. Two branches then use the mask strictly and allocate no thunk for it.
