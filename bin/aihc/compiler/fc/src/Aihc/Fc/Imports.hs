@@ -41,8 +41,10 @@ importsForProgramLookup :: PackageId -> (Name -> Either String (Maybe TypeEnv)) 
 importsForProgramLookup primPackage lookupFact program = do
   let localProgram = program {programImports = emptyImports}
       localNames = namesInTypeEnv (typeEnvFromProgram primPackage localProgram)
+      -- A local name is never an import, so the walk collects the
+      -- top-level names only.
       roots =
-        ( foldl' (declRefs (allWalksWithEquality (equalityRepNames primPackage))) Set.empty (programDecls program)
+        ( foldl' (declRefs (topWalksWithEquality (equalityRepNames primPackage))) Set.empty (programDecls program)
             <> referencesFromImports (programImports program)
         )
           `Set.difference` localNames
@@ -187,7 +189,9 @@ unusedImports program =
   filter (`Set.notMember` usedNames) importNames
   where
     imports = programImports program
-    walks = allWalksWithEquality (importedEqualityRepNames imports)
+    -- Only the names of imports are tested, and a local name is never an
+    -- import, so the walk collects the top-level names only.
+    walks = topWalksWithEquality (importedEqualityRepNames imports)
     directReferences = foldl' (declRefs walks) Set.empty (programDecls program)
     importReferences = referencesFromImports imports
     referencedNames = directReferences <> importReferences
@@ -361,10 +365,6 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
 -- | Every name: the top-level names and the local ones.
 allWalks :: Walks
 allWalks = walksWith id insertNew
-
--- | 'allWalks', and each equality type also adds the given names.
-allWalksWithEquality :: Set Name -> Walks
-allWalksWithEquality names = walksWith (Set.union names) insertNew
 
 -- | The names of 'equalityRep'.
 --
