@@ -366,10 +366,6 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
 allWalks :: Walks
 allWalks = walksWith id insertNew
 
--- | 'allWalks', and each equality type also adds the given names.
-allWalksWithEquality :: Set Name -> Walks
-allWalksWithEquality names = walksWith (Set.union names) insertNew
-
 -- | The names of 'equalityRep'.
 --
 -- A program does not always write the representation of equality
