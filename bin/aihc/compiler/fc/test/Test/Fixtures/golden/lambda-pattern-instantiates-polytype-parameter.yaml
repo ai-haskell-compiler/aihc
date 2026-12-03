@@ -1,0 +1,84 @@
+extensions:
+  - RankNTypes
+  - ScopedTypeVariables
+modules:
+  - |
+    {-# LANGUAGE RankNTypes, ScopedTypeVariables #-}
+    module Test where
+    class Sub b where
+      sub :: I -> b
+    data I = I
+    instance Sub I where
+      sub n = n
+    data L a = Nil | Cons a (L a)
+    bindN :: I -> ((forall b. Sub b => L b) -> r) -> r
+    bindN n f = f (Cons (sub n) Nil)
+    bind1 :: I -> ((forall b. Sub b => b) -> r) -> r
+    bind1 n f = f (sub n)
+    listPat :: I
+    listPat = bindN I (\ (Cons x _) -> x)
+    sigPat :: I
+    sigPat = bind1 I (\ (v :: I) -> v)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$Sub (b : sType) :: sType {
+    pub 1.c$Dict$Sub :: ∀(b : sType). (tI → b) → t$Dict$Sub b
+  }
+
+  pub type 1.tI :: sType {
+    pub 1.cI :: tI
+  }
+
+  pub type 1.tL (a : sType) :: sType {
+    pub 1.cNil :: ∀(a : sType). tL a;
+    pub 1.cCons :: ∀(a : sType). a → tL a → tL a
+  }
+
+  pub val 1.vsub :: ∀(b : sType). t$Dict$Sub b → tI → b
+    = Λ(b : sType). λ($dSub : t$Dict$Sub b).
+      let! c$Dict$Sub ($csub : tI → b) = $dSub;
+      $csub
+
+  pub val 1.v$fSubI :: t$Dict$Sub tI
+    = c$Dict$Sub @tI v$fSubI$csub
+
+  val 1.v$fSubI$csub :: tI → tI
+    = λ(x : tI).
+      x
+
+  pub val 1.vbindN :: ∀(r : sType). tI → ((∀(b : sType). t$Dict$Sub b → tL b) → r) → r
+    = Λ(r : sType). λ(x : tI) (y : (∀(b : sType). t$Dict$Sub b → tL b) → r).
+      y (Λ(b : sType). λ($dSub : t$Dict$Sub b).
+        cCons @b (vsub @b $dSub x) (cNil @b))
+
+  pub val 1.vbind1 :: ∀(r : sType). tI → ((∀(b : sType). t$Dict$Sub b → b) → r) → r
+    = Λ(r : sType). λ(x : tI) (y : (∀(b : sType). t$Dict$Sub b → b) → r).
+      y (Λ(b : sType). λ($dSub : t$Dict$Sub b).
+        vsub @b $dSub x)
+
+  pub val 1.vlistPat :: tI
+    = vbindN @tI cI (λ(x : ∀(b : sType). t$Dict$Sub b → tL b).
+      let! cCons (x{1} : tI) (unused _pat : tL tI) = x @tI v$fSubI;
+      x{1})
+
+  pub val 1.vsigPat :: tI
+    = vbind1 @tI cI (λ(x : ∀(b : sType). t$Dict$Sub b → b).
+      (λ($sig : ∀(b : sType). t$Dict$Sub b → b).
+        $sig @tI v$fSubI) x)
+status: pass
+reason: "A lambda parameter has a polytype, and its pattern matches an instance of it. The list pattern Cons x _ and the signature pattern (v :: I) instantiate forall b. Sub b => ... at I. The lambda binder keeps the polytype, and the match applies it to the type argument and the dictionary. Before the fix, the binder had the instantiated type with an unbound b, and the System FC lint rejected it. Reduced from Agda.TypeChecking.Rules.LHS.Unify.LeftInverse."
