@@ -1,0 +1,103 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, FlexibleContexts #-}
+  module Test where
+  class M m where
+    bind :: m a -> (a -> m b) -> m b
+    ret :: a -> m a
+  data L a = Nil | Cons a (L a)
+  data P = P
+  data Q = Q
+  class T a where
+    type Con a
+    conv :: M m => a -> m (Con a)
+  instance T P where
+    type Con P = Q
+    conv _ = ret Q
+  instance T a => T (L a) where
+    type Con (L a) = L (Con a)
+    conv _ = ret Nil
+  class Pretty a where
+    pretty :: M m => a -> m Q
+  instance Pretty P where
+    pretty p = tryOp p
+      where
+        tryOp :: M m => P -> m Q
+        tryOp x = applyTo x
+        applyTo y = conv (Cons y Nil) `bind` \qs -> case qs of
+          Cons q _ -> ret q
+          Nil -> ret Q
+status: pass
+reason: A local binding without a signature keeps a stuck equality m (L Q) ~ m (L (Con a)). The binding abstracts over its part Q ~ Con a, so the sibling tryOp with a signature does not capture m. Reduced from Agda.Syntax.Translation.AbstractToConcrete.
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, FlexibleContexts #-}
+  module Test where
+  class M m where
+  └─ class methods: bind ∷ ∀ m a b. (M m) ⇒ m a → (a → m b) → m b, ret ∷ ∀ m a. (M m) ⇒ a → m a
+    bind :: m a -> (a -> m b) -> m b
+    ret :: a -> m a
+  data L a = Nil | Cons a (L a)
+       │     │     └─ type: ∀ a. a → L a → L a
+       │     └─ type: ∀ a. L a
+       └─ type: Type → Type
+  data P = P
+       │   └─ type: P
+       └─ type: Type
+  data Q = Q
+       │   └─ type: Q
+       └─ type: Type
+  class T a where
+  └─ class methods: conv ∷ ∀ a m. (T a, M m) ⇒ a → m (Con a)
+    type Con a
+         └─ type: Type → Type
+    conv :: M m => a -> m (Con a)
+  instance T P where
+  └─ $fTP ∷ () ⇒ T P [associated types: Con P = Q]
+    type Con P = Q
+    conv _ = ret Q
+    │    │   └─ type: Q → m Q; type-args: m, Q; evidence: given M m
+    │    └─ type: P
+    └─ conv ∷ ∀ m. (M m) ⇒ P → m (Con P)
+  instance T a => T (L a) where
+  └─ $fTLa ∷ ∀ a. (T a) ⇒ T (L a) [associated types: Con (L a) = L (Con a)]
+    type Con (L a) = L (Con a)
+    conv _ = ret Nil
+    │    │   │   └─ type: L (Con a); type-args: Con a
+    │    │   └─ type: L (Con a) → m (L (Con a)); type-args: m, L (Con a); evidence: given M m
+    │    └─ type: L a
+    └─ conv ∷ ∀ m. (M m) ⇒ L a → m (Con (L a))
+  class Pretty a where
+  └─ class methods: pretty ∷ ∀ a m. (Pretty a, M m) ⇒ a → m Q
+    pretty :: M m => a -> m Q
+  instance Pretty P where
+  └─ $fPrettyP ∷ () ⇒ Pretty P
+    pretty p = tryOp p
+    │      │   └─ type: P → m Q; type-args: m; evidence: given M m
+    │      └─ type: P
+    └─ pretty ∷ ∀ m. (M m) ⇒ P → m Q
+      where
+        tryOp :: M m => P -> m Q
+        tryOp x = applyTo x
+        │     │   └─ type: P → m (Con P); type-args: P, m; evidence: refl Q, given M m, $fTLa @P ($fTP)
+        │     └─ type: P
+        └─ type: ∀ m. (M m) ⇒ P → m Q
+        applyTo y = conv (Cons y Nil) `bind` \qs -> case qs of
+        │       │   │     │      │     │     ││     └─ type: b (Con a)
+        │       │   │     │      │     │     │└─ type: L (Con a)
+        │       │   │     │      │     │     └─ type: L (Con a) → b (Con a)
+        │       │   │     │      │     └─ type: b (L (Con a)) → (L (Con a) → b (Con a)) → b (Con a); type-args: b, L (Con a), Con a; evidence: given M b
+        │       │   │     │      └─ type: L a; type-args: a
+        │       │   │     └─ type: a → L a → L a; type-args: a
+        │       │   └─ type: L a → b (Con (L a)); type-args: L a, b; evidence: given T L a, given M b
+        │       └─ type: a
+        └─ type: ∀ a b. (Q ~ (Con a), M b, T (L a)) ⇒ a → b (Con a)
+          Cons q _ -> ret q
+          │    │ │    └─ type: Con a → b (Con a); type-args: b, Con a; evidence: given M b
+          │    │ └─ type: L (Con a)
+          │    └─ type: Con a
+          └─ type: L (Con a)
+          Nil -> ret Q
+          │      └─ type: Q → b Q; type-args: b, Q; evidence: given M b
+          └─ type: L (Con a)

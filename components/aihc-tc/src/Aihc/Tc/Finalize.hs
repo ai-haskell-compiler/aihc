@@ -500,8 +500,15 @@ finalizePred = zonkPred >=> reclassifyIrreduciblePred >=> defaultPredKinds
 zonkCoercion :: Coercion -> TcM Coercion
 zonkCoercion coercion =
   case coercion of
-    CoVar ev ->
-      pure (CoVar ev)
+    -- A coercion can name the evidence variable of another wanted
+    -- equality, as the evidence of a split equality names the evidence of
+    -- its parts (see 'Aihc.Tc.Solve.Equality.splitStuckEquality'). System
+    -- FC does not bind these variables, thus follow each one to its proof.
+    CoVar ev -> do
+      maybeEvidence <- lookupEvidence ev
+      case maybeEvidence of
+        Just (EvCoercion proof) -> zonkCoercion proof
+        _ -> pure (CoVar ev)
     GivenCo predicate -> GivenCo <$> finalizePred predicate
     Refl ty ->
       Refl <$> (zonkType ty >>= recordKindArguments Nothing)

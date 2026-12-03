@@ -31,7 +31,7 @@ import Aihc.Tc.Kind (deferKindMetas, explicitForallNames, hasWildcardType, scope
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
 import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
-import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
+import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
@@ -781,11 +781,15 @@ data LocalResiduals = LocalResiduals
 -- generalize. All other constraints go to the enclosing scope.
 partitionLocalResiduals :: Set.Set Entity -> Map Entity TcType -> [DeclGroup] -> [UnqualifiedName] -> SolveResult -> TcM LocalResiduals
 partitionLocalResiduals binderSet placeholders groups binders solveResult = do
-  residualCts <- mapM zonkCtPred (srResidual solveResult <> inertDicts (srInerts solveResult))
+  isFamily <- isTypeFamilyTyCon
+  solvedResiduals <- mapM zonkCtPred (srResidual solveResult <> inertDicts (srInerts solveResult))
+  -- A stuck equality that the group cannot abstract over can have a part
+  -- that it can abstract over. The parts keep fewer meta-variables
+  -- monomorphic (see 'splitStuckEquality').
+  residualCts <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
   envMetaVars <- environmentMetaVars binderSet
   restrictedBinders' <- restrictedBinderKeys groups
   typeBinderInfos <- traverse (binderMetaInfo placeholders) binders
-  isFamily <- isTypeFamilyTyCon
   -- Haskell 2010 rule 1 restricts a whole declaration group: when one
   -- binding of the group is a pattern binding or a binding without
   -- arguments and without a signature, no binder of the group abstracts
@@ -868,6 +872,10 @@ partitionLocalResiduals binderSet placeholders groups binders solveResult = do
     zonkCtPred ct = do
       predicate <- zonkPred (ctPred ct)
       pure (ct {ctPred = predicate})
+    splitUnabstractable isFamily ct =
+      case ctPred ct of
+        EqPred {} | not (canAbstract isFamily (ctPred ct)) -> splitStuckEquality ct
+        _ -> pure [ct]
     -- Whether a binder can abstract over a constraint. Each other
     -- constraint goes to the enclosing scope.
     canAbstract isFamily predicate =
