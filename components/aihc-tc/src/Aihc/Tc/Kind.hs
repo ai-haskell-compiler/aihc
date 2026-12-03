@@ -43,6 +43,8 @@ module Aihc.Tc.Kind
     kindedTyConUse,
     settleFamilyResultKindUses,
     refineGivenTyVarKinds,
+    givenKindEqualities,
+    rewriteGivenKind,
     unifyKinds,
     unifyKindsAt,
     surfaceTypeSpan,
@@ -1627,9 +1629,9 @@ refineGivenKind kind
         givenEqualities -> do
           equalities <- mapM zonkEquality givenEqualities
           kindEqualities <- concat <$> mapM givenKindEqualities givenEqualities
-          pure (rewrite (acyclicRewrites (equalities <> kindEqualities)) Set.empty kind)
+          pure (rewriteGivenKind (equalities <> kindEqualities) kind)
   where
-    -- The positions that 'rewrite' visits.
+    -- The positions that 'rewriteGivenKind' visits.
     rewritable ty = case ty of
       TcTyVar {} -> True
       TcKindedTyCon {} -> False
@@ -1638,11 +1640,17 @@ refineGivenKind kind
       TcAppTy function argument -> rewritable function || rewritable argument
       _ -> False
     zonkEquality (left, right) = (,) <$> zonkKind left <*> zonkKind right
-    rewrite equalities visited ty
+
+-- | Rewrite the type variables of a kind with given equalities, as
+-- 'refineGivenKind' does with the equalities in scope.
+rewriteGivenKind :: [(TcType, TcType)] -> TcType -> TcType
+rewriteGivenKind equalities = rewrite (acyclicRewrites equalities) Set.empty
+  where
+    rewrite rewrites visited ty
       | ty `Set.member` visited = ty
       | otherwise =
-          case [replacement | (left, right) <- equalities, Just replacement <- [replace ty left right]] of
-            replacement : _ -> rewrite equalities (Set.insert ty visited) replacement
+          case [replacement | (left, right) <- rewrites, Just replacement <- [replace ty left right]] of
+            replacement : _ -> rewrite rewrites (Set.insert ty visited) replacement
             [] -> case ty of
               TcKindedTyCon {} -> ty
               TcTyConApp constructor kindArguments arguments -> TcTyConApp constructor (map recur kindArguments) (map recur arguments)
@@ -1650,7 +1658,7 @@ refineGivenKind kind
               TcAppTy function argument -> TcAppTy (recur function) (recur argument)
               _ -> ty
       where
-        recur = rewrite equalities visited
+        recur = rewrite rewrites visited
     replace ty left@(TcTyVar a) right@(TcTyVar b)
       | tvUnique a > tvUnique b, sameType ty left = Just right
       | tvUnique b > tvUnique a, sameType ty right = Just left
