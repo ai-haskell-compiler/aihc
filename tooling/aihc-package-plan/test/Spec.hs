@@ -899,11 +899,20 @@ test_searchableFlags = do
 
 test_lockRoundTrip :: Assertion
 test_lockRoundTrip = do
-  let unixEntry = LockEntry (mkPackageName "unix") (version "2.8.8.0") LockHackage (Just 1) (mkFlagAssignment [(mkFlagName "os-string", True)])
+  let unixEntry =
+        LockEntry
+          (mkPackageName "unix")
+          (version "2.8.8.0")
+          LockHackage
+          (Just 1)
+          (mkFlagAssignment [(mkFlagName "os-string", True)])
+          (Just (replicate 64 'a'))
+          (Just (replicate 64 'b'))
+          (Just (map mkPackageName ["aihc-base", "aihc-prim"]))
       entries =
         [ unixEntry,
-          LockEntry (mkPackageName "aihc-base") (version "4.21.2.0") LockCore Nothing (mkFlagAssignment []),
-          LockEntry (mkPackageName "root") (version "0.1") LockLocal Nothing (mkFlagAssignment [])
+          LockEntry (mkPackageName "aihc-base") (version "4.21.2.0") LockCore Nothing (mkFlagAssignment []) Nothing Nothing (Just []),
+          LockEntry (mkPackageName "root") (version "0.1") LockLocal Nothing (mkFlagAssignment []) Nothing Nothing Nothing
         ]
       lock =
         LockFile
@@ -913,7 +922,7 @@ test_lockRoundTrip = do
           }
       rendered = renderLockFile lock
   assertEqual "the platform key" "linux-x86_64" (platformKey Linux X86_64)
-  assertBool ("one package per line:\n" <> BLC.unpack rendered) ("  {name = \"aihc-base\", version = \"4.21.2.0\", source = \"core\"}," `isInfixOf` BLC.unpack rendered)
+  assertBool ("one package per line:\n" <> BLC.unpack rendered) ("  {name = \"aihc-base\", version = \"4.21.2.0\", source = \"core\", depends = []}," `isInfixOf` BLC.unpack rendered)
   case parseLockFile rendered of
     Left problem -> assertFailure ("failed to parse the rendered lock: " <> show problem)
     Right parsed -> do
@@ -942,7 +951,7 @@ test_readsJsonLock = do
             "  }",
             "}"
           ]
-      expected = LockEntry (mkPackageName "haskeline") (version "0.8.5.0") LockHackage (Just 0) (mkFlagAssignment [(mkFlagName "terminfo", False)])
+      expected = LockEntry (mkPackageName "haskeline") (version "0.8.5.0") LockHackage (Just 0) (mkFlagAssignment [(mkFlagName "terminfo", False)]) Nothing Nothing Nothing
   case parseLockFile json of
     Left problem -> assertFailure ("failed to parse a format 1 lock: " <> show problem)
     Right parsed -> do
@@ -1061,7 +1070,7 @@ test_plansLocalPackages =
     case locked of
       Right _ -> assertFailure "--locked must refuse an absent lock"
       Left err -> assertBool (show err) ("--locked forbids solving" `isInfixOf` show (err :: IOException))
-    let entry name versionText source = LockEntry (mkPackageName name) (version versionText) source Nothing (mkFlagAssignment [])
+    let entry name versionText source = LockEntry (mkPackageName name) (version versionText) source Nothing (mkFlagAssignment []) Nothing Nothing Nothing
         lock entries = LockFile "ghc-9.12.4" Nothing (Map.fromList [(platformKey Linux X86_64, entries)])
         coreEntries = [entry "aihc-base" "4.21.2.0" LockCore, entry "aihc-prim" "0.13.0" LockCore, entry "aihc-rts" "1.0.2" LockCore]
     writeLockFile lockFile (lock (coreEntries <> [entry "dep" "1.0" LockLocal, entry "root" "0.1" LockLocal]))
@@ -1096,7 +1105,9 @@ test_packageLockFixtures =
       let packageDirectory = cache </> "dep-1.0"
       createDirectoryIfMissing True packageDirectory
       writeFile (packageDirectory </> "dep.cabal") depCabal
-      writeFile (packageDirectory </> ".complete") ""
+      -- The download marker holds the digest of the release archive.
+      let archiveDigest = replicate 64 'c'
+      writeFile (packageDirectory </> ".complete") archiveDigest
       queries <- newHackageQueries offlineQueries
       let lockFile = directory </> lockFileName
           request root mode =
@@ -1137,6 +1148,39 @@ test_packageLockFixtures =
       _ <- planPackages localRequest
       exists <- doesFileExist lockFile
       assertBool "local packages with Hackage dependencies need a lock file" exists
+      -- Each entry gives its dependencies, and a Hackage entry gives the
+      -- digests of its archive and of its cabal file. The digest of the
+      -- cabal file is the SHA-256 of the fixture dep-1.0.cabal.
+      let entriesOf file = Map.fromList [(unPackageName (lockName entry), entry) | entry <- lockPlatforms file Map.! platformKey Linux X86_64]
+          readEntries = do
+            contents <- readLockFile lockFile
+            case contents of
+              Just (Right file) -> pure (entriesOf file)
+              other -> assertFailure ("expected a valid lock, got " <> show other)
+          checkEntries entries = do
+            assertEqual "the dependencies of root" (Just ["aihc-prim", "dep"]) (map unPackageName <$> (lockDepends =<< Map.lookup "root" entries))
+            assertEqual "the dependencies of dep" (Just ["aihc-prim"]) (map unPackageName <$> (lockDepends =<< Map.lookup "dep" entries))
+            assertEqual "the archive digest of dep" (Just archiveDigest) (lockArchiveDigest =<< Map.lookup "dep" entries)
+            assertEqual
+              "the cabal file digest of dep"
+              (Just "67a706a0de6e03faa4601be537d83d2c0419b9d08d32225eca495c315b799006")
+              (lockCabalDigest =<< Map.lookup "dep" entries)
+            assertEqual "a local package has no digest" (Nothing, Nothing) (let root = entries Map.! "root" in (lockArchiveDigest root, lockCabalDigest root))
+      readEntries >>= checkEntries
+      -- A lock from an earlier aihc has no digests and no dependencies. A
+      -- plan that takes it writes them.
+      solvedLock <- readLockFile lockFile
+      case solvedLock of
+        Just (Right file) ->
+          writeLockFile lockFile file {lockPlatforms = map (\entry -> entry {lockArchiveDigest = Nothing, lockCabalDigest = Nothing, lockDepends = Nothing}) <$> lockPlatforms file}
+        other -> assertFailure ("expected a valid lock, got " <> show other)
+      _ <- planPackages localRequest
+      readEntries >>= checkEntries
+      -- In offline mode with a marker of an earlier aihc, the archive
+      -- digest is not known. The plan keeps the digest of the lock.
+      writeFile (packageDirectory </> ".complete") ""
+      _ <- planPackages localRequest
+      readEntries >>= checkEntries
       _ <- planPackages localRequest {requestLockMode = LockLocked}
       -- A locked plan reads no version list. The list of a package changes
       -- on Hackage, but its cabal file at the locked revision does not, so

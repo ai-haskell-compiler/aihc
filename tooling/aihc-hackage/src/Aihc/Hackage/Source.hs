@@ -42,5 +42,8 @@ data HackageSource = HackageSource
     -- | The moment the answers describe, in Unix seconds.
     hackageIndexState :: IO Int64,
     -- | The directory of the unpacked source of a release.
-    hackageDownload :: PackageSpec -> IO FilePath
+    hackageDownload :: PackageSpec -> IO FilePath,
+    -- | The hexadecimal SHA-256 digest of the release archive, or the reason
+    -- that it is not known.
+    hackageArchiveDigest :: PackageSpec -> IO (Either String String)
   }

@@ -295,14 +295,14 @@ index-state = "2026-09-17T00:00:00Z"
 
 [platforms]
 linux-x86_64 = [
-  {name = "base", version = "4.21.0.0", source = "core"},
-  {name = "filepath", version = "1.5.5.0", source = "hackage", revision = 2},
-  {name = "os-string", version = "2.0.11", source = "hackage", revision = 0},
-  {name = "unix", version = "2.8.8.0", source = "hackage", revision = 1, flags = {os-string = true}},
+  {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-prim"]},
+  {name = "os-string", version = "2.0.11", source = "hackage", revision = 1, sha256 = "5480...d714", cabal-sha256 = "145f...7656", depends = ["aihc-base", "aihc-prim", "aihc-template-haskell", "bytestring", "deepseq", "exceptions"]},
+  {name = "unix", version = "2.8.8.0", source = "hackage", revision = 1, flags = {os-string = true}, sha256 = "a128...5a3e", cabal-sha256 = "9456...3a7e", depends = ["aihc-base", "aihc-prim", "bytestring", "filepath", "os-string", "time"]},
 ]
 ```
 
-- `format` is bumped on any shape change. Format 1 was JSON with the same
+- `format` is bumped on a shape change that an earlier aihc cannot read. A
+  new optional key does not bump it. Format 1 was JSON with the same
   keys. aihc reads a format 1 file, because older aihc releases cannot read
   TOML and a lock must keep its flags for all releases. aihc writes format 2.
 - `compiler` is the emulated GHC release. A lock written for another release
@@ -321,6 +321,17 @@ linux-x86_64 = [
   revision so a later revision cannot invalidate a committed plan.
 - Local and workspace packages appear with `source = "local"` and their
   version, and no revision.
+- `sha256` is the hexadecimal SHA-256 digest of the release archive of a
+  Hackage package. `cabal-sha256` is the digest of its cabal file at the
+  locked revision. A build outside aihc, as a Nix build, uses them to fetch
+  each file with a fixed hash. The download cache keeps the archive digest
+  in the `.complete` marker of the release.
+- `depends` names the packages of the plan that the package depends on, with
+  the implicit `aihc-prim`. A build outside aihc uses it to build each
+  package separately, in dependency order.
+- A plan from a lock of an earlier aihc writes the missing digests and
+  dependencies to the lock. In offline mode, a digest that the cache does not
+  have keeps its value from the lock.
 
 ### Behaviour
 
