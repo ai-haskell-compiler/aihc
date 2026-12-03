@@ -3,26 +3,27 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    # An earlier commit of this repository. The check builds of the Haskell
-    # packages reuse its GHC build directories, so a change compiles only
-    # the modules that it affects. The Nix Baseline Update workflow moves it
-    # forward with `nix flake update aihc-baseline`. An old baseline is
-    # still correct, but GHC must compile more modules.
-    aihc-baseline = {
-      url = "github:ai-haskell-compiler/aihc";
-      flake = false;
-    };
   };
 
   outputs = {
     self,
     nixpkgs,
-    aihc-baseline,
   }: let
     root = ./.;
     core = import ./scripts/nix/core.nix {inherit nixpkgs;};
     sources = import ./scripts/nix/sources.nix {inherit root;};
-    baselineSources = import ./scripts/nix/sources.nix {root = aihc-baseline.outPath;};
+    # An earlier commit of this repository. The check builds of the Haskell
+    # packages reuse its build directories, so a change compiles only the
+    # modules that it affects. The Nix Baseline Update workflow moves it to
+    # the newest main. An old baseline is still correct, but the compilers
+    # must compile more modules. A Git fetch gives the same tree with each
+    # Nix version. A GitHub tarball input did not.
+    baselineRoot = builtins.fetchGit {
+      url = "https://github.com/ai-haskell-compiler/aihc";
+      inherit (builtins.fromJSON (builtins.readFile ./scripts/nix/baseline.json)) rev;
+      shallow = true;
+    };
+    baselineSources = import ./scripts/nix/sources.nix {root = baselineRoot.outPath;};
     haskell = import ./scripts/nix/haskell-packages.nix {
       inherit (core) projectHsPackages;
       inherit sources baselineSources;

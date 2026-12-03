@@ -1,4 +1,4 @@
-# Move the aihc-baseline flake input to the newest commit of main.
+# Move the baseline commit of the flake check to the newest commit of main.
 #
 # The flake check builds start from the build directories of the baseline
 # commit. A pull request then compiles only the modules that changed after
@@ -22,11 +22,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Setup Nix CI
-        uses: ./.github/actions/setup-nix-ci
-
-      - name: Update the baseline input
-        run: nix flake update aihc-baseline
+      - name: Update the baseline commit
+        run: |
+          rev="$(git rev-parse HEAD)"
+          printf '{\n  "rev": "%s"\n}\n' "$rev" > scripts/nix/baseline.json
 
       - name: Open pull request for the new baseline
         uses: peter-evans/create-pull-request@v8
@@ -36,10 +35,10 @@ jobs:
           commit-message: "ci(nix): move the flake check baseline to the newest main"
           title: "ci(nix): move the flake check baseline to the newest main"
           body: |
-            This pull request moves the `aihc-baseline` flake input to the newest commit of `main`.
+            This pull request moves the baseline commit in `scripts/nix/baseline.json` to the newest commit of `main`.
             The flake check builds start from the build directories of this commit.
             Thus each pull request compiles fewer modules.
           branch: automation/nix-baseline-update
           add-paths: |
-            flake.lock
+            scripts/nix/baseline.json
           delete-branch: true
