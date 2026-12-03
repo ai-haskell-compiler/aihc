@@ -63,7 +63,9 @@ simplifyFunction function0 =
 -- conversion stay, because they can trap.
 eliminateDeadInstructions :: MonoidMap Var (Sum Int) -> Function -> Function
 eliminateDeadInstructions uses0 function
-  | null initial = function
+  -- Most functions have no dead instruction. This test numbers no
+  -- instruction, and the numbered lists come only when one is dead.
+  | not (any (any (removable uses0) . blockInstructions) (functionBlocks function)) = function
   | otherwise = function {functionBlocks = zipWith dropDead [0 ..] (functionBlocks function)}
   where
     numbered = [((blockIndex, index), instruction) | (blockIndex, block) <- zip [0 :: Int ..] (functionBlocks function), (index, instruction) <- zip [0 :: Int ..] (blockInstructions block)]
