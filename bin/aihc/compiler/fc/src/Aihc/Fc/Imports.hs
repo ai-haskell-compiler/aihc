@@ -34,7 +34,7 @@ import Data.Set qualified as Set
 type References = Set Name
 
 emptyImports :: Imports
-emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 
 -- | Convert each used name when the import closure first needs it.
 importsForProgramLookup :: PackageId -> (Name -> Either String (Maybe TypeEnv)) -> Program -> Either String Imports
@@ -166,7 +166,8 @@ importsForNames available names =
       importBinders = Map.restrictKeys (teBinders available) names,
       importConRepresentations = Map.restrictKeys (teConRepresentations available) names,
       importConStrictFields = Map.restrictKeys (teConStrictFields available) names,
-      importDataCons = Map.restrictKeys (teDataCons available) names
+      importDataCons = Map.restrictKeys (teDataCons available) names,
+      importStrictParameters = Map.restrictKeys (teStrictParameters available) names
     }
 
 mergeImports :: Imports -> Imports -> Imports
@@ -178,7 +179,8 @@ mergeImports preferred fallback =
       importBinders = Map.union (importBinders preferred) (importBinders fallback),
       importConRepresentations = Map.union (importConRepresentations preferred) (importConRepresentations fallback),
       importConStrictFields = Map.union (importConStrictFields preferred) (importConStrictFields fallback),
-      importDataCons = Map.union (importDataCons preferred) (importDataCons fallback)
+      importDataCons = Map.union (importDataCons preferred) (importDataCons fallback),
+      importStrictParameters = Map.union (importStrictParameters preferred) (importStrictParameters fallback)
     }
 
 -- | Return one entry for each import declaration that has no use.
@@ -508,5 +510,6 @@ pruneImports program = program {programImports = imports'}
           importBinders = Map.filterWithKey (\name _ -> Set.member name used) (importBinders imports),
           importConRepresentations = Map.restrictKeys (importConRepresentations imports) used,
           importConStrictFields = Map.restrictKeys (importConStrictFields imports) used,
-          importDataCons = Map.restrictKeys (importDataCons imports) used
+          importDataCons = Map.restrictKeys (importDataCons imports) used,
+          importStrictParameters = Map.restrictKeys (importStrictParameters imports) used
         }

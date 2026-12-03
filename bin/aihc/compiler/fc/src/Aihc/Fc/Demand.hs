@@ -262,9 +262,13 @@ extendTypes env binders =
 
 -- | The signature of every top-level value, in dependency order, so that
 -- a value sees the signatures of the values it calls.
+--
+-- The signatures start with those of the imported values that the
+-- environment knows. See 'importStrictParameters'.
 topLevelSignatures :: TypeEnv -> [Decl] -> Signatures
-topLevelSignatures types decls = List.foldl' addComponent Map.empty (stronglyConnComp graph)
+topLevelSignatures types decls = List.foldl' addComponent imported (stronglyConnComp graph)
   where
+    imported = Map.map (Signature . map (\strict -> if strict then Strict else Lazy)) (teStrictParameters types)
     declarations = [declaration | DeclVal declaration <- decls]
     names = Set.fromList (map valName declarations)
     graph =

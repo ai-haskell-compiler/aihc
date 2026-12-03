@@ -235,7 +235,12 @@ prettyImports scopes imports =
     <> prettyImportGroup "axioms" axiomEntries
     <> prettyImportGroup "type-binders" typeBinderEntries
     <> prettyImportGroup "value-binders" valueBinderEntries
+    <> prettyImportGroup "strict-parameters" strictParameterEntries
   where
+    strictParameterEntries =
+      [ prettyTopName scopes name <+> "[" <> hsep (punctuate "," [if strict then "strict" else "lazy" | strict <- parameters]) <> "]"
+      | (name, parameters) <- Map.toAscList (importStrictParameters imports)
+      ]
     headerEntries =
       map (\(name, ty) -> prettyDataCons scopes (Map.lookup name (importDataCons imports)) <> prettyConStrictFields (Map.findWithDefault [] name (importConStrictFields imports)) <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports)) <> prettyTopName scopes name <+> "::" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importHeaders imports))
     synonymEntries =

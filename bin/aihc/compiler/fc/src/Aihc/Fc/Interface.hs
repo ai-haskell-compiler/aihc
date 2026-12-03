@@ -49,6 +49,7 @@ module Aihc.Fc.Interface
   )
 where
 
+import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
 import Aihc.Fc.Imports (exprReferences, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
@@ -119,9 +120,26 @@ defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit
 --
 -- A rule is offered when every value it names is public in this module.
 -- The consumer calls those values, and it needs no body to fire the rule.
+--
+-- The interface also gives the strict parameters of each public value that
+-- it does not offer. A consumer that calls such a value then evaluates a
+-- strict argument before the call, and does not build a thunk of it. The
+-- callers of a balance function of @containers@ are an example: each step
+-- of an insert gives it the result of the next step.
 moduleInterface :: PackageId -> InterfacePolicy -> Program -> Program
-moduleInterface primPackage policy program = restrictProgram primPackage keep program
+moduleInterface primPackage policy program = withStrictParameters (restrictProgram primPackage keep program)
   where
+    withStrictParameters interface =
+      let imports = programImports interface
+       in interface {programImports = imports {importStrictParameters = Map.union strictParameters (importStrictParameters imports)}}
+    strictParameters =
+      Map.fromList
+        [ (name, map isStrict demands)
+        | (name, Signature demands) <- Map.toList (topLevelSignatures env (programDecls program)),
+          Set.member name public,
+          Set.notMember name selected,
+          any isStrict demands
+        ]
     env = typeEnvFromProgram primPackage program
     values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program]
     public = Map.keysSet (Map.filter ((== Pub) . valVis) values)
