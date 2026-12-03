@@ -12,7 +12,7 @@ where
 
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (tcTypeKind, typeVariableUniques)
+import Aihc.Tc.Kind (givenKindEqualities, rewriteGivenKind, tcTypeKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
@@ -105,7 +105,8 @@ proveFromEqualitiesDirect equalities left right
           vertices = Map.elems (Map.unions (map subterms (left : right : concat [[a, b] | (a, b, _) <- equalities])))
       kinds <- getKinds
       kindEnv <- getKindLookup
-      let context = KindContext kinds kindEnv
+      kindEqualities <- concat <$> mapM (\(a, b, _) -> givenKindEqualities (a, b)) equalities
+      let context = KindContext kinds kindEnv (rewriteGivenKind kindEqualities)
       closed <- closeWithProjections context vertices graph
       let closedComponents = components closed
       case connectedProof closed closedComponents left right of
@@ -763,8 +764,10 @@ symmetric proof = case proof of
   _ -> Sym proof
 
 -- | The kinds that congruence needs to find the implicit kind arguments
--- of a type constructor application.
-data KindContext = KindContext TcKinds KindLookup
+-- of a type constructor application. The function rewrites a kind with
+-- the kind equalities that the givens imply. These equalities have no
+-- evidence of their own (see 'Aihc.Tc.Kind.refineGivenKind').
+data KindContext = KindContext TcKinds KindLookup (TcType -> TcType)
 
 -- | Add the congruences of the pairs of vertices and the projections until
 -- no edge joins two components. A round compares each pair with the
@@ -909,9 +912,10 @@ congruence context prove left right =
                 <|> applicationCongruence
     _ -> applicationCongruence
   where
+    KindContext _ _ refineKind = context
     keptKindProof leftKind rightKind
       | sameType leftKind rightKind = Just (Refl leftKind)
-      | otherwise = prove leftKind rightKind
+      | otherwise = prove leftKind rightKind <|> givenKindProof refineKind leftKind rightKind
     -- A given can equate partial family applications even when their arguments differ.
     applicationCongruence = do
       (leftFunction, leftArgument) <- application left
@@ -941,7 +945,7 @@ congruence context prove left right =
 -- which the projection of the first given gives. A reflexive kind proof
 -- would give an ill-kinded coercion.
 kindArgumentProofs :: KindContext -> (TcType -> TcType -> Maybe Coercion) -> TyCon -> [TcType] -> [TcType] -> Maybe [Coercion]
-kindArgumentProofs (KindContext kinds kindEnv) prove tyCon leftArgs rightArgs =
+kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs rightArgs =
   case (kindEnv (tyConKey tyCon), kindArguments leftArgs, kindArguments rightArgs) of
     (Just (ForAll quantified _ _), Right leftKinds, Right rightKinds)
       | any (differs leftKinds rightKinds) quantified ->
@@ -966,10 +970,20 @@ kindArgumentProofs (KindContext kinds kindEnv) prove tyCon leftArgs rightArgs =
       case (Map.lookup (tvUnique tyVar) leftKinds, Map.lookup (tvUnique tyVar) rightKinds) of
         (Just leftKind, Just rightKind)
           | sameType leftKind rightKind -> Just (Refl leftKind)
-          | otherwise -> prove leftKind rightKind
+          | otherwise -> prove leftKind rightKind <|> givenKindProof refineKind leftKind rightKind
         (Just leftKind, Nothing) -> Just (Refl leftKind)
         (Nothing, Just rightKind) -> Just (Refl rightKind)
         _ -> Just (Refl (TcTyVar tyVar))
+
+-- | A reflexive proof of two kinds that the kind equalities of the givens
+-- make equal. The given @v ~~ v'@ with @v :: k -> TYPE rep@ and @v' ::
+-- Type -> Type@ gives @k ~ Type@. Thus @Codensity \@k v@ and @Codensity
+-- \@Type v'@ are equal, as in the instances of @Control.Monad.Codensity@.
+-- The type checker keeps no evidence for such a kind equality.
+givenKindProof :: (TcType -> TcType) -> TcType -> TcType -> Maybe Coercion
+givenKindProof refineKind leftKind rightKind
+  | sameType (refineKind leftKind) (refineKind rightKind) = Just (Refl leftKind)
+  | otherwise = Nothing
 
 application :: TcType -> Maybe (TcType, TcType)
 application ty =

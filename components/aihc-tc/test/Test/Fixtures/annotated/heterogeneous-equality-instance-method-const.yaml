@@ -1,0 +1,46 @@
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes, TypeOperators, FlexibleInstances, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (TYPE, Type, type (~~))
+    newtype Codensity (m :: k -> TYPE rep) a = Codensity
+      { runCodensity :: forall b. (a -> m b) -> m b }
+    class Zero (f :: Type -> Type) where
+      zero :: f a
+    konst :: a -> b -> a
+    konst x _ = x
+    instance (v ~~ v', Zero v') => Zero (Codensity (v :: k -> TYPE rep)) where
+      zero = Codensity (konst zero)
+annotated:
+  - |-
+    {-# LANGUAGE PolyKinds, RankNTypes, TypeOperators, FlexibleInstances, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (TYPE, Type, type (~~))
+    newtype Codensity (m :: k -> TYPE rep) a = Codensity
+            │                                  └─ type: ∀ k rep m a. (∀ b. (a → m b) → m b) → Codensity m a
+            └─ type: (k → GHC.Types.TYPE rep) → Type → Type
+      { runCodensity :: forall b. (a -> m b) -> m b }
+    class Zero (f :: Type -> Type) where
+    └─ class methods: zero ∷ ∀ f a. (Zero f) ⇒ f a
+      zero :: f a
+    konst :: a -> b -> a
+    konst x _ = x
+    │     │ └─ type: b
+    │     └─ type: a
+    └─ type: ∀ a b. a → b → a
+    instance (v ~~ v', Zero v') => Zero (Codensity (v :: k -> TYPE rep)) where
+    └─ $fZeroCodensityv ∷ ∀ k rep v' v. (v ~ v', Zero v') ⇒ Zero (Codensity v)
+      zero = Codensity (konst zero)
+      │      ││          │     └─ type: v' b; type-args: v', b; evidence: given Zero v'
+      │      ││          └─ type: v' b → (a → v' b) → v' b; type-args: v' b, a → v' b
+      │      └─ type: (∀ b. (a → v' b) → v' b) → Codensity v' a; type-args: Type, 'BoxedRep 'Lifted, v', a
+      │      └─ type: ∀ b. (a → v' b) → v' b
+      └─ zero ∷ ∀ a. Codensity v a
+extensions:
+  - PolyKinds
+  - RankNTypes
+  - TypeOperators
+  - FlexibleInstances
+  - UndecidableInstances
+status: pass
+reason: the given v ~~ v' gives the kind equality k ~ Type, which proves the kind arguments of Codensity equal
