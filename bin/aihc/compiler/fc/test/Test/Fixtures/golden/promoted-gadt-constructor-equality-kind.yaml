@@ -1,0 +1,47 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, PolyKinds, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data D = D1 | D2
+    data Method (f :: D) where
+      MethodA :: Method D1
+    type family Params (m :: Method f) :: Type where
+      Params MethodA = ()
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tD :: sType {
+    pub 1.cD1 :: tD;
+    pub 1.cD2 :: tD
+  }
+
+  pub type 1.tMethod (f : tD) :: sType {
+    pub 1.cMethodA :: ∀(f : tD). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (f ~ cD1) (tMethod f)
+  }
+
+  pub type 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
+
+  axiom 1.$ax$Params$0 : tParams cD1 cMethodA ~N tUnit
+status: pass
+reason: The promoted GADT constructor MethodA has the kind Method D1, as in GHC. A context equality that gives a universal variable its value goes into the kind. Before the fix, the System FC lint used the type of the term constructor as the kind, with the binder f and the equality f ~ D1, and rejected the equation with a kind mismatch.

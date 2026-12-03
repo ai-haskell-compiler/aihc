@@ -23,6 +23,7 @@ module Aihc.Fc.TypeOf
     applyType,
     lookupBinderType,
     lookupHeaderType,
+    lookupTypeHeader,
     extendBinder,
     extendBinders,
     substType,
@@ -250,13 +251,74 @@ lookupBinderType env name = Map.lookup name (teBinders env)
 lookupHeaderType :: TypeEnv -> Name -> Maybe Type
 lookupHeaderType env name = Map.lookup name (teHeaders env)
 
+-- | The kind of a type constructor that a type names. A data constructor
+-- in a type is promoted, and it has the kind 'promotedKind' gives.
+lookupTypeHeader :: TypeEnv -> Name -> Maybe Type
+lookupTypeHeader env name
+  | nameSort name == SortDataConstructor = promotedKind <$> lookupHeaderType env name
+  | otherwise = lookupHeaderType env name
+
+-- | The kind of a promoted data constructor, from the type of the term
+-- constructor. An equality of the context that gives a universal variable
+-- its value goes into the kind, as in GHC. The GADT constructor @M1 :: M
+-- 'A 'KR@ has the type @forall f t. (f ~ 'A) -> (t ~ 'KR) -> M f t@, and
+-- the promoted @'M1@ has the kind @M 'A 'KR@. The type checker gives the
+-- promoted constructor the same kind (see @registerTypeLevelDataCon@), and
+-- its kind arguments agree with this kind.
+--
+-- A universal variable is a variable argument of the result type. Only the
+-- equalities in front of the fields can be context equalities.
+promotedKind :: Type -> Type
+promotedKind header
+  | Map.null values = header
+  | otherwise = foldr TyForAll (rebuild (zip [0 :: Int ..] context)) kept
+  where
+    (binders, body) = splitForAlls header
+    (context, result) = splitEqualities body
+    universals = Set.fromList [name | TyVar name <- resultArguments result]
+    (values, consumed) = List.foldl' universalValue (Map.empty, Set.empty) (zip [0 :: Int ..] (map snd context))
+    -- The kind of a kept binder can name a variable that has a value, as
+    -- the @k@ of @(a :: k)@ with the equality @k ~ Type@.
+    kept = [binder {binderType = substTypes values (binderType binder)} | binder <- binders, binderName binder `Map.notMember` values]
+    universalValue (found, used) (position, equality) =
+      case substTypes found equality of
+        TyEq (TyVar variable) value
+          | variable `Set.member` universals,
+            variable `elem` map binderName binders,
+            variable `notElem` typeVariableNames value ->
+              (Map.insert variable value (Map.map (substType variable value) found), Set.insert position used)
+        _ -> (found, used)
+    rebuild remaining =
+      case remaining of
+        [] -> substTypes values result
+        (position, ((r1, r2), equality)) : rest
+          | position `Set.member` consumed -> rebuild rest
+          | otherwise -> TyFun r1 r2 (substTypes values equality) (rebuild rest)
+    splitForAlls ty =
+      case ty of
+        TyForAll binder rest -> let (more, inner) = splitForAlls rest in (binder : more, inner)
+        _ -> ([], ty)
+    splitEqualities ty =
+      case ty of
+        TyFun r1 r2 equality@TyEq {} rest ->
+          let (more, inner) = splitEqualities rest in (((r1, r2), equality) : more, inner)
+        _ -> ([], ty)
+    resultArguments ty =
+      case ty of
+        TyFun _ _ _ rest -> resultArguments rest
+        _ -> collectArguments [] ty
+    collectArguments arguments ty =
+      case ty of
+        TyApp function argument -> collectArguments (argument : arguments) function
+        _ -> arguments
+
 typeOf :: TypeEnv -> Type -> Maybe Type
 typeOf env ty =
   case ty of
     TyVar name ->
       Map.lookup name (teBinders env)
     TyCon name ->
-      lookupHeaderType env name
+      lookupTypeHeader env name
     -- A literal's kind is the type constructor it names.
     TyLit kindName _ ->
       Just (TyCon kindName)
@@ -974,7 +1036,7 @@ typesEqual env left right =
         (TyCon headName2, arguments2) <- spine [] second,
         headName == headName2,
         length arguments1 == length arguments2,
-        Just header <- lookupHeaderType env headName,
+        Just header <- lookupTypeHeader env headName,
         let dependent = dependentArgumentPositions header (length arguments1),
         or dependent =
           and (zipWith3 argumentEqual dependent arguments1 arguments2)

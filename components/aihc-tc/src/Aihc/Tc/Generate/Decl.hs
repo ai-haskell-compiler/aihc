@@ -55,7 +55,7 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
@@ -582,32 +582,12 @@ generalizeMetasOfKinds excluded scope kindTypes = do
         metaKind <- readMetaTvKind (Unique meta) >>= zonkKind
         tracked <- isTrackedKindMeta (Unique meta)
         let quantified = tracked || scope == AllKindMetas
-        if quantified && (quantifiableKind kinds metaKind || dataKind metaKind) && not (IntSet.member meta reserved)
+        if quantified && (quantifiableKind kinds metaKind || closedDataKind metaKind) && not (IntSet.member meta reserved)
           then do
             variable <- freshSkolemTvOfKind ("k" <> T.pack (show index)) metaKind
             writeMetaTv (Unique meta) (TcTyVar variable)
             pure [variable]
           else pure []
-  where
-    -- A meta-variable of a closed data kind becomes a variable too, as in
-    -- GHC. In @SomeMethod :: forall m . SMethod m -> SomeMethod@ of
-    -- @lsp-types@, the kind of @m@ is @Method f t@, with @f :: MessageDirection@.
-    -- The constructor quantifies @f@, and each use of the constructor has
-    -- its own @f@. A kind of the runtime representation keeps its meta, so
-    -- that its default applies.
-    dataKind kind =
-      case kind of
-        KRuntimeRep -> False
-        KLevity -> False
-        KVecCount -> False
-        KVecElem -> False
-        KConstraint -> False
-        KTYPE _ -> False
-        TcTyConApp tyCon _ _ ->
-          tyConNamespace tyCon == ResolutionNamespaceType
-            && tyConName tyCon /= "Multiplicity"
-            && null (collectMetaVars kind)
-        _ -> False
 
 -- | The kind arguments of the kinded type constructors in a type. A bare
 -- poly-kinded constructor, as the class @Top@ in @Proxy Top@, keeps its
@@ -1351,11 +1331,16 @@ defaultGlobalKindMetas initialKeys = do
       -- x)@ with @ApplyTyConAux2 :: (k1 -> k2 -> k3) -> (k1 ~> r)@, only the
       -- kind arguments of @ApplyTyConAux2@ name @r@. The equation binds it,
       -- as GHC does, and does not default it.
+      --
+      -- The group is complete here, thus a use-site meta is open too. In
+      -- @MessageParams ('Custom s)@ with @'Custom :: forall f t. Symbol ->
+      -- Method f t@, the kind arguments @f :: D@ and @t :: K@ of @'Custom@
+      -- are use-site metas, and the equation binds them.
       kindArgumentVariables <-
         if polyKinds || hasKindVariables
           then do
             zonkedLeft <- zonkType (tfiiLeft info)
-            generalizeMetasOfKinds [] DeclarationKindMetas (typeKindArguments zonkedLeft)
+            generalizeMetasOfKinds [] AllKindMetas (typeKindArguments zonkedLeft)
           else pure []
       tyVars <- mapM defaultTyVarKinds (tfiiTyVars info <> dependentVariables <> kindArgumentVariables)
       -- A kind meta-variable can stand in a type position of a side. The
@@ -3173,6 +3158,11 @@ resolveInstanceTyVars origin rawTyVars headTypes = do
       headKinds <- mapM tcTypeKind headTypes
       headVariables <- mapM (freshSkolemTvOfKind "_head") headKinds
       generalizeKindMetas AllKindMetas (rawTyVars <> headVariables)
+      -- A kind argument in the head can be open too. In @C (SMethod
+      -- 'Cancel)@ with @'Cancel :: forall f. Method f 'K1@, the head is
+      -- @SMethod \@f0 \@'K1 ('Cancel \@f0)@, and the instance quantifies
+      -- @f0@, as in GHC.
+      _ <- generalizeMetasOfKinds [] AllKindMetas . concatMap typeKindArguments =<< mapM zonkType headTypes
       tyVars <- mapM defaultTyVarKinds rawTyVars
       heads <- mapM zonkType headTypes
       pure (orderTyVarsByKind (closeKindVariables (tyVars <> concatMap typeTyVars heads)))
@@ -6584,12 +6574,18 @@ registerRecordSelectors origin declarations constructors = do
       GadtCon {} -> True
       _ -> False
     -- The value that an equality of the context gives a universal variable.
+    --
+    -- A universal variable that the signature writes is not a variable of
+    -- the GADT result: its equality is a written context. In @CustomEq ::
+    -- (m1 ~ 'Custom s, ..) => .. -> CustomEq m1 m2@ of @lsp-types@, the
+    -- selector has the type @CustomEq m1 m2 -> ..@, as in GHC.
     universalValues constructor =
       Map.fromList
         [ (tvUnique variable, value)
         | gadtSyntax,
           EqPred (TcTyVar variable) value <- dciTheta constructor,
-          any (sameTyVar variable) (dciUnivTyVars constructor)
+          any (sameTyVar variable) (dciUnivTyVars constructor),
+          not (any (sameTyVar variable) (fromMaybe [] (dciVisibleTyVars constructor)))
         ]
     selectorResultType constructor = applySubst (universalValues constructor) (dciResTy constructor)
     registerSelector determinedExistentials (label, (constructor, field) : _) = do
@@ -6756,7 +6752,10 @@ mkDeclaredTyCon binder name arity =
 -- Returns the binding result for the constructor.
 registerDataCon :: TyCon -> [ParamInfo] -> [ParamInfo] -> DataConDecl -> TcM TcBindingResult
 registerDataCon tc kindParams paramInfos =
-  registerDataConWithResult (map paramName kindParams) (kindParams <> paramInfos) (TcTyCon tc (map (TcTyVar . paramTyVar) paramInfos))
+  -- The variables of the header do not scope over a GADT constructor
+  -- signature, as in GHC. In @data C m where N :: C (m :: Method D 'N)@,
+  -- the @m@ of the signature is a new variable, not the header @m@.
+  registerDataConWithResult (map paramName (kindParams <> paramInfos)) (kindParams <> paramInfos) (TcTyCon tc (map (TcTyVar . paramTyVar) paramInfos))
 
 -- | The first argument gives the parameter names that a GADT constructor
 -- signature cannot see.
@@ -7048,13 +7047,33 @@ rejigIndices initialClaimed indices = do
     claimIndex kindParams (param, tyVar) = do
       declaredKind <- zonkKind (tvKind param)
       writtenKind <- zonkKind (tvKind tyVar)
-      pure (claimKindParams kindParams declaredKind writtenKind)
+      pure $
+        if fixesKindParam declaredKind writtenKind
+          then kindParams
+          else claimKindParams kindParams declaredKind writtenKind
+
+    -- A variable index can fix a kind parameter of the data type to a type
+    -- that is not a variable. In @IsNot :: C (m :: Method D 'N)@ for @type
+    -- C :: forall t. Method D t -> Type@, the kind of @m@ fixes @t@ to
+    -- @'N@. The index is then not a universal variable: it gets a fresh
+    -- universal variable and equalities, as an index that is not a
+    -- variable does. GHC also gives the constructor the equality @t ~ 'N@.
+    fixesKindParam declaredKind writtenKind =
+      any (not . isTyVarType) (Map.elems (claimKindParams Map.empty declaredKind writtenKind))
+    isTyVarType ty =
+      case ty of
+        TcTyVar _ -> True
+        _ -> False
 
     go _ _ [] = pure ([], [])
     go kindParams claimed ((param, writtenArg) : rest) = do
+      fixed <- case writtenArg of
+        TcTyVar tyVar -> fixesKindParam <$> zonkKind (tvKind param) <*> zonkKind (tvKind tyVar)
+        _ -> pure False
       (universal, predicates, kindParams') <- case writtenArg of
         TcTyVar tyVar
-          | tvUnique tyVar `notElem` map tvUnique claimed -> do
+          | tvUnique tyVar `notElem` map tvUnique claimed,
+            not fixed -> do
               declaredKind <- zonkKind (tvKind param)
               writtenKind <- zonkKind (tvKind tyVar)
               pure (tyVar, [], claimKindParams kindParams declaredKind writtenKind)

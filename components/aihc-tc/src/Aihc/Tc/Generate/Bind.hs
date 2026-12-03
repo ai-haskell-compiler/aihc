@@ -27,7 +27,7 @@ import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
-import Aihc.Tc.Kind (deferKindMetas, explicitForallNames, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
+import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
 import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
@@ -183,8 +183,10 @@ generalizeLocalSigKinds (Scheme inferred specified predicates body) = do
     solution <- readMetaTv meta
     metaKind <- readMetaTvKind meta >>= zonkKind
     case solution of
+      -- A meta of a closed data kind becomes a variable too, as the @t@
+      -- of @m :: Method t@ in @caps :: SMethod m -> Box m@.
       Nothing
-        | metaKind == typeKind kinds -> do
+        | metaKind == typeKind kinds || closedDataKind metaKind -> do
             variable <- freshSkolemTv ("k" <> T.pack (show index))
             let kindVariable = setTyVarKind metaKind variable
             writeMetaTv meta (TcTyVar kindVariable)

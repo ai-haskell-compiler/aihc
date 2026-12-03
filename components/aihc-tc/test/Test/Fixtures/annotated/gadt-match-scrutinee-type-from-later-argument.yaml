@@ -10,9 +10,9 @@ annotated:
   data NS (f :: k -> Type) (xs :: [k]) where
        └─ type: (k → Type) → [k] → Type
     Z :: f x -> NS f (x ': xs)
-    └─ type: ∀ k f xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NS f xs
+    └─ type: ∀ k f xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ f x → NS f xs
     S :: NS f xs -> NS f (x ': xs)
-    └─ type: ∀ k f xs xs x. (xs ~ ('GHC.Types.: x xs)) ⇒ NS f xs → NS f xs
+    └─ type: ∀ k f xs x xs. (xs ~ ('GHC.Types.: x xs)) ⇒ NS f xs → NS f xs
   compose :: (b -> c) -> (a -> b) -> a -> c
   compose f g x = f (g x)
   │       │ │ └─ type: a
@@ -27,10 +27,10 @@ annotated:
   shift k = compose (\ns -> case ns of Z _ -> None; S s -> k s) idNS
   │     │   │        ││     │          │ │    │     │ │         └─ type: NS f ('GHC.Types.: x xs) → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs
   │     │   │        ││     │          │ │    │     │ └─ type: NS f xs
-  │     │   │        ││     │          │ │    │     └─ type: NS f xs → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, xs, x; evidence: given ': x xs ~ ': x xs
+  │     │   │        ││     │          │ │    │     └─ type: NS f xs → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, x, xs; evidence: given ': x xs ~ ': x xs
   │     │   │        ││     │          │ │    └─ type: Opt (); type-args: ()
   │     │   │        ││     │          │ └─ type: f x
-  │     │   │        ││     │          └─ type: f x → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, xs, x; evidence: given ': x xs ~ ': x xs
+  │     │   │        ││     │          └─ type: f x → NS f ('GHC.Types.: x xs); type-args: k0, f, ': x xs, x, xs; evidence: given ': x xs ~ ': x xs
   │     │   │        ││     └─ type: Opt ()
   │     │   │        │└─ type: NS f ('GHC.Types.: x xs)
   │     │   │        └─ type: NS f ('GHC.Types.: x xs) → Opt ()

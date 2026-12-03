@@ -1,0 +1,45 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures #-}
+    module Test where
+    import GHC.Types (Type)
+    data K = KN | KR
+    data Method (t :: K) = M
+    type C :: forall t. Method t -> Type
+    data C m where
+      IsN :: C (m :: Method KN)
+      IsR :: C (m :: Method KR)
+    isN :: C (m :: Method t) -> Method t -> Method KN
+    isN IsN x = x
+    isN IsR _ = M
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data K = KN | KR
+       │   │    └─ type: K
+       │   └─ type: K
+       └─ type: Type
+  data Method (t :: K) = M
+       └─ type: K → Type └─ type: ∀ t. Method t
+  type C :: forall t. Method t -> Type
+  data C m where
+       └─ type: Method t → Type
+    IsN :: C (m :: Method KN)
+    └─ type: ∀ t m m. ((Method t) ~ (Method 'KN), m ~ m) ⇒ C m
+    IsR :: C (m :: Method KR)
+    └─ type: ∀ t m m. ((Method t) ~ (Method 'KR), m ~ m) ⇒ C m
+  isN :: C (m :: Method t) -> Method t -> Method KN
+  isN IsN x = x
+  │   │   └─ type: Method t
+  │   └─ type: C m; type-args: t, m, m; evidence: given Method t ~ Method 'KN, given m ~ m
+  └─ type: ∀ t m. C m → Method t → Method 'KN
+  isN IsR _ = M
+  │   │   │   └─ type: Method 'KN; type-args: 'KN
+  │   │   └─ type: Method t
+  │   └─ type: C m; type-args: t, m, m; evidence: given Method t ~ Method 'KR, given m ~ m
+  └─ type: ∀ t m. C m → Method t → Method 'KN
+status: pass
+reason: The header variable m does not scope over the GADT constructor signatures, as in GHC. The kind of the signature variable m fixes the kind variable t of C, so each constructor gets the equality t ~ KN or t ~ KR, and a match refines t. Before the fix, the signature m was the header m, and the check failed with a kind mismatch. Without the equality, the match on IsN did not refine t. Reduced from ClientNotOrReq in lsp-types Language.LSP.Protocol.Message.Parsing.

@@ -1,0 +1,63 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, PolyKinds #-}
+    module Test where
+    import GHC.Types (Type, Symbol)
+    data D = D1 | D2
+    data Method (f :: D) = Custom Symbol
+    data Proxy (s :: Symbol) = Proxy
+    data S (m :: Method f) where
+      SCustom :: Proxy s -> S (Custom s)
+    data Some where
+      Some :: S m -> Some
+    some :: Proxy s -> Some
+    some p = Some (SCustom p)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    2.tAny :: ∀(k : sType). k;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tSymbol :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tD :: sType {
+    pub 1.cD1 :: tD;
+    pub 1.cD2 :: tD
+  }
+
+  pub type 1.tMethod (f : tD) :: sType {
+    pub 1.cCustom :: ∀(f : tD). tSymbol → tMethod f
+  }
+
+  pub type 1.tProxy (s : tSymbol) :: sType {
+    pub 1.cProxy :: ∀(s : tSymbol). tProxy s
+  }
+
+  pub type 1.tS (f : tD) (m : tMethod f) :: sType {
+    pub 1.cSCustom :: ∀(f : tD) (m : tMethod f) (s : tSymbol). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cCustom f s) (tProxy s → tS f m)
+  }
+
+  pub type 1.tSome :: sType {
+    pub 1.cSome :: ∀(k0 : tD) (m : tMethod k0). tS k0 m → tSome
+  }
+
+  pub val 1.vsome :: ∀(s : tSymbol). tProxy s → tSome
+    = Λ(s : tSymbol). λ(x : tProxy s).
+      cSome @(tAny tD) @(cCustom (tAny tD) s) (cSCustom @(tAny tD) @(cCustom (tAny tD) s) @s (coercion (refl (cCustom (tAny tD) s))) x)
+status: pass
+reason: No visible argument of the promoted constructor Custom gives its kind argument f. The application keeps its kind arguments, and the ambiguous kind becomes Any, as in GHC. Before the fix, the application lost the kind argument, and FC failed with the error 'cannot infer the invisible kind argument'. This blocked lsp-types.

@@ -4,6 +4,7 @@
 module Aihc.Tc.Kind
   ( TvKindEnv,
     quantifiableKind,
+    closedDataKind,
     typeVariableUniques,
     instanceHeadArguments,
     ParamInfo (..),
@@ -1203,12 +1204,14 @@ kindedTyConUse info = do
       -- keeps them. A type family needs them for a kind that only its
       -- result kind gives, as the @r@ of @ApplyTyCon \@k1 \@k2 \@r f@ in
       -- @singletons@. Equation matching reads them (see 'firstEquation').
-      -- A promoted data constructor still gets its kinds from the place of
-      -- the use. See @docs/design/tc-kind-arguments.md@.
+      -- A promoted data constructor keeps them too, as the @f@ and @t@ of
+      -- @'Custom :: forall f t. Symbol -> Method f t@. The place of the use
+      -- does not always give them: @SomeMethod (SCustom p)@ leaves them
+      -- open, and they default to @Any@. See
+      -- @docs/design/tc-kind-arguments.md@.
       keeps =
         not (null kindArguments)
           && tciFlavor info `elem` [DataTyCon, NewtypeTyCon, DataFamilyTyCon, TypeFamilyTyCon]
-          && tyConNamespace (tciTyCon info) == ResolutionNamespaceType
           && hasResultOnlyKindVariable (tciKindScheme info) (tciArity info)
       tyCon = setTyConKeepsKindArguments keeps (tciTyCon info)
   pure (kindedTyCon tyCon kindArguments, instType instantiation)
@@ -1328,6 +1331,28 @@ kindedPartialTyCon ty =
               pure (Just (applied, resultKind))
         _ -> pure Nothing
     _ -> pure Nothing
+
+-- | Whether a kind is a closed data kind, as @MessageDirection@. A meta
+-- variable of such a kind becomes a variable of a signature, as in GHC.
+-- In @SomeMethod :: forall m . SMethod m -> SomeMethod@ of @lsp-types@, the
+-- kind of @m@ is @Method f t@, with @f :: MessageDirection@. The
+-- constructor quantifies @f@, and each use of the constructor has its own
+-- @f@. A kind of the runtime representation keeps its meta, so that its
+-- default applies.
+closedDataKind :: TcType -> Bool
+closedDataKind kind =
+  case kind of
+    KRuntimeRep -> False
+    KLevity -> False
+    KVecCount -> False
+    KVecElem -> False
+    KConstraint -> False
+    KTYPE _ -> False
+    TcTyConApp tyCon _ _ ->
+      tyConNamespace tyCon == ResolutionNamespaceType
+        && tyConName tyCon /= "Multiplicity"
+        && not (typeMentionsMeta kind)
+    _ -> False
 
 -- | Whether an open kind meta of this kind becomes a kind variable. A
 -- kind variable of kind 'Type' does, and so does a higher-kinded one, as

@@ -1,0 +1,63 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures #-}
+    module Test where
+    import GHC.Types (Type)
+    data K = KN | KR
+    type Method :: K -> Type
+    data Method t where
+      MN :: Method KN
+      MR :: Method KR
+    type SMethod :: forall t . Method t -> Type
+    data SMethod m where
+      SMN :: SMethod MN
+      SMR :: SMethod MR
+    data Box (m :: Method t) = Box
+    both :: (Box MN, Box MR)
+    both = (caps SMN, caps SMR)
+      where
+        caps :: SMethod m -> Box m
+        caps _ = Box
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, PolyKinds, StandaloneKindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data K = KN | KR
+       │   │    └─ type: K
+       │   └─ type: K
+       └─ type: Type
+  type Method :: K -> Type
+  data Method t where
+       └─ type: K → Type
+    MN :: Method KN
+    └─ type: ∀ t. (t ~ 'KN) ⇒ Method t
+    MR :: Method KR
+    └─ type: ∀ t. (t ~ 'KR) ⇒ Method t
+  type SMethod :: forall t . Method t -> Type
+  data SMethod m where
+       └─ type: Method t → Type
+    SMN :: SMethod MN
+    └─ type: ∀ t m. ((Method t) ~ (Method 'KN), m ~ 'MN) ⇒ SMethod m
+    SMR :: SMethod MR
+    └─ type: ∀ t m. ((Method t) ~ (Method 'KR), m ~ 'MR) ⇒ SMethod m
+  data Box (m :: Method t) = Box
+       │                     └─ type: ∀ t m. Box m
+       └─ type: Method t → Type
+  both :: (Box MN, Box MR)
+  both = (caps SMN, caps SMR)
+  │      ││    │    │    └─ type: SMethod 'MR; type-args: 'KR, 'MR; evidence: refl Method 'KR, refl 'MR
+  │      ││    │    └─ type: SMethod 'MR → Box 'MR; type-args: 'KR, 'MR
+  │      ││    └─ type: SMethod 'MN; type-args: 'KN, 'MN; evidence: refl Method 'KN, refl 'MN
+  │      │└─ type: SMethod 'MN → Box 'MN; type-args: 'KN, 'MN
+  │      └─ type: (Box 'MN, Box 'MR); type-args: Box 'MN, Box 'MR
+  └─ type: (Box 'MN, Box 'MR)
+    where
+      caps :: SMethod m -> Box m
+      caps _ = Box
+      │    │   └─ type: Box m; type-args: k0, m
+      │    └─ type: SMethod m
+      └─ type: ∀ k0 m. SMethod m → Box m
+status: pass
+reason: The local signature of caps leaves the kind t of m open. Its kind K is a closed data kind, and the signature quantifies it, as in GHC. Each use of caps then has its own t. Before the fix, the first use fixed t to KN, and the second use failed with a kind mismatch. Reduced from methCaps in lsp-types Language.LSP.Protocol.Capabilities.

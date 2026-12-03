@@ -62,7 +62,7 @@ expected: |-
   }
 
   pub type 1.tMatchThere (e : sType) (r : tList sType) :: sType {
-    pub 1.cMTYes :: ∀(e : sType) (r : tList sType) (r{1} : tList sType) (e' : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (r ~ cCons sType e' r{1}) (tElem e r{1} → tMatchThere e r);
+    pub 1.cMTYes :: ∀(e : sType) (r : tList sType) (e' : sType) (r{1} : tList sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (r ~ cCons sType e' r{1}) (tElem e r{1} → tMatchThere e r);
     pub 1.cMTNo :: ∀(e : sType) (r : tList sType). tMatchThere e r
   }
 
@@ -71,7 +71,7 @@ expected: |-
     (y : ∀(e' : sType) (r{1} : tList sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (r' ~ cCons sType e' r{1}) (FUN @sLiftedRep @rep (tElem e r{1}) r))
     (z : FUN @sLiftedRep @rep tUnit r).
       case vmatchThere @e @r' x of {
-        cMTYes @(r{1} : tList sType) @(e' : sType) ($co : r' ~ cCons sType e' r{1}) (e{1} : tElem e r{1}) →
+        cMTYes @(e' : sType) @(r{1} : tList sType) ($co : r' ~ cCons sType e' r{1}) (e{1} : tElem e r{1}) →
           y @e' @r{1} (coercion ($co)) e{1};
         _ →
           z c()
