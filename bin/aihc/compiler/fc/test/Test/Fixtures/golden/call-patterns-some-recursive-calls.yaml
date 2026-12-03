@@ -1,0 +1,130 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (Bytes (..), Out (..), State (..), decode, refill) where
+
+  import GHC.Prim (Int#, (-#))
+  import GHC.Types (Int (..))
+
+  data Bytes = End | Bytes Int#
+
+  data State = State Int# !Bytes
+
+  data Out = Out Int State
+
+  refill :: Bytes -> State
+  refill bytes = case bytes of
+    End -> State 0# End
+    Bytes n -> State 7# (Bytes (n -# 1#))
+
+  decode :: Int# -> Bytes -> Out
+  decode k b = case b of
+    End -> Out (I# k) (State 0# End)
+    Bytes _ -> go k (State 7# b)
+    where
+      go :: Int# -> State -> Out
+      go n s = case n of
+        0# -> Out (I# n) s
+        _ -> case s of
+          State i bytes -> case i of
+            0# -> go (n -# 1#) (refill bytes)
+            _ -> go (n -# 1#) (State (i -# 1#) bytes)
+passes:
+- inline: shrink
+- simplify
+- call-patterns
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tBytes :: sType {
+    pub 1.cEnd :: tBytes;
+    pub 1.cBytes :: FUN @cIntRep @sLiftedRep tInt# tBytes
+  }
+
+  pub type 1.tState :: sType {
+    pub strict [1] 1.cState :: FUN @cIntRep @sLiftedRep tInt# (tBytes → tState)
+  }
+
+  pub type 1.tOut :: sType {
+    pub 1.cOut :: tInt → tState → tOut
+  }
+
+  pub val 1.v$WState :: FUN @cIntRep @sLiftedRep tInt# (tBytes → tState)
+    = λ(_field : tInt#) (_strict_field : tBytes).
+      let! _ = _strict_field;
+      cState _field _strict_field
+
+  pub val 1.vrefill :: tBytes → tState
+    = λ(x : tBytes).
+      case x of {
+        cEnd →
+          cState lit (0#cIntRep) :: tInt# cEnd;
+        cBytes (n : tInt#) →
+          cState lit (7#cIntRep) :: tInt# (cBytes (prim -# n lit (1#cIntRep) :: tInt#))
+      }
+
+  pub val 1.vdecode :: FUN @cIntRep @sLiftedRep tInt# (tBytes → tOut)
+    = λ(x : tInt#) (y : tBytes).
+      case y of {
+        cEnd →
+          cOut (cI# x) (cState lit (0#cIntRep) :: tInt# cEnd);
+        cBytes (unused _pat : tInt#) →
+          rec {
+            go : FUN @cIntRep @sLiftedRep tInt# (tState → tOut) =
+              λ(x{1} : tInt#) (y{1} : tState).
+                case x{1} of {
+                  0#cIntRep →
+                    cOut (cI# x{1}) y{1};
+                  _ →
+                    let! cState (i : tInt#) (bytes : tBytes) = y{1};
+                    case i of {
+                      0#cIntRep →
+                        go (prim -# x{1} lit (1#cIntRep) :: tInt#) (vrefill bytes);
+                      _ →
+                        $sgo (prim -# x{1} lit (1#cIntRep) :: tInt#) (prim -# i lit (1#cIntRep) :: tInt#) bytes
+                    }
+                };
+            $sgo : FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (tBytes → tOut)) =
+              λ(x{1} : tInt#) (y{1} : tInt#) (y{2} : tBytes).
+                let! _ = y{2};
+                case x{1} of {
+                  0#cIntRep →
+                    cOut (cI# x{1}) (cState y{1} y{2});
+                  _ →
+                    case y{1} of {
+                      0#cIntRep →
+                        go (prim -# x{1} lit (1#cIntRep) :: tInt#) (vrefill y{2});
+                      _ →
+                        $sgo (prim -# x{1} lit (1#cIntRep) :: tInt#) (prim -# y{1} lit (1#cIntRep) :: tInt#) y{2}
+                    }
+                }
+          } in
+          $sgo x lit (7#cIntRep) :: tInt# y
+      }
+status: pass
+lint: pass
+reason: Only one recursive call gives an unknown state. The copy must take the fields of the state, and it must call the original for the unknown state. The copy must give the state back as a constructor, not as a thunk that evaluates its strict field.
