@@ -928,9 +928,11 @@ congruence context prove left right =
                 <|> applicationCongruence
     _ -> applicationCongruence
   where
+    KindContext _ _ strictKinds = context
     keptKindProof leftKind rightKind
       | sameType leftKind rightKind = Just (Refl leftKind)
-      | otherwise = prove leftKind rightKind
+      | strictKinds = prove leftKind rightKind
+      | otherwise = Just (fromMaybe (Refl leftKind) (prove leftKind rightKind))
     -- A given can equate partial family applications even when their arguments differ.
     applicationCongruence = do
       (leftFunction, leftArgument) <- application left

@@ -69,9 +69,9 @@ expected: |-
           let $co{1} : tKey p ~ tWrap p =
             $co;
           let! c(,) (unused _pat{1} : tFlag) (k : tWrap p) = _pat ▷ tycon-co tTuple2 (refl tFlag) ($co{1});
-          let $co{2} : tKey p ~ tWrap p =
+          cSome @(tKey p) (let $co{2} : tKey p ~ tWrap p =
             $co;
-          (cSome @(tWrap p) k) ▷ sym (tycon-co tOpt ($co{2}));
+          k ▷ sym ($co{2}));
         cNone →
           let $co{1} : tKey p ~ tWrap p =
             $co;
