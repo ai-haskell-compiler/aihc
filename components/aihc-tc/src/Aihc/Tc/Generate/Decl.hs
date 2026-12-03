@@ -3178,6 +3178,11 @@ resolveInstanceTyVars origin rawTyVars headTypes = do
       headKinds <- mapM tcTypeKind headTypes
       headVariables <- mapM (freshSkolemTvOfKind "_head") headKinds
       generalizeKindMetas AllKindMetas (rawTyVars <> headVariables)
+      -- A kind argument in the head can be open too. In @C (SMethod
+      -- 'Cancel)@ with @'Cancel :: forall f. Method f 'K1@, the head is
+      -- @SMethod \@f0 \@'K1 ('Cancel \@f0)@, and the instance quantifies
+      -- @f0@, as in GHC.
+      _ <- generalizeMetasOfKinds [] AllKindMetas . concatMap typeKindArguments =<< mapM zonkType headTypes
       tyVars <- mapM defaultTyVarKinds rawTyVars
       heads <- mapM zonkType headTypes
       pure (orderTyVarsByKind (closeKindVariables (tyVars <> concatMap typeTyVars heads)))

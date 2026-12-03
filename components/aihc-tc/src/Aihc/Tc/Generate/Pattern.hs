@@ -703,7 +703,9 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
       -- it, as the coercion of the signature pattern does in GHC.
       knownScrutTy <- zonkType scrutTy
       knownSigTy <- zonkType sigTy
-      if solved && knownScrutTy /= knownSigTy
+      -- Two polytypes can differ only in the names of their binders, so
+      -- the test applies to monotypes only.
+      if solved && not (isPolyType knownScrutTy) && not (sameType knownScrutTy knownSigTy)
         then instantiatingSigPattern boundTyVars knownScrutTy knownSigTy
         else do
           innerCheck <- checkPattern sp inner sigTy

@@ -36,7 +36,7 @@ expected: |-
 
   pub type 1.tFromRight (b : sType) (a : sType) (def : b) (e : tEither a b) :: b @N @N @N @N {}
 
-  axiom 1.$ax$FromRight$0 (a : sType) (k0 : sType) (b : k0) (_ : k0) : tFromRight k0 a _ (cRight a k0 b) ~N b
+  axiom 1.$ax$FromRight$0 (k0 : sType) (k0{1} : sType) (b : k0) (_ : k0) : tFromRight k0 k0{1} _ (cRight k0{1} k0 b) ~N b
 
   axiom 1.$ax$FromRight$1 (k0 : sType) (k1 : sType) (def : k0) (_ : k1) : tFromRight k0 k1 def (cLeft k1 k0 _) ~N def
 
