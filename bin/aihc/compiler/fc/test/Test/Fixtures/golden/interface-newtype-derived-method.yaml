@@ -1,0 +1,169 @@
+---
+extensions:
+- MagicHash
+scope: module
+modules:
+- |
+  module Base (Key (..), Weight (..), Heavy (..)) where
+  import GHC.Prim (Int#)
+  import GHC.Types (Int (..))
+  class Weight a where
+    weight :: a -> Int
+  class Weight a => Heavy a where
+    heavy :: a -> Int
+  data Key = Key Int#
+  instance Weight Key where
+    weight (Key a) = I# a
+  instance Heavy Key where
+    heavy (Key a) = I# a
+- |
+  {-# LANGUAGE DerivingStrategies, GeneralizedNewtypeDeriving #-}
+  module Lib (Unique (..)) where
+  import Base (Key, Weight, Heavy)
+  newtype Unique = Unique Key
+    deriving newtype (Weight, Heavy)
+- |
+  module Test (size) where
+  import GHC.Types (Int)
+  import Base (Heavy (..))
+  import Lib (Unique)
+  size :: Unique -> Int
+  size u = heavy u
+passes:
+- inline: shrink
+expected: |-
+  scope 1 = "" Base
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$Weight (a : sType) :: sType {
+    pub 1.c$Dict$Weight :: ∀(a : sType). (a → tInt) → t$Dict$Weight a
+  }
+
+  pub type 1.t$Dict$Heavy (a : sType) :: sType {
+    pub 1.c$Dict$Heavy :: ∀(a : sType). t$Dict$Weight a → (a → tInt) → t$Dict$Heavy a
+  }
+
+  pub type 1.tKey :: sType {
+    pub 1.cKey :: FUN @cIntRep @sLiftedRep tInt# tKey
+  }
+
+  pub val 1.vweight :: ∀(a : sType). t$Dict$Weight a → a → tInt
+    = Λ(a : sType). λ($dWeight : t$Dict$Weight a).
+      let! c$Dict$Weight ($cweight : a → tInt) = $dWeight;
+      $cweight
+
+  pub val 1.vheavy :: ∀(a : sType). t$Dict$Heavy a → a → tInt
+    = Λ(a : sType). λ($dHeavy : t$Dict$Heavy a).
+      let! c$Dict$Heavy (unused $dWeight : t$Dict$Weight a) ($cheavy : a → tInt) = $dHeavy;
+      $cheavy
+
+  pub val 1.v$fWeightKey :: t$Dict$Weight tKey
+    = c$Dict$Weight @tKey v$fWeightKey$cweight
+
+  val 1.v$fWeightKey$cweight :: tKey → tInt
+    = λ(x : tKey).
+      let! cKey (a : tInt#) = x;
+      cI# a
+
+  pub val 1.v$fHeavyKey :: t$Dict$Heavy tKey
+    = c$Dict$Heavy @tKey v$fWeightKey v$fHeavyKey$cheavy
+
+  val 1.v$fHeavyKey$cheavy :: tKey → tInt
+    = λ(x : tKey).
+      let! cKey (a : tInt#) = x;
+      cI# a
+  scope 1 = "" Base
+  scope 2 = "" Lib
+  scope 3 = "aihc-prim" GHC.Prim
+  scope 4 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [1.c$Dict$Heavy] 1.t$Dict$Heavy :: ∀(a : sType). sType;
+    constructors [1.c$Dict$Weight] 1.t$Dict$Weight :: ∀(a : sType). sType;
+    constructors [4.cI#] 4.tInt :: sType;
+    3.tInt# :: tTYPE cIntRep;
+    constructors [1.cKey] 1.tKey :: sType;
+    constructors [4.cLifted, 4.cUnlifted] 4.tLevity :: sType;
+    4.sLiftedRep :: tRuntimeRep;
+    constructors [4.cVecRep, 4.cTupleRep, 4.cSumRep, 4.cBoxedRep, 4.cIntRep, 4.cInt8Rep, 4.cInt16Rep, 4.cInt32Rep, 4.cInt64Rep, 4.cWordRep, 4.cWord8Rep, 4.cWord16Rep, 4.cWord32Rep, 4.cWord64Rep, 4.cAddrRep, 4.cFloatRep, 4.cDoubleRep] 4.tRuntimeRep :: sType;
+    4.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    4.sType :: sType;
+    1.c$Dict$Heavy :: ∀(a : sType). t$Dict$Weight a → (a → tInt) → t$Dict$Heavy a;
+    1.v$fWeightKey :: t$Dict$Weight tKey;
+    4.cBoxedRep :: tLevity → tRuntimeRep;
+    4.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    4.cIntRep :: tRuntimeRep;
+    1.cKey :: FUN @cIntRep @sLiftedRep tInt# tKey;
+    4.cLifted :: tLevity
+
+  import synonyms
+    4.sLiftedRep = cBoxedRep cLifted;
+    4.sType = tTYPE sLiftedRep
+
+  pub type 2.tUnique :: sType {}
+
+  axiom 2.$ax$Unique : tUnique ~R tKey
+
+  pub val 2.v$fWeightUnique :: t$Dict$Weight tUnique
+    = v$fWeightKey ▷ tycon-co t$Dict$Weight (sym (axiom-co $ax$Unique))
+
+  pub val 2.v$fHeavyUnique :: t$Dict$Heavy tUnique
+    = c$Dict$Heavy @tUnique v$fWeightUnique (v$fHeavyKey$cheavy ▷ fun-co (sym (axiom-co $ax$Unique)) (refl tInt))
+
+  val 1.v$fHeavyKey$cheavy :: tKey → tInt
+    = λ(x : tKey).
+      let! cKey (a : tInt#) = x;
+      cI# a
+  scope 1 = "" Base
+  scope 2 = "" Lib
+  scope 3 = "" Test
+  scope 4 = "aihc-prim" GHC.Prim
+  scope 5 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [5.cI#] 5.tInt :: sType;
+    4.tInt# :: tTYPE cIntRep;
+    constructors [1.cKey] 1.tKey :: sType;
+    constructors [5.cLifted, 5.cUnlifted] 5.tLevity :: sType;
+    5.sLiftedRep :: tRuntimeRep;
+    constructors [5.cVecRep, 5.cTupleRep, 5.cSumRep, 5.cBoxedRep, 5.cIntRep, 5.cInt8Rep, 5.cInt16Rep, 5.cInt32Rep, 5.cInt64Rep, 5.cWordRep, 5.cWord8Rep, 5.cWord16Rep, 5.cWord32Rep, 5.cWord64Rep, 5.cAddrRep, 5.cFloatRep, 5.cDoubleRep] 5.tRuntimeRep :: sType;
+    5.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    5.sType :: sType;
+    2.tUnique :: sType;
+    5.cBoxedRep :: tLevity → tRuntimeRep;
+    5.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    5.cIntRep :: tRuntimeRep;
+    1.cKey :: FUN @cIntRep @sLiftedRep tInt# tKey;
+    5.cLifted :: tLevity
+
+  import synonyms
+    5.sLiftedRep = cBoxedRep cLifted;
+    5.sType = tTYPE sLiftedRep
+
+  import axioms
+    2.$ax$Unique : tUnique ~R tKey
+
+  pub val 3.vsize :: tUnique → tInt
+    = λ(x : tUnique).
+      let! cKey (a : tInt#) = x ▷ axiom-co $ax$Unique;
+      cI# a
+status: pass
+reason: The newtype derives 'Heavy', and the desugarer gives its method as a selection of the method of 'Key' from the dictionary of 'Key', under a cast. The interface of 'Lib' offers this selection, so 'Test' selects the method from the known dictionary and copies its body. Before, the interface did not offer the selection, and 'Test' called the method of 'Unique'.

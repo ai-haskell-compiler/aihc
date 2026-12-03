@@ -53,7 +53,7 @@ import Aihc.Fc.Imports (exprReferences, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Rules (ruleHeadName)
-import Aihc.Fc.Simplify (isConstructorValue, isDictionaryType, isInlinable)
+import Aihc.Fc.Simplify (isConstructorValue, isDictionaryType, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
@@ -61,6 +61,7 @@ import Aihc.Fc.Views (exprValueNames)
 import Aihc.Resolve (PackageId)
 import Data.IntSet qualified as IntSet
 import Data.List (sortOn)
+import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -95,7 +96,8 @@ defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit
 -- * A value whose pragma is @NOINLINE@ is never offered. The pragma is
 --   the contract of a value that must stay one value, such as the result
 --   of @unsafePerformIO@.
--- * Functions, aliases, literals, and dictionary constructor values are candidates.
+-- * Functions, aliases, literals, dictionary constructor values, and field
+--   selections from a variable are candidates.
 --   A dictionary fact lets a case select a known method.
 --   The simplifier keeps costly dictionary fields shared.
 --   Other constants stay in their source module.
@@ -184,7 +186,7 @@ moduleInterface primPackage policy program = restrictProgram primPackage keep pr
 -- module.
 copiesValue :: Set Name -> ValDecl -> Bool
 copiesValue privateConstructors declaration =
-  (isInlinable (valBody declaration) || isDictionaryValue declaration || isAtomApplication declaration)
+  (isInlinable (valBody declaration) || isDictionaryValue declaration || isAtomApplication declaration || isFieldSelection (valBody declaration))
     && Set.disjoint privateConstructors (exprReferences (valBody declaration))
     && case valInline declaration of
       InlineNever _ -> False
@@ -277,6 +279,27 @@ isDictionaryValue declaration =
       case ty of
         TyForAll _ body -> dictionaryScheme body
         _ -> isDictionaryType ty
+
+-- | Whether a value selects a field of a variable, under casts and type
+-- lambdas.
+--
+-- A method of an instance that a newtype derives has this form. It takes
+-- the method of the instance of the representation type apart, and casts
+-- it to the newtype:
+--
+-- > $fOrdUnique$ccompare = (let! c$Dict$Ord … $ccompare … = $fOrdKey; $ccompare) ▷ co
+--
+-- A copy reads one field, which is no more work than the call that it
+-- replaces. The consumer can then select the method from a dictionary
+-- that it knows, and call it directly with the unboxed arguments.
+isFieldSelection :: Expr -> Bool
+isFieldSelection expr =
+  case expr of
+    ExTyLam _ body -> isFieldSelection body
+    ExCast body _ -> isFieldSelection body
+    ExCase scrutinee _ (alternative NE.:| []) ->
+      isTrivial scrutinee && (isTrivial (altRhs alternative) || isFieldSelection (altRhs alternative))
+    _ -> False
 
 -- | Whether a value is a function or a dictionary that applies a variable
 -- to types and variables.
