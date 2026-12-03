@@ -1347,7 +1347,7 @@ in {
     }
     // ghcTestSuites
     // pkgs.lib.optionalAttrs (aihcTestSuites ? aihc-test-suites) {
-      inherit (aihcTestSuites) aihc-test-suites;
+      inherit (aihcTestSuites) aihc-test-suites aihc-haddock;
     };
   packages =
     {

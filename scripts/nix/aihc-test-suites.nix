@@ -78,34 +78,6 @@
   # The packages of the lock of a test package.
   lockOf = package: lockPackages.forLock "${planSource}/${package.directory}/aihc.lock";
 
-  buildWithRelease = name: lock: command:
-    pkgs.runCommandCC name {
-      # aihc compiles C with clang and archives with the LLVM tools. Some
-      # Hackage dependencies have Happy or Alex sources, as the grammar of
-      # pretty-show, a dependency of hedgehog.
-      nativeBuildInputs = [
-        aihc
-        pkgs.coreutils
-        pkgs.llvmPackages.bintools
-        pkgs.llvmPackages.clang
-        pkgs.haskellPackages.happy
-        pkgs.haskellPackages.alex
-      ];
-    } ''
-      export LANG=C.UTF-8
-      export LC_ALL=C.UTF-8
-      export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
-      export HOME="$TMPDIR"
-      export XDG_CACHE_HOME="$TMPDIR/cache"
-      ${lock.cache}
-      # The C libraries of the packages.
-      export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" systemLibraries}''${CPATH:+:$CPATH}"
-      export LIBRARY_PATH="${pkgs.lib.makeLibraryPath systemLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
-      # Use the core libraries that the released compiler includes.
-      unset AIHC_CORE_LIBS_ROOT
-      ${command}
-    '';
-
   # The directories of the project packages in the lock of a package. A
   # test suite compiles them from source, so the test source must have them.
   projectPackageDirectory = name: let
@@ -128,7 +100,8 @@
   # the project packages in its lock. Thus a change to one package runs only
   # the test suites that use it.
   testSuite = package:
-    buildWithRelease "aihc-test-suite-${package.name}" (lockOf package) ''
+    lockPackages.runAihc "aihc-test-suite-${package.name}" ''
+      ${(lockOf package).cache}
       cp -R --no-preserve=mode ${testSource (testDirectories package)} "$TMPDIR/source"
       # The entries of the dependencies are links. The test writes the
       # entries of the local packages beside them.
@@ -147,7 +120,23 @@
       path = testSuite package;
     })
     testedPackages);
+
+  # The aihc-haddock executable, built by the released aihc. The check shows
+  # that a local package builds on top of the packages of its lock.
+  aihcHaddock = let
+    package = {
+      name = "aihc-haddock";
+      directory = "bin/aihc-haddock";
+    };
+  in
+    lockPackages.buildPackage {
+      inherit (package) name;
+      src = testSource (testDirectories package);
+      input = package.name;
+      lockFile = "${planSource}/${package.directory}/aihc.lock";
+    };
 in
   pkgs.lib.optionalAttrs supported {
     aihc-test-suites = testSuites;
+    aihc-haddock = aihcHaddock;
   }
