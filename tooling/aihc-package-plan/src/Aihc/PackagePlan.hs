@@ -347,8 +347,8 @@ planPackages request = do
   when (requestCheckBuildTools request) $
     checkBuildTools request inputs config solution
   plans <- buildPlans request inputs (installDependencies config (Set.fromList (map fst roots))) solution
-  when (solved && any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
-    writeLock request solution
+  when (any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
+    writeLock request solved solution
   pure
     PlannedPackages
       { plannedSolution = solution,
@@ -499,24 +499,67 @@ transitiveDependents solution = go
 compilerName :: String
 compilerName = "ghc-" <> releaseVersionText emulatedGhc
 
-writeLock :: PlanRequest -> Solution -> IO ()
-writeLock request solution = forM_ (requestLockFile request) $ \lockPath -> do
+-- | Write the lock of a plan. A new solve always writes it. A plan from the
+-- lock writes it only when the digests or the dependencies of an entry
+-- change, as when a lock of an earlier aihc does not give them.
+writeLock :: PlanRequest -> Bool -> Solution -> IO ()
+writeLock request solved solution = forM_ (requestLockFile request) $ \lockPath -> do
   existing <- readLockFile lockPath
-  -- Only a plan with a Hackage release writes a lock, so a plan without a
-  -- Hackage source records no index state.
-  state <- traverse hackageIndexState (requestHackage request)
-  let otherPlatforms =
+  let existingFile =
         case existing of
-          Just (Right file) | lockCompiler file == compilerName -> lockPlatforms file
-          _ -> Map.empty
-      lock =
-        LockFile
-          { lockCompiler = compilerName,
-            lockIndexState = formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" . posixSecondsToUTCTime . fromIntegral <$> state,
-            lockPlatforms = Map.insert (uncurry platformKey (requestPlatform request)) (lockEntriesFromSolution solution) otherPlatforms
-          }
-  requestVerbose request ("Writing " <> lockPath)
-  writeLockFile lockPath lock
+          Just (Right file) | lockCompiler file == compilerName -> Just file
+          _ -> Nothing
+      otherPlatforms = maybe Map.empty lockPlatforms existingFile
+      previousEntries = Map.lookup platform otherPlatforms
+      previous = Map.fromList [(lockName entry, entry) | entry <- fromMaybe [] previousEntries]
+  entries <- mapM (withDigests previous) (lockEntriesFromSolution dependenciesOf solution)
+  let unchanged = (Map.fromList . map (\entry -> (lockName entry, entry)) <$> previousEntries) == Just (Map.fromList [(lockName entry, entry) | entry <- entries])
+  when (solved || not unchanged) $ do
+    -- Only a plan with a Hackage release writes a lock, so a plan without a
+    -- Hackage source records no index state. A plan from the lock keeps the
+    -- index state of the lock.
+    state <-
+      if solved
+        then fmap (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" . posixSecondsToUTCTime . fromIntegral) <$> traverse hackageIndexState (requestHackage request)
+        else pure (existingFile >>= lockIndexState)
+    let lock =
+          LockFile
+            { lockCompiler = compilerName,
+              lockIndexState = state,
+              lockPlatforms = Map.insert platform entries otherPlatforms
+            }
+    requestVerbose request ("Writing " <> lockPath)
+    writeLockFile lockPath lock
+  where
+    platform = uncurry platformKey (requestPlatform request)
+    dependenciesOf name assignment =
+      filter (/= name) (withImplicitPrimDependency name (Map.keys (assignmentDependencies assignment)))
+    -- The digests of a Hackage release. When a digest is not available, as
+    -- in offline mode with a cache of an earlier aihc, the entry keeps the
+    -- digest of the same release in the earlier lock.
+    withDigests previous entry
+      | lockSource entry /= LockHackage = pure entry
+      | otherwise = do
+          source <- requireHackage request
+          let name = unPackageName (lockName entry)
+              release = name <> "-" <> showVersion (lockVersion entry)
+              earlier =
+                case Map.lookup (lockName entry) previous of
+                  Just old | lockVersion old == lockVersion entry, lockRevision old == lockRevision entry -> Just old
+                  _ -> Nothing
+              known what select result =
+                case result of
+                  Right digest -> pure (Just digest)
+                  Left problem -> do
+                    requestVerbose request ("No " <> what <> " digest for " <> release <> ": " <> problem)
+                    pure (earlier >>= select)
+          archive <- hackageArchiveDigest source PackageSpec {pkgName = name, pkgVersion = showVersion (lockVersion entry)}
+          cabal <- hackageCabalFile source name (lockVersion entry) (lockRevision entry)
+          archiveDigest <- known "archive" lockArchiveDigest archive
+          cabalDigest <- known "cabal file" lockCabalDigest (hexDigest . snd <$> cabal)
+          pure entry {lockArchiveDigest = archiveDigest, lockCabalDigest = cabalDigest}
+    hexDigest = concatMap hexByte . BS.unpack . SHA256.hash
+    hexByte byte = let digits = showHex byte "" in replicate (2 - length digits) '0' <> digits
 
 -- | Every build tool the plan needs must be one the host can run.
 checkBuildTools :: PlanRequest -> SolverInputs IO -> SolverConfig -> Solution -> IO ()

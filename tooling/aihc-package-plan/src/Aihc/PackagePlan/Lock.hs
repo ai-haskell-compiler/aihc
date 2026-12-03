@@ -14,6 +14,12 @@
 -- emulated compiler release it was solved for: the core-library versions
 -- differ between releases, so a lock written for another release is
 -- ignored and rewritten.
+--
+-- Each entry also gives the facts that a build outside aihc, as a Nix
+-- build, needs to make the plan without a solve: the SHA-256 digests of the
+-- release archive and of the cabal file at the locked revision, and the
+-- packages that the entry depends on. These keys are optional. An earlier
+-- aihc ignores them, so they do not change the format number.
 module Aihc.PackagePlan.Lock
   ( LockFile (..),
     LockProblem (..),
@@ -41,7 +47,7 @@ import Control.Monad (unless, when, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
-import Data.List (sortOn)
+import Data.List (nub, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -55,7 +61,8 @@ import System.IO (hClose, openBinaryTempFileWithDefaultPermissions)
 lockFileName :: FilePath
 lockFileName = "aihc.lock"
 
--- | Bumped on any change to the shape of the file.
+-- | Bumped on each change to the shape of the file that an earlier aihc
+-- cannot read. A new optional key does not change it.
 lockFormatVersion :: Int
 lockFormatVersion = 2
 
@@ -69,7 +76,17 @@ data LockEntry = LockEntry
     -- | The cabal file revision a Hackage release was solved with.
     lockRevision :: !(Maybe Int),
     -- | Every flag the solver searched or a constraint fixed.
-    lockFlags :: !FlagAssignment
+    lockFlags :: !FlagAssignment,
+    -- | The hexadecimal SHA-256 digest of the release archive of a Hackage
+    -- package, as Hackage serves it.
+    lockArchiveDigest :: !(Maybe String),
+    -- | The hexadecimal SHA-256 digest of the cabal file of a Hackage
+    -- package at the locked revision, as Hackage serves it.
+    lockCabalDigest :: !(Maybe String),
+    -- | The packages of the plan that this package depends on, with their
+    -- canonical names, in name order. 'Nothing' when a lock from an
+    -- earlier aihc does not give them.
+    lockDepends :: !(Maybe [PackageName])
   }
   deriving (Eq, Show)
 
@@ -146,6 +163,9 @@ renderEntry entry =
     ]
       <> [("revision", Integer (toInteger revision)) | Just revision <- [lockRevision entry]]
       <> [("flags", Table (Map.fromList [(T.pack (unFlagName flag), Bool on) | (flag, on) <- flags])) | not (null flags)]
+      <> [("sha256", string digest) | Just digest <- [lockArchiveDigest entry]]
+      <> [("cabal-sha256", string digest) | Just digest <- [lockCabalDigest entry]]
+      <> [("depends", Array (map (string . unPackageName) names)) | Just names <- [lockDepends entry]]
   where
     flags = unFlagAssignment (lockFlags entry)
 
@@ -183,13 +203,19 @@ parseLockFile bytes = either (Left . LockInvalid) Right $ do
       source <- required "source" asString table >>= lockSourceFromText
       revision <- optional "revision" asInt table
       flags <- maybe (Right Map.empty) (traverse asBool) =<< optional "flags" asTable table
+      archiveDigest <- optional "sha256" asString table
+      cabalDigest <- optional "cabal-sha256" asString table
+      depends <- optional "depends" (asArray >=> traverse asString) table
       pure
         LockEntry
           { lockName = mkPackageName name,
             lockVersion = version,
             lockSource = source,
             lockRevision = revision,
-            lockFlags = mkFlagAssignment [(mkFlagName (T.unpack flag), on) | (flag, on) <- Map.toList flags]
+            lockFlags = mkFlagAssignment [(mkFlagName (T.unpack flag), on) | (flag, on) <- Map.toList flags],
+            lockArchiveDigest = archiveDigest,
+            lockCabalDigest = cabalDigest,
+            lockDepends = map mkPackageName <$> depends
           }
     lockSourceFromText sourceName =
       case sourceName of
@@ -209,9 +235,10 @@ parseLockFile bytes = either (Left . LockInvalid) Right $ do
     asTable content = case content of Table table -> Right table; _ -> Left "expected a table"
     asArray content = case content of Array items -> Right items; _ -> Left "expected an array"
 
--- | The entries of one platform from a solution.
-lockEntriesFromSolution :: Solution -> [LockEntry]
-lockEntriesFromSolution solution =
+-- | The entries of one platform from a solution. The function gives the
+-- dependencies of a package. The entries have no digests.
+lockEntriesFromSolution :: (PackageName -> Assignment -> [PackageName]) -> Solution -> [LockEntry]
+lockEntriesFromSolution dependenciesOf solution =
   [ LockEntry
       { lockName = name,
         lockVersion = assignmentVersion assignment,
@@ -222,7 +249,10 @@ lockEntriesFromSolution solution =
         lockRevision = case assignmentSource assignment of
           CandidateHackage -> Just (assignmentRevision assignment)
           _ -> Nothing,
-        lockFlags = assignmentFlags assignment
+        lockFlags = assignmentFlags assignment,
+        lockArchiveDigest = Nothing,
+        lockCabalDigest = Nothing,
+        lockDepends = Just (sort (nub (dependenciesOf name assignment)))
       }
   | (name, assignment) <- Map.toAscList solution
   ]

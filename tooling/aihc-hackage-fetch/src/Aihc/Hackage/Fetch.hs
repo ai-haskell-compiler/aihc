@@ -8,7 +8,7 @@ module Aihc.Hackage.Fetch
   )
 where
 
-import Aihc.Hackage.Download (DownloadOptions (..), defaultDownloadOptions, downloadPackageWithOptions)
+import Aihc.Hackage.Download (DownloadOptions (..), archiveDigestWithOptions, defaultDownloadOptions, downloadPackageWithOptions)
 import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), QueryVersion (..), defaultQueryOptions, newHackageQueries, queryCabalFile, queryPackageVersions)
 import Aihc.Hackage.Source (HackageRelease (..), HackageSource (..))
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -42,7 +42,8 @@ hackageSourceWith downloadOptions queries =
       -- The answers are as new as the moment they were asked for, since
       -- each one is fetched or revalidated as the plan needs it.
       hackageIndexState = round <$> getPOSIXTime,
-      hackageDownload = downloadPackageWithOptions downloadOptions
+      hackageDownload = downloadPackageWithOptions downloadOptions,
+      hackageArchiveDigest = archiveDigestWithOptions downloadOptions
     }
   where
     release version =
