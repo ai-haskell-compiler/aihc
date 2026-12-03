@@ -3173,14 +3173,33 @@ resolveTermUseAtName name = do
 -- names it before any term. A local binder cannot be a field, thus the
 -- label skips the local binders, as in GHC. For example, the label in
 -- @g s\@S { f } = s { f = f }@ names the field and not the pun binder.
+--
+-- With DuplicateRecordFields, two imported or declared record types can
+-- give a label two selectors. GHC then selects the field from the type of
+-- the record, as the @_code@ of @go x\@(ResponseError ..) = x { _code = ..
+-- }@ in lsp-types, where an import also gives the @_code@ field of
+-- @Diagnostic@. The label then gets no resolution, and the type checker
+-- selects the data type from the type of the record.
 resolveFieldLabelAtName :: Name -> ResolveM R.Name
 resolveFieldLabelAtName name = do
   scope <- currentScope
+  info <- currentModuleInfo
   case fieldOnlyCandidates scope name of
     [] -> do
       moduleScope' <- currentModuleScope
-      withScope moduleScope' (resolveTermUseAtName name)
+      if DuplicateRecordFields `elem` moduleInfoExtensions info && ambiguousTermName moduleScope' name
+        then pure (R.Name (nameQualifier name) (nameType name) (nameText name) (nameAnns name) Nothing)
+        else withScope moduleScope' (resolveTermUseAtName name)
     (_, entity) : _ -> resolveFieldEntityAtName name entity
+
+-- | Whether a term name can name more than one entity of a scope.
+ambiguousTermName :: Scope -> Name -> Bool
+ambiguousTermName scope name =
+  case nameQualifier name of
+    Nothing -> ambiguousIn scope
+    Just qualifier -> maybe False ambiguousIn (Map.lookup qualifier (scopeQualifiedModules scope))
+  where
+    ambiguousIn names = maybe False ((> 1) . Set.size) (Map.lookup (nameText name) (scopeTermConflicts names))
 
 -- | The fields with the label of a name that modules declare with
 -- NoFieldSelectors. A qualified name looks in the scope of its qualifier.

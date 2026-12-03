@@ -1,0 +1,81 @@
+extensions: []
+modules:
+  - |
+    module A where
+    data N = N
+    data Diagnostic = Diagnostic { code :: N }
+  - |
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module Test where
+    import A
+    data Response = Response { code :: N, message :: N }
+    go :: Response -> Response
+    go x = x { code = N }
+expected: |-
+  scope 1 = "" A
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tN :: sType {
+    pub 1.cN :: tN
+  }
+
+  pub type 1.tDiagnostic :: sType {
+    pub 1.cDiagnostic :: tN → tDiagnostic
+  }
+
+  pub val 1.vcode :: tDiagnostic → tN
+    = λ($record : tDiagnostic).
+      let! cDiagnostic (code : tN) = $record;
+      code
+  scope 1 = "" A
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [1.cN] 1.tN :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    1.cN :: tN
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 2.tResponse :: sType {
+    pub 2.cResponse :: tN → tN → tResponse
+  }
+
+  pub val 2.vcode :: tResponse → tN
+    = λ($record : tResponse).
+      let! cResponse (code : tN) (unused message : tN) = $record;
+      code
+
+  pub val 2.vmessage :: tResponse → tN
+    = λ($record : tResponse).
+      let! cResponse (unused code : tN) (message : tN) = $record;
+      message
+
+  pub val 2.vgo :: tResponse → tResponse
+    = λ(x : tResponse).
+      let! cResponse (unused code : tN) (message : tN) = x;
+      cResponse cN message
+status: pass
+reason: Under DuplicateRecordFields, the label code names the field of the local Response and the imported field of Diagnostic. The type of the record selects Response, as in GHC. Before the fix, the resolver rejected the label as ambiguous. Reduced from the ResponseError update in lsp-types Language.LSP.Protocol.Message.Types.
