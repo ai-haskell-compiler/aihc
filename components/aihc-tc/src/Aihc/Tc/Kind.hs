@@ -4,6 +4,7 @@
 module Aihc.Tc.Kind
   ( TvKindEnv,
     quantifiableKind,
+    closedDataKind,
     typeVariableUniques,
     instanceHeadArguments,
     ParamInfo (..),
@@ -1330,6 +1331,28 @@ kindedPartialTyCon ty =
               pure (Just (applied, resultKind))
         _ -> pure Nothing
     _ -> pure Nothing
+
+-- | Whether a kind is a closed data kind, as @MessageDirection@. A meta
+-- variable of such a kind becomes a variable of a signature, as in GHC.
+-- In @SomeMethod :: forall m . SMethod m -> SomeMethod@ of @lsp-types@, the
+-- kind of @m@ is @Method f t@, with @f :: MessageDirection@. The
+-- constructor quantifies @f@, and each use of the constructor has its own
+-- @f@. A kind of the runtime representation keeps its meta, so that its
+-- default applies.
+closedDataKind :: TcType -> Bool
+closedDataKind kind =
+  case kind of
+    KRuntimeRep -> False
+    KLevity -> False
+    KVecCount -> False
+    KVecElem -> False
+    KConstraint -> False
+    KTYPE _ -> False
+    TcTyConApp tyCon _ _ ->
+      tyConNamespace tyCon == ResolutionNamespaceType
+        && tyConName tyCon /= "Multiplicity"
+        && not (typeMentionsMeta kind)
+    _ -> False
 
 -- | Whether an open kind meta of this kind becomes a kind variable. A
 -- kind variable of kind 'Type' does, and so does a higher-kinded one, as
