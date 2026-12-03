@@ -300,7 +300,7 @@ currentKindContext :: TcM KindContext
 currentKindContext = do
   kinds <- getKinds
   kindEnv <- getKindLookup
-  pure (KindContext kinds kindEnv True)
+  pure (KindContext kinds kindEnv Nothing)
 
 -- | A given can expose a family equation inside a larger type.
 --
