@@ -56,10 +56,9 @@ import Aihc.Lir.Syntax
 import Aihc.Native.Move (orderMoves)
 import Aihc.Native.Object (Name (..), SectionRole (..))
 import Control.Applicative ((<|>))
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM, when)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
-import Control.Monad.Trans.State.Strict (StateT (..), evalStateT, execStateT, get, mapStateT, modify, modify', put, runState, runStateT)
+import Control.Monad.Trans.State.Strict (StateT (..), get, modify, modify', put, runState, runStateT)
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
 import Data.Int (Int64)
@@ -602,11 +601,17 @@ compileFunction backend signatures index function = StateT $ \state ->
   let (result, statements) = runState (compileFunctionTo backend (\statement -> modify' (statement :)) signatures index function state) []
    in fmap (reverse statements,) result
 
--- | Keep allocation state for one function and emit its instructions directly.
+-- | Select the instructions of one function, then give each statement to the
+-- output. The selection of the function ends before its first statement goes
+-- to the output, so an error gives no statement of the function.
 compileFunctionTo :: (Monad m, Ord register) => NativeBackend statement register error -> (statement -> m ()) -> Map Symbol Signature -> Int -> Function -> ObjectState -> m (Either error ObjectState)
 {-# INLINEABLE compileFunctionTo #-}
 compileFunctionTo backend output signatures index input state =
-  evalStateT (runExceptT (execStateT action state)) (IntMap.empty, Nothing)
+  case runStateT selection state of
+    Left err -> pure (Left err)
+    Right (chunks, next) -> do
+      mapM_ output (releaseStatements backend IntMap.empty Nothing (concat chunks))
+      pure (Right next)
   where
     forwarded = forwardCopies (lowerWideDivision (isJust (nbQuotRemWide backend)) input)
     -- The reads are counted once. A pass that removes a value of one read
@@ -619,47 +624,53 @@ compileFunctionTo backend output signatures index input state =
         else (lowered, Map.empty, forwardedReads)
     (function, fusions, removedByFusion) = selectFusions backend rotatedReads rotated
     functionReads = foldr MonoidMap.nullify rotatedReads removedByFusion
-    native :: (Monad n) => NativeM err value -> StateT ObjectState (ExceptT err n) value
-    native = mapStateT (ExceptT . pure)
-    emitStatement statement = do
-      (held, pending) <- get
-      let (keep, next) = slotStep held (nbAsCode backend statement)
-      -- Force the cache before the state pair can defer its updates.
-      next `seq` pure ()
-      if not keep
-        then put (next, pending)
-        else case pending of
-          Nothing -> put (next, Just statement)
-          Just previous -> case nbCombine backend previous statement of
-            Just combined -> put (next, Just combined)
-            Nothing -> lift (output previous) >> put (next, Just statement)
-    emitStatements = mapM_ (lift . lift . emitStatement)
-    action = do
-      (prepared, prefix) <- native (prepareFunction backend signatures index functionReads function)
+    -- The statements of the function, in order, in one list for each step.
+    selection = do
+      (prepared, prefix) <- prepareFunction backend signatures index functionReads function
       let ctx = prepared {ctxRotations = rotations, ctxFusions = fusions}
-      emitStatements prefix
-      let blocks = functionBlocks function
+          blocks = functionBlocks function
           -- The number of the first instruction of each block. The
           -- allocation numbers the instructions in the source order.
           firsts = scanl (+) 0 (map (length . blockInstructions) blocks)
           placed = layoutBlocks (zip blocks firsts)
           nonNull = nonNullCode function
-      forM_ (zip3 (True : repeat False) placed (map (Just . fst) (drop 1 placed) <> [Nothing])) $ \(entry, (block, first), next) -> do
+      blockChunks <- forM (zip3 (True : repeat False) placed (map (Just . fst) (drop 1 placed) <> [Nothing])) $ \(entry, (block, first), next) -> do
         let (instructions, fused) = fuseCompare backend ctx (blockInstructions block) (blockTerminator block)
             framed = hasBlockFrame ctx (blockLabel block)
-        emitStatements [nbLabel backend (ctxLabels ctx Map.! blockLabel block) | not entry]
-        when framed $ emitStatements (enterBlockFrame backend ctx entry block)
-        let lastNumber = first + length instructions - 1
+            lastNumber = first + length instructions - 1
             tailCtx = jumpArgumentInPlace ctx (blockInstructions block) instructions (blockTerminator block)
-        forM_ (zip [first ..] instructions) $ \(number, instruction) ->
+            terminatorCtx = tailCtx {ctxNonNullCode = Map.findWithDefault Set.empty (blockLabel block) nonNull}
+        selected <- forM (zip [first ..] instructions) $ \(number, instruction) ->
           let instructionCtx = if number == lastNumber then tailCtx else ctx
-           in native (coldCallSaves backend instructionCtx number <$> compileInstruction backend instructionCtx instruction) >>= emitStatements
-        when framed $ emitStatements (nbBlockFrameLeave backend (layoutSize (ctxLayout ctx)))
-        let terminatorCtx = tailCtx {ctxNonNullCode = Map.findWithDefault Set.empty (blockLabel block) nonNull}
-        native (compileTerminator backend terminatorCtx (blockLabel <$> next) fused (blockTerminator block)) >>= emitStatements
-      native (functionTrapTrampolines backend) >>= emitStatements
-      (_, pending) <- lift (lift get)
-      forM_ pending (lift . lift . lift . output)
+           in coldCallSaves backend instructionCtx number <$> compileInstruction backend instructionCtx instruction
+        terminator <- compileTerminator backend terminatorCtx (blockLabel <$> next) fused (blockTerminator block)
+        pure $
+          [nbLabel backend (ctxLabels ctx Map.! blockLabel block) | not entry]
+            : (if framed then enterBlockFrame backend ctx entry block else [])
+            : selected
+            <> [ if framed then nbBlockFrameLeave backend (layoutSize (ctxLayout ctx)) else [],
+                 terminator
+               ]
+      trampolines <- functionTrapTrampolines backend
+      pure (prefix : concat blockChunks <> [trampolines])
+
+-- | The statements that go to the output. A statement that only repeats a
+-- value that its register already holds goes away. A statement that the
+-- backend can combine with the statement before it becomes part of it.
+releaseStatements :: NativeBackend statement register error -> IntMap.IntMap Source -> Maybe statement -> [statement] -> [statement]
+releaseStatements backend = go
+  where
+    go _ pending [] = maybe [] pure pending
+    go held pending (statement : rest) =
+      let (keep, next) = slotStep held (nbAsCode backend statement)
+       in next `seq`
+            if not keep
+              then go next pending rest
+              else case pending of
+                Nothing -> go next (Just statement) rest
+                Just previous -> case nbCombine backend previous statement of
+                  Just combined -> go next (Just combined) rest
+                  Nothing -> previous : go next (Just statement) rest
 
 -- | Put the result of the last instruction of a block in the register of
 -- the block parameter that a jump gives it to, when nothing else reads the
