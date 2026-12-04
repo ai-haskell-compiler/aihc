@@ -477,7 +477,10 @@ graftIndexed index program =
     -- rewrite brings calls of them into the program. An example is the
     -- rule "map", which rewrites a call of 'map' to 'foldr' and 'mapFB'.
     -- These values can make more rules applicable, so the sets grow until
-    -- they do not change.
+    -- they do not change. Each of these values is also a head, also when
+    -- the interface offers no body for it. An example is a NOINLINE value
+    -- such as 'vBox' in brick: the rule "baseVbox" rewrites a call of
+    -- '<=>' to a call of 'vBox', and then the rule "vboxL" can fire.
     (wanted, heads, sources) = saturate Set.empty Set.empty IntSet.empty reached reached
     saturate values headSet numbers pendingHeads pendingValues =
       case pendingHeads of
@@ -485,12 +488,13 @@ graftIndexed index program =
           | Set.member name headSet -> saturate values headSet numbers rest pendingValues
           | otherwise ->
               let fired = Map.findWithDefault [] name (indexRules index)
+                  brought = concatMap (Set.toList . ruleNames) fired
                in saturate
                     values
                     (Set.insert name headSet)
                     (foldr (IntSet.insert . ruleSource) numbers fired)
-                    rest
-                    (foldr (\rule more -> Set.toList (ruleNames rule) <> more) pendingValues fired)
+                    (brought <> rest)
+                    (brought <> pendingValues)
         [] ->
           case pendingValues of
             [] -> (values, headSet, numbers)
