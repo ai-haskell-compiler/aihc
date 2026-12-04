@@ -2347,7 +2347,8 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestPackageId = packageIdText (packageId (moduleBuildPackage build)),
                       spliceRequestModule = sourceModuleName source,
                       spliceRequestStoreRoot = takeDirectory (locationStoreRoot locations),
-                      spliceRequestBuildRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName </> T.unpack (sourceModuleName source),
+                      spliceRequestBuildRoot = spliceRoot </> T.unpack (sourceModuleName source),
+                      spliceRequestPackageBuildRoot = spliceRoot </> "aihc-package",
                       spliceRequestPackageRoot = moduleBuildPackageRoot build,
                       spliceRequestDependencies = packageFileDependencies (packageFile file),
                       spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
@@ -2370,6 +2371,10 @@ moduleSpliceRequest shared build file source modu =
   where
     locations = sharedLocations shared
     ownName = packageName (moduleBuildPackage build)
+    -- A module name has no hyphen, so the directory of the splice package
+    -- is not the directory of a module, also on a file system that ignores
+    -- the case of letters.
+    spliceRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName
     packageFile other =
       PackageFile
         { packageFileExtensions = HackageCabal.fileInfoExtensions other,
@@ -4121,10 +4126,12 @@ runTypeUnit context runtimes runtime = do
             capiStubs <- evaluate (force [(name, renderCapiStub name (moduleCapiWrappers name checkedInterface)) | name <- unitNames])
             pure (Just (PendingBackend fcModules capiStubs))
       let unitSet = Set.fromList unitNames
-          -- A unit with warnings is not stamped, so the next build reports
-          -- them again.
+          -- A unit with warnings also gets a stamp. The install reports
+          -- only errors, so a unit without a stamp only compiles again
+          -- in each build. The splice package of a package compiles its
+          -- copies in each splice run, so this cost is large there.
           pendingStamp
-            | success && null diagnostics =
+            | success =
                 Just
                   PendingStamp
                     { pendingStampPath = stampPath,

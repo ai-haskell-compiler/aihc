@@ -157,6 +157,7 @@ tests =
                 testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
                 testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
                 testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
+                testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                 testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                 testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                 testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -2383,6 +2384,46 @@ test_installCapi getStore =
     assertBool "the wrapper still reads the macro" ("return DEMO_ANSWER;" `isInfixOf` rebuilt)
     settled <- install options
     assertEqual "the rebuilt module is reusable again" [] (installWrittenModules settled)
+
+-- | A module with a type warning, and no error, is complete. An install
+-- that finds the module with no change does not compile it again. The
+-- splice package of a package compiles its copied modules in each splice
+-- run, so a module that compiles again there costs much time.
+test_installReusesWarningModule :: IO SeedStore -> Assertion
+test_installReusesWarningModule getStore =
+  withSandbox getStore "aihc-install-warning-reuse" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False O0 False False False False False target Nothing defaultPlanOptions
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: Demo",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010"
+          ]
+      )
+    -- The UNPACK pragma has no effect on a field with a sum type. The
+    -- type checker gives a warning for it.
+    writeFile
+      (sourceDir </> "Demo.hs")
+      ( unlines
+          [ "module Demo where",
+            "data Choice = Left | Right",
+            "data Box = Box {-# UNPACK #-} !Choice"
+          ]
+      )
+    first <- install options
+    assertEqual "the first install compiles the module" ["Demo"] (installWrittenModules first)
+    second <- install options
+    assertEqual "the second install compiles nothing" [] (installWrittenModules second)
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read

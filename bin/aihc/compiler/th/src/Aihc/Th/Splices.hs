@@ -85,6 +85,11 @@ data SpliceRequest = SpliceRequest
     spliceRequestStoreRoot :: !FilePath,
     -- | A directory for the files of this module.
     spliceRequestBuildRoot :: !FilePath,
+    -- | A directory for the files of the splice package. All the modules
+    -- of the package with splices use the same directory. Thus, the build
+    -- of the splice package compiles a copied module again only when the
+    -- copy changes.
+    spliceRequestPackageBuildRoot :: !FilePath,
     -- | The directory of the Cabal file of the package. A splice can read
     -- the files in it, and a relative path in a splice starts at it, as
     -- with GHC.
@@ -506,11 +511,13 @@ quasiQuoteBody field quoter text =
         ("", name) -> mkName Nothing NameVarId name
         (qualifier, name) -> mkName (Just (T.dropEnd 1 qualifier)) NameVarId name
 
--- | The name of the splice package. Each module has its own package, so
--- the symbols of two splice modules in one image are different.
+-- | The name of the splice package. All the modules of a package use one
+-- splice package, so its copies of the modules of the package compile one
+-- time. An engine loads the splice module of only one module, so the
+-- symbols of two splice modules are not in one image.
 splicePackageName :: SpliceRequest -> Text
 splicePackageName request =
-  T.intercalate "-" ("aihc-splice" : map part [spliceRequestPackage request, spliceRequestModule request])
+  "aihc-splice-" <> part (spliceRequestPackage request)
   where
     -- A package name has letters, digits, and hyphens.
     part = T.map (\char -> if isAlphaNum char then toLower char else '-')
