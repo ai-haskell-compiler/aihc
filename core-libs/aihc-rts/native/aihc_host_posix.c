@@ -842,6 +842,12 @@ void aihc_host_sleep_ns(uint64_t duration) {
   }
 }
 
+/* GHC's rtsTimerSignal: the signal of the interval timer of the runtime.
+   System.Posix.Signals.reservedSignals holds it. aihc runs no interval timer,
+   but the result must be a valid signal, so the runtime gives the SIGVTALRM
+   that GHC gives. */
+int rtsTimerSignal(void) { return SIGVTALRM; }
+
 /* The action codes of GHC's rts/Signals.h. Aihc.Hackage.Headers writes the
    same values into the rts/Signals.h that package C code includes. */
 enum {
