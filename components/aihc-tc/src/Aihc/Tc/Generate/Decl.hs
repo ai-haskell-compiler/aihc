@@ -6361,7 +6361,8 @@ registerNewtypeConstructor origin newtypeDecl = do
       (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
       let paramInfos = writtenParamInfos <> [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
       registered <- mapM (registerDataCon (tciTyCon info) kindParams paramInfos) (newtypeDeclConstructor newtypeDecl)
-      aligned <- mapM (alignNewtypeConstructor implicitTyVars writtenTyVars) registered
+      let ForAll schemeKindVars _ _ = tciKindScheme info
+      aligned <- mapM (alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars) registered
       let constructor = fst <$> aligned
           tyVars = maybe writtenTyVars snd aligned
       constructors <- maybe (pure []) (checkedDataConInfos (tciTyCon info)) (newtypeDeclConstructor newtypeDecl)
@@ -6395,19 +6396,28 @@ registerNewtypeConstructor origin newtypeDecl = do
 -- relates the type and the field with one set of binders. The new scheme
 -- is the same scheme with other names.
 --
--- The first argument gives the parameters that only the inline kind gives.
+-- The first argument gives the variables of the kind scheme of the
+-- newtype. A kind argument of the constructor result is at the position
+-- of one of them. In @MkT :: forall r. Any \@(TYPE r) -> T \@r@ for
+-- @type T :: TYPE r@, only the kind argument gives the @r@ of the newtype.
+--
+-- The second argument gives the parameters that only the inline kind gives.
 -- They have no written name, so they take the names that the constructor
 -- writes. The result also gives all parameters of the newtype.
-alignNewtypeConstructor :: [TyVarId] -> [TyVarId] -> TcBindingResult -> TcM (TcBindingResult, [TyVarId])
-alignNewtypeConstructor implicitTyVars writtenTyVars result = do
+alignNewtypeConstructor :: [TyVarId] -> [TyVarId] -> [TyVarId] -> TcBindingResult -> TcM (TcBindingResult, [TyVarId])
+alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
   -- The renaming below does not enter a meta variable. A kind argument of
   -- a field, as the @k@ of @Sing \@k a@, can still be a solved meta
   -- variable. Thus the binder is zonked first.
   maybeBinder <- lookupTermKey (tbKey result) >>= traverse zonkBinder
+  -- The kind of a scheme variable can still be a solved meta variable.
+  zonkedSchemeKindVars <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) schemeKindVars
   case maybeBinder of
     Just (TcIdBinder (Scheme inferred specified predicates body) closedness)
       | (_, resultType) <- splitFunctionType body,
-        TcTyCon _ arguments <- resultType,
+        -- A bare constructor with kind arguments, as @T \@r@, is not a
+        -- 'TcTyCon'. Thus match the full application.
+        TcTyConApp _ kindArguments arguments <- resultType,
         Just constructorTyVars <- mapM asTyVar arguments,
         length constructorTyVars == length unnamedHeadTyVars -> do
           let headTyVars =
@@ -6419,6 +6429,7 @@ alignNewtypeConstructor implicitTyVars writtenTyVars result = do
               pairs =
                 zip constructorTyVars headTyVars
                   <> concat (zipWith matchKindVariables constructorKinds headKinds)
+                  <> kindArgumentPairs zonkedSchemeKindVars kindArguments
               renaming =
                 Map.fromList
                   [ (tvUnique constructorTyVar, headTyVar)
@@ -6449,6 +6460,13 @@ alignNewtypeConstructor implicitTyVars writtenTyVars result = do
         pure (TcIdBinder (Scheme inferred specified predicates' body') closedness)
       _ -> pure binder
     unnamedHeadTyVars = writtenTyVars <> implicitTyVars
+    -- The kind arguments of the result are in the order of the variables
+    -- of the kind scheme. A variable at the position of a scheme variable
+    -- is that variable.
+    kindArgumentPairs kindVars kindArguments
+      | length kindArguments == length kindVars =
+          concat (zipWith matchKindVariables kindArguments (map TcTyVar kindVars))
+      | otherwise = []
     asTyVar argument = case argument of
       TcTyVar tyVar -> Just tyVar
       _ -> Nothing
