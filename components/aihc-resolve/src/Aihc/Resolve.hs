@@ -1418,7 +1418,8 @@ resolveExpr expr =
       R.ETHTypedQuote <$> withExpressionQuote True (resolveExpr inner)
     -- The names of a declaration quote with only value bindings, type
     -- signatures, instances, standalone deriving declarations, data
-    -- declarations, and newtype declarations have the scope of the quote, as the names of an expression quote. The binders
+    -- declarations, newtype declarations, and data instances have the
+    -- scope of the quote, as the names of an expression quote. The binders
     -- of the quote are local to the quote, as the binders of a let. The
     -- change of the quote reads the resolutions. The body of a different
     -- declaration quote stays unresolved. But each splice in the body is an expression at the
@@ -1456,8 +1457,9 @@ resolveExpr expr =
       (`R.EStatic` inner') <$> exprSyntaxTermName "staticForm"
 
 -- | Whether the resolver resolves a declaration of a declaration quote:
--- a value binding, a type signature, an instance, or a standalone deriving
--- declaration.
+-- a value binding, a type signature, an instance, a standalone deriving
+-- declaration, a data declaration, a newtype declaration, or a data
+-- instance.
 resolvedQuoteDecl :: Decl -> Bool
 resolvedQuoteDecl decl =
   case snd (peelDeclSpan decl) of
@@ -1467,11 +1469,13 @@ resolvedQuoteDecl decl =
     DeclStandaloneDeriving {} -> True
     DeclData {} -> True
     DeclNewtype {} -> True
+    DeclDataFamilyInst {} -> True
     _ -> False
 
--- | The local binders of the data declarations and the newtype
--- declarations of a declaration quote: each type, each constructor, and
--- each record field. The declarations of the quote can use them.
+-- | The local binders of the data declarations, the newtype declarations,
+-- and the data instances of a declaration quote: each type, each
+-- constructor, and each record field. A data instance in an instance also
+-- gives local binders. The declarations of the quote can use them.
 allocateQuoteTypeBinders :: [Decl] -> ResolveM Scope
 allocateQuoteTypeBinders decls = do
   fieldScope <- currentScope
@@ -1481,7 +1485,15 @@ allocateQuoteTypeBinders decls = do
       case snd (peelDeclSpan decl) of
         inner@DeclData {} -> binders fieldScope scope inner
         inner@DeclNewtype {} -> binders fieldScope scope inner
+        inner@DeclDataFamilyInst {} -> binders fieldScope scope inner
+        DeclInstance instanceDecl ->
+          foldM (binders fieldScope) scope (concatMap itemDataInstances (instanceDeclItems instanceDecl))
         _ -> pure scope
+    itemDataInstances item =
+      case item of
+        InstanceItemAnn _ inner -> itemDataInstances inner
+        InstanceItemDataFamilyInst familyInst -> [DeclDataFamilyInst familyInst]
+        _ -> []
     binders fieldScope scope decl = do
       let declared = declExportedNames fieldScope decl
       scope' <- foldM (\acc name -> (\entity -> insertTerm (renderUnqualifiedName name) entity acc) <$> freshLocal) scope (declaredTerms declared)
