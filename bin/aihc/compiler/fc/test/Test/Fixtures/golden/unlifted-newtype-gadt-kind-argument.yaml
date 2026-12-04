@@ -1,0 +1,38 @@
+extensions:
+- DataKinds
+- GADTs
+- PolyKinds
+- StandaloneKindSignatures
+- TypeApplications
+- UnliftedNewtypes
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, StandaloneKindSignatures, TypeApplications, UnliftedNewtypes #-}
+  module Test where
+  import GHC.Types (Any, TYPE)
+  type T :: TYPE r
+  newtype T where
+    MkT :: forall r. Any @(TYPE r) -> T @r
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    2.tAny :: ∀(k : sType). k;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tT (r : tRuntimeRep) :: tTYPE r {}
+
+  axiom 1.$ax$T (r : tRuntimeRep) : tT r ~R tAny (tTYPE r)
+status: pass
+reason: A GADT newtype constructor that gives the representation variable of the newtype only as a kind argument of its result uses the variable of the newtype, so the axiom binds the variable of its field.
