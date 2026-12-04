@@ -1,0 +1,19 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Semigroup
+
+    data Split = M Int | Int :| Int
+
+    unsplit :: Split -> Int
+    unsplit (M a) = a
+    unsplit (a :| b) = getSum (Sum a <> Sum b)
+
+    result :: Bool
+    result = unsplit (2 :| 3) == 5
+expression: result
+output: |
+  True
+status: pass
+reason: GHC's Data.Semigroup does not export NonEmpty, thus a module that imports it can define its own (:|) constructor.

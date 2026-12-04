@@ -10,7 +10,6 @@ module Data.Semigroup
     mtimesDefault,
     cycle1,
     diff,
-    NonEmpty (..),
     Min (..),
     Max (..),
     First (..),
@@ -43,7 +42,6 @@ import Data.Semigroup.Internal
     stimesIdempotentMonoid,
     stimesMonoid,
   )
-import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import Prelude (Applicative (..), Bool (..), Bounded (..), Enum (..), Eq (..), Foldable (..), Functor (..), Integral, Monad (..), Monoid (..), Num, Ord (..), Ordering (..), Read, Show, Traversable (..), fmap, otherwise, (.))
 
 -- | Repeat a value @n@ times. A count of zero gives 'mempty'.
