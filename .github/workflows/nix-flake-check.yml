@@ -41,18 +41,18 @@ jobs:
       - name: Run flake checks
         run: nix flake check --max-jobs 4 --print-build-logs
 
-  # Build aihc with Cabal and run the checks that need the compiler that GHC
-  # builds. The GitHub cache keeps the Cabal store and the build directory, so
-  # Cabal and GHC compile only the modules that a change affects.
+  # Build aihc with Cabal. The GitHub cache keeps the Cabal store and the
+  # build directory, so Cabal and GHC compile only the modules that a change
+  # affects. The job gives the executables to the cabal-tests jobs.
   #
   # Only a push to main saves the cache. A pull request can restore the
   # entries of main, but its own entries are only visible to that pull
   # request. Thus, entries from pull requests would only use the 10 GiB of
-  # the repository. One entry is about 0.5 GB.
-  cabal-tests:
-    name: Cabal build and tests
+  # the repository. One entry is about 0.2 GB.
+  cabal-build:
+    name: Cabal build
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 60
     env:
       AIHC_CI_CACHE: /home/runner/aihc-ci
     steps:
@@ -82,14 +82,18 @@ jobs:
           restore-keys: |
             cabal-tests-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
 
-      - name: Build aihc and run the tests
-        if: github.event_name != 'push'
-        run: nix develop .#ci --command scripts/ci-cabal-tests.sh
-
-      # On main, only build. The tests already passed in the merge queue.
       - name: Build aihc
-        if: github.event_name == 'push'
-        run: nix develop .#ci --command scripts/ci-cabal-tests.sh --build-only
+        run: nix develop .#ci --command scripts/ci-cabal-tests.sh build "$RUNNER_TEMP/aihc-bundle"
+
+      # On main, the tests do not run. They already passed in the merge
+      # queue.
+      - name: Upload the executables
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: aihc-bundle
+          path: ${{ runner.temp }}/aihc-bundle
+          retention-days: 1
 
       - name: Save the Cabal build
         if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
@@ -99,3 +103,58 @@ jobs:
             ${{ env.AIHC_CI_CACHE }}/dist-newstyle
             ${{ env.AIHC_CI_CACHE }}/cabal/store
           key: ${{ steps.restore.outputs.cache-primary-key }}
+
+  # Run the checks that need the compiler that GHC builds, in parallel parts.
+  # See scripts/ci-cabal-tests.sh for the parts.
+  cabal-tests:
+    name: Cabal tests (${{ matrix.shard }})
+    if: github.event_name != 'push'
+    needs: cabal-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [cli-build, cli-engine, cli-install, compiler, grin, other]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      - name: Download the executables
+        uses: actions/download-artifact@v8
+        with:
+          name: aihc-bundle
+          path: ${{ runner.temp }}/aihc-bundle
+
+      # An artifact does not keep the file modes.
+      - name: Run the tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          chmod +x "$RUNNER_TEMP"/aihc-bundle/*
+          nix develop .#ci --command scripts/ci-cabal-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
+
+  # The one required check for the Cabal jobs. The names of the matrix jobs
+  # change when the shards change.
+  cabal-result:
+    name: Cabal build and tests
+    if: always() && github.event_name != 'push'
+    needs: [cabal-build, cabal-tests]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the results
+        env:
+          BUILD: ${{ needs.cabal-build.result }}
+          TESTS: ${{ needs.cabal-tests.result }}
+        run: |
+          echo "Build: $BUILD. Tests: $TESTS."
+          test "$BUILD" = success
+          test "$TESTS" = success
