@@ -241,15 +241,26 @@ workerWrapperProgram primPackage home scope program =
                   Nothing -> ((supply', report', split), [DeclVal declaration])
           _ -> ((supply, report, split), [decl])
       splitTopLevel supply declaration = do
-        guard (splitsTopLevel scope called declaration)
         guard (Set.notMember (valName declaration) excluded)
         signature <- Map.lookup (valName declaration) signatures
         let workerName = derivedTopName home (valName declaration) ("$w" <> nameText (valName declaration))
         guard (Set.notMember workerName taken)
-        case runState (splitValue (boxityOf (valName declaration)) types workerName (signatureDemands signature) declaration) supply of
-          (Just (wrapper, worker, unboxed, constructed), supply') ->
-            Just ((supply', WorkerWrapperReport 1 unboxed (if constructed then 1 else 0)), [DeclVal wrapper, DeclVal worker])
-          (Nothing, _) -> Nothing
+        if splitsTopLevel scope called declaration
+          then case runState (splitValue (boxityOf (valName declaration)) types workerName (signatureDemands signature) declaration) supply of
+            (Just (wrapper, worker, unboxed, constructed, _), supply') ->
+              Just ((supply', WorkerWrapperReport 1 unboxed (if constructed then 1 else 0)), [DeclVal wrapper, DeclVal worker])
+            (Nothing, _) -> Nothing
+          else do
+            -- The late run splits any other top-level function for its
+            -- result only. The first run sees the result of an action
+            -- only under the lambdas that eta expansion later moves to
+            -- the front, so it cannot return the fields of that result.
+            -- The parameters stay as they are: the first run decided them.
+            guard (lateResultSplit scope declaration)
+            case runState (splitValue (boxityOf (valName declaration)) types workerName (map (const Lazy) (signatureDemands signature)) declaration) supply of
+              (Just (wrapper, worker, 0, True, True), supply') ->
+                Just ((supply', WorkerWrapperReport 1 0 1), [DeclVal wrapper, DeclVal worker])
+              _ -> Nothing
       ((supply0, final, wrappers), splits) = List.mapAccumL step (maxLocalUnique program + 1, WorkerWrapperReport 0 0 0, Map.empty) decls
       -- A member of a recursive group calls each other member that split
       -- through a copy of its wrapper. The worker of a member already
@@ -556,6 +567,101 @@ splitsTopLevel scope called declaration =
     (SplitLateFunctions, InlineAlways _) -> Set.member (valName declaration) called
     _ -> False
 
+-- | Whether a parameter stays whole.
+isKept :: Parameter -> Bool
+isKept parameter =
+  case parameter of
+    Keep _ -> True
+    Absent _ -> True
+    Unbox {} -> False
+
+-- | Replace each call of a function in a tail of its body, with all its
+-- value arguments, by a call of its worker with the same arguments. The
+-- call can give its last arguments under casts. The tails of the join
+-- points are tails too. See 'splitFunction'.
+directTailCalls :: Name -> Name -> Int -> Set Int -> Set Name -> Expr -> Expr
+directTailCalls self workerName arity absent joins = go
+  where
+    go expr =
+      case expr of
+        ExCase scrutinee binder alternatives -> ExCase scrutinee binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
+        ExLet (Bind binder rhs) inner
+          | Set.member (binderName binder) joins -> ExLet (Bind binder (underLambdas rhs)) (go inner)
+        ExLet bind inner -> ExLet bind (go inner)
+        ExRec binds inner -> ExRec binds (go inner)
+        _
+          | (ExVar head', args) <- castedSpine expr,
+            head' == self,
+            length (rights args) == arity ->
+              List.foldl' (\function argument -> either (ExTyApp function) (ExApp function) argument) (ExVar workerName) (dropAbsent args)
+          | otherwise -> expr
+    -- The value arguments at absent positions go.
+    dropAbsent = dropFrom (0 :: Int)
+    dropFrom index args =
+      case args of
+        [] -> []
+        Left ty : rest -> Left ty : dropFrom index rest
+        Right argument : rest
+          | Set.member index absent -> dropFrom (index + 1) rest
+          | otherwise -> Right argument : dropFrom (index + 1) rest
+    underLambdas expr =
+      case expr of
+        ExLam binder body -> ExLam binder (underLambdas body)
+        _ -> go expr
+
+-- | The binder of a parameter.
+parameterBinder :: Parameter -> Binder
+parameterBinder parameter =
+  case parameter of
+    Keep binder -> binder
+    Unbox binder _ _ _ -> binder
+    Absent binder -> binder
+
+-- | The positions of the parameters that a body uses only as the same
+-- argument of its own calls in its tails, with all their value
+-- arguments. Such a call becomes a direct call of the worker without the
+-- argument (see 'directTailCalls'), so the worker does not need the
+-- parameter. The last parameter stays, so that the worker keeps the
+-- representation of its last arrow.
+--
+-- The @StateT@ action that replaces the state gets the old state only to
+-- give it to itself again when it skips a byte. Without the parameter,
+-- the caller does not build that state.
+absentParameters :: Name -> Set Name -> [Parameter] -> Expr -> Set Int
+absentParameters self joins parameters body =
+  Set.fromList
+    [ index
+    | (index, parameter) <- zip [0 ..] (take (length parameters - 1) parameters),
+      let name = binderName (parameterBinder parameter),
+      nameOccurrences name body == length [() | arguments <- calls, drop index arguments `startsWithVar` name]
+    ]
+  where
+    arity = length parameters
+    calls = [rights args | leaf <- leaves body, (ExVar head', args) <- [castedSpine leaf], head' == self, length (rights args) == arity]
+    startsWithVar arguments name =
+      case arguments of
+        ExVar var : _ -> var == name
+        _ -> False
+    leaves expr =
+      case expr of
+        ExCase _ _ alternatives -> concatMap (leaves . altRhs) (NE.toList alternatives)
+        ExLet (Bind binder rhs) inner
+          | Set.member (binderName binder) joins -> leaves (snd (valueLambdas rhs)) <> leaves inner
+        ExLet _ inner -> leaves inner
+        ExRec _ inner -> leaves inner
+        _ -> [expr]
+
+-- | Whether the late run splits a top-level function for its result
+-- only: a function that 'splitsTopLevel' does not split in the late run,
+-- and that has no @INLINE@ or @NOINLINE@ pragma.
+lateResultSplit :: SplitScope -> ValDecl -> Bool
+lateResultSplit scope declaration =
+  scope == SplitLateFunctions
+    && case valInline declaration of
+      InlineDefault -> True
+      InlineWhenUseful _ -> True
+      _ -> False
+
 -- | The values that the body of another value names.
 calledValues :: [Decl] -> Set Name
 calledValues decls =
@@ -571,6 +677,10 @@ data Parameter
     Keep !Binder
   | -- | The worker takes the fields of the one constructor of the type.
     Unbox !Binder !Name ![Type] ![(Type, Type)]
+  | -- | The worker does not take the parameter. The body uses it only as
+    -- the same argument of its own calls in its tails, which call the
+    -- worker directly. See 'absentParameters'.
+    Absent !Binder
 
 -- | A parameter and the fields that its worker receives.
 data Prepared = Prepared !Parameter ![Prepared]
@@ -578,20 +688,24 @@ data Prepared = Prepared !Parameter ![Prepared]
 preparedBinder :: Prepared -> Binder
 preparedBinder (Prepared (Keep binder) _) = binder
 preparedBinder (Prepared (Unbox binder _ _ _) _) = binder
+preparedBinder (Prepared (Absent binder) _) = binder
 
 preparedBinders :: Prepared -> [Binder]
 preparedBinders (Prepared (Keep binder) _) = [binder]
 preparedBinders (Prepared Unbox {} fields) = concatMap preparedBinders fields
+preparedBinders (Prepared Absent {} _) = []
 
 -- Preserve the external parameter shape for the shared type builder.
 preparedParameter :: Prepared -> (Parameter, [Binder])
 preparedParameter prepared@(Prepared parameter _) =
   case parameter of
     Keep _ -> (parameter, [])
+    Absent _ -> (parameter, [])
     Unbox binder con arguments _ ->
       (Unbox binder con arguments (fieldTypes prepared), preparedBinders prepared)
   where
     fieldTypes (Prepared Keep {} _) = []
+    fieldTypes (Prepared Absent {} _) = []
     fieldTypes (Prepared (Unbox _ _ _ types) children) = concat (zipWith childTypes types children)
     childTypes pair (Prepared Keep {} _) = [pair]
     childTypes _ child = fieldTypes child
@@ -614,7 +728,23 @@ data ResultProduct
 -- representation, and the one constructor of a product that the worker
 -- returns as fields, with its type arguments, field types and their
 -- representations.
-data Component = Component !Type !Type !(Maybe (Name, [Type], [(Type, Type)]))
+data Component = Component !Type !Type !(Maybe Shape)
+
+-- | A product that the worker returns as its fields: the constructor, its
+-- type arguments, and the fields.
+data Shape = Shape !Name ![Type] ![FieldShape]
+
+-- | A field of a product that the worker returns: its type, its
+-- representation, and the product that the worker returns as its fields
+-- in place of the field. See 'nestedFieldTails'.
+data FieldShape = FieldShape !Type !Type !(Maybe Shape)
+
+-- | The types and representations of the fields that the worker returns
+-- for a product, with the fields of each nested product in its place.
+shapeFields :: Shape -> [(Type, Type)]
+shapeFields (Shape _ _ fields) = concatMap field fields
+  where
+    field (FieldShape ty rep nested) = maybe [(ty, rep)] shapeFields nested
 
 -- | What a worker returns in place of a constructor.
 data Returned
@@ -629,7 +759,7 @@ type FreshM = State Int
 -- the worker takes as fields, and whether the worker returns the fields
 -- of its result. 'Nothing' when the value does not have the shape the
 -- split needs, a type is not known, or the worker would change nothing.
-splitValue :: Boxity -> TypeEnv -> Name -> [Demand] -> ValDecl -> FreshM (Maybe (ValDecl, ValDecl, Int, Bool))
+splitValue :: Boxity -> TypeEnv -> Name -> [Demand] -> ValDecl -> FreshM (Maybe (ValDecl, ValDecl, Int, Bool, Bool))
 splitValue takesApart types workerName demands declaration = do
   result <- splitFunction takesApart types (valName declaration) (valType declaration) workerName demands (valBody declaration)
   pure $ case result of
@@ -643,7 +773,7 @@ splitValue takesApart types workerName demands declaration = do
                 valBody = splitWorker split,
                 valInline = valInline declaration
               }
-       in Just (declaration {valBody = splitWrapper split, valInline = InlineAlways AlwaysActive}, worker, splitUnboxed split, splitConstructed split)
+       in Just (declaration {valBody = splitWrapper split, valInline = InlineAlways AlwaysActive}, worker, splitUnboxed split, splitConstructed split, splitNested split)
 
 -- | A function split in two.
 data Split = Split
@@ -654,7 +784,10 @@ data Split = Split
     -- | Parameters that the worker takes as fields.
     splitUnboxed :: !Int,
     -- | Whether the worker returns the fields of its result.
-    splitConstructed :: !Bool
+    splitConstructed :: !Bool,
+    -- | Whether the worker returns the fields of a product in a
+    -- component of an unboxed tuple result.
+    splitNested :: !Bool
   }
 
 -- | The wrapper and the worker of a function with a name, a declared type,
@@ -665,10 +798,23 @@ splitFunction :: Boxity -> TypeEnv -> Name -> Type -> Name -> [Demand] -> Expr -
 splitFunction takesApart types self declaredType workerName demands function =
   case plan of
     Nothing -> pure Nothing
-    Just (tyBinders, parameters, castLayers, arrows, result, resultProduct, inner) -> do
+    Just (tyBinders, planned, castLayers, arrows, result, resultProduct, inner) -> do
+      let joins = tailJoins inner
+          resultOnly = case resultProduct of
+            Just ResultNested {} -> all isKept planned
+            _ -> False
+          absent = if resultOnly then absentParameters self joins planned inner else Set.empty
+          parameters = [if Set.member index absent then Absent (parameterBinder parameter) else parameter | (index, parameter) <- zip [0 ..] planned]
       workerParameters <- zipWithM (workerParameter (List.foldl' extendBinder types tyBinders)) demands parameters
       wrapperBody <- wrapper tyBinders parameters castLayers result resultProduct
-      replaced <- replaceCalls self wrapperBody inner
+      -- When the worker takes each parameter whole and returns the fields
+      -- of a product in an unboxed tuple, a recursive call in a tail calls
+      -- the worker directly and gives its tuple back. A call through the
+      -- wrapper would build the product again and take it apart, and the
+      -- evaluations of its lifted strict fields would follow the call, so
+      -- that the call is no longer a tail call.
+      let direct = if resultOnly then directTailCalls self workerName (length parameters) absent joins inner else inner
+      replaced <- replaceCalls self wrapperBody direct
       let env = List.foldl' extendBinder types tyBinders
           (returnedType, arrows') = case resultProduct of
             Nothing -> (Just result, arrows)
@@ -680,7 +826,7 @@ splitFunction takesApart types self declaredType workerName demands function =
           let apart = foldr (takeStrictParameterApart env) inner' workerParameters
               rebox = foldr ExLet apart (concatMap (reboxBindings env) workerParameters)
               body = foldr ExTyLam (foldr ExLam rebox (concatMap preparedBinders workerParameters)) tyBinders
-           in pure (Just (Split wrapperBody ty body (length [() | Unbox {} <- parameters]) (isJust resultProduct)))
+           in pure (Just (Split wrapperBody ty body (length [() | Unbox {} <- parameters]) (isJust resultProduct) resultOnly))
   where
     primPackage = tePrimPackage types
     plan = do
@@ -743,12 +889,22 @@ splitFunction takesApart types self declaredType workerName demands function =
                       guard (withinStrictLimit env con fields)
                       guard (nestedTails env self unboxedNames joins tupleCon size position con fields inner)
                       fieldReps <- traverse (repOf env) fields
-                      pure (con, arguments, zip fields fieldReps)
+                      -- A lazy field of the product is returned as its
+                      -- fields too, when each tail builds it. See
+                      -- 'nestedFieldTails'.
+                      let nestedField index fieldType = do
+                            (fieldCon, fieldArguments, fieldFields) <- productConstructor env fieldType
+                            guard (not (null fieldFields))
+                            guard (withinStrictLimit env fieldCon fieldFields)
+                            guard (nestedFieldTails env self joins tupleCon size position con (length fields) index fieldCon fieldFields inner)
+                            fieldFieldReps <- traverse (repOf env) fieldFields
+                            pure (Shape fieldCon fieldArguments [FieldShape fieldFieldType rep Nothing | (fieldFieldType, rep) <- zip fieldFields fieldFieldReps])
+                      pure (Shape con arguments [FieldShape fieldType rep (nestedField index fieldType) | (index, fieldType, rep) <- zip3 [0 ..] fields fieldReps])
                   | (position, ty) <- zip [0 ..] componentTypes
                   ]
             guard (any isJust products)
             let components = zipWith3 Component componentTypes reps products
-                flat = concat [maybe [(ty, rep)] (\(_, _, fields) -> fields) shape | Component ty rep shape <- components]
+                flat = concat [maybe [(ty, rep)] shapeFields shape | Component ty rep shape <- components]
                 count = T.pack (show (length flat))
                 returnedCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortDataConstructor
                 returnedTyCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortTypeConstructor
@@ -816,10 +972,11 @@ splitFunction takesApart types self declaredType workerName demands function =
           _ -> go rest total (parameter : kept)
         width parameter = case parameter of
           Unbox _ _ _ fields -> length fields
-          Keep _ -> 1
+          _ -> 1
     -- Fields with a product demand receive their own worker parameters.
     workerParameter env demand parameter = case parameter of
       Keep _ -> pure (Prepared parameter [])
+      Absent _ -> pure (Prepared parameter [])
       Unbox binder parentCon _ fields -> do
         binders <- traverse (\(ty, _) -> (`Binder` ty) <$> fresh (nameText (binderName binder))) fields
         -- The fields of a constructor with a lifted strict field stay
@@ -861,10 +1018,23 @@ splitFunction takesApart types self declaredType workerName demands function =
            in foldr evaluateFirst apart (Set.toList (strictFieldUses env values apart))
     takeStrictParameterApart _ _ body = body
     evaluateFirst name inner = ExCase (ExVar name) Nothing (Alt AltDefault [] [] inner NE.:| [])
+    -- The binders that the wrapper takes for a field, the field built
+    -- again from them, and the binders of the lifted strict fields of
+    -- each nested product, which the wrapper evaluates first.
+    rebuildField env (FieldShape ty _ nested) =
+      case nested of
+        Nothing -> (\binder -> ([binder], ExVar (binderName binder), [])) . (`Binder` ty) <$> fresh "field"
+        Just (Shape con arguments fields) -> do
+          binders <- traverse (\(FieldShape fieldType _ _) -> (`Binder` fieldType) <$> fresh "field") fields
+          let strict = Map.findWithDefault [] con (teConStrictFields env)
+              evaluated = [binderName binder | (position, binder) <- zip [0 :: Int ..] binders, position `elem` strict, isLiftedType env (binderType binder)]
+          pure (binders, construct con arguments (map (ExVar . binderName) binders), evaluated)
     reboxBindings _ (Prepared (Keep _) _) = []
+    reboxBindings _ (Prepared (Absent _) _) = []
     reboxBindings env (Prepared (Unbox binder con arguments _) fields) =
       concatMap (reboxBindings env) fields <> [Bind binder (buildProduct env con arguments [(binderType field, ExVar (binderName field)) | field <- map preparedBinder fields])]
     unpackParameter _ _ (Prepared (Keep _) _) inner = inner
+    unpackParameter _ _ (Prepared (Absent _) _) inner = inner
     unpackParameter result named (Prepared (Unbox binder con _ _) fields) inner =
       caseFromList
         (ExVar (binderName binder))
@@ -923,6 +1093,10 @@ splitFunction takesApart types self declaredType workerName demands function =
       where
         go expr =
           case expr of
+            _
+              | (ExVar head', _) <- collectSpine expr,
+                head' == workerName ->
+                  pure expr
             ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
             ExCase scrutinee binder (NE.toList -> alternatives) -> caseFromList scrutinee binder returnedType <$> traverse (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
             ExLet bind body
@@ -944,24 +1118,29 @@ splitFunction takesApart types self declaredType workerName demands function =
         flatten values = do
           pieces <- zipWithM piece components values
           pure (foldr (\(wrap, _) inner -> wrap inner) (construct returnedCon returnedArguments (concatMap snd pieces)) pieces)
-        piece (Component _ _ shape) value =
-          case shape of
-            Nothing -> pure (id, [value])
-            Just (con, _, fields)
-              | (ExVar head', spine) <- collectSpine value,
-                head' == con,
-                length (rights spine) == length fields ->
-                  pure (id, rights spine)
-              | otherwise -> do
-                  binders <- traverse (\(ty, _) -> (`Binder` ty) <$> fresh "field") fields
-                  pure (\inner -> caseFromList value Nothing returnedType [Alt (AltData con) [] binders inner], map (ExVar . binderName) binders)
+        piece (Component _ _ shape) value = maybe (pure (id, [value])) (`takeShape` value) shape
+        -- The fields of a product: the arguments of the constructor, or
+        -- the binders of a case on the value. A nested product in a field
+        -- is taken apart in the same way.
+        takeShape (Shape con _ fields) value
+          | (ExVar head', spine) <- collectSpine value,
+            head' == con,
+            length (rights spine) == length fields =
+              takeFields fields (rights spine)
+          | otherwise = do
+              binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
+              (wrap, values) <- takeFields fields (map (ExVar . binderName) binders)
+              pure (\inner -> caseFromList value Nothing returnedType [Alt (AltData con) [] binders (wrap inner)], values)
+        takeFields fields values = do
+          results <- zipWithM (\(FieldShape _ _ nested) value -> maybe (pure (id, [value])) (`takeShape` value) nested) fields values
+          pure (foldr ((.) . fst) id results, concatMap snd results)
     -- The wrapper takes each unboxed parameter apart, calls the worker with
     -- the fields, and builds the result from what the worker returns. The
     -- parameters under a cast stay under it, with the cases inside them.
     wrapper tyBinders parameters castLayers result resultProduct = do
       let wrapperEnv = List.foldl' extendBinder types tyBinders
       unpacked <- zipWithM (workerParameter wrapperEnv) demands parameters
-      scrutinees <- traverse (\(Prepared parameter _) -> case parameter of Unbox binder _ _ _ -> Just . (`Binder` binderType binder) <$> fresh "wrapped"; Keep _ -> pure Nothing) unpacked
+      scrutinees <- traverse (\(Prepared parameter _) -> case parameter of Unbox binder _ _ _ -> Just . (`Binder` binderType binder) <$> fresh "wrapped"; _ -> pure Nothing) unpacked
       let call =
             List.foldl'
               ExApp
@@ -981,17 +1160,26 @@ splitFunction takesApart types self declaredType workerName demands function =
             _ -> pure call
         -- The wrapper builds each product of the tuple again from its
         -- fields, in a lazy component of the tuple that it returns.
+        --
+        -- A nested product is in a lazy field too. The wrapper evaluates
+        -- its lifted strict fields first, outside the tuple, and builds it
+        -- with the plain constructor. Each such field is a value already:
+        -- the worker returns it from a product that each tail built, and a
+        -- strict field holds an evaluated value. A nested product thus
+        -- costs no thunk.
         Just (ResultNested tupleCon tupleArguments components returnedCon _ _) -> do
           pieces <-
             traverse
               ( \(Component ty _ shape) -> case shape of
-                  Nothing -> (\binder -> ([binder], ExVar (binderName binder))) . (`Binder` ty) <$> fresh "component"
-                  Just (con, arguments, fields) -> do
-                    binders <- traverse (\(fieldType, _) -> (`Binder` fieldType) <$> fresh "field") fields
-                    pure (binders, buildProduct wrapperEnv con arguments [(binderType binder, ExVar (binderName binder)) | binder <- binders])
+                  Nothing -> (\binder -> ([binder], ExVar (binderName binder), [])) . (`Binder` ty) <$> fresh "component"
+                  Just (Shape con arguments fields) -> do
+                    parts <- traverse (rebuildField wrapperEnv) fields
+                    let (binders, values, evaluated) = unzip3 parts
+                    pure (concat binders, buildProduct wrapperEnv con arguments (zip [fieldType | FieldShape fieldType _ _ <- fields] values), concat evaluated)
               )
               components
-          pure (caseFromList call Nothing result [Alt (AltData returnedCon) [] (concatMap fst pieces) (construct tupleCon tupleArguments (map snd pieces))])
+          let (binders, values, evaluated) = unzip3 pieces
+          pure (caseFromList call Nothing result [Alt (AltData returnedCon) [] (concat binders) (foldr evaluateFirst (construct tupleCon tupleArguments values) (concat evaluated))])
       let cases = foldr (\(parameter, named) -> unpackParameter result named parameter) rebuilt (zip unpacked scrutinees)
           original = map preparedBinder unpacked
           layered = foldr (\(coercion, count) inside binders -> let (here, rest) = splitAt count binders in ExCast (foldr ExLam (inside rest) here) coercion) (const cases) castLayers
@@ -1149,7 +1337,8 @@ retypeResult count rep result ty =
 -- least one tail builds that constructor there. A tail can also be a call
 -- of the function itself, an absurd case, or a tuple whose component is
 -- an evaluated value. An unboxed parameter counts as the constructor,
--- because the worker builds it from its fields.
+-- because the worker builds it from its fields. A variable that a let
+-- binds to the constructor counts as the constructor.
 --
 -- The component of a tuple is lazy, but the worker returns the fields of
 -- the product, so it evaluates them. An unlifted field must therefore be
@@ -1158,40 +1347,21 @@ retypeResult count rep result ty =
 nestedTails :: TypeEnv -> Name -> Set Name -> Set Name -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
 nestedTails env self unboxed joins tupleCon size position con fields body = all acceptable leaves && any given leaves
   where
-    leaves = tails Set.empty body
-    tails evaluated expr =
-      case expr of
-        ExCase _ binder (NE.toList -> alternatives) -> concatMap (tails (foldr (Set.insert . binderName) evaluated binder) . altRhs) alternatives
-        ExLet (Bind binder rhs) inner
-          | Set.member (binderName binder) joins -> tails evaluated (snd (valueLambdas rhs)) <> tails evaluated inner
-        ExLet _ inner -> tails evaluated inner
-        ExRec _ inner -> tails evaluated inner
-        _ -> [(evaluated, expr)]
-    component leaf =
-      case collectSpine leaf of
-        (ExVar head', spine)
-          | head' == tupleCon,
-            values <- rights spine,
-            length values == size ->
-              Just (values !! position)
-        _ -> Nothing
+    leaves = tupleLeaves joins body
     -- A tail that gives the component, and is not a recursive call.
-    given (evaluated, leaf) =
-      case component leaf of
-        Just (ExVar name) -> Set.member name evaluated || Set.member name unboxed
-        _ -> constructed leaf
-    constructed leaf =
-      case component leaf of
-        Just (ExVar name) -> Set.member name unboxed
+    given (evaluated, lets, leaf) =
+      case tupleComponent tupleCon size position leaf of
+        Just (ExVar name) | Set.member name evaluated || Set.member name unboxed -> True
+        _ -> constructed lets leaf
+    constructed lets leaf =
+      case tupleComponent tupleCon size position leaf of
+        Just (ExVar name) | Set.member name unboxed -> True
         Just value
-          | (ExVar head', spine) <- collectSpine value,
-            head' == con,
-            values <- rights spine,
-            length values == length fields ->
+          | Just values <- constructorArguments lets con (length fields) value ->
               and (zipWith safeField fields values)
         _ -> False
     safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
-    acceptable (evaluated, leaf) =
+    acceptable (evaluated, lets, leaf) =
       case leaf of
         ExAbsurd {} -> True
         _
@@ -1199,9 +1369,95 @@ nestedTails env self unboxed joins tupleCon size position con fields body = all 
           -- applied to the state token.
           | (ExVar head', _) <- castedSpine leaf, head' == self -> True
           | (ExVar head', _) <- collectSpine leaf, Set.member head' joins -> True
-          | constructed leaf -> True
-          | Just (ExVar name) <- component leaf -> Set.member name evaluated
+          | constructed lets leaf -> True
+          | Just (ExVar name) <- tupleComponent tupleCon size position leaf -> Set.member name evaluated
           | otherwise -> False
+
+-- | Whether every tail of a body that returns an unboxed tuple builds the
+-- field at an index of the product in a component as the one constructor
+-- of another product. The worker can then return the fields of that
+-- product too, as 'nestedTails' describes for the component. A tail can
+-- also be a call of the function itself, an absurd case, or a call of a
+-- join point, whose own tails are tails of the body.
+--
+-- The field is lazy, so the worker must not evaluate anything for it that
+-- the tail left for later. Thus each tail must build the field, as a
+-- constructor application or a variable that a let binds to one. An
+-- evaluated component is not enough, because its field can be a thunk.
+-- An unlifted field of the inner product must be a value or a primitive
+-- call that is safe to run early.
+--
+-- The @StateT s (ST s')@ action of a parser returns @(# s', (a, s) #)@.
+-- Each tail builds the pair and the state, so the worker returns the
+-- fields of the state, and a loop that the caller runs over the state
+-- gets the state as a constructor.
+nestedFieldTails :: TypeEnv -> Name -> Set Name -> Name -> Int -> Int -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
+nestedFieldTails env self joins tupleCon size position con fieldCount index fieldCon fieldFields body = all acceptable (tupleLeaves joins body)
+  where
+    acceptable (_, lets, leaf) =
+      case leaf of
+        ExAbsurd {} -> True
+        _
+          | (ExVar head', _) <- castedSpine leaf, head' == self -> True
+          | (ExVar head', _) <- collectSpine leaf, Set.member head' joins -> True
+          | Just value <- tupleComponent tupleCon size position leaf,
+            Just values <- constructorArguments lets con fieldCount value,
+            field : _ <- drop index values,
+            Just inner <- constructorArguments lets fieldCon (length fieldFields) field ->
+              and (zipWith safeField fieldFields inner)
+          | otherwise -> False
+    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
+
+-- | The tails of a body that returns an unboxed tuple, each with the case
+-- binders and the lets in scope. The tails of a join point are tails of
+-- the body.
+tupleLeaves :: Set Name -> Expr -> [(Set Name, Map.Map Name Expr, Expr)]
+tupleLeaves joins = go Set.empty Map.empty
+  where
+    go evaluated lets expr =
+      case expr of
+        ExCase _ binder (NE.toList -> alternatives) -> concatMap (go (foldr (Set.insert . binderName) evaluated binder) lets . altRhs) alternatives
+        ExLet (Bind binder rhs) inner
+          | Set.member (binderName binder) joins -> go evaluated lets (snd (valueLambdas rhs)) <> go evaluated lets inner
+        ExLet (Bind binder rhs) inner -> go evaluated (Map.insert (binderName binder) rhs lets) inner
+        ExRec _ inner -> go evaluated lets inner
+        _ -> [(evaluated, lets, expr)]
+
+-- | The component at a position of a tail that is the tuple.
+tupleComponent :: Name -> Int -> Int -> Expr -> Maybe Expr
+tupleComponent tupleCon size position leaf =
+  case collectSpine leaf of
+    (ExVar head', spine)
+      | head' == tupleCon,
+        values <- rights spine,
+        length values == size ->
+          Just (values !! position)
+    _ -> Nothing
+
+-- | The value arguments of a value that is the constructor, directly or
+-- through variables that lets bind.
+constructorArguments :: Map.Map Name Expr -> Name -> Int -> Expr -> Maybe [Expr]
+constructorArguments lets con count value =
+  case collectSpine (resolveLet lets value) of
+    (ExVar head', spine)
+      | head' == con,
+        values <- rights spine,
+        length values == count ->
+          Just values
+    _ -> Nothing
+
+-- | A variable that a let binds, replaced with its right-hand side, again
+-- while the result is such a variable.
+resolveLet :: Map.Map Name Expr -> Expr -> Expr
+resolveLet lets = go (Map.size lets)
+  where
+    go budget value =
+      case value of
+        ExVar name
+          | budget > 0,
+            Just rhs <- Map.lookup name lets ->
+              go (budget - 1) rhs
+        _ -> value
 
 -- | The constructor and the type arguments of an unboxed tuple type.
 unboxedTupleType :: TypeEnv -> Type -> Maybe (Name, [Type])
@@ -1269,6 +1525,9 @@ workerType env tyBinders parameters arrows result = do
           case parameter of
             Keep binder -> Just (TyFun argumentRep resultRep (binderType binder) inner)
             Unbox _ _ _ fields -> fieldArrows fields resultRep inner
+            -- An absent parameter is never the last one, so the arrow
+            -- before it returns a function, as the arrow after it does.
+            Absent _ -> Just inner
     -- The last field arrow returns what the original arrow returned. An
     -- earlier field arrow returns a function, whose representation the
     -- type environment gives.

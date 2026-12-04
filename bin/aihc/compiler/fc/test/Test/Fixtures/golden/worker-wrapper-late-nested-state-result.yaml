@@ -1,0 +1,97 @@
+---
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (Bytes (..), State (..), refill) where
+
+  import GHC.Prim (Int#, State#, (-#))
+
+  data Bytes = End | Bytes Int#
+
+  data State = State Int# !Bytes
+
+  refill :: Int# -> State -> State# s -> (# State# s, ((), State) #)
+  refill n old s = case n of
+    0# ->
+      let state = State 7# End
+          result = ((), state)
+       in (# s, result #)
+    1# -> refill (n -# 1#) old s
+    _ -> (# s, ((), State n (Bytes n)) #)
+passes:
+- inline: shrink
+- simplify
+- worker-wrapper: late
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Tuple
+  scope 4 = "aihc-prim" GHC.Types
+
+  import prims
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [4.cLifted, 4.cUnlifted] 4.tLevity :: sType;
+    4.sLiftedRep :: tRuntimeRep;
+    constructors [4.cVecRep, 4.cTupleRep, 4.cSumRep, 4.cBoxedRep, 4.cIntRep, 4.cInt8Rep, 4.cInt16Rep, 4.cInt32Rep, 4.cInt64Rep, 4.cWordRep, 4.cWord8Rep, 4.cWord16Rep, 4.cWord32Rep, 4.cWord64Rep, 4.cAddrRep, 4.cFloatRep, 4.cDoubleRep] 4.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    4.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.c(,)] 3.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
+    constructors [4.cTuple2#] 4.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    constructors [4.cTuple4#] 4.tTuple4# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (r3 : tRuntimeRep) (r4 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2) (a3 : tTYPE r3) (a4 : tTYPE r4). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c: tRuntimeRep r3 (c: tRuntimeRep r4 (c[] tRuntimeRep))))));
+    4.sType :: sType;
+    constructors [3.c()] 3.tUnit :: sType;
+    constructors [4.c[], 4.c:] 4.t[] :: ∀(a : sType). sType;
+    3.c() :: tUnit;
+    3.c(,) :: ∀(a1 : sType) (a2 : sType). a1 → a2 → tTuple2 a1 a2;
+    4.c: :: ∀(a : sType). a → t[] a → t[] a;
+    4.cBoxedRep :: tLevity → tRuntimeRep;
+    4.cIntRep :: tRuntimeRep;
+    4.cLifted :: tLevity;
+    unboxed-tuple 4.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    unboxed-tuple 4.cTuple4# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (r3 : tRuntimeRep) (r4 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2) (a3 : tTYPE r3) (a4 : tTYPE r4). FUN @r1 @sLiftedRep a1 (FUN @r2 @sLiftedRep a2 (FUN @r3 @sLiftedRep a3 (FUN @r4 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c: tRuntimeRep r3 (c: tRuntimeRep r4 (c[] tRuntimeRep)))))) a4 (tTuple4# r1 r2 r3 r4 a1 a2 a3 a4))));
+    4.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    4.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    4.sLiftedRep = cBoxedRep cLifted;
+    4.sType = tTYPE sLiftedRep
+
+  pub type 1.tBytes :: sType {
+    pub 1.cEnd :: tBytes;
+    pub 1.cBytes :: FUN @cIntRep @sLiftedRep tInt# tBytes
+  }
+
+  pub type 1.tState :: sType {
+    pub strict [1] 1.cState :: FUN @cIntRep @sLiftedRep tInt# (tBytes → tState)
+  }
+
+  pub val 1.v$WState :: FUN @cIntRep @sLiftedRep tInt# (tBytes → tState)
+    = λ(_field : tInt#) (_strict_field : tBytes).
+      let! _ = _strict_field;
+      cState _field _strict_field
+
+  pub val 1.vrefill inline :: ∀(s : sType). FUN @cIntRep @sLiftedRep tInt# (tState → FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# s) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# s) (tTuple2 tUnit tState)))
+    = Λ(s : sType). λ(x : tInt#) (unused y : tState) (z : tState# s).
+      let! cTuple4# (component : tState# s) (field : tUnit) (field{1} : tInt#) (field{2} : tBytes) = v$wrefill @s x z;
+      let! _ = field{2};
+      cTuple2# @(cTupleRep (c[] tRuntimeRep)) @(cBoxedRep cLifted) @(tState# s) @(tTuple2 tUnit tState) component (c(,) @tUnit @tState field (cState field{1} field{2}))
+
+  val 1.v$wrefill :: ∀(s : sType). FUN @cIntRep @(cBoxedRep cLifted) tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))))) (tState# s) (tTuple4# (cTupleRep (c[] tRuntimeRep)) sLiftedRep cIntRep sLiftedRep (tState# s) tUnit tInt# tBytes))
+    = Λ(s : sType). λ(x : tInt#) (z : tState# s).
+      case x of {
+        0#cIntRep →
+          cTuple4# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @cIntRep @sLiftedRep @(tState# s) @tUnit @tInt# @tBytes z c() lit (7#cIntRep) :: tInt# cEnd;
+        1#cIntRep →
+          v$wrefill @s (prim -# x lit (1#cIntRep) :: tInt#) z;
+        _ →
+          cTuple4# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @cIntRep @sLiftedRep @(tState# s) @tUnit @tInt# @tBytes z c() x (cBytes x)
+      }
+status: pass
+lint: pass
+reason: Each tail builds the pair and the state in it, or calls the function again. The worker must return the fields of the state, must not take the old state, and must call itself directly in its tail.
