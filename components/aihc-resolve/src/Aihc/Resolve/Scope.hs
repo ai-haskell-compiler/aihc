@@ -33,6 +33,7 @@ module Aihc.Resolve.Scope
     moduleScope,
     moduleKey,
     matchingModuleScopes,
+    matchingModuleEntries,
     ImportMatch (..),
     importMatches,
     lookupImport,

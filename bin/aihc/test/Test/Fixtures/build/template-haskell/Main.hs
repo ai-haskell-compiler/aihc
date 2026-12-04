@@ -18,6 +18,7 @@ import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
+import Hidden (hiddenValue)
 import Lower (Fam (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
@@ -511,6 +512,12 @@ main = do
   -- runs in a splice package with a copy of "Helper", so the name in the
   -- result of the inner splice must resolve to that copy.
   print ($($(varE 'sixtySix)) :: Int)
+  -- A splice in the body of a splice sees the instances of the modules of
+  -- the package that the module imports, as in GHC. No splice body names
+  -- a name of "Hidden", but the inner splice finds the instance of
+  -- "Hidden".
+  print hiddenValue
+  print ($(lift ($(do instances <- reifyInstances ''Show [VarT (mkName "a")]; lift [nameBase name | InstanceD _ _ (AppT _ (ConT name)) _ <- instances, nameBase name == "Hidden"]) :: [String])) :: [String])
   -- A quote with the forms of 'newForms'.
   print (map $(newForms) [1, 3, 20, 200])
   putStrLn (describe (Weight 1))
