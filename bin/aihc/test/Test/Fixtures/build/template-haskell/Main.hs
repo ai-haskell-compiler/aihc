@@ -538,6 +538,10 @@ main = do
                      ForallC [_] [] (GadtC [name] [] result) -> "forall " <> nameBase name <> " " <> index result
                      _ -> "other"
                lift (unwords (map form constructors)))
+  -- A local binder from newName captures a use from mkName with the same
+  -- occurrence name, as in GHC. The package persistent copies record
+  -- fields in this way. Without the capture, the use names Prelude.fst.
+  print ($(do v <- newName "fst"; lamE [varP v] (varE (mkName "fst"))) (5 :: Int))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
