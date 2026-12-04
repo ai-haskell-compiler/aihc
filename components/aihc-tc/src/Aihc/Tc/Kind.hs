@@ -26,6 +26,7 @@ module Aihc.Tc.Kind
     sigToScheme,
     patSynSigToScheme,
     hasWildcardType,
+    hasExtraConstraintsWildcard,
     flattenSurfaceContext,
     splitSigma,
     explicitForallNames,
@@ -147,7 +148,10 @@ signatureScheme floatResult ty = do
           ]
           <> implicitEnv
   checkedBody <- checkRuntimeType tvEnv body
-  preds <- surfaceContextToPreds tvEnv context
+  -- The extra-constraints wildcard of a partial signature, as in @_ =>
+  -- a@, names no predicate. The binding is inferred, and the inference
+  -- gives the predicates that the wildcard stands for.
+  preds <- surfaceContextToPreds tvEnv (filter (not . isWildcardItem) (flattenSurfaceContext context))
   let (floatedTvs, floatedPreds, tcTy)
         | floatResult = floatResultQuantifiers checkedBody
         | otherwise = ([], [], checkedBody)
@@ -207,6 +211,23 @@ hasWildcardType ty =
     TForall _ inner -> hasWildcardType inner
     TTuple _ _ _ args -> any hasWildcardType args
     TList _ _ args -> any hasWildcardType args
+    _ -> False
+
+-- | Whether the outer context of a partial signature has the wildcard
+-- @_@ as an item, as in @(Show a, _) => a -> String@. GHC calls this item
+-- the extra-constraints wildcard. It stands for the constraints that the
+-- binding needs and that the signature does not write.
+hasExtraConstraintsWildcard :: Type -> Bool
+hasExtraConstraintsWildcard ty =
+  let (_, context, _) = splitSigma ty
+   in any isWildcardItem (flattenSurfaceContext context)
+
+isWildcardItem :: Type -> Bool
+isWildcardItem ty =
+  case ty of
+    TWildcard -> True
+    TAnn _ inner -> isWildcardItem inner
+    TParen inner -> isWildcardItem inner
     _ -> False
 
 -- | The names of the variables of the explicit outer @forall@ of a

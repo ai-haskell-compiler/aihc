@@ -26,8 +26,8 @@ import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmen
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (patternSkolemSubstitution, solvePatternBranch)
-import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
-import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
+import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
+import Aihc.Tc.Kind (closedDataKind, deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
 import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
@@ -83,7 +83,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (defaultTypeSchemeKinds, zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, forM, forM_, unless, void, when)
+import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, (<=<))
 import Data.Either (isRight)
 import Data.Graph qualified as Graph
 import Data.List (mapAccumL, partition)
@@ -372,10 +372,20 @@ inferLocalDeclGroup :: InferExpr -> Set.Set Entity -> [Decl] -> TcM (a, TcType, 
 inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
   let groups = groupValueDecls decls
   binders <- distinctLocalBinders (concatMap groupBinders groups)
-  rawSigs <- collectRawSigs decls
+  allRawSigs <- collectRawSigs decls
+  -- A signature with the extra-constraints wildcard, as in @x :: _ => a@,
+  -- only gives the shape of the type of its binder. The binder is then
+  -- inferred like a binder without a signature, as in GHC. Its
+  -- placeholder is the signature with fresh meta-variables, and the
+  -- predicates of the signature are wanted.
+  let (shapeSigs, rawSigs) = Map.partition hasExtraConstraintsWildcard allRawSigs
   sigs <- traverse localSigToScheme rawSigs
+  shapes <- traverse (instantiate <=< sigToScheme) shapeSigs
+  shapeCts <- forM (concatMap snd (Map.elems shapes)) $ \predicate -> do
+    evidence <- freshEvVar
+    pure (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing)
   let scopedSigs = Map.intersectionWith (\rawSig (ForAll tyVars _ _) -> scopedSigTyVars (explicitForallNames rawSig) tyVars) rawSigs sigs
-  placeholders <- traverse (placeholderFor sigs) binders
+  placeholders <- traverse (placeholderFor sigs (Map.map fst shapes)) binders
   let placeholderMap = Map.fromList [(key, ty) | (_, key, ty) <- placeholders]
   binderSet <- Set.fromList <$> traverse resolvedLocalTermKey binders
   shouldGen <- shouldGeneralizeLocal binderSet decls
@@ -422,7 +432,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
     givenBranchesBeforeGroup <- givenBranchCount
     groupInferences <- withLocalBodyExpected Nothing (withLocalUsesFirst False (mapM (inferLocalGroup inferExpr sigs scopedSigs placeholderMap) groups))
     let groupResults = [(group, cts) | (group, cts, _) <- groupInferences]
-        bindingCts = concatMap snd groupResults
+        bindingCts = shapeCts <> concatMap snd groupResults
         -- A binder that a pattern binds to a polymorphic field keeps the
         -- field type, as a binder with a signature keeps its signature.
         patternSchemes = Map.unions [schemes | (_, _, schemes) <- groupInferences]
@@ -430,7 +440,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
     if shouldGen
       then do
         solveResult <- solveConstraints bindingCts
-        residuals <- partitionLocalResiduals binderSet placeholderMap groups binders solveResult
+        residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
         -- The group is one strongly connected component. Each binding of
         -- it can use the others, so each binder quantifies the type
         -- variables of the whole group. The binders of one pattern binding
@@ -704,10 +714,13 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
           pure ((more', result), resultTy, cts)
       pure (GuardLet decls' : more', result, cts)
 
-placeholderFor :: Map Entity TypeScheme -> UnqualifiedName -> TcM (UnqualifiedName, Entity, TcType)
-placeholderFor sigs name = do
+placeholderFor :: Map Entity TypeScheme -> Map Entity TcType -> UnqualifiedName -> TcM (UnqualifiedName, Entity, TcType)
+placeholderFor sigs shapes name = do
   key <- resolvedLocalTermKey name
-  ty <- maybe freshMetaTv (pure . typeSchemeBody) (Map.lookup key sigs)
+  ty <- case (Map.lookup key sigs, Map.lookup key shapes) of
+    (Just scheme, _) -> pure (typeSchemeBody scheme)
+    (Nothing, Just shape) -> pure shape
+    (Nothing, Nothing) -> freshMetaTv
   pure (name, key, ty)
 
 withLocalPlaceholders :: Map Entity TypeScheme -> [(UnqualifiedName, Entity, TcType)] -> TcM a -> TcM a
@@ -781,8 +794,8 @@ data LocalResiduals = LocalResiduals
 -- restriction keeps the constrained type variables of a pattern binding or
 -- a zero-argument binding monomorphic, and its other type variables still
 -- generalize. All other constraints go to the enclosing scope.
-partitionLocalResiduals :: Set.Set Entity -> Map Entity TcType -> [DeclGroup] -> [UnqualifiedName] -> SolveResult -> TcM LocalResiduals
-partitionLocalResiduals binderSet placeholders groups binders solveResult = do
+partitionLocalResiduals :: Set.Set Entity -> Set.Set Entity -> Map Entity TcType -> [DeclGroup] -> [UnqualifiedName] -> SolveResult -> TcM LocalResiduals
+partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveResult = do
   isFamily <- isTypeFamilyTyCon
   solvedResiduals <- mapM zonkCtPred (srResidual solveResult <> inertDicts (srInerts solveResult))
   -- A stuck equality that the group cannot abstract over can have a part
@@ -790,7 +803,9 @@ partitionLocalResiduals binderSet placeholders groups binders solveResult = do
   -- monomorphic (see 'splitStuckEquality').
   residualCts <- mapM zonkCtPred . concat =<< mapM (splitUnabstractable isFamily) solvedResiduals
   envMetaVars <- environmentMetaVars binderSet
-  restrictedBinders' <- restrictedBinderKeys groups
+  -- The monomorphism restriction does not apply to a binder with the
+  -- extra-constraints wildcard in its signature, as in GHC.
+  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
   typeBinderInfos <- traverse (binderMetaInfo placeholders) binders
   -- Haskell 2010 rule 1 restricts a whole declaration group: when one
   -- binding of the group is a pattern binding or a binding without
