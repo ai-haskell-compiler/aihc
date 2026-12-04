@@ -238,7 +238,8 @@ data SolverConfig = SolverConfig
     -- @aihc-base@. A dependency on the left is a dependency on the right.
     configAliases :: !(Map PackageName PackageName),
     -- | Packages, after aliasing, whose dependents can use each version.
-    -- The solver ignores the version ranges of the dependencies on them.
+    -- When no plan obeys the version ranges of the dependencies on them,
+    -- the solver ignores those ranges.
     configUnbounded :: !(Set PackageName),
     configConstraints :: ![Constraint],
     configPreferences :: !(Map PackageName Preference),
@@ -690,11 +691,29 @@ data St = St
 type Solve m = StateT St m
 
 -- | Solve the roots and goals of the configuration.
+--
+-- When the configuration ignores the ranges on some packages, the solver
+-- first obeys those ranges. It ignores them only when that solve fails.
+-- A range on @base@ is frequently the only range that excludes a very old
+-- release. If the solver ignores the range, it can find a plan with such a
+-- release, for example @aeson-0.8.0.2@ next to @time-1.16@, although a
+-- plan exists that obeys each range.
 solve :: (Monad m) => SolverInputs m -> SolverConfig -> m (Either SolveFailure Solution)
-solve inputs config = do
+solve inputs config
+  | Set.null (configUnbounded config) = solveGrowing inputs config
+  | otherwise = do
+      bounded <- solveGrowing inputs config {configUnbounded = Set.empty}
+      case bounded of
+        Right solution -> pure (Right solution)
+        Left _ -> solveGrowing inputs config
+
+-- | Solve, and solve again while the solution uses more sub-libraries than
+-- the configuration gives.
+solveGrowing :: (Monad m) => SolverInputs m -> SolverConfig -> m (Either SolveFailure Solution)
+solveGrowing inputs config = do
   result <- solveOnce inputs config
   case result of
-    Right solution | Just grown <- withUsedSubLibraries config solution -> solve inputs grown
+    Right solution | Just grown <- withUsedSubLibraries config solution -> solveGrowing inputs grown
     _ -> pure result
 
 -- | Solve with the sub-libraries that the configuration gives.

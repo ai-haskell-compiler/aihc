@@ -60,6 +60,7 @@ main =
       testCase "turns off an automatic flag that needs a missing pkg-config module" test_pkgConfigFlag,
       testCase "rejects a version whose library is not buildable on the target" test_rejectsUnbuildableLibrary,
       testCase "ignores the version range of a ghc-prim dependency" test_ignoresGhcPrimRange,
+      testCase "obeys the core library ranges when a plan obeys them" test_obeysUnboundedRangesFirst,
       testCase "backtracks to an older version when the newest conflicts" test_backtracksOnVersionConflict,
       testCase "backjumps past choices a failure does not blame" test_backjumpsPastIrrelevantChoices,
       testCase "learns a conflict once under a chain of dependents" test_learnsConflictUnderDependentChain,
@@ -421,6 +422,28 @@ test_ignoresGhcPrimRange = do
       config = (configFor ["root"]) {configAliases = Map.fromList [(mkPackageName "base", mkPackageName "aihc-base"), (mkPackageName "ghc-prim", mkPackageName "aihc-prim")]}
   solution <- expectSolution (solveWith packages config)
   assertEqual "chosen versions" [("aihc-base", "4.21.2.0"), ("aihc-prim", "0.13.0"), ("root", "0.1")] (chosen solution)
+
+-- The wai-extra case: the newest json needs clock below 2, and only an
+-- old json that needs base below 4.9 accepts clock 2. clock has fewer
+-- versions than json, so the solver decides clock first. When the solver
+-- ignores the base ranges, it takes clock 2 and then the old json,
+-- although the newest json with clock 1 obeys each range.
+test_obeysUnboundedRangesFirst :: Assertion
+test_obeysUnboundedRangesFirst = do
+  let json versionText library = ("json", versionText, False, hackage, cabalFile "json" versionText [] library)
+      packages =
+        universe
+          [ baseEntry,
+            ("root", "0.1", False, local, cabalFile "root" "0.1" [] ["build-depends: base, json, clock"]),
+            ("clock", "1.0", False, hackage, cabalFile "clock" "1.0" [] ["build-depends: base"]),
+            ("clock", "2.0", False, hackage, cabalFile "clock" "2.0" [] ["build-depends: base"]),
+            json "0.8" ["build-depends: base >=4.5 && <4.9, clock >=1"],
+            json "0.9" ["build-depends: base >=4.5 && <4.9, clock >=1"],
+            json "2.3" ["build-depends: base >=4.12 && <5, clock <2"]
+          ]
+      config = (configFor ["root"]) {configUnbounded = Set.singleton (mkPackageName "aihc-base")}
+  solution <- expectSolution (solveWith packages config)
+  assertEqual "chosen versions" [("aihc-base", "4.21.2.0"), ("clock", "1.0"), ("json", "2.3"), ("root", "0.1")] (chosen solution)
 
 -- The process case: the root's automatic os-string flag defaults to off,
 -- its default branch pins filepath below 1.5, and directory needs 1.5 or
