@@ -443,11 +443,15 @@ convertKindedApplication env extra tyCon kindArguments arguments =
 -- coercion @app-co (refl (ClientMessageHandler IO)) co@ for
 -- @newtype ClientMessageHandler f (t :: MessageKind) (m :: Method
 -- ClientToServer t)@ gives @t@ by @co@, so the function does not give it.
+--
+-- The function can also be a chain of type applications on the
+-- constructor, as the application of @ClientMessageHandler \@t@ to @IO@.
+-- The spine gives its visible arguments, as in 'convertTypeWithExpectedKind'.
 convertApplicationFunction :: ConvertEnv -> Maybe TcType -> TcType -> Either String Type
 convertApplicationFunction env expectedKind ty =
-  case ty of
-    TcTyConApp tyCon kindArguments@(_ : _) arguments
-      | Just converted <- convertKindedApplication env 1 tyCon kindArguments arguments -> converted
+  case appSpine ty [] of
+    (TcTyConApp tyCon kindArguments@(_ : _) arguments, spine)
+      | Just converted <- convertKindedApplication env 1 tyCon kindArguments (arguments <> spine) -> converted
     _ -> convertNestedTypeWithExpectedKind env expectedKind ty
 
 -- | The head of a chain of type applications and its arguments.
