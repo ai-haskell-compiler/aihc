@@ -163,8 +163,12 @@ solveRewrittenByGivens givens ct = case ctPred ct of
     -- TMessage \@t m@ names the family application of the last given only
     -- after the first two rewrites. Thus the rewrites repeat until the
     -- type stays the same. The number of rounds has a limit, so a cycle
-    -- of givens cannot stop the rewrite from ending.
-    let rewrite = rewriteRounds (length substitution) substitution
+    -- of givens cannot stop the rewrite from ending. A rewrite whose
+    -- result contains its source, as @ys ~ (Head ys ': Tail ys)@, applies
+    -- again in each round and makes the type larger. Thus only the first
+    -- round uses it.
+    let repeatable = filter (\(source, result) -> not (containsType source result)) substitution
+        rewrite = rewriteRounds (length repeatable) repeatable . applyGivenSubst substitution
         rewrittenLeft = rewrite left'
         rewrittenRight = rewrite right'
     if null substitution || (sameType rewrittenLeft left' && sameType rewrittenRight right')
@@ -188,6 +192,20 @@ rewriteRounds rounds substitution ty
   | otherwise = rewriteRounds (rounds - 1) substitution rewritten
   where
     rewritten = applyGivenSubst substitution ty
+
+-- | True when the type is the second type or a part of it.
+containsType :: TcType -> TcType -> Bool
+containsType part = go
+  where
+    go ty
+      | ty == part = True
+      | otherwise = case ty of
+          TcTyConApp _ kindArgs args -> any go kindArgs || any go args
+          TcFunTy a b -> go a || go b
+          TcAppTy f a -> go f || go a
+          TcForAllTy _ body -> go body
+          TcQualTy _ body -> go body
+          _ -> False
 
 -- | The rewrites that the given equalities allow, each from a type to the
 -- type that replaces it.
