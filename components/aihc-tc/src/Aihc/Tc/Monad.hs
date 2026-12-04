@@ -119,6 +119,10 @@ module Aihc.Tc.Monad
     useFunDepFuel,
     resetFunDepFuel,
     lookupSolvedDict,
+    lookupRecursiveGroup,
+    getRecursiveGroup,
+    setRecursiveGroup,
+    addRecursiveGroupBinding,
     lookupGivenReductions,
     lookupHeadReduction,
     recordHeadReduction,
@@ -586,6 +590,12 @@ data TcState = TcState
     -- givens and their predicate. Each key has no meta variables. See
     -- 'lookupSolvedDict'.
     tcsSolvedDicts :: !(Map ([Pred], Pred) EvTerm),
+    -- | The group of recursive dictionaries of the instance that the
+    -- dictionary solver builds, by the givens and the predicate of each
+    -- wanted. Each value has the predicate that names the binding, the
+    -- dictionary type, and the dictionary. 'Nothing' when no group is
+    -- open. See 'lookupRecursiveGroup'.
+    tcsRecursiveGroup :: !(Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm))),
     -- | The family reductions that the congruence solver found for the
     -- subterms of the givens, by the given equalities and the subterm.
     -- No key has meta variables. See 'lookupGivenReductions'.
@@ -721,6 +731,7 @@ initTcState =
       tcsFunDepFuel = funDepFuel,
       tcsReductionOverflow = [],
       tcsSolvedDicts = Map.empty,
+      tcsRecursiveGroup = Nothing,
       tcsGivenReductions = Map.empty,
       tcsHeadReductions = Map.empty,
       tcsFailedDicts = Set.empty,
@@ -898,6 +909,28 @@ recordFailedDict givens predicate =
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
 clearFailedDicts = lift $ modify' (\s -> if Set.null (tcsFailedDicts s) then s else s {tcsFailedDicts = Set.empty})
+
+-- | The predicate of the binding for a class wanted in the open group of
+-- recursive dictionaries. A cycle of instances can need one wanted at many
+-- places. Each place names the one binding, so that the dictionary is not
+-- built again at each place. The group is part of the state. Thus, a failed
+-- candidate that restores the state also removes the bindings that it added.
+lookupRecursiveGroup :: [Pred] -> Pred -> TcM (Maybe Pred)
+lookupRecursiveGroup givens predicate =
+  lift $ gets (\s -> (\(binding, _, _) -> binding) <$> (Map.lookup (givens, predicate) =<< tcsRecursiveGroup s))
+
+-- | The open group of recursive dictionaries.
+getRecursiveGroup :: TcM (Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm)))
+getRecursiveGroup = lift (gets tcsRecursiveGroup)
+
+-- | Replace the open group of recursive dictionaries.
+setRecursiveGroup :: Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm)) -> TcM ()
+setRecursiveGroup group = lift $ modify' (\s -> s {tcsRecursiveGroup = group})
+
+-- | Add a binding to the open group of recursive dictionaries.
+addRecursiveGroupBinding :: [Pred] -> Pred -> (Pred, TcType, EvTerm) -> TcM ()
+addRecursiveGroupBinding givens predicate binding =
+  lift $ modify' (\s -> s {tcsRecursiveGroup = Map.insert (givens, predicate) binding <$> tcsRecursiveGroup s})
 
 -- | Record the evidence of a solved class wanted for 'lookupSolvedDict'.
 recordSolvedDict :: [Pred] -> Pred -> EvTerm -> TcM ()

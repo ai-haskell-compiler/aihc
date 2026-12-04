@@ -112,6 +112,7 @@ checkCoercedInstance origin solve methodScheme original info context annotation 
       EvTypeApp inner _ -> mentionsSelf inner
       EvDictApp function _ -> mentionsSelf function
       EvRecursive _ _ inner -> mentionsSelf inner
+      EvRecursiveGroup bindings inner -> any (\(_, _, dictionary) -> mentionsSelf dictionary) bindings || mentionsSelf inner
       _ -> False
 
 -- | The type whose instance the plan reuses, and whose methods the generated

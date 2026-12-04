@@ -30,7 +30,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, TcState (..), abortTc, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupSolvedDict, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
@@ -53,6 +53,7 @@ import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -315,13 +316,17 @@ solveNormalizedDictWith kindContext visited givens ct
     solveClassCached className args' givens' = do
       let predicate = ClassPred className args'
           cacheable = not (any mentionsAnyMeta (predicate : givens'))
+      grouped <- lookupRecursiveGroup givens' (ctPred ct)
       cached <- if cacheable then lookupSolvedDict givens' predicate else pure Nothing
       knownFailure <- isFailedDict givens' predicate
-      case cached of
-        Just evidence -> do
+      case (grouped, cached) of
+        (Just binding, _) -> do
+          bindEvidence (ctEvVar ct) (EvGiven binding)
+          pure DictSolved
+        (Nothing, Just evidence) -> do
           bindEvidence (ctEvVar ct) evidence
           pure DictSolved
-        Nothing
+        (Nothing, Nothing)
           | knownFailure -> pure (DictStuck ct)
           | otherwise -> do
               overflowBefore <- lift (gets tcsReductionOverflow)
@@ -331,10 +336,11 @@ solveNormalizedDictWith kindContext visited givens ct
                   clearFailedDicts
                   when (cacheable && not failed) $ do
                     evidence <- lookupEvidence (ctEvVar ct)
-                    recursive <- getRecursiveDictionaries
+                    recursive <- (<>) <$> getRecursiveDictionaries <*> groupPredicates
                     case evidence of
                       -- Evidence that names a recursive dictionary is
-                      -- correct only in the body of that dictionary.
+                      -- correct only in the body of that dictionary. A
+                      -- binding of the open group is such a dictionary.
                       -- Evidence that names an evidence variable depends
                       -- on other wanteds.
                       Just term
@@ -346,6 +352,9 @@ solveNormalizedDictWith kindContext visited givens ct
                   overflowAfter <- lift (gets tcsReductionOverflow)
                   when (overflowAfter == overflowBefore) (recordFailedDict givens' predicate)
               pure result
+
+    -- The predicates that name the bindings of the open group.
+    groupPredicates = maybe [] (map (\(binding, _, _) -> binding) . Map.elems) <$> getRecursiveGroup
 
     -- The kinds of type variables count too, as in 'kindMentionsMeta'.
     mentionsAnyMeta predicate = kindMentionsMeta (TcQualTy [predicate] TcArrowTy)
@@ -789,14 +798,14 @@ solveNormalizedDictWith kindContext visited givens ct
             Just evidence -> pure (Just evidence)
             Nothing -> searchSuperClasses classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target (index + 1) rest
 
-    tryInstances _ _ _ [] = pure (DictStuck ct)
-    tryInstances visited' className args (instanceInfo : rest) = do
+    tryInstances _ _ _ _ [] = pure (DictStuck ct)
+    tryInstances visited' givens' className args (instanceInfo : rest) = do
       saved <- lift get
       matched <- case matchTypes (iiHead instanceInfo) args of
         Nothing -> pure Nothing
         Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
       case matched of
-        Nothing -> tryInstances visited' className args rest
+        Nothing -> tryInstances visited' givens' className args rest
         Just headSubst -> do
           -- A variable that the head does not bind takes its type from the
           -- context, through the functional dependencies of the class that
@@ -811,22 +820,73 @@ solveNormalizedDictWith kindContext visited givens ct
           settleHeadKinds subst [unique | (_, TcMetaTv unique) <- unboundMetas] (iiHead instanceInfo)
           let context = map (applySubstPred subst) (iiContext instanceInfo)
               typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
+          -- The outermost instance opens the group of recursive
+          -- dictionaries. See 'bindInstanceDictionary'.
+          opensGroup <- isNothing <$> getRecursiveGroup
+          when opensGroup (setRecursiveGroup (Just Map.empty))
           (contextEvidence, failed) <- withErrorTracking (withRecursiveDictionary (ctPred ct) (improveContext context >> solveContext visited' context))
           case contextEvidence of
             Just evidence | not failed -> do
               let dictionary = EvDict (iiDictOrigin instanceInfo) (iiDictName instanceInfo) typeArgs evidence
-              if any (mentionsGiven (ctPred ct)) evidence
-                then do
-                  dictionaryType <- predicateType (ctPred ct)
-                  bindEvidence (ctEvVar ct) (EvRecursive (ctPred ct) dictionaryType dictionary)
-                else bindEvidence (ctEvVar ct) dictionary
+              bindInstanceDictionary opensGroup givens' dictionary
               pure DictSolved
             _ -> do
               -- A failed candidate must not change another candidate's
               -- types or evidence. A reduction overflow stays recorded, so
               -- that the report of the wanted can name it.
               restoreKeepingOverflow saved
-              tryInstances visited' className args rest
+              tryInstances visited' givens' className args rest
+
+    -- A cycle of instances makes recursive dictionaries. In
+    -- @instance (RepTypes rep, Eq (Op (Aliases rep))) => RepTypes (Aliases
+    -- rep)@ with @instance RepTypes rep => Eq (Op rep)@, the wanted
+    -- @RepTypes (Aliases r)@ needs @Eq (Op (Aliases r))@, which needs
+    -- @RepTypes (Aliases r)@ again. A wanted of the cycle can occur at many
+    -- places, and each place has a different path to the dictionaries that
+    -- the cycle is building. If each place builds its own dictionaries, the
+    -- evidence grows exponentially with the number of classes in the cycle.
+    --
+    -- Thus, the outermost instance opens one group of recursive bindings,
+    -- as the evidence bindings of GHC. The dictionary of a wanted that
+    -- depends on the cycle becomes a binding of the group, and each later
+    -- place names that binding. A dictionary that does not depend on the
+    -- cycle stays in its place. When the outermost instance is complete, the
+    -- group closes and its evidence binds all the dictionaries.
+    bindInstanceDictionary opensGroup givens' dictionary = do
+      group <- fromMaybe Map.empty <$> getRecursiveGroup
+      recursive <- getRecursiveDictionaries
+      let self = ctPred ct
+          bindings = Map.elems group
+          bound = [binding | (binding, _, _) <- bindings]
+      if opensGroup
+        then do
+          setRecursiveGroup Nothing
+          let used = reachableBindings bindings dictionary
+              mentionsSelf = any (\(_, _, rhs) -> mentionsGiven self rhs) used || mentionsGiven self dictionary
+          dictionaryType <- predicateType self
+          bindEvidence (ctEvVar ct) $ case (used, mentionsSelf) of
+            ([], False) -> dictionary
+            ([], True) -> EvRecursive self dictionaryType dictionary
+            (_, False) -> EvRecursiveGroup used dictionary
+            (_, True) -> EvRecursiveGroup (used <> [(self, dictionaryType, dictionary)]) (EvGiven self)
+        else
+          if any (`mentionsGiven` dictionary) (self : recursive <> bound)
+            then do
+              dictionaryType <- predicateType self
+              addRecursiveGroupBinding givens' self (self, dictionaryType, dictionary)
+              bindEvidence (ctEvVar ct) (EvGiven self)
+            else bindEvidence (ctEvVar ct) dictionary
+
+    -- The bindings of a group that some evidence needs, in the group order.
+    reachableBindings bindings evidence = filter (\(binding, _, _) -> binding `Set.member` reached) bindings
+      where
+        reached = go Set.empty [evidence]
+        go seen [] = seen
+        go seen (term : terms) =
+          let new = [binding | (binding, _, _) <- bindings, not (binding `Set.member` seen), mentionsGiven binding term]
+              seen' = foldr Set.insert seen new
+              next = [rhs | (binding, _, rhs) <- bindings, binding `elem` new]
+           in go seen' (next <> terms)
 
     -- A kind variable of an instance can occur only in the kind arguments
     -- of its head: @k2@ in @instance C ((:~~:) \@k1 \@k2 a)@. A partial
@@ -955,7 +1015,7 @@ solveNormalizedDictWith kindContext visited givens ct
 
     solveFromInstancesAsWritten className args' givens' = do
       instances <- getClassInstancesForArguments className args'
-      result <- tryInstances (ctPred ct : visited) className args' (mostSpecificInstances args' instances)
+      result <- tryInstances (ctPred ct : visited) givens' className args' (mostSpecificInstances args' instances)
       case result of
         DictSolved -> pure DictSolved
         DictStuck _ -> solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
@@ -1098,11 +1158,17 @@ solveNormalizedDictWith kindContext visited givens ct
       let instantiatedAntecedents = map (applySubstPred substitution) antecedents
           instantiatedConsequent = applySubstPred substitution consequent
       consequenceVariable <- freshEvVar
+      -- The evidence of a quantified wanted is under its type and
+      -- dictionary lambdas, so a dictionary of it cannot be a binding of
+      -- an outer group.
+      outerGroup <- getRecursiveGroup
+      setRecursiveGroup Nothing
       result <-
         solveDictWithGivensVisited
           (ctPred ct : visited')
           (localGivens <> instantiatedAntecedents)
           (ct {ctPred = instantiatedConsequent, ctEvVar = consequenceVariable})
+      setRecursiveGroup outerGroup
       case result of
         DictStuck _ -> pure (DictStuck ct)
         DictSolved -> do
@@ -1261,6 +1327,9 @@ mentionsGiven predicate evidence =
     EvDictApp function argument -> mentionsGiven predicate function || mentionsGiven predicate argument
     EvCallStackPush _ _ _ parent -> mentionsGiven predicate parent
     EvRecursive inner _ body -> inner /= predicate && mentionsGiven predicate body
+    EvRecursiveGroup bindings body ->
+      predicate `notElem` [inner | (inner, _, _) <- bindings]
+        && (any (\(_, _, dictionary) -> mentionsGiven predicate dictionary) bindings || mentionsGiven predicate body)
     EvVarTerm {} -> False
     EvEqualityDict {} -> False
     EvCoercible {} -> False
@@ -1289,6 +1358,7 @@ mentionsEvidenceVariable evidence =
     EvDictApp function argument -> mentionsEvidenceVariable function || mentionsEvidenceVariable argument
     EvCallStackPush _ _ _ parent -> mentionsEvidenceVariable parent
     EvRecursive _ _ body -> mentionsEvidenceVariable body
+    EvRecursiveGroup bindings body -> any (\(_, _, dictionary) -> mentionsEvidenceVariable dictionary) bindings || mentionsEvidenceVariable body
     EvEqualityDict {} -> False
     EvCoercible {} -> False
     EvCoercion {} -> False

@@ -752,6 +752,8 @@ renderEvTerm ev =
     EvExceptionContextEmpty _ -> "emptyExceptionContext"
     EvRecursive predicate _ body ->
       "rec(" <> renderPred predicate <> "). " <> renderEvTerm body
+    EvRecursiveGroup bindings body ->
+      "rec{" <> intercalate "; " [renderPred predicate <> " = " <> renderEvTerm dictionary | (predicate, _, dictionary) <- bindings] <> "}. " <> renderEvTerm body
 
 renderTypeArgs :: [TcType] -> String
 renderTypeArgs [] = ""
