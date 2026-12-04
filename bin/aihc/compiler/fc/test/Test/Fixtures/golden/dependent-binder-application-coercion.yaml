@@ -1,0 +1,110 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- PolyKinds
+- RankNTypes
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data Kind = Request | Notification
+  data Method (t :: Kind) = Method
+  newtype Handler (f :: Type -> Type) (t :: Kind) (m :: Method t) = Handler (f Kind)
+  data Product f g a = Pair (f a) (g a)
+  data P (a :: k) = P
+  data Opt (a :: Type) = None
+  data Split (m :: Method t) where
+    IsNot :: Split (m :: Method 'Notification)
+    IsReq :: Split (m :: Method 'Request)
+  data Box (g :: Method 'Notification -> Type) = Box
+
+  mk :: forall t (m :: Method t). P m -> Handler Opt t m
+  mk _ = Handler None
+
+  put :: forall (m :: Method 'Notification) g. P m -> g m -> Box g -> Box g
+  put _ _ b = b
+
+  register :: forall t (m :: Method t). Split m -> P m -> Box (Product (Handler Opt 'Notification) (Handler Opt 'Notification)) -> Box (Product (Handler Opt 'Notification) (Handler Opt 'Notification))
+  register s p old = case s of
+    IsNot ->
+      let pair = Pair (mk p) (mk p)
+       in put p pair old
+    IsReq -> old
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tKind :: sType {
+    pub 1.cRequest :: tKind;
+    pub 1.cNotification :: tKind
+  }
+
+  pub type 1.tMethod (t : tKind) :: sType {
+    pub 1.cMethod :: ∀(t : tKind). tMethod t
+  }
+
+  pub type 1.tHandler (f : sType → sType) (t : tKind) (m : tMethod t) :: sType {}
+
+  axiom 1.$ax$Handler (f : sType → sType) (t : tKind) (m : tMethod t) : tHandler f t m ~R f tKind
+
+  pub type 1.tProduct (k0 : sType) (f : k0 → sType) (g : k0 → sType) (a : k0) :: sType {
+    pub 1.cPair :: ∀(k0 : sType) (f : k0 → sType) (g : k0 → sType) (a : k0). f a → g a → tProduct k0 f g a
+  }
+
+  pub type 1.tP (k : sType) (a : k) :: sType {
+    pub 1.cP :: ∀(k : sType) (a : k). tP k a
+  }
+
+  pub type 1.tOpt (a : sType) :: sType {
+    pub 1.cNone :: ∀(a : sType). tOpt a
+  }
+
+  pub type 1.tSplit (t : tKind) (m : tMethod t) :: sType {
+    pub 1.cIsNot :: ∀(t : tKind) (m : tMethod t) (m{1} : tMethod cNotification). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cNotification) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ m{1}) (tSplit t m));
+    pub 1.cIsReq :: ∀(t : tKind) (m : tMethod t) (m{1} : tMethod cRequest). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod t ~ tMethod cRequest) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ m{1}) (tSplit t m))
+  }
+
+  pub type 1.tBox (g : tMethod cNotification → sType) :: sType {
+    pub 1.cBox :: ∀(g : tMethod cNotification → sType). tBox g
+  }
+
+  pub val 1.vmk :: ∀(t : tKind) (m : tMethod t). tP (tMethod t) m → tHandler tOpt t m
+    = Λ(t : tKind) (m : tMethod t). λ(unused x : tP (tMethod t) m).
+      (cNone @tKind) ▷ sym (axiom-co $ax$Handler @tOpt @t @m)
+
+  pub val 1.vput :: ∀(m : tMethod cNotification) (g : tMethod cNotification → sType). tP (tMethod cNotification) m → g m → tBox g → tBox g
+    = Λ(m : tMethod cNotification) (g : tMethod cNotification → sType). λ(unused x : tP (tMethod cNotification) m)
+    (unused y : g m) (z : tBox g).
+      z
+
+  pub val 1.vregister :: ∀(t : tKind) (m : tMethod t). tSplit t m → tP (tMethod t) m → tBox (tProduct (tMethod cNotification) (tHandler tOpt cNotification) (tHandler tOpt cNotification)) → tBox (tProduct (tMethod cNotification) (tHandler tOpt cNotification) (tHandler tOpt cNotification))
+    = Λ(t : tKind) (m : tMethod t). λ(x : tSplit t m) (y : tP (tMethod t) m)
+    (z : tBox (tProduct (tMethod cNotification) (tHandler tOpt cNotification) (tHandler tOpt cNotification))).
+      case x of {
+        cIsNot @(m{1} : tMethod cNotification) ($co : tMethod t ~ tMethod cNotification) ($co{1} : m ~ m{1}) →
+          vput @m @(tProduct (tMethod cNotification) (tHandler tOpt cNotification) (tHandler tOpt cNotification)) y (((cPair @(tMethod t) @(tHandler tOpt t) @(tHandler tOpt t) @m (vmk @t @m y) (vmk @t @m y)) ▷ tycon-co tProduct (refl (tMethod t)) (app-co (refl (tHandler tOpt)) (nth-co 0 ($co))) (app-co (refl (tHandler tOpt)) (nth-co 0 ($co))) ($co{1})) ▷ sym (tycon-co tProduct (refl (tMethod t)) (refl (tHandler tOpt cNotification)) (refl (tHandler tOpt cNotification)) ($co{1}))) z;
+        cIsReq @(m{1} : tMethod cRequest) (unused $co : tMethod t ~ tMethod cRequest) (unused $co{1} : m ~ m{1}) →
+          z
+      }
+status: pass

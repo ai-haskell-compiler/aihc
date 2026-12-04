@@ -440,14 +440,15 @@ convertKindedApplication env extra tyCon kindArguments arguments =
 -- | Convert the function of a type application whose argument comes
 -- separately, as the function of an application coercion. A visible
 -- dependent binder at the position of that argument is the argument. The
--- coercion @app-co (refl (ClientMessageHandler IO)) co@ for
+-- function can be a chain of type applications, as the type checker
+-- gives it. The coercion @app-co (refl (ClientMessageHandler IO)) co@ for
 -- @newtype ClientMessageHandler f (t :: MessageKind) (m :: Method
 -- ClientToServer t)@ gives @t@ by @co@, so the function does not give it.
 convertApplicationFunction :: ConvertEnv -> Maybe TcType -> TcType -> Either String Type
 convertApplicationFunction env expectedKind ty =
-  case ty of
-    TcTyConApp tyCon kindArguments@(_ : _) arguments
-      | Just converted <- convertKindedApplication env 1 tyCon kindArguments arguments -> converted
+  case appSpine ty [] of
+    (TcTyConApp tyCon kindArguments@(_ : _) arguments, spine)
+      | Just converted <- convertKindedApplication env 1 tyCon kindArguments (arguments <> spine) -> converted
     _ -> convertNestedTypeWithExpectedKind env expectedKind ty
 
 -- | The head of a chain of type applications and its arguments.
