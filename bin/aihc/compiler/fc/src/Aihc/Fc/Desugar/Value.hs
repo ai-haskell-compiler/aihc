@@ -7167,7 +7167,13 @@ convertCoercionAtKind expectedKind coercion =
     Ev.AppCo function argument -> do
       argumentKind <- coercionKind argument
       let functionKind = Tc.KFun <$> argumentKind <*> expectedKind
-      (functionProof, functionBindings) <- convertCoercionWithExpectedKind functionKind function
+      -- The argument proof gives a visible dependent binder at its
+      -- position. See 'convertApplicationFunction'.
+      (functionProof, functionBindings) <- case function of
+        Ev.Refl ty -> do
+          env <- gets vsConvertEnv
+          (,[]) . CoRefl <$> liftEither (convertApplicationFunction env functionKind ty)
+        _ -> convertCoercionWithExpectedKind functionKind function
       (argumentProof, argumentBindings) <- convertCoercionWithExpectedKind argumentKind argument
       pure (CoApp functionProof argumentProof, functionBindings <> argumentBindings)
     Ev.FunCo domain range -> do

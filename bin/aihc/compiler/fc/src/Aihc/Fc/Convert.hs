@@ -17,6 +17,7 @@ module Aihc.Fc.Convert
     withKindLookup,
     convertNestedType,
     convertNestedTypeWithExpectedKind,
+    convertApplicationFunction,
     withSynonymTyCons,
     withExportedNames,
     exportedFieldVis,
@@ -379,22 +380,10 @@ convertTypeWithExpectedKind env expectedKind ty =
     -- The type checker kept the kind arguments of this application,
     -- because its visible arguments do not give them.
     --
-    -- A visible dependent binder is a visible parameter of the System FC
-    -- type constructor, not a kind argument. A visible argument gives it,
-    -- or a later application does, as the @t@ of the partial application
-    -- @ClientMessageHandler IO@ for @newtype ClientMessageHandler f (t ::
-    -- MessageKind) (m :: Method ClientToServer t)@.
+    -- A visible dependent binder that a visible argument covers is that
+    -- argument, not a kind argument too. See 'extraKindVarsCovering'.
     TcTyConApp tyCon kindArguments@(_ : _) arguments
-      | Right scheme@(ForAll variables _ body) <- kindScheme env tyCon,
-        length variables == length kindArguments -> do
-          let dependent = map (tvUnique . snd) (Tc.visibleDependentBinders scheme)
-          convertedKinds <- mapM (convertKindArgument env) [argument | (variable, argument) <- zip variables kindArguments, tvUnique variable `notElem` dependent]
-          let argumentKinds = formalKinds (Tc.applySubst (Map.fromList (zip (map tvUnique variables) kindArguments)) body)
-          converted <- zipWithM (convertNestedTypeWithExpectedKind env) (map Just argumentKinds <> repeat Nothing) arguments
-          pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) (convertedKinds <> converted))
-      where
-        formalKinds (KFun formal result) = formal : formalKinds result
-        formalKinds _ = []
+      | Just converted <- convertKindedApplication env 0 tyCon kindArguments arguments -> converted
     TcTyCon tyCon arguments -> convertTyConApplication env expectedKind tyCon arguments
     -- The type checker recorded the kind arguments of a bare constructor,
     -- because no visible argument tells them.
@@ -428,6 +417,38 @@ convertTypeWithExpectedKind env expectedKind ty =
     -- A saturated arrow is 'TcFunTy'; only a partial one reaches here, and
     -- the desugarer names it as it names any other type constructor.
     TcArrowTy -> Right (TyCon (tyConNameFc env (kindsArrowTyCon (ceKinds env))))
+
+-- | Convert an application with the kind arguments that the type checker
+-- kept. The visible dependent binders at the positions of the visible
+-- arguments and at the given number of positions after them are not kind
+-- arguments. Nothing when the kind arguments do not match the kind scheme.
+convertKindedApplication :: ConvertEnv -> Int -> TyCon -> [TcType] -> [TcType] -> Maybe (Either String Type)
+convertKindedApplication env extra tyCon kindArguments arguments =
+  case kindScheme env tyCon of
+    Right scheme@(ForAll variables _ body)
+      | length variables == length kindArguments -> Just $ do
+          let covered = [tvUnique binder | (position, binder) <- Tc.visibleDependentBinders scheme, position < length arguments + extra]
+          convertedKinds <- mapM (convertKindArgument env) [argument | (variable, argument) <- zip variables kindArguments, tvUnique variable `notElem` covered]
+          let argumentKinds = formalKinds (Tc.applySubst (Map.fromList (zip (map tvUnique variables) kindArguments)) body)
+          converted <- zipWithM (convertNestedTypeWithExpectedKind env) (map Just argumentKinds <> repeat Nothing) arguments
+          pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) (convertedKinds <> converted))
+    _ -> Nothing
+  where
+    formalKinds (KFun formal result) = formal : formalKinds result
+    formalKinds _ = []
+
+-- | Convert the function of a type application whose argument comes
+-- separately, as the function of an application coercion. A visible
+-- dependent binder at the position of that argument is the argument. The
+-- coercion @app-co (refl (ClientMessageHandler IO)) co@ for
+-- @newtype ClientMessageHandler f (t :: MessageKind) (m :: Method
+-- ClientToServer t)@ gives @t@ by @co@, so the function does not give it.
+convertApplicationFunction :: ConvertEnv -> Maybe TcType -> TcType -> Either String Type
+convertApplicationFunction env expectedKind ty =
+  case ty of
+    TcTyConApp tyCon kindArguments@(_ : _) arguments
+      | Just converted <- convertKindedApplication env 1 tyCon kindArguments arguments -> converted
+    _ -> convertNestedTypeWithExpectedKind env expectedKind ty
 
 -- | The head of a chain of type applications and its arguments.
 appSpine :: TcType -> [TcType] -> (TcType, [TcType])
