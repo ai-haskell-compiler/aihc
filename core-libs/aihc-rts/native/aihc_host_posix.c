@@ -539,7 +539,7 @@ static int64_t aihc_posix_open(AihcIoRequest *request) {
    again. A descriptor that the runtime opened keeps the flag. */
 static int aihc_posix_prepare(AihcIoRequest *request) {
   if (request->kind == AIHC_IO_OPEN || request->kind == AIHC_IO_TIMER ||
-      request->handle->nonblocking) {
+      request->kind == AIHC_IO_WAIT || request->handle->nonblocking) {
     return 0;
   }
   int descriptor = aihc_posix_descriptor(request->handle);
@@ -550,6 +550,42 @@ static int aihc_posix_prepare(AihcIoRequest *request) {
   if ((flags & O_NONBLOCK) == 0 &&
       fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == -1) {
     return errno;
+  }
+  return 0;
+}
+
+/* Examine the descriptor of a wait request without a block. The request
+   ends when the descriptor is ready, when it has an error, or at the
+   deadline. An error or a hang-up makes the descriptor ready, as in GHC.
+   The read or write that follows then reports the condition. macOS gives
+   POLLNVAL for some devices, for example /dev/null, that are open. Thus
+   POLLNVAL is an error only when fcntl also refuses the descriptor. */
+static int aihc_posix_try_wait(AihcIoRequest *request, int64_t *result) {
+  struct pollfd descriptor = {
+      .fd = aihc_posix_descriptor(request->handle),
+      .events = request->mode == 0 ? POLLIN : POLLOUT,
+      .revents = 0,
+  };
+  for (;;) {
+    int ready = poll(&descriptor, 1, 0);
+    if (ready > 0) {
+      *result = (descriptor.revents & POLLNVAL) != 0 &&
+                        fcntl(descriptor.fd, F_GETFD) == -1
+                    ? aihc_io_error(EBADF)
+                    : 1;
+      return 1;
+    }
+    if (ready == 0) {
+      break;
+    }
+    if (errno != EINTR) {
+      *result = aihc_io_error(errno);
+      return 1;
+    }
+  }
+  if (aihc_host_monotonic_ns() >= request->deadline) {
+    *result = 0;
+    return 1;
   }
   return 0;
 }
@@ -574,6 +610,9 @@ static int aihc_posix_try_request(AihcIoRequest *request, int64_t *result) {
   if (request->kind == AIHC_IO_OPEN) {
     *result = aihc_posix_open(request);
     return 1;
+  }
+  if (request->kind == AIHC_IO_WAIT) {
+    return aihc_posix_try_wait(request, result);
   }
   for (;;) {
     ssize_t transferred;
@@ -664,6 +703,13 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
       }
     } else {
       ++count;
+      /* A wait request with a deadline also bounds the wait of poll. */
+      if (request->kind == AIHC_IO_WAIT && request->deadline != UINT64_MAX) {
+        has_timer = 1;
+        if (request->deadline < earliest) {
+          earliest = request->deadline;
+        }
+      }
     }
   }
   /* Timer requests need no descriptor slot. */
@@ -692,7 +738,10 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
     }
     descriptors[index].fd = aihc_posix_descriptor(request->handle);
     descriptors[index].events =
-        request->kind == AIHC_IO_READ ? POLLIN : POLLOUT;
+        request->kind == AIHC_IO_READ ||
+                (request->kind == AIHC_IO_WAIT && request->mode == 0)
+            ? POLLIN
+            : POLLOUT;
     ++index;
   }
   if (idle) {
@@ -727,10 +776,11 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
         aihc_fail("IO poll descriptor count changed");
       }
       short events = descriptors[index++].revents;
-      if ((events & POLLNVAL) != 0) {
+      if ((events & POLLNVAL) != 0 && request->kind != AIHC_IO_WAIT) {
         result = aihc_io_error(EBADF);
         complete = 1;
-      } else if (events != 0) {
+      } else if (events != 0 || request->kind == AIHC_IO_WAIT) {
+        /* A wait request with no event can be at its deadline. */
         complete = aihc_posix_try_request(request, &result);
       }
     }

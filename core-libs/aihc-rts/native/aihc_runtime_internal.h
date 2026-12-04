@@ -15,6 +15,11 @@ typedef enum {
   AIHC_IO_WRITE,
   AIHC_IO_OPEN,
   AIHC_IO_TIMER,
+  /* A wait until the descriptor of the handle is ready, or until the
+     deadline. The mode is zero for input and one for output. The result is
+     one when the descriptor is ready and zero at the deadline. The wait
+     transfers no data. */
+  AIHC_IO_WAIT,
 } AihcIoKind;
 
 typedef enum {

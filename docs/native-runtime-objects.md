@@ -1071,7 +1071,7 @@ The path and argument-buffer helpers retain their owners while raw addresses are
 
 ## Request allocation and roots
 
-`stmWaitRequest#`, `submitIORead#`, and `submitIOWrite#` reserve sixteen slots in GRIN GC.
+`stmWaitRequest#`, `submitIORead#`, `submitIOWrite#`, and `submitIOWait#` reserve sixteen slots in GRIN GC.
 `submitIOOpen#` reserves twenty-one slots, which include five slots for its result handle.
 `adoptIOHandle#` reserves five slots for a handle.
 The runtime consumes these reservations without collection.

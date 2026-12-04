@@ -2601,6 +2601,51 @@ void *aihc_io_submit_open(AihcCapability *capability, void *opaque_path,
   return aihc_io_submit_open_request(capability, opaque_path, length, mode);
 }
 
+/* Submit a wait until the descriptor of the handle is ready for input
+   (output zero) or for output (output one). A negative number of
+   milliseconds waits with no deadline. Zero milliseconds only examines the
+   descriptor. hWaitForInput and hReady use this. */
+void *aihc_io_submit_wait(AihcCapability *capability, void *opaque_handle,
+                          int64_t output, int64_t milliseconds) {
+  AihcIoHandle *handle = opaque_handle;
+  AihcIoRequest *request = aihc_io_request_new(capability);
+  request->kind = AIHC_IO_WAIT;
+  request->state = AIHC_IO_SUBMITTED;
+  aihc_write_barrier(capability, (AihcValue *)request);
+  request->handle = handle;
+  request->buffer = NULL;
+  request->buffer_owner = NULL;
+  request->offset = 0;
+  request->length = 0;
+  request->mode = output;
+  if (handle == NULL || handle->closed) {
+    request->state = AIHC_IO_COMPLETED;
+    request->result = aihc_io_error(AIHC_IO_ERROR_BAD_DESCRIPTOR);
+    return request;
+  }
+  if (output != 0 && output != 1) {
+    request->state = AIHC_IO_COMPLETED;
+    request->result = aihc_io_error(AIHC_IO_ERROR_INVALID_ARGUMENT);
+    return request;
+  }
+  uint32_t required_capability =
+      output == 0 ? AIHC_IO_READABLE : AIHC_IO_WRITABLE;
+  if ((handle->capabilities & required_capability) == 0) {
+    request->state = AIHC_IO_COMPLETED;
+    request->result = aihc_io_error(AIHC_IO_ERROR_BAD_DESCRIPTOR);
+    return request;
+  }
+  if (milliseconds < 0) {
+    request->deadline = UINT64_MAX;
+  } else {
+    uint64_t now = aihc_host_monotonic_ns();
+    uint64_t span = (uint64_t)milliseconds;
+    request->deadline =
+        span > (UINT64_MAX - now) / 1000000 ? UINT64_MAX : now + span * 1000000;
+  }
+  return request;
+}
+
 int64_t aihc_io_take_result(void *opaque_request) {
   AihcIoRequest *request = opaque_request;
   if (request == NULL || request->state != AIHC_IO_COMPLETED) {
