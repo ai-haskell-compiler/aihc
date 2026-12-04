@@ -966,7 +966,8 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.tyVarBinderVisibility tyVarBinder == TyVarBVisible =
           Just (call "plainBndrTV" [dynamicName (R.tyVarBinderName tyVarBinder), library "bndrReq"])
       | otherwise = Nothing
-    -- A constructor with no forall and no context. A GADT constructor is
+    -- A constructor with no forall and no context, or a GADT constructor.
+    -- A GADT constructor with a linear field or a binder with a kind is
     -- outside the subset.
     constructor dataCon =
       case dataCon of
@@ -974,7 +975,43 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.PrefixCon [] [] name fields -> (\fields' -> call "normalC" [binderName name, EList fields']) <$> mapM field fields
         R.InfixCon [] [] left name right -> (\left' right' -> call "infixC" [left', binderName name, right']) <$> field left <*> field right
         R.RecordCon [] [] name fields -> (\fields' -> call "recC" [binderName name, EList (concat fields')]) <$> mapM recordField fields
+        R.GadtCon telescopes context names body -> do
+          inner <- gadtBody names body
+          gadtQuantified telescopes context inner
         _ -> lift Nothing
+    gadtBody names body =
+      case body of
+        R.GadtPrefixBody arguments result
+          | all ((== R.ArrowUnrestricted) . snd) arguments -> do
+              fields <- mapM (field . fst) arguments
+              result' <- quotedType dynamic binders result
+              pure (call "gadtC" [EList (map binderName names), EList fields, result'])
+        R.GadtRecordBody fields result -> do
+          fields' <- concat <$> mapM recordField fields
+          result' <- quotedType dynamic binders result
+          pure (call "recGadtC" [EList (map binderName names), EList fields', result'])
+        _ -> lift Nothing
+    -- GHC gives a GADT constructor with an explicit forall or a context
+    -- the form @ForallC@. The variables that the signature binds
+    -- implicitly are not in the result, as in GHC.
+    gadtQuantified telescopes context inner =
+      case telescopes of
+        [] | null context -> pure inner
+        [] -> quantifiedConstructor [] context inner
+        [R.ForallTelescope ForallInvisible tyVarBinders] -> quantifiedConstructor tyVarBinders context inner
+        _ -> lift Nothing
+    quantifiedConstructor tyVarBinders context inner = do
+      binders' <- lift (mapM invisibleBinder tyVarBinders)
+      context' <- mapM (quotedType dynamic binders) context
+      pure (call "forallC" [EList binders', call "cxt" [EList context'], inner])
+    invisibleBinder tyVarBinder =
+      case R.tyVarBinderKind tyVarBinder of
+        Nothing -> Just (call "plainInvisTV" [dynamicName (R.tyVarBinderName tyVarBinder), libraryConstructor (specificity (R.tyVarBinderSpecificity tyVarBinder))])
+        Just _ -> Nothing
+    specificity flag =
+      case flag of
+        TyVarBInferred -> "InferredSpec"
+        TyVarBSpecified -> "SpecifiedSpec"
     -- One field for each name of a record field declaration, with the same
     -- type. A field with a multiplicity is outside the subset.
     recordField fieldDecl
