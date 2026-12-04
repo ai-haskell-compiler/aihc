@@ -7,6 +7,7 @@ import FileInputChecks (fileInputChecks)
 import FrozenChecks (frozenChecks)
 import KindOrderChecks (kindOrderChecks)
 import PrimitiveChecks (primitiveChecks)
+import ReadyChecks (readyChecks)
 import RecordUpdateChecks (recordUpdateChecks)
 import ResponseFileChecks (responseFileChecks)
 import STMChecks (stmChecks)
@@ -24,6 +25,8 @@ main = do
   if files then pure () else error "file input check failed"
   environment <- environmentBlankChecks
   if environment then pure () else error "blank environment check failed"
+  ready <- readyChecks
+  if ready then pure () else error "input ready check failed"
   blackholes <- blackholeChecks
   transactions <- stmChecks
   if blackholes && primitiveChecks && transactions && frozenChecks && familyBindChecks && kindOrderChecks && sumChecks && recordUpdateChecks && unpackChecks then run else error "primitive check failed"

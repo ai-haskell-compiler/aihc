@@ -817,6 +817,7 @@ nativeRuntimePrimitiveCalls =
     machineCall "submitIORead#" "aihc_io_submit_read" [GrinForeignAddr, GrinForeignAddr, GrinForeignInt64, GrinForeignInt64] GrinForeignAddr,
     machineCall "submitIOWrite#" "aihc_io_submit_write" [GrinForeignAddr, GrinForeignAddr, GrinForeignInt64, GrinForeignInt64] GrinForeignAddr,
     machineCall "submitIOOpen#" "aihc_io_submit_open" [GrinForeignAddr, GrinForeignInt64, GrinForeignInt64] GrinForeignAddr,
+    machineCall "submitIOWait#" "aihc_io_submit_wait" [GrinForeignAddr, GrinForeignInt64, GrinForeignInt64] GrinForeignAddr,
     machineCall "stmWaitRequest#" "aihc_stm_wait_request" [] GrinForeignAddr,
     machineCall "stmWaitResult#" "aihc_stm_wait_result" [GrinForeignAddr] GrinForeignInt64,
     machineCall "newDelayTVar#" "aihc_tvar_delay" [GrinForeignInt64, GrinForeignWord64, GrinForeignWord64] GrinForeignAddr,

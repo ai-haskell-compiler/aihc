@@ -47,6 +47,7 @@ import GHC.IO.Runtime
     stdinHandle,
     stdoutHandle,
     submitRead,
+    submitWait,
     submitWrite,
     takeResult,
   )
@@ -176,7 +177,13 @@ instance BufferedIO FD where
   flushWriteBuffer0 = writeBufNonBlocking
 
 instance IODevice FD where
-  ready _ _ _ = return True
+  -- The runtime waits for the descriptor and runs the other green threads
+  -- meanwhile. Zero milliseconds only examines the descriptor.
+  ready fd output milliseconds = do
+    result <- awaitRequest (submitWait (fdHandle fd) output milliseconds)
+    case result < 0 of
+      True -> ioError (errnoToIOError "GHC.IO.FD.ready" (Errno (fromIntegral (decodeError result))) Nothing Nothing)
+      False -> return (result /= 0)
   close fd = do
     result <- closeIOHandle (fdHandle fd)
     case result < 0 of

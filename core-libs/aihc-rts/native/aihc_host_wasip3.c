@@ -272,6 +272,13 @@ static int aihc_wasip3_try_request(AihcIoRequest *request, int64_t *result) {
     *result = aihc_wasip3_start_timer(request->deadline);
     return *result != INT64_MIN;
   }
+  /* WASI gives no cheap readiness test for these streams. A wait request
+     ends at once and reports the descriptor ready. The read or write that
+     follows then blocks until the host answers. */
+  if (request->kind == AIHC_IO_WAIT) {
+    *result = 1;
+    return 1;
+  }
   if (request->kind == AIHC_IO_OPEN) {
     *result = aihc_wasip3_start_open(request->buffer, request->length,
                                      (int32_t)request->mode);
@@ -338,7 +345,7 @@ static int64_t aihc_wasip3_finish_request(AihcIoRequest *request,
     handle->append = request->mode == 2;
     return 0;
   }
-  if (request->kind == AIHC_IO_TIMER) {
+  if (request->kind == AIHC_IO_TIMER || request->kind == AIHC_IO_WAIT) {
     return result;
   }
   if (result >= 0 && request->handle != &aihc_standard_input &&

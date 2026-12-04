@@ -66,6 +66,7 @@ import GHC.Internal.IO.Types
     ioException,
   )
 import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer, flushWriteBuffer)
+import GHC.Internal.IO.Types qualified as IODevice (ready)
 import GHC.Internal.IO.Types qualified as RawIO (read, write)
 import GHC.Internal.Num (Num (..))
 import GHC.Prim
@@ -386,12 +387,26 @@ strictRead handle_ = do
       rest <- strictRead handle_
       return (character : rest)
 
--- | Input is always ready or at the end.
+-- | Wait until input is available, for at most the given number of
+-- milliseconds. A negative number gives no limit. As in GHC, the result is
+-- 'True' when input is available and 'False' at the time limit. At the end
+-- of the input, the call raises an EOF error.
 hWaitForInput :: Handle -> Int -> IO Bool
-hWaitForInput handle _ =
-  wantReadableHandle_ "hWaitForInput" handle $ \handle_ -> do
+hWaitForInput handle milliseconds =
+  wantReadableHandle_ "hWaitForInput" handle $ \handle_@Handle__ {haByteBuffer, haDevice} -> do
     flushCharReadBuffer handle_
-    fillIfEmpty handle_
+    buffer <- readIORef haByteBuffer
+    case isEmptyBuffer buffer of
+      False -> return True
+      True -> do
+        available <- IODevice.ready haDevice False milliseconds
+        case available of
+          False -> return False
+          True -> do
+            filled <- fillIfEmpty handle_
+            case filled of
+              True -> return True
+              False -> ioe_EOF
 
 -- ---------------------------------------------------------------------
 -- Block input
