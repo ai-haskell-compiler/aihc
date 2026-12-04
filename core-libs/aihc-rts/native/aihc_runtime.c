@@ -5105,6 +5105,87 @@ void unblockUserSignals(void) {}
 
 int rtsSupportsBoundThreads(void) { return 0; }
 
+/* The C copy of the program arguments that getProgArgv gives. GHC keeps the
+   arguments as a C vector, and System.Posix.Env.ByteString.getArgs reads that
+   vector. aihc keeps them as one buffer of zero-terminated strings, so
+   getProgArgv makes a vector from that buffer. It makes a new vector only when
+   the arguments change, for example in withArgs. Thus a vector that a caller
+   reads stays valid until the arguments change, as in GHC. The lock is a spin
+   lock, because more than one capability can call getProgArgv. */
+static char aihc_program_argv_lock;
+static char *aihc_program_argv_strings;
+static int64_t aihc_program_argv_size;
+static char **aihc_program_argv_vector;
+static int aihc_program_argv_count;
+
+/* Copy the current argument buffer into new memory. withArgs on another
+   capability can change the size between the two calls, so the copy tries
+   again until the size stays the same. */
+static char *aihc_program_arguments_snapshot(int64_t *size) {
+  for (;;) {
+    int64_t expected = aihc_program_arguments_size();
+    char *strings = malloc(expected == 0 ? 1 : (size_t)expected);
+    if (strings == NULL) {
+      aihc_fail("out of memory for the program arguments");
+    }
+    int64_t actual = aihc_program_arguments_copy(strings, expected);
+    if (actual == expected) {
+      *size = expected;
+      return strings;
+    }
+    free(strings);
+  }
+}
+
+void getProgArgv(int *argc, char **argv[]) {
+  int64_t size = 0;
+  char *strings = aihc_program_arguments_snapshot(&size);
+  while (__atomic_test_and_set(&aihc_program_argv_lock, __ATOMIC_ACQUIRE)) {
+  }
+  if (aihc_program_argv_vector != NULL && size == aihc_program_argv_size &&
+      memcmp(strings, aihc_program_argv_strings, (size_t)size) == 0) {
+    free(strings);
+  } else {
+    int count = 0;
+    for (int64_t index = 0; index < size; ++index) {
+      count += strings[index] == 0;
+    }
+    char **vector = malloc(((size_t)count + 1) * sizeof *vector);
+    if (vector == NULL) {
+      aihc_fail("out of memory for the program arguments");
+    }
+    int64_t offset = 0;
+    for (int index = 0; index < count; ++index) {
+      vector[index] = strings + offset;
+      offset += (int64_t)strlen(strings + offset) + 1;
+    }
+    vector[count] = NULL;
+    free(aihc_program_argv_vector);
+    free(aihc_program_argv_strings);
+    aihc_program_argv_strings = strings;
+    aihc_program_argv_size = size;
+    aihc_program_argv_vector = vector;
+    aihc_program_argv_count = count;
+  }
+  if (argc != NULL) {
+    *argc = aihc_program_argv_count;
+  }
+  if (argv != NULL) {
+    *argv = aihc_program_argv_vector;
+  }
+  __atomic_clear(&aihc_program_argv_lock, __ATOMIC_RELEASE);
+}
+
+/* GHC's forkProcess runs a Haskell action in a child process. The aihc
+   runtime cannot continue its capabilities in a child process, so it does not
+   fork. The ENOSYS error makes System.Posix.Process.forkProcess throw an
+   IOError of the type UnsupportedOperation. */
+int forkProcess(void *entry) {
+  (void)entry;
+  errno = ENOSYS;
+  return -1;
+}
+
 /* A non-zero value tells stg_sig_install to give SA_NOCLDSTOP to a SIGCHLD
    action, so that a stopped child does not send SIGCHLD. The type is HsInt,
    because System.Posix.Signals reads and writes it as a Ptr Int. */

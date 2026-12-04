@@ -1094,6 +1094,14 @@ void stopTimer(void);
 void blockUserSignals(void);
 void unblockUserSignals(void);
 int rtsSupportsBoundThreads(void);
+/* The unix package imports these three functions. getProgArgv gives the
+   program arguments, with the program name first, as a C vector.
+   forkProcess fails with ENOSYS. The POSIX host defines rtsTimerSignal: it
+   gives SIGVTALRM, as GHC does. WASI has no signals, and unix does not build
+   for WASI, so the WASI host does not define it. */
+void getProgArgv(int *argc, char **argv[]);
+int forkProcess(void *entry);
+int rtsTimerSignal(void);
 /* System.Posix.Signals sets the default or ignore action of a signal through
    stg_sig_install and reads or writes nocldstop. Each host defines
    stg_sig_install, and aihc_runtime.c defines nocldstop. */

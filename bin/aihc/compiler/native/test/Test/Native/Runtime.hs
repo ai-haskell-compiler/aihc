@@ -30,6 +30,10 @@ tests =
         "Lir runtime units parse the RTS options"
         ["+RTS", "-M2k", "-RTS", "kept", "--RTS", "+RTS", "-M1X"]
         runtimeOptionsSource,
+      runtimeProgramTest
+        "the runtime defines the GHC RTS functions that unix imports"
+        ["+RTS", "-M2k", "-RTS", "kept"]
+        unixImportsSource,
       runtimeProgramTestWith
         "Lir runtime units keep the process environment"
         []
@@ -172,6 +176,47 @@ runtimeOptionsSource =
       "  if (aihc_runtime_arguments_initialize(replaced, sizeof(replaced) - 1) != -1) return 16;",
       "  if (aihc_runtime_arguments_initialize(replaced, sizeof(replaced)) != -1) return 17;",
       "  if (aihc_program_arguments_size() != 0) return 18;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | The unix package imports getProgArgv, forkProcess, and rtsTimerSignal
+-- from the GHC RTS. getProgArgv gives the arguments without the RTS options,
+-- keeps its vector while the arguments stay the same, and makes a new vector
+-- when they change.
+unixImportsSource :: String
+unixImportsSource =
+  unlines
+    [ "/* -std=c11 hides SIGVTALRM on glibc without this macro. */",
+      "#define _DEFAULT_SOURCE",
+      "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <errno.h>",
+      "#include <signal.h>",
+      "#include <string.h>",
+      "static const char replaced[] = \"other\\0next\";",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  int count = -1;",
+      "  char **vector = NULL;",
+      "  getProgArgv(&count, &vector);",
+      "  if (count != 2 || vector == NULL) return 1;",
+      "  if (strcmp(vector[0], argv[0]) != 0) return 2;",
+      "  if (strcmp(vector[1], \"kept\") != 0 || vector[2] != NULL) return 3;",
+      "  char **again = NULL;",
+      "  getProgArgv(&count, &again);",
+      "  if (again != vector) return 4;",
+      "  aihc_ensure_heap(capability, aihc_byte_array_words(sizeof(replaced), 0, 1), 0, NULL, NULL);",
+      "  void *replacement = aihc_byte_array_new(capability, sizeof(replaced));",
+      "  memcpy(aihc_byte_array_contents(replacement), replaced, sizeof(replaced));",
+      "  if (aihc_program_arguments_replace(replacement, sizeof(replaced)) != 0) return 5;",
+      "  getProgArgv(&count, &vector);",
+      "  if (count != 2 || strcmp(vector[0], \"other\") != 0) return 6;",
+      "  if (strcmp(vector[1], \"next\") != 0 || vector[2] != NULL) return 7;",
+      "  errno = 0;",
+      "  if (forkProcess(NULL) != -1 || errno != ENOSYS) return 8;",
+      "  if (rtsTimerSignal() != SIGVTALRM) return 9;",
       "  return 0;",
       "}"
     ]
