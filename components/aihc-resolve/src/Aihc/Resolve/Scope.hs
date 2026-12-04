@@ -121,7 +121,7 @@ import Aihc.Resolve.Span (peelExportSpecSpan, sourceSpanFromAnns, spanStartNameS
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
-import Data.Char (isUpper)
+import Data.Char (isDigit, isUpper)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe, maybeToList)
@@ -1700,12 +1700,38 @@ mergeScopes conflicts left right =
           | leftType /= rightType -> leftConstructors
         _ -> List.nub (leftConstructors <> rightConstructors)
 
+-- | Add a term binder to the scope.
+--
+-- A local binder with a unique name from a splice also binds its
+-- occurrence name. GHC finds a local binder by its occurrence name, also
+-- when the binder has a unique name from @newName@. Thus a binder
+-- @newName "x"@ captures a use @mkName "x"@. The Template Haskell
+-- conversion gives a unique name the text @x#u<number>@. A source name
+-- cannot have this text. A nearer binder of the occurrence name hides
+-- this binder, because the scope of the nearer binder is on the left.
 insertTerm :: Text -> Entity -> Scope -> Scope
 insertTerm name resolved scope =
-  scope
-    { scopeTerms = Map.insert name resolved (scopeTerms scope),
-      scopeTermConflicts = Map.delete name (scopeTermConflicts scope)
-    }
+  case (resolved, uniqueOccurrence name) of
+    (EntityLocal _, Just occurrence) -> insertOne occurrence (insertOne name scope)
+    _ -> insertOne name scope
+  where
+    insertOne key current =
+      current
+        { scopeTerms = Map.insert key resolved (scopeTerms current),
+          scopeTermConflicts = Map.delete key (scopeTermConflicts current)
+        }
+
+-- | The occurrence name of the text of a unique name from a splice, as
+-- the Template Haskell conversion makes it: @x#u<number>@.
+uniqueOccurrence :: Text -> Maybe Text
+uniqueOccurrence name =
+  case T.breakOnEnd "#u" name of
+    (prefix, number)
+      | T.length prefix > 2,
+        not (T.null number),
+        T.all isDigit number ->
+          Just (T.dropEnd 2 prefix)
+    _ -> Nothing
 
 insertType :: Text -> Entity -> Scope -> Scope
 insertType name resolved scope =
