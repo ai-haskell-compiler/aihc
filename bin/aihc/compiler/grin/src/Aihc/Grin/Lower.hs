@@ -2911,9 +2911,16 @@ extendTypeBinder :: LowerEnv -> Fc.Binder -> LowerEnv
 extendTypeBinder env binder = env {lowerTypes = TypeOf.extendBinder (lowerTypes env) binder}
 
 -- | Substitute a type argument for the binder of an applied type lambda.
+-- The binder also goes into the type environment with its kind. The types
+-- of the term binders below the lambda keep the variable, and the
+-- substitution applies only after a lookup. Thus, a coercion such as
+-- @refl a@ or a coercion variable of type @Item a ~ b@ needs the kind of
+-- @a@ before the substitution applies.
 substituteTypeBinder :: LowerEnv -> Fc.Binder -> Fc.Type -> LowerEnv
 substituteTypeBinder env binder argument =
-  env {lowerTypeSubstitution = Map.insert (Fc.binderName binder) (applySubstitution env argument) (lowerTypeSubstitution env)}
+  (extendTypeBinder env binder)
+    { lowerTypeSubstitution = Map.insert (Fc.binderName binder) (applySubstitution env argument) (lowerTypeSubstitution env)
+    }
 
 defaultRuntimeReps :: LowerEnv -> [Fc.Binder] -> LowerEnv
 defaultRuntimeReps = foldl defaultOne
