@@ -1,0 +1,35 @@
+extensions:
+- PolyKinds
+modules:
+- |
+  {-# LANGUAGE PolyKinds #-}
+  module Test where
+  import GHC.Types (RuntimeRep, TYPE, Type)
+  data Maybe a = Nothing | Just a
+  ($) :: forall (r :: RuntimeRep) (a :: Type) (b :: TYPE r). (a -> b) -> a -> b
+  ($) f = f
+  handle _ = Just $ \_ -> Nothing
+annotated:
+- |-
+  {-# LANGUAGE PolyKinds #-}
+  module Test where
+  import GHC.Types (RuntimeRep, TYPE, Type)
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+  ($) :: forall (r :: RuntimeRep) (a :: Type) (b :: TYPE r). (a -> b) -> a -> b
+  ($) f = f
+  │   └─ type: a → b
+  └─ type: ∀ r a b. (a → b) → a → b
+  handle _ = Just $ \_ -> Nothing
+  │      │   │    │ │││    └─ type: Maybe c; type-args: c
+  │      │   │    │ │└─ type: b
+  │      │   │    │ │└─ type: b
+  │      │   │    │ └─ type: b → Maybe c
+  │      │   │    └─ type: ((b → Maybe c) → Maybe (b → Maybe c)) → (b → Maybe c) → Maybe (b → Maybe c); type-args: 'BoxedRep 'Lifted, b → Maybe c, Maybe (b → Maybe c)
+  │      │   └─ type: (b → Maybe c) → Maybe (b → Maybe c); type-args: b → Maybe c
+  │      └─ type: a
+  └─ type: ∀ a b c. a → Maybe (b → Maybe c)
+status: pass
+reason: The argument of an arrow in a constructor argument has the kind Type, so the generalized type has no kind variable.
