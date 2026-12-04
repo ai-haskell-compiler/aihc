@@ -1,0 +1,17 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+- OverloadedLists
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax,TypeFamilies,OverloadedLists #-}
+  module Test where
+  data Bool = False | True
+  toList :: Bool -> [Bool]
+  toList x = x : toList x
+  fromListN _ _ = False
+  single :: (b ~ Bool) => b -> Bool
+  single [x] = x
+  single _ = False
+status: pass
+reason: A given equality casts the toList method of an overloaded list pattern onto the scrutinee type.

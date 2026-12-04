@@ -1,0 +1,14 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax,TypeFamilies #-}
+  module Test where
+  data Bool = False | True
+  enumFromTo :: Bool -> Bool -> [Bool]
+  enumFromTo x y = [x, y]
+  range :: (b ~ Bool) => b -> [Bool]
+  range x = [x .. x]
+status: pass
+reason: A given equality casts the enumFromTo method onto the types of the sequence bounds.

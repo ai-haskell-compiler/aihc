@@ -65,6 +65,7 @@ import Aihc.Tc.Syntax
     Type (TAnn, TContext, TForall, TParen),
     UnqualifiedName (..),
     ValueDecl (..),
+    addNameCast,
     addNameTc,
     annotateFunCast,
     annotationSpan,
@@ -1043,7 +1044,8 @@ mapPatternBase f pat =
     _ -> f pat
 
 -- | Check a syntax term that the match of a pattern uses. The result is
--- the name with its checked type.
+-- the name with its checked type and the cast onto the expected type. A
+-- given equality can be what makes the method fit the scrutinee.
 checkPatternMethod :: Maybe SourceSpan -> Name -> TcType -> TcType -> TcM (Name, [Ct])
 checkPatternMethod sp name annotationTy expectedTy =
   checkPatternMethodWithExpected sp name (const (pure (annotationTy, expectedTy)))
@@ -1056,7 +1058,7 @@ checkPatternMethodWithExpected sp name expectedTypes = do
   (annotationTy, expectedTy) <- expectedTypes actualTy
   methodEq <- wantedMethodEq sp displayName actualTy expectedTy
   let pending = pendingAnnotation annotationTy typeArgs (map ctEvVar methodCts) []
-  pure (addNameTc (fromTcAnnotation pending) name, methodCts <> [methodEq])
+  pure (addNameTc (fromTcAnnotation pending) (addNameCast expectedTy (ctEvVar methodEq) name), methodCts <> [methodEq])
 
 wantedMethodEq :: Maybe SourceSpan -> Text -> TcType -> TcType -> TcM Ct
 wantedMethodEq sp method actual expected = do

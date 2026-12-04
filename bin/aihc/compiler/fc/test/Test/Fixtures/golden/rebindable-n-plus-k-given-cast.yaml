@@ -1,0 +1,21 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+- NPlusKPatterns
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax,TypeFamilies,NPlusKPatterns #-}
+  module Test where
+  import GHC.Prim.Integer (Integer)
+  import GHC.Types (Bool (..))
+  fromInteger :: Integer -> Bool
+  fromInteger _ = True
+  (>=) :: Bool -> Bool -> Bool
+  _ >= _ = True
+  (-) :: Bool -> Bool -> Bool
+  x - _ = x
+  pred :: (b ~ Bool) => b -> Bool
+  pred (n + 1) = n
+  pred _ = False
+status: pass
+reason: A given equality casts the fromInteger, >=, and - methods of an n+k pattern onto the scrutinee type.
