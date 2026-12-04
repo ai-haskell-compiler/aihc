@@ -3789,8 +3789,8 @@ desugarExpr expression =
     -- ordinary list. The list syntax name has the annotation of the
     -- ordinary list.
     Syn.EList (Just _) syntax (Just method) elements
-      | Just resolution <- syntaxResolved method -> do
-          method' <- (`desugarResolvedOccurrence` resolution) =<< requiredSyntaxAnnotation method
+      | Just _ <- syntaxResolved method -> do
+          method' <- desugarCastMethod method
           listAnnotation <- requiredSyntaxAnnotation syntax
           kinds <- valueKinds
           representation <- convertRuntimeRep (intRep kinds)
@@ -3799,8 +3799,8 @@ desugarExpr expression =
           let size = ExApp (ExVar constructor) (ExLit (LitInt representation (toInteger (length elements))) intHashType)
           ExApp (ExApp method' size) <$> desugarList listAnnotation elements
     Syn.EArithSeq (Just _) (Just method) arithSeq
-      | Just resolution <- syntaxResolved method -> do
-          method' <- (`desugarResolvedOccurrence` resolution) =<< requiredSyntaxAnnotation method
+      | Just _ <- syntaxResolved method -> do
+          method' <- desugarCastMethod method
           ExApp method' <$> desugarArithSeq arithSeq
     Syn.EList (Just (toTcAnnotation -> annotation)) _ _ elements -> desugarList annotation elements
     Syn.EListComp (Just (toTcAnnotation -> annotation)) element statements -> desugarListComp annotation element statements
@@ -5716,14 +5716,14 @@ desugarDoStatements resultType end statements =
         Syn.DoBind methods pattern' action -> do
           Syn.DoBindMethods methodName failName <- maybe (failValue "bind statement has no checked >>= method") pure methods
           annotation <- requiredSyntaxAnnotation methodName
-          bind <- desugarDoMethod methodName
+          bind <- desugarCastMethod methodName
           action' <- desugarExpr action
           failure <- doBindFailure statement failName
           continuation <- desugarDoPatternContinuation methodName annotation pattern' failure continue
           pure (ExApp (ExApp bind action') continuation)
         Syn.DoExpr maybeMethod action -> do
           methodName <- maybe (failValue "expression statement has no checked >> method") pure maybeMethod
-          method <- desugarDoMethod methodName
+          method <- desugarCastMethod methodName
           action' <- desugarExpr action
           ExApp (ExApp method action') <$> continue
         Syn.DoRecStmt _ methods inner -> desugarRecStmt statement methods inner continue
@@ -5762,7 +5762,7 @@ doBindFailure statement failName =
     Just name
       | Just _ <- nameAnnotation name,
         Just _ <- syntaxResolved name -> do
-          method' <- desugarDoMethod name
+          method' <- desugarCastMethod name
           message <- desugarStringValue ("Pattern match failure in do expression" <> maybe "" ((" at " <>) . renderSourceSpan) (doStmtSourceSpan statement))
           pure (Just (ExApp method' message))
     _ -> pure Nothing
@@ -5808,9 +5808,9 @@ desugarRecStmt statement methods inner rest = do
   let (maybeTuple, knotOccurrences) = recStmtAnnotations statement
   tupleAnnotation <- maybe (failValue "rec statement has no checked tuple annotation") pure maybeTuple
   Syn.DoRecMethods mfixName returnName bindName <- maybe (failValue "rec statement has no checked methods") pure methods
-  mfix <- desugarDoMethod mfixName
-  returnMethod <- desugarDoMethod returnName
-  bind <- desugarDoMethod bindName
+  mfix <- desugarCastMethod mfixName
+  returnMethod <- desugarCastMethod returnName
+  bind <- desugarCastMethod bindName
   innerType <-
     case tcAnnTermArgTypes tupleAnnotation of
       [ty] -> pure ty
@@ -6172,13 +6172,14 @@ directPatternBindings pattern' binder ty =
       pure ((outer <>) <$> innerResult)
     _ -> pure Nothing
 
--- | The checked method of a @do@ statement, cast onto the type that the
--- statement uses it at when a given equality made it fit. The type checker
--- puts the cast on the method name.
-desugarDoMethod :: Syn.Name -> ValueM Expr
-desugarDoMethod name = do
+-- | A checked syntax method, cast onto the type that the syntax uses it at
+-- when a given equality made it fit. The type checker puts the cast on the
+-- method name. Examples are the methods of a @do@ statement and the
+-- @fromListN@ method of an overloaded list.
+desugarCastMethod :: Syn.Name -> ValueM Expr
+desugarCastMethod name = do
   annotation <- requiredSyntaxAnnotation name
-  resolution <- maybe (failValue ("do method " <> T.unpack (Syn.nameText name) <> " has no resolution")) pure (syntaxResolved name)
+  resolution <- maybe (failValue ("syntax method " <> T.unpack (Syn.nameText name) <> " has no resolution")) pure (syntaxResolved name)
   method <- desugarResolvedOccurrence annotation resolution
   case nameCastProof name of
     Just proof -> withCoercion proof (pure . ExCast method)

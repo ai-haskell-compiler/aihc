@@ -587,13 +587,14 @@ annotatePendingName :: TcAnnotation -> Name -> Name
 annotatePendingName ann name =
   addNameTc (fromTcAnnotation ann) name
 
--- | Give the method name of a do statement its checked type, and the cast
--- onto the type that the statement uses it at. The cast goes first. The
--- method is equated as @method ~ (action -> continuation -> block)@, so
--- the proof runs forwards. A given equality can be what makes the method
--- fit the statement.
-annotateDoMethodName :: TcType -> EvVar -> TcAnnotation -> Name -> Name
-annotateDoMethodName ty evidence pending name =
+-- | Give the name of a syntax method its checked type, and the cast onto
+-- the type that the syntax uses it at. The cast goes first. Examples are
+-- the method of a do statement and the fromListN method of an overloaded
+-- list. The method is equated as @method ~ (action -> continuation ->
+-- block)@, so the proof runs forwards. A given equality can be what makes
+-- the method fit the syntax.
+annotateSyntaxMethodName :: TcType -> EvVar -> TcAnnotation -> Name -> Name
+annotateSyntaxMethodName ty evidence pending name =
   addNameTc (fromTcAnnotation pending) (addNameCast ty evidence name)
 
 -- | Cast the operator of a section onto the arrow type that the section
@@ -2287,7 +2288,9 @@ inferTuple sp syntax flavor elems = do
 --
 -- The list syntax name gets the annotation of the ordinary list. The
 -- method name gets the method annotation, and the expression gets the
--- result annotation.
+-- result annotation. The method name also gets the cast onto the type that
+-- the list uses: a given equality such as @Item l ~ Bool@ can be what makes
+-- the method fit the elements.
 inferOverloadedList :: Maybe SourceSpan -> Name -> Name -> Resolved -> [Expr] -> TcM (Expr, TcType, [Ct])
 inferOverloadedList sp syntax method resolution items = do
   (items', listPending, listTy, listCts) <- inferListParts Nothing sp items
@@ -2300,14 +2303,14 @@ inferOverloadedList sp syntax method resolution items = do
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "fromListN") sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
       resultPending = pendingAnnotation resultTy [] [] []
-      list = EList (Just (fromTcAnnotation resultPending)) (annotatePendingName listPending syntax) (Just (annotatePendingName methodPending method)) items'
+      list = EList (Just (fromTcAnnotation resultPending)) (annotatePendingName listPending syntax) (Just (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method)) items'
   pure (atSpan sp list, resultTy, listCts <> methodCts <> [methodEquality])
 
 -- | An arithmetic sequence under OverloadedLists applies fromList to an
 -- ordinary list.
 --
--- The method name gets the method annotation, and the expression gets the
--- result annotation.
+-- The method name gets the method annotation and the cast onto the type
+-- that the sequence uses. The expression gets the result annotation.
 inferOverloadedSequence :: Maybe SourceSpan -> Name -> Resolved -> ArithSeq -> TcM (Expr, TcType, [Ct])
 inferOverloadedSequence sp method resolution arithSeq = do
   (arithSeq', listTy, listCts) <- inferArithSeqNode sp arithSeq
@@ -2317,7 +2320,7 @@ inferOverloadedSequence sp method resolution arithSeq = do
   let expectedMethodTy = TcFunTy listTy resultTy
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "fromList") sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-      sequence' = EArithSeq (Just resultTy) (Just (annotatePendingName methodPending method)) arithSeq'
+      sequence' = EArithSeq (Just resultTy) (Just (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method)) arithSeq'
   pure (atSpan sp sequence', resultTy, listCts <> methodCts <> [methodEquality])
 
 inferList :: Maybe SourceSpan -> Name -> [Expr] -> TcM (Expr, TcType, [Ct])
@@ -2859,9 +2862,9 @@ inferRecStmt end expected ambient parts rest = do
   let tuplePending = pendingAnnotation tupleTy binderTys [] [innerTy]
       methods' =
         DoRecMethods
-          (annotateDoMethodName mfixTy mfixEv mfixPending mfixName)
-          (annotateDoMethodName knotTy returnEv returnPending returnName)
-          (annotateDoMethodName bindTy bindEv bindPending bindName)
+          (annotateSyntaxMethodName mfixTy mfixEv mfixPending mfixName)
+          (annotateSyntaxMethodName knotTy returnEv returnPending returnName)
+          (annotateSyntaxMethodName bindTy bindEv bindPending bindName)
       recTc = TcRecStmt (fromTcAnnotation tuplePending) [(key, fromTcAnnotation occurrence) | (key, occurrence) <- knotOccurrences]
       stmt' = maybe id (DoRecKnot . fst) (recKnot parts) (DoRecStmt (Just recTc) (Just methods') stmts')
   pure
@@ -2918,7 +2921,7 @@ inferResolvedDoExpr end expected ambient method resolution action rest = do
   prepareScrutinee (actionCts <> methodCts)
   (rest', restTy, restCts) <- inferDoStmtsEnd end (Just restExpected) ambient rest
   resultEquality <- wantedDoEq ambient restTy restExpected
-  let stmt' = DoExpr (Just (annotateDoMethodName thenTy methodEv pending method)) action'
+  let stmt' = DoExpr (Just (annotateSyntaxMethodName thenTy methodEv pending method)) action'
   pure (stmt' : rest', blockTy, actionCts <> restCts <> methodCts <> [resultEquality])
 
 -- | Check a bind statement. The resolver gives the @fail@ method when the
@@ -2959,10 +2962,10 @@ inferResolvedDoBind end expected ambient method resolution failMethod pat action
             messageTy <- stringType
             let failTy = TcFunTy messageTy restExpected
             (failPending, failEv, failCts) <- inferDoMethod ambient "fail" failResolution failTy
-            pure (Just (annotateDoMethodName failTy failEv failPending failName, failCts))
+            pure (Just (annotateSyntaxMethodName failTy failEv failPending failName, failCts))
           else pure Nothing
   let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-      methods' = DoBindMethods (annotateDoMethodName bindTy methodEv pending method) (fst <$> failure)
+      methods' = DoBindMethods (annotateSyntaxMethodName bindTy methodEv pending method) (fst <$> failure)
       failCts = maybe [] snd failure
       stmt' = DoBind (Just methods') pat' action'
   remainingCts <- solvePatternBranch ambient patCheck restExpected (restCts <> [resultEquality])

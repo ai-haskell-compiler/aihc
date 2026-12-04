@@ -1,0 +1,32 @@
+extensions:
+- OverloadedLists
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module GHC.IsList where
+  import GHC.Types (Int)
+  class IsList l where
+    type Item l
+    fromListN :: Int -> [Item l] -> l
+    toList :: l -> [Item l]
+  instance IsList [a] where
+    type Item [a] = a
+    fromListN _ xs = xs
+    toList xs = xs
+- |
+  {-# LANGUAGE OverloadedLists #-}
+  module Test where
+  import GHC.IsList (IsList (..))
+  import GHC.Types (Bool (..))
+  append :: [a] -> [a] -> [a]
+  append [] ys = ys
+  append (x : xs) ys = x : append xs ys
+  split :: Bool -> [Bool] -> [Bool]
+  split b = go
+    where
+      go [] = []
+      go (c : cs) = single c `append` go cs
+      single _ = [b]
+status: pass
+reason: A local function with an inferred Item l ~ Bool given casts its fromListN method with that given.
