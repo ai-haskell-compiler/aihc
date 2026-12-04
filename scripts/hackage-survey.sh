@@ -366,23 +366,34 @@ installed_closure() {
 	echo "$seen"
 }
 
-pinned="$(installed_closure "$pinned_seed")"
+# Print one constraint for each library shipped with GHC that is not in the
+# installed closure of the packages in $1. The constraint makes cabal build
+# the library from its Hackage source.
+source_constraints() {
+	local keep name
+	keep="$(installed_closure "$1")"
+	for name in $(ghc-pkg list --global --simple-output --names-only); do
+		case "$keep" in
+		*" $name "*) continue ;;
+		esac
+		echo "--constraint=any.$name source"
+	done
+}
 
 # The constraints that make cabal build each other library shipped with GHC
 # from its Hackage source, for example text, time and containers. Without
 # them, cabal prefers the installed copy, for example containers-0.7, even
 # when a package allows a newer one.
-shipped_constraints=()
-while read -r name; do
-	case "$pinned" in
-	*" $name "*) continue ;;
-	esac
-	shipped_constraints+=("--constraint=any.$name source")
-done < <(ghc-pkg list --global --simple-output --names-only | tr ' ' '\n')
+mapfile -t shipped_constraints < <(source_constraints "$pinned_seed")
 if [ "${#shipped_constraints[@]}" -eq 0 ]; then
 	echo "Found no shipped libraries to build from source." >&2
 	exit 1
 fi
+
+# The constraints for a test suite that depends on the ghc library, for
+# example through tasty-inspection-testing. cabal cannot build ghc from
+# source, so the libraries that ghc depends on must stay installed.
+mapfile -t ghc_test_constraints < <(source_constraints "$pinned_seed ghc")
 
 # Put a row in the GHC table in place of the old row of the same package.
 # The arguments are the columns: name, version, aihc, tests and error.
@@ -443,6 +454,17 @@ test_package() {
 		--enable-tests --disable-benchmarks --disable-documentation \
 		"${shipped_constraints[@]}") \
 		>"$ghc_test_log" 2>&1 || status=$?
+	# A test suite that depends on the ghc library has no build plan when
+	# the libraries of ghc come from source. Then, try again with them
+	# installed.
+	if [ "$status" -ne 0 ] && grep -q 'Could not resolve dependencies' "$ghc_test_log"; then
+		echo "  no build plan, trying again with the installed libraries of ghc"
+		status=0
+		(cd "$source_directory" && run_with_timeout cabal test -v1 \
+			--enable-tests --disable-benchmarks --disable-documentation \
+			"${ghc_test_constraints[@]}") \
+			>"$ghc_test_log" 2>&1 || status=$?
+	fi
 	if [ "$status" -ne 0 ]; then
 		echo "  failed, last lines of the log:"
 		tail -n 10 "$ghc_test_log" | sed 's/^/  /'
