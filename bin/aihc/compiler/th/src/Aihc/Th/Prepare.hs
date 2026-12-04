@@ -36,10 +36,11 @@ import Aihc.Resolve
     resolveSpliceBodies,
     resolvedModules,
     spliceBodyImports,
+    ownPackageImport,
   )
 import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..))
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteImports, renameQuotedPackage)
-import Aihc.Th.Splices (Splice (..), moduleSpliceSpans, moduleSplices)
+import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices)
 import Aihc.Th.Walk (gmapT)
 import Data.Data (Data)
 import Data.Map.Strict qualified as Map
@@ -79,10 +80,26 @@ prepareSplices builtinScope exports unit imports =
       -- The splice module gets only the imports that the splice bodies
       -- need. Thus, the splice package does not compile a package that only
       -- the other code of the module uses.
-      preparedImports = spliceBodyImports builtinScope exports boundUnit (map spliceBody desugared) imports
+      --
+      -- A splice in a splice body, as @$(f $(g))@, runs when the splice
+      -- package compiles the splice module. Thus, it sees the scope of the
+      -- splice module, not the scope of the module. In GHC, it sees the
+      -- scope of the module: @reifyInstances@ gives the instances of all
+      -- the imports. The names of the bodies cannot tell which instances it
+      -- needs. Thus, the splice module then also gets each import of a
+      -- module of the own package. In @mkPersistWith sqlSettings
+      -- $(discoverEntities) [...]@ of @persistent@, the entities of the
+      -- other modules of the package are such instances. An import of a
+      -- different package stays out, because the splice package must not
+      -- compile a package that the splices do not use.
+      preparedImports =
+        if any (expressionHasSplice . spliceBody) desugared
+          then filter (\importDecl -> importDecl `elem` bodyImports || ownPackageImport exports boundUnit importDecl) imports
+          else bodyImports
     }
   where
     original = moduleUnitAst unit
+    bodyImports = spliceBodyImports builtinScope exports boundUnit (map spliceBody desugared) imports
     localNames = localBinderNames original
     bound = bindSpliceNameQuotes localNames (moduleTopLevelName builtinScope exports unit) original
     boundUnit = unit {moduleUnitAst = bound}

@@ -78,6 +78,7 @@ module Aihc.Resolve
     moduleTopLevelName,
     resolveSpliceBodies,
     spliceBodyImports,
+    ownPackageImport,
   )
 where
 
@@ -306,6 +307,13 @@ spliceBodyImports builtinsScope exports unit bodies =
                   entities = Map.elems (scopeTerms imported) <> Map.elems (scopeTypes imported)
                in any (\entity -> case entity of EntityGlobal global -> global `Set.member` used; _ -> False) entities
             _ -> True
+
+-- | Whether an import names a module of the package of the unit.
+ownPackageImport :: ModuleExports -> ModuleUnit -> ImportDecl -> Bool
+ownPackageImport exports unit importDecl =
+  any
+    ((== moduleUnitPackage unit) . moduleKeyPackage . fst)
+    (matchingModuleEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports)
 
 resolveModule :: Scope -> Package -> ModuleExports -> [Extension] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module))
 resolveModule builtinScope package exports extensions nextLocal modu =

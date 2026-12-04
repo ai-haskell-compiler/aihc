@@ -26,6 +26,7 @@ module Aihc.Th.Splices
     Splice (..),
     SpliceResult (..),
     moduleSplices,
+    expressionHasSplice,
     moduleHasTypedSplice,
     moduleSpliceSpans,
     replaceModuleSplices,
@@ -193,6 +194,19 @@ moduleSplices modu = reverse (execState (traverseSplices expression typeSplice p
     declaration decl body = do
       modify' (DeclarationSplice body :)
       pure [decl]
+
+-- | Whether an expression has a splice that 'moduleSplices' would find in
+-- it. A splice in a quote does not count, because it is part of the quote.
+-- A quasi-quote is a splice.
+expressionHasSplice :: Expr -> Bool
+expressionHasSplice body = getAny (execState (traverseSplicesAt expression typeSplice patternSplice declaration body) (Any False))
+  where
+    expression _ _ inner = found (ETHSplice inner)
+    typeSplice _ inner = found (TSplice inner)
+    patternSplice _ inner = found (PSplice inner)
+    declaration _ decl _ = found [decl]
+    found :: a -> State Any a
+    found value = value <$ put (Any True)
 
 -- | Put one result in the position of each splice, in the order of
 -- 'moduleSplices'. An expression gets parentheses, because it takes the
