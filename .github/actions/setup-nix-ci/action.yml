@@ -19,23 +19,15 @@ inputs:
     description: Private signing key for the Nix cache. Empty for a read-only cache.
     required: false
     default: ""
-  nix-preinstalled:
-    description: >-
-      Set to "true" when the runner already provides Nix and a configured cache,
-      such as the sandboxed self-hosted pool that shares the host nix-daemon.
-      Both setup steps are skipped in that case.
-    required: false
-    default: "false"
 
 runs:
   using: composite
   steps:
     - name: Install Determinate Nix
-      if: inputs.nix-preinstalled != 'true'
       uses: DeterminateSystems/nix-installer-action@c5a866b6ab867e88becbed4467b93592bce69f8a # v21
 
     - name: Configure Cloudflare R2 cache
-      if: inputs.nix-preinstalled != 'true' && inputs.r2-secret-access-key != ''
+      if: inputs.r2-secret-access-key != ''
       uses: lemmih/nix-s3-cache-action@22f88358e2469d46847772dc4ec5787be21eb3b4 # fix/macos-support, v1.0.4
       with:
         s3-endpoint: ${{ inputs.r2-account-id }}.r2.cloudflarestorage.com
@@ -46,7 +38,7 @@ runs:
         private-key: ${{ inputs.nix-cache-private-key }}
 
     - name: Configure the public read-only cache
-      if: inputs.nix-preinstalled != 'true' && inputs.r2-secret-access-key == ''
+      if: inputs.r2-secret-access-key == ''
       shell: bash
       run: |
         config=/etc/nix/nix.conf

@@ -5,7 +5,10 @@
 #
 # CI runs this script in the `ci` dev shell:
 #
-#   nix develop .#ci --command scripts/ci-cabal-tests.sh
+#   nix develop .#ci --command scripts/ci-cabal-tests.sh [--build-only]
+#
+# With --build-only, the script only builds. CI uses it to save the build
+# cache on main.
 #
 # AIHC_CI_CACHE is the directory of the Cabal store and the build directory.
 # Keep this directory between runs. Then Cabal and GHC compile only the
@@ -13,7 +16,11 @@
 set -euo pipefail
 
 cache="${AIHC_CI_CACHE:-$PWD/.ci-cache}"
-threads="${AIHC_CI_TEST_THREADS:-8}"
+threads="${AIHC_CI_TEST_THREADS:-$(getconf _NPROCESSORS_ONLN)}"
+build_only=false
+if [ "${1:-}" = "--build-only" ]; then
+  build_only=true
+fi
 mkdir -p "$cache"
 cache="$(cd "$cache" && pwd)"
 export CABAL_DIR="$cache/cabal"
@@ -59,6 +66,9 @@ step() {
 step "Update the package index" cabal update
 # `tests: True` in cabal.project adds the test suites to the targets.
 step "Build aihc and aihc-play" cabal build -v1 "${cabal_flags[@]}" aihc aihc-play
+if [ "$build_only" = true ]; then
+  exit 0
+fi
 
 aihc="$(cabal list-bin -v0 "${cabal_flags[@]}" aihc:exe:aihc)"
 aihc_dev="$(cabal list-bin -v0 "${cabal_flags[@]}" aihc:exe:aihc-dev)"
