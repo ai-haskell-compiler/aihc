@@ -55,7 +55,7 @@ import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkRuntimeType, checkSurfaceType, classPredicateArgKinds, convertSurfaceTypeWithKinds, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForalls, quantifiableKind, closedDataKind, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
@@ -240,7 +240,11 @@ data CheckedSig = CheckedSig
     checkedSigScopedNames :: ![Text],
     -- | Whether the signature has a wildcard. The checked body fills the
     -- wildcard in, and the binding is generalized over what it leaves open.
-    checkedSigPartial :: !Bool
+    checkedSigPartial :: !Bool,
+    -- | Whether the context of the signature has the extra-constraints
+    -- wildcard, as in @_ => a@. Then the binding is inferred, with the
+    -- signature as the shape of its type.
+    checkedSigExtraConstraints :: !Bool
   }
   deriving (Show)
 
@@ -3125,7 +3129,8 @@ checkUserSig userSig = do
         checkedSigScheme = scheme,
         checkedSigSpan = userSigSpan userSig,
         checkedSigScopedNames = explicitForallNames (userSigType userSig),
-        checkedSigPartial = hasWildcardType (userSigType userSig)
+        checkedSigPartial = hasWildcardType (userSigType userSig),
+        checkedSigExtraConstraints = hasExtraConstraintsWildcard (userSigType userSig)
       }
 
 -- | Order type variables so that a variable comes after every variable its
@@ -3633,7 +3638,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
         Just layout -> do
           let scheme = patSynLayoutScheme layout
           when (Map.notMember key sigs) $
-            registerCheckedSig key (CheckedSig name scheme nameSpan [] False)
+            registerCheckedSig key (CheckedSig name scheme nameSpan [] False False)
           matcherSig <- patSynMatcherSig matcherName nameSpan layout
           registerCheckedSig matcherKey matcherSig
           (maybeMatcherMatches, matcherResults) <- tcFunctionWithSig matcherKey matcherName matcherSig [matcherMatch]
@@ -3655,7 +3660,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                     let Scheme inferred specified predicates body = patSynLayoutBuilderScheme layout
                     pure (Scheme inferred specified predicates (TcFunTy (TcTyCon unitTyCon []) body))
                   else pure (patSynLayoutBuilderScheme layout)
-              let builderSig = CheckedSig builderName builderScheme nameSpan [] False
+              let builderSig = CheckedSig builderName builderScheme nameSpan [] False False
                   withVoidArgument matches
                     | voidBuilder = [match {matchPats = PWildcard : matchPats match} | match <- matches]
                     | otherwise = matches
@@ -3923,7 +3928,7 @@ patSynMatcherSig matcherName sp layout = do
       continuation = foldr TcForAllTy qualifiedContinuation (patSynLayoutExistentials layout)
       failure = TcFunTy unitTy resultTy
       matcherTy = TcFunTy (patSynLayoutResultType layout) (TcFunTy continuation (TcFunTy failure resultTy))
-  pure (CheckedSig matcherName (specifiedScheme (patSynLayoutUniversals layout <> [representation, result]) (patSynLayoutRequired layout) matcherTy) sp [] False)
+  pure (CheckedSig matcherName (specifiedScheme (patSynLayoutUniversals layout <> [representation, result]) (patSynLayoutRequired layout) matcherTy) sp [] False False)
 
 -- | Give a checked matcher or builder the type of its checked body. The
 -- signature check closes the body over fresh skolems, and the desugarer
@@ -4015,7 +4020,7 @@ tcPatSynRecordSelectors sigs package moduleName' nameSpan layout args pat argBin
           sig <- case Map.lookup key sigs of
             Just userSig -> pure userSig
             Nothing -> do
-              let sig = CheckedSig field scheme nameSpan [] False
+              let sig = CheckedSig field scheme nameSpan [] False False
               registerCheckedSig key sig
               pure sig
           (maybeMatches, results) <- tcFunctionWithSig key field sig [patSynSelectorMatch pat argBinder]
@@ -4322,13 +4327,15 @@ tcMergedFunctionGroup sigs groupId binder decls matches = do
 -- | Check a top-level binding against its signature. A partial signature
 -- is then closed over what its wildcards left open.
 tcTopLevelWithSig :: Entity -> Text -> CheckedSig -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
-tcTopLevelWithSig key displayName sig matches = do
-  (maybeMatches, bindings) <- tcFunctionWithSig key displayName sig matches
-  bindings' <-
-    if checkedSigPartial sig
-      then mapM (generalizePartialSigBinding key) bindings
-      else pure bindings
-  pure (maybeMatches, bindings')
+tcTopLevelWithSig key displayName sig matches
+  | checkedSigExtraConstraints sig = tcFunctionInferWith (Just sig) key displayName matches
+  | otherwise = do
+      (maybeMatches, bindings) <- tcFunctionWithSig key displayName sig matches
+      bindings' <-
+        if checkedSigPartial sig
+          then mapM (generalizePartialSigBinding key) bindings
+          else pure bindings
+      pure (maybeMatches, bindings')
 
 -- | Close a binding with a partial signature over the wildcards its body
 -- left open, as GHC infers the rest of a partial signature. The binder
@@ -4383,21 +4390,35 @@ tcFunctionWithSig key displayName sig matches = do
 
 -- | Type-check a function without a type signature (infer).
 tcFunctionInfer :: Entity -> Text -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
-tcFunctionInfer key displayName matches = do
+tcFunctionInfer = tcFunctionInferWith Nothing
+
+-- | Infer a function. A signature with the extra-constraints wildcard, as
+-- in @value :: _ => a@, gives the shape of the type, as in GHC. The
+-- shape is the signature with a fresh meta-variable for each of its type
+-- variables, and its predicates are wanted. The binding then abstracts
+-- over the constraints that its body needs. The monomorphism restriction
+-- does not apply to it, as in GHC.
+tcFunctionInferWith :: Maybe CheckedSig -> Entity -> Text -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
+tcFunctionInferWith shape key displayName matches = do
   restriction <- tcMonomorphismRestriction
   -- Haskell 2010 rule 1: a binding without arguments and without a
   -- signature does not abstract over its constraints.
-  let restricted = restriction && all (null . matchPats) matches
-  placeholderTy <- freshMetaTv
+  let restricted = restriction && isNothing shape && all (null . matchPats) matches
+  (placeholderTy, shapePreds) <- maybe ((,[]) <$> freshMetaTv) (instantiate . checkedSigScheme) shape
   ((matches', ty, residualPreds, monoMetas), failed) <-
     withErrorTracking $ do
-      extendTermKeyEnvPermanent key (TcMonoIdBinder placeholderTy)
+      -- The signature registered a binder before the group check. The
+      -- placeholder replaces it.
+      (if isJust shape then replaceTermKeyEnvPermanent else extendTermKeyEnvPermanent) key (TcMonoIdBinder placeholderTy)
       (matches', ty, cts', impls') <- tcMatches matches
       -- A recursive use sees the placeholder. The placeholder and the
       -- inferred type must be one type, else the use has a free result type.
       evidence <- freshEvVar
       let tie = mkWantedCt (EqPred placeholderTy ty) evidence (LetOrigin Nothing) Nothing
-      solveResult <- solveWithImpls (tie : cts') impls'
+      shapeCts <- forM shapePreds $ \predicate -> do
+        shapeEvidence <- freshEvVar
+        pure (mkWantedCt predicate shapeEvidence (LetOrigin Nothing) Nothing)
+      solveResult <- solveWithImpls (tie : shapeCts <> cts') impls'
       rejectEscapingExistentials ty impls'
       if restricted
         then do
