@@ -1,0 +1,26 @@
+extensions:
+  - OverloadedLists
+modules:
+  - |
+    {-# LANGUAGE OverloadedLists #-}
+    module Test where
+
+    import Prelude
+
+    data H = A Int | B Int
+
+    -- The local function pick has no signature. It gets the given
+    -- equality Item l ~ H, and its list is a cast fromListN method.
+    keepA :: [H] -> [H]
+    keepA hs = concatMap pick hs
+      where
+        pick h@A{} = [h]
+        pick B{} = []
+
+    result :: Bool
+    result = length (keepA [A 1, B 2, A 3]) == 2
+expression: result
+output: |
+  True
+status: pass
+reason: GRIN gets the type of a cast in a type lambda that is applied to its type argument.
