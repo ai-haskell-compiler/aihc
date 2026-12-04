@@ -552,6 +552,23 @@ main = do
   -- occurrence name, as in GHC. The package persistent copies record
   -- fields in this way. Without the capture, the use names Prelude.fst.
   print ($(do v <- newName "fst"; lamE [varP v] (varE (mkName "fst"))) (5 :: Int))
+  -- A declaration quote gives GADT constructors as GHC does: a plain
+  -- constructor, a constructor with a forall and a context, and a record.
+  -- The variables that a signature binds implicitly are not in the result.
+  putStrLn $(do
+               [DataD _ _ _ _ constructors _] <-
+                 [d|
+                   data Gadt a where
+                     GadtPlain :: a -> Int -> Gadt Int
+                     GadtShown :: forall b. (Show b) => b -> Gadt String
+                     GadtRecord :: {gadtFlag :: Bool} -> Gadt Bool
+                   |]
+               let form constructor = case constructor of
+                     GadtC [name] fields _ -> "plain " <> nameBase name <> " " <> show (length fields)
+                     ForallC [PlainTV _ SpecifiedSpec] [_] (GadtC [name] [_] _) -> "forall " <> nameBase name
+                     RecGadtC [name] [(field, _, ConT _)] _ -> "record " <> nameBase name <> " " <> nameBase field
+                     _ -> "other"
+               lift (unwords (map form constructors)))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
