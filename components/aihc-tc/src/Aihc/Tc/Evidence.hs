@@ -84,6 +84,13 @@ data EvTerm
     -- body builds the dictionary from an instance. An 'EvGiven' of the
     -- same predicate in the body names the dictionary itself.
     EvRecursive !Pred !TcType !EvTerm
+  | -- | A group of recursive dictionaries and the evidence that uses them.
+    -- Each binding has a class predicate, the dictionary type, and the
+    -- dictionary. An 'EvGiven' of a binding predicate, in a binding or in
+    -- the body, names the dictionary of that binding. The solver makes one
+    -- binding for each wanted of a cycle, so that two uses of a wanted share
+    -- one dictionary.
+    EvRecursiveGroup ![(Pred, TcType, EvTerm)] !EvTerm
   | -- | The built-in dictionary of @HasField x r a@ for a record field: the
     -- class, the class arguments, the record type, the field type, the
     -- field label, and the package, module, and name of each data

@@ -1,0 +1,111 @@
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, TypeFamilies, UndecidableInstances #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  type family OpC rep :: Type -> Type
+              └─ type: Type → Type → Type
+
+  data Op rep = Op
+       │        └─ type: ∀ rep. Op rep
+       └─ type: Type → Type
+
+  data Aliases rep
+       └─ type: Type → Type
+
+  type instance OpC (Aliases rep) = OpC rep
+
+  data S
+       └─ type: Type
+
+  type instance OpC S = Op
+
+  class C0 a
+  └─ class methods:
+  class C1 a
+  └─ class methods:
+  class C2 a
+  └─ class methods:
+  class R0 l
+  └─ class methods:
+  class R1 l
+  └─ class methods:
+  class R2 l
+  └─ class methods:
+
+  instance R0 rep => C0 (Op rep)
+  └─ $fC0Oprep ∷ ∀ rep. (R0 rep) ⇒ C0 (Op rep)
+  instance R1 rep => C1 (Op rep)
+  └─ $fC1Oprep ∷ ∀ rep. (R1 rep) ⇒ C1 (Op rep)
+  instance R2 rep => C2 (Op rep)
+  └─ $fC2Oprep ∷ ∀ rep. (R2 rep) ⇒ C2 (Op rep)
+
+  instance (R0 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) => R0 (Aliases rep)
+  └─ $fR0Aliasesrep ∷ ∀ rep. (R0 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) ⇒ R0 (Aliases rep)
+  instance (R1 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) => R1 (Aliases rep)
+  └─ $fR1Aliasesrep ∷ ∀ rep. (R1 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) ⇒ R1 (Aliases rep)
+  instance (R2 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) => R2 (Aliases rep)
+  └─ $fR2Aliasesrep ∷ ∀ rep. (R2 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) ⇒ R2 (Aliases rep)
+
+  instance R0 S
+  └─ $fR0S ∷ () ⇒ R0 S
+  instance R1 S
+  └─ $fR1S ∷ () ⇒ R1 S
+  instance R2 S
+  └─ $fR2S ∷ () ⇒ R2 S
+
+  class R0 a => Top a
+  └─ class methods:
+
+  instance Top (Aliases S)
+  └─ $fTopAliasesS ∷ () ⇒ Top (Aliases S) [superclasses: rec{C0 OpC S (Aliases S) = $fC0Oprep @Aliases S (given R0 Aliases S); C1 OpC S (Aliases S) = $fC1Oprep @Aliases S (given R1 Aliases S); C2 OpC S (Aliases S) = $fC2Oprep @Aliases S (given R2 Aliases S); R1 Aliases S = $fR1Aliasesrep @S ($fR1S, given C0 OpC S (Aliases S), given C1 OpC S (Aliases S), given C2 OpC S (Aliases S)); R2 Aliases S = $fR2Aliasesrep @S ($fR2S, given C0 OpC S (Aliases S), given C1 OpC S (Aliases S), given C2 OpC S (Aliases S)); R0 Aliases S = $fR0Aliasesrep @S ($fR0S, given C0 OpC S (Aliases S), given C1 OpC S (Aliases S), given C2 OpC S (Aliases S))}. given R0 Aliases S]
+extensions:
+- FlexibleContexts
+- FlexibleInstances
+- TypeFamilies
+- UndecidableInstances
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, TypeFamilies, UndecidableInstances #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  type family OpC rep :: Type -> Type
+
+  data Op rep = Op
+
+  data Aliases rep
+
+  type instance OpC (Aliases rep) = OpC rep
+
+  data S
+
+  type instance OpC S = Op
+
+  class C0 a
+  class C1 a
+  class C2 a
+  class R0 l
+  class R1 l
+  class R2 l
+
+  instance R0 rep => C0 (Op rep)
+  instance R1 rep => C1 (Op rep)
+  instance R2 rep => C2 (Op rep)
+
+  instance (R0 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) => R0 (Aliases rep)
+  instance (R1 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) => R1 (Aliases rep)
+  instance (R2 rep, C0 (OpC rep (Aliases rep)), C1 (OpC rep (Aliases rep)), C2 (OpC rep (Aliases rep))) => R2 (Aliases rep)
+
+  instance R0 S
+  instance R1 S
+  instance R2 S
+
+  class R0 a => Top a
+
+  instance Top (Aliases S)
+reason: each dictionary of an instance cycle is one binding of a recursive group
+status: pass

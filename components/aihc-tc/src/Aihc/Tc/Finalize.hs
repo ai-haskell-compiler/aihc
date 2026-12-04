@@ -333,6 +333,10 @@ zonkEvTerm evTerm =
       EvDictApp <$> zonkEvTerm function <*> zonkEvTerm argument
     EvRecursive predicate dictionaryType body ->
       EvRecursive <$> finalizePred predicate <*> finalizeType dictionaryType <*> zonkEvTerm body
+    EvRecursiveGroup bindings body ->
+      EvRecursiveGroup
+        <$> mapM (\(predicate, dictionaryType, dictionary) -> (,,) <$> finalizePred predicate <*> finalizeType dictionaryType <*> zonkEvTerm dictionary) bindings
+        <*> zonkEvTerm body
     EvCallStackPush origin function site parent ->
       EvCallStackPush origin function site <$> zonkEvTerm parent
     EvCallStackEmpty origin ->
@@ -696,6 +700,9 @@ firstMetaEvTerm evTerm =
       firstMetaEvTerm function <|> firstMetaEvTerm argument
     EvRecursive predicate dictionaryType body ->
       firstMetaPred predicate <|> firstMetaType dictionaryType <|> firstMetaEvTerm body
+    EvRecursiveGroup bindings body ->
+      firstJusts [firstMetaPred predicate <|> firstMetaType dictionaryType <|> firstMetaEvTerm dictionary | (predicate, dictionaryType, dictionary) <- bindings]
+        <|> firstMetaEvTerm body
     EvCallStackPush _ _ _ parent ->
       firstMetaEvTerm parent
     EvCallStackEmpty {} ->

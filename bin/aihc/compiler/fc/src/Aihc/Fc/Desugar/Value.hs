@@ -6560,6 +6560,14 @@ desugarEvidence evidence =
       binder <- freshEvidenceBinder dictionaryType
       body' <- withDictionaries [Dictionary predicate binder] (desugarEvidence body)
       pure (ExRec [Bind binder body'] (ExVar (binderName binder)))
+    Ev.EvRecursiveGroup bindings body -> withoutEvidenceScope $ do
+      -- Each binding and the body name the dictionaries of the group as
+      -- givens of their predicates.
+      binders <- mapM (\(_, dictionaryType, _) -> freshEvidenceBinder dictionaryType) bindings
+      withDictionaries (zipWith (\(predicate, _, _) binder -> Dictionary predicate binder) bindings binders) $ do
+        dictionaries <- mapM (\(_, _, dictionary) -> desugarEvidence dictionary) bindings
+        body' <- desugarEvidence body
+        pure (ExRec (zipWith Bind binders dictionaries) body')
 
 -- | Build the case chain that selects one superclass field.
 desugarSuperClass :: Ev.EvTerm -> ValueM Expr
