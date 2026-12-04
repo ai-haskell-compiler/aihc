@@ -2084,9 +2084,9 @@ inferMultiWayIf sp alternatives = do
 
 -- | RebindableSyntax gives an if expression the in-scope ifThenElse.
 --
--- The method name gets the method annotation, and the expression gets the
--- result annotation. The desugarer applies the method to the condition and
--- the two branches.
+-- The method name gets the method annotation and the cast onto the type
+-- that the if expression uses. The expression gets the result annotation.
+-- The desugarer applies the method to the condition and the two branches.
 inferRebindableIf :: Maybe SourceSpan -> Name -> Resolved -> Expr -> Expr -> Expr -> TcM (Expr, TcType, [Ct])
 inferRebindableIf sp method resolution cond thenE elseE = do
   (cond', condTy, condCts) <- inferExpr cond
@@ -2099,15 +2099,16 @@ inferRebindableIf sp method resolution cond thenE elseE = do
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "ifThenElse") sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
   pure
-    ( atSpan sp (EIf (Just resultTy) (Just (annotatePendingName methodPending method)) cond' thenE' elseE'),
+    ( atSpan sp (EIf (Just resultTy) (Just (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method)) cond' thenE' elseE'),
       resultTy,
       condCts <> thenCts <> elseCts <> methodCts <> [methodEquality]
     )
 
 -- | Negation applies the resolved negate method to its operand.
 --
--- The method name gets the method annotation, and the expression gets the
--- result annotation. The desugarer applies the method to the operand.
+-- The method name gets the method annotation and the cast onto the type
+-- that the negation uses. The expression gets the result annotation. The
+-- desugarer applies the method to the operand.
 inferNegate :: Maybe SourceSpan -> Name -> Resolved -> Expr -> TcM (Expr, TcType, [Ct])
 inferNegate sp method resolution inner = do
   (inner', innerTy, innerCts) <- inferExpr inner
@@ -2118,7 +2119,7 @@ inferNegate sp method resolution inner = do
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "negate") sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
   pure
-    ( atSpan sp (ENegate (Just resultTy) (annotatePendingName methodPending method) inner'),
+    ( atSpan sp (ENegate (Just resultTy) (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method) inner'),
       resultTy,
       innerCts <> methodCts <> [methodEquality]
     )
@@ -2128,8 +2129,9 @@ inferNegate sp method resolution inner = do
 -- @(IsStatic p, Typeable a) => Addr# -> a -> p a@. Thus the static form has
 -- the type @p a@ for the operand type @a@, as GHC gives it.
 --
--- The method name gets the method annotation, and the expression gets the
--- result annotation. The desugarer gives the site as a string literal.
+-- The method name gets the method annotation and the cast onto the type
+-- that the static form uses. The expression gets the result annotation.
+-- The desugarer gives the site as a string literal.
 inferStatic :: Maybe SourceSpan -> Name -> Resolved -> Expr -> TcM (Expr, TcType, [Ct])
 inferStatic sp method resolution inner = do
   (inner', innerTy, innerCts) <- inferExpr inner
@@ -2141,7 +2143,7 @@ inferStatic sp method resolution inner = do
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "staticForm") sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
   pure
-    ( atSpan sp (EStatic (Just resultTy) (annotatePendingName methodPending method) inner'),
+    ( atSpan sp (EStatic (Just resultTy) (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method) inner'),
       resultTy,
       innerCts <> methodCts <> [methodEquality]
     )
@@ -2184,16 +2186,19 @@ inferGetFieldProjection sp method resolution fields = do
 -- The first specified type argument of getField is the label, as in
 -- @getField \@"x"@. The label is a type-level symbol. The field name gets
 -- the occurrence annotation of getField, with its type arguments and its
--- evidence. The result is the type of the field.
+-- evidence. The field name also gets the cast onto the type that the
+-- selection uses: a given equality can be what makes getField fit the
+-- record. The result is the type of the field.
 inferFieldSelection :: Maybe SourceSpan -> Resolved -> TcType -> Name -> TcM (Name, TcType, [Ct])
 inferFieldSelection ambient resolution recordTy field = do
   let sp = sourceSpanFromAnns (nameAnns field) <|> ambient
   (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "getField" resolution (nameText field)
   resultTy <- freshMetaTv
   evidence <- freshEvVar
-  let methodEquality = mkWantedCt (EqPred methodTy (TcFunTy recordTy resultTy)) evidence (OccurrenceOf "getField") sp
+  let expectedMethodTy = TcFunTy recordTy resultTy
+      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) evidence (OccurrenceOf "getField") sp
       pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-  pure (annotatePendingName pending field, resultTy, methodCts <> [methodEquality])
+  pure (annotateSyntaxMethodName expectedMethodTy evidence pending field, resultTy, methodCts <> [methodEquality])
 
 -- | An overloaded label applies the fromLabel syntax term at the label, as
 -- GHC does. The expression @#x@ is @fromLabel \@"x"@. The type of fromLabel
@@ -2418,7 +2423,8 @@ inferArithSeqNode sp arithSeq =
       | otherwise -> abortTc "arithmetic sequence is missing its resolved method"
 
 -- | Check an arithmetic sequence with its enumeration method. The method
--- name gets the checked type of the method.
+-- name gets the checked type of the method and the cast onto the type that
+-- the sequence uses.
 inferResolvedArithSeq :: Maybe SourceSpan -> Resolved -> ArithSeq -> TcM (ArithSeq, TcType, [Ct])
 inferResolvedArithSeq sp resolution arithSeq = do
   (arithSeq', argumentTypes, argumentCts) <- inferArithSeqForm arithSeq
@@ -2429,7 +2435,7 @@ inferResolvedArithSeq sp resolution arithSeq = do
   let expectedMethodTy = foldr TcFunTy resultTy argumentTypes
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf methodName) sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-      annotated = mapArithSeqMethod (annotatePendingName methodPending) arithSeq'
+      annotated = mapArithSeqMethod (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending) arithSeq'
   pure (annotated, resultTy, argumentCts <> methodCts <> [methodEquality])
 
 -- | Instantiate a resolved syntax method such as enumFrom or ifThenElse.

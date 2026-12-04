@@ -2857,29 +2857,32 @@ desugarOverloadedLiteralPatternTest scrutinee pattern' = do
       equality <- desugarPatternMethod "==" pattern'
       pure (ExApp (ExApp equality scrutinee) patternValue)
 
+-- | A method of the match of a pattern, cast onto the type that the match
+-- uses when a given equality made it fit. The type checker puts the cast on
+-- the method name.
 desugarPatternMethod :: Text -> Syn.Pattern -> ValueM Expr
 desugarPatternMethod name pattern' = do
-  (annotation, resolution) <- requiredPatternOccurrence name pattern'
-  desugarResolvedOccurrence annotation resolution
+  (method, annotation, resolution) <- requiredPatternOccurrence name pattern'
+  castByName method =<< desugarResolvedOccurrence annotation resolution
 
 requiredPatternMethodResultType :: Text -> Syn.Pattern -> ValueM TcType
 requiredPatternMethodResultType name pattern' = do
-  (annotation, _) <- requiredPatternOccurrence name pattern'
+  (_, annotation, _) <- requiredPatternOccurrence name pattern'
   case applicationResultType (tcAnnType annotation) >>= applicationResultType of
     Just result -> pure result
     Nothing -> failValue ("invalid checked pattern method type for " <> T.unpack name)
 
-requiredPatternOccurrence :: Text -> Syn.Pattern -> ValueM (TcAnnotation, Resolved)
+requiredPatternOccurrence :: Text -> Syn.Pattern -> ValueM (Syn.Name, TcAnnotation, Resolved)
 requiredPatternOccurrence name pattern' =
   maybe
     (failValue ("missing checked " <> T.unpack name <> " occurrence for overloaded literal pattern"))
     pure
     (patternOccurrence name pattern')
 
-patternOccurrence :: Text -> Syn.Pattern -> Maybe (TcAnnotation, Resolved)
+patternOccurrence :: Text -> Syn.Pattern -> Maybe (Syn.Name, TcAnnotation, Resolved)
 patternOccurrence target pattern' =
   listToMaybe
-    [ (checked, resolution)
+    [ (name, checked, resolution)
     | name <- patternMatchNames pattern',
       Just (ResolutionOk resolution) <- [Syn.nameResolution name],
       resolutionIdentifier resolution == IdentifierNamed target,
@@ -3569,7 +3572,8 @@ peelPattern pattern' = go pattern'
 -- | Under OverloadedLists, the type checker gives the @toList@ name of a
 -- list pattern its checked type, from the scrutinee type to the list type.
 -- The pattern is then the view pattern @(toList -> [p1, ..., pn])@, as in
--- GHC. The view function is the method occurrence.
+-- GHC. The view function is the method occurrence, with the cast that the
+-- type checker put on the method name.
 overloadedListView :: Syn.Pattern -> Maybe Syn.Pattern
 overloadedListView pattern' =
   case pattern' of
@@ -3579,7 +3583,7 @@ overloadedListView pattern' =
       | toList <- Syn.listMatchToList match,
         Just checked <- nameAnnotation toList,
         TcFunTy _ listType <- tcAnnType checked ->
-          let method = Syn.EVar toList
+          let method = maybe id (Syn.ETc . Syn.ExprCast) (Syn.nameCast toList) (Syn.EVar toList)
               listPattern = Syn.PTc (Syn.PatternType (typePattern listType)) (Syn.PList Nothing items)
            in Just (Syn.PView method listPattern)
     _ -> Nothing
@@ -3768,11 +3772,9 @@ desugarExpr expression =
     Syn.ETc (Syn.ExprEta expansion) inner -> desugarEtaExpandedExpr expansion inner
     Syn.ETc _ inner -> desugarExpr inner
     Syn.EIf resultType (Just method) condition thenExpression elseExpression
-      | Just resolution <- syntaxResolved method ->
+      | Just _ <- syntaxResolved method ->
           case resultType of
-            Just _ -> do
-              methodAnnotation <- requiredSyntaxAnnotation method
-              desugarRebindableIf methodAnnotation resolution condition thenExpression elseExpression
+            Just _ -> desugarRebindableIf method condition thenExpression elseExpression
             Nothing -> failValue "rebindable if expression is missing its checked result type"
     Syn.EAnn _ inner -> desugarExpr inner
     Syn.EVar name -> desugarVariable (nameAnnotation name) name
@@ -3824,11 +3826,14 @@ desugarExpr expression =
           methodAnnotation <- requiredSyntaxAnnotation method
           primPackage <- gets (cePrimPackage . vsConvertEnv)
           case negatableIntegerLiteral operand of
+            -- A literal fold keeps the type of the literal. Thus, a negation
+            -- with a cast does not fold.
             Just (literalAnnotation, literalResolution, value)
-              | negateFoldsIntoLiteral primPackage methodAnnotation resolution literalResolution ->
+              | Nothing <- nameCastProof method,
+                negateFoldsIntoLiteral primPackage methodAnnotation resolution literalResolution ->
                   desugarOverloadedInteger literalAnnotation literalResolution (negate value)
             _ -> do
-              method' <- desugarResolvedOccurrence methodAnnotation resolution
+              method' <- desugarCastMethod method
               ExApp method' <$> desugarExpr operand
     -- A static form applies the staticForm syntax term to its site and to
     -- the operand. The site gives the key of the static pointer.
@@ -3836,8 +3841,7 @@ desugarExpr expression =
       | Just resolution <- syntaxResolved method,
         resolutionNamespace resolution == ResolutionNamespaceTerm,
         resolutionIdentifier resolution == IdentifierNamed "staticForm" -> do
-          methodAnnotation <- requiredSyntaxAnnotation method
-          method' <- desugarResolvedOccurrence methodAnnotation resolution
+          method' <- desugarCastMethod method
           site <- desugarStaticSite (resolutionSpan resolution)
           ExApp (ExApp method' site) <$> desugarExpr operand
     -- An overloaded label #x is the fromLabel occurrence at the label "x".
@@ -4038,9 +4042,9 @@ requiredSyntaxAnnotation name =
 
 -- | RebindableSyntax applies the checked ifThenElse method to the
 -- condition and the two branches.
-desugarRebindableIf :: TcAnnotation -> Resolved -> Syn.Expr -> Syn.Expr -> Syn.Expr -> ValueM Expr
-desugarRebindableIf annotation resolution condition thenExpression elseExpression = do
-  method <- desugarResolvedOccurrence annotation resolution
+desugarRebindableIf :: Syn.Name -> Syn.Expr -> Syn.Expr -> Syn.Expr -> ValueM Expr
+desugarRebindableIf methodName condition thenExpression elseExpression = do
+  method <- desugarCastMethod methodName
   arguments <- mapM desugarExpr [condition, thenExpression, elseExpression]
   pure (foldl ExApp method arguments)
 
@@ -4147,11 +4151,12 @@ isGetFieldResolution resolution =
     && resolutionIdentifier resolution == IdentifierNamed "getField"
 
 -- | The getField occurrence that selects one field of record dot syntax.
--- The type checker puts the occurrence annotation on the field name.
+-- The type checker puts the occurrence annotation and the cast on the field
+-- name.
 desugarFieldSelection :: Resolved -> Syn.Name -> ValueM Expr
 desugarFieldSelection resolution field =
   case nameAnnotation field of
-    Just annotation -> desugarResolvedOccurrence annotation resolution
+    Just annotation -> castByName field =<< desugarResolvedOccurrence annotation resolution
     Nothing -> failValue ("record dot field " <> T.unpack (Syn.nameText field) <> " has no checked getField occurrence")
 
 -- | A record dot projection such as @(.x.y)@ is the function
@@ -5547,9 +5552,8 @@ listTypeFromElement elementType = do
 desugarArithSeq :: Syn.ArithSeq -> ValueM Expr
 desugarArithSeq arithSeq =
   case Syn.arithSeqMethod arithSeq of
-    Just method | Just resolution <- syntaxResolved method -> do
-      tcAnnotation <- requiredSyntaxAnnotation method
-      method' <- desugarResolvedOccurrence tcAnnotation resolution
+    Just method | Just _ <- syntaxResolved method -> do
+      method' <- desugarCastMethod method
       arguments <- mapM desugarExpr (arithSeqArguments arithSeq)
       pure (foldl ExApp method' arguments)
     _ -> failValue "arithmetic sequence is missing its resolved method"
@@ -6180,10 +6184,15 @@ desugarCastMethod :: Syn.Name -> ValueM Expr
 desugarCastMethod name = do
   annotation <- requiredSyntaxAnnotation name
   resolution <- maybe (failValue ("syntax method " <> T.unpack (Syn.nameText name) <> " has no resolution")) pure (syntaxResolved name)
-  method <- desugarResolvedOccurrence annotation resolution
+  castByName name =<< desugarResolvedOccurrence annotation resolution
+
+-- | Cast an expression with the cast of a name, if the name has a cast that
+-- needs a proof.
+castByName :: Syn.Name -> Expr -> ValueM Expr
+castByName name expression =
   case nameCastProof name of
-    Just proof -> withCoercion proof (pure . ExCast method)
-    Nothing -> pure method
+    Just proof -> withCoercion proof (pure . ExCast expression)
+    Nothing -> pure expression
 
 peelDoStatement :: Syn.DoStmt body -> Syn.DoStmt body
 peelDoStatement statement =

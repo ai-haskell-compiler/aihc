@@ -1,0 +1,20 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+- StaticPointers
+- MagicHash
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax,TypeFamilies,StaticPointers,MagicHash,ScopedTypeVariables #-}
+  module Test where
+  import GHC.Prim (Addr#)
+  data Bool = False | True
+  staticForm :: Addr# -> Bool -> Bool
+  staticForm _ x = x
+  loop :: a
+  loop = loop
+  stat :: forall b. (b ~ Bool) => Bool
+  stat = static (loop :: b)
+status: pass
+reason: A given equality casts the staticForm method onto the type of its operand.

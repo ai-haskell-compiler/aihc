@@ -1,0 +1,19 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+- OverloadedRecordDot
+- DataKinds
+- KindSignatures
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax,TypeFamilies,OverloadedRecordDot,DataKinds,KindSignatures #-}
+  module Test where
+  import GHC.Types (Symbol)
+  data Bool = False | True
+  data R = R Bool
+  getField :: forall (x :: Symbol). R -> Bool
+  getField (R b) = b
+  sel :: (r ~ R) => r -> Bool
+  sel v = v.foo
+status: pass
+reason: A given equality casts the getField method onto the type of the record.

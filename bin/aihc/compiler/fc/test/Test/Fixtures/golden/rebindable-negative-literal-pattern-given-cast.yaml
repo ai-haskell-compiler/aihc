@@ -1,0 +1,20 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax,TypeFamilies #-}
+  module Test where
+  import GHC.Prim.Integer (Integer)
+  import GHC.Types (Bool (..))
+  fromInteger :: Integer -> Bool
+  fromInteger _ = True
+  negate :: Bool -> Bool
+  negate x = x
+  (==) :: Bool -> Bool -> Bool
+  _ == _ = True
+  isNeg :: (b ~ Bool) => b -> Bool
+  isNeg (-1) = True
+  isNeg _ = False
+status: pass
+reason: A given equality casts the fromInteger, negate, and == methods of a literal pattern onto the scrutinee type.
