@@ -588,12 +588,32 @@ lintCase env scrutinee binder alts = do
       checkExpr env "case binder" (binderType named) scrutinee
       inner <- evaluated [binderName named] <$> bindLocal env named
       pure (binderType named, inner)
-  let alternatives = NE.toList alts
-      inner = evaluated (scrutineeVariable scrutinee) caseEnv
-  resultType <- lintAlt inner scrutineeType Nothing (NE.head alts)
-  _ <- representationOf env resultType
-  mapM_ (lintAlt inner scrutineeType (Just resultType)) (drop 1 alternatives)
+  let inner = evaluated (scrutineeVariable scrutinee) caseEnv
+  (resultIndex, resultType) <- lintCaseResult env inner scrutineeType alts
+  mapM_ (lintAlt inner scrutineeType (Just resultType) . snd) [indexed | indexed <- zip [0 :: Int ..] (NE.toList alts), fst indexed /= resultIndex]
   Right resultType
+
+-- | The result type of a case and the index of the alternative that gives it.
+-- The type of an alternative can be well-kinded only under the coercion
+-- binders of that alternative. For example, a GADT alternative with the
+-- given @t ~ 'Notification@ can have a type that mentions @Method
+-- 'Notification@ where the kind needs @Method t@. That type is not a correct
+-- result type outside the alternative. Thus, the result type is the type of
+-- the first alternative that has a representation in the outer environment.
+-- If no alternative has one, the error of the first alternative is the result.
+lintCaseResult :: TypeEnv -> TypeEnv -> Type -> NE.NonEmpty Alt -> Either LintError (Int, Type)
+lintCaseResult outer inner scrutineeType alts = do
+  firstType <- lintAlt inner scrutineeType Nothing (NE.head alts)
+  case representationOf outer firstType of
+    Right _ -> Right (0, firstType)
+    Left firstError -> search firstError (zip [1 ..] (NE.tail alts))
+  where
+    search firstError [] = Left firstError
+    search firstError ((index, alt) : rest) = do
+      altType <- lintAlt inner scrutineeType Nothing alt
+      case representationOf outer altType of
+        Right _ -> Right (index, altType)
+        Left _ -> search firstError rest
 
 lintAlt :: TypeEnv -> Type -> Maybe Type -> Alt -> Either LintError Type
 lintAlt env scrutType expected alt =
