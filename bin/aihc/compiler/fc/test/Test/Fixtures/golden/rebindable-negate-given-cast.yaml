@@ -1,0 +1,15 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax, TypeFamilies #-}
+  module Test where
+  data Bool = False | True
+  negate :: Bool -> Bool
+  negate True = False
+  negate False = True
+  flip :: (b ~ Bool) => b -> Bool
+  flip x = -x
+status: pass
+reason: A given equality casts the negate method onto the type of the negation.

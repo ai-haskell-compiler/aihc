@@ -1,0 +1,15 @@
+extensions:
+- RebindableSyntax
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE RebindableSyntax, TypeFamilies #-}
+  module Test where
+  data Bool = False | True
+  ifThenElse :: Bool -> a -> a -> a
+  ifThenElse True t _ = t
+  ifThenElse False _ e = e
+  choose :: (b ~ Bool) => b -> Bool
+  choose c = if c then False else True
+status: pass
+reason: A given equality casts the ifThenElse method onto the types of the if expression.

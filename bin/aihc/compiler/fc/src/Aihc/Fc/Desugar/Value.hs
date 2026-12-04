@@ -3768,11 +3768,9 @@ desugarExpr expression =
     Syn.ETc (Syn.ExprEta expansion) inner -> desugarEtaExpandedExpr expansion inner
     Syn.ETc _ inner -> desugarExpr inner
     Syn.EIf resultType (Just method) condition thenExpression elseExpression
-      | Just resolution <- syntaxResolved method ->
+      | Just _ <- syntaxResolved method ->
           case resultType of
-            Just _ -> do
-              methodAnnotation <- requiredSyntaxAnnotation method
-              desugarRebindableIf methodAnnotation resolution condition thenExpression elseExpression
+            Just _ -> desugarRebindableIf method condition thenExpression elseExpression
             Nothing -> failValue "rebindable if expression is missing its checked result type"
     Syn.EAnn _ inner -> desugarExpr inner
     Syn.EVar name -> desugarVariable (nameAnnotation name) name
@@ -3824,11 +3822,14 @@ desugarExpr expression =
           methodAnnotation <- requiredSyntaxAnnotation method
           primPackage <- gets (cePrimPackage . vsConvertEnv)
           case negatableIntegerLiteral operand of
+            -- A literal fold keeps the type of the literal. Thus, a negation
+            -- with a cast does not fold.
             Just (literalAnnotation, literalResolution, value)
-              | negateFoldsIntoLiteral primPackage methodAnnotation resolution literalResolution ->
+              | Nothing <- nameCastProof method,
+                negateFoldsIntoLiteral primPackage methodAnnotation resolution literalResolution ->
                   desugarOverloadedInteger literalAnnotation literalResolution (negate value)
             _ -> do
-              method' <- desugarResolvedOccurrence methodAnnotation resolution
+              method' <- desugarCastMethod method
               ExApp method' <$> desugarExpr operand
     -- A static form applies the staticForm syntax term to its site and to
     -- the operand. The site gives the key of the static pointer.
@@ -4038,9 +4039,9 @@ requiredSyntaxAnnotation name =
 
 -- | RebindableSyntax applies the checked ifThenElse method to the
 -- condition and the two branches.
-desugarRebindableIf :: TcAnnotation -> Resolved -> Syn.Expr -> Syn.Expr -> Syn.Expr -> ValueM Expr
-desugarRebindableIf annotation resolution condition thenExpression elseExpression = do
-  method <- desugarResolvedOccurrence annotation resolution
+desugarRebindableIf :: Syn.Name -> Syn.Expr -> Syn.Expr -> Syn.Expr -> ValueM Expr
+desugarRebindableIf methodName condition thenExpression elseExpression = do
+  method <- desugarCastMethod methodName
   arguments <- mapM desugarExpr [condition, thenExpression, elseExpression]
   pure (foldl ExApp method arguments)
 
