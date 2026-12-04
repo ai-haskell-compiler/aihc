@@ -6,17 +6,16 @@ name: Compile Memory
 # core libraries and the Hackage dependencies, so the limit applies to them
 # too.
 
+# The check takes about 11 minutes, so it runs each day and not for each pull
+# request.
 on:
-  pull_request:
-  merge_group:
+  schedule:
+    - cron: "30 4 * * *"
   workflow_dispatch:
 
-# A new push to a pull request cancels the runs of the same workflow that are
-# still queued or in progress for that pull request. Merge queue runs always
-# complete.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

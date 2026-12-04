@@ -22,7 +22,7 @@ fmt:
   nix develop --quiet --command bash -c 'set -o pipefail; scripts/repository-files.sh "*.nix" | xargs -0 -r alejandra || exit 1; scripts/repository-files.sh "*.cabal" | xargs -0 -r -n 1 cabal-gild --mode format --io || exit 1; find components tooling bin core-libs scripts test -type f \( -name "*.c" -o -name "*.h" \) -not -path "*/dist-newstyle/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 | xargs -0 -r clang-format -i'
 
 # Run full CI check: format, C lint, then tests (warnings are errors only here, not in plain `cabal` / `just test`)
-# The manual is not part of this check, because it builds the compiler a second time in Nix. CI builds it as the `docs` check.
+# The manual is not part of this check, because it builds the compiler a second time in Nix. CI builds it in scripts/ci-cabal-tests.sh.
 check:
   nix build .#aihc-grammars --no-link
   nix build .#vscode-lir --no-link

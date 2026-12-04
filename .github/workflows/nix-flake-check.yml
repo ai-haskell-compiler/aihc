@@ -3,6 +3,11 @@ name: Nix Flake Check
 on:
   pull_request:
   merge_group:
+  # A push to main only saves the Cabal build cache. The pull requests and
+  # the merge queue restore it.
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 # A new push to a pull request cancels the runs of the same workflow that are
@@ -17,39 +22,9 @@ permissions:
   contents: read
 
 jobs:
-  select-runner:
-    runs-on: ubuntu-24.04
-    outputs:
-      use_self_hosted: ${{ steps.select.outputs.use_self_hosted }}
-      runs_on: ${{ steps.select.outputs.runs_on }}
-      selected_runner: ${{ steps.select.outputs.selected_runner }}
-      reason: ${{ steps.select.outputs.reason }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - id: select
-        uses: ./.github/actions/select-ci-runner
-        with:
-          repository: ${{ github.repository }}
-          runner-label: ${{ vars.CI_NIX_CHECK_RUNNER_LABEL != '' && vars.CI_NIX_CHECK_RUNNER_LABEL || (vars.CI_SELF_HOSTED_RUNNER_LABEL != '' && vars.CI_SELF_HOSTED_RUNNER_LABEL || 'aihc-nix') }}
-          fallback-runner: ${{ vars.CI_HOSTED_FALLBACK_RUNNER != '' && vars.CI_HOSTED_FALLBACK_RUNNER || 'ubuntu-24.04' }}
-          runner-token: ${{ secrets.SELF_HOSTED_RUNNER_ADMIN_TOKEN != '' && secrets.SELF_HOSTED_RUNNER_ADMIN_TOKEN || secrets.AUTOMATION_PR_TOKEN }}
-          allow-self-hosted: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-
-      - name: Summarize runner selection
-        run: |
-          {
-            echo "### Runner selection"
-            echo
-            echo "- Selected runner: \`${{ steps.select.outputs.selected_runner }}\`"
-            echo "- Self-hosted enabled: \`${{ steps.select.outputs.use_self_hosted }}\`"
-            echo "- Reason: ${{ steps.select.outputs.reason }}"
-          } >>"$GITHUB_STEP_SUMMARY"
-
   flake-check:
-    needs: select-runner
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.runs_on) }}
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - name: Checkout
@@ -62,23 +37,124 @@ jobs:
           r2-access-key: ${{ vars.R2_ACCESS_KEY }}
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
-          nix-preinstalled: ${{ needs.select-runner.outputs.use_self_hosted }}
-
-      - name: Free self-hosted Nix store space when disk use is high
-        if: needs.select-runner.outputs.use_self_hosted == 'true'
-        run: |
-          disk_use="$(df --output=pcent /nix/store | tail -n 1 | tr -dc '0-9')"
-          if (( disk_use >= 80 )); then
-            nix store gc
-          else
-            echo "Nix store disk use is ${disk_use}%. Skip garbage collection."
-          fi
 
       - name: Run flake checks
+        run: nix flake check --max-jobs 4 --print-build-logs
+
+  # Build aihc with Cabal. The GitHub cache keeps the Cabal store and the
+  # build directory, so Cabal and GHC compile only the modules that a change
+  # affects. The job gives the executables to the cabal-tests jobs.
+  #
+  # Only a push to main saves the cache. A pull request can restore the
+  # entries of main, but its own entries are only visible to that pull
+  # request. Thus, entries from pull requests would only use the 10 GiB of
+  # the repository. One entry is about 0.2 GB.
+  cabal-build:
+    name: Cabal build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AIHC_CI_CACHE: /home/runner/aihc-ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      # The build directory has the Nix store paths of GHC and the tools, so
+      # an entry is only for one flake.lock. The newest entry of main is the
+      # nearest build. The package index is not in the cache, because
+      # `cabal update` downloads it again in a few seconds.
+      - name: Restore the Cabal build
+        id: restore
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.AIHC_CI_CACHE }}/dist-newstyle
+            ${{ env.AIHC_CI_CACHE }}/cabal/store
+          key: cabal-tests-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cabal-tests-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
+
+      - name: Build aihc
+        run: nix develop .#ci --command scripts/ci-cabal-tests.sh build "$RUNNER_TEMP/aihc-bundle"
+
+      # On main, the tests do not run. They already passed in the merge
+      # queue.
+      - name: Upload the executables
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: aihc-bundle
+          path: ${{ runner.temp }}/aihc-bundle
+          retention-days: 1
+
+      - name: Save the Cabal build
+        if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ env.AIHC_CI_CACHE }}/dist-newstyle
+            ${{ env.AIHC_CI_CACHE }}/cabal/store
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+
+  # Run the checks that need the compiler that GHC builds, in parallel parts.
+  # See scripts/ci-cabal-tests.sh for the parts.
+  cabal-tests:
+    name: Cabal tests (${{ matrix.shard }})
+    if: github.event_name != 'push'
+    needs: cabal-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [cli-build, cli-engine, cli-install, compiler, grin, other]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      - name: Download the executables
+        uses: actions/download-artifact@v8
+        with:
+          name: aihc-bundle
+          path: ${{ runner.temp }}/aihc-bundle
+
+      # An artifact does not keep the file modes.
+      - name: Run the tests
         env:
-          # The self-hosted runners have 16-32 threads, so a cap of 4 leaves
-          # most of the machine idle. The test derivations and the core
-          # library stores are independent builds. Hosted fallback runners
-          # have 4 cores, so they keep the cap of 4.
-          MAX_JOBS: ${{ needs.select-runner.outputs.use_self_hosted == 'true' && 12 || 4 }}
-        run: nix flake check --max-jobs "$MAX_JOBS" --print-build-logs
+          SHARD: ${{ matrix.shard }}
+        run: |
+          chmod +x "$RUNNER_TEMP"/aihc-bundle/*
+          nix develop .#ci --command scripts/ci-cabal-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
+
+  # The one required check for the Cabal jobs. The names of the matrix jobs
+  # change when the shards change.
+  cabal-result:
+    name: Cabal build and tests
+    if: always() && github.event_name != 'push'
+    needs: [cabal-build, cabal-tests]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the results
+        env:
+          BUILD: ${{ needs.cabal-build.result }}
+          TESTS: ${{ needs.cabal-tests.result }}
+        run: |
+          echo "Build: $BUILD. Tests: $TESTS."
+          test "$BUILD" = success
+          test "$TESTS" = success
