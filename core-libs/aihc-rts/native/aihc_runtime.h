@@ -1076,6 +1076,8 @@ void *aihc_io_submit_write(AihcCapability *capability, void *handle,
                            void *buffer, int64_t offset, int64_t length);
 void *aihc_io_submit_open(AihcCapability *capability, void *path,
                           int64_t length, int64_t mode);
+void *aihc_io_submit_wait(AihcCapability *capability, void *handle,
+                          int64_t output, int64_t milliseconds);
 int64_t aihc_io_take_result(void *request);
 void *aihc_io_take_open_result(void *request);
 void aihc_set_thread_done_continuation(AihcCapability *capability,

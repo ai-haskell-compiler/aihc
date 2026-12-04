@@ -24,6 +24,7 @@ module GHC.IO.Runtime
     writeMemoryByte,
     submitRead,
     submitWrite,
+    submitWait,
     takeResult,
     takeOpenResult,
     raiseIOErrorRaw,
@@ -37,6 +38,7 @@ import GHC.IO (IO (..))
 import GHC.Int (Int (..))
 import GHC.Internal.Num (Num (..))
 import GHC.Prim (Addr#, Int#, RealWorld, State#)
+import GHC.Types (Bool (..))
 
 data IOHandle = IOHandle IOHandle#
 
@@ -59,6 +61,8 @@ foreign import prim submitIORead# :: IOHandle# -> Addr# -> Int# -> Int# -> State
 foreign import prim submitIOWrite# :: IOHandle# -> Addr# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, IORequest# #)
 
 foreign import prim submitIOOpen# :: Addr# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, IORequest# #)
+
+foreign import prim submitIOWait# :: IOHandle# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, IORequest# #)
 
 data IORequest = IORequest IORequest#
 
@@ -188,6 +192,17 @@ submitWrite :: IOHandle -> Addr# -> Int -> Int -> IO IORequest
 submitWrite (IOHandle handle) buffer (I# offset) (I# length) =
   IO
     ( \state -> case submitIOWrite# handle buffer offset length state of
+        (# next, request #) -> (# next, IORequest request #)
+    )
+
+-- | Submit a wait until the handle is ready for input ('False') or output
+-- ('True'). The wait stops after the given number of milliseconds. A negative
+-- number gives no limit. The result is one when the handle is ready and zero
+-- when the time ends.
+submitWait :: IOHandle -> Bool -> Int -> IO IORequest
+submitWait (IOHandle handle) output (I# milliseconds) =
+  IO
+    ( \state -> case submitIOWait# handle (case output of False -> 0#; True -> 1#) milliseconds state of
         (# next, request #) -> (# next, IORequest request #)
     )
 

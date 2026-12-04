@@ -17,7 +17,7 @@ import Aihc.Fc.Fold (depositBits, extractBits, reverseBits)
 import Aihc.Grin.Syntax
 import Aihc.Testing.ForeignCall (Arg, RetType, argCDouble, argCFloat, argInt16, argInt32, argInt64, argInt8, argPtr, argWord16, argWord32, argWord64, argWord8, callFFI, retCDouble, retCFloat, retInt16, retInt32, retInt64, retInt8, retPtr, retVoid, retWord16, retWord32, retWord64, retWord8)
 import Control.Concurrent qualified as Host
-import Control.Exception (SomeException, bracket, displayException, mask_, onException, try)
+import Control.Exception (SomeException, bracket, displayException, fromException, mask_, onException, try)
 import Control.Monad (foldM, unless, void, when, zipWithM, zipWithM_)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, catchE, runExceptT, throwE)
@@ -54,7 +54,8 @@ import GHC.IO.FD qualified as HostFD
 import GHC.IO.Handle.FD qualified as HandleFD
 import GHC.IO.Handle.Internals qualified as HostHandle
 import GHC.IO.Handle.Types qualified as HostHandle
-import System.IO (Handle, IOMode (..), hClose, hFlush, openBinaryFile, stderr, stdin, stdout)
+import System.IO (Handle, IOMode (..), hClose, hFlush, hWaitForInput, openBinaryFile, stderr, stdin, stdout)
+import System.IO.Error (isEOFError)
 import System.Mem.StableName qualified as Host
 import System.Posix.DynamicLinker (DL (Default), dlsym)
 import System.Posix.Internals qualified as Posix
@@ -202,6 +203,10 @@ data GrinIOOperation
   = GrinRead !GrinIOHandle !(Ptr ()) !Int !Int
   | GrinWrite !GrinIOHandle !(Ptr ()) !Int !Int
   | GrinOpen !Text !Integer
+  | -- | A wait until the handle is ready for input ('False') or output
+    -- ('True'), or until the given number of milliseconds passes. A negative
+    -- number waits with no limit.
+    GrinWaitReady !GrinIOHandle !Bool !Int
   | GrinWaitUntil !Word64
   | -- | A transaction wait while other threads can run. Another thread can
     -- commit, so the waiting thread yields and then runs its transaction
@@ -1710,6 +1715,16 @@ evalPrimitive "submitIOWrite#" [handleValue, bufferValue, offsetValue, lengthVal
   byteCount <- expectForeignInt "submitIOWrite#" lengthValue
   (checkedOffset, checkedLength) <- checkedAddressRange "submitIOWrite#" offset byteCount
   (: []) . RuntimeIORequest . GrinIORequest <$> liftEvalIO (newIORef (GrinIOSubmitted (GrinWrite handle buffer checkedOffset checkedLength)))
+evalPrimitive "submitIOWait#" [handleValue, outputValue, millisecondsValue] = do
+  handle <- expectIOHandle "submitIOWait#" handleValue
+  output <- expectForeignInt "submitIOWait#" outputValue
+  milliseconds <- expectForeignInt "submitIOWait#" millisecondsValue
+  let limit = fromInteger (max (-1) (min (toInteger (maxBound :: Int)) milliseconds))
+      state = case output of
+        0 -> GrinIOSubmitted (GrinWaitReady handle False limit)
+        1 -> GrinIOSubmitted (GrinWaitReady handle True limit)
+        _ -> GrinIOCompleted (GrinIOInt (-23))
+  (: []) . RuntimeIORequest . GrinIORequest <$> liftEvalIO (newIORef state)
 evalPrimitive "stmWaitRequest#" [] = do
   timers <- lift (gets machineTimers)
   runnable <- lift (gets machineRunQueue)
@@ -3444,6 +3459,16 @@ performIOOperation operation =
       when (deadline > now) (liftEvalIO (Host.threadDelay (fromIntegral ((deadline - now) `div` 1000 + 1))))
       pure (GrinIOInt 1)
     GrinWaitYield -> pure (GrinIOInt 1)
+    -- The host handle buffers its output, so it is always ready for output.
+    GrinWaitReady _ True _ -> pure (GrinIOInt 1)
+    GrinWaitReady (GrinIOHandle _ handle) False milliseconds -> do
+      result <- liftEvalIO (tryForeign (hWaitForInput handle milliseconds))
+      pure $ case result of
+        Right True -> GrinIOInt 1
+        Right False -> GrinIOInt 0
+        -- At the end of the input, a read gives zero bytes at once.
+        Left exception | Just ioException <- fromException exception, isEOFError ioException -> GrinIOInt 1
+        Left _ -> GrinIOInt (-6)
     GrinRead (GrinIOHandle _ handle) buffer offset byteCount -> do
       result <- liftEvalIO (tryForeign (BS.hGet handle byteCount))
       case result of
