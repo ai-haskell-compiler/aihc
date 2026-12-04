@@ -316,7 +316,7 @@ familyTyCon instanceInfo =
 familyInfo :: GlobalName -> TyConInfo -> [DataFamilyInstanceInfo] -> Either Text Tree
 familyInfo global tyCon instances = do
   (binders, resultKind) <- familyHeadParts tyCon
-  instances' <- mapM dataInstanceTree instances
+  instances' <- mapM (dataInstanceTree tyCon) instances
   let declaration = node "DataFamilyD" [globalNameTree "TcClsName" global, list binders, node "Just" [resultKind]]
   Right (node "FamilyI" [declaration, list instances'])
 
@@ -373,24 +373,80 @@ familyHeadParts tyCon = do
     binder (position, parameterKind) = do
       parameterKind' <- typeTree parameterKind
       Right (node "KindedTV" [node "Name" [node "OccName" [TreeString ("t" <> T.pack (show position))], node "NameS" []], node "BndrReq" [], parameterKind'])
-    splitKind arity kind =
-      case (arity, kind) of
-        (0, _) -> ([], kind)
-        (_, TcFunTy argument result) -> let (arguments, final) = splitKind (arity - 1) result in (argument : arguments, final)
-        _ -> ([], kind)
 
 -- | @DataInstD@ or @NewtypeInstD@ of a data family instance, as the
 -- @reify@ of GHC gives it in @FamilyI@. The constructors get their
 -- fields from the variables of the instance head.
-dataInstanceTree :: DataFamilyInstanceInfo -> Either Text Tree
-dataInstanceTree instanceInfo = do
-  left <- typeTree (dfiiFamilyType instanceInfo)
+dataInstanceTree :: TyConInfo -> DataFamilyInstanceInfo -> Either Text Tree
+dataInstanceTree family instanceInfo = do
+  left <- instanceHeadTree family (dfiiFamilyType instanceInfo)
   constructors <- mapM (constructorTree (instanceRenaming instanceInfo)) (dfiiConstructors instanceInfo)
   let common = [list [], node "Nothing" [], left, node "Nothing" []]
   case (dfiiIsNewtype instanceInfo, constructors) of
     (True, [constructor]) -> Right (node "NewtypeInstD" (common <> [constructor, list []]))
     (True, _) -> Left "A newtype instance does not have one constructor."
     (False, _) -> Right (node "DataInstD" (common <> [list constructors, list []]))
+
+-- | The head of a family instance, as the @reify@ of GHC gives it. An
+-- argument at a parameter whose kind has a kind variable gets a kind
+-- signature with its kind. Thus, the instance @Fam (a :: Type)@ of
+-- @data family Fam (a :: k)@ gives @Fam (a :: Type)@ and not @Fam a@.
+-- Without the signature, a library such as th-abstraction gives the kind
+-- @k@ of the family to @a@.
+--
+-- The kind arguments of the head give the kind variables of the family.
+-- When the head has no kind arguments, the kinds of the variables of the
+-- head give them. An argument whose kind stays unknown gets no signature.
+instanceHeadTree :: TyConInfo -> TcType -> Either Text Tree
+instanceHeadTree family ty =
+  case ty of
+    TcTyConApp tyCon kindArguments arguments -> do
+      let substitution
+            | length kindArguments == length variables = Map.fromList (zip familyVariables kindArguments)
+            | otherwise = Map.fromList (concat (zipWith variableKinds parameterKinds arguments))
+      arguments' <- zipWithM (annotated substitution) (map Just parameterKinds <> repeat Nothing) arguments
+      head' <- typeTree (TcTyConApp tyCon kindArguments [])
+      Right (foldl (\function argument -> node "AppT" [function, argument]) head' arguments')
+    _ -> typeTree ty
+  where
+    Scheme inferred specified _ kind = tciKindScheme family
+    variables = inferred <> specified
+    familyVariables = map tvUnique variables
+    parameterKinds = fst (splitKind (tciArity family) kind)
+    -- A parameter kind that is a kind variable of the family, and a type
+    -- variable argument, give the kind of the argument to that kind
+    -- variable.
+    variableKinds parameterKind argument =
+      case (parameterKind, argument) of
+        (TcTyVar kindVariable, TcTyVar variable)
+          | tvUnique kindVariable `elem` familyVariables -> [(tvUnique kindVariable, tvKind variable)]
+        _ -> []
+    annotated substitution parameterKind argument = do
+      argument' <- typeTree argument
+      case parameterKind of
+        Just parameterKind'
+          | hasFamilyVariable parameterKind',
+            let argumentKind = TcTypes.applySubst substitution parameterKind',
+            not (hasFamilyVariable argumentKind) -> do
+              argumentKind' <- typeTree argumentKind
+              Right (node "SigT" [argument', argumentKind'])
+        _ -> Right argument'
+    hasFamilyVariable = any (`elem` familyVariables) . kindVariables
+    kindVariables kind' =
+      case kind' of
+        TcTyVar variable -> [tvUnique variable]
+        TcTyConApp _ kinds arguments' -> concatMap kindVariables (kinds <> arguments')
+        TcFunTy argument result -> kindVariables argument <> kindVariables result
+        TcAppTy function argument -> kindVariables function <> kindVariables argument
+        _ -> []
+
+-- | The parameter kinds and the result kind of a kind with an arity.
+splitKind :: Int -> TcType -> ([TcType], TcType)
+splitKind arity kind =
+  case (arity, kind) of
+    (0, _) -> ([], kind)
+    (_, TcFunTy argument result) -> let (arguments, final) = splitKind (arity - 1) result in (argument : arguments, final)
+    _ -> ([], kind)
 
 -- | The renaming of a constructor of a data type whose result type is the
 -- data type applied to different universal variables.

@@ -18,7 +18,7 @@ import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
-import Lower (Fam (..), Index (..), Mode (..), Op (..), lowerFile)
+import Lower (Fam (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -405,6 +405,9 @@ main = do
   -- constructor of its instance. The parent of the constructor is the
   -- family, and the family gives its instance.
   putStrLn $(do DataConI _ _ parent <- reify 'FamInt; FamilyI (DataFamilyD _ binders _) instances <- reify ''Fam; litE (stringL (show (parent == ''Fam, length binders, [(nameBase name, length fields) | DataInstD _ _ _ _ constructors _ <- instances, NormalC name fields <- constructors]))))
+  -- The instance of a poly-kinded data family gives the kind of an
+  -- argument at a poly-kinded parameter, as GHC gives it.
+  putStrLn $(do FamilyI _ [DataInstD _ _ (AppT _ argument) _ _ _] <- reify ''PolyFam; litE (stringL (case argument of SigT (VarT _) StarT -> "kinded"; _ -> show argument)))
   -- A quote of a different module names a function that its module does
   -- not export.
   print ($twiceHelper (21 :: Int))

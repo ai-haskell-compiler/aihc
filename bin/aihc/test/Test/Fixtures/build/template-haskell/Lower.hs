@@ -1,11 +1,13 @@
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Index (..), Mode (..), Op (..), lowerFile, lowerValue) where
+module Lower (Fam (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile, lowerValue) where
 
+import qualified Data.Kind as Kind
 import Language.Haskell.TH
 
 data Mode = Fast | Slow
@@ -14,6 +16,12 @@ data Mode = Fast | Slow
 data family Fam a
 
 data instance Fam Int = FamInt Int Bool
+
+-- | A poly-kinded data family with an instance at the kind 'Type', for the
+-- reify of a splice in "Main".
+data family PolyFam (a :: k)
+
+data instance PolyFam (a :: Kind.Type) = PolyFam
 
 -- | A GADT constructor whose result type repeats a variable, for the
 -- reify of a splice in "Main".
