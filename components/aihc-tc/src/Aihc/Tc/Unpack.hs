@@ -24,7 +24,7 @@ import Aihc.Tc.Env
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (expandTcTypeSynonyms)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcEnv, TcM, TcResult, TcState (..), emitError, emitWarning, lookupDataType)
+import Aihc.Tc.Monad (TcEnv, TcM, TcResult, TcState (..), emitWarning, lookupDataType)
 import Aihc.Tc.Types
   ( TcAxiomKey,
     TcType (..),
@@ -32,7 +32,7 @@ import Aihc.Tc.Types
     applySubst,
   )
 import Aihc.Tc.Zonk (defaultTypeKinds, zonkType)
-import Control.Monad (unless, when)
+import Control.Monad (unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Reader (ReaderT)
 import Control.Monad.Trans.State.Strict (StateT, get, modify')
@@ -85,7 +85,6 @@ decideConstructorRepresentations previousTypes previousFamilies = do
           case Map.lookup (conKey info) reps of
             Just fieldReps -> info {dciFields = zipWith (\field rep -> field {dcfiRep = rep}) (dciFields info) fieldReps}
             Nothing -> info
-    mapM_ (checkWidth . rewrite . knownInfo) (Map.elems local)
     -- Only the local constructors get a representation, so only the
     -- local entries change.
     lift $
@@ -284,37 +283,9 @@ prepareType ty = do
   expanded <- expandTcTypeSynonyms Set.empty zonked
   defaultTypeKinds expanded
 
--- | Reject a heap object that needs more than 255 machine fields.
-checkWidth :: DataConInfo -> TcM ()
-checkWidth info
-  | not (heapConstructor info) = pure ()
-  | otherwise = do
-      counts <- mapM (machineWords . fst) (concatMap (repLeaves . dcfiRep) (dciFields info))
-      let total = length (dciTheta info) + sum counts
-      when (total > 255) $
-        emitError Nothing (OtherError ("The constructor " <> T.unpack (dciName info) <> " has more than 255 fields."))
-
 heapConstructor :: DataConInfo -> Bool
 heapConstructor info =
   case dciSourceForm info of
     UnboxedTupleDataCon -> False
     UnboxedSumDataCon {} -> False
     _ -> True
-
--- | The machine fields of one representation argument.
---
--- An unboxed tuple is more than one word when its arity is known.
--- The lowering pass still rejects an object that exceeds the limit.
-machineWords :: TcType -> TcM Int
-machineWords ty =
-  case splitTyCon ty of
-    Just (tyCon, _) -> do
-      maybeType <- lookupDataType tyCon
-      pure $
-        case maybeType of
-          Just dataType
-            | [constructor] <- dtiConstructors dataType,
-              UnboxedTupleDataCon <- dciSourceForm constructor ->
-                length (dciFields constructor)
-          _ -> 1
-    Nothing -> pure 1
