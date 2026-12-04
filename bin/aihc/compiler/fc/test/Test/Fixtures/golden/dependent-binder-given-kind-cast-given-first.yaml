@@ -1,0 +1,46 @@
+extensions:
+- DataKinds
+- PolyKinds
+- KindSignatures
+- GADTs
+- RankNTypes
+- ScopedTypeVariables
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, GADTs, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  import GHC.Types (Type, Int)
+
+  data MessageKind = Notification | Request
+  data Method (t :: MessageKind) where
+    MA :: Method 'Notification
+    MB :: Method 'Request
+
+  data SMethod (m :: Method t) where
+    SA :: SMethod 'MA
+    SB :: SMethod 'MB
+
+  data Split (t :: MessageKind) where
+    IsNot :: Split 'Notification
+    IsReq :: Split 'Request
+
+  split :: forall t (m :: Method t). SMethod m -> Split t
+  split SA = IsNot
+  split SB = IsReq
+
+  newtype Handler (f :: Type -> Type) (t :: MessageKind) (m :: Method t) = Handler (f Int)
+  data Pair f g (m :: k) = Pair (f m) (g m)
+  newtype Id (t :: MessageKind) (m :: Method t) = Id Int
+  data Map (v :: Method t -> Type) = Map
+
+  type RegMap f (t :: MessageKind) = Map (Pair (Id t) (Handler f t))
+
+  insert :: SMethod m -> v m -> Map v -> Map v
+  insert _ _ regs = regs
+
+  register :: forall f t (m :: Method t). f Int -> Id t m -> SMethod m -> RegMap f 'Notification -> RegMap f 'Notification
+  register act rid method regs = case split method of
+    IsNot -> insert method (Pair rid (Handler act)) regs
+    IsReq -> regs
+status: pass
+reason: A case result type comes from an alternative that is well-kinded outside its local coercion binders.
