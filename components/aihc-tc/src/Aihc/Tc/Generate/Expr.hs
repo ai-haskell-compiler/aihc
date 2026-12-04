@@ -2084,9 +2084,9 @@ inferMultiWayIf sp alternatives = do
 
 -- | RebindableSyntax gives an if expression the in-scope ifThenElse.
 --
--- The method name gets the method annotation, and the expression gets the
--- result annotation. The desugarer applies the method to the condition and
--- the two branches.
+-- The method name gets the method annotation and the cast onto the type
+-- that the if expression uses. The expression gets the result annotation.
+-- The desugarer applies the method to the condition and the two branches.
 inferRebindableIf :: Maybe SourceSpan -> Name -> Resolved -> Expr -> Expr -> Expr -> TcM (Expr, TcType, [Ct])
 inferRebindableIf sp method resolution cond thenE elseE = do
   (cond', condTy, condCts) <- inferExpr cond
@@ -2099,15 +2099,16 @@ inferRebindableIf sp method resolution cond thenE elseE = do
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "ifThenElse") sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
   pure
-    ( atSpan sp (EIf (Just resultTy) (Just (annotatePendingName methodPending method)) cond' thenE' elseE'),
+    ( atSpan sp (EIf (Just resultTy) (Just (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method)) cond' thenE' elseE'),
       resultTy,
       condCts <> thenCts <> elseCts <> methodCts <> [methodEquality]
     )
 
 -- | Negation applies the resolved negate method to its operand.
 --
--- The method name gets the method annotation, and the expression gets the
--- result annotation. The desugarer applies the method to the operand.
+-- The method name gets the method annotation and the cast onto the type
+-- that the negation uses. The expression gets the result annotation. The
+-- desugarer applies the method to the operand.
 inferNegate :: Maybe SourceSpan -> Name -> Resolved -> Expr -> TcM (Expr, TcType, [Ct])
 inferNegate sp method resolution inner = do
   (inner', innerTy, innerCts) <- inferExpr inner
@@ -2118,7 +2119,7 @@ inferNegate sp method resolution inner = do
       methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "negate") sp
       methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
   pure
-    ( atSpan sp (ENegate (Just resultTy) (annotatePendingName methodPending method) inner'),
+    ( atSpan sp (ENegate (Just resultTy) (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method) inner'),
       resultTy,
       innerCts <> methodCts <> [methodEquality]
     )
