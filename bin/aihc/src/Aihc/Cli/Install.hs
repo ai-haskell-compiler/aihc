@@ -498,6 +498,11 @@ data TypeInput
   | TypeInputUnresolved ResolveFailure
   | -- | The boot files that the unit imports, and the modules of the unit.
     TypeInputParsed [ModuleUnit] [ModuleUnit]
+  | -- | The boot files that the unit imports, and an action that runs the
+    -- splices of the modules of the unit and gives the modules. The resolve
+    -- artifacts of the unit were reused. The type-check task runs the
+    -- action only when it cannot reuse the type artifacts of the unit.
+    TypeInputDeferred [ModuleUnit] (IO [ModuleUnit])
 
 -- | The System FC of a unit, as the backend task takes it from the
 -- type-check task. The Haskell AST is gone by the time this exists.
@@ -3466,7 +3471,8 @@ runResolveUnit context runtimes runtime = do
   -- This task owns the parse trees from here: they leave with the type
   -- input, and nothing else holds them.
   bootUnits <- takeUnitBootUnits resolvePackage sources
-  packageModules <- takePackageModuleUnits resolvePackage sources >>= expandUnitSplices context runtimes unit availableExports bootUnits sources
+  parsedModules <- takePackageModuleUnits resolvePackage sources
+  let expand = expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules
   reused <-
     if parseSuccess && dependenciesSucceeded
       then reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
@@ -3474,6 +3480,14 @@ runResolveUnit context runtimes runtime = do
   (result, typeInput) <- case reused of
     Just (unitExports, scopeHashes) -> do
       verbose ("Reuse resolve context: " <> T.unpack (unitLabel unit))
+      -- The splices of a unit with reused resolve artifacts run only when
+      -- the type-check task cannot reuse the type artifacts. Each splice
+      -- can start a build of a splice package and an engine, and a reused
+      -- unit does not use their results.
+      reusedInput <-
+        if unitHasSplices
+          then pure (TypeInputDeferred bootUnits expand)
+          else TypeInputParsed bootUnits <$> expand
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
@@ -3481,9 +3495,10 @@ runResolveUnit context runtimes runtime = do
               resolveUnitErrors = [],
               resolveUnitSuccess = True
             },
-          TypeInputParsed bootUnits packageModules
+          reusedInput
         )
     Nothing -> do
+      packageModules <- expand
       let prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
           outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
@@ -3512,6 +3527,7 @@ runResolveUnit context runtimes runtime = do
   where
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
+    unitHasSplices = isJust (compileSplices config) && any (isJust . sourceModuleSpliceRequest) (sourceUnitSources unit)
 
 -- | Run the splices of the modules of a unit and put their results into
 -- the modules.
@@ -3700,16 +3716,29 @@ exactModuleKeys own checked globals =
     | global <- globals,
       globalNamePackage global /= packageId own || globalNameModule global `notElem` checked
     ]
-  where
-    -- A package id is the name and the version of the package.
-    packageOfId identity =
-      case T.breakOnEnd "-" (packageIdText identity) of
-        (prefix, version)
-          | not (T.null prefix),
-            not (T.null version),
-            T.all (\char -> isDigit char || char == '.') version ->
-              Package (T.dropEnd 1 prefix) identity
-        _ -> Package (packageIdText identity) identity
+
+-- | The package of a package id. A package id is the name and the version
+-- of the package.
+packageOfId :: PackageId -> Package
+packageOfId identity =
+  case T.breakOnEnd "-" (packageIdText identity) of
+    (prefix, version)
+      | not (T.null prefix),
+        not (T.null version),
+        T.all (\char -> isDigit char || char == '.') version ->
+          Package (T.dropEnd 1 prefix) identity
+    _ -> Package (packageIdText identity) identity
+
+-- | The modules that the @exact:@ inputs of a recorded unit stamp name.
+-- An input key is @exact:@, the package id, a colon, and the module name.
+recordedExactKeys :: [(Text, Text)] -> [ModuleKey]
+recordedExactKeys inputs =
+  [ ModuleKey (packageOfId (PackageId identity)) (T.drop 1 name)
+  | (key, _) <- inputs,
+    Just rest <- [T.stripPrefix "exact:" key],
+    let (identity, name) = T.breakOn ":" rest,
+    not (T.null name)
+  ]
 
 -- | The type facts of the modules of the keys. A module of the own package
 -- comes from the result of its unit. A module of a different package comes
@@ -3768,6 +3797,7 @@ typeInputExactNames typeInput =
     TypeInputResolved resolved -> concatMap (resolvedExactNames . resolvedModuleSyntax) (resolvedModules resolved)
     TypeInputUnresolved failure -> concatMap (resolvedExactNames . resolvedModuleSyntax) (failureModules failure)
     TypeInputParsed _ modules -> concatMap (parsedExactNames . moduleUnitAst) modules
+    TypeInputDeferred _ _ -> []
 
 -- | The names that the exact marks of a parsed syntax tree give, in
 -- source order.
@@ -3859,6 +3889,13 @@ runTypeUnit context runtimes runtime = do
   resolvedOutput <- atomically (readTMVar (runtimeResolveResult runtime))
   -- The modules of the unit are this task's to check and then drop.
   typeInput <- atomically (takeTMVar (runtimeTypeInput runtime))
+  checkTypeUnit context runtimes runtime resolvedOutput typeInput
+
+-- | The type-check task of a unit with its type input. A deferred input
+-- first tries to reuse the type artifacts. If it cannot, the task runs the
+-- splices and starts again with the modules that they give.
+checkTypeUnit :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> ResolveUnitResult -> TypeInput -> IO ()
+checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
   dependencyResults <- readDependencyResults runtimeTypeResult runtimes (sourceUnitDependencies unit)
   dependencyResolveResults <- readDependencyResults runtimeResolveResult runtimes (sourceUnitDependencies unit)
   let storePath = taskStorePath context
@@ -3877,9 +3914,18 @@ runTypeUnit context runtimes runtime = do
   (externalInstanceInterface, externalInstanceProviders) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
   -- The result of a splice can name a module that the unit does not
   -- import, with its package. The check needs the facts of that module.
+  --
+  -- The splices of a deferred input did not run. The task uses the
+  -- modules that the recorded stamp names. If the splices give different
+  -- modules, other inputs of the stamp also changed.
+  exactKeys <- case typeInput of
+    TypeInputDeferred _ _ -> do
+      recorded <- readStamp (storePath </> unitStampPath unit)
+      pure (maybe [] (recordedExactKeys . unitStampInputs) recorded)
+    _ -> pure (exactModuleKeys resolvePackage unitNames (typeInputExactNames typeInput))
   exactTyped <-
     if any (isJust . sourceModuleSpliceRequest) sources
-      then unitExactTypedFacts context runtimes (exactModuleKeys resolvePackage unitNames (typeInputExactNames typeInput))
+      then unitExactTypedFacts context runtimes exactKeys
       else pure []
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
@@ -3962,6 +4008,9 @@ runTypeUnit context runtimes runtime = do
               case typeInput of
                 TypeInputResolved result -> Right result
                 TypeInputUnresolved failure -> Left failure
+                -- The task runs the splices of a deferred input before
+                -- it checks the unit.
+                TypeInputDeferred _ _ -> error "checkTypeUnit: a deferred type input reached the type check"
                 TypeInputParsed bootUnits packageModules ->
                   let prepared = prepareInstallUnit context availableExports bootUnits packageModules
                    in -- The unit resolved when its artifacts were written, and the
@@ -3996,6 +4045,9 @@ runTypeUnit context runtimes runtime = do
     -- is still checked: its types are published either way, and the unit
     -- has its own errors to report in this same run.
     Nothing
+      | TypeInputDeferred bootUnits expand <- typeInput -> do
+          packageModules <- expand
+          checkTypeUnit context runtimes runtime resolvedOutput (TypeInputParsed bootUnits packageModules)
       | not resolveSuccess -> do
           verbose ("Skip type check after failed name resolution: " <> T.unpack (unitLabel unit))
           atomically $ do
