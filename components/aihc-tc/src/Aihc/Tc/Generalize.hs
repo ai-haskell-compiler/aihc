@@ -200,7 +200,11 @@ openKindVariables settleKinds envMetaVars quantified bindingTypes predicates
           quantifyKindMetas [meta | meta <- reachable, meta `notElem` quantified, meta `notElem` environmentReachable]
 
 -- | The metas that stand for the type of a value: the type itself, and
--- the arguments and results of its function arrows.
+-- the arguments and results of its function arrows. An arrow in an
+-- argument of a type constructor also has value positions: in @h _ = Just
+-- (\_ -> e)@, the type @a -> Maybe (b -> c)@ gives @b@ and @c@ a lifted
+-- kind. A meta that is itself a type constructor argument, as the @b@ of
+-- @Proxy b@, is not at a value position.
 valuePositionMetas :: TcType -> [Unique]
 valuePositionMetas ty =
   case ty of
@@ -208,7 +212,16 @@ valuePositionMetas ty =
     TcFunTy argument result -> valuePositionMetas argument ++ valuePositionMetas result
     TcForAllTy _ body -> valuePositionMetas body
     TcQualTy _ body -> valuePositionMetas body
-    _ -> []
+    _ -> nestedArrowMetas ty
+  where
+    nestedArrowMetas nested =
+      case nested of
+        TcFunTy {} -> valuePositionMetas nested
+        TcTyCon _ arguments -> concatMap nestedArrowMetas arguments
+        TcAppTy function argument -> nestedArrowMetas function ++ nestedArrowMetas argument
+        TcForAllTy _ body -> nestedArrowMetas body
+        TcQualTy _ body -> nestedArrowMetas body
+        _ -> []
 
 -- | Turn open kind metas into kind variables. A kind meta can have the
 -- kind 'Type', or a promoted data kind, as the @t0 :: MessageKind@ of @m ::
