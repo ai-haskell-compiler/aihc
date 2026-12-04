@@ -1329,11 +1329,14 @@
       haddock-tests = haddockTests;
     };
 in {
+  # No check depends on the aihc that GHC builds in Nix. The cabal-tests job
+  # of the Nix Flake Check workflow builds that compiler incrementally, and it
+  # does the work of aihc-tests, core-libraries-install, play-tests, and
+  # manual. See scripts/ci-cabal-tests.sh. These derivations stay packages.
   checks =
     {
       vscode-lir = mkLirExtension pkgs;
       aihc-grammars = editorGrammars;
-      aihc-tests = aihcTests;
       unicode-generated = unicodeGenerated;
       nix-lint = nixLint;
       nix-format = nixFormat;
@@ -1341,9 +1344,6 @@ in {
       c-format = cFormat;
       wit-bindings = witBindings;
       cabal-format = cabalFormat;
-      core-libraries-install = coreLibrariesInstall;
-      play-tests = playTests;
-      inherit manual;
     }
     // ghcTestSuites
     // pkgs.lib.optionalAttrs (aihcTestSuites ? aihc-test-suites) {
@@ -1352,6 +1352,9 @@ in {
   packages =
     {
       inherit manual pipelineExamples;
+      aihc-tests = aihcTests;
+      core-libraries-install = coreLibrariesInstall;
+      play-tests = playTests;
       hackage-checks = hackageChecks;
       examples-tests = examplesTests;
       wasip3-example-test = wasip3ExampleTest;

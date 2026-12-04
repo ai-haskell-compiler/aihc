@@ -2,7 +2,8 @@
 # Configure and run a single ephemeral GitHub Actions runner.
 #
 # The runner takes exactly one job and then exits; the pool script starts a
-# fresh container for the next job, so no state survives between jobs.
+# fresh container for the next job. Only the cache volume of the slot
+# keeps its contents between jobs.
 set -euo pipefail
 
 : "${AIHC_REPO_URL:?AIHC_REPO_URL must be set}"

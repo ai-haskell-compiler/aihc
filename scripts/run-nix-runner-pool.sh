@@ -12,7 +12,8 @@ Each pool slot starts a rootless container holding a single-job runner. The
 container has no Nix of its own: the host store is bind-mounted read-only and
 all builds are performed by the host nix-daemon over its socket. When a job
 finishes the runner de-registers, the container is discarded, and the slot
-starts a fresh one.
+starts a fresh one. Each slot has a cache volume, <name-prefix>-<slot>-cache,
+that keeps the Cabal build of the cabal-tests job between jobs.
 
 Nothing is installed on the host and no services are created. Press Ctrl-C to
 stop the pool; containers are removed and runners de-registered on exit.
@@ -323,6 +324,10 @@ run_slot() {
 			# daemon instead, since they execute on the host.
 			--volume /nix:/nix:ro
 			--volume "${SOCKET_DIR}:${SOCKET_DIR}:rw"
+			# The cabal-tests job keeps its Cabal store and build directory
+			# here. Each slot has its own volume, because two Cabal commands
+			# must not use one build directory at a time.
+			--volume "${container}-cache:/home/runner/.cache/aihc-ci:rw"
 			--env "AIHC_REPO_URL=${REPO_URL}"
 			--env "AIHC_RUNNER_TOKEN=${token}"
 			--env "AIHC_RUNNER_NAME=${container}"

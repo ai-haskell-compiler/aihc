@@ -25,6 +25,10 @@ RUN set -eux; \
 	locale-gen en_US.UTF-8; \
 	useradd --create-home --uid 1001 --shell /bin/bash runner
 
+# The pool mounts a cache volume here. A new volume gets the owner of this
+# directory.
+RUN install -d -o runner -g runner /home/runner/.cache /home/runner/.cache/aihc-ci
+
 WORKDIR /home/runner/actions-runner
 
 # The GitHub runner refuses to start as root, but installdependencies.sh needs

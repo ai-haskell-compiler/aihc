@@ -82,3 +82,51 @@ jobs:
           # have 4 cores, so they keep the cap of 4.
           MAX_JOBS: ${{ needs.select-runner.outputs.use_self_hosted == 'true' && 12 || 4 }}
         run: nix flake check --max-jobs "$MAX_JOBS" --print-build-logs
+
+  # Build aihc with Cabal and run the checks that need the compiler that GHC
+  # builds. On a self-hosted runner, the build directory and the Cabal store
+  # stay in a container volume between jobs, so Cabal and GHC compile only
+  # the modules that a change affects. A hosted runner builds from nothing.
+  cabal-tests:
+    name: Cabal build and tests
+    needs: select-runner
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runs_on) }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+          nix-preinstalled: ${{ needs.select-runner.outputs.use_self_hosted }}
+
+      - name: Select the build cache
+        env:
+          USE_SELF_HOSTED: ${{ needs.select-runner.outputs.use_self_hosted }}
+        run: |
+          set -euo pipefail
+          # scripts/run-nix-runner-pool.sh mounts one volume for each runner
+          # slot at this path.
+          cache="$HOME/.cache/aihc-ci"
+          if [ "$USE_SELF_HOSTED" != "true" ]; then
+            cache="$RUNNER_TEMP/aihc-ci"
+          elif ! mountpoint -q "$cache"; then
+            echo "::warning::$cache is not a volume. The build starts from nothing."
+          fi
+          mkdir -p "$cache"
+          # Remove the build directory when it becomes too large. The next
+          # build starts from nothing.
+          size_gib="$(du -s --block-size=1G "$cache" | cut -f 1)"
+          echo "The build cache uses ${size_gib} GiB."
+          if (( size_gib >= 40 )); then
+            rm -rf "$cache/dist-newstyle"
+          fi
+          echo "AIHC_CI_CACHE=$cache" >>"$GITHUB_ENV"
+
+      - name: Build aihc and run the tests
+        run: nix develop .#ci --command scripts/ci-cabal-tests.sh
