@@ -940,7 +940,22 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
               constructor'' <- constructor constructor'
               clauses <- mapM derivingClause (R.newtypeDeclDeriving newtypeDecl)
               pure [call "newtypeD" [call "cxt" [EList context], name, EList parameters, maybeConstructor "Nothing", constructor'', EList clauses]]
+        R.DeclDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
         _ -> lift Nothing
+    -- A data instance or a newtype instance. An explicit forall or an
+    -- inline kind is outside the subset.
+    dataFamilyInstance dataInstance
+      | null (R.dataFamilyInstForall dataInstance),
+        isNothing (R.dataFamilyInstKind dataInstance) = do
+          instanceHead <- quotedType dynamic binders (R.dataFamilyInstHead dataInstance)
+          constructors <- mapM constructor (R.dataFamilyInstConstructors dataInstance)
+          clauses <- mapM derivingClause (R.dataFamilyInstDeriving dataInstance)
+          let common = [call "cxt" [EList []], maybeConstructor "Nothing", instanceHead, maybeConstructor "Nothing"]
+          case (R.dataFamilyInstIsNewtype dataInstance, constructors) of
+            (False, _) -> pure (call "dataInstD" (common <> [EList constructors, EList clauses]))
+            (True, [constructor']) -> pure (call "newtypeInstD" (common <> [constructor', EList clauses]))
+            (True, _) -> lift Nothing
+      | otherwise = lift Nothing
     -- The overlap mode of an instance: no pragma, or one overlap pragma.
     -- Other pragmas are outside the subset.
     instanceOverlap pragmas =
@@ -1049,6 +1064,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.InstanceItemError _ inner -> instanceItem inner
         R.InstanceItemBind valueDecl -> pure <$> valueDeclaration valueDecl
         R.InstanceItemTypeSig names ty -> signatures names ty
+        R.InstanceItemDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
         _ -> lift Nothing
     -- One signature for each name, with the same type.
     signatures names ty = do

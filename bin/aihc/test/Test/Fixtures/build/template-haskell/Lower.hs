@@ -5,7 +5,7 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile, lowerValue) where
+module Lower (Fam (..), Holder (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
 import Language.Haskell.TH
@@ -16,6 +16,11 @@ data Mode = Fast | Slow
 data family Fam a
 
 data instance Fam Int = FamInt Int Bool
+
+-- | A class with an associated data family, for a declaration quote in
+-- "Main".
+class Holder a where
+  data Held a
 
 -- | A poly-kinded data family with an instance at the kind 'Type', for the
 -- reify of a splice in "Main".

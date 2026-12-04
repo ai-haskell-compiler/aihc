@@ -5,7 +5,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
-{-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE TypeApplications, TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 
 module Main (main) where
@@ -19,7 +19,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Lower (Fam (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile)
+import Lower (Fam (..), Holder (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -569,6 +569,25 @@ main = do
                      RecGadtC [name] [(field, _, ConT _)] _ -> "record " <> nameBase name <> " " <> nameBase field
                      _ -> "other"
                lift (unwords (map form constructors)))
+  -- A declaration quote gives data instances and newtype instances, at the
+  -- top level and in an instance.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   data instance Fam Bool = FamBool Int | FamFlag {famFlag :: Bool} deriving (Show)
+                   newtype instance Fam Char = FamChar Char
+                   data instance Fam Double where
+                     FamDouble :: Fam Double
+                   instance Holder Int where
+                     data Held Int = HeldInt
+                   |]
+               let form decl = case decl of
+                     DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name [_], RecC _ [_]] [DerivClause Nothing [ConT _]] -> "data " <> nameBase family <> " " <> nameBase name
+                     NewtypeInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing (NormalC name [_]) [] -> "newtype " <> nameBase family <> " " <> nameBase name
+                     DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [GadtC [name] [] _] [] -> "gadt " <> nameBase family <> " " <> nameBase name
+                     InstanceD Nothing [] _ [DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name []] []] -> "instance " <> nameBase family <> " " <> nameBase name
+                     _ -> "other"
+               lift (unwords (map form decls)))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
