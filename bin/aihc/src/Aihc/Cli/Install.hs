@@ -4126,10 +4126,12 @@ runTypeUnit context runtimes runtime = do
             capiStubs <- evaluate (force [(name, renderCapiStub name (moduleCapiWrappers name checkedInterface)) | name <- unitNames])
             pure (Just (PendingBackend fcModules capiStubs))
       let unitSet = Set.fromList unitNames
-          -- A unit with warnings is not stamped, so the next build reports
-          -- them again.
+          -- A unit with warnings also gets a stamp. The install reports
+          -- only errors, so a unit without a stamp only compiles again
+          -- in each build. The splice package of a package compiles its
+          -- copies in each splice run, so this cost is large there.
           pendingStamp
-            | success && null diagnostics =
+            | success =
                 Just
                   PendingStamp
                     { pendingStampPath = stampPath,
