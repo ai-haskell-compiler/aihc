@@ -1,0 +1,31 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures #-}
+  module Test where
+
+  data Kind = Request | Notification
+       │      │         └─ type: Kind
+       │      └─ type: Kind
+       └─ type: Type
+  data Method (t :: Kind) = Method
+       └─ type: Kind → Type └─ type: ∀ t. Method t
+  data Handler (m :: Method t) = Handler
+       └─ type: Method t → Type  └─ type: ∀ t m. Handler m
+
+  newtype Wrapper (t :: Kind) (m :: Method t) = Wrapper (Handler m)
+          └─ type: Kind → Method t → Type       └─ type: ∀ t m. Handler m → Wrapper t m
+extensions:
+- DataKinds
+- PolyKinds
+- KindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures #-}
+  module Test where
+
+  data Kind = Request | Notification
+  data Method (t :: Kind) = Method
+  data Handler (m :: Method t) = Handler
+
+  newtype Wrapper (t :: Kind) (m :: Method t) = Wrapper (Handler m)
+status: pass

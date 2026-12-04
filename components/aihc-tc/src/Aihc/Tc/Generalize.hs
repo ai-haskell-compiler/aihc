@@ -210,21 +210,29 @@ valuePositionMetas ty =
     TcQualTy _ body -> valuePositionMetas body
     _ -> []
 
--- | Turn open kind metas of kind 'Type' into kind variables.
+-- | Turn open kind metas into kind variables. A kind meta can have the
+-- kind 'Type', or a promoted data kind, as the @t0 :: MessageKind@ of @m ::
+-- Method t0@: @supported' m = ...@ with @m :: SMethod m0@ gets the type
+-- @forall {t} (m :: Method t). SMethod m -> ...@, as in GHC. A kind that
+-- still has a meta is not settled, and a representation is not quantified.
 quantifyKindMetas :: [Unique] -> TcM [TyVarId]
 quantifyKindMetas metas = do
-  kinds <- getKinds
   fmap concat . forM (zip [0 :: Int ..] metas) $ \(index, meta) -> do
     solution <- readMetaTv meta
     metaKind <- zonkType =<< readMetaTvKind meta
     case solution of
       Nothing
-        | metaKind == typeKind kinds -> do
+        | quantifiableKind metaKind -> do
             variable <- freshSkolemTv (T.pack ("k" <> show index))
             let kindVariable = setTyVarKind metaKind variable
             writeMetaTv meta (TcTyVar kindVariable)
             pure [kindVariable]
       _ -> pure []
+  where
+    quantifiableKind kind = case kind of
+      KRuntimeRep -> False
+      KLevity -> False
+      _ -> null (collectMetaVars kind)
 
 -- | Solve every RuntimeRep meta-variable that quantification would capture.
 --

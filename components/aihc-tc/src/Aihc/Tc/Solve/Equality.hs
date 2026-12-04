@@ -158,8 +158,15 @@ solveRewrittenByGivens givens ct = case ctPred ct of
     left' <- zonkType left >>= reduceTypeFamilies
     right' <- zonkType right >>= reduceTypeFamilies
     substitution <- givenRewrites givens
-    let rewrittenLeft = applyGivenSubst substitution left'
-        rewrittenRight = applyGivenSubst substitution right'
+    -- One rewrite can make another rewrite apply. With the givens @t ~
+    -- 'Request@, @m ~ m'@ and @TMessage m' ~ Req m'@, the wanted @Req t0 ~
+    -- TMessage \@t m@ names the family application of the last given only
+    -- after the first two rewrites. Thus the rewrites repeat until the
+    -- type stays the same. The number of rounds has a limit, so a cycle
+    -- of givens cannot stop the rewrite from ending.
+    let rewrite = rewriteRounds (length substitution) substitution
+        rewrittenLeft = rewrite left'
+        rewrittenRight = rewrite right'
     if null substitution || (sameType rewrittenLeft left' && sameType rewrittenRight right')
       then solveWithoutGivens ct
       else do
@@ -172,6 +179,15 @@ solveRewrittenByGivens givens ct = case ctPred ct of
           EqStuck _ -> pure (EqStuck ct)
           EqError _ -> pure (EqError ct)
   _ -> solveWithoutGivens ct
+
+-- | Apply the given rewrites again while they change the type, at most
+-- the given number of extra rounds.
+rewriteRounds :: Int -> [(TcType, TcType)] -> TcType -> TcType
+rewriteRounds rounds substitution ty
+  | rounds <= 0 || sameType rewritten ty = rewritten
+  | otherwise = rewriteRounds (rounds - 1) substitution rewritten
+  where
+    rewritten = applyGivenSubst substitution ty
 
 -- | The rewrites that the given equalities allow, each from a type to the
 -- type that replaces it.

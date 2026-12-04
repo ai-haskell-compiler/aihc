@@ -1,0 +1,54 @@
+extensions:
+- DataKinds
+- PolyKinds
+- KindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures #-}
+  module Test where
+
+  data Kind = Request | Notification
+  data Method (t :: Kind) = Method
+  data Wrapper (t :: Kind) (m :: Method t) = Wrapper
+
+  data Box f = Box (f 'Method)
+
+  data Handlers = Handlers (Box (Wrapper 'Request))
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tKind :: sType {
+    pub 1.cRequest :: tKind;
+    pub 1.cNotification :: tKind
+  }
+
+  pub type 1.tMethod (t : tKind) :: sType {
+    pub 1.cMethod :: ∀(t : tKind). tMethod t
+  }
+
+  pub type 1.tWrapper (t : tKind) (m : tMethod t) :: sType {
+    pub 1.cWrapper :: ∀(t : tKind) (m : tMethod t). tWrapper t m
+  }
+
+  pub type 1.tBox (k0 : tKind) (f : tMethod k0 → sType) :: sType {
+    pub 1.cBox :: ∀(k0 : tKind) (f : tMethod k0 → sType). f (cMethod k0) → tBox k0 f
+  }
+
+  pub type 1.tHandlers :: sType {
+    pub 1.cHandlers :: tBox cRequest (tWrapper cRequest) → tHandlers
+  }
+status: pass

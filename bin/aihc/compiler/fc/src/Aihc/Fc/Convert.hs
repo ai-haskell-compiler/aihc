@@ -378,10 +378,17 @@ convertTypeWithExpectedKind env expectedKind ty =
       | Tc.isEqualityTyCon (ceKinds env) tyCon -> convertPred env (EqPred left right)
     -- The type checker kept the kind arguments of this application,
     -- because its visible arguments do not give them.
+    --
+    -- A visible dependent binder is a visible parameter of the System FC
+    -- type constructor, not a kind argument. A visible argument gives it,
+    -- or a later application does, as the @t@ of the partial application
+    -- @ClientMessageHandler IO@ for @newtype ClientMessageHandler f (t ::
+    -- MessageKind) (m :: Method ClientToServer t)@.
     TcTyConApp tyCon kindArguments@(_ : _) arguments
-      | Right (ForAll variables _ body) <- kindScheme env tyCon,
+      | Right scheme@(ForAll variables _ body) <- kindScheme env tyCon,
         length variables == length kindArguments -> do
-          convertedKinds <- mapM (convertKindArgument env) kindArguments
+          let dependent = map (tvUnique . snd) (Tc.visibleDependentBinders scheme)
+          convertedKinds <- mapM (convertKindArgument env) [argument | (variable, argument) <- zip variables kindArguments, tvUnique variable `notElem` dependent]
           let argumentKinds = formalKinds (Tc.applySubst (Map.fromList (zip (map tvUnique variables) kindArguments)) body)
           converted <- zipWithM (convertNestedTypeWithExpectedKind env) (map Just argumentKinds <> repeat Nothing) arguments
           pure (foldl TyApp (TyCon (tyConNameFc env tyCon)) (convertedKinds <> converted))
@@ -408,11 +415,26 @@ convertTypeWithExpectedKind env expectedKind ty =
       convertedPredicates <- mapM (convertPred env) predicates
       convertedBody <- convertType env body
       pure (evidenceArrows env body convertedPredicates convertedBody)
+    -- The type checker can apply a constructor with recorded kind
+    -- arguments to its visible arguments one at a time, as the partial
+    -- application @Wrapper g 'Request@ in @Box (Wrapper g 'Request)@. The
+    -- spine gives the visible arguments, and thus the visible dependent
+    -- binders that they cover.
+    TcAppTy {}
+      | (TcTyConApp tyCon kindArguments@(_ : _) arguments, spine@(_ : _)) <- appSpine ty [] ->
+          convertTypeWithExpectedKind env expectedKind (TcTyConApp tyCon kindArguments (arguments <> spine))
     TcAppTy function argument ->
       TyApp <$> convertNestedType env function <*> convertNestedType env argument
     -- A saturated arrow is 'TcFunTy'; only a partial one reaches here, and
     -- the desugarer names it as it names any other type constructor.
     TcArrowTy -> Right (TyCon (tyConNameFc env (kindsArrowTyCon (ceKinds env))))
+
+-- | The head of a chain of type applications and its arguments.
+appSpine :: TcType -> [TcType] -> (TcType, [TcType])
+appSpine ty arguments =
+  case ty of
+    TcAppTy function argument -> appSpine function (argument : arguments)
+    _ -> (ty, arguments)
 
 -- | Convert a saturated or partial application of a type constructor. The
 -- arguments are nested types.

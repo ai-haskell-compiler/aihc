@@ -6310,14 +6310,20 @@ registerNewtypeDeclHeader maybeKindScheme nd = do
   -- See 'registerDataDeclHeader' for the variables of an inline kind.
   let (nestedTyVars, inferredKind') = prenexKindForalls inferredKind
   tc <- mkDeclaredTyCon tyBinder tyName arity
+  -- As for a data type, a parameter that a later parameter kind uses is a
+  -- visible dependent binder: @newtype N (t :: K) (m :: M t)@ has the kind
+  -- @forall t -> M t -> Type@.
+  dependent <- case maybeKindScheme of
+    Just _ -> pure []
+    Nothing -> dependentParams paramInfos inferredKind'
   let declaredKind = maybe inferredKind' typeSchemeBody maybeKindScheme
-      kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme
+      kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme <> map snd dependent
   storeTyConInfo
     TyConInfo
       { tciName = tyName,
         tciArity = arity,
         tciTyCon = tc,
-        tciKindScheme = specifiedScheme kindTyVars [] declaredKind,
+        tciKindScheme = specifiedScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
         tciFlavor = NewtypeTyCon,
         tciTypeSynonym = Nothing,
         tciInjectivity = Nothing
@@ -6334,13 +6340,24 @@ registerNewtypeConstructor origin newtypeDecl = do
   case maybeInfo of
     Nothing -> missingTypeInfo ("newtype " <> T.unpack tyName)
     Just info -> do
-      (kindParams, writtenParamInfos) <- typeDeclParamInfos (Just (tciKindScheme info)) (binderHeadParams (newtypeDeclHead newtypeDecl))
+      (allKindParams, writtenParamInfos) <- typeDeclParamInfos (Just (tciKindScheme info)) (binderHeadParams (newtypeDeclHead newtypeDecl))
+      -- A visible dependent binder of the kind is a parameter of the
+      -- constructor, not a kind parameter. See 'registerDataConstructors'.
+      let dependentBinders = map (tvUnique . snd) (visibleDependentBinders (tciKindScheme info))
+          kindParams = filter (\param -> tvUnique (paramTyVar param) `notElem` dependentBinders) allKindParams
       -- As for a data type, an inline GADT kind can give parameters that
       -- the newtype head omits.
       let writtenTyVars = map paramTyVar writtenParamInfos
       declaredResultKind <- case tciKindScheme info of
         ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars))
-        ForAll _ _ body -> snd . splitKindArrows (length writtenTyVars) <$> zonkKind body
+        scheme@(ForAll _ _ body) ->
+          let dependent =
+                Map.fromList
+                  [ (tvUnique binder, TcTyVar tyVar)
+                  | (position, binder) <- visibleDependentBinders scheme,
+                    tyVar <- take 1 (drop position writtenTyVars)
+                  ]
+           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> zonkKind body
       (implicitTyVars, resultKind) <- implicitDataParameters declaredResultKind
       let paramInfos = writtenParamInfos <> [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
       registered <- mapM (registerDataCon (tciTyCon info) kindParams paramInfos) (newtypeDeclConstructor newtypeDecl)
@@ -6907,11 +6924,23 @@ registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
               | param <- constructorParams
               ]
               <> paramEnv
-          constructorTyVars = map paramTyVar constructorParams
-      argTys <- mapM (checkRuntimeType constructorEnv) fieldTypes
-      predicates <- surfaceContextToPreds constructorEnv context
+          rawConstructorTyVars = map paramTyVar constructorParams
+      rawArgTys <- mapM (checkRuntimeType constructorEnv) fieldTypes
+      rawPredicates <- surfaceContextToPreds constructorEnv context
+      -- Under PolyKinds, the fields can leave the kind of an existential
+      -- variable open. An example is the @m@ of @forall m. C (SMethod m)@
+      -- for @data SMethod (m :: Method f t)@. GHC quantifies the open kind
+      -- variables, as for a GADT constructor: @C :: forall {f} {t} (m ::
+      -- Method f t). SMethod m -> T@. Without a kind signature, the open
+      -- kinds can belong to the kind of the data type, so they stay open.
+      polyKinds <- maybe (pure False) (constructorPolyKinds . pure) maybeName
+      headKinds <- mapM (zonkKind . paramKind) paramInfos
+      when (polyKinds && all (null . collectMetaVars) headKinds) (generalizeKindMetas AllKindMetas rawConstructorTyVars)
+      constructorTyVars <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) rawConstructorTyVars
+      argTys <- mapM zonkType rawArgTys
+      predicates <- mapM Zonk.zonkPred rawPredicates
       let conTy = foldr TcFunTy resTy argTys
-          scheme = specifiedScheme (paramVarIds <> constructorTyVars) predicates conTy
+          scheme = specifiedScheme (closeKindVariables (paramVarIds <> constructorTyVars)) predicates conTy
       constructorKey <-
         case maybeName of
           Just sourceName -> do
