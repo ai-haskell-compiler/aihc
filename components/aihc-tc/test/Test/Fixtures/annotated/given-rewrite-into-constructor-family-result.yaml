@@ -26,7 +26,7 @@ annotated:
   └─ type: ∀ ds sh s. (ds ~ ('GHC.Types.: 'Z 'GHC.Types.[]), sh ~ (Del ds s)) ⇒ Proxy s → Proxy sh
   h :: (s ~ G st, ds ~ '[ 'Z], sh ~ Del ds s) => Proxy s -> Proxy sh
   h p = u p
-  │ │   └─ type: Proxy s → Proxy (Tl st); type-args: ': 'Z '[], Tl st, s; evidence: refl ': 'Z '[], sym (trans (trans (Del sym (given ds ~ ': 'Z '[]) refl s) (Del refl ds given s ~ G st)) (Del given ds ~ ': 'Z '[] refl ': (Stuck st) (Tl st)))
+  │ │   └─ type: Proxy s → Proxy sh; type-args: ': 'Z '[], sh, s; evidence: refl ': 'Z '[], trans (given sh ~ Del ds s) (Del given ds ~ ': 'Z '[] refl s)
   │ └─ type: Proxy s
   └─ type: ∀ s st ds sh. (s ~ (G st), ds ~ ('GHC.Types.: 'Z 'GHC.Types.[]), sh ~ (Del ds s)) ⇒ Proxy s → Proxy sh
 extensions:

@@ -1,0 +1,33 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, ExistentialQuantification #-}
+  module Test where
+
+  data Kind = Request | Notification
+       │      │         └─ type: Kind
+       │      └─ type: Kind
+       └─ type: Type
+  data Method (t :: Kind) = Method
+       └─ type: Kind → Type └─ type: ∀ t. Method t
+  data SMethod (m :: Method t) = SMethod
+       └─ type: Method t → Type  └─ type: ∀ t m. SMethod m
+
+  data Log = forall m. CantRegister (SMethod m)
+       │     └─ type: ∀ k0 m. SMethod m → Log
+       └─ type: Type
+extensions:
+- DataKinds
+- PolyKinds
+- KindSignatures
+- ExistentialQuantification
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, ExistentialQuantification #-}
+  module Test where
+
+  data Kind = Request | Notification
+  data Method (t :: Kind) = Method
+  data SMethod (m :: Method t) = SMethod
+
+  data Log = forall m. CantRegister (SMethod m)
+status: pass

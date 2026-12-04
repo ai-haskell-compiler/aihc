@@ -1,0 +1,86 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, GADTs, TypeFamilies, StandaloneKindSignatures #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data Kind = Request | Notification
+       │      │         └─ type: Kind
+       │      └─ type: Kind
+       └─ type: Type
+  data Method (t :: Kind) where
+       └─ type: Kind → Type
+    Hover :: Method 'Request
+    └─ type: ∀ t. (t ~ 'Request) ⇒ Method t
+    Custom :: Method t
+    └─ type: ∀ t. Method t
+  data Req (m :: Method t) = Req
+       │                     └─ type: ∀ t m. Req m
+       └─ type: Method t → Type
+  data Cust = Cust
+       │      └─ type: Cust
+       └─ type: Type
+
+  type family TMessage (m :: Method t) where
+              └─ type: Method t → Type
+    TMessage 'Custom = Cust
+    TMessage (m :: Method 'Request) = Req m
+
+  type Split :: forall t. Method t -> Type
+  data Split m where
+       └─ type: Method t → Type
+    IsReq :: forall (m :: Method 'Request). (TMessage m ~ Req m) => Split m
+    └─ type: ∀ t m m. ((Method t) ~ (Method 'Request), m ~ m, (TMessage m) ~ (Req m)) ⇒ Split m
+
+  onReq :: Req (m :: Method 'Request) -> ()
+  onReq _ = ()
+  │     │   └─ type: ()
+  │     └─ type: Req m
+  └─ type: ∀ m. Req m → ()
+
+  handle :: forall t (meth :: Method t). Split meth -> TMessage meth -> ()
+  handle s msg = case s of
+  │      │ │     └─ type: ()
+  │      │ └─ type: TMessage meth
+  │      └─ type: Split meth
+  └─ type: ∀ t meth. Split meth → TMessage meth → ()
+    IsReq -> onReq msg
+    │        └─ type: Req m → (); type-args: m
+    └─ type: Split meth; type-args: t, meth, m; evidence: given Method t ~ Method 'Request, given meth ~ m, given TMessage m ~ Req m
+extensions:
+- DataKinds
+- PolyKinds
+- KindSignatures
+- GADTs
+- TypeFamilies
+- StandaloneKindSignatures
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, GADTs, TypeFamilies, StandaloneKindSignatures #-}
+  module Test where
+
+  import GHC.Types (Type)
+
+  data Kind = Request | Notification
+  data Method (t :: Kind) where
+    Hover :: Method 'Request
+    Custom :: Method t
+  data Req (m :: Method t) = Req
+  data Cust = Cust
+
+  type family TMessage (m :: Method t) where
+    TMessage 'Custom = Cust
+    TMessage (m :: Method 'Request) = Req m
+
+  type Split :: forall t. Method t -> Type
+  data Split m where
+    IsReq :: forall (m :: Method 'Request). (TMessage m ~ Req m) => Split m
+
+  onReq :: Req (m :: Method 'Request) -> ()
+  onReq _ = ()
+
+  handle :: forall t (meth :: Method t). Split meth -> TMessage meth -> ()
+  handle s msg = case s of
+    IsReq -> onReq msg
+status: pass

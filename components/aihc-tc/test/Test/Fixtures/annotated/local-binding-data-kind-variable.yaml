@@ -1,0 +1,95 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, MonoLocalBinds, GADTs #-}
+  module Test where
+
+  data Dir = ClientToServer | ServerToClient
+       │     └─ type: Dir     └─ type: Dir
+       └─ type: Type
+  data Kind = Request | Notification
+       │      │         └─ type: Kind
+       │      └─ type: Kind
+       └─ type: Type
+  data Method (f :: Dir) (t :: Kind) where
+       └─ type: Dir → Kind → Type
+    Hover :: Method 'ClientToServer 'Request
+    └─ type: ∀ f t. (f ~ 'ClientToServer, t ~ 'Request) ⇒ Method f t
+    Open :: Method 'ClientToServer 'Notification
+    └─ type: ∀ f t. (f ~ 'ClientToServer, t ~ 'Notification) ⇒ Method f t
+  data SMethod (m :: Method f t) where
+       └─ type: Method f t → Type
+    SHover :: SMethod 'Hover
+    └─ type: ∀ f t m. ((Method f t) ~ (Method 'ClientToServer 'Request), m ~ 'Hover) ⇒ SMethod m
+    SOpen :: SMethod 'Open
+    └─ type: ∀ f t m. ((Method f t) ~ (Method 'ClientToServer 'Notification), m ~ 'Open) ⇒ SMethod m
+  type SClientMethod (m :: Method 'ClientToServer t) = SMethod m
+       └─ type: Method 'ClientToServer t → Type
+
+  data Opt a = None | Some a
+       │       │      └─ type: ∀ a. a → Opt a
+       │       └─ type: ∀ a. Opt a
+       └─ type: Type → Type
+  data B = T | F
+       │   │   └─ type: B
+       │   └─ type: B
+       └─ type: Type
+
+  check :: B -> (Opt B, Opt B)
+  check h = (supported' SHover h, supported' SOpen h)
+  │     │   ││          │         │          └─ type: SMethod 'Open; type-args: 'ClientToServer, 'Notification, 'Open; evidence: refl Method 'ClientToServer 'Notification, refl 'Open
+  │     │   ││          │         └─ type: SMethod 'Open → B → Opt B; type-args: 'ClientToServer, 'Notification, 'Open, B
+  │     │   ││          └─ type: SMethod 'Hover; type-args: 'ClientToServer, 'Request, 'Hover; evidence: refl Method 'ClientToServer 'Request, refl 'Hover
+  │     │   │└─ type: SMethod 'Hover → B → Opt B; type-args: 'ClientToServer, 'Request, 'Hover, B
+  │     │   └─ type: (Opt B, Opt B); type-args: Opt B, Opt B
+  │     └─ type: B
+  └─ type: B → (Opt B, Opt B)
+    where
+      supported' m b = case supportedB m of
+      │          │ │   │    └─ type: SMethod a → B; type-args: k0, k1, a
+      │          │ │   └─ type: Opt b
+      │          │ └─ type: b
+      │          └─ type: SMethod a
+      └─ type: ∀ k0 k1 a b. SMethod a → b → Opt b
+        T -> Some b
+        │    └─ type: b → Opt b; type-args: b
+        └─ type: B
+        F -> None
+        │    └─ type: Opt b; type-args: b
+        └─ type: B
+      supportedB :: forall m. SMethod m -> B
+      supportedB _ = h
+      │          └─ type: SMethod m
+      └─ type: ∀ k0 k1 m. SMethod m → B
+extensions:
+- DataKinds
+- PolyKinds
+- KindSignatures
+- MonoLocalBinds
+- GADTs
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, MonoLocalBinds, GADTs #-}
+  module Test where
+
+  data Dir = ClientToServer | ServerToClient
+  data Kind = Request | Notification
+  data Method (f :: Dir) (t :: Kind) where
+    Hover :: Method 'ClientToServer 'Request
+    Open :: Method 'ClientToServer 'Notification
+  data SMethod (m :: Method f t) where
+    SHover :: SMethod 'Hover
+    SOpen :: SMethod 'Open
+  type SClientMethod (m :: Method 'ClientToServer t) = SMethod m
+
+  data Opt a = None | Some a
+  data B = T | F
+
+  check :: B -> (Opt B, Opt B)
+  check h = (supported' SHover h, supported' SOpen h)
+    where
+      supported' m b = case supportedB m of
+        T -> Some b
+        F -> None
+      supportedB :: forall m. SMethod m -> B
+      supportedB _ = h
+status: pass
