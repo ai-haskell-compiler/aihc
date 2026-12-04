@@ -2347,7 +2347,8 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestPackageId = packageIdText (packageId (moduleBuildPackage build)),
                       spliceRequestModule = sourceModuleName source,
                       spliceRequestStoreRoot = takeDirectory (locationStoreRoot locations),
-                      spliceRequestBuildRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName </> T.unpack (sourceModuleName source),
+                      spliceRequestBuildRoot = spliceRoot </> T.unpack (sourceModuleName source),
+                      spliceRequestPackageBuildRoot = spliceRoot </> "aihc-package",
                       spliceRequestPackageRoot = moduleBuildPackageRoot build,
                       spliceRequestDependencies = packageFileDependencies (packageFile file),
                       spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
@@ -2370,6 +2371,10 @@ moduleSpliceRequest shared build file source modu =
   where
     locations = sharedLocations shared
     ownName = packageName (moduleBuildPackage build)
+    -- A module name has no hyphen, so the directory of the splice package
+    -- is not the directory of a module, also on a file system that ignores
+    -- the case of letters.
+    spliceRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName
     packageFile other =
       PackageFile
         { packageFileExtensions = HackageCabal.fileInfoExtensions other,

@@ -74,7 +74,7 @@ import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest 
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadSharedModule, runClosure, runIndexedClosure, startGuest, withEngine, withNativeEngine)
 import Control.Exception (catch)
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
@@ -85,7 +85,6 @@ import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Text.IO qualified as TIO
 import System.Directory (createDirectoryIfMissing, doesFileExist, makeAbsolute, removePathForcibly)
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
@@ -237,7 +236,10 @@ runSplicesFor settings origin given action =
       case spliceRequestUnavailableImports request of
         [] -> ""
         names -> "\nThe splices of the module cannot use these modules of its own package, because they are in the same import cycle as the module: " <> intercalate ", " (map T.unpack names) <> "."
-    packageDirectory = root </> "package"
+    -- All the modules of the package use the same splice package. The
+    -- splices of the modules of a package run one at a time, because
+    -- 'sharedSpliceLock' of the install that runs them is held.
+    packageDirectory = spliceRequestPackageBuildRoot request </> "package"
     package = splicePackageName request
     run = do
       createDirectoryIfMissing True root
@@ -268,14 +270,14 @@ runSplicesFor settings origin given action =
       engine <- either (ioError . userError) pure chosenEngine
       absolute <- absoluteRequest request
       createDirectoryIfMissing True (packageDirectory </> "src")
-      writeFile (packageDirectory </> T.unpack package <> ".cabal") (splicePackageDescription engine absolute)
-      TIO.writeFile (packageDirectory </> "src" </> T.unpack spliceModuleName <> ".hs") (spliceModuleText request)
+      writeChangedFile (packageDirectory </> T.unpack package <> ".cabal") (TE.encodeUtf8 (T.pack (splicePackageDescription engine absolute)))
+      writeChangedFile (packageDirectory </> "src" </> T.unpack spliceModuleName <> ".hs") (TE.encodeUtf8 (spliceModuleText request))
       mapM_ (copyOwnModule absolute (packageDirectory </> "src")) (spliceRequestOwnModules absolute)
       case engine of
         WasmEngine -> pure ()
         NativeEngine _ -> do
           createDirectoryIfMissing True (packageDirectory </> "guest")
-          TIO.writeFile (packageDirectory </> "guest" </> "Main.hs") (nativeGuestText request)
+          writeChangedFile (packageDirectory </> "guest" </> "Main.hs") (TE.encodeUtf8 (nativeGuestText request))
       packageRoot <- makeAbsolute (spliceRequestPackageRoot request)
       let nested =
             SpliceOrigin
@@ -384,10 +386,19 @@ copyOwnModule request directory (name, path) = do
         | otherwise = T.pack (concat ["{-# LANGUAGE " <> extension <> " #-}\n" | extension <- extensions])
   createDirectoryIfMissing True (takeDirectory target)
   source <- BS.readFile path
-  BS.writeFile target (TE.encodeUtf8 pragmas <> source)
+  writeChangedFile target (TE.encodeUtf8 pragmas <> source)
   let boot = replaceExtension path "hs-boot"
   hasBoot <- doesFileExist boot
-  when hasBoot (BS.readFile boot >>= BS.writeFile (replaceExtension target "hs-boot"))
+  when hasBoot (BS.readFile boot >>= writeChangedFile (replaceExtension target "hs-boot"))
+
+-- | Write a file of the splice package only when its contents change. The
+-- modules of a package use one splice package, and a file that keeps its
+-- time does not make the build read the file again.
+writeChangedFile :: FilePath -> ByteString -> IO ()
+writeChangedFile path contents = do
+  exists <- doesFileExist path
+  same <- if exists then (== contents) <$> BS.readFile path else pure False
+  unless same (BS.writeFile path contents)
 
 -- | The name and the store directory of each package below a package, by
 -- the package id that names of the package have. The manifest of a package names the
@@ -519,7 +530,7 @@ nativeProgramOptions target request directory =
       buildPackageConstraints = [],
       buildTarget = target,
       buildStoreRoot = Just (spliceRequestStoreRoot request),
-      buildBuildRoot = Just (spliceRequestBuildRoot request </> "package-build"),
+      buildBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
       buildWorkspace = Nothing,
       buildKeepCore = False,
       buildKeepGrin = False,
@@ -549,7 +560,7 @@ packageOptions engine request directory =
   InstallOptions
     { installPackageTarget = directory,
       installStoreRoot = Just (spliceRequestStoreRoot request),
-      installBuildRoot = Just (spliceRequestBuildRoot request </> "package-build"),
+      installBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
       installImmutable = False,
       installKeepCore = False,
       installKeepGrin = False,
