@@ -111,9 +111,10 @@ build() {
   export XDG_CACHE_HOME="$cache/xdg"
   # Use the same options for each aihc command. Then the commands share the
   # store and the build root.
-  # The tests run the compiler that this build makes. At -O0 that compiler
-  # is 10 to 20 times slower than at -O1, so -O1 is the default.
-  local aihc_flags=(--locked --target "$target" --store "$cache/store" --build-root "$cache/build" -O "${AIHC_CI_OPTIMIZATION:-1}")
+  # AIHC_CI_OPTIMIZATION is the optimization level. The tests are faster
+  # with a compiler built at -O1, but a cold -O1 build takes more than one
+  # hour on a GitHub runner.
+  local aihc_flags=(--locked --target "$target" --store "$cache/store" --build-root "$cache/build" -O "${AIHC_CI_OPTIMIZATION:-0}")
   summary_header "aihc build"
   step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}"
   local package
