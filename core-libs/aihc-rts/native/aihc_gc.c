@@ -3784,6 +3784,19 @@ AihcValue *aihc_top_live_frame(AihcCapability *capability, uint64_t count,
   return top;
 }
 
+AihcValue *aihc_safe_call_top_frame(AihcCapability *capability, uint64_t count,
+                                    const AihcSlot *roots) {
+  if (capability->stack_next == NULL) {
+    return NULL;
+  }
+  AihcValue *top = aihc_top_live_frame(capability, count, roots);
+  if (top == NULL || aihc_stack_chunk_of(top) !=
+                         aihc_stack_chunk_of(capability->stack_next - 1)) {
+    return NULL;
+  }
+  return top;
+}
+
 /* Mark one old object and queue it for a scan. A gen2 indirection is
    marked like any object: the marker does not rewrite the fields that
    name it, so it must stay until a copy follows it. A frame is scanned at

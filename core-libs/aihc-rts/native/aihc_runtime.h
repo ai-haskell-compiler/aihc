@@ -251,14 +251,17 @@ typedef struct AihcForeignFrame {
   /* AIHC_FOREIGN_UNSAFE for an unsafe call, AIHC_FOREIGN_SAFE for a safe
      call that holds the capability, and AIHC_FOREIGN_RELEASED for a safe
      call that released it. Compiled code reserves five words for the frame,
-     so this word keeps both facts. */
+     so this word keeps both facts. AIHC_FOREIGN_HANDOVER is a safe call
+     that saved the context of its thread and gave the capability to a
+     worker or left it free. */
   uint64_t allow_callbacks;
 } AihcForeignFrame;
 
 enum {
   AIHC_FOREIGN_UNSAFE = 0,
   AIHC_FOREIGN_SAFE = 1,
-  AIHC_FOREIGN_RELEASED = 2
+  AIHC_FOREIGN_RELEASED = 2,
+  AIHC_FOREIGN_HANDOVER = 3
 };
 
 typedef struct AihcCallbackFrame AihcCallbackFrame;
@@ -416,6 +419,29 @@ struct AihcCapability {
   /* The earliest time of the next busy check. See aihc_busy_check in
      aihc_runtime.c. */
   uint64_t busy_check_ns;
+  /* The handover of the capability between OS threads during safe foreign
+     calls. See "Safe calls" in docs/multi-threaded-rts-design.md. The
+     first handover makes the lock and the condition. The lock guards the
+     fields below. */
+  void *handover_lock;
+  void *handover_condition;
+  /* Not zero when no OS thread runs the capability: a safe call released
+     it, and no worker took it. */
+  uint64_t handover_free;
+  /* The safe calls whose thread names the capability and whose context the
+     release saved. The thread of each call is a root. */
+  struct AihcSafeCall *safe_calls;
+  /* The safe calls that returned and wait for the capability, oldest
+     first. returner_count is their number, which the holder reads without
+     the lock. */
+  struct AihcSafeCall *returners_head;
+  struct AihcSafeCall *returners_tail;
+  uint64_t returner_count;
+  /* The workers of the capability that wait for it, the grants that wait
+     for a worker, and the workers that start. */
+  uint64_t spares_waiting;
+  uint64_t spare_grants;
+  uint64_t spares_starting;
 };
 
 /* The reason that starts a collection. The statistics report a count for

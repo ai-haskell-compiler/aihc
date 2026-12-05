@@ -233,19 +233,18 @@ static void *aihc_worker_main(void *argument) {
    thread. */
 #define AIHC_WORKER_STACK_BYTES ((size_t)8 << 20)
 
-void aihc_host_workers_start(AihcCapability *capability) {
-  AihcMachine *machine = capability->machine;
-  uint64_t count = machine->capability_count;
-  aihc_wake_pipes = calloc(count, sizeof(*aihc_wake_pipes));
-  if (aihc_wake_pipes == NULL) {
+/* Make one wake-up descriptor for each capability. */
+static void aihc_posix_make_wake_pipes(uint64_t count) {
+  int (*pipes)[2] = calloc(count, sizeof(*pipes));
+  if (pipes == NULL) {
     aihc_fail("out of memory");
   }
   for (uint64_t index = 0; index < count; ++index) {
-    if (pipe(aihc_wake_pipes[index]) != 0) {
+    if (pipe(pipes[index]) != 0) {
       aihc_fail("cannot make a wake-up descriptor");
     }
     for (int end = 0; end < 2; ++end) {
-      int descriptor = aihc_wake_pipes[index][end];
+      int descriptor = pipes[index][end];
       if (fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK) !=
               0 ||
           fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0) {
@@ -253,7 +252,45 @@ void aihc_host_workers_start(AihcCapability *capability) {
       }
     }
   }
+  aihc_wake_pipes = pipes;
   aihc_wake_pipe_count = count;
+}
+
+int aihc_host_wake_prepare(AihcMachine *machine) {
+  if (aihc_wake_pipe_count == 0) {
+    aihc_posix_make_wake_pipes(machine->capability_count);
+  }
+  return 1;
+}
+
+static void *aihc_handover_worker_main(void *argument) {
+  aihc_time_profile_thread(argument);
+  aihc_handover_worker_run(argument);
+}
+
+int aihc_host_handover_worker_start(AihcCapability *capability) {
+  pthread_attr_t attributes;
+  aihc_posix_check(pthread_attr_init(&attributes), "worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED),
+      "worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setstacksize(&attributes, AIHC_WORKER_STACK_BYTES),
+      "worker setup failed");
+  pthread_t thread;
+  aihc_posix_check(pthread_create(&thread, &attributes,
+                                  aihc_handover_worker_main, capability),
+                   "cannot start a worker");
+  aihc_posix_check(pthread_attr_destroy(&attributes), "worker setup failed");
+  return 1;
+}
+
+void aihc_host_workers_start(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  uint64_t count = machine->capability_count;
+  if (aihc_wake_pipe_count == 0) {
+    aihc_posix_make_wake_pipes(count);
+  }
   for (uint64_t index = 0; index < count; ++index) {
     machine->capabilities[index]->inbox_lock = aihc_host_lock_new();
   }
@@ -741,12 +778,15 @@ static int aihc_posix_poll_timeout(int may_block, int has_timer,
 static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
                                          int may_block) {
   /* With workers, a wait that may block is the idle wait of the
-     capability. It also polls the wake-up descriptor in the first slot. */
+     capability. A wait that may block also polls the wake-up descriptor in
+     the first slot when it exists: a safe call that returns writes to it to
+     take the capability back. */
   int idle = may_block && capability->machine->workers_active != 0;
+  int wake = may_block && capability->index < aihc_wake_pipe_count;
   if (capability->io_request_count == 0 && !idle) {
     return AIHC_IO_POLL_PROGRESS;
   }
-  size_t count = idle ? 1 : 0;
+  size_t count = wake ? 1 : 0;
   size_t first = count;
   int has_timer = 0;
   uint64_t earliest = UINT64_MAX;
@@ -780,7 +820,7 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
                  : aihc_byte_array_contents(aihc_host_byte_array(
                        capability, &frame, sizeof(*descriptors) * count));
   aihc_record_allocation(capability);
-  if (idle) {
+  if (wake) {
     descriptors[0].fd = aihc_wake_pipes[capability->index][0];
     descriptors[0].events = POLLIN;
   }
@@ -809,6 +849,8 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
   int error = errno;
   if (idle) {
     aihc_idle_exit(capability);
+  }
+  if (wake) {
     aihc_posix_drain_wake(capability);
   }
   if (ready == -1) {

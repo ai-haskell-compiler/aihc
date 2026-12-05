@@ -67,6 +67,17 @@ void aihc_host_workers_start(AihcCapability *capability) {
   aihc_fail("this host has one capability");
 }
 
+/* Without threads, a safe call keeps the capability. */
+int aihc_host_wake_prepare(AihcMachine *machine) {
+  (void)machine;
+  return 0;
+}
+
+int aihc_host_handover_worker_start(AihcCapability *capability) {
+  (void)capability;
+  return 0;
+}
+
 /* WASI P3 has no threads, so no ticker interrupts a long computation. */
 void aihc_host_ticker_start(AihcMachine *machine) { (void)machine; }
 
