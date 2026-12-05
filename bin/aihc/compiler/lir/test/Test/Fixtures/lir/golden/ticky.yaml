@@ -1,0 +1,124 @@
+ticky: true
+program: |
+  constructor Box/1 [IntRep]
+
+  $entry -> BoxedRep Lifted =
+    store (CBox (1 :: IntRep))
+expected: |
+  extern func @aihc_heap_collect_replay(ptr, i64, i64, ptr, ptr, i64) -> i64 cc c
+
+  extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
+
+  extern func @aihc_lir_resume(ptr, ptr)
+
+  extern func @aihc_replay_suspend(ptr, ptr) -> ptr cc c
+
+  extern func @aihc_ticky_register(ptr, ptr) -> ptr cc c
+
+  extern data @aihc_replay_srt
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
+  entry:
+    %roots_4 = stack.alloc 8 align 8
+    %ticky_counts_5 = load ptr [@aihc_ticky_table + 32] align 8
+    %ticky_missing_6 = eq ptr %ticky_counts_5, null
+    br %ticky_missing_6, ticky_register_7, ticky_rows_8(%ticky_counts_5)
+
+  cold ticky_register_7:
+    %result_9 = call @aihc_ticky_register(%base_2, @aihc_ticky_table)
+    jump ticky_rows_8(%result_9)
+
+  ticky_rows_8(%ticky_counts_10: ptr):
+    %ticky_row_11 = load i64 [%base_2 + 96] align 8
+    %ticky_row_bytes_12 = load i64 [@aihc_ticky_table + 8] align 8
+    %ticky_offset_13 = mul i64 %ticky_row_11, %ticky_row_bytes_12
+    %ticky_base_14 = ptr.add %ticky_counts_10, %ticky_offset_13
+    %entries_15 = load i64 [%ticky_base_14] align 8
+    %entries_16 = add i64 %entries_15, 1
+    store i64 %entries_16, [%ticky_base_14] align 8
+    %hp_limit_17 = load ptr [%base_2 + 24] align 1 word
+    %heap_end_18 = ptr.add %hp_0, 16
+    %heap_fits_19 = le.u ptr %heap_end_18, %hp_limit_17
+    br %heap_fits_19, gc_reserved_21, gc_collect_20
+
+  cold gc_collect_20:
+    %ticky_counts_22 = load ptr [@aihc_ticky_table + 32] align 8
+    %ticky_row_23 = load i64 [%base_2 + 96] align 8
+    %ticky_row_bytes_24 = load i64 [@aihc_ticky_table + 8] align 8
+    %ticky_offset_25 = mul i64 %ticky_row_23, %ticky_row_bytes_24
+    %ticky_base_26 = ptr.add %ticky_counts_22, %ticky_offset_25
+    %entries_27 = load i64 [%ticky_base_26] align 8
+    %entries_28 = add i64 %entries_27, -1
+    store i64 %entries_28, [%ticky_base_26] align 8
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 2)
+
+  gc_reserved_21:
+    %hp_29 = ptr.add %hp_0, 16
+    store ptr @aihc_c_aihc_entry_Box_0, [%hp_0] align 8 region heap
+    store i64 1, [%hp_0 + 8] align 8 region heap
+    %header_word_30 = load i64 [%$cps_return_3] align 8 region stack
+    %info_word_31 = and i64 %header_word_30, -4
+    %header_32 = ptr.from_int %info_word_31
+    %entry_33 = load.invariant code [%header_32 + 16] align 1 word
+    %forward_36 = eq code %entry_33, null
+    br %forward_36, continue_slow_34, continue_enter_35
+
+  cold continue_slow_34:
+    tailcall @aihc_lir_continue_p(%hp_29, %sp_1, %base_2, %$cps_return_3, %hp_0)
+
+  continue_enter_35:
+    tailcall.indirect %entry_33(%hp_29, %$cps_return_3, %base_2, %$cps_return_3, %hp_0) : (ptr, ptr, ptr, ptr, ptr)
+  }
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+
+  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
+
+  data @aihc_ticky_name_0 align 1 = { bytes "$entry", i8 0 }
+
+  data @aihc_ticky_names align 8 = { ptr @aihc_ticky_name_0 }
+
+  data mut @aihc_ticky_table align 8 = { i64 1, i64 128, i64 0, i64 0, ptr null, ptr @aihc_ticky_names, ptr null }
+
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 1, i8 0, i16 0 }
+
+  func @aihc_lir_collect_replay_p(%hp_37: ptr, %sp_38: ptr, %base_39: ptr, %value_40: ptr, %code_41: code, %srt_42: ptr, %words_43: i64) {
+  entry:
+    %roots_44 = stack.alloc 8 align 8
+    store ptr %value_40, [%roots_44] align 8
+    store ptr %hp_37, [%base_39 + 16] align 1 word
+    store ptr %sp_38, [%base_39 + 32] align 1 word
+    %result_45 = call @aihc_heap_collect_replay(%base_39, %words_43, 1, %roots_44, %srt_42, 5)
+    %value_46 = load ptr [%roots_44] align 8
+    %hp_47 = load ptr [%base_39 + 16] align 1 word
+    %suspended_48 = ne i64 %result_45, 0
+    br %suspended_48, suspend_49, enter_50
+
+  cold suspend_49:
+    store ptr @aihc_lir_replay_info_p, [%hp_47] align 8 region heap
+    store i64 -1, [%hp_47 + 8] align 8 region heap
+    store code %code_41, [%hp_47 + 16] align 8 region heap
+    store ptr %srt_42, [%hp_47 + 24] align 8 region heap
+    store ptr %value_46, [%hp_47 + 32] align 8 region heap
+    %hp_51 = ptr.add %hp_47, 40
+    store ptr %hp_51, [%base_39 + 16] align 1 word
+    store ptr %sp_38, [%base_39 + 32] align 1 word
+    %result_52 = call @aihc_replay_suspend(%base_39, %hp_47)
+    tailcall @aihc_lir_resume(%base_39, %result_52)
+
+  enter_50:
+    tailcall.indirect %code_41(%hp_47, %sp_38, %base_39, %value_46) : (ptr, ptr, ptr, ptr)
+  }
+
+  func @aihc_lir_replay_entry_p(%hp_53: ptr, %sp_54: ptr, %base_55: ptr, %closure_56: ptr, %continuation_57: ptr) {
+  entry:
+    %index_58 = load i64 [%closure_56 + 8] align 8 region heap
+    %argument_59 = load ptr [%closure_56 + 32] align 8 region heap
+    %is_continuation_60 = eq i64 %index_58, 0
+    %argument_61 = select ptr %is_continuation_60, %continuation_57, %argument_59
+    %code_62 = load code [%closure_56 + 16] align 8 region heap
+    tailcall.indirect %code_62(%hp_53, %sp_54, %base_55, %argument_61) : (ptr, ptr, ptr, ptr)
+  }
+status: pass

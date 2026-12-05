@@ -164,6 +164,9 @@ linkPrograms ::
   IO [BuiltProgram]
 linkPrograms reporter options adjust targetsOf = do
   -- The cost-centre profiler samples from a POSIX timer signal.
+  -- Only the POSIX hosts write the ticky report at exit.
+  when (buildTicky options && buildTarget options == Wasm32Wasip3) $
+    ioError (userError "--ticky needs a POSIX target")
   when (buildProfile options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--profile needs a POSIX target")
   storeRoot <- maybe defaultStoreRoot pure (buildStoreRoot options)
@@ -183,6 +186,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileLint = buildLint options,
               compileCheckPrimBounds = buildCheckPrimBounds options,
               compileProfileAllocations = buildProfileAllocations options,
+              compileTicky = buildTicky options,
               compileProfile = buildProfile options,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,

@@ -91,6 +91,9 @@ data BuildOptions = BuildOptions
     -- write the counts to the runtime statistics. The flag implies a
     -- whole-program build.
     buildProfileAllocations :: !Bool,
+    -- | Count the entries of each function, in one counter row for each
+    -- capability, and write the counts to the AIHC_TICKY file.
+    buildTicky :: !Bool,
     -- | Give each function of each unit a late cost centre, and write the
     -- cost-centre profile of time and allocation when the program exits.
     buildProfile :: !Bool,
@@ -401,6 +404,10 @@ buildOptionsParser =
     <*> OA.switch
       ( OA.long "profile-allocations"
           <> OA.help "Count the heap objects that the program allocates, by info table, and write the counts to the AIHC_RTS_STATS file"
+      )
+    <*> OA.switch
+      ( OA.long "ticky"
+          <> OA.help "Count the entries of each function, also in the dependencies, and write the counts to the AIHC_TICKY file (default PROGRAM.ticky.json). POSIX targets only"
       )
     <*> OA.switch
       ( OA.long "profile"

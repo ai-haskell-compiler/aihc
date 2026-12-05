@@ -936,6 +936,12 @@ uint64_t aihc_rts_statistics_enabled(void);
 /* Stops the cost-centre profiler and writes its report. A program built
    with --profile sets it, and the statistics report calls it once. */
 extern void (*aihc_cost_profile_finish)(void);
+/* The rows of each ticky table, or UINT64_MAX before the first
+   registration. A change of the capability count cannot go above it. */
+uint64_t aihc_ticky_rows(void);
+/* Writes the ticky counters of the registered tables, once, to the
+   AIHC_TICKY file. It does nothing when no table registered. */
+void aihc_ticky_report(void);
 
 /* The descriptor of one late cost centre. The lowering emits one for each
    function of a unit built with --profile, and the info table of each

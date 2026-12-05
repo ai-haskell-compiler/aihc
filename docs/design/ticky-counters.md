@@ -56,60 +56,68 @@ continuations to their binding (see section 7).
 
 ### 4.1 One row for each capability
 
-Each unit has one counter array in its internal data,
-`aihc_ticky_counts`. The array has one row for each capability. A row holds
-all counters of the unit. Each row starts on a new 128-byte line, because the
-Apple M-series cache line is 128 bytes. Thus two capabilities never write the
-same cache line.
+Each unit has one table in its internal data, `aihc_ticky_table`
+(`AihcTickyTable` in `aihc_runtime.h`). The table gives the number of counters,
+the name of each, and `row_bytes`, the bytes of one counter row. A row holds
+all counters of the unit. `row_bytes` is a multiple of 128, because the Apple
+M-series cache line is 128 bytes. Thus two capabilities never write the same
+cache line.
 
 ```text
-aihc_ticky_counts of a unit with K counters:
+rows of a unit with K counters, from aihc_ticky_register:
   row 0 (capability 0): counter 0 .. counter K-1, padding to 128 bytes
   row 1 (capability 1): counter 0 .. counter K-1, padding to 128 bytes
   ...
-  row 63
+  row N-1
 ```
 
 The address of counter `k` is:
 
 ```text
-aihc_ticky_counts + capability->ticky_index * row_bytes + 8 * k
+table->counts + capability->index * table->row_bytes + 8 * k
 ```
 
-`row_bytes` is a constant of the unit. `ticky_index` is a new field of the
-capability, at a fixed offset that the lowering knows, as
-`capabilityProfileCodeOffset` is. The capability is in a register
-(`contextBase`). Thus one increment is a load of the index, a multiply, an
-address add, and a load, an add, and a store. The Lir simplifier can keep the
-row address of a function in a register between two increments.
+The `index` field of the capability is at ten pointer words plus 16 bytes, an
+offset that the lowering knows (`capabilityIndexOffset`). The capability is in
+a register (`contextBase`). Thus one count is three loads (the rows, the index,
+and `row_bytes`), a multiply, an address add, and a load, an add, and a store.
 
 Each count is a plain load, add, and store. It needs no atomic operation,
 because only one OS thread runs a capability at a time. A Haskell thread can
 move to a different capability between two counts. That does not change the
 sum of the rows.
 
-### 4.2 The capability limit
+### 4.2 Rows from the runtime
 
-The array has 64 rows. Thus a ticky program supports a maximum of 64
-capabilities. If `-N` asks for more, the runtime stops at start with a clear
-message. The array is zero-initialized data, so the host gives pages only for
-the rows that a capability writes. A unit with 10,000 counters reserves 5 MB
-of address space and uses 80 KB for each active capability.
+The runtime allocates the rows when a unit registers its table. The number of
+rows is the capability count at the first registration. A later change of the
+capability count cannot go above it: the runtime stops with a message.
 
-The wasm32 hosts have one capability. On these hosts the array has one row.
-
-We selected this layout over a runtime slab with a base offset for each unit.
-The slab needs a registration before the first count of a unit, and each
-count then needs one more load. The fixed rows need no runtime assignment.
+We did not put the rows in the zero-initialized data of the unit. The native
+backend writes zero data into the object file, so rows for 64 capabilities
+would make a large executable. The lowering also cannot use a constant
+`row_bytes`: it streams each function to the backend before it knows the
+number of counters of the unit. Thus the code loads `row_bytes` from the
+table.
 
 ### 4.3 Registration
 
-The unit table of `--profile-allocations` gets two more fields: the row count
-and `row_bytes`. Registration stays lazy. Only the entry counter of a function
-does the registration check: if the old count is zero, a cold block calls the
-registration. Each other counter is in a function that already counted its
-entry, so it needs no check. The present code does the check at each
-allocation count, and this design removes it from those sites.
+The table has no rows before the registration. Only the entry counter of a
+function does the registration check: if the table has no rows, a cold block
+calls `aihc_ticky_register`, and the result is the rows. Each other counter is
+in a function that already counted its entry, so it needs no check.
+
+The count comes after the stack allocations of the entry block, because a
+backend needs each stack allocation in the entry block.
+
+A failed heap check at the start of a function runs the function again from
+its entry after the collection (the replay of `HelperCollectReplay`). The
+cold block of that heap check subtracts one from the entry counter, so a
+replay does not count one entry two times.
+
+`Grin.mergeIdenticalFunctions` runs in a ticky build, as in a normal build.
+Two identical functions then have one counter, with the name of the function
+that stays.
 
 ### 4.4 Global counters
 
@@ -202,7 +210,7 @@ program name with `.ticky.json` added, as for `AIHC_PROFILE`.
 ```json
 {
   "version": 1,
-  "capabilities": 12,
+  "rows": 12,
   "globals": {"apply_exact 1": 81234567, "eval_thunk_update": 4567890},
   "functions": [
     {
@@ -263,37 +271,37 @@ without the flag, on the local step.
 
 ## 9. Steps
 
-Do each step in one PR.
+Do each step in one PR. Each PR removes its step from this list.
 
-1. Runtime and flag: the counter rows, the `ticky_index` and
-   `ticky_globals` capability fields, the registration, the JSON writer, the
-   `--ticky` flag, and the store key. Only `entries`.
-2. Allocation sites: the site counters and the self check.
-3. Calls and evaluations: `unknown_calls`, `apply_misses`, `evals`,
-   `evals_entered`, and the global counters of the helpers. The ticky helper
-   symbols.
-4. Runtime counters: `apply_slow`, `rts_alloc`, `updates`,
+The runtime part, the `--ticky` flag, the store key, and the `entries`
+counters are in AIHC.
+
+1. Allocation sites: the site counters and the self check.
+2. Calls and evaluations: `unknown_calls`, `apply_misses`, `evals`,
+   `evals_entered`, the `ticky_globals` capability field, and the global
+   counters of the helpers. The ticky helper symbols.
+3. Runtime counters: `apply_slow`, `rts_alloc`, `updates`,
    `heap_checks_failed`.
-5. `aihc-dev ticky` and `aihc-dev ticky-diff`. A "Ticky counters" section in
-   `docs/native-runtime-objects.md`.
-6. `--ticky=local`.
-7. `--profile-allocations` from the ticky counters, and removal of the old
+4. `aihc-dev ticky` and `aihc-dev ticky-diff`.
+5. `--ticky=local`.
+6. `--profile-allocations` from the ticky counters, and removal of the old
    counters.
 
 ### Tests
 
 Obey the test rules in `AGENTS.md`. Each test must name its defect.
 
-- A small golden fixture in the existing Lir lowering harness, beside
-  `profile-allocations.yaml`. Defect: a lowering path without its counter.
-- One program in the native runtime tests
-  (`bin/aihc/compiler/native/test/Test/Native/Runtime.hs`). Four threads at
-  `-N4` call a known function a known number of times and allocate a known
-  number of cons cells. The test compares the exact counts. Defect: lost
-  counts between capabilities. The present allocation counters fail this
-  test.
-- The self check of section 7.2 on the same program. Defect: an allocation
-  path without a counter.
+- Each step adds its counters to the Lir fixture
+  `bin/aihc/compiler/lir/test/Test/Fixtures/lir/golden/ticky.yaml`, or adds a
+  small fixture beside it. Defect: a lowering path without its counter.
+- The runtime test `tickyReportTest` in
+  `bin/aihc/compiler/native/test/Test/Native/Runtime.hs` checks the rows and
+  the report. Each change of the JSON format changes it.
+- The self check of section 7.2 needs a test in step 1. Defect: an
+  allocation path without a counter.
+- No fixture harness links a program with the generated entry. Thus check
+  the exact counts of a threaded program by hand in each PR: compare the
+  file at `-N1` and at `-N4`.
 - No timing test. Give the cost numbers in the PR.
 
 ## 10. Open questions
@@ -301,8 +309,6 @@ Obey the test rules in `AGENTS.md`. Each test must name its defect.
 - Do GRIN function names stay the same between two compilers for the same
   source? If not, `ticky-diff` must use `origin` only. Measure this on two
   stage 2 builds before step 5.
-- Is 64 rows enough for the Linux build servers? If not, make the row count
-  a value of the flag and of the store key.
 - Must the per-function `evals` counter stay? It is on the hot path of each
   WHNF test. If step 3 shows a large cost, count only `evals_entered`.
 - Do we want counters for each call site, not for each function? GHC does

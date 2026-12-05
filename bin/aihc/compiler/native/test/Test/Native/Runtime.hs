@@ -77,7 +77,8 @@ tests =
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the process exits" True EndsWithProcessExit,
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the capability halts" True EndsWithReturn,
       runtimeStatisticsTest "no statistics file is written without AIHC_RTS_STATS" False EndsWithProcessExit,
-      allocationProfileTest
+      allocationProfileTest,
+      tickyReportTest
     ]
 
 -- | Compile one C program against the selected runtime with a 64-byte initial
@@ -1072,6 +1073,65 @@ allocationProfileSource =
       "  aihc_allocation_profile_register(&other);",
       "  aihc_allocation_profile_register(&table);",
       "  (void)aihc_machine_new(1);",
+      "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
+
+-- | The ticky report in the AIHC_TICKY file.
+--
+-- The same exception to the fixture rule as 'allocationProfileTest': no
+-- fixture harness links a program with the generated entry, and the Lir
+-- fixture @ticky.yaml@ only shows the lowering. The tested property is that
+-- the registration gives each capability its own row, and that the report
+-- adds up the rows of each counter: the counters without entries are left
+-- out, the others come with the most entries first, and a name is a valid
+-- JSON string.
+tickyReportTest :: TestTree
+tickyReportTest =
+  runtimeProgramTestWith "AIHC_TICKY adds up the counter rows of the capabilities" [] environment tickyReportSource check
+  where
+    tickyFile directory = directory </> "ticky.json"
+    environment directory = [("AIHC_TICKY", tickyFile directory)]
+    check directory = do
+      decoded <- eitherDecodeFileStrict (tickyFile directory)
+      report <- either (assertFailure . ("ticky JSON: " <>)) pure decoded :: IO (Map String Value)
+      assertEqual "rows" (Just (toJSON (2 :: Int))) (Map.lookup "rows" report)
+      assertEqual
+        "functions"
+        ( Just
+            ( toJSON
+                [ object [Key.fromString "name" .= ("pkg:M:\"quoted\\name\"" :: String), Key.fromString "entries" .= (12 :: Int)],
+                  object [Key.fromString "name" .= ("other:N:g" :: String), Key.fromString "entries" .= (5 :: Int)],
+                  object [Key.fromString "name" .= ("pkg:M:f" :: String), Key.fromString "entries" .= (5 :: Int)]
+                ]
+            )
+        )
+        (Map.lookup "functions" report)
+
+-- | Register the tables of two units on a machine of two capabilities, the
+-- first table two times, and write the rows as the generated code does.
+tickyReportSource :: String
+tickyReportSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "static const char *const names[] = {\"pkg:M:f\", \"pkg:M:\\\"quoted\\\\name\\\"\", \"pkg:M:unused\"};",
+      "static AihcTickyTable table = {.size = 3, .row_bytes = 128, .names = names};",
+      "static const char *const other_names[] = {\"other:N:g\"};",
+      "static AihcTickyTable other = {.size = 1, .row_bytes = 128, .names = other_names};",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  aihc_program_environment_initialize();",
+      "  AihcCapability *capability = aihc_machine_new(1);",
+      "  aihc_machine_set_capabilities(capability, 2);",
+      "  uint64_t *rows = aihc_ticky_register(capability, &table);",
+      "  if (aihc_ticky_register(capability, &table) != rows) return 1;",
+      "  if (((uintptr_t)rows & 127) != 0) return 2;",
+      "  rows[0] = 2; rows[1] = 7;",
+      "  rows[16] = 3; rows[17] = 5;",
+      "  uint64_t *other_rows = aihc_ticky_register(capability, &other);",
+      "  other_rows[16] = 5;",
       "  aihc_runtime_statistics_report();",
       "  return 0;",
       "}"

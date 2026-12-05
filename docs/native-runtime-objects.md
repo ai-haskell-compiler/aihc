@@ -576,6 +576,57 @@ counter of the unit counts its first object, the code calls
 to its list. `aihc_runtime_statistics_report` adds up the entries of all
 tables by name and writes them.
 
+### Ticky counters
+
+`aihc build --ticky` makes a build that counts the entries of each function.
+Each unit gets the counters, the dependencies too, and the store keeps the
+ticky units apart from the normal units. At exit, the program writes the
+counts to the file that `AIHC_TICKY` names. Without the variable, the file is
+the program name with `.ticky.json` added, in the current directory.
+
+```json
+{"version": 1, "rows": 4, "functions": [
+  {"name": "exe:Main:$step", "entries": 1000000},
+  {"name": "exe:Main:$step_cont", "entries": 500000}]}
+```
+
+`rows` is the number of counter rows: the capability count. The list holds
+each function with one or more entries, the most entries first. A name is
+the GRIN function name, with `:` between the package, the module, and the
+name. CPS conversion makes a function for each continuation, so one Haskell
+binding can have more than one entry.
+
+- The counts are exact, also with more than one capability. Each capability
+  writes its own counter row, and the report adds up the rows.
+- A count costs three loads, a multiply, and a load, an add, and a store at
+  each function entry. A program with many small functions runs about two
+  times the instructions. Only measure the counts of such a program, not its
+  time.
+- `Grin.mergeIdenticalFunctions` keeps one of two identical functions. They
+  then have one counter.
+- Only the POSIX hosts write the report. `aihc build` refuses the flag for
+  `wasm32-wasip3`.
+
+The lowering keeps a table for each unit, `aihc_ticky_table`
+(`AihcTickyTable` in `aihc_runtime.h`): the number of counters, the bytes of
+one counter row, the name of each counter, and the fields that the runtime
+writes. At the entry of a function, after the stack allocations, the code
+loads the rows from the table. If the table has no rows, a cold block calls
+`aihc_ticky_register`. The registration allocates one row for each
+capability, each row on its own 128-byte line, and adds the table to its
+list. Then the code adds one to the counter of the function in the row of the
+capability. It finds the row with the `index` field of the capability, at ten
+pointer words plus 16 bytes.
+
+A failed heap check before the first effect of a function runs the function
+again from its entry after the collection. The cold block of that heap check
+subtracts one from the entry counter first. The thread can then continue on a
+different capability, so one row can go below zero, but the sum of the rows
+stays exact.
+
+`aihc_runtime_statistics_report` calls `aihc_ticky_report` (in
+`aihc_ticky.c`), also without `AIHC_RTS_STATS`. The design of the counters
+that come next is in `docs/design/ticky-counters.md`.
 ### Cost-centre profile
 
 `aihc build --profile` gives each function of each unit a late cost centre,
