@@ -81,14 +81,16 @@ bundle_name() {
   echo "${1//:/-}"
 }
 
-# The file that the released aihc writes for a component.
+# The file that the released aihc writes for a component. The build root
+# has one directory for the target triple, for example x86_64-linux-gnu.
 component_path() {
-  local package kind name
+  local package kind name pattern
   IFS=: read -r package kind name <<<"$1"
   case "$kind" in
-  exe) echo "$cache/build/$target/bin/$name" ;;
-  test) echo "$cache/build/$target/test-bin/$package/$name" ;;
+  exe) pattern="*/bin/$name" ;;
+  test) pattern="*/test-bin/$package/$name" ;;
   esac
+  find "$cache/build" -mindepth 3 -maxdepth 4 -type f -path "$pattern" -print -quit
 }
 
 # `aihc test` builds each test suite of a package and then runs it. With

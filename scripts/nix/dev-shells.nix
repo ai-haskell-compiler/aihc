@@ -31,6 +31,8 @@
     # tooling/aihc-testing binds to libffi.
     pkgs.libffi
     pkgs.zlib
+    # terminfo links curses.
+    pkgs.ncurses
     pkgs.lz4
     pkgs.python3Packages.mkdocs-material
   ];
@@ -45,6 +47,8 @@
         ]
         ++ tools;
     });
+  # The C libraries that the packages of the aihc plans link.
+  ciLibraries = [pkgs.libffi pkgs.zlib pkgs.ncurses];
   # The released aihc. It is null on a system with no release.
   aihcRelease = mkAihcRelease pkgs;
 in {
@@ -64,8 +68,12 @@ in {
       AIHC_HSC2HS = "${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs";
       # The foreign-target tests archive their objects with llvm-ar. Thus,
       # the LLVM tools must come before the GNU binutils of the C compiler.
+      # aihc gives no Nix flags to the C compiler, so CPATH and LIBRARY_PATH
+      # give it the C libraries that the packages of the plan link.
       shellHook = ''
         export PATH=${pkgs.llvmPackages.bintools}/bin:${pkgs.llvmPackages.clang}/bin:$PATH
+        export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" ciLibraries}''${CPATH:+:$CPATH}"
+        export LIBRARY_PATH="${pkgs.lib.makeLibraryPath ciLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
       '';
     });
 }
