@@ -107,6 +107,7 @@ import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
+import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     ModuleFacts (..),
@@ -164,13 +165,15 @@ import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Llvm.Lir qualified as Llvm
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, defaultOptimizationLevel, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, hostNativeTarget, llvmLto, llvmLtoArguments, nativeTargetHasFrameworks, nativeTargetStoreDirectory, optimizationArgument, renderOptimizationLevel, wasmSysroot, wasmSysrootArchives)
 import Aihc.PackagePlan
-  ( DependencyVersions,
+  ( BuildTool (..),
+    DependencyVersions,
     LockMode (..),
     PackagePlan (..),
     PlanOrigin (..),
     PlanRequest (..),
     PlanRoot (..),
     PlannedPackages (..),
+    ToolPlan (..),
     aihcRtsProvider,
     canonicalPackageName,
     coreProviderSourcePath,
@@ -330,7 +333,7 @@ import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getFileSize, getXdgDirectory, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isRelative, makeRelative, normalise, pathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
+import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, hFlush, hPutStrLn, isEOF, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
@@ -674,7 +677,13 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- installs, so each install does not decode the same facts again.
     -- Give a cache only when no store package changes between the
     -- installs. Without a cache, each install makes a new cache.
-    compileProviderCache :: !(Maybe ProviderCache)
+    compileProviderCache :: !(Maybe ProviderCache),
+    -- | Builds the executable of a build tool for the build host, and gives
+    -- its path. A package that has build tools runs its preprocessors with
+    -- the directories of the tools first on the search path.
+    -- "Aihc.Cli.BuildTool" supplies it. Without it, a package with a build
+    -- tool does not build.
+    compileBuildTool :: !(Maybe (InstallLocations -> ToolPlan -> IO FilePath))
   }
 
 -- | What 'compileObserver' receives.
@@ -926,7 +935,8 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileNativeSplices = False,
         compileSpliceOrigin = Nothing,
         compileQuotePackageId = Nothing,
-        compileProviderCache = Nothing
+        compileProviderCache = Nothing,
+        compileBuildTool = Nothing
       }
 
 -- | The config of a package the user did not name. The flags that keep the
@@ -1189,7 +1199,10 @@ data InstallShared = InstallShared
     -- the modules of @morpheus-graphql-server@ did not finish in 900
     -- seconds. A nested build of a splice has a lock of its own, so it does
     -- not wait for the run that started it.
-    sharedSpliceLock :: !(MVar ())
+    sharedSpliceLock :: !(MVar ()),
+    -- | Builds each build tool of the graph one time, however many
+    -- packages need it.
+    sharedBuildTools :: !((PackageName, Text, FilePath) -> IO FilePath -> IO FilePath)
   }
 
 -- | One package of a plan, as the graph installs it. The package has four
@@ -1332,6 +1345,7 @@ installGraph config locations plans components = do
   spliceLock <- newMVar ()
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
+  buildTools <- newMemo
   let shared =
         InstallShared
           { sharedConfig = config,
@@ -1341,7 +1355,8 @@ installGraph config locations plans components = do
             sharedBackendPhaseTimings = phaseTimings,
             sharedProviderCache = providerCache,
             sharedFileDigests = fileDigests,
-            sharedSpliceLock = spliceLock
+            sharedSpliceLock = spliceLock,
+            sharedBuildTools = buildTools
           }
       removeTemporaryRoots = do
         readIORef temporaryRoots >>= mapM_ removeTemporaryStoreRoot . Set.toList
@@ -1534,7 +1549,7 @@ prepareExecutable shared graph slot = do
       cCompileInfo = ownCInfo {HackageCabal.cCompileIncludeDirs = nub (HackageCabal.cCompileIncludeDirs ownCInfo <> headerDirs)}
   -- The modules of an executable or a test suite can be @.hsc@ or other
   -- preprocessor inputs, as the modules of a library can.
-  files <- preprocessPackage config versions (componentSourceRoot component) outputRoot [] Nothing headerHash cCompileInfo (map (appendIncludeDirs headerDirs) ownFiles)
+  files <- preprocessPackage config versions (componentSourceRoot component) outputRoot [] Nothing [] headerHash cCompileInfo (map (appendIncludeDirs headerDirs) ownFiles)
   let finished compiledModules = do
         let names = map sourceName (compiledSources compiledModules)
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
@@ -1602,10 +1617,11 @@ preparePackage shared graph slot = do
       report = progressReport (compileProgress config)
   report (ProgressPrepare item)
   (inputs, configured) <- atomically (readTMVar (slotConfigured slot))
+  let tools = buildToolDirectories shared config plan
   (installed, build) <-
     if storeBound locations plan
-      then prepareStorePackage shared config (slotRoot slot) reinstall dependencies headerPackages plan inputs configured
-      else prepareLocalPackage config reinstall (locationBuildRoot locations) dependencies headerPackages plan inputs configured
+      then prepareStorePackage shared config (slotRoot slot) reinstall dependencies headerPackages plan inputs configured tools
+      else prepareLocalPackage config reinstall (locationBuildRoot locations) dependencies headerPackages plan inputs configured tools
   let identity = PackageId (packageManifestUnitId (installedManifest installed))
       package = Package (installedName installed) identity
       source = case build of
@@ -1914,8 +1930,8 @@ applyPkgConfigDepends target cabalFile files cInfo
     pkgConfigKey result = T.pack (show (packages, result :: Maybe ([String], [String])))
 
 -- | Prepare an immutable package for the store, unless the store has it.
-prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Bool -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO (InstalledPackage, Maybe PackageBuild)
-prepareStorePackage shared config named reinstall dependencies headerPackages plan inputs configured = do
+prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Bool -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
+prepareStorePackage shared config named reinstall dependencies headerPackages plan inputs configured tools = do
   let storeRoot = locationStoreRoot (sharedLocations shared)
   (packageDirectory, unitIdentity) <- storePackageIdentity config dependencies inputs
   forM_ dependencies $ \dependency ->
@@ -1940,7 +1956,7 @@ prepareStorePackage shared config named reinstall dependencies headerPackages pl
       createDirectoryIfMissing True storeRoot
       temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
       atomicModifyIORef' (sharedTemporaryRoots shared) (\roots -> (Set.insert temporaryRoot roots, ()))
-      preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configured
+      preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configured tools
 
 -- | Move a built package from its temporary root to its store entry.
 publishStorePackage :: InstallShared -> PackageBuild -> InstalledPackage -> IO InstalledPackage
@@ -1961,14 +1977,14 @@ publishStorePackage shared build built = do
   pure package
 
 -- | Prepare a local package to build in place under the build root.
-prepareLocalPackage :: ModuleCompileConfig -> Bool -> FilePath -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO (InstalledPackage, Maybe PackageBuild)
-prepareLocalPackage config reinstall buildRoot dependencies headerPackages plan inputs configured = do
+prepareLocalPackage :: ModuleCompileConfig -> Bool -> FilePath -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
+prepareLocalPackage config reinstall buildRoot dependencies headerPackages plan inputs configured tools = do
   let (packageDirectory, unitIdentity) = localPackageIdentity inputs
       buildPath = buildRoot </> packageDirectory
   exists <- doesDirectoryExist buildPath
   when (exists && reinstall) (removeDirectoryRecursive buildPath)
   createDirectoryIfMissing True buildPath
-  preparePackageBuild config packageDirectory unitIdentity False buildPath buildPath False dependencies headerPackages plan inputs configured
+  preparePackageBuild config packageDirectory unitIdentity False buildPath buildPath False dependencies headerPackages plan inputs configured tools
 
 -- | The flags the store entry was built with must cover the flags of this
 -- install: the entry is never changed, so a missing output stays missing.
@@ -2004,8 +2020,8 @@ requireInstalledFlags config named package = do
 -- | Apply the answers of the configure script, preprocess a package, and
 -- record what its finish needs. The package is returned as its dependents
 -- see it while it builds.
-preparePackageBuild :: ModuleCompileConfig -> FilePath -> Text -> Bool -> FilePath -> FilePath -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO (InstalledPackage, Maybe PackageBuild)
-preparePackageBuild config packageDirectory unitIdentity immutable buildPath publishPath replaces dependencies headerPackages plan inputs configured = do
+preparePackageBuild :: ModuleCompileConfig -> FilePath -> Text -> Bool -> FilePath -> FilePath -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
+preparePackageBuild config packageDirectory unitIdentity immutable buildPath publishPath replaces dependencies headerPackages plan inputs configured tools = do
   let root = planSourcePath plan
       verbose = compileVerbose config
   verbose ("Read Cabal package: " <> root)
@@ -2022,7 +2038,8 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
       cCompileInfo = configuredCInfo {HackageCabal.cCompileIncludeDirs = nub (HackageCabal.cCompileIncludeDirs configuredCInfo <> headerDirs)}
       sourceFiles = map (appendIncludeDirs headerDirs) configuredFiles
   installPackageHeaders root buildPath configuredCInfo
-  files <- preprocessPackage config dependencyVersions root buildPath (nub [takeDirectory buildPath, takeDirectory publishPath]) (inputConfigureScript inputs) headerHash cCompileInfo sourceFiles
+  toolDirectories <- tools
+  files <- preprocessPackage config dependencyVersions root buildPath (nub [takeDirectory buildPath, takeDirectory publishPath]) (inputConfigureScript inputs) toolDirectories headerHash cCompileInfo sourceFiles
   reexports <- either (ioError . userError) pure (packageReexports unitIdentity inputs dependencies)
   let build =
         PackageBuild
@@ -5369,8 +5386,8 @@ targetCCompiler target level = do
 -- @{\# import \#}@ hook. c2hs then reads the @.chi@ file that it wrote for
 -- the imported module. Thus an import waits until c2hs has processed the
 -- imported module, as in Cabal. The @.chi@ files are part of the stamp.
-preprocessPackage :: ModuleCompileConfig -> DependencyVersions -> FilePath -> FilePath -> [FilePath] -> Maybe FilePath -> String -> HackageCabal.CCompileInfo -> [HackageCabal.FileInfo] -> IO [HackageCabal.FileInfo]
-preprocessPackage config versions root storePath siblings configureScript headerHash cInfo files = do
+preprocessPackage :: ModuleCompileConfig -> DependencyVersions -> FilePath -> FilePath -> [FilePath] -> Maybe FilePath -> [FilePath] -> String -> HackageCabal.CCompileInfo -> [HackageCabal.FileInfo] -> IO [HackageCabal.FileInfo]
+preprocessPackage config versions root storePath siblings configureScript toolDirectories headerHash cInfo files = do
   capabilities <- getNumCapabilities
   limit <- newQSem (max 1 capabilities)
   imports <- forM files $ \file ->
@@ -5459,7 +5476,7 @@ preprocessPackage config versions root storePath siblings configureScript header
               -- The tool keeps its scratch files next to the output, and
               -- an @#include "..."@ in the source resolves against the
               -- source's own directory through the -I passed above.
-              environment <- preprocessorEnvironment
+              environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
               runToolIn (if isRelative relativeInput then root else takeDirectory output) environment executable arguments
               BS8.writeFile stampPath (BS8.pack inputsHash)
           pure file {HackageCabal.fileInfoPath = output, HackageCabal.fileInfoPreprocessor = Nothing}
@@ -5650,6 +5667,33 @@ placeholderPaths placeholders argument = T.unpack (foldl replace (T.pack argumen
 -- stop it at start-up before it reads its arguments.
 preprocessorEnvironment :: IO [(String, String)]
 preprocessorEnvironment = filter ((/= "GHCRTS") . fst) <$> getEnvironment
+
+-- | An environment with the directories first on the search path.
+withSearchPath :: [FilePath] -> [(String, String)] -> [(String, String)]
+withSearchPath [] environment = environment
+withSearchPath directories environment =
+  ("PATH", intercalate [searchPathSeparator] (directories <> maybe [] pure (lookup "PATH" environment)))
+    : filter ((/= "PATH") . fst) environment
+
+-- | The directories of the build tools of a package, after each tool is
+-- built. A package calls it only when it builds, so a package that the
+-- store has does not build its tools.
+buildToolDirectories :: InstallShared -> ModuleCompileConfig -> PackagePlan -> IO [FilePath]
+buildToolDirectories shared config plan =
+  forM (planBuildTools plan) $ \toolPlan -> do
+    let tool = toolPlanTool toolPlan
+        name = unPackageName (buildToolPackage tool) <> ":" <> T.unpack (buildToolExecutable tool)
+    builder <-
+      maybe
+        (ioError (userError ("The package " <> unPackageName (planName plan) <> " needs the build tool " <> name <> ", and this command does not build tools")))
+        pure
+        (compileBuildTool config)
+    executable <-
+      sharedBuildTools
+        shared
+        (buildToolPackage tool, buildToolExecutable tool, planSourcePath (toolPlanRoot toolPlan))
+        (builder (sharedLocations shared) toolPlan)
+    pure (takeDirectory executable)
 
 -- | The name autoconf gives the machine an aihc target's code runs on, in
 -- autoconf's vocabulary the host, for the @--host@ argument of a configure

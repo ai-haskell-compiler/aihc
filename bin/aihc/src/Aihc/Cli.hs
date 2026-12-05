@@ -5,6 +5,7 @@ module Aihc.Cli
 where
 
 import Aihc.Cli.Build (runBuildWith)
+import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.Install (runInstallWith)
 import Aihc.Cli.Link (runLinkExe)
 import Aihc.Cli.Options (Command (..), NativeSplicePackage, SpliceOptions (..), parseCommandIO)
@@ -41,12 +42,12 @@ stopOnTerminate = do
   void (installHandler sigTERM (Catch (throwTo mainThread (ExitFailure 143))) Nothing)
 
 runCommand :: Command -> IO ()
-runCommand (CmdBuild splices opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withSpliceOptions splices) opts
-runCommand (CmdInstall splices opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withSpliceOptions splices) opts
+runCommand (CmdBuild splices opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withBuildTools (withSpliceOptions splices)) opts
+runCommand (CmdInstall splices opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withBuildTools (withSpliceOptions splices)) opts
 runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
-runCommand (CmdRepl opts) = runReplWith withSandboxedSplices opts
-runCommand (CmdTest splices opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withSpliceOptions splices) opts
+runCommand (CmdRepl opts) = runReplWith (withBuildTools withSandboxedSplices) opts
+runCommand (CmdTest splices opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withBuildTools (withSpliceOptions splices)) opts
 
 -- | Tell the user that the splices of the packages have no sandbox.
 warnNativeSplices :: [NativeSplicePackage] -> IO ()
