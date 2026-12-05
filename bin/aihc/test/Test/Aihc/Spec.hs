@@ -135,7 +135,11 @@ tests =
                 -- The --lto builds need core libraries built with the flag,
                 -- which the other stores do not hold.
                 withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
-                  testCase "compiles the merged program of each executable once" (test_lto ltoStore),
+                  testGroup
+                    "lto"
+                    [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
+                      testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore)
+                    ],
                 -- The llvm target links a --lto build through LLVM's own
                 -- link-time optimization, so its store is separate as well.
                 withResource acquireLlvmLtoStore releaseSeedStore $ \llvmLtoStore ->
@@ -1294,6 +1298,29 @@ test_lto getStore =
 -- the packages. The link then optimizes them as one module. The
 -- executables run, and a link bundle records the arguments of that link,
 -- so that @link-exe@ optimizes the same way.
+-- | At @-O2@, @integerFromAddr@ reads the memory at the time of the call.
+-- Before, the read did not use the state token, so the optimizer moved the
+-- first read after the second write. Then the program wrote @(2,2)@.
+-- crypton reads both coordinates of a P-256 point through one buffer, so
+-- each ECDSA signature check failed.
+test_ltoIntegerFromAddress :: IO SeedStore -> Assertion
+test_ltoIntegerFromAddress getStore =
+  withBuildModuleSandbox getStore "aihc-lto-integer-from-address" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/integer-from-address"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "(1,2)\n" stdout
+    assertEqual "stderr" "" stderr
+
 test_ltoLlvm :: IO SeedStore -> Assertion
 test_ltoLlvm getStore =
   withBuildPackageSandbox getStore "aihc-lto-llvm" $ \sandbox buildRoot options -> do
