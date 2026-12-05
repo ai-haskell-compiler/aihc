@@ -1,0 +1,35 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data V2 a = V2 a a
+  newtype Point f a = P (f a)
+  class Affine p where
+    type Diff p :: Type -> Type
+    minus :: p a -> p a -> Diff p a
+  instance Affine (Point f) where
+    type Diff (Point f) = f
+    minus (P a) _ = a
+  cross2 :: V2 n -> V2 n -> Bool
+  cross2 _ _ = True
+  hull :: [Point V2 n] -> [Point V2 n]
+  hull = chain
+   where
+    chain (p1 : p2 : rest) = go (minus p2 p1) p2 rest
+     where
+      go dir p (q : qs)
+        | cross2 dir dir' = qs
+        | True = case go dir' q qs of
+            m -> p : m
+       where
+        dir' = minus q p
+status: pass
+reason: >-
+  The local function go is in the group of chain, which is generalized with the
+  equality V2 b ~ Diff a b. The recursive use of go gives its placeholder an arrow
+  type before its equation gives the type of dir. Before the fix, a wanted equality
+  without a use of its evidence tied the two types. Thus go got the type
+  Diff a b -> ..., and dir got the type V2 b, and System FC lint failed on the
+  argument of cross2.

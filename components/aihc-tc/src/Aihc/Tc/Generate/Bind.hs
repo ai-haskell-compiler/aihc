@@ -1308,9 +1308,25 @@ tiePlaceholder placeholders key ty cts =
       zonkedPlaceholder <- zonkType placeholderTy
       bound <- case zonkedPlaceholder of
         TcMetaTv _ -> isRight <$> unifyTypes zonkedPlaceholder ty
-        _ -> pure False
+        _ -> unifyOrRestore zonkedPlaceholder
       if bound then pure cts else tieWithEquality placeholderTy
   where
+    -- A use of the binder in its own group can give the placeholder a
+    -- structure, such as @t1 -> t2@, before the equations give the type
+    -- of the binder. Then the two types are unified now, as for a
+    -- placeholder that is a meta variable. The evidence of a wanted
+    -- equality has no place in the binding: the desugarer puts no cast
+    -- between the binder and its equations. If a solver step relates two
+    -- parts of the equality through a given or a stuck type family, the
+    -- equations and the binder then get different types. If the types
+    -- do not unify now, the state goes back and a wanted equality ties
+    -- them, as before.
+    unifyOrRestore zonkedPlaceholder = do
+      before <- saveTcSnapshot
+      result <- unifyTypes zonkedPlaceholder ty
+      case result of
+        Right () -> pure True
+        Left _ -> False <$ restoreTcSnapshot before
     tieWithEquality placeholderTy = do
       ev <- freshEvVar
       let eqCt = mkWantedCt (EqPred placeholderTy ty) ev (LetOrigin Nothing) Nothing
