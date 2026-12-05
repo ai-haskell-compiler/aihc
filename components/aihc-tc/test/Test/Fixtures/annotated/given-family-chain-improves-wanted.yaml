@@ -1,0 +1,29 @@
+extensions:
+- FlexibleContexts
+- ScopedTypeVariables
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, ScopedTypeVariables, TypeFamilies, NoImplicitPrelude #-}
+  module Test where
+  import GHC.Types (Type)
+  data P (a :: k) = P
+  class R l where
+    type OpC l :: Type -> Type
+  data W rep
+  instance R rep => R (W rep) where
+    type OpC (W rep) = OpC rep
+  data MemOp (inner :: Type -> Type) rep = MemOp
+  class B m where
+    type Rep m :: Type
+  class C (i :: Type -> Type) where
+    c :: P i -> ()
+  g :: forall r i. (OpC r ~ MemOp i, C i) => P r -> ()
+  g _ = c (P :: P i)
+  -- The wanted OpC (Rep m) ~ MemOp t0 needs a given rewrite, then the
+  -- family instance, then a second given rewrite, as in
+  -- mkLetNamesB'' of futhark Futhark.Pass.ExplicitAllocations.
+  f :: forall m rep inner. (Rep m ~ W rep, OpC rep ~ MemOp inner, C inner) => P m -> ()
+  f _ = g (P :: P (Rep m))
+status: pass
+reason: a rewrite of a wanted by a given can make a family application reducible, and the reduced form can then match another given
