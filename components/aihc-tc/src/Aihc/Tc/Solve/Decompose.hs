@@ -1,6 +1,7 @@
 -- | Structural rules for nominal equality.
 module Aihc.Tc.Solve.Decompose
   ( decomposeNominalEquality,
+    isApplicationSplit,
     predicateArgumentPairs,
   )
 where
@@ -9,6 +10,22 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, unsaturateFamilyApplication)
 import Aihc.Tc.Types
 import Data.Map.Strict qualified as Map
+
+-- | Whether 'decomposeNominalEquality' splits the two types as an
+-- application @f a ~ g b@, into the functions and the arguments. The parts
+-- then need 'LeftCo' and 'RightCo', not 'NthCo'. A family application with
+-- extra arguments is such an application: @OpC rep rep@ is @(OpC rep) rep@,
+-- and with @MemOp inner rep@ it gives @OpC rep ~ MemOp inner@.
+isApplicationSplit :: TcType -> TcType -> TcM Bool
+isApplicationSplit left right = do
+  left' <- unsaturateFamilyApplication left
+  right' <- unsaturateFamilyApplication right
+  pure (isApplication left' || isApplication right')
+  where
+    isApplication ty =
+      case ty of
+        TcAppTy {} -> True
+        _ -> False
 
 -- | Return the equalities that the outer type structure permits.
 -- A saturated family application is opaque. Extra arguments can decompose.
