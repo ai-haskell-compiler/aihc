@@ -619,6 +619,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#example-aihc-installs-text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example: AIHC installs text
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#event-classes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1086,6 +1097,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#example-aihc-installs-text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example: AIHC installs text
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#event-classes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1190,6 +1212,68 @@ Each event starts with its time in nanoseconds since the start of the program:</
 </code></pre></div>
 <p><code>ghc-events show threads</code> and <code>ghc-events show caps</code> sort the events by thread and by capability.
 <code>ghc-events validate threads</code> checks that the thread events agree with each other.</p>
+<h2 id="example-aihc-installs-text">Example: AIHC installs <code>text</code><a class="headerlink" href="#example-aihc-installs-text" title="Permanent link">&para;</a></h2>
+<p>The <code>aihc</code> program is a Haskell program that AIHC compiles.
+Thus, it can write an eventlog of its own work.
+This example uses an <code>aihc</code> that AIHC built.
+The command installs the <code>text</code> package into an empty store on 8 capabilities:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aihc<span class="w"> </span>install<span class="w"> </span>text<span class="w"> </span>--target<span class="w"> </span>apple-arm64<span class="w"> </span>--store<span class="w"> </span>&lt;store&gt;<span class="w"> </span>+RTS<span class="w"> </span>-l<span class="w"> </span>-N8<span class="w"> </span>-oltext.eventlog<span class="w"> </span>-RTS
+</code></pre></div>
+<p>The run took 241 seconds and wrote an eventlog of 87 MB.
+<code>ghc-events show</code> gives 3.4 million lines.
+The log has 1,535 threads, 566,148 collections, 7,236 stops for foreign calls, and 96 thread migrations.
+<code>ghc-events validate threads</code>, <code>threadrun</code>, and <code>threadpool</code> accept the log.</p>
+<p>The log starts with the process, the capabilities, and the heap parameters.
+In the arguments, <code>&lt;aihc&gt;</code> and <code>&lt;store&gt;</code> replace the long paths of the run:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>84000: created capset 0 of type CapsetOsProcess
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>85000: capset 0: RTS version &quot;AIHC rts&quot;
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>85000: capset 0: args: [&quot;&lt;aihc&gt;&quot;,&quot;install&quot;,&quot;text&quot;,&quot;--target&quot;,&quot;apple-arm64&quot;,&quot;--store&quot;,&quot;&lt;store&gt;&quot;]
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>85000: capset 0: pid 63621
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>86000: capset 0: parent pid 63620
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>86000: capset 0: wall clock time 1796492640s 329415000ns (unix epoch)
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>86000: created cap 0
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>86000: assigned cap 0 to capset 0
+<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>...
+<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>86000: created cap 7
+<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>86000: assigned cap 7 to capset 0
+<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>86000: heap stats for heap capset 0: generations 3, 0 bytes max heap size, 4194304 bytes alloc area size, 32768 bytes mblock size, 32768 bytes block size
+<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>91000: cap 0: creating thread 1
+<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>92000: cap 0: running thread 1
+</code></pre></div>
+<p>After 1.43 seconds, <code>aihc</code> starts its worker threads.
+The scheduler moves them to the other capabilities:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>1431066000: cap 0: migrating thread 3 to cap 1
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>1431110000: cap 1: migrating thread 5 to cap 2
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>1431156000: cap 2: migrating thread 7 to cap 3
+</code></pre></div>
+<p>Each capability collects its nursery without the other capabilities.
+A full collection stops all capabilities.
+In this full collection, the live data goes down from 33 MB to 7 MB in 18.5 ms:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>1481516000: cap 0: live data in heap capset 0: 33131024 bytes
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>1482310000: cap 0: requesting parallel GC
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>1482310000: cap 0: all caps stopped for GC
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>1482310000: cap 0: starting GC
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>1500825000: cap 0: finished GC
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>1500825000: cap 0: GC stats for heap capset 0: generation 2, 118064 bytes copied, 0 bytes slop, 0 bytes fragmentation, 1 par threads, 118064 bytes max par copied, 118064 bytes total par copied, 118064 bytes balanced par copied
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>1500825000: cap 0: allocated on heap capset 0: 2185998720 total bytes till now
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>1500825000: cap 0: size of heap capset 0: 40683536 bytes
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>1500825000: cap 0: live data in heap capset 0: 7129104 bytes
+</code></pre></div>
+<p>This part of the log shows the threads at 1.70 seconds.
+The block shows only the thread events.
+The collection events between them are not shown:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>1701203000: cap 1: running thread 8
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>1701229000: cap 1: stopping thread 8 (blocked on an MVar)
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>1701281000: cap 3: running thread 4
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>1702586000: cap 0: running thread 2
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>1702728000: cap 0: stopping thread 2 (blocked on an MVar)
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>1705914000: cap 1: running thread 8
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>1706917000: cap 0: running thread 2
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a>1709616000: cap 4: stopping thread 10 (making a foreign call)
+</code></pre></div>
+<p>Thread 10 makes a safe foreign call on capability 4.
+During the call, the capability can run a different thread.
+When the call returns at 1.72 seconds, the log shows <code>running thread 10</code> again.</p>
 <h2 id="event-classes">Event classes<a class="headerlink" href="#event-classes" title="Permanent link">&para;</a></h2>
 <p><code>-l</code> records all event classes.
 To record fewer classes, give a list of classes after <code>-l</code>, as in GHC.
@@ -1258,14 +1342,14 @@ An unknown class stops the program with an error.</p>
 </tr>
 </tbody>
 </table>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kr">import</span><span class="w"> </span><span class="nn">Debug.Trace</span><span class="w"> </span><span class="p">(</span><span class="nf">traceMarkerIO</span><span class="p">)</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="nf">main</span><span class="w"> </span><span class="ow">::</span><span class="w"> </span><span class="kt">IO</span><span class="w"> </span><span class="nb">()</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="nf">main</span><span class="w"> </span><span class="ow">=</span><span class="w"> </span><span class="kr">do</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span><span class="n">traceMarkerIO</span><span class="w"> </span><span class="s">&quot;parse&quot;</span>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="n">input</span><span class="w"> </span><span class="ow">&lt;-</span><span class="w"> </span><span class="n">parseInput</span>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">  </span><span class="n">traceMarkerIO</span><span class="w"> </span><span class="s">&quot;solve&quot;</span>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">  </span><span class="n">print</span><span class="w"> </span><span class="p">(</span><span class="n">solve</span><span class="w"> </span><span class="n">input</span><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="kr">import</span><span class="w"> </span><span class="nn">Debug.Trace</span><span class="w"> </span><span class="p">(</span><span class="nf">traceMarkerIO</span><span class="p">)</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="nf">main</span><span class="w"> </span><span class="ow">::</span><span class="w"> </span><span class="kt">IO</span><span class="w"> </span><span class="nb">()</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="nf">main</span><span class="w"> </span><span class="ow">=</span><span class="w"> </span><span class="kr">do</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span><span class="n">traceMarkerIO</span><span class="w"> </span><span class="s">&quot;parse&quot;</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span><span class="n">input</span><span class="w"> </span><span class="ow">&lt;-</span><span class="w"> </span><span class="n">parseInput</span>
+<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">  </span><span class="n">traceMarkerIO</span><span class="w"> </span><span class="s">&quot;solve&quot;</span>
+<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">  </span><span class="n">print</span><span class="w"> </span><span class="p">(</span><span class="n">solve</span><span class="w"> </span><span class="n">input</span><span class="p">)</span>
 </code></pre></div>
 <p>Without <code>-l</code>, these functions do nothing.
 The program does not encode the text of a message when the eventlog does not record user events.</p>
@@ -1308,6 +1392,7 @@ Thus, some events have a different meaning:</p>
   The event gives no slop and no fragmentation bytes.</li>
 <li><code>HEAP_SIZE</code> is the live bytes and the nurseries of all capabilities.</li>
 <li>A thread that waits for IO stops with the status <code>ThreadBlocked</code>.</li>
+<li>A thread that makes a safe foreign call stops with the status <code>ForeignCall</code>.</li>
 <li>A thread ID is the low 32 bits of the thread number.</li>
 <li>The eventlog has no spark, task, heap profile, or ticky events.</li>
 <li>The runtime does not accept the GHC options <code>-v</code> (events to standard error) and <code>--eventlog-flush-interval</code>.
