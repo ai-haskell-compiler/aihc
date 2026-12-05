@@ -96,13 +96,13 @@ import GHC.Prim
     ctz#,
     eqWord#,
     indexWord8Array#,
-    indexWord8OffAddr#,
     indexWordArray#,
     int2Word#,
     neWord#,
     newByteArray#,
     plusWord#,
     quotInt#,
+    readWord8OffAddr#,
     realWorld#,
     remInt#,
     sizeofByteArray#,
@@ -121,7 +121,7 @@ import GHC.Prim
   )
 import GHC.Prim.Integer (Integer (..), integerAnd, integerFromMagnitude#, integerFromTwoWords#, integerFromWord#, integerLogBase#, integerOr, integerToInt#, integerXor)
 import GHC.Types (Bool (..), Int (..), Word (..), isTrue#)
-import Prelude (Eq (..), Integral (..), Num (..), Ord (..), Ordering (..), gcd, not, otherwise)
+import Prelude (Eq (..), Integral (..), Num (..), Ord (..), Ordering (..), gcd, not, otherwise, seq)
 
 -- | The magnitude of an arbitrary-precision number: a canonical,
 -- little-endian sequence of 64-bit limbs with no trailing zero limb.  This is
@@ -448,8 +448,25 @@ bigNatGtWord# left right = boolInt# (magnitudeInteger left > wordInteger right)
 -- endianness @1#@, the most significant byte is first.
 bigNatFromAddr# :: Word# -> Addr# -> Bool# -> State# s -> (# State# s, BigNat# #)
 bigNatFromAddr# count address endian state =
-  case integerMagnitude# (readBytes (addressByte address) (word2Int# count) endian 0# 0) of
-    magnitude -> (# state, magnitude #)
+  case readAddressBytes address (word2Int# count) endian 0# 0 state of
+    (# state1, value #) -> case integerMagnitude# value of
+      magnitude -> (# state1, magnitude #)
+
+-- | The number that a sequence of bytes at an address denotes.  Each read
+-- is in the state thread.  Thus the optimizer cannot move a read past a
+-- write to the same memory, and it cannot share two reads of one address.
+readAddressBytes :: Addr# -> Int# -> Bool# -> Int# -> Integer -> State# s -> (# State# s, Integer #)
+readAddressBytes address count endian index accumulator state =
+  case index ==# count of
+    1# -> (# state, accumulator #)
+    _ ->
+      let position = case endian of
+            1# -> index
+            _ -> count -# 1# -# index
+       in case readWord8OffAddr# address position state of
+            (# state1, byte #) ->
+              let next = shiftL accumulator 8 .|. wordInteger (word8ToWord# byte)
+               in next `seq` readAddressBytes address count endian (index +# 1#) next state1
 
 -- | Read a magnitude from a number of bytes at an offset of a byte array.
 -- With the endianness @1#@, the most significant byte is first.
@@ -487,9 +504,6 @@ bigNatToAddrLE# magnitude address = bigNatToAddr# magnitude address 0#
 -- | Write a magnitude in little-endian order at an array offset.
 bigNatToMutableByteArrayLE# :: BigNat# -> MutableByteArray# s -> Word# -> State# s -> (# State# s, Word# #)
 bigNatToMutableByteArrayLE# magnitude bytes offset = bigNatToMutableByteArray# magnitude bytes offset 0#
-
-addressByte :: Addr# -> Int# -> Word#
-addressByte address index = word8ToWord# (indexWord8OffAddr# address index)
 
 arrayByte :: ByteArray# -> Int# -> Int# -> Word#
 arrayByte bytes offset index = word8ToWord# (indexWord8Array# bytes (offset +# index))

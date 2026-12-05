@@ -135,7 +135,11 @@ tests =
                 -- The --lto builds need core libraries built with the flag,
                 -- which the other stores do not hold.
                 withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
-                  testCase "compiles the merged program of each executable once" (test_lto ltoStore),
+                  testGroup
+                    "lto"
+                    [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
+                      testCase "reads the bytes at an address before a later write to them" (test_buildAddressReadOrder ltoStore)
+                    ],
                 -- The llvm target links a --lto build through LLVM's own
                 -- link-time optimization, so its store is separate as well.
                 withResource acquireLlvmLtoStore releaseSeedStore $ \llvmLtoStore ->
@@ -1945,6 +1949,54 @@ test_buildSafeCallHandover getStore = do
           assertEqual "safe-call-handover exit status" ExitSuccess status
           assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
+
+-- | @integerFromAddr#@ reads bytes at an address in the state thread. The
+-- program reads a number from a buffer, writes new bytes to the buffer,
+-- and reads again. When the read did not use the state token, @-O2@ shared
+-- the two reads and the program printed the second number two times. The
+-- store holds core libraries built at @-O2@, where the read is.
+test_buildAddressReadOrder :: IO SeedStore -> Assertion
+test_buildAddressReadOrder getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/address-read-order"
+  withSandbox getStore "aihc-build-address-read-order" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let buildRoot = sandboxRoot sandbox </> "build"
+        executable = buildRoot </> nativeTargetStoreDirectory buildHostTarget </> "bin" </> "address-read-order"
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildProfileTime = False,
+              buildLto = False,
+              buildOptimization = O2,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    assertEqual "built executables" [executable] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode executable [] ""
+    assertEqual "address-read-order exit status" ExitSuccess status
+    assertEqual "address-read-order stdout" "(258,772)\n" stdout
+    assertEqual "address-read-order stderr" "" stderr
 
 -- A package with @cxx-sources@ compiles them as C++ with its
 -- @cxx-options@, records in its manifest that its objects need the C++
