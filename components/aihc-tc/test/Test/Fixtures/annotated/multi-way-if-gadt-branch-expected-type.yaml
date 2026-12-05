@@ -1,0 +1,31 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, MultiWayIf, TypeOperators #-}
+  module Test where
+  import GHC.Types (Bool (..))
+  data Ctx k = EmptyCtx | Ctx k ::> k
+  data Ty = IntTy | ArrTy (Ctx Ty) Ty
+  data Idx (c :: Ctx Ty) = Idx
+  data Repr (t :: Ty) where
+    ArrRepr :: Idx (i '::> a) -> Repr b -> Repr ('ArrTy (i '::> a) b)
+  data E (t :: Ty) = E (Repr t)
+  typeOf :: E t -> Repr t
+  typeOf (E r) = r
+  lookupE :: E ('ArrTy (d '::> tp) r) -> Idx (d '::> tp) -> E r
+  lookupE _ _ = undefined
+  undefined :: a
+  undefined = undefined
+  seq :: a -> b -> b
+  seq _ b = b
+  ite :: Bool -> E ('ArrTy idx b) -> E ('ArrTy idx b) -> E ('ArrTy idx b)
+  ite c x y =
+    if | c -> case typeOf x of
+           ArrRepr _ _ ->
+             let left j = lookupE y j
+              in left Idx `seq` x
+       | True -> y
+status: pass
+reason: Each alternative of a multi-way if gets the expected type, as each
+  alternative of a case does. The GADT branch then does not fix the result
+  type at a type with its existentials.

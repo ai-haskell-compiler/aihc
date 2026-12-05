@@ -1038,6 +1038,20 @@ int stg_sig_install(int signal_number, int action, void *mask) {
                                         : AIHC_SIGNAL_DEFAULT;
 }
 
+/* GHC's genericRaise from rts/RtsUtils.c. On Darwin and the BSDs,
+   System.Posix.Signals.raiseSignal calls it in place of raise. On these
+   systems, raise in a process with many OS threads can send the signal to
+   a different thread. The runtime has worker OS threads, thus it sends the
+   signal to the calling thread, as the threaded GHC runtime does. */
+int genericRaise(int signal_number) {
+  int result = pthread_kill(pthread_self(), signal_number);
+  if (result != 0) {
+    errno = result;
+    return -1;
+  }
+  return 0;
+}
+
 void aihc_exit_by_signal(int64_t signal_number) {
   aihc_runtime_statistics_report();
   struct sigaction default_action;

@@ -186,6 +186,7 @@ library
     Aihc.Cli.Build
     Aihc.Cli.BuildModule
     Aihc.Cli.BuildStamp
+    Aihc.Cli.BuildTool
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Hackage

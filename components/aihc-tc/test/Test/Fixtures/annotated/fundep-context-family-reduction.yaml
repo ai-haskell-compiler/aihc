@@ -1,0 +1,34 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, TypeFamilies, TypeOperators #-}
+  module GHC.TypeNats where
+  import GHC.Prim.Natural (Natural)
+  type family (-) (a :: Natural) (b :: Natural) :: Natural
+  infixl 6 -
+- |
+  {-# LANGUAGE DataKinds, FlexibleInstances, FunctionalDependencies, KindSignatures, PolyKinds, ScopedTypeVariables, TypeApplications, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Prim.Natural (Natural)
+  import GHC.TypeNats (type (-))
+  import GHC.Types (Type)
+  data Ctx k = EmptyCtx | Ctx k ::> k
+  data Index (ctx :: Ctx k) (r :: k) = Index
+  class Idx (n :: Natural) (ctx :: Ctx k) (r :: k) | n ctx -> r where
+    natIndex :: Index ctx r
+  instance Idx 0 (xs '::> x) x where
+    natIndex = Index
+  instance {-# OVERLAPS #-} Idx (n - 1) xs r => Idx n (xs '::> x) r where
+    natIndex = Index
+  data Ty = RealTy | IntTy
+  data Assignment (f :: k -> Type) (ctx :: Ctx k) = Assignment
+  data TypeMap (t :: Ty) = TypeMap
+  data U = U
+  project :: Assignment TypeMap args -> Index args tp -> U
+  project _ _ = U
+  firstField :: U
+  firstField = project (Assignment :: Assignment TypeMap ('EmptyCtx '::> 'RealTy '::> 'IntTy)) (natIndex @_ @1)
+status: pass
+reason: The wanted Idx 1 ctx t0 selects the inductive instance. Its context
+  Idx (1 - 1) xs t0 reduces to Idx 0 xs t0, and the base instance then
+  gives t0 := 'RealTy through the functional dependency, as in GHC.

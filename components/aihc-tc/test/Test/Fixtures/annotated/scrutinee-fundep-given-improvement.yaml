@@ -1,0 +1,52 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleInstances, FunctionalDependencies, GADTs, KindSignatures, PolyKinds, TypeOperators #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data Ctx k = EmptyCtx | Ctx k ::> k
+  data Ty = IntTy | RealTy | ArrTy (Ctx Ty) Ty
+  data Assignment (f :: k -> Type) (ctx :: Ctx k) = Assignment
+  type Assignment1 f t = Assignment f ('EmptyCtx '::> t)
+  class Field1 s a | s -> a where
+    first :: s -> a
+  instance Field1 (Assignment1 f t) (f t) where
+    first _ = undefined
+  undefined :: a
+  undefined = undefined
+  newtype Wrap f idx tp = Wrap (f ('ArrTy idx tp))
+  unwrap :: Wrap f idx tp -> f ('ArrTy idx tp)
+  unwrap (Wrap e) = e
+  data Fn (args :: Ctx Ty) (ret :: Ty) where
+    IntToReal :: Fn ('EmptyCtx '::> 'IntTy) 'RealTy
+    RealToInt :: Fn ('EmptyCtx '::> 'RealTy) 'IntTy
+  data SymFn (args :: Ctx Ty) (ret :: Ty) = SymFn
+  data Maybe a = Nothing | Just a
+  asFn :: SymFn args ret -> Maybe (Fn args ret)
+  asFn _ = Nothing
+  data E (t :: Ty) = E
+  data App (t :: Ty) where
+    MapOver :: SymFn (ctx '::> d) r -> Assignment (Wrap E (idx '::> itp)) (ctx '::> d) -> App ('ArrTy (idx '::> itp) r)
+  asApp :: E t -> Maybe (App t)
+  asApp _ = Nothing
+  cancel :: SymFn (ctx '::> d) r -> Assignment (Wrap E (idx '::> itp)) (ctx '::> d) -> Maybe (E ('ArrTy (idx '::> itp) r))
+  cancel f arrays =
+    case asFn f of
+      Just IntToReal -> case asApp (unwrap (first arrays)) of
+        Just (MapOver g args) -> case asFn g of
+          Just RealToInt -> Just (unwrap (first args))
+          _ -> Nothing
+        _ -> Nothing
+      _ -> Nothing
+  cancelGuard :: SymFn (ctx '::> d) r -> Assignment (Wrap E (idx '::> itp)) (ctx '::> d) -> Maybe (E ('ArrTy (idx '::> itp) r))
+  cancelGuard f arrays
+    | Just IntToReal <- asFn f,
+      Just (MapOver g args) <- asApp (unwrap (first arrays)),
+      Just RealToInt <- asFn g =
+        Just (unwrap (first args))
+    | True = Nothing
+status: pass
+reason: The given of the outer branch selects the instance on the synonym
+  Assignment1 for the scrutinee wanted Field1 (Assignment w (ctx '::> d)) t0.
+  The improvement gives t0 before the inner pattern refines its indices.
+  A pattern guard is a case with one alternative and does the same.

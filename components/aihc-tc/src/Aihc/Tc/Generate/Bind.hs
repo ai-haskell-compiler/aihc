@@ -14,6 +14,7 @@ module Aihc.Tc.Generate.Bind
     localSigToScheme,
     sigToScheme,
     annotateRecursiveTermOccurrences,
+    prepareScrutinee,
   )
 where
 
@@ -702,6 +703,8 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
       pure (GuardExpr condition' : more', result, conditionCts ++ [conditionCt] ++ cts)
     GuardPat pat scrutinee : more -> do
       (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
+      -- A pattern guard is a case with one alternative.
+      prepareScrutinee scrutineeCts
       patCheck <- checkPattern sp pat scrutineeTy
       (more', result, cts) <- withPatternScope patCheck (inferGuardQualifiers inferExpr sp resultTy more rest)
       remainingCts <- solvePatternBranch sp patCheck resultTy cts
@@ -713,6 +716,34 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
           (more', result, cts) <- inferGuardQualifiers inferExpr sp resultTy more rest
           pure ((more', result), resultTy, cts)
       pure (GuardLet decls' : more', result, cts)
+
+-- | Connect application results before constructor patterns refine their indices.
+--
+-- A functional dependency can also give the type of the scrutinee, and a
+-- given of an enclosing branch can be necessary for it. In @case asFn f of
+-- Just IntToReal -> case asApp (first arrays) of Just (MapOver g args) ->
+-- ...@, the given @(ctx '::> d) ~ ('EmptyCtx '::> 'IntTy)@ selects the
+-- instance @Field1 (Assignment1 f t) (f t)@ for the wanted @Field1
+-- (Assignment w (ctx '::> d)) t0@. The improvement gives @t0@ before the
+-- inner pattern refines its indices. Otherwise the givens of the inner
+-- pattern hold meta variables that only a later solve fixes.
+prepareScrutinee :: [Ct] -> TcM ()
+prepareScrutinee constraints = do
+  mapM_ prepare constraints
+  givens <- getGivenPredicates
+  let dictionaries = [constraint | constraint@Ct {ctPred = ClassPred {}} <- constraints]
+  improved <- if null dictionaries then pure False else improveFunDeps givens dictionaries
+  -- An equality that waits for the givens of an argument, as the type of
+  -- the argument @r@ of @r \\ d@ waits for the given @c@, stays with the
+  -- solver. The improvement can give @c@ its form, but a unification
+  -- here would fix the type of the scrutinee without the givens.
+  when improved (mapM_ prepare [constraint | constraint <- constraints, null (ctBranchGivens constraint)])
+  where
+    prepare constraint = case ctPred constraint of
+      EqPred {} -> do
+        _ <- solveEquality constraint
+        pure ()
+      _ -> pure ()
 
 placeholderFor :: Map Entity TypeScheme -> Map Entity TcType -> UnqualifiedName -> TcM (UnqualifiedName, Entity, TcType)
 placeholderFor sigs shapes name = do
@@ -1021,9 +1052,18 @@ inferLocalSingleDecl inferExpr sigs scopedSigs placeholders decl =
 inferLocalPatternDecl :: InferExpr -> Map Entity TcType -> MultiplicityTag -> Pattern -> Rhs Expr -> TcM (Decl, [Ct], Map Entity TypeScheme)
 inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr rhs
+  -- The pattern is a case with one alternative. The right-hand side is
+  -- outside the match, thus the givens of the pattern must not prove its
+  -- equalities. In an instance method, @typeOf x@ with
+  -- @x :: SymExpr B ('FloatTy q)@ has an equality with a family
+  -- application. Solved in the branch, its proof can use the given
+  -- @'FloatTy q ~ 'FloatTy p1@ of the pattern. Thus such an equality is
+  -- solved now, before the givens exist.
+  family <- isTypeFamilyTyCon
+  rhsWanted <- concat <$> mapM (solveFamilyEquality family) rhsCts
   let sourceSpan = Nothing
   patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
-  solvedCts <- solvePatternBranch sourceSpan patCheck rhsTy rhsCts
+  solvedCts <- solvePatternBranch sourceSpan patCheck rhsTy rhsWanted
   patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
   -- A binder can have a type with an existential of the pattern, which the
   -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
@@ -1062,6 +1102,19 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
         TcForAllTy {} -> True
         TcQualTy {} -> True
         _ -> False
+    solveFamilyEquality family constraint = case ctPred constraint of
+      EqPred left right -> do
+        left' <- zonkType left
+        right' <- zonkType right
+        if typeMentionsFamily family left' || typeMentionsFamily family right'
+          then do
+            result <- solveEquality constraint
+            pure $ case result of
+              EqSolved -> []
+              EqStuck stuck -> [stuck]
+              EqError err -> [err]
+          else pure [constraint]
+      _ -> pure [constraint]
 
 -- | The binder of a pattern @!x@ and its signature, when @x@ has one.
 strictBinderSignature :: Map Entity TypeScheme -> Pattern -> TcM (Maybe (UnqualifiedName, TypeScheme))
