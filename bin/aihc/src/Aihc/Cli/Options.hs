@@ -94,6 +94,9 @@ data BuildOptions = BuildOptions
     -- | Sample the Haskell stack of the program and write the samples as
     -- folded stacks. The flag implies a whole-program build.
     buildProfileTime :: !Bool,
+    -- | Give each function of each unit a late cost centre, and write the
+    -- cost-centre profile of time and allocation when the program exits.
+    buildProfile :: !Bool,
     buildLto :: !Bool,
     buildOptimization :: !OptimizationLevel,
     buildNoLink :: !Bool,
@@ -405,6 +408,10 @@ buildOptionsParser =
     <*> OA.switch
       ( OA.long "profile-time"
           <> OA.help "Sample the Haskell stack of the program while it runs, and write the samples as folded stacks to the AIHC_PROFILE file (default PROGRAM.folded). Implies --lto. POSIX targets only"
+      )
+    <*> OA.switch
+      ( OA.long "profile"
+          <> OA.help "Give each top-level function a late cost centre after optimization. The program writes its time and allocation by cost-centre stack to the AIHC_PROFILE file (default PROGRAM.prof) and folded stacks to the same name with .folded. POSIX targets only"
       )
     <*> ltoOption
     <*> optimizationOption

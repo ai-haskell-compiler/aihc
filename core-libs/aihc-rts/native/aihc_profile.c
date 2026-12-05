@@ -80,7 +80,8 @@ static uint64_t aihc_profile_unbound;
 
 static _Thread_local AihcCapability *aihc_profile_capability;
 
-/* The timer that sends SIGPROF. */
+/* The timer that sends SIGPROF. The cost-centre profiler in
+   aihc_cost_profile.c uses it too. */
 
 #ifdef __APPLE__
 /* macOS examines the ITIMER_PROF timer of a thread only when the thread
@@ -111,7 +112,7 @@ static size_t aihc_profile_thread_count;
 static size_t aihc_profile_thread_capacity;
 static int aihc_profile_active;
 static int aihc_profile_stopping;
-static uint64_t aihc_profile_interval_us;
+static uint64_t aihc_profile_timer_interval_us;
 static pthread_t aihc_profile_sampler;
 
 /* The user and system CPU time of a thread, in microseconds. */
@@ -158,7 +159,7 @@ static void aihc_profile_timer_add_thread(void) {
 
 static void *aihc_profile_sampler_main(void *argument) {
   (void)argument;
-  uint64_t interval = aihc_profile_interval_us;
+  uint64_t interval = aihc_profile_timer_interval_us;
   struct timespec pause = {.tv_sec = (time_t)(interval / 1000000),
                            .tv_nsec = (long)(interval % 1000000) * 1000};
   while (!__atomic_load_n(&aihc_profile_stopping, __ATOMIC_ACQUIRE)) {
@@ -182,8 +183,8 @@ static void *aihc_profile_sampler_main(void *argument) {
   return NULL;
 }
 
-static void aihc_profile_timer_start(long interval) {
-  aihc_profile_interval_us = (uint64_t)interval;
+void aihc_profile_timer_start(long interval) {
+  aihc_profile_timer_interval_us = (uint64_t)interval;
   aihc_profile_active = 1;
   aihc_profile_timer_add_thread();
   if (pthread_create(&aihc_profile_sampler, NULL, aihc_profile_sampler_main,
@@ -192,7 +193,7 @@ static void aihc_profile_timer_start(long interval) {
   }
 }
 
-static void aihc_profile_timer_stop(void) {
+void aihc_profile_timer_stop(void) {
   __atomic_store_n(&aihc_profile_stopping, 1, __ATOMIC_RELEASE);
   pthread_join(aihc_profile_sampler, NULL);
 }
@@ -202,7 +203,7 @@ static void aihc_profile_timer_stop(void) {
 
 static void aihc_profile_timer_add_thread(void) {}
 
-static void aihc_profile_timer_start(long interval) {
+void aihc_profile_timer_start(long interval) {
   struct timeval period = {.tv_sec = (time_t)(interval / 1000000),
                            .tv_usec = (suseconds_t)(interval % 1000000)};
   struct itimerval timer = {.it_interval = period, .it_value = period};
@@ -211,7 +212,7 @@ static void aihc_profile_timer_start(long interval) {
   }
 }
 
-static void aihc_profile_timer_stop(void) {
+void aihc_profile_timer_stop(void) {
   struct itimerval stop = {{0, 0}, {0, 0}};
   setitimer(ITIMER_PROF, &stop, NULL);
 }
@@ -219,7 +220,21 @@ static void aihc_profile_timer_stop(void) {
 
 void aihc_time_profile_thread(AihcCapability *capability) {
   aihc_profile_capability = capability;
+  aihc_cost_profile_thread(capability);
   aihc_profile_timer_add_thread();
+}
+
+long aihc_profile_interval_us(void) {
+  long interval = AIHC_PROFILE_DEFAULT_INTERVAL_US;
+  const char *requested = getenv("AIHC_PROFILE_INTERVAL_US");
+  if (requested != NULL && *requested != 0) {
+    char *end = NULL;
+    interval = strtol(requested, &end, 10);
+    if (*end != 0 || interval <= 0) {
+      aihc_fail("AIHC_PROFILE_INTERVAL_US is not a positive number");
+    }
+  }
+  return interval;
 }
 
 static int aihc_profile_compare_words(const void *left, const void *right) {
@@ -486,14 +501,5 @@ void aihc_time_profile_register(AihcCapability *capability,
   if (sigaction(SIGPROF, &action, NULL) != 0) {
     aihc_fail("cannot install the time profile signal handler");
   }
-  long interval = AIHC_PROFILE_DEFAULT_INTERVAL_US;
-  const char *requested = getenv("AIHC_PROFILE_INTERVAL_US");
-  if (requested != NULL && *requested != 0) {
-    char *end = NULL;
-    interval = strtol(requested, &end, 10);
-    if (*end != 0 || interval <= 0) {
-      aihc_fail("AIHC_PROFILE_INTERVAL_US is not a positive number");
-    }
-  }
-  aihc_profile_timer_start(interval);
+  aihc_profile_timer_start(aihc_profile_interval_us());
 }

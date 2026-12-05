@@ -624,6 +624,11 @@ void aihc_gc_walk_objects(AihcCapability *capability, AihcObjectVisitor visitor,
 /* Test whether the executable image contains the complete range. */
 int aihc_host_image_contains(const void *anchor, uintptr_t address,
                              size_t size);
+/* Write the start and the end of each readable segment of the executable
+   image, at most capacity of them, and give their number. The POSIX hosts
+   define it. */
+size_t aihc_host_image_ranges(uintptr_t *starts, uintptr_t *ends,
+                              size_t capacity);
 
 /* Give the region table its lock on a machine with workers. */
 void aihc_regions_set_lock(void *lock);
@@ -934,6 +939,36 @@ extern void (*aihc_time_profile_finish)(void);
 /* Gives the time profiler the capability that the calling OS thread runs.
    Only the POSIX hosts define it. */
 void aihc_time_profile_thread(AihcCapability *capability);
+/* The timer that sends SIGPROF to each thread of the program that used an
+   interval of CPU time. Both profilers use it. Only the POSIX hosts define
+   it. See aihc_profile.c. */
+void aihc_profile_timer_start(long interval_us);
+void aihc_profile_timer_stop(void);
+/* The sample interval of AIHC_PROFILE_INTERVAL_US, or the default. */
+long aihc_profile_interval_us(void);
+
+/* The descriptor of one late cost centre. The lowering emits one for each
+   function of a unit built with --profile, and the info table of each
+   function object names it after the byte fields. See
+   "Cost-centre profile" in docs/native-runtime-objects.md. */
+#define AIHC_COST_CENTRE_MAGIC UINT64_C(0x6169686363637631)
+typedef struct AihcCostCentre {
+  uint64_t magic;
+  const char *name;
+  const char *module;
+  const char *package;
+} AihcCostCentre;
+/* Start the cost-centre profiler. The entry of a program built with
+   --profile calls it before the capability starts. */
+void aihc_cost_profile_start(AihcCapability *capability);
+/* Give the cost-centre profiler the capability that the calling OS thread
+   runs. */
+void aihc_cost_profile_thread(AihcCapability *capability);
+/* Takes an allocation sample of the capability when it allocated the
+   sample interval since its last sample. The cost-centre profiler sets it,
+   and a refill of the nursery calls it. Null on a host without the
+   profiler. */
+extern void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 /* Flatten one null-terminated list of NAME=VALUE strings for the parser. */
 void aihc_environment_initialize(char *const envp[]);
 uint64_t aihc_object_words(const AihcInfo *info);

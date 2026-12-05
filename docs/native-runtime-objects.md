@@ -637,6 +637,85 @@ because the collector can move it.
 Only the POSIX hosts have the profiler. `aihc build` refuses the flag for
 `wasm32-wasip3`.
 
+### Cost-centre profile
+
+`aihc build --profile` gives each function of each unit a late cost centre,
+as GHC does with `-fprof-late`. The lowering adds the cost centres after the
+optimization of the unit, so the profiled program runs the optimized code.
+Each unit holds its own cost centres, so the flag does not imply `--lto`.
+At exit, the program writes a report in the format of a GHC `.prof` file to
+the file that `AIHC_PROFILE` names. Without the variable, the file is the
+program name with `.prof` added, in the current directory. The program also
+writes the time samples as folded stacks to the same name with `.folded` in
+place of `.prof`. Give that file to `inferno-flamegraph` to get a flame
+graph, as for the time profile.
+
+```text
+COST CENTRE       MODULE   PACKAGE   no.  ticks    bytes  %time %alloc  %time %alloc
+
+MAIN              MAIN     <built-in>  0      0        0    0.0    0.0  100.0  100.0
+ main             Main     exe         1      2        0    0.4    0.0  100.0  100.0
+  build           Main     exe         2    498   458752   99.6  100.0   99.6  100.0
+```
+
+- The first table gives each cost centre with 1% or more of the time or of
+  the allocation, over all its stacks.
+- The second table gives each cost-centre stack, one line for each, with
+  one space of indent for each level. The individual columns are the costs
+  of the stack itself. The inherited columns include the stacks above it.
+- A cost centre is a GRIN function. A continuation counts as the function
+  that it continues. A thunk and a closure have the cost centres of their
+  own functions, such as `main_argument_thunk`.
+- The stack of a sample is the chain of continuation frames: the function
+  that a frame returns to is the caller. A tail call leaves no frame, so the
+  function that makes a tail call is not in the stack of the function that
+  it calls. An update frame gives the cost centre of its thunk.
+- A cost centre that is already in a stack does not go on the stack again.
+  The stack goes back to that cost centre, as in GHC. Thus a recursion does
+  not make a deeper stack.
+- `[collection]` is a sample in a collection, above the stack that started
+  it. `[runtime]` is a sample before the first function starts.
+  `[truncated]` is the bottom of a stack of more than 65536 frames.
+- A tick is one time sample. `AIHC_PROFILE_INTERVAL_US` sets the interval in
+  microseconds of CPU time, as for the time profile. The default is 1000.
+  The report gives the sum of the CPU time of all capabilities.
+- The allocation is sampled. A refill of the nursery takes a sample when the
+  capability allocated `AIHC_PROFILE_ALLOCATION_BYTES` (default 262144) since
+  its last sample, and the sample gives all those bytes to its stack. A
+  refill comes at each nursery block (`-n`, 32 KiB by default), so a sample
+  holds at least one block. Objects that the runtime allocates outside the
+  nursery, such as large byte arrays, are not in the samples.
+- Two functions that `mergeIdenticalFunctions` makes into one have one cost
+  centre.
+
+At its entry, each function stores its continuation in the capability field
+`profile_frame`, then the address of its cost-centre descriptor in
+`profile_code`. A function without a continuation stores only the
+descriptor. Each entry thus costs one or two stores. Tail-call groups and
+the copies of continuations stay as in an optimized build, because each
+member keeps its own stores. The descriptor (`AihcCostCentre` in
+`aihc_runtime_internal.h`) holds a magic word, then the name, the module,
+and the package of the function. The info table of each function object of
+the unit has the address of the descriptor of its function after the byte
+fields, where a table with a next stage has that stage.
+
+A time sample and an allocation sample walk the frames from `profile_frame`
+through field zero of each frame. The walk reads a frame only when the region
+table gives a stack chunk for its address. It reads an info table and a
+descriptor only when the readable segments of the executable hold them, and
+it uses a descriptor only when its first word is the magic word. Thus a stale
+continuation stops the walk and does not cause a fault.
+
+Each OS thread adds its samples to its own tree of cost-centre stacks, so
+two capabilities do not write the same memory. A tree has a hash table of
+the children of each node. When a time sample interrupts an allocation
+sample of the same thread, the time sample is dropped. The report gives the
+number of dropped samples. At exit, the profiler adds the trees into one tree
+and writes the files.
+
+`--profile` and `--profile-time` cannot be used together, because both use
+the capability fields and `SIGPROF`.
+
 The environment parser lives in `aihc_runtime_options.lir` next to the RTS
 option parser. The POSIX host flattens `environ` into one buffer of
 `NAME=VALUE` strings, and the C runtime reads the path through

@@ -452,6 +452,9 @@ struct AihcCapability {
      a local collection of this capability can move it. Null on the other
      capabilities. See aihc_set_deadlock_exception. */
   AihcValue *deadlock_exception;
+  /* The bytes that the capability had allocated at its last allocation
+     sample of the cost-centre profiler. See aihc_cost_profile.c. */
+  uint64_t profile_allocated;
 };
 
 /* The reason that starts a collection. The statistics report a count for

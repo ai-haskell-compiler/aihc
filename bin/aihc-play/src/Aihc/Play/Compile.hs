@@ -32,7 +32,7 @@ compileProgram session modu extensions =
   where
     compile (modules, interface) = do
       sources <- mapM (compileCheckedModule Wasm.Static session interface) modules
-      entry <- failure "lir" (Lir.lowerEntry Lir.wasip3Target False [])
+      entry <- failure "lir" (Lir.lowerEntry Lir.wasip3Target False False [])
       entrySource <- failure "wasm" (Wasm.compileLirModule entry)
       pure (sources <> [entrySource])
     failure stage = either (Left . problem stage . T.pack . show) Right

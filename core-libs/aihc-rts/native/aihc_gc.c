@@ -5863,6 +5863,11 @@ static void aihc_gc_collect_stopped(AihcCapability *capability, uint64_t words,
 /* Reserve nursery space for a batch of objects. Refill before a collection. */
 void aihc_gc_refill(AihcCapability *capability, uint64_t words,
                     uint64_t root_count, AihcSlot *roots, const AihcSrt *srt) {
+  /* The cost-centre profiler samples the allocation at a refill, before
+     a collection can change the stack of the thread. */
+  if (aihc_cost_profile_allocation != NULL) {
+    aihc_cost_profile_allocation(capability);
+  }
   /* The refill of a nursery block is a safepoint of the mutator. */
   aihc_safepoint(capability, root_count, roots);
   size_t bytes = aihc_reservation_bytes(capability, words);
