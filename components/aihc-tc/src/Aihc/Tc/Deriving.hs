@@ -452,10 +452,26 @@ mkDerivingPlan kinds sourceSpan strategy classInfo tyVars headTypes dataType con
       tcDerivingClassSuperClasses = map (constraintTypeDictBinder kinds) (ciSuperClassTypes classInfo),
       tcDerivingClassMethods = methods,
       tcDerivingDefaultMethods = ciDefaultMethods classInfo,
-      tcDerivingDefaultSignatures = [(methodName, predicates) | (methodName, ForAll _ predicates _) <- ciDefaultSignatures classInfo]
+      tcDerivingDefaultSignatures = map defaultSignatureObligations (ciDefaultSignatures classInfo)
     }
   where
     className = ciName classInfo
+    -- A default signature can repeat the context of the method type, as
+    -- @Profunctor p@ in @default _Wrapped' :: Generic s => Iso' s a@. The
+    -- method type binds that variable and gives that constraint to the
+    -- default body, so it is not an instance obligation. Only the remaining
+    -- constraints go to the derived context, as GHC does.
+    defaultSignatureObligations (methodName, ForAll _ predicates signatureBody) =
+      case lookup methodName (ciMethods classInfo) of
+        Just (ForAll _ methodPredicates methodBody)
+          | Just substitution <- matchTypes [signatureBody] [methodBody] ->
+              ( methodName,
+                [ predicate
+                | predicate <- predicates,
+                  applySubstPred substitution predicate `notElem` methodPredicates
+                ]
+              )
+        _ -> (methodName, predicates)
 
 derivingClassMethods :: ClassInfo -> TcM [TcClassMethodAnnotation]
 derivingClassMethods classInfo =
