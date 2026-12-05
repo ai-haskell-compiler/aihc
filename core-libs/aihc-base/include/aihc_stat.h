@@ -38,4 +38,11 @@ static inline long long aihc_regular_file_size(int descriptor) {
   return (long long)st.st_size;
 }
 
+/* Whether a descriptor is a directory. The result is 0 for an fstat
+   error, and then a read gives the error. */
+static inline int aihc_fd_is_directory(int descriptor) {
+  struct stat st;
+  return fstat(descriptor, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 #endif
