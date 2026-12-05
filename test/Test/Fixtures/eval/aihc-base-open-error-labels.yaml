@@ -1,0 +1,44 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (IOException, try)
+    import Foreign.C.String (withCString)
+    import System.IO
+    import System.IO.Error (ioeGetFileName, ioeGetLocation)
+    import System.Posix.Internals (c_unlink)
+    import Prelude
+
+    attempt :: IO a -> IO ()
+    attempt action = do
+      result <- try action
+      case result of
+        Left exception -> print (ioeGetLocation exception, ioeGetFileName (exception :: IOException))
+        Right _ -> putStrLn "opened"
+
+    missing :: FilePath
+    missing = "/aihc-missing-directory/missing.txt"
+
+    main :: IO ()
+    main = do
+      attempt (openFile missing ReadMode)
+      attempt (openBinaryFile missing ReadMode)
+      attempt (withFile missing ReadMode hGetLine)
+      attempt (withBinaryFile missing ReadMode hGetLine)
+      (path, handle) <- openTempFile "/tmp" "aihc-open-label.txt"
+      hClose handle
+      -- An error from the action keeps its own label.
+      attempt (withBinaryFile path ReadMode (\_ -> ioError (userError "inner")))
+      _ <- withCString path c_unlink
+      pure ()
+stdout: |
+  ("openFile",Just "/aihc-missing-directory/missing.txt")
+  ("openBinaryFile",Just "/aihc-missing-directory/missing.txt")
+  ("withFile",Just "/aihc-missing-directory/missing.txt")
+  ("withBinaryFile",Just "/aihc-missing-directory/missing.txt")
+  ("",Nothing)
+output: |
+  ()
+expression: main
+status: pass
+reason: An open error names the function that the program called, as in GHC, and an error from the withBinaryFile action keeps its own label

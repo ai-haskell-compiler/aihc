@@ -14,15 +14,15 @@ where
 
 import Data.Bool (Bool (..))
 import Data.Maybe (Maybe (..))
-import GHC.IO (FilePath, IO, bracket)
+import GHC.IO (FilePath, IO, bracket, catchException, throwIO)
 import GHC.IO.Encoding (utf8)
 import GHC.IO.FD qualified as FD
 import GHC.IO.Handle.Internals (hClose_help, mkFileHandle, mkHandle, withHandle', withHandle__')
 import GHC.IO.Handle.Types (BufferMode (..), Handle (..), HandleType (..), Handle__ (..), nativeNewlineMode, noNewlineTranslation)
 import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.Unsafe (unsafePerformIO)
-import GHC.Internal.Base (Monad (..))
-import GHC.Internal.IO.Types (ioe_unsupportedOperation)
+import GHC.Internal.Base (Monad (..), String)
+import GHC.Internal.IO.Types (IOException (..), ioe_unsupportedOperation)
 import GHC.MVar (MVar)
 
 -- The three standard handles are CAFs, so each one owns one MVar. GHC
@@ -51,28 +51,45 @@ stderr = unsafePerformIO (mkHandle FD.stderr "<stderr>" WriteHandle False (Just 
 {-# NOINLINE stderr #-}
 
 openFile :: FilePath -> IOMode -> IO Handle
-openFile path mode = do
+openFile path mode = labelOpenError "openFile" path (openTextFile path mode)
+
+openBinaryFile :: FilePath -> IOMode -> IO Handle
+openBinaryFile path mode = labelOpenError "openBinaryFile" path (openByteFile path mode)
+
+openFileBlocking :: FilePath -> IOMode -> IO Handle
+openFileBlocking path mode = labelOpenError "openFileBlocking" path (openBlockingFile path mode)
+
+-- GHC labels an error from the open step with the name of the function
+-- that the program called. An error from the action is not labeled.
+withFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
+withFile path mode = bracket (labelOpenError "withFile" path (openTextFile path mode)) closeHandle
+
+withBinaryFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
+withBinaryFile path mode = bracket (labelOpenError "withBinaryFile" path (openByteFile path mode)) closeHandle
+
+withFileBlocking :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
+withFileBlocking path mode = bracket (labelOpenError "withFileBlocking" path (openBlockingFile path mode)) closeHandle
+
+openTextFile :: FilePath -> IOMode -> IO Handle
+openTextFile path mode = do
   (fd, _) <- FD.openFile path mode True
   mkFileHandle fd path mode (Just utf8) nativeNewlineMode
 
-openBinaryFile :: FilePath -> IOMode -> IO Handle
-openBinaryFile path mode = do
+openByteFile :: FilePath -> IOMode -> IO Handle
+openByteFile path mode = do
   (fd, _) <- FD.openFile path mode True
   mkFileHandle fd path mode Nothing noNewlineTranslation
 
-openFileBlocking :: FilePath -> IOMode -> IO Handle
-openFileBlocking path mode = do
+openBlockingFile :: FilePath -> IOMode -> IO Handle
+openBlockingFile path mode = do
   (fd, _) <- FD.openFile path mode False
   mkFileHandle fd path mode (Just utf8) nativeNewlineMode
 
-withFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withFile path mode = bracket (openFile path mode) closeHandle
-
-withBinaryFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withBinaryFile path mode = bracket (openBinaryFile path mode) closeHandle
-
-withFileBlocking :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withFileBlocking path mode = bracket (openFileBlocking path mode) closeHandle
+-- | Put the function name and the path into an IO error, as the GHC
+-- function addFilePathToIOError does.
+labelOpenError :: String -> FilePath -> IO Handle -> IO Handle
+labelOpenError location path open =
+  catchException open (\exception -> throwIO (exception {ioe_location = location, ioe_filename = Just path} :: IOException))
 
 -- | Close a file handle. "GHC.IO.Handle" imports this module, so the
 -- close lives here.
