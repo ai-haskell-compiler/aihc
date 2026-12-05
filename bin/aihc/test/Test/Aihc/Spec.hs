@@ -124,6 +124,7 @@ tests =
                 testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                 testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                 testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices coreStore),
+                testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule coreStore),
                 testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow coreStore),
                 testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                 testCase "links each framework of a package" (test_buildFrameworks coreStore),
@@ -874,6 +875,47 @@ test_buildNativeSplices getStore =
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "64\n3\nLabel \"text\"\n" out
     assertEqual "stderr" "" err
+
+-- | A second build with no change reuses the artifacts of a module with
+-- a splice and does not run the splice again. Before, the build ran the
+-- splices of each module before it examined the stamps. Thus, each build
+-- started the splice program again for each module with splices. The
+-- splice of the program writes a line to a file each time that it runs.
+test_buildReusesSpliceModule :: IO SeedStore -> Assertion
+test_buildReusesSpliceModule getStore =
+  withBuildModuleSandbox getStore "aihc-splice-reuse" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        runs = sourceRoot </> "runs.txt"
+        output = sandboxRoot sandbox </> "program"
+    createDirectoryIfMissing True sourceRoot
+    writeFile
+      (sourceRoot </> "Main.hs")
+      ( unlines
+          [ "{-# LANGUAGE TemplateHaskell #-}",
+            "module Main (main) where",
+            "import Language.Haskell.TH.Syntax (lift, runIO)",
+            "main :: IO ()",
+            "main = print $(runIO (appendFile " <> show runs <> " \"run\\n\") >> lift (7 :: Int))"
+          ]
+      )
+    let buildProgram =
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = sourceRoot </> "Main.hs",
+                  buildSourceDirectories = [sourceRoot],
+                  buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+                  buildOutput = Just output
+                }
+              (withNativeSplices [(mkPackageName "program", Nothing)])
+    buildProgram
+    buildProgram
+    (status, out, _) <- readProcessWithExitCode output [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "7\n" out
+    count <- length . lines <$> readFile runs
+    assertEqual "the number of splice runs" 1 count
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
 -- library, is below one of its dependencies. The package @quote-below@
