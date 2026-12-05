@@ -2533,12 +2533,15 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
 -- raises a 'NoMethodError' that a program can catch. The type must be
 -- @forall a. Addr# -> a@, because the desugarer applies the function to a
 -- string literal at the type of the method.
+--
+-- A module that cannot see the function, such as a module of a package
+-- below @aihc-base@, gets no function here. The type check of the module
+-- does not need it. The desugarer reports the problem if it must make the
+-- body of the method.
 checkNoMethodBindingError :: Maybe SourceSpan -> Maybe Name -> TcM (Maybe Resolved)
 checkNoMethodBindingError sp name =
   case nameResolved =<< name of
-    Nothing -> do
-      emitError sp (OtherError "an instance leaves out a method with no default, but noMethodBindingError of Control.Exception.Base is not visible")
-      pure Nothing
+    Nothing -> pure Nothing
     Just resolution -> do
       binder <- lookupResolvedTerm "noMethodBindingError" (resolutionTarget resolution)
       case binder of

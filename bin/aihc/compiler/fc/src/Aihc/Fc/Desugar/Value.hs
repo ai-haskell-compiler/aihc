@@ -111,7 +111,6 @@ import Aihc.Tc.Types
     mkTyConWithOrigin,
     setTyVarKind,
     tvKind,
-    tvName,
     tvUnique,
     tyConModuleName,
     tyConName,
@@ -1680,7 +1679,13 @@ desugarMissingMethod annotation headSpan methodName = do
       resultType = applySubst substitution methodBody
   resolution <-
     maybe
-      (failValue ("instance leaves out " <> T.unpack methodName <> ", but the type checker gave no noMethodBindingError"))
+      ( failValue
+          ( maybe "" ((<> ": ") . T.unpack . renderSourceSpan) headSpan
+              <> "the instance leaves out "
+              <> T.unpack methodName
+              <> ", and the class gives no default, but noMethodBindingError of Control.Exception.Base is not visible"
+          )
+      )
       pure
       (tcInstanceNoMethodError annotation)
   extraTypeBinders <- convertTypeBinders extraTyVars

@@ -575,9 +575,10 @@ data TcInstanceAnnotation = TcInstanceAnnotation
     -- explicit ones and instantiated class defaults.
     tcInstanceAssociatedTypes :: ![TypeFamilyInstanceInfo],
     -- | The @noMethodBindingError@ function, when the instance leaves out
-    -- a method that has no class default. The type checker makes sure that
-    -- its type is @forall a. Addr# -> a@. The body of each such method
-    -- applies it to the location of the instance and the method name.
+    -- a method that has no class default and the module can see the
+    -- function. The type checker makes sure that its type is
+    -- @forall a. Addr# -> a@. The body of each such method applies it to
+    -- the location of the instance and the method name.
     tcInstanceNoMethodError :: !(Maybe Resolved),
     -- | Present when the instance was derived by coercing another
     -- instance's methods rather than by generating its own.
