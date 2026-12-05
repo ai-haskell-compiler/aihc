@@ -26,6 +26,8 @@ module Aihc.PackagePlan
     PlannedPackages (..),
     planPackages,
     PackagePlan (..),
+    ToolPlan (..),
+    BuildTool (..),
     PlanOrigin (..),
     planBuildContext,
     canonicalPackageName,
@@ -53,6 +55,9 @@ import Aihc.Hackage.Cabal (BuildContext (..))
 import Aihc.Hackage.Cpp (DependencyVersions)
 import Aihc.Hackage.Package
   ( Arch,
+    buildArch,
+    buildOS,
+    showVersionRange,
     FlagAssignment,
     OS,
     PackageName,
@@ -78,7 +83,7 @@ import Aihc.Hackage.Util qualified as HackageUtil
 import Aihc.PackagePlan.EmbeddedCoreLibs (embeddedCoreLibs)
 import Aihc.PackagePlan.Lock
 import Aihc.PackagePlan.Solver
-import Control.Exception (IOException, throwIO, try)
+import Control.Exception (IOException, displayException, throwIO, try)
 import Control.Monad (forM, forM_, unless, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
@@ -127,7 +132,23 @@ data PackagePlan = PackagePlan
     planFlags :: !FlagAssignment,
     -- | Its sub-libraries that other packages of the plan depend on.
     planSubLibraries :: !(Set.Set Text),
-    planDependencyPlans :: ![PackagePlan]
+    planDependencyPlans :: ![PackagePlan],
+    -- | The executables that the library runs while it builds, from its
+    -- @build-tool-depends@. Each has a plan of its own for the build host.
+    planBuildTools :: ![ToolPlan]
+  }
+  deriving (Eq, Show)
+
+-- | The plan of a build tool. Cabal solves a build tool apart from the
+-- packages that use it, so the tool and the plan can have different
+-- versions of one package. The tool runs on the build host, so its plan is
+-- for the platform of the host and not for the target of the plan.
+data ToolPlan = ToolPlan
+  { toolPlanTool :: !BuildTool,
+    -- | The plan of the package of the tool.
+    toolPlanRoot :: !PackagePlan,
+    -- | Every package of the plan of the tool, under its canonical name.
+    toolPlanPackages :: !(Map PackageName PackagePlan)
   }
   deriving (Eq, Show)
 
@@ -217,8 +238,9 @@ data PlanRequest = PlanRequest
     requestExecutables :: !(Maybe [String]),
     -- | Take the dependencies of the test suites of the roots as well.
     requestTestSuites :: !Bool,
-    -- | Fail when a package of the plan needs a build tool that the host
-    -- cannot run. A request that only reports the plan turns this off.
+    -- | Plan the build tools of the packages, and fail when a package needs
+    -- a build tool that aihc cannot supply. A request that only reports
+    -- the plan turns this off.
     requestCheckBuildTools :: !Bool,
     -- | The local packages of a project, by name. They come after the
     -- roots and the core libraries, and before the siblings of the roots
@@ -308,7 +330,13 @@ parseConstraint input =
 
 -- | Plan the roots and goals of a request.
 planPackages :: PlanRequest -> IO PlannedPackages
-planPackages request = do
+planPackages = planPackagesFor []
+
+-- | 'planPackages' inside the plans of the build tools in the list. The
+-- list is the path from the first plan, and it finds a tool that needs
+-- itself.
+planPackagesFor :: [BuildTool] -> PlanRequest -> IO PlannedPackages
+planPackagesFor toolPath request = do
   roots <- forM (requestRoots request) $ \case
     RootLocal path -> do
       (cabalFile, gpd) <- parseSourcePackageDescriptionAt path
@@ -344,9 +372,13 @@ planPackages request = do
     when (Map.member name packageAliases) $
       ioError (userError ("The package " <> unPackageName name <> " at " <> path <> " has the name of a boot library"))
   (solution, solved) <- solveWithLock request inputs config localDirectories
-  when (requestCheckBuildTools request) $
-    checkBuildTools request inputs config solution
-  plans <- buildPlans request inputs (installDependencies config (Set.fromList (map fst roots))) solution
+  toolPlans <-
+    if requestCheckBuildTools request
+      then do
+        checkBuildTools request inputs config solution
+        solveBuildTools toolPath request inputs solution
+      else pure Map.empty
+  plans <- buildPlans request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans solution
   when (any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solved solution
   pure
@@ -561,15 +593,80 @@ writeLock request solved solution = forM_ (requestLockFile request) $ \lockPath 
     hexDigest = concatMap hexByte . BS.unpack . SHA256.hash
     hexByte byte = let digits = showHex byte "" in replicate (2 - length digits) '0' <> digits
 
--- | Every build tool the plan needs must be one the host can run.
+-- | Every build tool the plan needs must be one that aihc can supply.
 checkBuildTools :: PlanRequest -> SolverInputs IO -> SolverConfig -> Solution -> IO ()
 checkBuildTools request inputs config solution = do
   problems <- forM (Map.toList solution) $ \(name, assignment) -> do
     (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
-    let unknown = unknownBuildTools (requestPlatform request) (assignmentFlags assignment) (assignmentSubLibraries assignment) (Map.lookup name (configRoots config)) gpd
-    pure [unPackageName name <> "-" <> showVersion (assignmentVersion assignment) <> " needs the build tool " <> tool | tool <- unknown]
+    let needs = buildToolNeeds (requestPlatform request) (assignmentFlags assignment) (assignmentSubLibraries assignment) (Map.lookup name (configRoots config)) gpd
+    pure [unPackageName name <> "-" <> showVersion (assignmentVersion assignment) <> " needs the build tool " <> T.unpack tool <> ": " <> reason | (tool, ToolUnsupported reason) <- needs]
   unless (all null problems) $
-    ioError (userError ("The plan needs build tools this compiler cannot run:\n" <> intercalate "\n" (map ("  " <>) (concat problems))))
+    ioError (userError ("The plan needs build tools that aihc cannot supply:\n" <> intercalate "\n" (map ("  " <>) (concat problems))))
+
+-- | The plans of the build tools of the libraries of a solution, for each
+-- package that has tools.
+--
+-- A tool has a plan of its own, as Cabal gives it: the plan of the package
+-- of the tool, with the executable selected, for the platform of the host.
+-- The constraints, the lock, and the project of the request are for the
+-- packages of the target, so the plan of a tool does not use them. The
+-- siblings of the local roots and the workspaces stay candidates. The
+-- plans of one tool are made one time, however many packages need it.
+--
+-- Only the tools of a library are planned. The plan of a package is the
+-- plan of its library. See 'installDependencies' in 'planPackagesFor'.
+solveBuildTools :: [BuildTool] -> PlanRequest -> SolverInputs IO -> Solution -> IO (Map PackageName [ToolPlan])
+solveBuildTools toolPath request inputs solution = do
+  needs <- forM (Map.toList solution) $ \(name, assignment) -> do
+    (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
+    pure (name, [tool | (_, ToolExecutable tool) <- buildToolNeeds (requestPlatform request) (assignmentFlags assignment) (assignmentSubLibraries assignment) Nothing gpd])
+  planned <- newIORef Map.empty
+  fmap (Map.filter (not . null) . Map.fromList) $
+    forM needs $ \(name, tools) ->
+      (name,) <$> mapM (toolPlan planned) tools
+  where
+    host = (buildOS, buildArch)
+    toolKey tool = (buildToolPackage tool, buildToolExecutable tool, showVersionRange (buildToolRange tool))
+    toolPlan planned tool = do
+      known <- Map.lookup (toolKey tool) <$> readIORef planned
+      case known of
+        Just plan -> pure plan
+        Nothing -> do
+          plan <- planTool tool
+          modifyIORef' planned (Map.insert (toolKey tool) plan)
+          pure plan
+    planTool tool
+      | any ((== buildToolPackage tool) . buildToolPackage) toolPath =
+          ioError (userError ("The build tool " <> describeTool tool <> " needs itself: " <> intercalate " -> " (map describeTool (reverse (tool : toolPath)))))
+      | otherwise = do
+          requestVerbose request ("Plan the build tool " <> describeTool tool)
+          result <-
+            try
+              ( planPackagesFor
+                  (tool : toolPath)
+                  request
+                    { requestRoots = [RootHackage (unPackageName (buildToolPackage tool)) Nothing],
+                      requestGoals = [],
+                      requestExecutables = Just [T.unpack (buildToolExecutable tool)],
+                      requestTestSuites = False,
+                      requestProjectPackages = Map.empty,
+                      requestWholePackages = Set.empty,
+                      requestWorkspaces = [takeDirectory (normalise path) | RootLocal path <- requestRoots request] <> requestWorkspaces request,
+                      requestPlatform = host,
+                      requestConstraints = [ConstraintVersion (buildToolPackage tool) (buildToolRange tool)],
+                      requestPins = Map.empty,
+                      requestPkgConfigModules = if requestPlatform request == host then requestPkgConfigModules request else Nothing,
+                      requestLockFile = Nothing
+                    }
+              )
+          case result of
+            Left problem -> ioError (userError ("Cannot plan the build tool " <> describeTool tool <> ": " <> displayIOError problem))
+            Right toolPlanned -> case plannedRoots toolPlanned of
+              [root] -> pure (ToolPlan tool root (plannedPlans toolPlanned))
+              _ -> ioError (userError ("The plan of the build tool " <> describeTool tool <> " has no root"))
+    describeTool tool = unPackageName (buildToolPackage tool) <> ":" <> T.unpack (buildToolExecutable tool)
+    displayIOError :: IOException -> String
+    displayIOError = displayException
 
 assignmentCandidate :: PackageName -> Assignment -> Candidate
 assignmentCandidate name assignment =
@@ -708,8 +805,8 @@ solverInputs request descriptions localRoots localDirectories =
 -- | Turn the solution into plan trees, one node per package, fetching the
 -- Hackage releases it chose. The function gives the dependencies that the
 -- plan of a package installs.
-buildPlans :: PlanRequest -> SolverInputs IO -> (PackageName -> Assignment -> Package -> [PackageName]) -> Solution -> IO (Map PackageName PackagePlan)
-buildPlans request inputs dependenciesOf solution = do
+buildPlans :: PlanRequest -> SolverInputs IO -> (PackageName -> Assignment -> Package -> [PackageName]) -> Map PackageName [ToolPlan] -> Solution -> IO (Map PackageName PackagePlan)
+buildPlans request inputs dependenciesOf toolPlans solution = do
   built <- newIORef Map.empty
   forM_ (Map.keys solution) (build built [])
   readIORef built
@@ -751,7 +848,8 @@ buildPlans request inputs dependenciesOf solution = do
                           _ -> Nothing,
                         planFlags = assignmentFlags assignment,
                         planSubLibraries = assignmentSubLibraries assignment,
-                        planDependencyPlans = dependencies
+                        planDependencyPlans = dependencies,
+                        planBuildTools = Map.findWithDefault [] name toolPlans
                       }
               modifyIORef' built (Map.insert name plan)
               pure plan

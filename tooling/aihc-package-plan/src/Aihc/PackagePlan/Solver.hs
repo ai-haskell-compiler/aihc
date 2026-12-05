@@ -72,7 +72,9 @@ module Aihc.PackagePlan.Solver
     -- * Cabal file inspection
     candidateDependencies,
     searchableFlags,
-    unknownBuildTools,
+    BuildTool (..),
+    BuildToolNeed (..),
+    buildToolNeeds,
   )
 where
 
@@ -1530,21 +1532,62 @@ withUsedSubLibraries config solution
   where
     used = foldMap assignmentUsedSubLibraries solution
 
--- | The build tools the contributing components ask for that the host
--- cannot run. Tools run on the build host, so they are checked against the
--- preprocessor table rather than solved against the target plan.
-unknownBuildTools :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> [String]
-unknownBuildTools platform flags demanded root gpd =
-  Set.toAscList
-    ( Set.fromList
-        [ tool
-        | build <- contributingBuildInfos platform flags demanded root gpd,
-          tool <- [T.unpack (toolName dependency) | dependency <- buildTools build],
-          tool `notElem` knownTools
-        ]
-    )
+-- | An executable of a Hackage package that a component runs while it
+-- builds.
+data BuildTool = BuildTool
+  { buildToolPackage :: !PackageName,
+    buildToolExecutable :: !Text,
+    buildToolRange :: !VersionRange
+  }
+  deriving (Eq, Show)
+
+-- | What a build tool of a component needs from the plan.
+data BuildToolNeed
+  = -- | A preprocessor that aihc runs itself. It comes from the search
+    -- path. See "Aihc.Hackage.Preprocessor".
+    ToolPreprocessor
+  | -- | An executable that the plan must build from its package.
+    ToolExecutable !BuildTool
+  | -- | A tool that aihc cannot supply, with the reason.
+    ToolUnsupported !String
+  deriving (Eq, Show)
+
+-- | The build tools that the contributing components ask for, each with
+-- what it needs. Tools run on the build host, so the plan does not solve
+-- them with the packages of the target.
+--
+-- A @build-tool-depends@ entry names the package and the executable, and
+-- the plan builds that executable. A @build-tools@ entry names only the
+-- tool. Cabal reads it as the executable of the package with the same name
+-- if the name is in a fixed list of known tools. Cabal expects each other
+-- name on the search path, and aihc does not supply such a tool. An
+-- executable of the package itself is not a tool that aihc can build.
+buildToolNeeds :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> [(Text, BuildToolNeed)]
+buildToolNeeds platform flags demanded root gpd =
+  nub
+    [ (toolName dependency, need dependency)
+    | build <- contributingBuildInfos platform flags demanded root gpd,
+      dependency <- buildTools build
+    ]
   where
-    knownTools = map preprocessorToolName [minBound .. maxBound :: Preprocessor]
+    self = packageNameOf gpd
+    preprocessors = map (T.pack . preprocessorToolName) [minBound .. maxBound :: Preprocessor]
+    ownExecutables = [name | Component (Executable name) _ <- packageComponents gpd]
+    -- The tools that Cabal reads as a package of the same name. The four
+    -- preprocessors are also in the list of Cabal.
+    knownLegacyTools = ["hscolour", "haddock", "cpphs", "greencard", "hspec-discover"]
+    need dependency =
+      case toolPackage dependency of
+        _ | toolName dependency `elem` preprocessors -> ToolPreprocessor
+        Just package
+          | mkPackageName (T.unpack package) == self -> ownExecutable
+          | otherwise -> ToolExecutable (BuildTool (mkPackageName (T.unpack package)) (toolName dependency) (toolRange dependency))
+        Nothing
+          | toolName dependency `elem` ownExecutables -> ownExecutable
+          | toolName dependency `elem` knownLegacyTools ->
+              ToolExecutable (BuildTool (mkPackageName (T.unpack (toolName dependency))) (toolName dependency) (toolRange dependency))
+          | otherwise -> ToolUnsupported "it is not a known tool, and build-tools does not name its package"
+    ownExecutable = ToolUnsupported "it is an executable of the same package"
 
 -- | Check that an assignment, from a lock file say, still solves the
 -- configuration: every root and goal is present in the demanded range,

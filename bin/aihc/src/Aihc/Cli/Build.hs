@@ -28,6 +28,7 @@ module Aihc.Cli.Build
     runBuildWith,
     BuiltProgram (..),
     buildTestSuites,
+    buildPlannedExecutable,
   )
 where
 
@@ -59,7 +60,7 @@ import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporte
 import Aihc.Cli.Store (defaultStoreRoot)
 import Aihc.Hackage.Cabal (ExecutableInfo (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Hackage.Package (mkPackageName, unPackageName)
+import Aihc.Hackage.Package (PackageName, mkPackageName, unPackageName)
 import Aihc.Native (NativeTarget (..), PositionIndependence (..), nativeTargetStoreDirectory)
 import Aihc.PackagePlan
   ( PackagePlan (..),
@@ -74,7 +75,7 @@ import Control.Monad (forM, forM_, unless, when)
 import Data.List (nub)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
-import System.Directory (canonicalizePath, doesFileExist, getCurrentDirectory)
+import System.Directory (canonicalizePath, doesFileExist, getCurrentDirectory, makeAbsolute)
 import System.FilePath (dropExtension, takeFileName, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
 
@@ -237,10 +238,9 @@ packageTargets kind options config storeTargetRoot = do
   TargetRoot rootPackage origin lockDirectory targetComponents project <- installTargetRoot (planProject (buildPlanOptions options)) (buildInput options)
   let target = compileTarget config
       platform = cabalPlatformForTarget target
-      (noun, item, artifactDirectory, binDirectory) =
-        case kind of
-          ProgramExecutable -> ("executable", ItemExecutable, "exe", "bin")
-          ProgramTestSuite -> ("test suite", ItemTestSuite, "test", "test-bin")
+      noun = case kind of
+        ProgramExecutable -> "executable"
+        ProgramTestSuite -> "test suite"
       -- The components of the input that this build does not make. The
       -- error names the command that makes them.
       (selectedNames, otherNames, otherNoun, otherCommand) =
@@ -270,7 +270,6 @@ packageTargets kind options config storeTargetRoot = do
     [plan] -> pure plan
     _ -> ioError (userError "The plan has no root")
   let root = planSourcePath rootPlan
-      gpd = planDescription rootPlan
       -- A Hackage release builds its executables under the working
       -- directory: its source tree is the download cache, which is shared
       -- by every build that unpacks the release.
@@ -279,13 +278,32 @@ packageTargets kind options config storeTargetRoot = do
           (if origin == PlanLocal then defaultBuildRoot root else currentDirectory </> ".aihc-target")
           (buildBuildRoot options)
       buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
+  targets <- programTargets kind config (plannedPackage planned) rootPlan origin buildRoot (buildOutput options) selection
+  pure (buildLocations storeTargetRoot buildRoot False, targets)
+
+-- | The executables or the test suites of a planned package, or the ones
+-- that the selection names. The lookup gives the plan of each dependency
+-- of a program. The origin is what the user asked for: a directory is
+-- local, a Hackage release is not. The artifacts go under the build root,
+-- and the programs go into the output directory, or else under the build
+-- root.
+programTargets :: ProgramKind -> ModuleCompileConfig -> (PackageName -> IO PackagePlan) -> PackagePlan -> PlanOrigin -> FilePath -> Maybe FilePath -> Maybe [String] -> IO [ExecutableTarget]
+programTargets kind config lookupPlan rootPlan origin buildRoot output selection = do
+  let target = compileTarget config
+      platform = cabalPlatformForTarget target
+      root = planSourcePath rootPlan
+      gpd = planDescription rootPlan
+      (noun, item, artifactDirectory, binDirectory) =
+        case kind of
+          ProgramExecutable -> ("executable", ItemExecutable, "exe", "bin")
+          ProgramTestSuite -> ("test suite", ItemTestSuite, "test", "test-bin")
       -- Packages of one project can each have a test suite of one name,
       -- for example spec. Thus the directories of a test suite include the
       -- name of its package, and one test suite does not replace another.
       packageDirectory = case kind of
         ProgramExecutable -> ""
         ProgramTestSuite -> unPackageName (planName rootPlan)
-      outputDirectory = fromMaybe (buildRoot </> binDirectory </> packageDirectory) (buildOutput options)
+      outputDirectory = fromMaybe (buildRoot </> binDirectory </> packageDirectory) output
       collect = case kind of
         ProgramExecutable -> HackageCabal.collectExecutablesIn
         ProgramTestSuite -> HackageCabal.collectTestSuitesIn
@@ -303,10 +321,10 @@ packageTargets kind options config storeTargetRoot = do
             ("The package " <> unPackageName (planName rootPlan) <> " has no buildable " <> noun <> " " <> name <> "; its buildable " <> noun <> "s are " <> unwords buildableNames)
         )
   canonicalRoot <- canonicalizePath root
-  targets <- forM executables $ \executable -> do
+  forM executables $ \executable -> do
     let name = executableInfoName executable
         outputRoot = buildRoot </> artifactDirectory </> packageDirectory </> name
-    plans <- mapM (plannedPackage planned) (nub (executableInfoDependencies executable <> map mkPackageName ["aihc-base", "aihc-prim"]))
+    plans <- mapM lookupPlan (nub (executableInfoDependencies executable <> map mkPackageName ["aihc-base", "aihc-prim"]))
     -- The plan finds the package being built by its name, which marks
     -- it local. What the user asked for decides instead: a directory is
     -- local, a Hackage release is not.
@@ -331,7 +349,21 @@ packageTargets kind options config storeTargetRoot = do
                 pure (executableInfoFiles executable <> [entry], executableInfoCCompileInfo executable)
             }
     pure (ExecutableTarget name component (outputDirectory </> executableFileName target name))
-  pure (buildLocations storeTargetRoot buildRoot False, targets)
+
+-- | Build and link one executable of a package whose plan is already
+-- solved, and give the absolute path of the executable. The lookup gives
+-- the plan of each dependency of the executable. The executable goes into
+-- the @bin@ directory of the build root of the locations.
+buildPlannedExecutable :: ModuleCompileConfig -> InstallLocations -> (PackageName -> IO PackagePlan) -> PackagePlan -> String -> IO FilePath
+buildPlannedExecutable config locations lookupPlan rootPlan name = do
+  targets <- programTargets ProgramExecutable config lookupPlan rootPlan (planOrigin rootPlan) (locationBuildRoot locations) Nothing (Just [name])
+  compiled <- installExecutables config locations (map executableComponent targets)
+  case zip targets compiled of
+    [(executable, compiledExecutable)] -> do
+      let component = executableComponent executable
+      linkCompiledExecutable config PositionIndependent False False (componentOutputRoot component) (executableOutput executable) compiledExecutable
+      makeAbsolute (executableOutput executable)
+    _ -> ioError (userError ("The build of " <> name <> " gave no executable"))
 
 -- | Where the packages below the executables go. Nothing is reinstalled:
 -- the user named the executables, and a package below them is a
