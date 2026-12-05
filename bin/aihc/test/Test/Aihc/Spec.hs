@@ -1893,8 +1893,10 @@ test_buildRuntimeOptions getStore = do
 -- during the call, as in GHC. The main thread of the fixture reads a pipe in
 -- a safe call, and only a forked thread writes to the pipe. With one
 -- capability, the program hangs when the call keeps the capability, so a
--- time limit stops it. The program must also complete with two
--- capabilities.
+-- time limit stops it. Then the main thread waits in a transaction that
+-- retries, while a forked thread is in a safe call. That thread commits
+-- after the call, so the wait must not raise BlockedIndefinitelyOnSTM. The
+-- program must also complete with two capabilities.
 test_buildSafeCallHandover :: IO SeedStore -> Assertion
 test_buildSafeCallHandover getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/safe-call-handover"
@@ -1941,7 +1943,7 @@ test_buildSafeCallHandover getStore = do
         Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
         Just (status, stdout, stderr) -> do
           assertEqual "safe-call-handover exit status" ExitSuccess status
-          assertEqual "safe-call-handover stdout" "(1,42)\n" stdout
+          assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
 
 -- A package with @cxx-sources@ compiles them as C++ with its

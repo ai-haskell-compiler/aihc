@@ -1993,6 +1993,12 @@ capability back first, and its end releases it again. A `safe` call in a
 callback keeps the capability, because the scheduler cannot run while a
 callback frame is open.
 
+With one capability, a transaction that retries while a `safe` call of the
+capability is open waits until the next commit or the end of a call. The
+call can return and commit, so the transaction does not raise
+`BlockedIndefinitelyOnSTM`. At the end of each call, each waiting
+transaction runs again.
+
 ### Callbacks
 
 A foreign callback runs on the stack of the thread that made the foreign

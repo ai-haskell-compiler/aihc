@@ -1204,6 +1204,19 @@ static void aihc_handover_acquire(AihcCapability *capability,
   call->frame->allow_callbacks = AIHC_FOREIGN_SAFE;
 }
 
+static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode);
+
+/* Without workers, a transaction in retry can wait for a safe call of its
+   capability. See aihc_stm_wait_request. When the call ends, each waiter
+   runs its transaction again. If the transaction retries and no other
+   thread can commit, it then raises BlockedIndefinitelyOnSTM. */
+static void aihc_stm_wake_after_safe_call(AihcMachine *machine) {
+  if (!machine->workers_active &&
+      __atomic_load_n(&machine->stm_waiters, __ATOMIC_SEQ_CST) != NULL) {
+    aihc_stm_wake_waiters(machine, AIHC_STM_WAIT_WOKEN);
+  }
+}
+
 /* Remove the record of a safe call that ends. */
 static void aihc_safe_call_end(AihcCapability *capability, AihcSafeCall *call) {
   AihcSafeCall **link = &capability->safe_calls;
@@ -1278,6 +1291,7 @@ void aihc_foreign_leave(AihcCapability *capability, AihcForeignFrame *frame) {
   }
   if (call != NULL) {
     aihc_safe_call_end(capability, call);
+    aihc_stm_wake_after_safe_call(capability->machine);
   }
   /* Other OS threads can add frames to the list during a handover, so the
      frame need not be the first. */
@@ -5583,9 +5597,12 @@ AihcSlot aihc_tvar_read_io(AihcCapability *capability, AihcValue *variable) {
    for the next commit or the earliest STM timer. Without workers, another
    thread of the capability can commit while this thread waits. Thus a
    request with an STM timer also waits for the next commit or that timer.
-   Without workers and without a timer, the request lets the other threads
-   run once when they have work. Otherwise it ends at once and gives zero,
-   and the transaction raises BlockedIndefinitelyOnSTM. */
+   Without workers, a thread in a safe call of the capability can commit
+   when the call returns. Thus the request also waits for the next commit
+   or the end of a safe call. Without workers, without a timer, and without
+   a safe call, the request lets the other threads run once when they have
+   work. Otherwise it ends at once and gives zero, and the transaction
+   raises BlockedIndefinitelyOnSTM. */
 void *aihc_stm_wait_request(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   AihcIoRequest *request = aihc_io_request_new(capability);
@@ -5608,7 +5625,8 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
     request->result = 1;
     return request;
   }
-  if (machine->workers_active || request->deadline != UINT64_MAX) {
+  if (machine->workers_active || request->deadline != UINT64_MAX ||
+      capability->safe_calls != NULL) {
     AihcStmWaiter *waiter = malloc(sizeof(*waiter));
     if (waiter == NULL) {
       aihc_fail("out of memory");
