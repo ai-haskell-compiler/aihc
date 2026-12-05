@@ -30,7 +30,7 @@ shareTcInterface interface =
 -- lookup compares a few integers and never walks a type. Each distinct
 -- part ends up in a table once, and the tables die with the pass.
 data ShareState = ShareState
-  { stateTyCons :: !(Map TyCon (Int, TyCon)),
+  { stateTyCons :: !(Map (TyCon, Bool) (Int, TyCon)),
     stateTyVars :: !(Map TyVarKey (Int, TyVarId)),
     stateTypes :: !(Map TypeKey (Int, TcType)),
     statePreds :: !(Map PredKey (Int, Pred)),
@@ -127,8 +127,15 @@ intern select store key part =
 shareTyCon :: TyCon -> Share TyCon
 shareTyCon tyCon = snd <$> shareTyConKeyed tyCon
 
+-- | The key also has the flag that tells whether the applications of the
+-- constructor keep their kind arguments. 'TyCon' equality does not read
+-- this flag. Without it in the key, each use of a constructor gets the
+-- flag of the first use that the pass finds, which is often the
+-- 'tciTyCon' of the constructor without the flag. The congruence graph
+-- reads the flag (see 'kindedTypeShape'), so the same type then has two
+-- shapes.
 shareTyConKeyed :: TyCon -> Share (Int, TyCon)
-shareTyConKeyed tyCon = intern stateTyCons (\table state -> state {stateTyCons = table}) tyCon tyCon
+shareTyConKeyed tyCon = intern stateTyCons (\table state -> state {stateTyCons = table}) (tyCon, tyConKeepsKindArguments tyCon) tyCon
 
 shareTyVar :: TyVarId -> Share TyVarId
 shareTyVar variable = snd <$> shareTyVarKeyed variable
