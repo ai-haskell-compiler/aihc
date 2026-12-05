@@ -15,7 +15,7 @@ module System.Environment
   )
 where
 
-import Control.Exception.Base (SomeException, catch, throwIO)
+import Control.Exception.Base (onException)
 import GHC.IO.Exception (IOErrorType (..), ioError)
 import GHC.Internal.Environment (getFullArgs, getFullEnvironment, setFullArgs, setFullEnvironment)
 import System.Environment.ExecutablePath (executablePath, getExecutablePath)
@@ -123,17 +123,9 @@ withProgName programName action = do
 withFullArgs :: [String] -> [String] -> IO a -> IO a
 withFullArgs newArguments oldArguments action = do
   setFullArgs newArguments
-  result <- restoreOnException action (setFullArgs oldArguments)
+  result <- action `onException` setFullArgs oldArguments
   setFullArgs oldArguments
   return result
-
-restoreOnException :: IO a -> IO () -> IO a
-restoreOnException action cleanup = catch action handler
-  where
-    handler :: SomeException -> IO a
-    handler exception = do
-      cleanup
-      throwIO exception
 
 baseName :: String -> String
 baseName = go []

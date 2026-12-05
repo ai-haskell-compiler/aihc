@@ -67,7 +67,8 @@ reportStackOverflow = writeStderrLine "stack overflow"
 
 -- | Write the exception as the GHC 9.12 top handler does: the program name,
 -- the type of the exception, the message, and then the context. The context
--- holds, for example, the call stack of an 'error' call.
+-- holds, for example, the backtrace of a 'throwIO' or 'error' call. As in
+-- GHC, the text of each annotation gives its own final newline.
 reportError :: SomeException -> IO ()
 reportError exception = do
   programName <- getProgName
@@ -79,7 +80,7 @@ reportError exception = do
         ++ displayException exception
         ++ case displayExceptionContext (someExceptionContext exception) of
           [] -> []
-          context -> "\n\n" ++ context ++ "\n"
+          context -> "\n\n" ++ context
     )
 
 -- | The package, the module, and the name of the type of the exception. As

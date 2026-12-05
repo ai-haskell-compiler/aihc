@@ -1,7 +1,8 @@
 -- | Control of the backtrace mechanisms of exceptions.
 --
--- The aihc runtime does not collect backtraces yet.
--- Thus, no mechanism is enabled, and a request to enable one does nothing.
+-- As in GHC 9.12, only the 'HasCallStackBacktrace' mechanism is enabled.
+-- aihc has no other mechanism, and it cannot change the enabled set.
+-- Thus, a request to enable or disable a mechanism does nothing.
 module Control.Exception.Backtrace
   ( BacktraceMechanism (..),
     getBacktraceMechanismState,
@@ -23,8 +24,9 @@ data BacktraceMechanism
     IPEBacktrace
 
 -- | Return whether a backtrace mechanism is enabled.
--- On aihc, the value is always 'False'.
+-- On aihc, only 'HasCallStackBacktrace' is enabled.
 getBacktraceMechanismState :: BacktraceMechanism -> IO Bool
+getBacktraceMechanismState HasCallStackBacktrace = return True
 getBacktraceMechanismState _ = return False
 
 -- | Enable or disable a backtrace mechanism.

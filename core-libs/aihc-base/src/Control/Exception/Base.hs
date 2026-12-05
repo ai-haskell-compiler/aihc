@@ -80,6 +80,8 @@ import GHC.IO.Exception
   )
 import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.Internal.Base (assert)
+import GHC.Internal.Exception.Type (ExceptionWithContext (..), WhileHandling (..))
+import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)
 import GHC.Show (Show (..), showString)
 import Prelude (Either (..), IO, Maybe (..), String, const, pure, (.), (>>=))
 
@@ -88,13 +90,16 @@ handle handler action = catch action handler
 
 catchJust :: (Exception e) => (e -> Maybe b) -> IO a -> (b -> IO a) -> IO a
 catchJust predicate action handler =
-  catch action (selectJust predicate handler)
+  catchNoPropagate action (selectJust predicate handler)
 
-selectJust :: (Exception e) => (e -> Maybe b) -> (b -> IO a) -> e -> IO a
-selectJust predicate handler exception =
+-- | As in GHC 9.12, an exception that the predicate rejects continues
+-- upward with its context. An exception that the handler raises gets the
+-- caught exception in a 'WhileHandling' annotation.
+selectJust :: (Exception e) => (e -> Maybe b) -> (b -> IO a) -> ExceptionWithContext e -> IO a
+selectJust predicate handler caught@(ExceptionWithContext _ exception) =
   case predicate exception of
-    Just value -> handler value
-    Nothing -> throwIO exception
+    Just value -> annotateIO (WhileHandling (toException caught)) (handler value)
+    Nothing -> rethrowIO caught
 
 handleJust :: (Exception e) => (e -> Maybe b) -> (b -> IO a) -> IO a -> IO a
 handleJust predicate handler action = catchJust predicate action handler

@@ -50,6 +50,7 @@ module System.IO.Error
 where
 
 import Control.Exception.Base (catch, throwIO, try)
+import GHC.Internal.Exception.Type (NoBacktrace (..))
 import GHC.IO.Exception (IOError, IOErrorType (..), IOException (..), ioError, userError)
 import GHC.IO.Handle.Types (Handle)
 import Prelude (Bool (..), Either, FilePath, IO, Maybe (..), String, (.), (==), (>>=))
@@ -135,7 +136,7 @@ ioeSetFileName :: IOError -> FilePath -> IOError
 ioeSetFileName exception path = exception {ioe_filename = Just path}
 
 modifyIOError :: (IOError -> IOError) -> IO a -> IO a
-modifyIOError function action = catch action (ioError . function)
+modifyIOError function action = catch action (\exception -> throwIO (NoBacktrace (function exception)))
 
 annotateIOError :: IOError -> String -> Maybe Handle -> Maybe FilePath -> IOError
 annotateIOError exception location handle path =
