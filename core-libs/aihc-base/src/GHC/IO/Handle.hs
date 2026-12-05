@@ -71,6 +71,7 @@ import GHC.Exception.Type (SomeException)
 import GHC.IO (FilePath, IO, catchException, throwIO)
 import GHC.IO.Buffer (Buffer (..), BufferState (..), isEmptyBuffer, newCharBuffer)
 import GHC.IO.Encoding.Types (TextEncoding)
+import GHC.IO.Encoding.UTF8 (utf8)
 import GHC.IO.Handle.Internals
 import GHC.IO.Handle.Text (hGetBuf, hGetBufNonBlocking, hGetBufSome, hGetChar, hGetContents, hGetContents', hGetLine, hPutBuf, hPutBufNonBlocking, hPutChar, hPutStr, hPutStrLn, hWaitForInput)
 import GHC.IO.Handle.Types
@@ -214,13 +215,21 @@ hGetBuffering handle =
       ClosedHandle -> ioe_closedHandle
       _ -> return haBufferMode
 
--- | Handles are always binary in this runtime.
+-- | As in GHC, binary mode removes the codec and the newline translation.
+-- Then each byte is one character. Text mode gives back the locale
+-- encoding, which is UTF-8, and the native newline mode.
 hSetBinaryMode :: Handle -> Bool -> IO ()
-hSetBinaryMode handle _ =
+hSetBinaryMode handle binary =
   withAllHandles__ "hSetBinaryMode" handle $ \handle_@Handle__ {haType} ->
     case haType of
       ClosedHandle -> ioe_closedHandle
-      _ -> return handle_
+      _ -> do
+        flushCharBuffer handle_
+        let (codec, NewlineMode input output) =
+              case binary of
+                True -> (Nothing, noNewlineTranslation)
+                False -> (Just utf8, nativeNewlineMode)
+        return handle_ {haCodec = codec, haInputNL = input, haOutputNL = output}
 
 hSetEncoding :: Handle -> TextEncoding -> IO ()
 hSetEncoding handle encoding =

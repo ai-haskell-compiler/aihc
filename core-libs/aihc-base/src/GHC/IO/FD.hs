@@ -57,7 +57,7 @@ import GHC.Int (Int (..))
 import GHC.Integer (Integer)
 import GHC.Internal.Base (Monad (..), String)
 import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Internal.IO.Types (BufferedIO (..), IODevice (..), IODeviceType (..), RawIO (..), SeekMode (..), ioError, ioe_unsupportedOperation)
+import GHC.Internal.IO.Types (BufferedIO (..), IODevice (..), IODeviceType (..), IOErrorType (..), IOException (..), RawIO (..), SeekMode (..), ioError, ioe_unsupportedOperation)
 import GHC.Internal.Num (Num (..))
 import GHC.Prim (Addr#)
 import GHC.Ptr (Ptr (..), plusPtr)
@@ -99,7 +99,8 @@ ioModeNumber mode =
     AppendMode -> 2
     ReadWriteMode -> 3
 
--- | Open a file. The runtime opens every file as a byte stream.
+-- | Open a file. The runtime opens every file as a byte stream. As in
+-- GHC, a directory is an error of the open and not of the first read.
 openFile :: FilePath -> IOMode -> Bool -> IO (FD, IODeviceType)
 openFile path mode _nonBlocking = do
   result <- openUtf8FilePath path (ioModeNumber mode)
@@ -107,7 +108,15 @@ openFile path mode _nonBlocking = do
     Left errno -> ioError (errnoToIOError "openFile" (Errno (fromIntegral errno)) Nothing (Just path))
     Right rawHandle -> do
       descriptor <- ioHandleDescriptor rawHandle
-      return (FD (fromIntegral descriptor) 0 rawHandle, Stream)
+      directory <- c_fd_is_directory (fromIntegral descriptor)
+      case directory == 0 of
+        True -> return (FD (fromIntegral descriptor) 0 rawHandle, Stream)
+        False -> do
+          _ <- closeIOHandle rawHandle
+          ioError (IOError Nothing InappropriateType "openFile" "is a directory" Nothing (Just path))
+
+foreign import capi unsafe "aihc_stat.h aihc_fd_is_directory"
+  c_fd_is_directory :: CInt -> IO CInt
 
 -- | A raw file descriptor the program already has, as an 'FD'.
 --
