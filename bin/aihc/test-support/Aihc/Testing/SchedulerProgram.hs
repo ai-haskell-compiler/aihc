@@ -122,12 +122,16 @@ stdioSchedulerProgram =
     unitValue = GrinVar "()" 42 lifted
     intValue = GrinLitValue . GrinLitInt IntRep
 
+-- | An unsafe call keeps the capability, as in GHC. A safe call can give
+-- the capability to another OS thread, which then runs another thread
+-- during the call. The programs check the order of the scheduler, so the
+-- output call must not run other threads.
 putcharCall :: GrinForeignCall
 putcharCall =
   GrinForeignCall
     { grinForeignCallName = "$ffi$putchar",
       grinForeignCallSymbol = "putchar",
-      grinForeignCallTarget = GrinForeignFunction,
+      grinForeignCallTarget = GrinForeignUnsafeFunction,
       grinForeignCallSignature =
         GrinForeignSignature
           { grinForeignArgumentTypes = [GrinForeignInt32],
