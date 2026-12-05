@@ -33,7 +33,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, lookupClass, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Equality (givenRewrites)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
@@ -259,10 +259,20 @@ improveFromInstances givens siblings depth info dependency constraint = do
       -- selects @instance Use (Ctx val) val@, and the improvement gives
       -- @t0 := val@. The match only reads the rewritten determiners, so the
       -- rewrite of a rigid variable binds no meta variable to a new name.
+      --
+      -- A rewrite can also make a family application of a determining
+      -- parameter reducible. A GADT match gives @m ~ 'MA@ and @Method t ~
+      -- Method 'Req@, and the wanted @HasId (TMessage \@t m) t0@ selects
+      -- @instance HasId (ReqMsg m) (Id m)@ only after @TMessage \@'Req
+      -- 'MA@ reduces to @ReqMsg 'MA@. Thus a changed determiner is reduced
+      -- again.
       rewrites <- givenRewrites givens
       familyRewrites <- filterM (isTypeFamilyApplication . fst) rewrites
       let determiners = atPositions determinerPositions
-          rewrittenDeterminers = map (applyGivenSubst rewrites) (determiners arguments')
+          rewriteDeterminer determiner =
+            let rewritten = applyGivenSubst rewrites determiner
+             in if sameType rewritten determiner then pure rewritten else reduceTypeFamilies rewritten
+      rewrittenDeterminers <- mapM rewriteDeterminer (determiners arguments')
       candidates <- fmap catMaybes . forM instances $ \instanceInfo -> do
         instanceHead <- classDependencyArguments info (iiHead instanceInfo)
         pure $ do
