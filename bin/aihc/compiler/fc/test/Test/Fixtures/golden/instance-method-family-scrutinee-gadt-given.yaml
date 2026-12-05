@@ -1,0 +1,27 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool, Int, Type)
+  data Ty = FloatTy Bool | IntTy
+  data E (tp :: Ty) where
+    FloatE :: Int -> E ('FloatTy p)
+    OtherE :: E tp
+  data Box a = Box a
+  lit :: Int -> Box (E ('FloatTy p))
+  lit i = Box (FloatE i)
+  class Builder sym where
+    type SymExpr sym :: Ty -> Type
+    neg :: sym -> SymExpr sym ('FloatTy p) -> Box (SymExpr sym ('FloatTy p))
+  data B = B
+  instance Builder B where
+    type SymExpr B = E
+    neg _ (FloatE x) = lit x
+    neg _ x = Box x
+status: pass
+reason: The scrutinee of the match on FloatE has the type SymExpr B ('FloatTy p). Its cast to E ('FloatTy p) comes before the match, thus its proof does not use the given 'FloatTy p ~ 'FloatTy p1 of the pattern, as in what4.

@@ -39,7 +39,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, predicateMetaVariables)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( Annotation,
     BuiltinCon (..),
@@ -1189,6 +1189,25 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
       (conTy, typeArgs, predicates, skolems) <- instantiateConstructorPattern scrutTy scheme
       (argTys, conResTy) <- splitConTy (length subPats) conTy
       scrutCt <- wantedEq sp scrutTy conResTy
+      -- The cast of the scrutinee to the constructor's result type comes
+      -- before the match, thus its proof must not use the givens of the
+      -- pattern. A scrutinee type with a type family application, as
+      -- @SymExpr B ('FloatTy p)@ in an instance method, reduces to the
+      -- result type. Solved in the branch, the proof can use the given
+      -- @'FloatTy p ~ 'FloatTy p1@ of the pattern, which the desugarer
+      -- does not have at the cast. Thus such an equality is solved now,
+      -- before the givens exist.
+      family <- isTypeFamilyTyCon
+      zonkedScrutTy <- zonkType scrutTy
+      scrutWanted <-
+        if typeMentionsFamily family zonkedScrutTy
+          then do
+            result <- solveEquality scrutCt
+            pure $ case result of
+              EqSolved -> []
+              EqStuck stuck -> [stuck]
+              EqError err -> [err]
+          else pure [scrutCt]
       let Scheme inferred _ _ _ = scheme
       (boundTyVars, typeArgCts) <- checkConTypeArguments sp conName (patternTypeArguments originalPat) (drop (length inferred) typeArgs)
       subCheck <- withPatternTyVars boundTyVars (checkPatterns sp (zip subPats argTys))
@@ -1212,7 +1231,7 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
                   rebuiltPattern
       pure
         subCheck
-          { pcWantedCts = [scrutCt] <> typeArgCts <> pcWantedCts subCheck,
+          { pcWantedCts = scrutWanted <> typeArgCts <> pcWantedCts subCheck,
             pcGivenCts = predicateGivens <> pcGivenCts subCheck,
             pcSkolems = skolems <> pcSkolems subCheck,
             pcTyVars = boundTyVars <> pcTyVars subCheck,
@@ -1423,6 +1442,18 @@ checkConTypeArguments sp conName typeArguments instantiated
       kind <- tcTypeKind =<< zonkType instantiatedTy
       argumentTy <- checkSurfaceType scoped typeArgument kind
       wantedEq sp instantiatedTy argumentTy
+
+-- | Whether a type has a type family application.
+typeMentionsFamily :: (TyCon -> Bool) -> TcType -> Bool
+typeMentionsFamily family = go
+  where
+    go ty = case ty of
+      TcTyCon tyCon arguments -> family tyCon || any go arguments
+      TcFunTy argument result -> go argument || go result
+      TcAppTy function argument -> go function || go argument
+      TcForAllTy _ body -> go body
+      TcQualTy _ body -> go body
+      _ -> False
 
 wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
 wantedEq sp left right = do
