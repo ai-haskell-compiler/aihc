@@ -1,0 +1,113 @@
+extensions:
+  - DataKinds
+  - FunctionalDependencies
+  - GADTs
+  - PolyKinds
+  - StandaloneKindSignatures
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FunctionalDependencies, GADTs, PolyKinds, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types
+    data Kind = Req | Note
+    data Method (t :: Kind) where
+      MA :: Method 'Req
+      MB :: Method 'Note
+    data SMethod (m :: Method t) where
+      SA :: SMethod 'MA
+      SB :: SMethod 'MB
+    newtype Id (m :: Method 'Req) = Id Int
+    newtype ReqMsg (m :: Method 'Req) = ReqMsg (Id m)
+    newtype NoteMsg (m :: Method 'Note) = NoteMsg Bool
+    type TMessage :: forall t. Method t -> Type
+    type family TMessage m where
+      TMessage (m :: Method 'Req) = ReqMsg m
+      TMessage (m :: Method 'Note) = NoteMsg m
+    data Some where
+      Some :: forall t (m :: Method t). SMethod m -> TMessage m -> Some
+    class HasId s a | s -> a where
+      getId :: s -> a
+    instance HasId (ReqMsg m) (Id m) where
+      getId (ReqMsg i) = i
+    class Number a where
+      number :: a -> Int
+    instance Number (Id m) where
+      number (Id n) = n
+    idNumber :: Some -> Int
+    idNumber (Some SA r) = number (getId r)
+    idNumber (Some SB (NoteMsg _)) = idNumber (Some SB (NoteMsg True))
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, FunctionalDependencies, GADTs, PolyKinds, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types
+    data Kind = Req | Note
+         │      │     └─ type: Kind
+         │      └─ type: Kind
+         └─ type: Type
+    data Method (t :: Kind) where
+         └─ type: Kind → Type
+      MA :: Method 'Req
+      └─ type: ∀ t. (t ~ 'Req) ⇒ Method t
+      MB :: Method 'Note
+      └─ type: ∀ t. (t ~ 'Note) ⇒ Method t
+    data SMethod (m :: Method t) where
+         └─ type: Method t → Type
+      SA :: SMethod 'MA
+      └─ type: ∀ t m. ((Method t) ~ (Method 'Req), m ~ 'MA) ⇒ SMethod m
+      SB :: SMethod 'MB
+      └─ type: ∀ t m. ((Method t) ~ (Method 'Note), m ~ 'MB) ⇒ SMethod m
+    newtype Id (m :: Method 'Req) = Id Int
+            │                       └─ type: ∀ m. GHC.Types.Int → Id m
+            └─ type: Method 'Req → Type
+    newtype ReqMsg (m :: Method 'Req) = ReqMsg (Id m)
+            └─ type: Method 'Req → Type └─ type: ∀ m. Id m → ReqMsg m
+    newtype NoteMsg (m :: Method 'Note) = NoteMsg Bool
+            └─ type: Method 'Note → Type  └─ type: ∀ m. GHC.Types.Bool → NoteMsg m
+    type TMessage :: forall t. Method t -> Type
+    type family TMessage m where
+                └─ type: Method t → Type
+      TMessage (m :: Method 'Req) = ReqMsg m
+      TMessage (m :: Method 'Note) = NoteMsg m
+    data Some where
+         └─ type: Type
+      Some :: forall t (m :: Method t). SMethod m -> TMessage m -> Some
+      └─ type: ∀ t m. SMethod m → TMessage m → Some
+    class HasId s a | s -> a where
+    └─ class methods: getId ∷ ∀ s a. (HasId s a) ⇒ s → a; fundeps: s → a
+      getId :: s -> a
+    instance HasId (ReqMsg m) (Id m) where
+    └─ $fHasIdReqMsgmIdm ∷ ∀ m. () ⇒ HasId (ReqMsg m) (Id m)
+      getId (ReqMsg i) = i
+      │      │      └─ type: Id m
+      │      └─ type: ReqMsg m
+      └─ getId ∷ ReqMsg m → Id m
+    class Number a where
+    └─ class methods: number ∷ ∀ a. (Number a) ⇒ a → Int
+      number :: a -> Int
+    instance Number (Id m) where
+    └─ $fNumberIdm ∷ ∀ m. () ⇒ Number (Id m)
+      number (Id n) = n
+      │       │  └─ type: GHC.Types.Int
+      │       └─ type: Id m
+      └─ number ∷ Id m → Int
+    idNumber :: Some -> Int
+    idNumber (Some SA r) = number (getId r)
+    │         │    │  │    │       └─ type: TMessage m → Id 'MA; type-args: TMessage m, Id 'MA; evidence: cast($fHasIdReqMsgmIdm @'MA, sym (HasId TMessage given m ~ 'MA refl Id 'MA))
+    │         │    │  │    └─ type: Id 'MA → GHC.Types.Int; type-args: Id 'MA; evidence: $fNumberIdm @'MA
+    │         │    │  └─ type: TMessage m
+    │         │    └─ type: SMethod m; type-args: t, m; evidence: given Method t ~ Method 'Req, given m ~ 'MA
+    │         └─ type: SMethod m → TMessage m → Some; type-args: t, m
+    └─ type: Some → GHC.Types.Int
+    idNumber (Some SB (NoteMsg _)) = idNumber (Some SB (NoteMsg True))
+    │         │    │   │       │               │    │   └─ type: GHC.Types.Bool → NoteMsg 'MB; type-args: 'MB
+    │         │    │   │       │               │    └─ type: SMethod 'MB; type-args: 'Note, 'MB; evidence: refl Method 'Note, refl 'MB
+    │         │    │   │       │               └─ type: SMethod 'MB → TMessage 'MB → Some; type-args: 'Note, 'MB
+    │         │    │   │       └─ type: GHC.Types.Bool
+    │         │    │   └─ type: NoteMsg 'MB
+    │         │    └─ type: SMethod m; type-args: t, m; evidence: given Method t ~ Method 'Note, given m ~ 'MB
+    │         └─ type: SMethod m → TMessage m → Some; type-args: t, m
+    └─ type: Some → GHC.Types.Int
+status: pass
+reason: a GADT match refines m and its kind, so TMessage m reduces before the functional dependency improves the class argument
