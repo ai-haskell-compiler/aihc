@@ -98,6 +98,12 @@ data StampRoots = StampRoots
     -- the store root when the install ends.
     stampRootSiblingAliases :: ![FilePath],
     stampRootStore :: !FilePath,
+    -- | The staging directory of the install, if it has one. It holds the
+    -- store packages that the install builds, until it publishes them to
+    -- the store root. Thus its paths are paths of 'BaseStore' too. The
+    -- install makes the directory when it builds its first store package,
+    -- which can be after the roots are made.
+    stampRootStaging :: !(IO (Maybe FilePath)),
     stampRootSource :: !FilePath,
     -- | Whether a stamp gets a times file beside it.
     stampRootsRecordTimes :: !Bool,
@@ -115,8 +121,8 @@ data FileTime = FileTime !Integer !String !Text
 -- the other packages and its aliases, the store root, and the source
 -- directory. The roots are canonical paths, so that a canonical path of a
 -- header gets the correct root.
-newStampRoots :: FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> Bool -> IORef (Map.Map FilePath FileTime) -> IO StampRoots
-newStampRoots package siblings aliases store source recordTimes digests = do
+newStampRoots :: FilePath -> FilePath -> [FilePath] -> FilePath -> IO (Maybe FilePath) -> FilePath -> Bool -> IORef (Map.Map FilePath FileTime) -> IO StampRoots
+newStampRoots package siblings aliases store staging source recordTimes digests = do
   package' <- canonicalizePath package
   siblings' <- canonicalizePath siblings
   aliases' <- mapM canonicalizePath aliases
@@ -128,6 +134,7 @@ newStampRoots package siblings aliases store source recordTimes digests = do
         stampRootSiblings = siblings',
         stampRootSiblingAliases = aliases',
         stampRootStore = store',
+        stampRootStaging = staging,
         stampRootSource = source',
         stampRootsRecordTimes = recordTimes,
         stampRootsDigests = digests
@@ -396,20 +403,22 @@ stampFiles roots = mapM (stampFile roots BasePackage)
 -- other packages. Each path is absolute, and the stamp records it relative
 -- to the most specific root that holds it.
 stampExternalFiles :: StampRoots -> [FilePath] -> IO [FileStamp]
-stampExternalFiles roots paths = forM paths $ \path -> do
-  canonical <- canonicalizePath path
-  let (base, relative) = relativeToRoots roots canonical
-  -- The file is read where it is now. A file in the staging directory gets
-  -- the path that it has in the store after the install, where it is not
-  -- yet.
-  FileTime size _ digest <- fileTime roots canonical
-  pure (FileStamp base relative size digest)
+stampExternalFiles roots paths = do
+  staging <- stampRootStaging roots >>= mapM canonicalizePath
+  forM paths $ \path -> do
+    canonical <- canonicalizePath path
+    let (base, relative) = relativeToRoots roots [(BaseStore, directory) | directory <- maybe [] pure staging] canonical
+    -- The file is read where it is now. A file in the staging directory
+    -- gets the path that it has in the store after the install, where it
+    -- is not yet.
+    FileTime size _ digest <- fileTime roots canonical
+    pure (FileStamp base relative size digest)
 
 -- | The base and the relative path of a canonical absolute path. The
 -- longest root that holds the path wins, so that a build directory inside
 -- the source directory gives paths relative to the build directory.
-relativeToRoots :: StampRoots -> FilePath -> (StampBase, FilePath)
-relativeToRoots roots path =
+relativeToRoots :: StampRoots -> [(StampBase, FilePath)] -> FilePath -> (StampBase, FilePath)
+relativeToRoots roots extra path =
   case sortOn (Down . length . fst) candidates of
     (_, (base, relative)) : _ -> (base, relative)
     [] -> (BaseAbsolute, path)
@@ -418,6 +427,7 @@ relativeToRoots roots path =
     roots' =
       [(base, stampRoot roots base) | base <- [minBound .. maxBound], base /= BaseAbsolute]
         <> [(BaseSiblings, alias) | alias <- stampRootSiblingAliases roots]
+        <> extra
     candidates =
       [ (rootParts, (base, joinPath (drop (length rootParts) parts)))
       | (base, root) <- roots',
