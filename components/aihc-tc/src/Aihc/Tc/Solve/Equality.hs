@@ -21,7 +21,7 @@ import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (replicateM, unless, zipWithM, zipWithM_)
+import Control.Monad (replicateM, unless, zipWithM, zipWithM_, (<=<))
 import Data.Map.Strict qualified as Map
 
 -- | Preserve a proof from the current signature or pattern scope.
@@ -167,10 +167,16 @@ solveRewrittenByGivens givens ct = case ctPred ct of
     -- result contains its source, as @ys ~ (Head ys ': Tail ys)@, applies
     -- again in each round and makes the type larger. Thus only the first
     -- round uses it.
+    --
+    -- A rewrite can also make a family application reducible, and the
+    -- reduced form can then match a given. With the givens @Rep m ~ W rep@
+    -- and @OpC rep ~ MemOp inner@, the wanted @OpC (Rep m) ~ MemOp t0@
+    -- becomes @OpC (W rep)@, which reduces to @OpC rep@ only through the
+    -- family instance. Thus each round reduces the families again.
     let repeatable = filter (\(source, result) -> not (containsType source result)) substitution
-        rewrite = rewriteRounds (length repeatable) repeatable . applyGivenSubst substitution
-        rewrittenLeft = rewrite left'
-        rewrittenRight = rewrite right'
+        rewrite = rewriteRounds (length repeatable) repeatable <=< reduceTypeFamilies . applyGivenSubst substitution
+    rewrittenLeft <- rewrite left'
+    rewrittenRight <- rewrite right'
     if null substitution || (sameType rewrittenLeft left' && sameType rewrittenRight right')
       then solveWithoutGivens ct
       else do
@@ -184,14 +190,14 @@ solveRewrittenByGivens givens ct = case ctPred ct of
           EqError _ -> pure (EqError ct)
   _ -> solveWithoutGivens ct
 
--- | Apply the given rewrites again while they change the type, at most
--- the given number of extra rounds.
-rewriteRounds :: Int -> [(TcType, TcType)] -> TcType -> TcType
-rewriteRounds rounds substitution ty
-  | rounds <= 0 || sameType rewritten ty = rewritten
-  | otherwise = rewriteRounds (rounds - 1) substitution rewritten
-  where
-    rewritten = applyGivenSubst substitution ty
+-- | Apply the given rewrites and reduce the families again while the type
+-- changes, at most the given number of extra rounds.
+rewriteRounds :: Int -> [(TcType, TcType)] -> TcType -> TcM TcType
+rewriteRounds rounds substitution ty = do
+  rewritten <- reduceTypeFamilies (applyGivenSubst substitution ty)
+  if rounds <= 0 || sameType rewritten ty
+    then pure rewritten
+    else rewriteRounds (rounds - 1) substitution rewritten
 
 -- | True when the type is the second type or a part of it.
 containsType :: TcType -> TcType -> Bool
