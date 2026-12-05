@@ -852,6 +852,12 @@ AihcValue *aihc_stack_grow(AihcCapability *capability, uint8_t *stack_next,
    frame of the running stack. */
 AihcValue *aihc_top_live_frame(AihcCapability *capability, uint64_t count,
                                const AihcSlot *roots);
+/* The highest live frame among roots when it is in the chunk of the stack
+   pointer, or null. A safe call that saves the context of its thread needs
+   this frame: the thread can then continue from it at the same stack
+   pointer. */
+AihcValue *aihc_safe_call_top_frame(AihcCapability *capability, uint64_t count,
+                                    const AihcSlot *roots);
 /* Store zero to the heap limit again when the capability has an interrupt
    to take. Each writer of the heap limit calls it after the write. */
 void aihc_heap_limit_rearm(AihcCapability *capability);
@@ -1020,6 +1026,15 @@ void aihc_host_wake(AihcCapability *capability);
 /* The entry of a worker: it runs the threads of its capability and does
    not return. */
 _Noreturn void aihc_worker_run(AihcCapability *capability);
+/* The entry of a worker that runs a capability while a safe call of
+   another OS thread holds the thread of that call. It does not return. */
+_Noreturn void aihc_handover_worker_run(AihcCapability *capability);
+/* Start an OS thread that calls aihc_handover_worker_run. The result is
+   zero when the host has no threads. */
+int aihc_host_handover_worker_start(AihcCapability *capability);
+/* Make the wake-up descriptors of the capabilities, when they do not exist
+   yet. The result is zero when the host has no threads. */
+int aihc_host_wake_prepare(AihcMachine *machine);
 /* The locks of a machine with workers. Without workers they do nothing.
    The heap lock guards the shared allocators and the gen2 marking, and its
    holder can take it again. The object lock guards the MVars, the

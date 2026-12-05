@@ -71,6 +71,7 @@ import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
 import System.Info qualified
 import System.Process (readProcess, readProcessWithExitCode)
+import System.Timeout (timeout)
 import Test.Aihc.SeedStore
   ( Sandbox (..),
     SeedStore,
@@ -123,6 +124,7 @@ tests =
                 testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
                 testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                 testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
+                testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                 testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices coreStore),
                 testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule coreStore),
                 testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow coreStore),
@@ -1856,6 +1858,61 @@ test_buildRuntimeOptions getStore = do
       assertEqual "capabilities exit status" ExitSuccess status
       assertEqual "capabilities stdout" expected stdout
       assertEqual "capabilities stderr" "" stderr
+
+-- A safe foreign call releases the capability, so the other threads run
+-- during the call, as in GHC. The main thread of the fixture reads a pipe in
+-- a safe call, and only a forked thread writes to the pipe. With one
+-- capability, the program hangs when the call keeps the capability, so a
+-- time limit stops it. The program must also complete with two
+-- capabilities.
+test_buildSafeCallHandover :: IO SeedStore -> Assertion
+test_buildSafeCallHandover getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/safe-call-handover"
+  withSandbox getStore "aihc-build-safe-call-handover" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildProfileTime = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "safe-call-handover"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N2", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual "safe-call-handover exit status" ExitSuccess status
+          assertEqual "safe-call-handover stdout" "(1,42)\n" stdout
+          assertEqual "safe-call-handover stderr" "" stderr
 
 -- A package with @cxx-sources@ compiles them as C++ with its
 -- @cxx-options@, records in its manifest that its objects need the C++
