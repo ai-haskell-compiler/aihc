@@ -918,6 +918,9 @@ void aihc_gc_apply_limit(AihcCapability *capability);
 /* The zero-terminated path of the statistics file, or null when the
    environment names none. */
 const char *aihc_rts_stats_path(void);
+/* One when the -T option asks for the statistics that GHC.Stats gives.
+   GHC.Stats.getRTSStatsEnabled calls it. */
+uint64_t aihc_rts_statistics_enabled(void);
 /* Stops the time profiler and writes its samples. A program built with
    --profile-time sets it, and the statistics report calls it once. */
 extern void (*aihc_time_profile_finish)(void);
