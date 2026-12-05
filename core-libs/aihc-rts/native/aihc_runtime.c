@@ -1072,9 +1072,19 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
   capability->callback_frames = frame;
   /* The callback runs on the stack of the thread that made the foreign call.
      Its stop frame goes above the frames of that thread. When the callback
-     enters the stop frame, the stack pointer is back where it was. */
-  frame->continuation = aihc_stack_push(capability, 1, NULL);
+     enters the stop frame, the stack pointer is back where it was. A
+     collector walks the frames of a chunk through their parents, and it
+     records that it scanned every frame below the first frame of the walk.
+     Thus the field of the stop frame is the top frame of the foreign call,
+     the parent of the stop frame. Without it, a collection in the callback
+     does not scan the frames of the caller. */
+  AihcValue *parent =
+      foreign == NULL
+          ? NULL
+          : aihc_top_live_frame(capability, foreign->count, foreign->roots);
+  frame->continuation = aihc_stack_push(capability, 2, &parent);
   frame->continuation->header = (AihcSlot)(uintptr_t)stop_info;
+  frame->continuation->fields[0] = (AihcSlot)(uintptr_t)parent;
   aihc_stack_enter_chunk(capability, frame->continuation);
 }
 
@@ -5250,3 +5260,37 @@ int64_t aihc_capability_count(void) {
 }
 
 int64_t aihc_processor_count(void) { return aihc_host_processor_count(); }
+
+/* A collection on another capability can change a counter while this reads
+   it, so each read is atomic. The allocated bytes are the bytes that each
+   capability counted at its last collection or statistics report. */
+uint64_t aihc_rts_statistic(int64_t index) {
+  AihcMachine *machine = &aihc_machine;
+  switch ((AihcStatistic)index) {
+  case AIHC_STATISTIC_GC_COUNT:
+    return __atomic_load_n(&machine->gc_count, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_MAJOR_GC_COUNT:
+    return __atomic_load_n(&machine->gc_full_count, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_ALLOCATED_BYTES: {
+    uint64_t total = 0;
+    uint64_t count =
+        __atomic_load_n(&machine->capability_count, __ATOMIC_ACQUIRE);
+    for (uint64_t each = 0; each < count; ++each) {
+      total += __atomic_load_n(
+          &machine->capabilities[each]->heap_allocated_bytes, __ATOMIC_RELAXED);
+    }
+    return total;
+  }
+  case AIHC_STATISTIC_MAX_LIVE_BYTES:
+    return __atomic_load_n(&machine->heap_max_live_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_PEAK_HEAP_BYTES:
+    return __atomic_load_n(&machine->heap_peak_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_GC_TIME_NS:
+    return __atomic_load_n(&machine->gc_time_ns, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_LIVE_BYTES:
+    return __atomic_load_n(&machine->heap_live_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_LAST_GENERATION:
+    return __atomic_load_n(&machine->gc_last_generation, __ATOMIC_RELAXED);
+  }
+  return 0;
+}

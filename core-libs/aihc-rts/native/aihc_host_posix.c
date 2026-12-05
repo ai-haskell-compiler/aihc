@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -421,10 +422,9 @@ int64_t aihc_io_descriptor_mode(int64_t descriptor) {
   }
 }
 
-/* The handle borrows the descriptor rather than opening one, so nothing here
-   changes the descriptor's flags; a read or a write sets O_NONBLOCK on it the
-   same way it does for a descriptor the runtime opened. Closing the handle
-   closes the descriptor, which is what a Handle over it promises. */
+/* The handle borrows the descriptor and does not open one. The runtime
+   never changes the flags of the descriptor. See aihc_posix_prepare. A close
+   of the handle closes the descriptor, as a Handle over it promises. */
 void *aihc_io_adopt(AihcCapability *capability, int64_t descriptor,
                     int64_t mode) {
   AihcIoHandle *handle = aihc_io_handle_new(capability);
@@ -534,24 +534,75 @@ static int64_t aihc_posix_open(AihcIoRequest *request) {
   return 0;
 }
 
-/* A descriptor that the runtime did not open can lose O_NONBLOCK, because
-   another process can share it. Thus each request on it reads its flags
-   again. A descriptor that the runtime opened keeps the flag. */
+/* The runtime does not change the flags of a descriptor that it did not
+   open, for example stdin, stdout, stderr, or a pipe from fdToHandle. The
+   O_NONBLOCK flag belongs to the open file description, and other processes
+   can share the description. A pager that shares the terminal with stdin
+   then gets EAGAIN and stops. GHC also keeps these descriptors in blocking
+   mode. aihc_posix_borrowed_ready examines such a descriptor before each
+   transfer. */
 static int aihc_posix_prepare(AihcIoRequest *request) {
-  if (request->kind == AIHC_IO_OPEN || request->kind == AIHC_IO_TIMER ||
-      request->kind == AIHC_IO_WAIT || request->handle->nonblocking) {
-    return 0;
-  }
+  (void)request;
+  return 0;
+}
+
+/* Find out if a read or a write of a descriptor that the runtime did not
+   open can start without a block. The result is 0 when the descriptor is
+   not ready, and 1 when the transfer can start. The result is -1 when an
+   error occurs, and then *result holds the error.
+
+   A descriptor that is already in non-blocking mode needs no check: the
+   transfer gives EAGAIN. A regular file or a block device does not block.
+   For other descriptors, the function uses poll with a time of zero. After
+   POLLIN, a read gives the available bytes and does not block. After
+   POLLOUT, a pipe or a socket has space for at least PIPE_BUF bytes. Thus
+   the function limits a write to PIPE_BUF bytes, and the write does not
+   block. The caller writes the remaining bytes in a subsequent request.
+   Another process can read the same bytes between poll and the read. Then
+   the read blocks until more input comes, as the read of GHC does on its
+   safe-call thread. */
+static int aihc_posix_borrowed_ready(AihcIoRequest *request, size_t *length,
+                                     int64_t *result) {
   int descriptor = aihc_posix_descriptor(request->handle);
   int flags = fcntl(descriptor, F_GETFL);
   if (flags == -1) {
-    return errno;
+    *result = aihc_io_error(errno);
+    return -1;
   }
-  if ((flags & O_NONBLOCK) == 0 &&
-      fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == -1) {
-    return errno;
+  if ((flags & O_NONBLOCK) != 0) {
+    return 1;
   }
-  return 0;
+  struct stat status;
+  if (fstat(descriptor, &status) == -1) {
+    *result = aihc_io_error(errno);
+    return -1;
+  }
+  if (S_ISREG(status.st_mode) || S_ISBLK(status.st_mode)) {
+    return 1;
+  }
+  struct pollfd entry = {
+      .fd = descriptor,
+      .events = request->kind == AIHC_IO_READ ? POLLIN : POLLOUT,
+      .revents = 0,
+  };
+  int ready;
+  do {
+    ready = poll(&entry, 1, 0);
+  } while (ready == -1 && errno == EINTR);
+  if (ready == -1) {
+    *result = aihc_io_error(errno);
+    return -1;
+  }
+  if (ready == 0) {
+    return 0;
+  }
+  /* An error or a hang-up makes the descriptor ready. The transfer then
+     reports the condition. macOS gives POLLNVAL for some open devices, for
+     example /dev/null. */
+  if (request->kind == AIHC_IO_WRITE && *length > PIPE_BUF) {
+    *length = PIPE_BUF;
+  }
+  return 1;
 }
 
 /* Examine the descriptor of a wait request without a block. The request
@@ -614,15 +665,21 @@ static int aihc_posix_try_request(AihcIoRequest *request, int64_t *result) {
   if (request->kind == AIHC_IO_WAIT) {
     return aihc_posix_try_wait(request, result);
   }
+  size_t length = request->length;
+  if (!request->handle->nonblocking) {
+    int ready = aihc_posix_borrowed_ready(request, &length, result);
+    if (ready <= 0) {
+      return ready != 0;
+    }
+  }
   for (;;) {
     ssize_t transferred;
     uint8_t *bytes = request->buffer + request->offset;
     if (request->kind == AIHC_IO_READ) {
-      transferred =
-          read(aihc_posix_descriptor(request->handle), bytes, request->length);
+      transferred = read(aihc_posix_descriptor(request->handle), bytes, length);
     } else {
       transferred =
-          write(aihc_posix_descriptor(request->handle), bytes, request->length);
+          write(aihc_posix_descriptor(request->handle), bytes, length);
     }
     if (transferred >= 0) {
       *result = (int64_t)transferred;

@@ -29,7 +29,7 @@ jobs:
       # shared R2 cache is cleared weekly, so a run there would rebuild the
       # compiler and the apple-arm64 toolchain every time.
       - name: Install Nix
-        uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+        uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: |
             keep-env-derivations = true

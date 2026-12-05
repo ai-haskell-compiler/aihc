@@ -109,7 +109,7 @@ where
 import Aihc.Fc.Demand (Demand (..), Signature (..), Signatures, buildProduct, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignatures)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (castedSpine, collectSpine, exprValueNames, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
+import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
@@ -1302,7 +1302,9 @@ joinWith walk returnedRep returnedType joins (Bind binder rhs) = do
   ty <- retypeResult (length parameters) rep returnedType (binderType binder)
   pure (Bind binder {binderType = ty} . (\body -> foldr ExLam body parameters) <$> walk joinBody)
 
--- | The number of occurrences of a name in an expression.
+-- | The number of occurrences of a name in an expression. An occurrence
+-- of a coercion variable in a coercion counts too, so that a parameter
+-- that only a coercion uses is not absent.
 nameOccurrences :: Name -> Expr -> Int
 nameOccurrences name = go
   where
@@ -1318,9 +1320,10 @@ nameOccurrences name = go
         ExRec binds inner -> sum (map (go . bindRhs) binds) + go inner
         ExCase scrutinee _ alternatives -> go scrutinee + sum (fmap (go . altRhs) alternatives)
         ExAbsurd scrutinee _ -> go scrutinee
-        ExCast inner _ -> go inner
-        ExCoercion {} -> 0
+        ExCast inner coercion -> go inner + inCoercion coercion
+        ExCoercion coercion -> inCoercion coercion
         ExForeignCall _ _ arguments -> sum (map go arguments)
+    inCoercion coercion = length (filter (== name) (coercionVariables coercion))
 
 -- | A function type with the result after a number of arrows replaced,
 -- and the result representation of the last of those arrows.
