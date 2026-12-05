@@ -157,6 +157,7 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
                           instanceDeclContext = surfaceContext,
                           instanceDeclHead = surfaceHead,
                           instanceDeclItems = generated,
+                          instanceDeclNoMethodError = Nothing,
                           instanceDeclTc = Nothing,
                           instanceDeclDerived =
                             Just

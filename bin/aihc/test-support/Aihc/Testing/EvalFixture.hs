@@ -404,7 +404,7 @@ primPackage = Package "aihc-prim" primPackageId
 
 evalBuiltinScope :: PreparedUnit -> Builtins
 evalBuiltinScope =
-  preparedBuiltins unnamedPackage ["Control.Monad", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types"]
+  preparedBuiltins unnamedPackage ["Control.Monad", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types", "Control.Exception.Base"]
 
 parseInputs :: EvalCase -> Either String ([Module], Expr)
 parseInputs tc = do

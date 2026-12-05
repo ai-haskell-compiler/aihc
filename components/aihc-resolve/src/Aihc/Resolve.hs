@@ -998,6 +998,7 @@ resolveInstanceDecl instanceDecl = do
       head' <- resolveType (instanceDeclHead instanceDecl)
       items' <- mapM (resolveInstanceDeclItem (instanceHeadClass head')) (instanceDeclItems instanceDecl)
       pure (context', head', items')
+  noMethodError <- noMethodBindingErrorName
   pure
     R.InstanceDecl
       { R.instanceDeclPragmas = instanceDeclPragmas instanceDecl,
@@ -1005,8 +1006,24 @@ resolveInstanceDecl instanceDecl = do
         R.instanceDeclForall = forallBinders',
         R.instanceDeclContext = context',
         R.instanceDeclHead = head',
-        R.instanceDeclItems = items'
+        R.instanceDeclItems = items',
+        R.instanceDeclNoMethodError = noMethodError
       }
+
+-- | The function that a missing instance method calls, as GHC does. Only
+-- the built-in scope gives it. A module that cannot see it, such as a low
+-- module of the base package, gets no name and no error here. The type
+-- checker reports an error only if an instance needs the function.
+noMethodBindingErrorName :: ResolveM (Maybe R.Name)
+noMethodBindingErrorName = do
+  info <- currentModuleInfo
+  case lookupTerm name (moduleInfoBuiltinScope info) of
+    found@(Found _) -> do
+      at <- exprMatchSpan
+      Just . matchName at NameVarId name <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm found
+    NotFound _ -> pure Nothing
+  where
+    name = "noMethodBindingError"
 
 -- | The class of a resolved instance head, with the name as written.
 instanceHeadClass :: R.Type -> Maybe (Text, Entity)

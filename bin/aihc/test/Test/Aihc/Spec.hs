@@ -1716,7 +1716,7 @@ test_buildReproducible getStore = do
         "app/cpp.h",
         "CallStack (from HasCallStack):",
         "  location, called at app/cpp.h:5:18 in exe:Cpp",
-        "Pattern match failure in do expression at app/Main.hs:29:3-29"
+        "Pattern match failure in do expression at app/Main.hs:29:3-28"
       ]
       (lines stdout)
     assertEqual "object files" (map fst firstObjects) (map fst secondObjects)

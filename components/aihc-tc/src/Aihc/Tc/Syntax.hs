@@ -1509,6 +1509,9 @@ data InstanceDecl = InstanceDecl
     instanceDeclContext :: [Type],
     instanceDeclHead :: Type,
     instanceDeclItems :: [InstanceDeclItem],
+    -- | The @noMethodBindingError@ function that the resolver found in the
+    -- built-in scope, if it found it.
+    instanceDeclNoMethodError :: Maybe Name,
     -- | The checked facts of the instance. The type checker sets them.
     instanceDeclTc :: Maybe TcInstanceAnnotation,
     -- | The origin of an instance that @deriving@ generated. An instance of
