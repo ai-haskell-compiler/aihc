@@ -24,6 +24,15 @@
 
    See "Eventlog" in docs/native-runtime-objects.md. */
 
+/* clock_gettime, CLOCK_REALTIME, and getppid need a POSIX feature level
+   under -std=c11 on glibc. The name is reserved by design: it is the macro
+   the standard defines for this purpose. Darwin then hides its native set
+   unless _DARWIN_C_SOURCE asks for it. */
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+#define _POSIX_C_SOURCE 200809L
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+#define _DARWIN_C_SOURCE
+
 #include "aihc_runtime.h"
 #include "aihc_runtime_internal.h"
 
@@ -421,13 +430,12 @@ static char *aihc_eventlog_default_path(void) {
       }
     }
   }
-  size_t length = strlen(name);
-  char *path = malloc(length + sizeof(".eventlog"));
+  size_t size_bytes = strlen(name) + sizeof(".eventlog");
+  char *path = malloc(size_bytes);
   if (path == NULL) {
     aihc_fail("out of memory");
   }
-  memcpy(path, name, length);
-  memcpy(path + length, ".eventlog", sizeof(".eventlog"));
+  (void)snprintf(path, size_bytes, "%s.eventlog", name);
   free(arguments);
   return path;
 }
