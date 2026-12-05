@@ -18,7 +18,7 @@ where
 import Data.Typeable.Internal (Typeable, cast)
 import GHC.Classes (Ord (..))
 import GHC.Internal.Base (Bool (..), Maybe (..), String, otherwise, (++))
-import GHC.Internal.Exception.Context (ExceptionAnnotation (..), ExceptionContext, addExceptionAnnotation)
+import GHC.Internal.Exception.Context (ExceptionAnnotation (..), ExceptionContext, addExceptionAnnotation, emptyExceptionContext)
 import GHC.Prim.Show (Show (..))
 
 class (Typeable e, Show e) => Exception e where
@@ -31,8 +31,9 @@ class (Typeable e, Show e) => Exception e where
   displayException :: e -> String
   displayException = show
 
-  -- | Whether a backtrace is useful for this exception. aihc does not
-  -- collect backtraces, so only the value of this method is available.
+  -- | Whether 'GHC.IO.throwIO' and 'GHC.Exception.throw' add a backtrace
+  -- to the context of this exception. As in GHC 9.12, aihc collects only
+  -- the 'GHC.Stack.HasCallStack' backtrace.
   backtraceDesired :: e -> Bool
   backtraceDesired _ = True
 
@@ -70,11 +71,11 @@ instance (Exception e) => Exception (ExceptionWithContext e) where
       Just value -> Just (ExceptionWithContext (someExceptionContext exception) value)
       Nothing -> Nothing
   displayException (ExceptionWithContext _ exception) = displayException exception
+  backtraceDesired (ExceptionWithContext _ exception) = backtraceDesired exception
 
 -- | An exception that does not want a backtrace when it is thrown. GHC
--- uses it to throw an exception again without a new backtrace. This
--- runtime collects no backtraces, so the wrapper only gives the exception
--- to its handlers.
+-- uses it to throw an exception again without a new backtrace. See
+-- 'Control.Exception.rethrowIO'.
 newtype NoBacktrace e = NoBacktrace e
 
 instance (Show e) => Show (NoBacktrace e) where
@@ -90,6 +91,7 @@ instance (Exception e) => Exception (NoBacktrace e) where
     case fromException exception of
       Just value -> Just (NoBacktrace value)
       Nothing -> Nothing
+  backtraceDesired _ = False
 
 -- | An annotation that gives the exception that was in handling when a
 -- handler raised a different exception.
@@ -102,14 +104,47 @@ instance Show WhileHandling where
     where
       body rest = "WhileHandling " ++ showsPrec 11 exception rest
 
+-- | As in GHC 9.12, each line after the first gets a @  |@ prefix, and
+-- each line ends with a newline.
 instance ExceptionAnnotation WhileHandling where
   displayExceptionAnnotation (WhileHandling exception) =
-    "While handling " ++ displayException exception
+    "While handling " ++ case splitLines (displayException exception) of
+      [] -> ""
+      first : rest -> joinLines (first : prefixLines rest)
+    where
+      prefixLines [] = []
+      prefixLines (line : lines') = prefixLine line : prefixLines lines'
+      prefixLine [] = "  |"
+      prefixLine line = "  | " ++ line
+
+-- | 'Data.OldList.lines'. That module sits above this one.
+splitLines :: String -> [String]
+splitLines [] = []
+splitLines text =
+  case breakLine text of
+    (line, rest) -> line : rest
+  where
+    breakLine [] = ([], [])
+    breakLine ('\n' : rest) = ([], splitLines rest)
+    breakLine (character : rest) =
+      case breakLine rest of
+        (line, lines') -> (character : line, lines')
+
+-- | 'Data.OldList.unlines'. That module sits above this one.
+joinLines :: [String] -> String
+joinLines [] = []
+joinLines (line : lines') = line ++ ('\n' : joinLines lines')
 
 instance Show SomeException where
   showsPrec precedence (SomeException exception) = showsPrec precedence exception
 
+-- | As in GHC 9.12, 'toException' removes the context. Thus 'throwIO' on a
+-- caught 'SomeException' gives one new backtrace and not two. To keep the
+-- context, use 'Control.Exception.rethrowIO'.
 instance Exception SomeException where
-  toException exception = exception
+  toException (SomeException exception) =
+    let ?exceptionContext = emptyExceptionContext
+     in SomeException exception
   fromException = Just
   displayException (SomeException exception) = displayException exception
+  backtraceDesired (SomeException exception) = backtraceDesired exception

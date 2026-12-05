@@ -1,3 +1,4 @@
+{-# LANGUAGE ImplicitParams #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ViewPatterns #-}
@@ -29,18 +30,33 @@ import GHC.Exception.Type
     ratioZeroDenomException,
     underflowException,
   )
-import GHC.Internal.Base (String, (++))
+import GHC.Internal.Base (String, otherwise, (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Internal.Exception.Context (ExceptionAnnotation (..))
+import GHC.Internal.Exception.Backtrace (Backtraces (..), withBacktrace)
 import GHC.Internal.Exception.Type (addExceptionContext)
 import GHC.Internal.Stack (prettyCallStackLines)
 import GHC.Prim (raise#)
 import GHC.Prim.Show (Show (..), ShowS)
-import GHC.Stack.Types (CallStack)
+import GHC.Stack.Types (CallStack, HasCallStack, freezeCallStack)
 import GHC.Types (List (..), Ordering (..))
 
-throw :: (Exception e) => e -> a
-throw exception = raise# (toException exception)
+-- | Raise an exception in pure code. As in GHC 9.12, the exception gets
+-- the call stack in its context when 'backtraceDesired' is 'True'.
+throw :: (HasCallStack, Exception e) => e -> a
+throw exception = raise# (toExceptionWithBacktrace exception)
+
+-- | GHC 9.12 gives 'throw' a call stack that is not frozen. Thus, the
+-- backtrace of 'throw' also shows the calls of these two functions. aihc
+-- has the same two functions, so that the backtrace has the same frames.
+-- In GHC, the two functions are in @IO@. Here they are pure, because the
+-- call stack is the only backtrace that aihc collects.
+toExceptionWithBacktrace :: (HasCallStack, Exception e) => e -> SomeException
+toExceptionWithBacktrace exception
+  | backtraceDesired exception = addExceptionContext collectExceptionAnnotation (toException exception)
+  | otherwise = toException exception
+
+collectExceptionAnnotation :: (HasCallStack) => Backtraces
+collectExceptionAnnotation = Backtraces ?callStack
 
 -- | The exception that 'GHC.Err.error' raises, as in GHC 9.12. The call
 -- stack of the call site is not part of the value. 'error' puts it into the
@@ -89,20 +105,6 @@ instance Show ErrorCall where
 
 instance Exception ErrorCall
 
--- | The call stack of an 'GHC.Err.error' call, in the exception context.
-newtype ErrorCallStack = ErrorCallStack CallStack
-
-instance ExceptionAnnotation ErrorCallStack where
-  displayExceptionAnnotation (ErrorCallStack stack) =
-    case prettyCallStackLines stack of
-      _ : frames -> unlinesWithoutLast ("HasCallStack backtrace:" : frames)
-      [] -> "HasCallStack backtrace:"
-
-unlinesWithoutLast :: [String] -> String
-unlinesWithoutLast [] = []
-unlinesWithoutLast [line] = line
-unlinesWithoutLast (line : rest) = line ++ ('\n' : unlinesWithoutLast rest)
-
 -- | The exception of an 'GHC.Err.errorWithoutStackTrace' call.
 errorCallException :: String -> SomeException
 errorCallException message = toException (ErrorCall message)
@@ -111,7 +113,7 @@ errorCallException message = toException (ErrorCall message)
 -- is in the exception context.
 errorCallWithCallStackException :: String -> CallStack -> SomeException
 errorCallWithCallStackException message stack =
-  addExceptionContext (ErrorCallStack stack) (toException (ErrorCall message))
+  withBacktrace (freezeCallStack stack) (ErrorCall message)
 
 -- | 'GHC.Show.showString'. That module sits above this one, because it uses
 -- 'GHC.Err.error'.

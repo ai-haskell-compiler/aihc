@@ -42,7 +42,9 @@ where
 import GHC.Exception.Type (Exception (..), SomeException (..))
 import GHC.IO.Unsafe (unsafeDupableInterleaveIO, unsafeDupablePerformIO, unsafeInterleaveIO, unsafePerformIO)
 import GHC.Internal.Base (Maybe (..), Monad (..), String, id)
-import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, raiseIO#, seq, unmaskAsyncExceptions#, unsafeCoerce#)
+import GHC.Internal.Exception.Type (ExceptionWithContext, WhileHandling (..))
+import GHC.Internal.IO.Throw (annotateIO, catchException, catchNoPropagate, rethrowIO, throwIO)
+import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, seq, unmaskAsyncExceptions#, unsafeCoerce#)
 import GHC.Prim.IO
 
 type FilePath = String
@@ -75,21 +77,6 @@ unsafeSTToIO (ST action) =
 noDuplicate :: IO ()
 noDuplicate = IO (\state -> (# noDuplicate# state, () #))
 
--- | Raise an exception in the @IO@ thread. 'raiseIO#' takes the state
--- token, so each effect before the raise stays before it.
-throwIO :: (Exception e) => e -> IO a
-throwIO exception = IO (raiseIO# (toException exception))
-
--- | Catch the exceptions of one type. Other exceptions continue upward.
-catchException :: (Exception e) => IO a -> (e -> IO a) -> IO a
-catchException (IO action) handler =
-  IO (catch# action handler')
-  where
-    handler' exception =
-      case fromException exception of
-        Just selected -> unIO (handler selected)
-        Nothing -> raiseIO# exception
-
 catch :: (Exception e) => IO a -> (e -> IO a) -> IO a
 catch = catchException
 
@@ -98,7 +85,7 @@ catchAny :: IO a -> (forall e. (Exception e) => e -> IO a) -> IO a
 catchAny (IO action) handler =
   IO (catch# action handler')
   where
-    handler' (SomeException exception) = unIO (handler exception)
+    handler' caught@(SomeException exception) = unIO (annotateIO (WhileHandling caught) (handler exception))
 
 block :: IO a -> IO a
 block (IO action) = IO (maskAsyncExceptions# action)
@@ -160,7 +147,7 @@ interruptible act = do
 -- | Run the second action when the first action raises an exception.
 onException :: IO a -> IO b -> IO a
 onException action cleanup =
-  catchException action (\exception -> cleanup >> throwIO (exception :: SomeException))
+  catchNoPropagate action (\exception -> cleanup >> rethrowIO (exception :: ExceptionWithContext SomeException))
 
 -- | Acquire a resource, use it, and release it. An asynchronous exception
 -- cannot come between the acquisition and the use, or between the use and

@@ -18,26 +18,11 @@ module Control.Exception
 where
 
 import Control.Exception.Base hiding (FixIOException (..))
-import GHC.IO (catchException)
 import GHC.Internal.Base (Applicative (..), Functor (..), (.))
-import GHC.Internal.Exception.Context (ExceptionAnnotation)
 import GHC.Internal.Exception.Type (ExceptionWithContext (..), NoBacktrace (..), WhileHandling (..), addExceptionContext, someExceptionContext)
+import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)
 import GHC.Prim.IO (IO)
-import Prelude (Either (..), foldr, maybe)
-
--- | Preserve the supplied context. This runtime does not add backtraces.
-rethrowIO :: (Exception e) => ExceptionWithContext e -> IO a
-rethrowIO = throwIO
-
--- | Run the action. If it raises an exception, add the annotation to the
--- context of the exception and raise the exception again.
-annotateIO :: (ExceptionAnnotation e) => e -> IO a -> IO a
-annotateIO annotation action =
-  catchException action (\exception -> throwIO (addExceptionContext annotation exception))
-
--- | Supply the context without an annotation for the active handler.
-catchNoPropagate :: (Exception e) => IO a -> (ExceptionWithContext e -> IO a) -> IO a
-catchNoPropagate = catchException
+import Prelude (Either (..), Maybe (..), foldr)
 
 -- | Run the action. If it raises an exception, give the exception with its
 -- context.
@@ -58,9 +43,15 @@ instance Functor Handler where
 -- accepts the type of that exception. If no handler accepts it, raise the
 -- exception again.
 catches :: IO a -> [Handler a] -> IO a
-catches action handlers = action `catch` catchesHandler handlers
+catches action handlers = action `catchNoPropagate` catchesHandler handlers
 
-catchesHandler :: [Handler a] -> SomeException -> IO a
-catchesHandler handlers exception = foldr tryHandler (throwIO exception) handlers
+-- | As in GHC 9.12, an exception that no handler accepts continues upward
+-- with its context, and an exception that a handler raises gets the caught
+-- exception in a 'WhileHandling' annotation.
+catchesHandler :: [Handler a] -> ExceptionWithContext SomeException -> IO a
+catchesHandler handlers caught@(ExceptionWithContext _ exception) = foldr tryHandler (rethrowIO caught) handlers
   where
-    tryHandler (Handler handler) rest = maybe rest handler (fromException exception)
+    tryHandler (Handler handler) rest =
+      case fromException exception of
+        Just selected -> annotateIO (WhileHandling (toException caught)) (handler selected)
+        Nothing -> rest

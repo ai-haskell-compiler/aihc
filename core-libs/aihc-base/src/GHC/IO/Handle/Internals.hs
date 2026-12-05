@@ -51,7 +51,7 @@ import Data.Bool (Bool (..), not, (||))
 import Data.Maybe (Maybe (..), isJust)
 import Data.Typeable.Internal (Typeable)
 import GHC.Exception.Type (SomeException)
-import GHC.IO (FilePath, IO, catchException, onException, throwIO)
+import GHC.IO (FilePath, IO, catchException, onException)
 import GHC.IO.Buffer
   ( Buffer (..),
     BufferState (..),
@@ -71,6 +71,8 @@ import GHC.IORef (IORef, newIORef, readIORef, writeIORef)
 import GHC.Int (Int)
 import GHC.Internal.Base (Monad (..), String, ($), (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Exception.Type (ExceptionWithContext (..))
+import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)
 import GHC.Internal.IO.Handle.Read (fillIfEmpty, readUtf8Char)
 import GHC.Internal.IO.Types hiding (flushWriteBuffer)
 import GHC.Internal.IO.Types qualified as Buffered (emptyWriteBuffer, flushWriteBuffer, newBuffer)
@@ -95,7 +97,7 @@ withHandle' :: String -> Handle -> MVar Handle__ -> (Handle__ -> IO (Handle__, a
 withHandle' function handle state action = do
   old <- takeMVar state
   (new, result) <-
-    catchException
+    catchNoPropagate
       (action old `onException` putMVar state old)
       (rethrowAugmented function handle)
   checkHandleInvariants new
@@ -124,8 +126,11 @@ withHandle__' function handle state action =
     new <- action handle_
     return (new, ())
 
-rethrowAugmented :: String -> Handle -> IOException -> IO a
-rethrowAugmented function handle exception = throwIO (augmentIOError exception function handle)
+-- | As in GHC 9.12, the error keeps its context, and it gets no new
+-- backtrace.
+rethrowAugmented :: String -> Handle -> ExceptionWithContext IOException -> IO a
+rethrowAugmented function handle (ExceptionWithContext context exception) =
+  rethrowIO (ExceptionWithContext context (augmentIOError exception function handle))
 
 -- | Put the handle and the operation name into an IO error.
 augmentIOError :: IOException -> String -> Handle -> IOException
