@@ -241,7 +241,7 @@ block optimization work now.
 | Priority | GHC feature | What it shows | AIHC now | Port |
 | --- | --- | --- | --- | --- |
 | 1 | Cost-centre profile with late cost centres (`-fprof-late`, `+RTS -p`) | Time and allocation per top-level function, with inherited costs and callers | `--profile-time` has no caller tree and is too slow at -N12 | Late cost centres on top-level functions, an inherited-cost tree, counters per capability |
-| 1 | Ticky-ticky counters (`-ticky`) | Entries and allocation per closure, unknown calls, thunk updates | `--profile-allocations` counts per constructor only. The count per site is a local patch. | Allocation per site, entries per function, unknown and over-saturated calls |
+| 1 | Ticky-ticky counters (`-ticky`) | Entries and allocation per closure, unknown calls, thunk updates | `--profile-allocations` counts per constructor only. The count per site is a local patch. | Allocation per site, entries per function, unknown and over-saturated calls. Design: `docs/design/ticky-counters.md` |
 | Done | Eventlog (`+RTS -l`) and `traceMarker` | GC events, capability activity, and user markers on a time line | `+RTS -l` writes a GHC eventlog with GC, thread, and user events | Phase markers in the compiler |
 | 2 | Heap profile by type and by info table (`-hT`, `-hi`) | Live heap over time, by closure type or by source location | No | A heap census at each major GC, by info table |
 | 2 | Info table provenance (IPE) | The source location of each info table | No. Private names are removed in the object. | A table from info table to source location. It also names the functions in `sample` output. |

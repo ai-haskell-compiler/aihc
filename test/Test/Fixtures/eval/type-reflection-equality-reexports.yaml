@@ -1,0 +1,20 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE ExplicitNamespaces, GADTs, TypeApplications, TypeOperators #-}
+    module Test where
+
+    import Type.Reflection (SomeTypeRep (..), someTypeRepTyCon, typeRep, type (:~:) (Refl), eqTypeRep, (:~~:) (HRefl))
+
+    same :: Int :~: Int
+    same = Refl
+
+    check :: Bool
+    check = case (same, eqTypeRep (typeRep @Int) (typeRep @Int)) of
+      (Refl, Just HRefl) -> show (someTypeRepTyCon (SomeTypeRep (typeRep @Bool))) == "Bool"
+      _ -> False
+expression: 'check'
+output: |
+  True
+status: pass
+reason: GHC's Type.Reflection exports (:~:)(Refl) from Data.Type.Equality and exports someTypeRepTyCon.
