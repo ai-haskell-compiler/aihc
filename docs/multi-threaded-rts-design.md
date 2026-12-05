@@ -136,6 +136,9 @@ This first version does not keep a watcher list on each `TVar`: each commit with
 The abort of a valid transaction records the commit count in the thread, so a commit between the abort and the wait ends the wait at once.
 The count is not a field of the capability: a context switch can run another thread between the abort and the wait, and an abort of that thread must not change the count.
 When the only work of the machine is waits without a timer, each waiting transaction raises `BlockedIndefinitelyOnSTM`.
+At a deadlock, each thread that waits for an MVar raises `BlockedIndefinitelyOnMVar`.
+`GHC.TopHandler.runMainIO` gives the exception value to the runtime, and the value is a root of the capability that gets it.
+The deadlock test sets a flag and wakes that capability, and its scheduler raises the exception, because a promotion of the value can collect.
 With one capability, a transaction that retries also waits until the next commit or the earliest STM timer.
 Another thread of the capability can make that commit while the transaction waits.
 With one capability and no STM timer, a transaction that retries lets the other threads run when they have work.
@@ -595,7 +598,9 @@ deadlock when four conditions hold. Every capability is idle. No IO request
 is pending. No timer is active. No thread is in a `safe` foreign call. The count of threads
 in `safe` foreign calls is an atomic counter of the machine. A thread in a
 foreign call can return and run, so it is not blocked. When the test finds
-a deadlock, the runtime reports it, as the current RTS does.
+a deadlock, each thread that waits for an MVar raises
+`BlockedIndefinitelyOnMVar`. When no thread waits for an MVar, the runtime
+reports the deadlock and stops.
 
 ### Workers
 
@@ -2123,7 +2128,7 @@ capability.
 | Bound threads | `forkOS`, bound main thread. | Later. |
 | Sparks | Spark pool deque for each capability. | Later. |
 | Thread movement | Push to idle capabilities. | Push to idle capabilities. A woken thread goes back to its own capability. |
-| Deadlock | `BlockedIndefinitelyOnMVar` after a collection. | Failure when every capability is idle and no foreign call is in flight, as today. |
+| Deadlock | `BlockedIndefinitelyOnMVar` after a collection. | `BlockedIndefinitelyOnMVar` in each thread that waits for an MVar when every capability is idle and no foreign call is in flight. |
 | Memory model | Release and acquire barriers since GHC 9.2. | Atomic accesses with explicit orders at every shared location, dependency loads. |
 | Non-allocating loops | Not preemptible without `-fno-omit-yields`. | Not preemptible. Loops that allocate but do not evaluate are not preemptible either. |
 

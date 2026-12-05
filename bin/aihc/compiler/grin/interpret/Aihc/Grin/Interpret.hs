@@ -1624,6 +1624,10 @@ evalPrimitive "makeStableName#" [value] = do
 evalPrimitive "getMaskingState#" [] = do
   state <- currentMaskState
   pure [RuntimeLit (GrinLitInt IntRep state)]
+-- The interpreter does not raise BlockedIndefinitelyOnMVar, so it keeps no
+-- deadlock exception. The result zero says that it ignores the value.
+evalPrimitive "aihcSetDeadlockException#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
 evalPrimitive "myThreadId#" [] = do
   thread <- getsMachine machineCurrentThread
   pure [thread]
