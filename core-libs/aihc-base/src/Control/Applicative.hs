@@ -33,8 +33,10 @@ import Prelude (Applicative (..), Bounded, Enum, Eq (..), Floating, Foldable (..
 asum :: (Foldable t, Alternative f) => t (f a) -> f a
 asum = foldr (<|>) empty
 
+-- | Lift a function to actions. Use only the 'Applicative' methods, as GHC
+-- does. An instance can then define 'fmap' as 'liftA'.
 liftA :: (Applicative f) => (a -> b) -> f a -> f b
-liftA = fmap
+liftA f a = pure f <*> a
 
 liftA3 :: (Applicative f) => (a -> b -> c -> d) -> f a -> f b -> f c -> f d
 liftA3 f a b c = liftA2 f a b <*> c
