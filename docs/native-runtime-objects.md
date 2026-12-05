@@ -62,6 +62,20 @@ promoted into gen2 since the last slice, 2 by default.
 The `wasm32-wasip3` host starts its machine before it parses the arguments,
 so a `-A` option takes effect only when the nursery is still empty.
 
+The runtime accepts some GHC RTS options and ignores them.
+These options tune parts of the GHC runtime that this runtime does not have:
+
+- `-H[size]`, the suggested heap size.
+- `-K<size>`, the stack limit. A thread stack has no separate limit.
+- `-s`, `-S`, and `-t`, the GHC statistics summary.
+  Use the `AIHC_RTS_STATS` environment variable to get the statistics of this runtime.
+- `-I<seconds>`, the idle collection delay.
+- `-c[n]`, the compacting collection of the oldest generation.
+- `-qg`, `-qb`, `-qn`, `-qa`, and `-qm`, the parallel collector and thread placement.
+
+The runtime still checks the size of `-H` and `-K`.
+An unknown RTS option stops the program, as in GHC.
+
 Static reference tables determine static object liveness in a full collection.
 A smaller collection reaches a static object only through the remembered set.
 
