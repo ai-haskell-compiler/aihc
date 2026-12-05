@@ -21,6 +21,7 @@ module Aihc.Tc.Generate.Pattern
     compStmtBinderNames,
     withPatternBindings,
     withPatternScope,
+    typeMentionsFamily,
   )
 where
 

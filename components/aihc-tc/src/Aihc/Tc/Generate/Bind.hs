@@ -1052,9 +1052,18 @@ inferLocalSingleDecl inferExpr sigs scopedSigs placeholders decl =
 inferLocalPatternDecl :: InferExpr -> Map Entity TcType -> MultiplicityTag -> Pattern -> Rhs Expr -> TcM (Decl, [Ct], Map Entity TypeScheme)
 inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr rhs
+  -- The pattern is a case with one alternative. The right-hand side is
+  -- outside the match, thus the givens of the pattern must not prove its
+  -- equalities. In an instance method, @typeOf x@ with
+  -- @x :: SymExpr B ('FloatTy q)@ has an equality with a family
+  -- application. Solved in the branch, its proof can use the given
+  -- @'FloatTy q ~ 'FloatTy p1@ of the pattern. Thus such an equality is
+  -- solved now, before the givens exist.
+  family <- isTypeFamilyTyCon
+  rhsWanted <- concat <$> mapM (solveFamilyEquality family) rhsCts
   let sourceSpan = Nothing
   patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
-  solvedCts <- solvePatternBranch sourceSpan patCheck rhsTy rhsCts
+  solvedCts <- solvePatternBranch sourceSpan patCheck rhsTy rhsWanted
   patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
   -- A binder can have a type with an existential of the pattern, which the
   -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
@@ -1093,6 +1102,19 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
         TcForAllTy {} -> True
         TcQualTy {} -> True
         _ -> False
+    solveFamilyEquality family constraint = case ctPred constraint of
+      EqPred left right -> do
+        left' <- zonkType left
+        right' <- zonkType right
+        if typeMentionsFamily family left' || typeMentionsFamily family right'
+          then do
+            result <- solveEquality constraint
+            pure $ case result of
+              EqSolved -> []
+              EqStuck stuck -> [stuck]
+              EqError err -> [err]
+          else pure [constraint]
+      _ -> pure [constraint]
 
 -- | The binder of a pattern @!x@ and its signature, when @x@ has one.
 strictBinderSignature :: Map Entity TypeScheme -> Pattern -> TcM (Maybe (UnqualifiedName, TypeScheme))
