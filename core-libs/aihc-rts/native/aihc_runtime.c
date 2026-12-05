@@ -1072,9 +1072,19 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
   capability->callback_frames = frame;
   /* The callback runs on the stack of the thread that made the foreign call.
      Its stop frame goes above the frames of that thread. When the callback
-     enters the stop frame, the stack pointer is back where it was. */
-  frame->continuation = aihc_stack_push(capability, 1, NULL);
+     enters the stop frame, the stack pointer is back where it was. A
+     collector walks the frames of a chunk through their parents, and it
+     records that it scanned every frame below the first frame of the walk.
+     Thus the field of the stop frame is the top frame of the foreign call,
+     the parent of the stop frame. Without it, a collection in the callback
+     does not scan the frames of the caller. */
+  AihcValue *parent =
+      foreign == NULL
+          ? NULL
+          : aihc_top_live_frame(capability, foreign->count, foreign->roots);
+  frame->continuation = aihc_stack_push(capability, 2, &parent);
   frame->continuation->header = (AihcSlot)(uintptr_t)stop_info;
+  frame->continuation->fields[0] = (AihcSlot)(uintptr_t)parent;
   aihc_stack_enter_chunk(capability, frame->continuation);
 }
 
