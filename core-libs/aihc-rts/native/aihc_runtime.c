@@ -637,14 +637,14 @@ static char *aihc_append_allocations(char *cursor,
   return aihc_append_text(cursor, "]");
 }
 
-void (*aihc_time_profile_finish)(void);
+void (*aihc_cost_profile_finish)(void);
 void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
 void aihc_runtime_statistics_report(void) {
   aihc_eventlog_finish();
-  if (aihc_time_profile_finish != NULL) {
-    void (*finish)(void) = aihc_time_profile_finish;
-    aihc_time_profile_finish = NULL;
+  if (aihc_cost_profile_finish != NULL) {
+    void (*finish)(void) = aihc_cost_profile_finish;
+    aihc_cost_profile_finish = NULL;
     finish();
   }
   const char *path = aihc_rts_stats_path();

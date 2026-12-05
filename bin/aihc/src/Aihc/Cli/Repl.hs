@@ -759,7 +759,6 @@ buildImage reporter adjust options root = do
           buildLint = False,
           buildCheckPrimBounds = False,
           buildProfileAllocations = False,
-          buildProfileTime = False,
           buildProfile = False,
           buildLto = False,
           buildOptimization = O0,

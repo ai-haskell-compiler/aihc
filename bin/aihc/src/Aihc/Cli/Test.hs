@@ -130,7 +130,6 @@ testBuildOptions options =
       buildLint = testLint options,
       buildCheckPrimBounds = testCheckPrimBounds options,
       buildProfileAllocations = False,
-      buildProfileTime = False,
       buildProfile = False,
       buildLto = testLto options,
       buildOptimization = testOptimization options,
