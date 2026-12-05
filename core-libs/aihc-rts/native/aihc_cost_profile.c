@@ -560,6 +560,7 @@ static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
     qsort(report->children + node->first_child, node->child_count,
           sizeof(uint32_t), aihc_cost_compare_children);
   }
+  aihc_cost_sorted_report = NULL;
 }
 
 /* The costs of one cost centre over all its stacks. */
