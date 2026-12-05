@@ -31,8 +31,8 @@ annotated:
   └─ type: ∀ s. s → s
     (token', ()) -> token'
     ││       └─ type: ()
-    │└─ type: s
-    └─ type: (s, ())
+    │└─ type: PrimState (ST s)
+    └─ type: (PrimState (ST s), ())
 extensions: []
 modules:
 - |

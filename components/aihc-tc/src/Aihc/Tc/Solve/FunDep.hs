@@ -33,7 +33,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, lookupClass, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Equality (givenRewrites)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
@@ -387,8 +387,12 @@ improveThroughContext givens siblings depth instanceInfo arguments
               meta <- freshMetaTvOfKind (applySubst substitution (tvKind tyVar))
               pure (tvUnique tyVar, meta)
           let instantiation = substitution <> Map.fromList fresh
-              context = [applySubstPred instantiation contextPredicate | contextPredicate <- iiContext instanceInfo]
-              improveContext :: Int -> TcM ()
+          -- The context can apply a type family to the parameters, as
+          -- @instance Idx' (n - 1) xs r => Idx' n (xs '::> x) r@ of
+          -- @parameterized-utils@ does. An instance head matches only a
+          -- reduced type, so reduce @1 - 1@ to @0@ before the improvement.
+          context <- mapM (reducePredFamilies . applySubstPred instantiation) (iiContext instanceInfo)
+          let improveContext :: Int -> TcM ()
               improveContext passes = do
                 before <- mapM zonkPred context
                 improvable <- concat <$> mapM predicateFunDeps (filter predicateMentionsMeta before)

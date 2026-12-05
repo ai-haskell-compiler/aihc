@@ -1346,5 +1346,14 @@ caseResultTypeWith substitution env binder alternatives = do
       (scoped, typeEnv) = List.foldl' bindType (substitution, caseEnv) (altTypeBinders first)
       inner = List.foldl' extendBinder typeEnv (map (onBinder scoped) (altBinders first))
   result <- exprTypeWith scoped inner (altRhs first)
-  guard (not (any (\bound -> typeUsesName (binderName bound) result) (altTypeBinders first)))
-  pure result
+  -- The type of the alternative can name an existential of the
+  -- alternative only in a family argument, as @E (SRBase ('SRBV x w))@.
+  -- Its reduced type @E ('BV w)@ is then a correct result type outside
+  -- the alternative. See 'Aihc.Fc.Lint.lintCaseResult'.
+  let escapes ty = any (\bound -> typeUsesName (binderName bound) ty) (altTypeBinders first)
+      reduced = reduceType inner result
+  if not (escapes result)
+    then pure result
+    else do
+      guard (not (escapes reduced))
+      pure reduced

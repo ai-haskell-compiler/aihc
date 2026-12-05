@@ -103,21 +103,21 @@ annotated:
   │      └─ type: MV s Done
   └─ type: ∀ s. MV s Done → List (Box s, Done) → ST s (List Done)
     placed <- mapM (\(box, _) -> do
-    ││         │     ││││    │     └─ type: ST (PrimState (ST s)) Done
+    ││         │     ││││    │     └─ type: ST s Done
     ││         │     ││││    └─ type: Done
-    ││         │     ││└─ type: Box (PrimState (ST s))
+    ││         │     ││└─ type: Box s
     ││         │     │└─ type: (Box s, Done)
-    ││         │     │└─ type: (Box (PrimState (ST s)), Done)
-    ││         │     └─ type: (Box s, Done) → ST (PrimState (ST s)) Done
-    ││         └─ type: ((Box s, Done) → ST (PrimState (ST s)) Done) → List (Box s, Done) → ST (PrimState (ST s)) (List Done); type-args: ST (PrimState (ST s)), (Box s, Done), Done; evidence: $fMonadSTs @s
+    ││         │     │└─ type: (Box s, Done)
+    ││         │     └─ type: (Box s, Done) → ST s Done
+    ││         └─ type: ((Box s, Done) → ST s Done) → List (Box s, Done) → ST s (List Done); type-args: ST s, (Box s, Done), Done; evidence: $fMonadSTs @s
     └─ type: ST s (List Done) → (List Done → ST s (List Done)) → ST s (List Done); type-args: ST s, List Done, List Done; evidence: $fMonadSTs @s
     └─ type: List Done
       size <- sizeOf box
-      ││       └─ type: Box (PrimState (ST s)) → ST (PrimState (ST s)) Done; type-args: PrimState (ST s)
-      └─ type: ST (PrimState (ST s)) Done → (Done → ST (PrimState (ST s)) Done) → ST (PrimState (ST s)) Done; type-args: ST (PrimState (ST s)), Done, Done; evidence: $fMonadSTs @s
+      ││       └─ type: Box s → ST s Done; type-args: s
+      └─ type: ST s Done → (Done → ST s Done) → ST s Done; type-args: ST s, Done, Done; evidence: $fMonadSTs @s
       └─ type: Done
       alignment <- readArr (counters box)
-      └─ type: Done│        └─ type: Box (PrimState (ST s)) → Arr (PrimState (ST s)); type-args: PrimState (ST s)
+      └─ type: Done│        └─ type: Box s → Arr s; type-args: s
       │            └─ type: Arr (PrimState (ST s)) → ST s Done; type-args: ST s; evidence: $fPrimMonadSTs @s
       └─ type: ST s Done → (Done → ST s Done) → ST s Done; type-args: ST s, Done, Done; evidence: $fMonadSTs @s
       bytes <- sizeOf box

@@ -61,21 +61,15 @@ expected: |-
 
   pub val 1.vsecond :: ∀(p : sType). t$Dict$Ml p → tOpt (tTuple2 tFlag (tKey p)) → tOpt (tKey p)
     = Λ(p : sType). λ($dMl : t$Dict$Ml p) (x : tOpt (tTuple2 tFlag (tKey p))).
-      let $co : tKey p ~ tWrap p =
-        let! c$Dict$Ml (unused $dKem : t$Dict$Kem p) ($co{1} : tKey p ~ tWrap p) = $dMl;
-        $co{1};
       case x of {
         cSome (_pat : tTuple2 tFlag (tKey p)) →
-          let $co{1} : tKey p ~ tWrap p =
-            $co;
-          let! c(,) (unused _pat{1} : tFlag) (k : tWrap p) = _pat ▷ tycon-co tTuple2 (refl tFlag) ($co{1});
-          cSome @(tKey p) (let $co{2} : tKey p ~ tWrap p =
-            $co;
-          k ▷ sym ($co{2}));
+          let! c(,) (unused _pat{1} : tFlag) (k : tKey p) = _pat;
+          cSome @(tKey p) k;
         cNone →
-          let $co{1} : tKey p ~ tWrap p =
-            $co;
-          (cNone @(tWrap p)) ▷ sym (tycon-co tOpt ($co{1}))
+          let $co : tKey p ~ tWrap p =
+            let! c$Dict$Ml (unused $dKem : t$Dict$Kem p) ($co{1} : tKey p ~ tWrap p) = $dMl;
+            $co{1};
+          (cNone @(tWrap p)) ▷ sym (tycon-co tOpt ($co))
       }
 status: pass
-reason: A tuple pattern casts the field of its parent constructor when a given equality rewrites the tuple type.
+reason: A given equality can rewrite the type of a tuple pattern in the field of its parent constructor. The tuple pattern keeps the element types of its scrutinee, thus its binders need no cast.

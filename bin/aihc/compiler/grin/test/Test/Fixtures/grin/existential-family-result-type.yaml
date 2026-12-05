@@ -1,0 +1,62 @@
+expected: |-
+  scope 1 = "" Test
+
+  pub constructor 1.Some [BoxedRep Lifted]
+
+  pub constructor 1.FA []
+
+  pub constructor 1.FB%1 []
+
+  pub constructor 1.FlavorRepr []
+
+  pub constructor 1.SRBV [BoxedRep Lifted, BoxedRep Lifted]
+
+  pub constructor 1.BV [BoxedRep Lifted]
+
+  pub constructor 1.SRBVRepr [[], BoxedRep Lifted]
+
+  pub constructor 1.E []
+
+  pub global 1.srIte = (P1.$srIte$p_p$p/2)
+
+  pub global 1.ite = (P1.$ite$p_p$p/2)
+
+  pub 1.$srIte$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (y :: BoxedRep Lifted)
+
+  pub 1.$ite$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case_value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    flv :: BoxedRep Lifted <-
+      fetch (C1.Some) (case_value :: BoxedRep Lifted)
+    argument :: BoxedRep Lifted <-
+      store (C1.SRBVRepr (flv :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) 1.$srIte$p_p$p (argument :: BoxedRep Lifted) (y :: BoxedRep Lifted)
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- PolyKinds
+- TypeFamilies
+reason: The match on Some binds the existential x. The case result has the type E (SRBase ('SRBV x w)), which names x. Its reduced type E ('BV w) gives the lowering a type for the case, as in what4.
+source: |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data Some (f :: k -> Type) where
+    Some :: f x -> Some f
+  data Flavor = FA | FB
+  data FlavorRepr (f :: Flavor) = FlavorRepr
+  data SR = SRBV Flavor Flavor
+  data BT = BV Flavor
+  type family SRBase (sr :: SR) :: BT where
+    SRBase ('SRBV f w) = 'BV w
+  data SRRepr (sr :: SR) where
+    SRBVRepr :: FlavorRepr f -> SRRepr ('SRBV f w)
+  data E (tp :: BT) = E
+  srIte :: SRRepr sr -> E (SRBase sr) -> E (SRBase sr)
+  srIte _ x = x
+  ite :: Some FlavorRepr -> E ('BV w) -> E ('BV w)
+  ite s x = case s of
+    Some flv -> srIte (SRBVRepr flv) x
+status: pass

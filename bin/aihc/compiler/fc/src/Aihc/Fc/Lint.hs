@@ -601,19 +601,33 @@ lintCase env scrutinee binder alts = do
 -- result type outside the alternative. Thus, the result type is the type of
 -- the first alternative that has a representation in the outer environment.
 -- If no alternative has one, the error of the first alternative is the result.
+--
+-- The type of an alternative can also name an existential of the
+-- alternative only in a family argument. After a match on @Some flv@ with
+-- @flv :: FlavorRepr x@, a result can have the type @E (SRBase ('SRBV x
+-- w))@. The type checker compares types up to family reductions, thus the
+-- result has no cast. The reduced type @E ('BV w)@ does not name @x@, and
+-- it is a correct result type outside the alternative.
 lintCaseResult :: TypeEnv -> TypeEnv -> Type -> NE.NonEmpty Alt -> Either LintError (Int, Type)
 lintCaseResult outer inner scrutineeType alts = do
   firstType <- lintAlt inner scrutineeType Nothing (NE.head alts)
-  case representationOf outer firstType of
-    Right _ -> Right (0, firstType)
+  case outerType firstType of
+    Right resultType -> Right (0, resultType)
     Left firstError -> search firstError (zip [1 ..] (NE.tail alts))
   where
     search firstError [] = Left firstError
     search firstError ((index, alt) : rest) = do
       altType <- lintAlt inner scrutineeType Nothing alt
-      case representationOf outer altType of
-        Right _ -> Right (index, altType)
+      case outerType altType of
+        Right resultType -> Right (index, resultType)
         Left _ -> search firstError rest
+    outerType ty = case representationOf outer ty of
+      Right _ -> Right ty
+      Left err ->
+        let reduced = reduceType inner ty
+         in case representationOf outer reduced of
+              Right _ -> Right reduced
+              Left _ -> Left err
 
 lintAlt :: TypeEnv -> Type -> Maybe Type -> Alt -> Either LintError Type
 lintAlt env scrutType expected alt =

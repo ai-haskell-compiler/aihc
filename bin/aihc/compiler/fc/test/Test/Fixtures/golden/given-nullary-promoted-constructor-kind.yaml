@@ -1,0 +1,27 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- PolyKinds
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data Ctx k = EmptyCtx | Snoc (Ctx k) k
+  data Assignment (f :: k -> Type) (ctx :: Ctx k) where
+    AEmpty :: Assignment f 'EmptyCtx
+  data P a = P
+  data BT = BA | BB
+  data E (tp :: BT) = E
+  data Fn (args :: Ctx BT) = Fn
+  type family SymExpr (b :: Type) :: BT -> Type
+  type instance SymExpr () = E
+  apply :: Fn args -> Assignment (SymExpr ()) args -> ()
+  apply _ _ = ()
+  f :: Assignment P args -> ()
+  f AEmpty = apply (Fn :: Fn 'EmptyCtx) AEmpty
+  f _ = ()
+status: pass
+reason: The match on AEmpty gives the given args ~ 'EmptyCtx at the kind Ctx Type. The wanted has 'EmptyCtx at the kind Ctx BT. The two types differ in their kind arguments, thus the proof of the wanted does not use the given, as in what4.
