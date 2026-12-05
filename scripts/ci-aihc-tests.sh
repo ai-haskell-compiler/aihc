@@ -81,16 +81,22 @@ bundle_name() {
   echo "${1//:/-}"
 }
 
-# The file that the released aihc writes for a component. The build root
-# has one directory for the target triple, for example x86_64-linux-gnu.
+# The file that the released aihc writes for a component. Each build root
+# has one directory for the target triple, for example amd64-linux-gnu.
 component_path() {
-  local package kind name pattern
+  local package kind name root pattern
   IFS=: read -r package kind name <<<"$1"
   case "$kind" in
-  exe) pattern="*/bin/$name" ;;
-  test) pattern="*/test-bin/$package/$name" ;;
+  exe)
+    root="$cache/build/exe"
+    pattern="*/bin/$name"
+    ;;
+  test)
+    root="$cache/build/test-$package"
+    pattern="*/test-bin/$package/$name"
+    ;;
   esac
-  find "$cache/build" -mindepth 3 -maxdepth 4 -type f -path "$pattern" -print -quit
+  find "$root" -mindepth 3 -maxdepth 4 -type f -path "$pattern" -print -quit
 }
 
 # `aihc test` builds each test suite of a package and then runs it. With
@@ -99,7 +105,8 @@ component_path() {
 build_test_suites() {
   local package="$1"
   shift
-  aihc test "$package" "$@" --test-option=--list-tests >"$work/$package-tests.txt"
+  aihc test "$package" "$@" --build-root "$cache/build/test-$package" \
+    --test-option=--list-tests >"$work/$package-tests.txt"
   wc -l "$work/$package-tests.txt"
 }
 
@@ -110,13 +117,16 @@ build() {
   # The aihc cache keeps the Hackage releases of the lock.
   export XDG_CACHE_HOME="$cache/xdg"
   # Use the same options for each aihc command. Then the commands share the
-  # store and the build root.
-  # AIHC_CI_OPTIMIZATION is the optimization level. The tests are faster
-  # with a compiler built at -O1, but a cold -O1 build takes more than one
-  # hour on a GitHub runner.
-  local aihc_flags=(--locked --target "$target" --store "$cache/store" --build-root "$cache/build" -O "${AIHC_CI_OPTIMIZATION:-0}")
+  # store. Each command has its own build root, because the plans of the
+  # commands are not the same: the test suites add packages, and the lock of
+  # aihc-play has other versions. With one build root, each command compiles
+  # the local packages again over the output of the command before it.
+  # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
+  # compiler that this build makes, and at -O0 that compiler is 10 to 20
+  # times slower than at -O1.
+  local aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
   summary_header "aihc build"
-  step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}"
+  step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}" --build-root "$cache/build/exe"
   local package
   for package in aihc aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"

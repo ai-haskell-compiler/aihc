@@ -53,7 +53,9 @@ jobs:
   aihc-build:
     name: aihc build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # A cold build at -O1 compiles the local packages one time for each
+    # aihc command, and takes more than one hour.
+    timeout-minutes: 120
     env:
       AIHC_CI_CACHE: /home/runner/aihc-ci
     steps:
