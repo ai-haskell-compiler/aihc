@@ -1,3 +1,7 @@
 uncaught-exception: Uncaught exception exe:Main.GeneralException:
 
 GeneralException
+
+HasCallStack backtrace:
+  throwIO, called at examples/uncaught-exception/Main.hs:13:8 in exe:Main
+

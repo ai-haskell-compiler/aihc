@@ -14,7 +14,7 @@ where
 
 import Data.Bool (Bool (..))
 import Data.Maybe (Maybe (..))
-import GHC.IO (FilePath, IO, bracket, catchException, throwIO)
+import GHC.IO (FilePath, IO, bracket)
 import GHC.IO.Encoding (utf8)
 import GHC.IO.FD qualified as FD
 import GHC.IO.Handle.Internals (hClose_help, mkFileHandle, mkHandle, withHandle', withHandle__')
@@ -22,6 +22,8 @@ import GHC.IO.Handle.Types (BufferMode (..), Handle (..), HandleType (..), Handl
 import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.Internal.Base (Monad (..), String)
+import GHC.Internal.Exception.Type (ExceptionWithContext (..))
+import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)
 import GHC.Internal.IO.Types (IOException (..), ioe_unsupportedOperation)
 import GHC.MVar (MVar)
 
@@ -86,10 +88,11 @@ openBlockingFile path mode = do
   mkFileHandle fd path mode (Just utf8) nativeNewlineMode
 
 -- | Put the function name and the path into an IO error, as the GHC
--- function addFilePathToIOError does.
+-- function addFilePathToIOError does. The error keeps its context, thus
+-- its backtrace stays the backtrace of the open step.
 labelOpenError :: String -> FilePath -> IO Handle -> IO Handle
 labelOpenError location path open =
-  catchException open (\exception -> throwIO (exception {ioe_location = location, ioe_filename = Just path} :: IOException))
+  catchNoPropagate open (\(ExceptionWithContext context exception) -> rethrowIO (ExceptionWithContext context (exception {ioe_location = location, ioe_filename = Just path} :: IOException)))
 
 -- | Close a file handle. "GHC.IO.Handle" imports this module, so the
 -- close lives here.
