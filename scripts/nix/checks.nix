@@ -1329,10 +1329,11 @@
       haddock-tests = haddockTests;
     };
 in {
-  # No check depends on the aihc that GHC builds in Nix. The cabal-tests job
-  # of the Nix Flake Check workflow builds that compiler incrementally, and it
-  # does the work of aihc-tests, core-libraries-install, play-tests, and
-  # manual. See scripts/ci-cabal-tests.sh. These derivations stay packages.
+  # No check depends on the aihc that GHC builds in Nix. The aihc-tests job
+  # of the Nix Flake Check workflow builds aihc incrementally with the
+  # released aihc, and it does the work of aihc-tests, core-libraries-install,
+  # play-tests, and manual. See scripts/ci-aihc-tests.sh. These derivations
+  # stay packages.
   checks =
     {
       vscode-lir = mkLirExtension pkgs;
