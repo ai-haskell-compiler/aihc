@@ -51,7 +51,7 @@ import Control.Concurrent.MVar (modifyMVar_, withMVar)
 import Control.Monad (MonadPlus (..), ap, liftM2)
 import Data.Int (Int64)
 import GHC.Exception (ErrorCall (..), Exception (..), SomeException)
-import GHC.IO (IO (..), catch, mask, throwIO)
+import GHC.IO (IO (..), catch, mask)
 import GHC.IO.Exception (AsyncException (ThreadKilled), BlockedIndefinitelyOnMVar (..), BlockedIndefinitelyOnSTM (..))
 import GHC.IO.Handle.Text (hPutStrLn)
 import GHC.IO.StdHandles (stderr)
@@ -322,13 +322,13 @@ stmToIO (STM action) = IO action
 transaction :: IO a -> IO a
 transaction action = mask $ \restore -> do
   IO (\state -> case stmBegin# state of next -> (# next, () #))
-  result <- catch (restore action) abort
+  result <- catchPrimitive (restore action) abort
   committed <-
     IO
       ( \state -> case stmCommit# state of
           (# next, flag #) -> (# next, case flag of 0# -> False; _ -> True #)
       )
-  if committed then return result else throwIO Conflict
+  if committed then return result else raisePrimitive (toException Conflict)
   where
     abort :: SomeException -> IO a
     abort exception = do
@@ -337,7 +337,7 @@ transaction action = mask $ \restore -> do
           ( \state -> case stmAbort# state of
               (# next, flag #) -> (# next, case flag of 0# -> False; _ -> True #)
           )
-      if valid then throwIO exception else throwIO Conflict
+      if valid then raisePrimitive exception else raisePrimitive (toException Conflict)
 
 atomically :: STM a -> IO a
 atomically action = do
@@ -348,7 +348,7 @@ atomically action = do
       )
   if active
     then error "atomically: nested transaction"
-    else catch (catch (transaction (stmToIO action)) conflict) blocked
+    else catchPrimitive (catchPrimitive (transaction (stmToIO action)) conflict) blocked
   where
     conflict Conflict = atomically action
     blocked Retry = do
@@ -357,31 +357,48 @@ atomically action = do
           ( \state -> case stmWait# state of
               (# next, flag #) -> (# next, case flag of 0# -> False; _ -> True #)
           )
-      if changed then atomically action else throwIO BlockedIndefinitelyOnSTM
+      if changed then atomically action else raisePrimitive (toException BlockedIndefinitelyOnSTM)
 
 retry :: STM a
-retry = unsafeIOToSTM (throwIO Retry)
+retry = unsafeIOToSTM (raisePrimitive (toException Retry))
 
 orElse :: STM a -> STM a -> STM a
 orElse first second =
   unsafeIOToSTM
-    $ catch (transaction (stmToIO first)) (\Retry -> stmToIO second)
+    $ catchPrimitive (transaction (stmToIO first)) (\Retry -> stmToIO second)
 
+-- | As in GHC 9.12, the exception gets no backtrace.
 throwSTM :: (Exception e) => e -> STM a
-throwSTM exception = unsafeIOToSTM (throwIO exception)
+throwSTM exception = unsafeIOToSTM (raisePrimitive (toException exception))
 
 catchSTM :: (Exception e) => STM a -> (e -> STM a) -> STM a
 catchSTM action handler =
   unsafeIOToSTM
-    $ catch (transaction (stmToIO action)) select
+    $ catchPrimitive (transaction (stmToIO action)) select
   where
     select exception = case fromException exception of
-      Just Retry -> throwIO exception
+      Just Retry -> raisePrimitive exception
       Nothing -> case fromException exception of
-        Just Conflict -> throwIO exception
+        Just Conflict -> raisePrimitive exception
         Nothing -> case fromException exception of
           Just selected -> stmToIO (handler selected)
-          Nothing -> throwIO exception
+          Nothing -> raisePrimitive exception
+
+-- | Catch the exceptions of one type, as the STM primitives of GHC do. The
+-- handler adds no annotation, and other exceptions continue upward with
+-- their context.
+catchPrimitive :: (Exception e) => IO a -> (e -> IO a) -> IO a
+catchPrimitive (IO action) handler = IO (catch# action handler')
+  where
+    handler' exception =
+      case fromException exception of
+        Just selected -> case handler selected of IO run -> run
+        Nothing -> raiseIO# exception
+
+-- | Raise the exception with its context and without a new backtrace, as
+-- the STM primitives of GHC do.
+raisePrimitive :: SomeException -> IO a
+raisePrimitive exception = IO (raiseIO# exception)
 
 newTVar :: a -> STM (TVar a)
 newTVar value = unsafeIOToSTM (newTVarIO value)

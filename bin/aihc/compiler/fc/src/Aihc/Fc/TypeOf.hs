@@ -885,8 +885,12 @@ coercionEndpoints env coercion =
       left <- TyFun <$> repOf env leftDomain <*> repOf env leftRange <*> pure leftDomain <*> pure leftRange
       right <- TyFun <$> repOf env rightDomain <*> repOf env rightRange <*> pure rightDomain <*> pure rightRange
       pure (left, right)
+    -- The body can use the bound variable. For example, a function
+    -- coercion in the body needs the kind of the variable for the
+    -- representations of its sides. Thus, the variable is in scope, as
+    -- in the lint.
     CoForAll binder body -> do
-      (left, right) <- coercionEndpoints env body
+      (left, right) <- coercionEndpoints (extendBinder env binder) body
       pure (TyForAll binder left, TyForAll binder right)
     CoTyConApp name arguments -> do
       endpoints <- traverse (coercionEndpoints env) arguments
@@ -902,22 +906,28 @@ coercionEndpoints env coercion =
     swap (left, right) = (right, left)
 
 -- | Split both sides of an application equality into the function parts
--- and the argument parts. An application of a family is not injective, so
--- it does not split.
+-- and the argument parts. A saturated application of a family is not
+-- injective, so it does not split. A family application with more
+-- arguments than the family takes is an application of the saturated
+-- part, and it splits: with @OpC :: Type -> Type -> Type@ of arity one,
+-- @OpC rep rep ~ MemOp inner rep@ gives @OpC rep ~ MemOp inner@.
 projectApplication :: TypeEnv -> (Type, Type) -> Maybe ((Type, Type), (Type, Type))
 projectApplication env (left, right) =
   case (left, right) of
     (TyApp leftFunction leftArgument, TyApp rightFunction rightArgument)
-      | not (familyHead left),
-        not (familyHead right) ->
+      | not (saturatedFamily left),
+        not (saturatedFamily right) ->
           Just ((leftFunction, rightFunction), (leftArgument, rightArgument))
     _ -> Nothing
   where
-    familyHead ty = case spineHead ty of
-      TyCon name -> name `Map.member` teFamilyAxioms env
+    saturatedFamily ty = case spine (0 :: Int) ty of
+      (TyCon name, count) | Just equations <- Map.lookup name (teFamilyAxioms env) ->
+        case equations of
+          equation : _ -> count <= snd (spine 0 (axiomLeft equation))
+          [] -> True
       _ -> False
-    spineHead (TyApp function _) = spineHead function
-    spineHead ty = ty
+    spine count (TyApp function _) = spine (count + 1) function
+    spine count ty = (ty, count)
 
 -- | Project equal nominal arguments from the same outer constructor.
 -- Zero selects the last argument, after any implicit kind arguments.

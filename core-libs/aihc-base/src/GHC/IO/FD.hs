@@ -134,8 +134,8 @@ mkFD descriptor mode _stat _isSocket _isNonBlocking = do
     False -> ioError (errnoToIOError "GHC.IO.FD.mkFD" (Errno (fromIntegral errno)) Nothing Nothing)
 
 -- | Change the descriptor flags before transfer to a child process.
--- The runtime treats every resource as a stream. Its IO requests can set
--- non-blocking mode again, independently of this explicit request.
+-- The runtime treats every resource as a stream. Its IO requests do not
+-- change the flags of a descriptor that the runtime did not open.
 setNonBlockingMode :: FD -> Bool -> IO FD
 setNonBlockingMode fd enabled = do
   flags <- throwErrnoIfMinus1Retry location (c_fcntl_read (fdFD fd) f_GETFL)

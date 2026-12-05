@@ -11,7 +11,10 @@
 ;   --RTS  ends option processing; every later argument is a program argument
 ;
 ; The first argument is the program name and never an option. The recognized
-; option is -M<size>, a heap limit with an optional K, M, G, or T suffix.
+; options are the ones that @aihc_rts_parse_option names, for example
+; -M<size>, a heap limit with an optional K, M, G, or T suffix. Some GHC
+; options have no meaning here, and the parser accepts and ignores them.
+; -T makes GHC.Stats give the runtime statistics, as it does in GHC.
 ; Static reference tables always determine static object liveness.
 ;
 ; The executable can hold default RTS options: the options that the
@@ -19,7 +22,8 @@
 ; to the runtime before the arguments. The parser applies them first, thus
 ; an option of the command line replaces a default option. A package writes
 ; its default options for the GHC runtime, so the parser applies only the
-; ones that mean the same here (-N, -maxN, -M, and -A) and ignores the others.
+; ones that mean the same here (-N, -maxN, -M, -A, and -T) and ignores the
+; others.
 ;
 ; The environment arrives the same way: one buffer of NAME=VALUE strings,
 ; each ended by a zero byte. The one recognized variable is AIHC_RTS_STATS,
@@ -75,6 +79,8 @@ global @aihc_rts_option_gen1_collections: i64
 global @aihc_rts_option_gen1_collections_set: i64
 global @aihc_rts_option_gen2_factor: i64
 global @aihc_rts_option_mark_factor: i64
+; -T sets this to one: GHC.Stats then gives the runtime statistics.
+global @aihc_rts_option_statistics: i64
 ; The zero-terminated path of the statistics file, or null when the
 ; environment does not request one.
 global @aihc_rts_option_stats_path: ptr
@@ -167,6 +173,12 @@ entry:
 export func @aihc_rts_mark_factor() -> i64 cc c {
 entry:
   %value = global.get @aihc_rts_option_mark_factor
+  return %value
+}
+
+export func @aihc_rts_statistics_enabled() -> i64 cc c {
+entry:
+  %value = global.get @aihc_rts_option_statistics
   return %value
 }
 
@@ -418,7 +430,57 @@ counted_capabilities:
 maximum_option:
   %maximum = call @aihc_rts_text_starts_with(%argument, @aihc_rts_max_capabilities_prefix)
   %is_maximum = ne i64 %maximum, 0
-  br %is_maximum, maximum_capabilities, unknown
+  br %is_maximum, maximum_capabilities, statistics_option
+
+; -T takes no argument.
+statistics_option:
+  %is_statistics = eq i8 %second, 'T'
+  %statistics_end = load i8 [%size_text] align 1
+  %statistics_alone = eq i8 %statistics_end, 0
+  %statistics = and i1 %is_statistics, %statistics_alone
+  br %statistics, enable_statistics, hint_option
+
+enable_statistics:
+  global.set @aihc_rts_option_statistics, 1
+  return
+
+; GHC programs and users give these options for the GHC runtime. They tune
+; parts that this runtime does not have, or that it controls itself, thus
+; the parser accepts them and ignores them. A size must still be valid.
+;   -H[size]       the suggested heap size
+;   -K<size>       the stack limit: a stack here has no separate limit
+;   -s, -S, -t     the GHC statistics summary: use AIHC_RTS_STATS
+;   -I<seconds>    the idle collection delay
+;   -c[n]          the compacting collection of the oldest generation
+;   -qg, -qb, -qn, -qa, -qm   the parallel collector and thread placement
+hint_option:
+  switch i8 %second {
+    'H' -> suggested_heap
+    'K' -> checked_size
+    's', 'S', 't', 'I', 'c' -> ignored
+    'q' -> parallel_option
+    default -> unknown
+  }
+
+; -H without a size is valid.
+suggested_heap:
+  %heap_first = load i8 [%size_text] align 1
+  %no_heap_size = eq i8 %heap_first, 0
+  br %no_heap_size, ignored, checked_size
+
+checked_size:
+  %ignored_size = call @aihc_rts_parse_heap_size(%size_text)
+  return
+
+parallel_option:
+  %third = load i8 [%argument + 2] align 1
+  switch i8 %third {
+    'g', 'b', 'n', 'a', 'm' -> ignored
+    default -> unknown
+  }
+
+ignored:
+  return
 
 maximum_capabilities:
   %maximum_text = ptr.add %argument, 5
@@ -486,8 +548,8 @@ accepted:
 }
 
 ; One when the runtime applies the default option at %argument. A package
-; writes its default options for the GHC runtime. Only -N, -maxN, -M, and -A
-; mean the same here, and only a size that cannot fail is applied. The
+; writes its default options for the GHC runtime. Only -N, -maxN, -M, -A, and
+; -T mean the same here, and only a size that cannot fail is applied. The
 ; runtime ignores each other default option, so no package fails at its
 ; start because of one.
 func @aihc_rts_default_option_applies(%argument: ptr) -> i64 {
@@ -512,8 +574,15 @@ letter:
   switch i8 %second {
     'N' -> capabilities
     'M', 'A' -> sized
+    'T' -> statistics
     default -> ignored
   }
+
+; -T applies only without an argument.
+statistics:
+  %statistics_end = load i8 [%size_text] align 1
+  %statistics_alone = eq i8 %statistics_end, 0
+  br %statistics_alone, applied, ignored
 
 ; -N without a number is valid.
 capabilities:

@@ -1,0 +1,60 @@
+extensions: []
+modules:
+  - |
+    module Test where
+
+    import Control.Exception
+    import Control.Exception.Context (displayExceptionContext)
+
+    data Failure = Failure
+      deriving (Show)
+
+    instance Exception Failure
+
+    -- Write the context of the exception as the top handler does.
+    report :: IO () -> IO ()
+    report action = do
+      result <- try action
+      case result of
+        Left exception -> putStr ("[" ++ displayExceptionContext (someExceptionContext exception) ++ "]\n")
+        Right () -> putStrLn "no exception"
+
+    -- Write the first and the last line of the context. The other lines
+    -- name source lines of aihc-base.
+    reportEnds :: IO () -> IO ()
+    reportEnds action = do
+      result <- try action
+      case result of
+        Left exception -> case lines (displayExceptionContext (someExceptionContext exception)) of
+          context@(_ : _ : _) -> mapM_ putStrLn [head context, show (length context), last context]
+          context -> print context
+        Right () -> putStrLn "no exception"
+
+    main :: IO ()
+    main = do
+      report (throwIO Failure)
+      reportEnds (evaluate (throw Failure :: ()))
+      report (throwIO Failure `onException` pure ())
+      report (throwIO Failure `catch` \exception -> throwIO (exception :: SomeException))
+      report (throwIO (NoBacktrace Failure))
+stdout: |
+  [HasCallStack backtrace:
+    throwIO, called at module Test where:32:11 in main:Test
+  ]
+  HasCallStack backtrace:
+  4
+    throw, called at module Test where:33:25 in main:Test
+  [HasCallStack backtrace:
+    throwIO, called at module Test where:34:11 in main:Test
+  ]
+  [While handling Failure
+
+  HasCallStack backtrace:
+    throwIO, called at module Test where:35:49 in main:Test
+  ]
+  []
+output: |
+  ()
+expression: main
+status: pass
+reason: As in GHC 9.12, throwIO and throw put a HasCallStack backtrace in the exception context, and a rethrow does not add a second backtrace.

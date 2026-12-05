@@ -31,6 +31,10 @@ tests =
         ["+RTS", "-M2k", "-RTS", "kept", "--RTS", "+RTS", "-M1X"]
         runtimeOptionsSource,
       runtimeProgramTest
+        "the RTS option parser accepts and ignores the GHC tuning options"
+        ["+RTS", "-H1G", "-H", "-K64m", "-s", "-Sstats", "-t", "-I0", "-I0.3", "-c", "-qg", "-qb0", "-qn2", "-qa", "-qm", "-RTS", "kept"]
+        ignoredOptionsSource,
+      runtimeProgramTest
         "the runtime defines the GHC RTS functions that unix imports"
         ["+RTS", "-M2k", "-RTS", "kept"]
         unixImportsSource,
@@ -68,6 +72,8 @@ tests =
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
       runtimeProgramTest "barrier work that reaches the -R budget makes the next reservation collect" ["+RTS", "-R64", "-RTS"] barrierBudgetSource,
+      runtimeProgramTest "-T enables the statistics that GHC.Stats reads" ["+RTS", "-T", "-RTS"] (statisticAccessSource True),
+      runtimeProgramTest "the statistics of GHC.Stats are off without -T" [] (statisticAccessSource False),
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the process exits" True EndsWithProcessExit,
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the capability halts" True EndsWithReturn,
       runtimeStatisticsTest "no statistics file is written without AIHC_RTS_STATS" False EndsWithProcessExit,
@@ -176,6 +182,28 @@ runtimeOptionsSource =
       "  if (aihc_runtime_arguments_initialize(replaced, sizeof(replaced) - 1) != -1) return 16;",
       "  if (aihc_runtime_arguments_initialize(replaced, sizeof(replaced)) != -1) return 17;",
       "  if (aihc_program_arguments_size() != 0) return 18;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | GHC programs give RTS options that tune parts of the GHC runtime that
+-- this runtime does not have. The parser accepts them, removes them from the
+-- arguments, and changes no option.
+ignoredOptionsSource :: String
+ignoredOptionsSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <string.h>",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  if (capability->machine->heap_limit_enabled) return 1;",
+      "  if (aihc_rts_stats_path() != NULL) return 2;",
+      "  size_t name_length = strlen(argv[0]) + 1;",
+      "  char buffer[512];",
+      "  if (aihc_program_arguments_copy(buffer, sizeof(buffer)) != (int64_t)(name_length + sizeof(\"kept\"))) return 3;",
+      "  if (strcmp(buffer + name_length, \"kept\") != 0) return 4;",
       "  return 0;",
       "}"
     ]
@@ -1045,6 +1073,52 @@ allocationProfileSource =
       "  aihc_allocation_profile_register(&table);",
       "  (void)aihc_machine_new(1);",
       "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
+
+-- | Check aihc_rts_statistic, which GHC.Stats.getRTSStats reads, against the
+-- counters of the machine. A live list of 1000 cells makes the 64-byte
+-- initial space collect many times, so each counter is above zero. The
+-- argument tells whether the command line gives -T.
+statisticAccessSource :: Bool -> String
+statisticAccessSource enabled =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "static const uint8_t cell_is_pointer[] = {1};",
+      "static const AihcInfo cell_info = {.identity = 1, .field_is_pointer = cell_is_pointer, .field_count = 1, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_NODE};",
+      "static const AihcInfo leaf_info = {.identity = 2, .field_count = 0, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_NODE};",
+      "static AihcValue *make_node(AihcCapability *capability, const AihcInfo *info, uint64_t words) {",
+      "  aihc_ensure_heap(capability, words, 0, 0, 0);",
+      "  AihcValue *value = (AihcValue *)capability->heap_next;",
+      "  capability->heap_next += 8 * words;",
+      "  value->header = (AihcSlot)(uintptr_t)info;",
+      "  return value;",
+      "}",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  if (aihc_rts_statistics_enabled() != " <> (if enabled then "1" else "0") <> ") return 1;",
+      "  AihcCapability *capability = aihc_machine_new(1);",
+      "  AihcMachine *machine = capability->machine;",
+      "  machine->globals[0] = (AihcSlot)make_node(capability, &leaf_info, 1);",
+      "  for (int index = 0; index < 1000; ++index) {",
+      "    AihcValue *cell = make_node(capability, &cell_info, 2);",
+      "    aihc_set_field(capability, cell, 0, machine->globals[0]);",
+      "    machine->globals[0] = (AihcSlot)cell;",
+      "  }",
+      "  aihc_heap_account(capability);",
+      "  if (machine->gc_count == 0) return 2;",
+      "  if (aihc_rts_statistic(AIHC_STATISTIC_GC_COUNT) != machine->gc_count) return 3;",
+      "  if (aihc_rts_statistic(AIHC_STATISTIC_MAJOR_GC_COUNT) != machine->gc_full_count) return 4;",
+      "  if (aihc_rts_statistic(AIHC_STATISTIC_ALLOCATED_BYTES) != capability->heap_allocated_bytes) return 5;",
+      "  uint64_t live = aihc_rts_statistic(AIHC_STATISTIC_LIVE_BYTES);",
+      "  if (live == 0 || live != machine->heap_live_bytes) return 6;",
+      "  /* The list only grows, so the last collection kept the most bytes. */",
+      "  if (aihc_rts_statistic(AIHC_STATISTIC_MAX_LIVE_BYTES) != live) return 7;",
+      "  if (aihc_rts_statistic(AIHC_STATISTIC_PEAK_HEAP_BYTES) != machine->heap_peak_bytes) return 8;",
+      "  if (aihc_rts_statistic(AIHC_STATISTIC_GC_TIME_NS) != machine->gc_time_ns) return 9;",
+      "  if (aihc_rts_statistic(AIHC_STATISTIC_LAST_GENERATION) != machine->gc_last_generation) return 10;",
       "  return 0;",
       "}"
     ]

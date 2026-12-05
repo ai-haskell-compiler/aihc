@@ -272,12 +272,14 @@ library
     GHC.Internal.Data.NonEmpty
     GHC.Internal.Environment
     GHC.Internal.Environment.Host
+    GHC.Internal.Exception.Backtrace
     GHC.Internal.Exception.Context
     GHC.Internal.Exception.Type
     GHC.Internal.Foldable
     GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.FailureMode
     GHC.Internal.IO.Handle.Read
+    GHC.Internal.IO.Throw
     GHC.Internal.IO.Types
     GHC.Internal.Integer
     GHC.Internal.Num

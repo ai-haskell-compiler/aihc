@@ -33,7 +33,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, TcState (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getWiring, implicitParamType, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTyConByIdentity, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
-import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
+import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassClosure)
@@ -1616,10 +1616,11 @@ givenRewriteRuleSets givens = do
       | depth <= 0 || not (decomposable left && decomposable right) = pure [equality]
       | otherwise = do
           children <- decomposeNominalEquality left right
+          split <- isApplicationSplit left right
           projected <- case children of
             Nothing -> pure Nothing
             Just [(leftFunction, rightFunction), (leftArgument, rightArgument)]
-              | isApplication left || isApplication right -> do
+              | split -> do
                   leftKind <- tcTypeKind leftArgument >>= zonkType
                   rightKind <- tcTypeKind rightArgument >>= zonkType
                   pure . Just $
@@ -1635,10 +1636,6 @@ givenRewriteRuleSets givens = do
                   (decomposeGiven (depth - 1))
                   [part | part@(childLeft, childRight, _) <- parts, not (sameType childLeft childRight)]
               pure (equality : concat decomposed)
-    isApplication ty =
-      case ty of
-        TcAppTy {} -> True
-        _ -> False
     decomposable ty =
       case ty of
         TcTyCon {} -> True

@@ -56,12 +56,13 @@ import Control.Monad (ap, join, liftM, liftM2, liftM3, liftM4, liftM5, when, (=<
 import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import Data.Void (Void, absurd, vacuous)
 import GHC.Char (eqChar, neChar)
-import GHC.IO (unIO)
-import GHC.IO.Exception (ioError, userError)
+import GHC.Exception.Type (Exception (toException))
+import GHC.IO (IO (..), unIO)
+import GHC.IO.Exception (userError)
 import GHC.Internal.Base
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Magic (inline, lazy, noinline, runRW#)
-import GHC.Prim (divInt#, quotInt#, remInt#, (*#), (-#))
+import GHC.Prim (divInt#, quotInt#, raiseIO#, remInt#, (*#), (-#))
 import GHC.Prim.String (eqString)
 
 -- | A value of an unknown type.
@@ -78,9 +79,10 @@ mapM f = foldr step (return [])
 sequence :: (Monad m) => [m a] -> m [a]
 sequence = mapM id
 
--- | Fail in 'IO' with a user error that has the given message.
+-- | Fail in 'IO' with a user error that has the given message. As in GHC
+-- 9.12, the exception has no backtrace.
 failIO :: String -> IO a
-failIO message = ioError (userError message)
+failIO message = IO (raiseIO# (toException (userError message)))
 
 -- | The division of two 'Int' values, rounded toward negative infinity.
 -- Division by zero is the caller's responsibility, as in GHC.

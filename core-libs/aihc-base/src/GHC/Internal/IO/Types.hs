@@ -1,4 +1,5 @@
 {-# LANGUAGE ExistentialQuantification #-}
+{-# LANGUAGE ImplicitParams #-}
 
 -- | The device classes, the handle types, and the IO exception type.
 --
@@ -64,6 +65,7 @@ import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.MVar (MVar)
 import GHC.Ptr (Ptr)
 import GHC.Show (Show (..), ShowS, showParen, showString, shows)
+import GHC.Stack.Types (HasCallStack, freezeCallStack)
 import GHC.Word (Word64, Word8)
 
 -- ---------------------------------------------------------------------
@@ -465,11 +467,19 @@ instance Show IOErrorType where
           UnsupportedOperation -> "unsupported operation"
       )
 
-ioException :: IOException -> IO a
-ioException = throwIO
+-- | Raise an IO error. As in GHC 9.12, the backtrace shows the call of
+-- 'ioException' and not the call of 'throwIO'.
+ioException :: (HasCallStack) => IOException -> IO a
+ioException exception =
+  let ?callStack = freezeCallStack ?callStack
+   in throwIO exception
 
-ioError :: IOError -> IO a
-ioError = ioException
+-- | Raise an IO error. As in GHC 9.12, the backtrace shows the call of
+-- 'ioError'.
+ioError :: (HasCallStack) => IOError -> IO a
+ioError exception =
+  let ?callStack = freezeCallStack ?callStack
+   in ioException exception
 
 userError :: String -> IOError
 userError description = IOError Nothing UserError "" description Nothing Nothing
