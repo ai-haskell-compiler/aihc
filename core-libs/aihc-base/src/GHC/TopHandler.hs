@@ -20,6 +20,7 @@ import Control.Exception.Context (displayExceptionContext)
 import Data.Char (isDigit)
 import Data.Maybe (Maybe (..))
 import Data.Typeable (tyConModule, tyConName, tyConPackage, typeOf, typeRepTyCon)
+import GHC.Conc.Sync (yield)
 import GHC.IO (IO (..))
 import GHC.Int (Int (..))
 import GHC.Prim (Int#, RealWorld, State#)
@@ -30,12 +31,32 @@ import Prelude
 
 -- | Run the main action. The standard handles are flushed when the
 -- action returns. The top handler flushes them when the action raises an
--- exception.
+-- exception. Then, the shutdown flushes them again, as in GHC.
 runMainIO :: IO a -> IO a
 runMainIO action = do
-  result <- catch action topHandler
+  result <- catch action mainHandler
   flushStdHandles
+  shutdownFlush
   return result
+
+-- | The top handler of the main thread.
+mainHandler :: SomeException -> IO a
+mainHandler exception = catch (handleException mainExit exception) mainHandler
+
+mainExit :: Int -> IO a
+mainExit status = do
+  shutdownFlush
+  exitWithStatus status
+
+-- | The shutdown of GHC flushes the standard handles in a new thread. That
+-- thread runs after the threads that are already runnable. Thus, a thread
+-- that has output to write, for example a logger, writes it before the exit.
+-- A 'yield' gives the same order. Only the main thread does this, because a
+-- foreign callback cannot let other threads run.
+shutdownFlush :: IO ()
+shutdownFlush = do
+  yield
+  flushStdHandles
 
 runIO :: IO a -> IO a
 runIO action = catch action topHandler
