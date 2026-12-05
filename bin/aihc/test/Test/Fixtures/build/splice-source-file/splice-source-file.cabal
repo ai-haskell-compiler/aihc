@@ -1,0 +1,14 @@
+cabal-version: 3.0
+name: splice-source-file
+version: 0.1.0.0
+build-type: Simple
+
+-- A splice of the executable reads its own source file.
+executable located
+  main-is: Main.hs
+  hs-source-dirs: app
+  build-depends:
+    base,
+    template-haskell,
+
+  default-language: Haskell2010

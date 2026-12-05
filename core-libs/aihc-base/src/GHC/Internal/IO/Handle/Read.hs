@@ -1,21 +1,24 @@
--- | Byte and UTF-8 reads from a handle's byte buffer, shared by the text
--- reads of @GHC.IO.Handle.Text@ and the lookahead of
+-- | Byte and character reads from a handle's byte buffer, shared by the
+-- text reads of @GHC.IO.Handle.Text@ and the lookahead of
 -- @GHC.IO.Handle.Internals@.
 module GHC.Internal.IO.Handle.Read
   ( fillIfEmpty,
     readByte,
+    readChar,
     readUtf8Char,
+    byteMode,
   )
 where
 
-import Data.Bool (Bool (..), (&&))
+import Data.Bool (Bool (..), (&&), (||))
 import Data.Maybe (Maybe (..))
 import GHC.Char (chr)
 import GHC.IO (IO)
 import GHC.IO.Buffer (Buffer (..), isEmptyBuffer, readWord8Buf)
+import GHC.IO.Encoding.Types (TextEncoding (..))
 import GHC.IORef (readIORef, writeIORef)
 import GHC.Int (Int)
-import GHC.Internal.Base (Monad (..))
+import GHC.Internal.Base (Monad (..), String, ord)
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Types (Handle__ (..))
 import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer)
@@ -52,6 +55,47 @@ readByte handle_@Handle__ {haByteBuffer} = do
       value <- readWord8Buf (bufRaw buffer) (bufL buffer)
       writeIORef haByteBuffer buffer {bufL = bufL buffer + 1}
       return (Just (fromIntegral value))
+
+-- | Whether a handle reads and writes one byte for each character. As in
+-- GHC, a binary handle has no codec, and each byte is the character with
+-- the same code. Latin-1 gives the same characters. The other encodings
+-- read and write UTF-8, because the runtime has no other codec.
+byteMode :: Handle__ -> Bool
+byteMode Handle__ {haCodec} =
+  case haCodec of
+    Nothing -> True
+    Just encoding -> latin1Name (textEncodingName encoding)
+
+-- | Whether an encoding name is a name of Latin-1. The comparison ignores
+-- case, hyphens, underscores, the failure mode suffix, and the
+-- @(checked)@ suffix of 'GHC.IO.Encoding.Latin1.latin1_checked'.
+latin1Name :: String -> Bool
+latin1Name name = base == "ISO88591" || base == "LATIN1" || base == "ISO88591(CHECKED)"
+  where
+    base = normalName name
+
+-- | The encoding name in upper case, with no hyphens or underscores, up to
+-- the first slash.
+normalName :: String -> String
+normalName [] = []
+normalName (character : rest)
+  | character == '/' = []
+  | character == '-' || character == '_' = normalName rest
+  | character >= 'a' && character <= 'z' = chr (ord character - 32) : normalName rest
+  | otherwise = character : normalName rest
+  where
+    otherwise = True
+
+-- | Read one character with the encoding of the handle.
+readChar :: Handle__ -> IO (Maybe Char)
+readChar handle_ =
+  case byteMode handle_ of
+    True -> do
+      byte <- readByte handle_
+      case byte of
+        Nothing -> return Nothing
+        Just value -> return (Just (chr value))
+    False -> readUtf8Char handle_
 
 -- | Decode one UTF-8 character. A bad sequence gives the replacement
 -- character.

@@ -124,6 +124,7 @@ tests =
                 testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                 testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                 testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices coreStore),
+                testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile coreStore),
                 testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule coreStore),
                 testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow coreStore),
                 testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
@@ -874,6 +875,33 @@ test_buildNativeSplices getStore =
     (status, out, err) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "64\n3\nLabel \"text\"\n" out
+    assertEqual "stderr" "" err
+
+-- | The file of a splice location starts at the package directory, also
+-- when the input path of the package is not normal. Before, the root
+-- @./P@ was not a prefix of the source file @P/app/Main.hs@. Thus, the
+-- splice got the file relative to the current directory, but it ran in the
+-- package directory, and quickCheckAll could not read the file. The test
+-- uses a dot at the end of the path, because the test cannot change the
+-- current directory.
+test_buildSpliceSourceFile :: IO SeedStore -> Assertion
+test_buildSpliceSourceFile getStore =
+  withBuildModuleSandbox getStore "aihc-splice-source-file" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-source-file"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot </> ".",
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "located", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n" out
     assertEqual "stderr" "" err
 
 -- | A second build with no change reuses the artifacts of a module with

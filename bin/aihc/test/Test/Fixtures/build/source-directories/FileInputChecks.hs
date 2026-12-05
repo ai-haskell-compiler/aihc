@@ -1,13 +1,22 @@
 module FileInputChecks (fileInputChecks) where
 
+import Control.Exception (try)
 import Control.Monad (replicateM)
 import System.Environment (getExecutablePath)
 import System.IO
-  ( IOMode (ReadMode),
+  ( Handle,
+    IOMode (ReadMode, WriteMode),
     hGetChar,
+    hGetContents,
     hGetLine,
     hIsEOF,
+    hPutStr,
+    hSetBinaryMode,
+    hSetEncoding,
+    latin1,
+    openBinaryFile,
     readFile',
+    withBinaryFile,
     withFile,
   )
 
@@ -26,7 +35,48 @@ fileInputChecks = do
     result <- replicateM (length text) (hGetChar handle)
     end <- hIsEOF handle
     pure (result == text && end)
-  pure (lazy == text && strict == text && line == replicate 8191 'x' ++ "λ界🙂" && characters)
+  -- The lazy read must end before a write, because GHC locks the file.
+  textOk <- pure $! (lazy == text && strict == text && line == replicate 8191 'x' ++ "λ界🙂" && characters)
+  binary <- binaryChecks path
+  errors <- openErrorChecks path
+  pure (textOk && binary && errors)
+
+-- | As in GHC, a binary or Latin-1 handle has one character for each byte.
+-- Before, each handle used UTF-8, and a byte that was not UTF-8 became
+-- U+FFFD.
+binaryChecks :: FilePath -> IO Bool
+binaryChecks path = do
+  writeFile path "a\233\n"
+  bytes <- withBinaryFile path ReadMode readAll
+  withBinaryFile path WriteMode (`hPutStr` "\255\x3b1")
+  raw <- withFile path ReadMode $ \handle -> do
+    hSetBinaryMode handle True
+    readAll handle
+  latin <- withFile path ReadMode $ \handle -> do
+    hSetEncoding handle latin1
+    hGetLine handle
+  pure (bytes == "a\195\169\n" && raw == "\255\177" && latin == "\255\177")
+
+-- | Read the rest of the input before the handle closes.
+readAll :: Handle -> IO String
+readAll handle = do
+  contents <- hGetContents handle
+  length contents `seq` pure contents
+
+-- | As in GHC, an open error names the open function and the file, and a
+-- directory is an error of the open.
+openErrorChecks :: FilePath -> IO Bool
+openErrorChecks path = do
+  missing <- try (openBinaryFile (path ++ ".missing") ReadMode)
+  directory <- try (openBinaryFile "." ReadMode)
+  pure
+    ( failureText missing == path ++ ".missing: openBinaryFile: does not exist (No such file or directory)"
+        && failureText directory == ".: openBinaryFile: inappropriate type (is a directory)"
+    )
+
+failureText :: Either IOError a -> String
+failureText (Left failure) = show failure
+failureText (Right _) = "no error"
 
 checkSize :: FilePath -> Int -> IO Bool
 checkSize path size = do

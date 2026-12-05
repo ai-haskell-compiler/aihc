@@ -986,8 +986,12 @@ data TargetRoot = TargetRoot
 -- The project applies only to a root that is one of its packages, as
 -- @cabal@ builds only the packages of a project in that project.
 installTargetRoot :: ProjectSelection -> String -> IO TargetRoot
-installTargetRoot selection target = do
+installTargetRoot selection given = do
   project <- selectProject selection
+  -- The paths of the source files are normal paths. The root must also be
+  -- a normal path, or @makeRelative@ does not remove the root from a source
+  -- path. For example, the root @./P@ is not a prefix of the file @P/A.hs@.
+  let target = normalise given
   isDirectory <- doesDirectoryExist target
   if isDirectory
     then do
