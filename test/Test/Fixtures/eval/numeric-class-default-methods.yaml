@@ -1,0 +1,95 @@
+modules:
+  - |
+    {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+    module Test where
+
+    import Prelude
+
+    -- Each instance defines only the minimal methods that GHC requires.
+    -- The other methods come from the class defaults.
+    newtype Q = Q Rational
+      deriving (Eq, Ord, Show)
+
+    instance Num Q where
+      Q a + Q b = Q (a + b)
+      Q a * Q b = Q (a * b)
+      abs (Q a) = Q (abs a)
+      signum (Q a) = Q (signum a)
+      fromInteger n = Q (fromInteger n)
+      negate (Q a) = Q (negate a)
+
+    instance Real Q where
+      toRational (Q a) = a
+
+    instance Fractional Q where
+      fromRational = Q
+      recip (Q a) = Q (recip a)
+
+    instance RealFrac Q where
+      properFraction (Q a) = case properFraction a of
+        (n, f) -> (n, Q f)
+
+    newtype I = I Integer
+      deriving (Eq, Ord, Show, Enum, Num, Real)
+
+    instance Integral I where
+      quotRem (I a) (I b) = case quotRem a b of
+        (q, r) -> (I q, I r)
+      toInteger (I a) = a
+
+    newtype D = D Double
+      deriving (Eq, Ord, Show, Num, Real, Fractional, RealFrac)
+
+    instance Floating D where
+      pi = D pi
+      exp (D a) = D (exp a)
+      log (D a) = D (log a)
+      sin (D a) = D (sin a)
+      cos (D a) = D (cos a)
+      asin (D a) = D (asin a)
+      acos (D a) = D (acos a)
+      atan (D a) = D (atan a)
+      sinh (D a) = D (sinh a)
+      cosh (D a) = D (cosh a)
+      asinh (D a) = D (asinh a)
+      acosh (D a) = D (acosh a)
+      atanh (D a) = D (atanh a)
+
+    instance RealFloat D where
+      floatRadix (D a) = floatRadix a
+      floatDigits (D a) = floatDigits a
+      floatRange (D a) = floatRange a
+      decodeFloat (D a) = decodeFloat a
+      encodeFloat m e = D (encodeFloat m e)
+      isNaN (D a) = isNaN a
+      isInfinite (D a) = isInfinite a
+      isDenormalized (D a) = isDenormalized a
+      isNegativeZero (D a) = isNegativeZero a
+      isIEEE (D a) = isIEEE a
+
+    milli :: D -> Integer
+    milli (D a) = round (a * 1000)
+
+    main :: IO ()
+    main = do
+      let q = Q (-7 / 2)
+      print (truncate q :: Integer, round q :: Integer, ceiling q :: Integer, floor q :: Integer)
+      print (round (Q (5 / 2)) :: Integer, round (Q (7 / 2)) :: Integer)
+      print (Q 3 / Q 4)
+      print (div (I (-7)) (I 2), mod (I (-7)) (I 2), quot (I (-7)) (I 2), rem (I (-7)) (I 2))
+      print (map milli [sqrt (D 2), D 2 ** D 10, logBase (D 2) (D 8), tan (D 1), tanh (D 1)])
+      print (exponent (D 8), milli (significand (D 8)), scaleFloat 3 (D 1.5))
+      print (map milli [atan2 (D 1) (D (-1)), atan2 (D (-1)) (D 0), atan2 (D 0) (D (-1))])
+stdout: |
+  (-3,-4,-3,-4)
+  (2,4)
+  Q (3 % 4)
+  (I (-4),I 1,I (-3),I (-1))
+  [1414,1024000,3000,1557,762]
+  (4,500,D 12.0)
+  [2356,-1571,3142]
+output: |
+  ()
+expression: main
+status: pass
+reason: numeric classes give the GHC default methods, so an instance can define only the minimal methods
