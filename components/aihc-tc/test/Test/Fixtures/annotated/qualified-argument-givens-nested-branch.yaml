@@ -1,0 +1,24 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, KindSignatures, RankNTypes, TypeOperators #-}
+  module Test where
+  data a :~: b where
+    Refl :: a :~: a
+  class Le a b
+  data LeProof a b where
+    LeProof :: Le a b => LeProof a b
+  withLe :: LeProof a b -> (Le a b => r) -> r
+  withLe p r = case p of LeProof -> r
+  data N a = N
+  sub :: Le n m => N m -> N n -> N m
+  sub m _ = m
+  apply :: (a -> b) -> a -> b
+  apply f x = f x
+  nested :: LeProof w r -> LeProof w w -> (r :~: f w) -> N r -> N w -> N r
+  nested k l p r w =
+    withLe k (withLe l (case p of Refl -> sub r w))
+status: pass
+reason: The wanted Le w r of the case branch needs the given of the outer
+  qualified argument. That argument is an application, and its givens
+  are in scope while it is checked, as in GHC.

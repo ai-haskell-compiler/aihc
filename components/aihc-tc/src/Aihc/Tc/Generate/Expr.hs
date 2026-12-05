@@ -20,7 +20,7 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
-import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardedRhss, inferLocalDecls, localSigToScheme)
+import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, recordFieldLabel, recordHeadNameSyntax, recordUpdateHeads, synthesizedRecordLocal)
@@ -699,6 +699,12 @@ checkExpr expected expression = case expression of
   ELetDecls declarations body -> do
     (declarations', body', ty, constraints) <- checkLocalDecls inferExpr expected declarations (checkExpr expected body)
     pure (ELetDecls declarations' body', ty, constraints)
+  -- Each alternative of a multi-way if gets the expected type, as each
+  -- alternative of a case does. A GADT match in an alternative then does
+  -- not fix the result type at a type with its existentials.
+  EMultiWayIf _ alternatives -> do
+    (alternatives', ty, constraints) <- checkGuardedRhss inferExpr (checkExpr expected) expected alternatives
+    pure (atSpan (exprSpan expression) (EMultiWayIf (Just ty) alternatives'), ty, constraints)
   _
     | isAnnotatedApplication expression -> checkApplicationAt Nothing expression >>= etaExpandToExpected (exprSpan expression) expected
     | otherwise -> inferExpr expression >>= etaExpandToExpected (exprSpan expression) expected
@@ -833,6 +839,7 @@ checksExpectedResult expression = case expression of
   EParen inner -> checksExpectedResult inner
   EPragma _ inner -> checksExpectedResult inner
   ECase {} -> True
+  EMultiWayIf {} -> True
   ELetDecls {} -> True
   EDo _ _ flavor -> isMonadicDoFlavor flavor
   ELambdaPats {} -> True
@@ -854,16 +861,6 @@ splitExpectedFunction count ty
           remaining <- splitExpectedFunction (count - 1) result
           pure (fmap (Bifunctor.first (argument :)) remaining)
         _ -> pure Nothing
-
--- | Connect application results before constructor patterns refine their indices.
-prepareScrutinee :: [Ct] -> TcM ()
-prepareScrutinee = mapM_ prepare
-  where
-    prepare constraint = case ctPred constraint of
-      EqPred {} -> do
-        _ <- solveEquality constraint
-        pure ()
-      _ -> pure ()
 
 inferCase :: Maybe SourceSpan -> Expr -> [CaseAlt Expr] -> TcM (Expr, TcType, [Ct])
 inferCase sp scrutinee alts = do
@@ -1522,7 +1519,17 @@ planSpine spineExpected = go
             -- The expected type only guides an application argument: its
             -- type is still inferred, and the quick look below and the
             -- equality of the second pass relate the two.
-            (arg', argTy, argCts) <- checkExpr expectedArgTy arg
+            -- The givens of a qualified parameter type are in scope in the
+            -- argument. A pattern branch in the argument solves its
+            -- wanteds at once, and it can need such a given. In
+            -- @withLeqProof p $ withLeqProof q $ case e of Refl -> subNat
+            -- m n@, the branch needs the given of @p@. A polytype with a
+            -- quantifier gets other skolems in the second pass, thus only
+            -- a context without a quantifier is in scope here.
+            let argumentGivens = case zonkedExpectedArg of
+                  TcQualTy predicates _ -> predicates
+                  _ -> []
+            (arg', argTy, argCts) <- withGivenPredicates argumentGivens (checkExpr expectedArgTy arg)
             -- The instantiation of the argument's own head, as @a@ of
             -- @Oracle :: (forall t. t -> Answer t a) -> Oracle a@ in
             -- @Oracle $ \c -> ...@, gives instantiation variables of this
