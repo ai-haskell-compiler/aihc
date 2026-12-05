@@ -183,6 +183,10 @@ data LowerOptions = LowerOptions
     -- the runtime. Only a whole program can ask for it, for the same reason
     -- as 'lowerProfileAllocations'.
     lowerProfileTime :: !Bool,
+    -- | Count the entries of each function, in one counter row for each
+    -- capability. Each unit defines its own table, and its code registers
+    -- the table with the runtime at the first count. See 'countTickyEntry'.
+    lowerTicky :: !Bool,
     -- | Copy small continuations into the functions that call them by
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
@@ -198,6 +202,8 @@ data ModuleSettings = ModuleSettings
     moduleProfileAllocations :: !Bool,
     -- | See 'lowerProfileTime'.
     moduleProfileTime :: !Bool,
+    -- | See 'lowerTicky'.
+    moduleTicky :: !Bool,
     -- | See 'lowerCopyContinuations'.
     moduleCopyContinuations :: !Bool
   }
@@ -205,7 +211,7 @@ data ModuleSettings = ModuleSettings
 
 -- | No bounds checks, no profile, and copies of continuations.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleProfileTime = False, moduleCopyContinuations = True}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleProfileTime = False, moduleTicky = False, moduleCopyContinuations = True}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -216,6 +222,7 @@ libraryOptions target settings =
       lowerCheckPrimBounds = moduleCheckPrimBounds settings,
       lowerProfileAllocations = moduleProfileAllocations settings,
       lowerProfileTime = moduleProfileTime settings,
+      lowerTicky = moduleTicky settings,
       lowerCopyContinuations = moduleCopyContinuations settings
     }
 
@@ -233,7 +240,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileTime runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerProfileTime = profileTime, lowerCopyContinuations = False} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerProfileTime = profileTime, lowerTicky = False, lowerCopyContinuations = False} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -504,6 +511,9 @@ data LowerState = LowerState
     -- | The allocation counter of each info table so far: its index and
     -- the name the profile shows.
     stateProfileSites :: !(Map Symbol (Int, Text)),
+    -- | The ticky counter of each function so far: its index in the row.
+    -- See 'countTickyEntry'.
+    stateTickyFunctions :: !(Map FunctionName Int),
     stateExterns :: !(Map Symbol Signature),
     stateExternData :: !(Set Symbol),
     stateHelpers :: !(Set Helper),
@@ -619,6 +629,7 @@ initialLowerState options env gcProgram =
       stateProfileAllocations = lowerProfileAllocations options,
       stateProfileTime = lowerProfileTime options,
       stateProfileSites = Map.empty,
+      stateTickyFunctions = Map.empty,
       -- An extern function of the program is an entry of another unit.
       stateExterns = externs,
       stateExternData = Set.empty,
@@ -1243,6 +1254,11 @@ capabilityProfileFrameOffset target = capabilityProfileCodeOffset target + toInt
 capabilityStackLimitOffset :: LowerTarget -> Integer
 capabilityStackLimitOffset target = capabilityProfileFrameOffset target + toInteger (lowerWordSize target)
 
+-- | The position of the capability in the array of the machine, after the
+-- end of the stack chunk. The ticky counters read it. See 'countTickyEntry'.
+capabilityIndexOffset :: LowerTarget -> Integer
+capabilityIndexOffset target = capabilityStackLimitOffset target + toInteger (lowerWordSize target)
+
 -- | The nursery base follows the stack pointer.
 capabilityHeapStartOffset :: LowerTarget -> Integer
 capabilityHeapStartOffset target = 5 * toInteger (lowerWordSize target)
@@ -1533,6 +1549,7 @@ lowerUnitActions env program@(GrinProgram _ _ _ _ functions _ _) =
     <> [emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes bytes, DataInt I8 0])) | (bytes, symbol) <- Map.toAscList (envAddrLiterals env)]
     <> [lowerAllocationProfile | lowerProfileAllocations (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerTimeProfile env functions | lowerProfileTime (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerTickyTable | lowerTicky (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
   where
     absorbed = tailCallCallers env program
     byName = Map.fromList [(grinFunctionName function, function) | function <- functions]
@@ -2100,6 +2117,10 @@ lowerFunction env function = do
   foreignFrame <- if hasForeignCall needsForeignFrame (grinFunctionBody function) then Just . typedOperand <$> emitValue "foreign_frame" Ptr (StackAlloc 40 (byteAlignment 8)) else pure Nothing
   codeSlot <- if hasForeignCall needsCodeSlot (grinFunctionBody function) then Just . typedOperand <$> emitValue "function_pointer" Ptr (StackAlloc 8 (byteAlignment 8)) else pure Nothing
   compactResult <- if hasExpression isCompactResult (grinFunctionBody function) then Just . typedOperand <$> emitValue "compact_result" Ptr (StackAlloc 8 (byteAlignment 8)) else pure Nothing
+  -- The count branches, and a backend needs each stack allocation in the
+  -- entry block, so it comes after them.
+  when (lowerTicky (envOptions env) && lowerUnitKind (envOptions env) == LibraryUnit) $
+    countTickyEntry (grinFunctionName function)
   let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxCompactResult = compactResult, ctxForeignFrame = foreignFrame}
       valueEnv = Map.fromList [(var, Typed (OperandVar lirVar) ty) | (var, lirVar, ty) <- parameters]
       replay = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
@@ -3030,6 +3051,9 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
       terminate (Branch (typedOperand fits) (Target reserved []) (Target collect []))
       beginColdBlock collect []
       endReplay
+      -- The function runs again from its entry and counts its entry again.
+      when (lowerTicky (envOptions (ctxEnv ctx)) && lowerUnitKind (envOptions (ctxEnv ctx)) == LibraryUnit) $
+        adjustTickyEntry (ctxFunctionName ctx) (-1)
       helper <- requireHelper (HelperCollectReplay [(ty, root) | (_, ty, root) <- arguments])
       replayContext <- case repush of
         Nothing -> pure context
@@ -3201,6 +3225,89 @@ lowerTimeProfile env functions = do
   emitItem (ItemData (DataItem timeProfileCodeCountSymbol Export False 8 [DataInt I64 (toInteger (length names))]))
   emitItem (ItemData (DataItem timeProfileInfosSymbol Export False word (if null infos then [DataNull] else [DataSymbol symbol 0 | symbol <- infos])))
   emitItem (ItemData (DataItem timeProfileInfoCountSymbol Export False 8 [DataInt I64 (toInteger (length infos))]))
+
+-- | Add one to the entry counter of a function, in the counter row of the
+-- capability. The table of the unit holds the rows and the bytes of one
+-- row. A table without rows gets them from the runtime first: the first
+-- count of each function and capability tests it. See 'lowerTicky' and
+-- @AihcTickyTable@ in the runtime.
+countTickyEntry :: FunctionName -> LowerM ()
+countTickyEntry name = do
+  capability <- currentCapability
+  let table = OperandLiteral (LitSymbol tickyTableSymbol)
+  given <- loadSlot AnyRegion "ticky_counts" Ptr table tickyTableCountsOffset
+  missing <- emitValue "ticky_missing" I1 (Compare Eq Ptr (typedOperand given) (OperandLiteral LitNull))
+  register <- freshLabel "ticky_register"
+  counted <- freshLabel "ticky_rows"
+  terminate (Branch (typedOperand missing) (Target register []) (Target counted [typedOperand given]))
+  beginColdBlock register []
+  registered <- callRuntime "aihc_ticky_register" [Ptr, Ptr] [Ptr] [capability, table]
+  terminate (Jump (Target counted [registered]))
+  counts <- fresh "ticky_counts"
+  beginBlock counted [(counts, Ptr)]
+  addTickyEntry name (OperandVar counts) 1
+
+-- | Add a value to the entry counter of a function whose unit already has
+-- its rows. A collection that runs the function again from its entry
+-- subtracts one. The thread can then continue on a different capability,
+-- so one row can go below zero, but the sum of the rows stays exact.
+adjustTickyEntry :: FunctionName -> Integer -> LowerM ()
+adjustTickyEntry name delta = do
+  counts <- loadSlot AnyRegion "ticky_counts" Ptr (OperandLiteral (LitSymbol tickyTableSymbol)) tickyTableCountsOffset
+  addTickyEntry name (typedOperand counts) delta
+
+-- | Add a value to the entry counter of a function, in the row of the
+-- capability. Each function of the unit has one counter, in the order of
+-- its first count.
+addTickyEntry :: FunctionName -> Operand -> Integer -> LowerM ()
+addTickyEntry name counts delta = do
+  target <- targetM
+  known <- gets stateTickyFunctions
+  index <- case Map.lookup name known of
+    Just index -> pure index
+    Nothing -> do
+      let index = Map.size known
+      modify' (\state -> state {stateTickyFunctions = Map.insert name index known})
+      pure index
+  capability <- currentCapability
+  row <- loadSlot AnyRegion "ticky_row" I64 capability (capabilityIndexOffset target)
+  rowBytes <- loadSlot AnyRegion "ticky_row_bytes" I64 (OperandLiteral (LitSymbol tickyTableSymbol)) 8
+  offset <- emitValue "ticky_offset" I64 (Binary Mul I64 (typedOperand row) (typedOperand rowBytes))
+  base <- emitValue "ticky_base" Ptr (PtrAdd counts (typedOperand offset))
+  entries <- loadSlot AnyRegion "entries" I64 (typedOperand base) (toInteger (8 * index))
+  entries' <- emitValue "entries" I64 (Binary Add I64 (typedOperand entries) (OperandLiteral (LitInt delta)))
+  storeSlot AnyRegion I64 (typedOperand entries') (typedOperand base) (toInteger (8 * index))
+
+-- | The symbols of the ticky table of a unit, of the names of its
+-- functions, and the offset of the rows in the table: after four words of
+-- 64 bits on each target.
+tickyTableSymbol, tickyNamesSymbol :: Symbol
+tickyTableSymbol = Symbol "aihc_ticky_table"
+tickyNamesSymbol = Symbol "aihc_ticky_names"
+
+tickyTableCountsOffset :: Integer
+tickyTableCountsOffset = 32
+
+-- | The cache line of the Apple M-series cores. Each counter row starts on
+-- its own line, so two capabilities do not write the same line.
+tickyLineBytes :: Integer
+tickyLineBytes = 128
+
+-- | The ticky table of a unit, after its code: the number of counters, the
+-- bytes of one row, the name of each counter, and the fields that the
+-- runtime writes. See @AihcTickyTable@ in the runtime.
+lowerTickyTable :: LowerM ()
+lowerTickyTable = do
+  target <- targetM
+  functions <- gets (List.sortOn snd . Map.toList . stateTickyFunctions)
+  names <- forM functions $ \(name, index) -> do
+    let symbol = Symbol ("aihc_ticky_name_" <> T.pack (show index))
+    emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes (TE.encodeUtf8 (profileFunctionName name)), DataInt I8 0]))
+    pure symbol
+  let size = toInteger (length functions)
+      rowBytes = max tickyLineBytes (((8 * size + tickyLineBytes - 1) `quot` tickyLineBytes) * tickyLineBytes)
+  emitItem (ItemData (DataItem tickyNamesSymbol Internal False (toInteger (lowerWordSize target)) (if null names then [DataNull] else [DataSymbol symbol 0 | symbol <- names])))
+  emitItem (ItemData (DataItem tickyTableSymbol Internal True 8 [DataInt I64 size, DataInt I64 rowBytes, DataInt I64 0, DataInt I64 0, DataNull, DataSymbol tickyNamesSymbol 0, DataNull]))
 
 -- | The name of a function in a profile. A linked name separates its
 -- package, module and name with control characters, which a C string

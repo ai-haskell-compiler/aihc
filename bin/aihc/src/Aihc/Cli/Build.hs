@@ -165,6 +165,9 @@ linkPrograms reporter options adjust targetsOf = do
   -- The time profiler samples from a POSIX timer signal.
   when (buildProfileTime options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--profile-time needs a POSIX target")
+  -- Only the POSIX hosts write the ticky report at exit.
+  when (buildTicky options && buildTarget options == Wasm32Wasip3) $
+    ioError (userError "--ticky needs a POSIX target")
   storeRoot <- maybe defaultStoreRoot pure (buildStoreRoot options)
   let target = buildTarget options
       targetDirectory = nativeTargetStoreDirectory target
@@ -183,6 +186,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileCheckPrimBounds = buildCheckPrimBounds options,
               compileProfileAllocations = buildProfileAllocations options,
               compileProfileTime = buildProfileTime options,
+              compileTicky = buildTicky options,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
               compileUseColor = progressColor reporter,

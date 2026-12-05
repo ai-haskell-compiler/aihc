@@ -928,6 +928,12 @@ const char *aihc_rts_stats_path(void);
 /* One when the -T option asks for the statistics that GHC.Stats gives.
    GHC.Stats.getRTSStatsEnabled calls it. */
 uint64_t aihc_rts_statistics_enabled(void);
+/* The rows of each ticky table, or UINT64_MAX before the first
+   registration. A change of the capability count cannot go above it. */
+uint64_t aihc_ticky_rows(void);
+/* Writes the ticky counters of the registered tables, once, to the
+   AIHC_TICKY file. It does nothing when no table registered. */
+void aihc_ticky_report(void);
 /* Stops the time profiler and writes its samples. A program built with
    --profile-time sets it, and the statistics report calls it once. */
 extern void (*aihc_time_profile_finish)(void);
