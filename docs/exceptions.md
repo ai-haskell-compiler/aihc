@@ -344,17 +344,34 @@ does not stop there.
 ### Ctrl-C and host events
 
 A POSIX signal handler must not allocate, traverse the heap, take a lock, or
-enter generated code. It only records a `sig_atomic_t` event and wakes a blocked
-poller using an async-signal-safe mechanism. The scheduler or the next
-allocation poll converts that event into a pending `UserInterrupt` for the main
-green thread. A preallocated exception value may be rooted by the machine so
-this conversion does not depend on allocation at signal time.
+enter generated code. The C handler of the runtime only records the delivery
+and its `siginfo_t` with atomic operations. Then it sets the `context_switch`
+flag of the dispatch capability, stores zero to its heap limit, and writes to
+its wake-up descriptor. Thus a running thread goes to the scheduler, and an
+idle wait ends.
 
-The same runtime entry point should accept a user-interrupt event from non-POSIX
-hosts. Wasm exception semantics remain identical even when a particular WASI
-runner cannot translate terminal Ctrl-C into a component event. Deterministic
-cross-backend tests use `throwTo`; signal-adapter tests are separate host
-integration tests.
+`GHC.Conc.Signal.setHandler` gives the dispatch action of base to the runtime
+with the `aihcSetSignalDispatch#` primitive. The action is a root of the
+capability that called it, and that capability is the dispatch capability.
+Its scheduler starts one unmasked thread for each delivery. The thread takes
+the delivery with `aihc_signal_take` and calls `runHandlersPtr`, as the
+threads of GHC's signal handlers do. No Haskell thread waits for a signal,
+because such a thread would hide a deadlock.
+
+`GHC.TopHandler.runMainIO` installs the SIGINT handler of GHC: a handler in
+the reset mode that throws `UserInterrupt` to the main thread through a weak
+reference. As in GHC, it does this also when the process inherits an ignored
+SIGINT. The top handler then flushes the standard handles and ends the
+process with the default action of SIGINT, so the parent sees a death by the
+signal. A foreign callback does not install the handler.
+
+As GHC's runtime does, the POSIX host ignores SIGPIPE at its start. A write to
+a pipe without a reader then fails with EPIPE. The top handler ends the
+program quietly with the status 0 when that error comes from a write to the
+standard output.
+
+A WASI P3 host has no signals. `stg_sig_install` gives an error there, and no
+handler runs. Deterministic cross-backend tests use `throwTo`.
 
 If a thread is blocked in the IO manager, a signal wakes the poll loop, removes
 or cancels its request, and enqueues a raise resume. Request ownership and

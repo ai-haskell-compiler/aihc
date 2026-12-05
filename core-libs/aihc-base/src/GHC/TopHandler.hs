@@ -15,15 +15,23 @@ module GHC.TopHandler
   )
 where
 
-import Control.Exception (SomeException (..), catch, displayException, fromException, someExceptionContext)
+import Control.Concurrent (mkWeakThreadId)
+import Control.Exception (AsyncException (UserInterrupt), SomeException (..), catch, displayException, fromException, someExceptionContext, toException)
 import Control.Exception.Context (displayExceptionContext)
 import Data.Char (isDigit)
+import Data.Dynamic (toDyn)
 import Data.Maybe (Maybe (..))
 import Data.Typeable (tyConModule, tyConName, tyConPackage, typeOf, typeRepTyCon)
-import GHC.Conc.Sync (yield)
+import Foreign.C.Error (Errno (..), ePIPE)
+import Foreign.C.Types (CInt (..))
+import GHC.Conc.Signal (setHandler)
+import GHC.Conc.Sync (myThreadId, throwTo, yield)
 import GHC.IO (IO (..))
-import GHC.Int (Int (..))
+import GHC.IO.Exception (IOErrorType (ResourceVanished), IOException (..))
+import GHC.Int (Int (..), Int64)
 import GHC.Prim (Int#, RealWorld, State#)
+import GHC.Ptr (Ptr, nullPtr)
+import GHC.Weak (deRefWeak)
 import System.Environment (getProgName)
 import System.Exit (ExitCode (..))
 import System.IO (hFlush, hPutStrLn, stderr, stdout)
@@ -34,10 +42,38 @@ import Prelude
 -- exception. Then, the shutdown flushes them again, as in GHC.
 runMainIO :: IO a -> IO a
 runMainIO action = do
+  mainThread <- myThreadId
+  weakMainThread <- mkWeakThreadId mainThread
+  installInterruptHandler $ do
+    thread <- deRefWeak weakMainThread
+    case thread of
+      Nothing -> return ()
+      Just target -> throwTo target (toException UserInterrupt)
   result <- catch action mainHandler
   flushStdHandles
   shutdownFlush
   return result
+
+-- | Install the SIGINT handler of the main thread, as GHC's
+-- @install_interrupt_handler@ does. The reset mode gives the next SIGINT
+-- the default action, thus a second SIGINT ends a program that does not
+-- respond. As in GHC, this occurs also when the process inherits an
+-- ignored SIGINT. On a host without signals, the install does nothing.
+installInterruptHandler :: IO () -> IO ()
+installInterruptHandler handler = do
+  _ <- setHandler signalInterrupt (Just (const handler, toDyn handler))
+  _ <- stgSigInstall signalInterrupt signalHandlerOnce nullPtr
+  return ()
+
+-- | SIGINT. Linux and macOS give it the same number.
+signalInterrupt :: CInt
+signalInterrupt = 2
+
+-- | STG_SIG_RST of GHC's rts/Signals.h: a handler that runs once.
+signalHandlerOnce :: CInt
+signalHandlerOnce = -5
+
+foreign import ccall unsafe "stg_sig_install" stgSigInstall :: CInt -> CInt -> Ptr () -> IO CInt
 
 -- | The top handler of the main thread.
 mainHandler :: SomeException -> IO a
@@ -79,9 +115,25 @@ handleException exit exception = do
   case (fromException exception :: Maybe ExitCode) of
     Just ExitSuccess -> exit 0
     Just (ExitFailure status) -> exit status
-    Nothing -> do
-      reportError exception
-      exit 1
+    Nothing
+      -- As in GHC, the program ends with the default action of SIGINT.
+      -- Thus the parent sees a death by the signal.
+      | Just UserInterrupt <- fromException exception -> exit (negate (fromIntegral signalInterrupt))
+      -- As in GHC, an EPIPE error of a write to the standard output ends
+      -- the program quietly. The reader of a pipe, for example head, closed
+      -- the pipe.
+      | isStdoutBrokenPipe exception -> exit 0
+      | otherwise -> do
+          reportError exception
+          exit 1
+
+-- | Whether the exception is the EPIPE error of a write to 'stdout'.
+isStdoutBrokenPipe :: SomeException -> Bool
+isStdoutBrokenPipe exception =
+  case fromException exception of
+    Just IOError {ioe_type = ResourceVanished, ioe_errno = Just errno, ioe_handle = Just handle} ->
+      Errno errno == ePIPE && handle == stdout
+    _ -> False
 
 reportStackOverflow :: IO ()
 reportStackOverflow = writeStderrLine "stack overflow"
@@ -137,8 +189,21 @@ safeExit = exitWithStatus
 fastExit :: Int -> IO a
 fastExit = exitWithStatus
 
+-- | End the process. As in GHC on POSIX hosts, a status from -127 to -1
+-- ends the process with the default action of the signal with the
+-- negated number. A host without signals then exits with status 255, as
+-- GHC does when the signal does not end the process.
 exitWithStatus :: Int -> IO a
-exitWithStatus (I# status) = IO (aihcExit# status)
+exitWithStatus status
+  | status >= -127 && status <= -1 = do
+      aihcExitBySignal (fromIntegral (negate status))
+      exitWithCode 255
+  | otherwise = exitWithCode status
+
+exitWithCode :: Int -> IO a
+exitWithCode (I# status) = IO (aihcExit# status)
+
+foreign import ccall unsafe "aihc_exit_by_signal" aihcExitBySignal :: Int64 -> IO ()
 
 foreign import prim aihcExit# :: Int# -> State# RealWorld -> (# State# RealWorld, a #)
 

@@ -43,7 +43,10 @@
   # WASI has no call that duplicates a descriptor, so this example does not
   # run on wasm32-wasip3.
   descriptorExampleNames = ["system-io-duplicate"];
-  wasip3CoreExampleNames = builtins.filter (name: !builtins.elem name (threadedExampleNames ++ descriptorExampleNames)) coreExampleNames;
+  # WASI has no signals, no raise, and no dup2, so these examples do not run
+  # on wasm32-wasip3.
+  signalExampleNames = ["signal-broken-pipe" "signal-interrupt"];
+  wasip3CoreExampleNames = builtins.filter (name: !builtins.elem name (threadedExampleNames ++ descriptorExampleNames ++ signalExampleNames)) coreExampleNames;
   # The test C sources include the runtime headers by name, as the tests
   # compile them with the include directories of the aihc-rts package.
   cTidyCompilerFlags =

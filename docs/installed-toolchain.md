@@ -145,7 +145,7 @@ and declares the entry points that package C code calls: `stopTimer` and
 `startTimer`, which `unix` and `process` call around `fork`,
 `blockUserSignals` and `unblockUserSignals`, and `rtsSupportsBoundThreads`.
 The runtime defines each of them, as a no-op where aihc has nothing to do:
-it runs no interval timer and installs no signal handlers. Neither header
+it runs no interval timer, and its signal handler only records a delivery. Neither header
 describes a closure or a capability, so C code that reads GHC's heap fails to
 compile instead of linking against a heap with another layout.
 
