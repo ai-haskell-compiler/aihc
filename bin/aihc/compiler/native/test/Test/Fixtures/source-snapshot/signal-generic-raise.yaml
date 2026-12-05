@@ -1,0 +1,32 @@
+entry: $entry
+gc-stress: false
+source: |
+  module Test where
+  import GHC.Prim
+  data Int32 = I32# Int32#
+  data Result = Result Int# Int# Int# Int#
+  newtype IO a = IO (State# RealWorld -> (# State# RealWorld, a #))
+  foreign import ccall unsafe "stg_sig_install" install :: Int32 -> Int32 -> Addr# -> IO Int32
+  foreign import ccall unsafe "genericRaise" genericRaise :: Int32 -> IO Int32
+  run :: IO Int32 -> State# RealWorld -> (# State# RealWorld, Int# #)
+  run (IO action) s = case action s of
+    (# s1, I32# n #) -> (# s1, int32ToInt# n #)
+  code :: Int# -> Int32
+  code n = I32# (intToInt32# n)
+  hangup = code 1#
+  ignore = code (negateInt# 2#)
+  defaultAction = code (negateInt# 1#)
+  value = runRW# (\s ->
+    case run (install hangup ignore nullAddr#) s of
+      (# s1, first #) -> case run (genericRaise hangup) s1 of
+        (# s2, raised #) -> case run (genericRaise (code 1000#)) s2 of
+          (# s3, invalid #) -> case run (install hangup defaultAction nullAddr#) s3 of
+            (# _, restored #) -> Result first raised invalid restored)
+return: "@0"
+heap: |
+  @0 = CResult -1 0 -1 -2
+status: pass
+reason: >-
+  On Darwin and the BSDs, System.Posix.Signals.raiseSignal in the unix package calls genericRaise.
+  GHC's runtime defines genericRaise, thus the runtime must also define it.
+  It sends an ignored signal and gives 0, and it gives -1 for an invalid signal.
