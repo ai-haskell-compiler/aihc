@@ -319,6 +319,10 @@ struct AihcCapability {
      a frame in another chunk, and the resumption of a thread. Compiled code
      never stores it. See aihc_stack_set_limit. */
   uint8_t *stack_limit;
+  /* The position of the capability in the array of the machine. Compiled
+     code of a build with --ticky reads it at ten pointer words plus sixteen
+     bytes, to find the counter row of the capability. See aihc_ticky.c. */
+  uint64_t index;
   /* The block cursor counts reserved bytes, including fixed allocation and
      stack charges. A refill extends the limit without a gap in the heap. */
   uint64_t nursery_taken;
@@ -373,8 +377,6 @@ struct AihcCapability {
      in bytes: the size of each object it put in the remembered set, and
      one run of elements for each card it made dirty. */
   uint64_t barrier_work;
-  /* The position of the capability in the array of the machine. */
-  uint64_t index;
   /* Not zero while the worker of the capability waits in its idle wait. */
   /* Another thread sets this flag when it queues an asynchronous
      exception for a thread of this capability. It then stores zero to
@@ -885,6 +887,30 @@ typedef struct AihcAllocationTable {
    tables of the units that allocate nothing stay out. A second call for the
    same table does nothing. The statistics report writes the tables. */
 void aihc_allocation_profile_register(AihcAllocationTable *table);
+/* The counters of one unit built with --ticky. The unit gives the number
+   of its functions, the name of each, and the bytes of one counter row. The
+   runtime writes the other fields at the registration: one row of counters
+   for each capability, so that two capabilities do not write the same
+   counter. The counters of a row are the entries of each function, in the
+   order of the names. See "Ticky counters" in
+   docs/native-runtime-objects.md. */
+typedef struct AihcTickyTable {
+  /* The words come first, so the layout has no padding on a host of 32-bit
+     or 64-bit pointers. */
+  uint64_t size;
+  uint64_t row_bytes;
+  uint64_t rows;
+  uint64_t registered;
+  uint64_t *counts;
+  const char *const *names;
+  struct AihcTickyTable *next;
+} AihcTickyTable;
+/* Give the table of a unit its counter rows, and add it to the ticky report.
+   The code of the unit calls it when it finds no rows in the table. The
+   result is the rows. A second call for the same table only returns them.
+   See aihc_ticky.c. */
+uint64_t *aihc_ticky_register(AihcCapability *capability,
+                              AihcTickyTable *table);
 /* The tables of a program built with --profile-time: the code of each
    function, its name, and their number, then the info tables of the
    functions and their number. The entry registers them before the

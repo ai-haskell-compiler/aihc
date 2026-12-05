@@ -5498,6 +5498,9 @@ void aihc_machine_set_capabilities(AihcCapability *capability, uint64_t count) {
   if (count == 0 || count > AIHC_CAPABILITY_MAX) {
     aihc_fail("invalid capability count");
   }
+  if (count > aihc_ticky_rows()) {
+    aihc_fail("the ticky counters have fewer rows than the capabilities");
+  }
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *each = machine->capabilities[index];
     if (each->heap_next != each->heap_start) {

@@ -38,6 +38,9 @@ const @AIHC_CAPABILITY_PAUSE_TOP_OFFSET = 6 words + 16
 ; The end of the stack chunk of the running thread follows the two profile
 ; fields. The runtime sets it, and a push compares with it.
 const @AIHC_CAPABILITY_STACK_LIMIT_OFFSET = 9 words + 16
+; The position of the capability in the array of the machine. The counters
+; of a build with --ticky read it.
+const @AIHC_CAPABILITY_INDEX_OFFSET = 10 words + 16
 
 ; Two low header bits preserve the original info-table pointer. In a thunk,
 ; bit zero alone means claimed or evaluated: field zero names the owner or

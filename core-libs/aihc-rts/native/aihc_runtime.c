@@ -34,6 +34,8 @@ _Static_assert(offsetof(AihcCapability, profile_frame) ==
                "capability profile_frame ABI");
 _Static_assert(offsetof(AihcCapability, stack_limit) == 9 * sizeof(void *) + 16,
                "capability stack_limit ABI");
+_Static_assert(offsetof(AihcCapability, index) == 10 * sizeof(void *) + 16,
+               "capability index ABI");
 
 /* Five words, five bytes, one byte of padding, and a two-byte constructor
    index, rounded up to a word. This matches
@@ -647,6 +649,7 @@ void aihc_runtime_statistics_report(void) {
     aihc_time_profile_finish = NULL;
     finish();
   }
+  aihc_ticky_report();
   const char *path = aihc_rts_stats_path();
   AihcCapability *capability = aihc_process_capability;
   if (path == NULL || capability == NULL || aihc_statistics_reported) {

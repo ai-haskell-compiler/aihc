@@ -166,6 +166,9 @@ linkPrograms reporter options adjust targetsOf = do
   -- The time profiler samples from a POSIX timer signal.
   when (buildProfileTime options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--profile-time needs a POSIX target")
+  -- Only the POSIX hosts write the ticky report at exit.
+  when (buildTicky options && buildTarget options == Wasm32Wasip3) $
+    ioError (userError "--ticky needs a POSIX target")
   when (buildProfile options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--profile needs a POSIX target")
   -- The two profilers use the same capability fields and signal.
@@ -189,6 +192,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileCheckPrimBounds = buildCheckPrimBounds options,
               compileProfileAllocations = buildProfileAllocations options,
               compileProfileTime = buildProfileTime options,
+              compileTicky = buildTicky options,
               compileProfile = buildProfile options,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,

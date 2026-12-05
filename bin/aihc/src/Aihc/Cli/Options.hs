@@ -94,6 +94,9 @@ data BuildOptions = BuildOptions
     -- | Sample the Haskell stack of the program and write the samples as
     -- folded stacks. The flag implies a whole-program build.
     buildProfileTime :: !Bool,
+    -- | Count the entries of each function, in one counter row for each
+    -- capability, and write the counts to the AIHC_TICKY file.
+    buildTicky :: !Bool,
     -- | Give each function of each unit a late cost centre, and write the
     -- cost-centre profile of time and allocation when the program exits.
     buildProfile :: !Bool,
@@ -408,6 +411,10 @@ buildOptionsParser =
     <*> OA.switch
       ( OA.long "profile-time"
           <> OA.help "Sample the Haskell stack of the program while it runs, and write the samples as folded stacks to the AIHC_PROFILE file (default PROGRAM.folded). Implies --lto. POSIX targets only"
+      )
+    <*> OA.switch
+      ( OA.long "ticky"
+          <> OA.help "Count the entries of each function, also in the dependencies, and write the counts to the AIHC_TICKY file (default PROGRAM.ticky.json). POSIX targets only"
       )
     <*> OA.switch
       ( OA.long "profile"

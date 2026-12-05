@@ -623,6 +623,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- config asks for. 'compileLtoProgram' sets it for the whole-program
     -- object alone.
     compileProfileUnit :: !Bool,
+    -- | Count the entries of each function of each unit, as @--ticky@ asks.
+    -- Each unit has its own counter table and registers it with the
+    -- runtime itself.
+    compileTicky :: !Bool,
     compileNoCode :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
@@ -922,6 +926,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfileTime = False,
         compileProfile = False,
         compileProfileUnit = False,
+        compileTicky = False,
         compileNoCode = False,
         compileOptimization = level,
         compileTarget = target,
@@ -2956,6 +2961,7 @@ backendOptionsKey config =
         <> quotePackageKeyParts config
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["profile-time" | compileProfileTime config]
+        <> ["ticky" | compileTicky config]
         <> ["profile" | compileProfile config]
     )
 
@@ -4784,7 +4790,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileProfileUnit config && compileProfileTime config) (compileProfile config) (compileOptimization config `elem` [O1, O2])
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileProfileUnit config && compileProfileTime config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2])
     compileOne (grinTotal, nativeTotal) fcModule = do
       (grinNs, nativeNs) <-
         if null (Fc.programDecls (fcProgram fcModule))
