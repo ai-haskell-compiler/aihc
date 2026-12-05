@@ -907,6 +907,15 @@ static const AihcIoBackend aihc_posix_io_backend = {
 };
 
 const AihcIoBackend *aihc_host_io_backend(void) {
+  /* As GHC's runtime does at its start, ignore SIGPIPE. A write to a pipe
+     without a reader then fails with EPIPE, and the top handler of base
+     ends the program quietly when the write was to the standard output. A
+     program can install its own SIGPIPE action later. */
+  struct sigaction ignore;
+  memset(&ignore, 0, sizeof ignore);
+  sigemptyset(&ignore.sa_mask);
+  ignore.sa_handler = SIG_IGN;
+  (void)sigaction(SIGPIPE, &ignore, NULL);
   /* The wasm32 linker cannot extend a pointer relocation into a 64-bit slot. */
   aihc_standard_input.header = (AihcSlot)(uintptr_t)&aihc_io_handle_info;
   aihc_standard_output.header = (AihcSlot)(uintptr_t)&aihc_io_handle_info;
@@ -957,26 +966,38 @@ enum {
   AIHC_SIGNAL_HANDLER_ONCE = -5
 };
 
+/* The C handler of a signal that has a Haskell handler. It records the
+   delivery, and the runtime starts a Haskell thread that runs the handler.
+   See "Signals" in aihc_runtime.c. Only operations that are safe in a
+   signal handler occur here. */
+static void aihc_signal_handler(int signal_number, siginfo_t *info,
+                                void *context) {
+  (void)context;
+  int saved_errno = errno;
+  aihc_signal_record(signal_number, info, sizeof(*info));
+  errno = saved_errno;
+}
+
+_Static_assert(sizeof(siginfo_t) <= AIHC_SIGNAL_INFO_BYTES,
+               "siginfo_t is larger than the runtime copy");
+
 /* GHC's stg_sig_install, which System.Posix.Signals.installHandler calls.
    The runtime sets the default and the ignore actions through sigaction.
-
-   The runtime refuses a Haskell handler (the codes AIHC_SIGNAL_HANDLER and
-   AIHC_SIGNAL_HANDLER_ONCE) and returns AIHC_SIGNAL_ERROR. GHC runs a Haskell
-   handler in a new thread that its C signal handler starts. aihc has no
-   dispatch from a C signal handler to Haskell code. If the runtime accepted the
-   code, the signal would stop the default action and no handler would run.
-   With the error code, the signal keeps its current action.
+   For a Haskell handler (the codes AIHC_SIGNAL_HANDLER and
+   AIHC_SIGNAL_HANDLER_ONCE) it installs aihc_signal_handler. The once code
+   gives SA_RESETHAND, thus the next delivery has the default action, as in
+   GHC. GHC.Conc.Signal.setHandler gives the dispatch action to the runtime
+   before the handler can run.
 
    The previous action code comes from the operating system, not from a table.
    Thus an action that the process inherits, for example an ignored SIGHUP
-   under nohup, gives AIHC_SIGNAL_IGNORE. A C handler that other code installed
-   gives AIHC_SIGNAL_DEFAULT, as an unknown signal does in GHC.
+   under nohup, gives AIHC_SIGNAL_IGNORE. aihc_signal_handler gives
+   AIHC_SIGNAL_HANDLER. A C handler that other code installed gives
+   AIHC_SIGNAL_DEFAULT, as an unknown signal does in GHC.
 
-   The mask is the set of signals that GHC blocks while its handler runs. The
-   default and ignore actions run no handler, so the runtime does not read the
-   mask. */
+   The mask is the sigset_t of the signals that the system blocks while the
+   handler runs, or null. */
 int stg_sig_install(int signal_number, int action, void *mask) {
-  (void)mask;
   struct sigaction requested;
   struct sigaction previous;
   memset(&requested, 0, sizeof requested);
@@ -988,6 +1009,17 @@ int stg_sig_install(int signal_number, int action, void *mask) {
   case AIHC_SIGNAL_IGNORE:
     requested.sa_handler = SIG_IGN;
     break;
+  case AIHC_SIGNAL_HANDLER:
+  case AIHC_SIGNAL_HANDLER_ONCE:
+    requested.sa_sigaction = aihc_signal_handler;
+    requested.sa_flags = SA_SIGINFO;
+    if (action == AIHC_SIGNAL_HANDLER_ONCE) {
+      requested.sa_flags |= SA_RESETHAND;
+    }
+    if (mask != NULL) {
+      requested.sa_mask = *(const sigset_t *)mask;
+    }
+    break;
   default:
     return AIHC_SIGNAL_ERROR;
   }
@@ -998,6 +1030,42 @@ int stg_sig_install(int signal_number, int action, void *mask) {
       sigaction(signal_number, &requested, &previous) != 0) {
     return AIHC_SIGNAL_ERROR;
   }
+  if ((previous.sa_flags & SA_SIGINFO) != 0 &&
+      previous.sa_sigaction == aihc_signal_handler) {
+    return AIHC_SIGNAL_HANDLER;
+  }
   return previous.sa_handler == SIG_IGN ? AIHC_SIGNAL_IGNORE
                                         : AIHC_SIGNAL_DEFAULT;
+}
+
+/* GHC's genericRaise from rts/RtsUtils.c. On Darwin and the BSDs,
+   System.Posix.Signals.raiseSignal calls it in place of raise. On these
+   systems, raise in a process with many OS threads can send the signal to
+   a different thread. The runtime has worker OS threads, thus it sends the
+   signal to the calling thread, as the threaded GHC runtime does. */
+int genericRaise(int signal_number) {
+  int result = pthread_kill(pthread_self(), signal_number);
+  if (result != 0) {
+    errno = result;
+    return -1;
+  }
+  return 0;
+}
+
+void aihc_exit_by_signal(int64_t signal_number) {
+  aihc_runtime_statistics_report();
+  struct sigaction default_action;
+  memset(&default_action, 0, sizeof default_action);
+  sigemptyset(&default_action.sa_mask);
+  default_action.sa_handler = SIG_DFL;
+  if (sigaction((int)signal_number, &default_action, NULL) != 0) {
+    return;
+  }
+  sigset_t unblocked;
+  sigemptyset(&unblocked);
+  sigaddset(&unblocked, (int)signal_number);
+  (void)pthread_sigmask(SIG_UNBLOCK, &unblocked, NULL);
+  /* raise sends the signal to this OS thread, which does not block it,
+     thus the default action occurs before raise returns. */
+  (void)raise((int)signal_number);
 }

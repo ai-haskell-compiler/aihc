@@ -17,6 +17,9 @@ module Data.Type.Equality
     trans,
     castWith,
     gcastWith,
+    apply,
+    inner,
+    outer,
   )
 where
 
@@ -71,6 +74,18 @@ castWith Refl x = x
 -- | Generalized form of type-safe cast, with propositional equality.
 gcastWith :: (a :~: b) -> ((a ~ b) => r) -> r
 gcastWith Refl x = x
+
+-- | Apply one equality to another equality.
+apply :: (f :~: g) -> (a :~: b) -> (f a :~: g b)
+apply Refl Refl = Refl
+
+-- | Extract the equality of the arguments from an equality of applied types.
+inner :: (f a :~: g b) -> (a :~: b)
+inner Refl = Refl
+
+-- | Extract the equality of the functions from an equality of applied types.
+outer :: (f a :~: g b) -> (f :~: g)
+outer Refl = Refl
 
 -- | A type family to compute Boolean equality. As in @base@, an application
 -- is equal to an other application when the functions and the arguments

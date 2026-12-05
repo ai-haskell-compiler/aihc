@@ -1,0 +1,283 @@
+# Optimizing AIHC: Practices and Tools
+
+## Purpose
+
+We measure each AIHC optimization with one benchmark: AIHC compiles AIHC.
+This document gives the rules for that work and the tools that we must make.
+
+The most important result: stage 1 does not need a full build in each
+iteration. The compiler output does not depend on the compiler that compiled
+the compiler. Thus, a fixed AIHC stage 0 with a warm store can build stage 1
+incrementally, and stage 1 already makes the final stage 2 binary. The
+section "Lower the iteration time" gives the details.
+
+The project does not use GHC. If GHC has a profiling or observability feature
+that we need, we port it to AIHC. The section "Observability to port from GHC"
+lists these features.
+
+All numbers in this document come from an Apple M4 Pro (8 performance cores
+and 4 efficiency cores), at -O1, for apple-arm64, in November and December
+2026.
+
+## Three kinds of improvement
+
+A faster self-compile can come from three sources. Each source has a different
+iteration time and a different measurement.
+
+| Kind | Example | What changes | Steps before a measurement | Rule |
+| --- | --- | --- | --- | --- |
+| Faster algorithm | A faster register allocator. Family axioms sorted once per family (PR #3765, -5.6% allocation). | The work that the compiler does | One incremental build of the compiler by stage 0 | Do it. Prove that the output does not change: the store archives must be byte-identical. |
+| Better optimization | Interface strictness facts (PR #3771, -25% allocation). Local dictionary specialisation (PR #3760, -17%). | The speed of each program that AIHC compiles, and also of AIHC | One incremental build by stage 0 and one self-compile by stage 1 | Do it. Measure the stage 2 binary. Also measure the cost of the new pass. |
+| Runtime system tuning | A larger allocation area (-A64m) | Only the RTS defaults | None | Do not do it. It helps only this benchmark. Correct the code that allocates. |
+
+Some changes are in two rows. A new optimization pass makes generated code
+faster, but the pass also adds compile work. Measure the net result on the
+self-compile.
+
+A fourth source is the runtime system code, for example the garbage collector
+or the heap lock. A change to that code is a correct improvement. A change to
+its default flags is tuning and is not permitted.
+
+## Measurement
+
+Use instruction counts and allocated bytes as the main numbers. Use wall time
+only as a final check. The machine often has load from other sessions, and
+wall time then has large noise.
+
+| Number | How to get it | Noise | Use it for |
+| --- | --- | --- | --- |
+| Instructions | `/usr/bin/time -l` | Low, below 1% | The main result of each change |
+| Allocated bytes | `AIHC_RTS_STATS=<file>` (JSON) | Nearly zero | Allocation work, and the GC cost that follows from it |
+| GC time and GC count | The same RTS statistics file | Medium | The GC part of the time |
+| Wall time at -N12 | `/usr/bin/time` | High under load | A final check on an idle machine |
+| Executable size | `ls -l` | Zero | Code size changes from an optimization |
+
+Obey these rules for each measurement:
+
+- Measure the local-package step on a warm store. Set
+  `AIHC_COMPILER_IDENTITY` to a fixed value, so that all variants use the same
+  dependency store.
+- Before you measure, delete all local package directories and the
+  executable. If you delete only one directory, the build uses old objects and
+  the result is wrong.
+- Do not edit the source tree while a stage build reads it. Use a separate
+  worktree for each variant.
+- For an exact change (a faster algorithm), compare the archives:
+  `find store -name '*.a' | sort | xargs cat | shasum`. The two values must be
+  the same.
+- Do not trust the phase split of `--print-timings` without care. The
+  optimized FC is lazy, and the native timer forces most of it.
+- Do not trust a profile of all functions for small hot functions such as
+  `compare`. Confirm with `sample` and with instruction counts.
+- Do not use GHC for a measurement or a profile. If AIHC does not have the
+  tool, add it to AIHC.
+
+## Where the iteration time goes
+
+The current optimization loop does two full self-compiles before the
+measurement. Each full self-compile builds all Hackage dependencies again.
+
+1. A released AIHC (stage 0) builds the branch (stage 1). Stage 1 has the new
+   optimizer, but the old optimizer compiled its code.
+2. Stage 1 builds the branch again (stage 2). Now the new optimizer compiled
+   the code.
+3. Stage 2 builds AIHC. This build is the measurement.
+
+The store key of each package includes the compiler identity. A new compiler
+thus gets an empty store, and it compiles all dependencies again. The
+dependencies are the larger part of the work:
+
+| Part of the stage 2 build (Dec 2, by stage 1) | Instructions | Allocated |
+| --- | ---: | ---: |
+| Hackage dependencies and core libraries | 21.45 T | 4,291 GB |
+| Local packages and the executable | 13.17 T | 2,697 GB |
+
+Thus, about 62% of each full build is dependency work. The local step alone
+takes about 112 s wall time at -N12 on an idle machine.
+
+## Lower the iteration time
+
+The loop now costs two full builds (F) and one local step (L). By
+instructions, L is about 0.38 F. The steps below cut the loop to one full
+build for the number in a PR, and to two local steps for most experiments. Do
+them in this order.
+
+```mermaid
+flowchart LR
+    subgraph now["Now: 2 F + L"]
+        direction LR
+        n0["Fixed stage 0"] -- F --> n1["Stage 1"] -- F --> n2["Stage 2"] -- L --> n3["Measurement"]
+    end
+    subgraph full["Step 1, full tier: minutes + F + L"]
+        direction LR
+        f0["Fixed stage 0"] -- minutes --> f1["Stage 1"] -- F --> f2["Stage 2"] -- L --> f3["Measurement"]
+    end
+    subgraph fast["Step 3, fast tier: minutes + 2 L"]
+        direction LR
+        s0["Fixed stage 0"] -- minutes --> s1["Stage 1"] -- L --> s2["Hybrid stage 2"] -- L --> s3["Measurement"]
+    end
+```
+
+Each arrow is one build. F is a full build with all dependencies. L is the
+local step only. The full tier removes one full build. The fast tier removes
+both full builds.
+
+### 1. Keep stage 0 fixed and build stage 1 incrementally
+
+The compiler output does not depend on the compiler that compiled the
+compiler. The release workflow proves this property: stage 1 and stage 2 must
+be byte-identical, or the job fails. Thus, stage 1 makes the same output as
+stage 2, although an old optimizer compiled stage 1. Only its speed is lower.
+
+Use a fixed AIHC as stage 0, for example the latest release. Keep its store
+and its build root between iterations. Use this loop:
+
+1. Stage 0 builds the branch (stage 1). The dependencies are already in the
+   stage 0 store, and the build root recompiles only the changed modules. This
+   build takes minutes.
+2. Stage 1 builds AIHC. The result is the stage 2 binary.
+3. The stage 2 binary builds AIHC. This build is the measurement.
+
+This removes one full build, and it needs no new tool. Change stage 0 only at
+a release. From time to time, let stage 2 build a stage 3 and compare the two
+binaries. A nondeterminism defect makes this method wrong, and the comparison
+finds it.
+
+### 2. Measure on a frozen workload store
+
+The measured run must compile only the local packages. Install the
+dependencies of the workload one time, with a fixed `AIHC_COMPILER_IDENTITY`.
+Each variant then compiles the same input on the same store. This is the
+current manual practice. Make it a tool (see "Tools to make").
+
+Update the frozen store only when the artifact format changes. Record the
+store version with each result.
+
+### 3. Use two tiers: a fast local tier and a full tier
+
+In the fast tier, the new compiler rebuilds only the local packages of the
+binary under test. The binary reuses the dependency objects of the frozen
+store. The loop is then one local step to build and one local step to
+measure: about 2 L in place of 2 F + L.
+
+The fast tier does not see the effect of the optimization on `containers`,
+`text`, and `base`. These packages hold much hot code: Map and Set nodes are
+about 300 GB of the local-step allocation. Thus, use the fast tier to select
+ideas. Use the full tier (step 1) for the number in the PR.
+
+### 4. Get a static signal before a timed run
+
+An optimization changes the generated code before it changes the time.
+Compare the two compilers on the same modules: FC size, GRIN allocation sites,
+thunks, closures, and object size per module. This comparison takes seconds on
+the hot modules (`Aihc.Fc.Simplify`, `Aihc.Fc.Name`, `RegAlloc`,
+`Data.Map.Internal`). If nothing changes in the hot modules, do not do a timed
+run.
+
+### 5. Replay one phase for algorithm work
+
+For a faster algorithm, a full local step is too much. Write the input of a
+phase to a file one time, then run only that phase. `aihc-dev fc-passes`
+already does this for the FC passes. Make the same tool for GRIN, Lir,
+register allocation, and the type checker. The iteration time then is the
+incremental stage 1 build plus some seconds.
+
+### 6. Run the variants in parallel on equal machines
+
+Run the baseline and the variant at the same time on two equal Linux build
+servers, or one after the other on one idle machine. Keep the binary of each
+main commit in a local cache, keyed by the commit hash. Then a comparison
+needs only the variant build. This is a local cache, not a CI workflow.
+
+### 7. Cache the output of each phase (long term)
+
+The store key now includes the full compiler identity. A change in the
+register allocator thus compiles all packages again from the parser. Key each
+phase output by its input and by the source hash of the code of that phase and
+of each earlier phase. Then a backend change reuses the parse, resolve,
+type-check, and FC results. The component boundaries (`aihc-resolve`,
+`aihc-tc`, FC, GRIN) already give the natural cut points. First, measure the
+share of each phase in the full build. If the backend share is small, this
+cache is not worth its complexity.
+
+### Summary
+
+| Loop | Steps | Cost | When to use it |
+| --- | --- | --- | --- |
+| Now | Stage 0 builds stage 1, stage 1 builds stage 2, measurement | 2 F + L | Do not use |
+| Step 1 | Incremental stage 1, stage 2, measurement | Minutes + F + L | The number in the PR |
+| Step 3 | Incremental stage 1, local rebuild, measurement | Minutes + 2 L | Select optimization ideas |
+| Step 4 | Incremental stage 1, code comparison of hot modules | Minutes + seconds | Filter ideas before a timed run |
+| Step 5 | Incremental stage 1, phase replay | Minutes + seconds | Algorithm work |
+
+## Tools to make
+
+Each session now writes its own scratch scripts (`stage1.sh`, `stage2.sh`,
+`local.sh`) and finds the same traps again. One shared tool set removes this
+cost. Priority 1 tools give the largest gain for the smallest work.
+
+| Priority | Tool | What it does | Removes this problem |
+| --- | --- | --- | --- |
+| 1 | `just bench-compiler <ref>` | Builds the stage 2 binary from an incremental stage 1 of `<ref>` (step 1). Runs the local step on the frozen store. Writes instructions, allocation, GC, wall time, and size as JSON. | Each session writes its own scripts. Old objects make a wrong result. |
+| 1 | `just bench-compare <a> <b>` | Runs `bench-compiler` for two refs and prints the differences in percent. Uses the cached binary of a main commit. | Manual comparison of two runs |
+| 1 | Frozen workload store | Installs the dependencies one time with a fixed compiler identity. Records the artifact format version. | A different store for each variant |
+| 1 | Load check | Stops a timed run if the load is above a limit or the benchmark watcher runs | Wrong wall times under load |
+| 2 | `--bench-local-only` mode | The fast tier: rebuilds only the local packages of the binary under test (step 3) | Two full builds for a first result |
+| 2 | Code comparison report | Compares FC size, GRIN allocation sites, thunks, closures, and object size per module for two compilers (step 4) | Timed runs for ideas that change nothing |
+| 2 | Strict phase timers | Forces the output of each phase before its timer stops, in a benchmark mode | The lazy FC time shows in the native timer |
+| 2 | Symbolized build flag | Keeps the private function names in the object, so that `sample` and `perf` can name them | A local patch to `Aihc.Native.Object` for each profile |
+| 3 | Phase replay | Writes the input of a phase to a file and runs only that phase (GRIN, Lir, register allocation, type checker) (step 5) | A full local step for an algorithm change |
+| 3 | Allocation profile per site at -N12 | Counts allocation per constructor and function with counters per capability | The profiled compiler is too slow at -N12 |
+| 3 | Result history | Keeps each result with its commit, machine, and store version. The `benchmarks` repository can hold it. | No record of earlier numbers |
+| 4 | Phase output cache | Reuses the parse, resolve, type-check, and FC results for a backend change (step 7) | A backend change compiles all packages again |
+
+## Observability to port from GHC
+
+Earlier sessions used GHC-built compilers for caller attribution and
+per-closure counts, because AIHC did not have these tools. We do not use GHC.
+Thus, AIHC must get each GHC feature below that we need. Priority 1 features
+block optimization work now.
+
+| Priority | GHC feature | What it shows | AIHC now | Port |
+| --- | --- | --- | --- | --- |
+| 1 | Cost-centre profile with late cost centres (`-fprof-late`, `+RTS -p`) | Time and allocation per top-level function, with inherited costs and callers | `--profile-time` has no caller tree and is too slow at -N12 | Late cost centres on top-level functions, an inherited-cost tree, counters per capability |
+| 1 | Ticky-ticky counters (`-ticky`) | Entries and allocation per closure, unknown calls, thunk updates | `--profile-allocations` counts per constructor only. The count per site is a local patch. | Allocation per site, entries per function, unknown and over-saturated calls. Design: `docs/design/ticky-counters.md` |
+| 2 | Eventlog (`+RTS -l`) and `traceMarker` | GC events, capability activity, and user markers on a time line | No | An eventlog with GC, capability, and phase events. A viewer for it. |
+| 2 | Heap profile by type and by info table (`-hT`, `-hi`) | Live heap over time, by closure type or by source location | No | A heap census at each major GC, by info table |
+| 2 | Info table provenance (IPE) | The source location of each info table | No. Private names are removed in the object. | A table from info table to source location. It also names the functions in `sample` output. |
+| 2 | Dumps of each pass (`-ddump-simpl`, `-ddump-stg-final`) | The program after each pass, for one module | `--keep-core` and `--keep-grin` for some modules, `aihc-dev fc-passes` | One flag that writes the FC, GRIN, and Lir of each pass for any module in any package |
+| 3 | Retainer profile (`-hr`) | The objects that keep memory alive | No | After the heap profile |
+| Done | RTS summary (`+RTS -s`) | Allocation, GC count, GC time, peak memory | `AIHC_RTS_STATS` | Nothing |
+
+Put each feature in AIHC, not in a separate tool, so that each stage binary
+has it. A profile must work at -N12 on the full local step. Before this, the
+AIHC profilers failed on that workload.
+
+## Checklist for an optimization PR
+
+- [ ] Give the kind of improvement: algorithm, optimization, or runtime
+  system code.
+- [ ] Give the instructions and the allocation of the local step, before and
+  after, from the full tier.
+- [ ] Give the commit, the machine, and the store version of the measurement.
+- [ ] For an algorithm change, show that the store archives are
+  byte-identical.
+- [ ] For an optimization, give the cost of the new pass and the net result.
+- [ ] Give the change in executable size.
+- [ ] Do not change RTS default flags to get the result.
+- [ ] Correct the optimizer, not the library code that is slow. A change in
+  the caller only hides the defect.
+- [ ] Write each idea that you measured and rejected in the PR, with its
+  number. This stops other sessions from trying it again.
+
+## Open questions
+
+- What share of the full build does each phase take (parse, resolve, type
+  check, FC, GRIN, Lir, native)? The answer decides if the phase output cache
+  (step 7) is worth its complexity.
+- How well does the fast tier predict the full tier? Measure 5 to 10 past
+  optimization PRs in both tiers.
+- Must the workload be the local step at -O1, or the local step at -O0? The
+  -O0 run is shorter, but it has less optimizer work.
+- Which machine is the reference: the M4 Pro or a Linux build server? The
+  efficiency cores of the M4 Pro add noise to wall time.

@@ -1,0 +1,26 @@
+modules:
+  - |
+    module Test where
+
+    import Data.List (isPrefixOf)
+    import Foreign.C.String (withCString)
+    import System.IO
+    import System.Posix.Internals (c_unlink)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      (path, handle) <- openTempFile "/tmp/" "aihc-separator.txt"
+      hClose handle
+      _ <- withCString path c_unlink
+      (plainPath, plainHandle) <- openTempFile "/tmp" "aihc-separator.txt"
+      hClose plainHandle
+      _ <- withCString plainPath c_unlink
+      print ("/tmp/aihc-separator" `isPrefixOf` path, "/tmp/aihc-separator" `isPrefixOf` plainPath)
+stdout: |
+  (True,True)
+output: |
+  ()
+expression: main
+status: pass
+reason: openTempFile adds no second path separator when the directory ends with one, as GHC does

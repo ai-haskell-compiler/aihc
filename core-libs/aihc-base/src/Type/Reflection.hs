@@ -12,6 +12,7 @@ module Type.Reflection
     TypeRep,
     withTypeable,
     pattern TypeRep,
+    (:~:) (..),
     (:~~:) (..),
     pattern Con,
     pattern Con',
@@ -20,6 +21,7 @@ module Type.Reflection
     typeRepKind,
     someTypeRep,
     SomeTypeRep (..),
+    someTypeRepTyCon,
     TyCon (..),
     Module (..),
     eqTypeRep,
@@ -40,6 +42,7 @@ module Type.Reflection
 where
 
 import Data.Either (Either (..))
+import Data.Type.Equality ((:~:) (..))
 import GHC.Internal.Base (Maybe (..), Void, errorWithoutStackTrace, seq, (++))
 import GHC.Prim.Show (Show (..))
 import Type.Reflection.Internal (TypeRep)
@@ -65,3 +68,7 @@ decTypeRep left right =
   case eqTypeRep left right of
     Just proof -> Right proof
     Nothing -> Left (\proof -> proof `seq` errorWithoutStackTrace ("decTypeRep: Impossible equality proof " ++ show left ++ " :~: " ++ show right))
+
+-- | The type constructor of a type representation with an unknown kind.
+someTypeRepTyCon :: SomeTypeRep -> TyCon
+someTypeRepTyCon (SomeTypeRep rep) = typeRepTyCon rep

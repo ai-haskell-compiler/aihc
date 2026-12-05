@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Aihc.Cabal (Package)
+import Aihc.Cabal (Package, packageVersion)
 import Aihc.Hackage.Cabal (FileInfo (..))
 import Aihc.Hackage.Cache (getHackageCacheDir)
 import Aihc.Hackage.Fetch (hackageSourceFor)
@@ -83,6 +83,7 @@ main =
       testCase "verifies a lock against the roots" test_verifiesLock,
       testCase "parses constraint arguments" test_parsesConstraints,
       testCase "plans local packages and honours a lock" test_plansLocalPackages,
+      testCase "plans the build tools of a library for the host" test_plansBuildTools,
       testCase "package lock fixtures" test_packageLockFixtures,
       testCase "parses a project file" test_parsesProjectFile,
       testCase "plans the packages and targets of a project" test_plansProject,
@@ -1037,6 +1038,65 @@ test_parsesConstraints = do
     (Right [ConstraintFlag (mkPackageName "unix") (mkFlagName "os-string") True, ConstraintFlag (mkPackageName "unix") (mkFlagName "old") False])
     (parseConstraint "unix +os-string -old")
   assertBool "garbage is rejected" (either (const True) (const False) (parseConstraint "unix >>> 1"))
+
+-- A library with a @build-tool-depends@ entry gets a plan of the tool:
+-- the package of the tool with its executable, solved apart from the plan.
+-- A @build-tools@ entry that names no package and no known tool stays a
+-- plan error.
+test_plansBuildTools :: Assertion
+test_plansBuildTools =
+  withTempDir "aihc-package-plan" $ \directory -> do
+    let root = directory </> "root"
+        dep = directory </> "dep"
+        gen = directory </> "gen"
+    mapM_ (createDirectoryIfMissing True) [root, dep, gen]
+    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, dep"])
+    writeFile (dep </> "dep.cabal") (cabalFile "dep" "1.0" [] ["build-depends: base", "build-tool-depends: gen:gen-exe >=2"])
+    writeFile
+      (gen </> "gen.cabal")
+      ( cabalFile "gen" "2.0" [] ["build-depends: base"]
+          <> unlines ["executable gen-exe", "  default-language: Haskell2010", "  main-is: Main.hs", "  build-depends: base"]
+      )
+    queries <- newHackageQueries offlineQueries
+    let request =
+          PlanRequest
+            { requestRoots = [RootLocal root],
+              requestGoals = [],
+              requestExecutables = Nothing,
+              requestTestSuites = False,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Just (hackageSourceFor queries),
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
+              requestPins = Map.empty,
+              requestLockFile = Nothing,
+              requestLockMode = LockNormal,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
+            }
+    planned <- planPackages request
+    depPlan <- maybe (assertFailure "the plan has no dep") pure (Map.lookup (mkPackageName "dep") (plannedPlans planned))
+    assertEqual
+      "the tool of dep is the executable of gen"
+      [("gen", "gen-exe", "2.0")]
+      [ (unPackageName (planName toolRoot), T.unpack (buildToolExecutable (toolPlanTool toolPlan)), showVersion (packageVersion (planDescription toolRoot)))
+      | toolPlan <- planBuildTools depPlan,
+        let toolRoot = toolPlanRoot toolPlan
+      ]
+    assertBool "the tool is not a package of the plan" (Map.notMember (mkPackageName "gen") (plannedPlans planned))
+    assertEqual "the root has no tools" [] [planName (toolPlanRoot toolPlan) | rootPlan <- plannedRoots planned, toolPlan <- planBuildTools rootPlan]
+    -- Cabal format 3.0 removes the build-tools field.
+    writeFile
+      (dep </> "dep.cabal")
+      (unlines ["cabal-version: 2.4", "name: dep", "version: 1.0", "build-type: Simple", "library", "  default-language: Haskell2010", "  build-depends: base", "  build-tools: frobnicate"])
+    unknown <- try (planPackages request)
+    case unknown of
+      Right _ -> assertFailure "a build-tools entry without a package must stay a plan error"
+      Left err -> assertBool (show err) ("frobnicate" `isInfixOf` show (err :: IOException))
 
 -- A root beside a sibling package plans without asking Hackage: the
 -- siblings and the core libraries are the only candidates. The plan is the

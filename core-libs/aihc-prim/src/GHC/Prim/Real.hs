@@ -1,3 +1,5 @@
+{-# LANGUAGE MagicHash #-}
+
 -- | The types that a fractional literal desugars to.
 --
 -- A fractional literal becomes @fromRational (numerator :% denominator)@.
@@ -11,8 +13,8 @@ module GHC.Prim.Real
   )
 where
 
-import GHC.Prim.Integer (Integer)
-import GHC.Prim.Num (Num)
+import GHC.Prim.Integer (Integer (..))
+import GHC.Prim.Num (Num (..))
 
 -- | As in @base@, the constructor is @(:%)@.
 data Ratio a = a :% a
@@ -23,5 +25,11 @@ class (Num a) => Fractional a where
   (/) :: a -> a -> a
   recip :: a -> a
   fromRational :: Rational -> a
+
+  -- The defaults are mutually recursive, as they are in GHC: an instance
+  -- must define at least one of @(/)@ and 'recip'. The one is spelled out
+  -- because a literal in this module would need the class of the literal.
+  recip value = fromInteger (IS 1#) / value
+  left / right = left * recip right
 
 infixl 7 /

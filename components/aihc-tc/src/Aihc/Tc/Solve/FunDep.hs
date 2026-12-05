@@ -33,7 +33,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, lookupClass, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Equality (givenRewrites)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
@@ -259,10 +259,20 @@ improveFromInstances givens siblings depth info dependency constraint = do
       -- selects @instance Use (Ctx val) val@, and the improvement gives
       -- @t0 := val@. The match only reads the rewritten determiners, so the
       -- rewrite of a rigid variable binds no meta variable to a new name.
+      --
+      -- A rewrite can also make a family application of a determining
+      -- parameter reducible. A GADT match gives @m ~ 'MA@ and @Method t ~
+      -- Method 'Req@, and the wanted @HasId (TMessage \@t m) t0@ selects
+      -- @instance HasId (ReqMsg m) (Id m)@ only after @TMessage \@'Req
+      -- 'MA@ reduces to @ReqMsg 'MA@. Thus a changed determiner is reduced
+      -- again.
       rewrites <- givenRewrites givens
       familyRewrites <- filterM (isTypeFamilyApplication . fst) rewrites
       let determiners = atPositions determinerPositions
-          rewrittenDeterminers = map (applyGivenSubst rewrites) (determiners arguments')
+          rewriteDeterminer determiner =
+            let rewritten = applyGivenSubst rewrites determiner
+             in if sameType rewritten determiner then pure rewritten else reduceTypeFamilies rewritten
+      rewrittenDeterminers <- mapM rewriteDeterminer (determiners arguments')
       candidates <- fmap catMaybes . forM instances $ \instanceInfo -> do
         instanceHead <- classDependencyArguments info (iiHead instanceInfo)
         pure $ do
@@ -377,8 +387,12 @@ improveThroughContext givens siblings depth instanceInfo arguments
               meta <- freshMetaTvOfKind (applySubst substitution (tvKind tyVar))
               pure (tvUnique tyVar, meta)
           let instantiation = substitution <> Map.fromList fresh
-              context = [applySubstPred instantiation contextPredicate | contextPredicate <- iiContext instanceInfo]
-              improveContext :: Int -> TcM ()
+          -- The context can apply a type family to the parameters, as
+          -- @instance Idx' (n - 1) xs r => Idx' n (xs '::> x) r@ of
+          -- @parameterized-utils@ does. An instance head matches only a
+          -- reduced type, so reduce @1 - 1@ to @0@ before the improvement.
+          context <- mapM (reducePredFamilies . applySubstPred instantiation) (iiContext instanceInfo)
+          let improveContext :: Int -> TcM ()
               improveContext passes = do
                 before <- mapM zonkPred context
                 improvable <- concat <$> mapM predicateFunDeps (filter predicateMentionsMeta before)

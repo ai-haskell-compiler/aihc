@@ -126,6 +126,7 @@ tests =
                 testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                 testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                 testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices coreStore),
+                testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile coreStore),
                 testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule coreStore),
                 testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow coreStore),
                 testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
@@ -134,7 +135,11 @@ tests =
                 -- The --lto builds need core libraries built with the flag,
                 -- which the other stores do not hold.
                 withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
-                  testCase "compiles the merged program of each executable once" (test_lto ltoStore),
+                  testGroup
+                    "lto"
+                    [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
+                      testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore)
+                    ],
                 -- The llvm target links a --lto build through LLVM's own
                 -- link-time optimization, so its store is separate as well.
                 withResource acquireLlvmLtoStore releaseSeedStore $ \llvmLtoStore ->
@@ -878,6 +883,33 @@ test_buildNativeSplices getStore =
     assertEqual "stdout" "64\n3\nLabel \"text\"\n" out
     assertEqual "stderr" "" err
 
+-- | The file of a splice location starts at the package directory, also
+-- when the input path of the package is not normal. Before, the root
+-- @./P@ was not a prefix of the source file @P/app/Main.hs@. Thus, the
+-- splice got the file relative to the current directory, but it ran in the
+-- package directory, and quickCheckAll could not read the file. The test
+-- uses a dot at the end of the path, because the test cannot change the
+-- current directory.
+test_buildSpliceSourceFile :: IO SeedStore -> Assertion
+test_buildSpliceSourceFile getStore =
+  withBuildModuleSandbox getStore "aihc-splice-source-file" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-source-file"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot </> ".",
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "located", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n" out
+    assertEqual "stderr" "" err
+
 -- | A second build with no change reuses the artifacts of a module with
 -- a splice and does not run the splice again. Before, the build ran the
 -- splices of each module before it examined the stamps. Thus, each build
@@ -1266,6 +1298,29 @@ test_lto getStore =
 -- the packages. The link then optimizes them as one module. The
 -- executables run, and a link bundle records the arguments of that link,
 -- so that @link-exe@ optimizes the same way.
+-- | At @-O2@, @integerFromAddr@ reads the memory at the time of the call.
+-- Before, the read did not use the state token, so the optimizer moved the
+-- first read after the second write. Then the program wrote @(2,2)@.
+-- crypton reads both coordinates of a P-256 point through one buffer, so
+-- each ECDSA signature check failed.
+test_ltoIntegerFromAddress :: IO SeedStore -> Assertion
+test_ltoIntegerFromAddress getStore =
+  withBuildModuleSandbox getStore "aihc-lto-integer-from-address" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/integer-from-address"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "(1,2)\n" stdout
+    assertEqual "stderr" "" stderr
+
 test_ltoLlvm :: IO SeedStore -> Assertion
 test_ltoLlvm getStore =
   withBuildPackageSandbox getStore "aihc-lto-llvm" $ \sandbox buildRoot options -> do
@@ -1688,7 +1743,7 @@ test_buildReproducible getStore = do
         "app/cpp.h",
         "CallStack (from HasCallStack):",
         "  location, called at app/cpp.h:5:18 in exe:Cpp",
-        "Pattern match failure in do expression at app/Main.hs:29:3-29"
+        "Pattern match failure in do expression at app/Main.hs:29:3-28"
       ]
       (lines stdout)
     assertEqual "object files" (map fst firstObjects) (map fst secondObjects)
@@ -1865,8 +1920,10 @@ test_buildRuntimeOptions getStore = do
 -- during the call, as in GHC. The main thread of the fixture reads a pipe in
 -- a safe call, and only a forked thread writes to the pipe. With one
 -- capability, the program hangs when the call keeps the capability, so a
--- time limit stops it. The program must also complete with two
--- capabilities.
+-- time limit stops it. Then the main thread waits in a transaction that
+-- retries, while a forked thread is in a safe call. That thread commits
+-- after the call, so the wait must not raise BlockedIndefinitelyOnSTM. The
+-- program must also complete with two capabilities.
 test_buildSafeCallHandover :: IO SeedStore -> Assertion
 test_buildSafeCallHandover getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/safe-call-handover"
@@ -1913,7 +1970,7 @@ test_buildSafeCallHandover getStore = do
         Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
         Just (status, stdout, stderr) -> do
           assertEqual "safe-call-handover exit status" ExitSuccess status
-          assertEqual "safe-call-handover stdout" "(1,42)\n" stdout
+          assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
 
 -- A package with @cxx-sources@ compiles them as C++ with its

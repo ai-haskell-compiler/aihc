@@ -626,7 +626,7 @@ instance FromResolved R.InstanceDecl where
   type ToTc R.InstanceDecl = InstanceDecl
   fromResolved node =
     case node of
-      R.InstanceDecl x1 x2 x3 x4 x5 x6 -> InstanceDecl (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5) (fromResolved x6) Nothing Nothing
+      R.InstanceDecl x1 x2 x3 x4 x5 x6 x7 -> InstanceDecl (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5) (fromResolved x6) (fromResolved x7) Nothing Nothing
 
 instance FromResolved R.InstanceDeclItem where
   type ToTc R.InstanceDeclItem = InstanceDeclItem

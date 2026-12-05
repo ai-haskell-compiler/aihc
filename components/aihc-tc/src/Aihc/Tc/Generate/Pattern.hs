@@ -21,6 +21,7 @@ module Aihc.Tc.Generate.Pattern
     compStmtBinderNames,
     withPatternBindings,
     withPatternScope,
+    typeMentionsFamily,
   )
 where
 
@@ -39,7 +40,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, predicateMetaVariables)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( Annotation,
     BuiltinCon (..),
@@ -744,19 +745,23 @@ checkTuplePattern sp flavor items scrutTy = do
   tupleTyCon <- registeredWiredTyCon wired
   -- A constructor pattern of a GADT reads the type indices from its
   -- scrutinee type. With a fresh meta variable, an index is a new meta
-  -- variable that nothing solves. Thus, when an item contains a
-  -- constructor pattern, a known tuple type gives its element types to
-  -- all items. The tuple equality is then reflexive. If another item got
-  -- a fresh meta variable, the tuple equality could need a given of the
-  -- constructor pattern, but the cast of the tuple pattern is outside the
-  -- scope of that given. A tuple without a constructor pattern keeps
-  -- fresh meta variables.
+  -- variable that nothing solves. Thus, a known tuple type gives its
+  -- element types to all items. The tuple equality is then reflexive. If
+  -- an item got a fresh meta variable, the tuple equality could need a
+  -- given of the constructor pattern, but the cast of the tuple pattern is
+  -- outside the scope of that given.
+  --
+  -- A tuple without a constructor pattern also takes the known element
+  -- types. Under the given @a ~ b@, the solver can solve the equality
+  -- @(Info a, Info b) ~ (t1, t2)@ through the given, with @t2 := Info a@.
+  -- The alternative @(Defined x, Defined y)@ of the same case has the
+  -- element types @(Info a, Info b)@. The two alternatives then cast the
+  -- scrutinee to two different types.
   knownScrutTy <- zonkType scrutTy
   elemTys <- case knownScrutTy of
     TcTyCon scrutTyCon arguments
       | scrutTyCon == tupleTyCon,
-        length arguments == arity,
-        any containsConstructorPattern items ->
+        length arguments == arity ->
           pure arguments
     _ -> mapM (const freshMetaTv) items
   let tupleTy = TcTyCon tupleTyCon elemTys
@@ -765,27 +770,6 @@ checkTuplePattern sp flavor items scrutTy = do
   let tuplePattern = annotatePendingPatternAt sp (pendingAnnotation tupleTy [] [] []) (PTuple flavor (pcPatterns itemChecks))
       castPattern = PTc (PatternCast (pendingCast CastToRight tupleTy (ctEvVar eqCt))) tuplePattern
   pure itemChecks {pcWantedCts = eqCt : pcWantedCts itemChecks, pcPatterns = [castPattern]}
-
--- | Whether a pattern contains a constructor pattern.
-containsConstructorPattern :: Pattern -> Bool
-containsConstructorPattern pat =
-  case pat of
-    PCon {} -> True
-    PBuiltinCon {} -> True
-    PInfix {} -> True
-    PRecord {} -> True
-    PAnn _ inner -> containsConstructorPattern inner
-    PTc _ inner -> containsConstructorPattern inner
-    PParen inner -> containsConstructorPattern inner
-    PAs _ inner -> containsConstructorPattern inner
-    PStrict inner -> containsConstructorPattern inner
-    PIrrefutable inner -> containsConstructorPattern inner
-    PView _ inner -> containsConstructorPattern inner
-    PTypeSig inner _ -> containsConstructorPattern inner
-    PUnboxedSum _ _ inner -> containsConstructorPattern inner
-    PTuple _ inner -> any containsConstructorPattern inner
-    PList _ inner -> any containsConstructorPattern inner
-    _ -> False
 
 checkedOnly :: Pattern -> PatternCheck
 checkedOnly pat = mempty {pcPatterns = [pat]}
@@ -1189,6 +1173,25 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
       (conTy, typeArgs, predicates, skolems) <- instantiateConstructorPattern scrutTy scheme
       (argTys, conResTy) <- splitConTy (length subPats) conTy
       scrutCt <- wantedEq sp scrutTy conResTy
+      -- The cast of the scrutinee to the constructor's result type comes
+      -- before the match, thus its proof must not use the givens of the
+      -- pattern. A scrutinee type with a type family application, as
+      -- @SymExpr B ('FloatTy p)@ in an instance method, reduces to the
+      -- result type. Solved in the branch, the proof can use the given
+      -- @'FloatTy p ~ 'FloatTy p1@ of the pattern, which the desugarer
+      -- does not have at the cast. Thus such an equality is solved now,
+      -- before the givens exist.
+      family <- isTypeFamilyTyCon
+      zonkedScrutTy <- zonkType scrutTy
+      scrutWanted <-
+        if typeMentionsFamily family zonkedScrutTy
+          then do
+            result <- solveEquality scrutCt
+            pure $ case result of
+              EqSolved -> []
+              EqStuck stuck -> [stuck]
+              EqError err -> [err]
+          else pure [scrutCt]
       let Scheme inferred _ _ _ = scheme
       (boundTyVars, typeArgCts) <- checkConTypeArguments sp conName (patternTypeArguments originalPat) (drop (length inferred) typeArgs)
       subCheck <- withPatternTyVars boundTyVars (checkPatterns sp (zip subPats argTys))
@@ -1212,7 +1215,7 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
                   rebuiltPattern
       pure
         subCheck
-          { pcWantedCts = [scrutCt] <> typeArgCts <> pcWantedCts subCheck,
+          { pcWantedCts = scrutWanted <> typeArgCts <> pcWantedCts subCheck,
             pcGivenCts = predicateGivens <> pcGivenCts subCheck,
             pcSkolems = skolems <> pcSkolems subCheck,
             pcTyVars = boundTyVars <> pcTyVars subCheck,
@@ -1423,6 +1426,18 @@ checkConTypeArguments sp conName typeArguments instantiated
       kind <- tcTypeKind =<< zonkType instantiatedTy
       argumentTy <- checkSurfaceType scoped typeArgument kind
       wantedEq sp instantiatedTy argumentTy
+
+-- | Whether a type has a type family application.
+typeMentionsFamily :: (TyCon -> Bool) -> TcType -> Bool
+typeMentionsFamily family = go
+  where
+    go ty = case ty of
+      TcTyCon tyCon arguments -> family tyCon || any go arguments
+      TcFunTy argument result -> go argument || go result
+      TcAppTy function argument -> go function || go argument
+      TcForAllTy _ body -> go body
+      TcQualTy _ body -> go body
+      _ -> False
 
 wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
 wantedEq sp left right = do

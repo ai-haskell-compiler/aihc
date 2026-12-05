@@ -1294,7 +1294,11 @@ data InstanceDecl = InstanceDecl
     instanceDeclForall :: [TyVarBinder],
     instanceDeclContext :: [Type],
     instanceDeclHead :: Type,
-    instanceDeclItems :: [InstanceDeclItem]
+    instanceDeclItems :: [InstanceDeclItem],
+    -- | The @noMethodBindingError@ function of the built-in scope. A method
+    -- that the instance does not define and that has no class default
+    -- calls it. The resolver sets it when the built-in scope has it.
+    instanceDeclNoMethodError :: Maybe Name
   }
   deriving (Eq, Show, Generic)
 

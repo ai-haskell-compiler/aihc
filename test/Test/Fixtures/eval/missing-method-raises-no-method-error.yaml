@@ -1,0 +1,29 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (NoMethodError (..), evaluate, try)
+    import Prelude
+
+    class C a where
+      f :: a -> Int
+      g :: a -> Int
+
+    instance C Bool where
+      f _ = 1
+
+    main :: IO ()
+    main = do
+      print (f True)
+      result <- try (evaluate (g True))
+      case result of
+        Left (NoMethodError message) -> putStr message
+        Right value -> print value
+stdout: |
+  1
+  module Test where:10:10-15: No instance nor default method for class operation g
+output: |
+  ()
+expression: main
+status: pass
+reason: A method that the instance does not define and that has no class default throws NoMethodError with the GHC message

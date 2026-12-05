@@ -842,6 +842,12 @@ nativeRuntimePrimitiveCalls =
     -- The call reads the wait fields of a thread record under the object
     -- lock, so it takes the machine. It allocates nothing.
     machineCall "aihcThreadStatus#" "aihc_thread_status" [GrinForeignAddr] GrinForeignInt64,
+    -- The runtime keeps the signal dispatch action as a root of the
+    -- capability, so this call takes the machine. It allocates nothing.
+    machineCall "aihcSetSignalDispatch#" "aihc_signal_set_dispatch" [GrinForeignAddr] GrinForeignInt64,
+    -- The runtime keeps the deadlock exception as a root of the capability,
+    -- so this call takes the machine. It allocates nothing.
+    machineCall "aihcSetDeadlockException#" "aihc_set_deadlock_exception" [GrinForeignAddr] GrinForeignInt64,
     -- The masking state is a field of the thread that runs now.
     machineCall "getMaskingState#" "aihc_get_masking_state" [] GrinForeignInt64,
     machineProcedure "copyArray#" "aihc_array_copy" [GrinForeignAddr, GrinForeignWord64, GrinForeignAddr, GrinForeignWord64, GrinForeignWord64] GrinForeignWord64,

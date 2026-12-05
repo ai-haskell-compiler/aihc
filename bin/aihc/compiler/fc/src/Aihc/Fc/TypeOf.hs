@@ -906,22 +906,28 @@ coercionEndpoints env coercion =
     swap (left, right) = (right, left)
 
 -- | Split both sides of an application equality into the function parts
--- and the argument parts. An application of a family is not injective, so
--- it does not split.
+-- and the argument parts. A saturated application of a family is not
+-- injective, so it does not split. A family application with more
+-- arguments than the family takes is an application of the saturated
+-- part, and it splits: with @OpC :: Type -> Type -> Type@ of arity one,
+-- @OpC rep rep ~ MemOp inner rep@ gives @OpC rep ~ MemOp inner@.
 projectApplication :: TypeEnv -> (Type, Type) -> Maybe ((Type, Type), (Type, Type))
 projectApplication env (left, right) =
   case (left, right) of
     (TyApp leftFunction leftArgument, TyApp rightFunction rightArgument)
-      | not (familyHead left),
-        not (familyHead right) ->
+      | not (saturatedFamily left),
+        not (saturatedFamily right) ->
           Just ((leftFunction, rightFunction), (leftArgument, rightArgument))
     _ -> Nothing
   where
-    familyHead ty = case spineHead ty of
-      TyCon name -> name `Map.member` teFamilyAxioms env
+    saturatedFamily ty = case spine (0 :: Int) ty of
+      (TyCon name, count) | Just equations <- Map.lookup name (teFamilyAxioms env) ->
+        case equations of
+          equation : _ -> count <= snd (spine 0 (axiomLeft equation))
+          [] -> True
       _ -> False
-    spineHead (TyApp function _) = spineHead function
-    spineHead ty = ty
+    spine count (TyApp function _) = spine (count + 1) function
+    spine count ty = (ty, count)
 
 -- | Project equal nominal arguments from the same outer constructor.
 -- Zero selects the last argument, after any implicit kind arguments.
@@ -1340,5 +1346,14 @@ caseResultTypeWith substitution env binder alternatives = do
       (scoped, typeEnv) = List.foldl' bindType (substitution, caseEnv) (altTypeBinders first)
       inner = List.foldl' extendBinder typeEnv (map (onBinder scoped) (altBinders first))
   result <- exprTypeWith scoped inner (altRhs first)
-  guard (not (any (\bound -> typeUsesName (binderName bound) result) (altTypeBinders first)))
-  pure result
+  -- The type of the alternative can name an existential of the
+  -- alternative only in a family argument, as @E (SRBase ('SRBV x w))@.
+  -- Its reduced type @E ('BV w)@ is then a correct result type outside
+  -- the alternative. See 'Aihc.Fc.Lint.lintCaseResult'.
+  let escapes ty = any (\bound -> typeUsesName (binderName bound) ty) (altTypeBinders first)
+      reduced = reduceType inner result
+  if not (escapes result)
+    then pure result
+    else do
+      guard (not (escapes reduced))
+      pure reduced

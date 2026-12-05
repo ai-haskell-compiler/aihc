@@ -382,11 +382,12 @@ data Helper
   | HelperCStringLength
   | HelperContinue ![Type]
   | -- | Apply one to 'grinApplyGroupLimit' argument groups to a function.
-    HelperApply ![[Type]]
+    -- Each argument says whether it is a root. See 'ApplyShape'.
+    HelperApply ![ApplyShape]
   | -- | The code of the frame that an over-saturated application pushes: it
     -- applies the function that arrives to the argument groups the frame
     -- holds.
-    HelperApplyFrame ![[Type]]
+    HelperApplyFrame ![ApplyShape]
   | -- | Continue with one value that arrives as a raw slot: the runtime
     -- does not know whether it is a pointer, so the info table decides.
     HelperContinueSlot
@@ -448,20 +449,41 @@ replayShapeName shape = if null shape then "v" else T.pack (map letter shape)
       F32 -> 'f'
       F64 -> 'd'
 
+-- | The arguments of one group of an apply helper. Each argument has its
+-- Lir type and says whether it is a root of the collector. An @Addr#@ has
+-- the type 'Ptr', but it is not a root: it can point into a pinned byte
+-- array or outside the heap. The frame that an over-saturated application
+-- pushes holds the arguments of the other groups, and its pointer map comes
+-- from these flags.
+type ApplyShape = [(Type, Bool)]
+
+-- | The shape of one group of an application.
+applyShape :: [GrinRep] -> ApplyShape
+applyShape reps = [(repType rep, isPointerRuntimeRep rep) | rep <- reps]
+
+-- | A root is @p@, another pointer is @a@, and every other type is @i@.
+applyShapeName :: ApplyShape -> Text
+applyShapeName = T.pack . map letter
+  where
+    letter (ty, root)
+      | ty /= Ptr = 'i'
+      | root = 'p'
+      | otherwise = 'a'
+
 -- | One group keeps the name of its shape. Several groups separate their
 -- shapes with underscores and name an empty group @v@, so the two forms
 -- cannot give the same name.
-groupsName :: [[Type]] -> Text
+groupsName :: [ApplyShape] -> Text
 groupsName groups =
   case groups of
-    [shape] -> shapeName shape
+    [shape] -> applyShapeName shape
     _ -> T.intercalate "_" (map groupName groups)
   where
-    groupName shape = if null shape then "v" else shapeName shape
+    groupName shape = if null shape then "v" else applyShapeName shape
 
 -- | The info table of the frame an over-saturated application pushes for
 -- the given argument groups.
-applyFrameInfoSymbol :: [[Type]] -> Symbol
+applyFrameInfoSymbol :: [ApplyShape] -> Symbol
 applyFrameInfoSymbol groups = Symbol ("aihc_lir_apply_frame_" <> groupsName groups <> "_info")
 
 -- | An open block under construction.
@@ -944,10 +966,10 @@ helperSignature helper = case helper of
   HelperEvalSingleEntry -> running [Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
   HelperContinue shape -> running (Ptr : shape)
-  HelperApply groups -> running (Ptr : Ptr : concat groups)
+  HelperApply groups -> running (Ptr : Ptr : map fst (concat groups))
   -- The frame stores its parent and the values of the groups. The applied
   -- function arrives after them.
-  HelperApplyFrame groups -> running (Ptr : concat groups <> [Ptr])
+  HelperApplyFrame groups -> running (Ptr : map fst (concat groups) <> [Ptr])
   HelperExit -> signature [] []
   HelperContinueSlot -> running [Ptr, I64]
   HelperApplySlot -> running [Ptr, Ptr, I64]
@@ -968,7 +990,7 @@ sharedHelperSignature helper =
   case helper of
     HelperExit -> Nothing
     HelperContinue shape | not (common shape) -> Nothing
-    HelperApply [shape] | common shape -> Just (helperSignature helper)
+    HelperApply [shape] | commonApply shape -> Just (helperSignature helper)
     HelperApply _ -> Nothing
     HelperApplyFrame _ -> Nothing
     HelperCollectReplay _ -> Nothing
@@ -977,6 +999,7 @@ sharedHelperSignature helper =
     _ -> Just (helperSignature helper)
   where
     common shape = shape `elem` [[], [Ptr], [I64]]
+    commonApply shape = shape `elem` [[], [(Ptr, True)], [(I64, False)]]
 
 emitItem :: Item -> LowerM ()
 emitItem item = do
@@ -1836,7 +1859,8 @@ lowerEnterStub stub enter = do
 data ContinuationSpec = ContinuationSpec
   { continuationInfo :: !Symbol,
     continuationTarget :: !Symbol,
-    continuationStored :: ![Type],
+    -- | Each stored field says whether it is a root.
+    continuationStored :: ![(Type, Bool)],
     continuationSupplied :: ![Type],
     continuationFrame :: !ContinuationFrameKind
   }
@@ -1844,7 +1868,8 @@ data ContinuationSpec = ContinuationSpec
 continuationInfoItems :: ContinuationSpec -> LowerM ()
 continuationInfoItems spec = lowerInfo info
   where
-    stored = map typeRep (continuationStored spec)
+    storedTypes = map fst (continuationStored spec)
+    stored = map storedRep (continuationStored spec)
     supplied = map typeRep (continuationSupplied spec)
     info =
       RuntimeInfo
@@ -1860,9 +1885,9 @@ continuationInfoItems spec = lowerInfo info
               RuntimeEnter
                 { enterTarget = continuationTarget spec,
                   enterStoredOffset = 0,
-                  enterStored = continuationStored spec,
+                  enterStored = storedTypes,
                   enterSupplied = continuationSupplied spec,
-                  enterTargetParameters = continuationStored spec <> continuationSupplied spec,
+                  enterTargetParameters = storedTypes <> continuationSupplied spec,
                   enterPassesContinuation = False,
                   enterDirect = False
                 },
@@ -1874,6 +1899,12 @@ continuationInfoItems spec = lowerInfo info
     -- Info tables carry pointer bitmaps, so recover a representation from
     -- the Lir type.
     typeRep ty = if ty == Ptr then BoxedRep Lifted else IntRep
+    -- A stored Ptr that is not a root is an Addr#. The collector must not
+    -- follow it.
+    storedRep (ty, root)
+      | root = BoxedRep Lifted
+      | ty == Ptr = AddrRep
+      | otherwise = IntRep
 
 -- | A static object has the layout of a heap object: an 8-byte header slot
 -- and 8-byte field slots. A pointer occupies the low bytes of its slot.
@@ -2218,7 +2249,8 @@ compileExpr ctx env expression =
       functionOperand <- pointerValue ctx env function
       continuationOperand <- pointerValue ctx env continuation
       values <- mapM (mapM (materialize ctx env)) groups
-      apply <- requireHelper (HelperApply (map (map typedType) values))
+      let argumentShape value typed = (typedType typed, isPointerRuntimeRep (grinValueRuntimeRep value))
+      apply <- requireHelper (HelperApply (zipWith (zipWith argumentShape) groups values))
       context <- currentContext
       -- A closure that takes exactly these groups is entered here, with one
       -- indirect call, so the call site has its own branch history. Any
@@ -3464,7 +3496,7 @@ lowerForeignExportEntry call = do
 callbackStopFunction :: Symbol -> Symbol -> GrinForeignSignature -> LowerM ()
 callbackStopFunction info stop signature = do
   let resultTypes = map repType (grinForeignCallResultReps signature)
-  continuationInfoItems (ContinuationSpec info stop [Ptr] resultTypes ContinuationFrameStop)
+  continuationInfoItems (ContinuationSpec info stop [(Ptr, True)] resultTypes ContinuationFrameStop)
   (context, contextParameters) <- freshContext
   parent <- fresh "parent"
   values <- mapM (\ty -> (,ty) <$> fresh "result") resultTypes
@@ -3484,7 +3516,7 @@ callbackStopFunction info stop signature = do
 callbackEntryFunction :: Symbol -> Linkage -> GrinForeignSignature -> (Operand -> LowerM ()) -> LowerM ()
 callbackEntryFunction entry linkage signature enter = do
   target <- targetM
-  let rawTypes = map repType (grinForeignOperandReps signature)
+  let rawShape = applyShape (grinForeignOperandReps signature)
       (parameters, results) = runtimeCallSignatureFor target False signature
   arguments <- mapM (\ty -> (,ty) <$> fresh "argument") parameters
   beginBlock (Label "entry") []
@@ -3494,7 +3526,7 @@ callbackEntryFunction entry linkage signature enter = do
   closure <- callRuntime "aihc_callback_closure" [Ptr] [Ptr] [frame]
   continuation <- callRuntime "aihc_callback_continuation" [Ptr] [Ptr] [frame]
   converted <- zipWithM (\foreignTy (value, ty) -> extendForeignResult foreignTy (Typed (OperandVar value) ty)) (grinForeignArgumentTypes signature) arguments
-  apply <- requireHelper (HelperApply [rawTypes])
+  apply <- requireHelper (HelperApply [rawShape])
   context <- loadContext capability
   emit [] (Call apply (contextOperands context <> (closure : continuation : map typedOperand converted)))
   result <- callRuntime "aihc_callback_leave" [Ptr] [I64] [frame]
@@ -5254,7 +5286,7 @@ entryItems :: GcGrinProgram -> LowerM ()
 entryItems _ = do
   requireExternData (globalSymbol executableEntryName)
   continuationInfoItems (ContinuationSpec finalInfo finalTarget [] [Ptr] ContinuationFrameStop)
-  continuationInfoItems (ContinuationSpec topInfo topTarget [Ptr] [Ptr] ContinuationFrameNormal)
+  continuationInfoItems (ContinuationSpec topInfo topTarget [(Ptr, True)] [Ptr] ContinuationFrameNormal)
   continuationInfoItems (ContinuationSpec threadDoneInfo threadDoneTarget [] [Ptr] ContinuationFrameStop)
   emitItem (ItemData (DataItem finishedSymbol Internal True 8 [DataInt I64 0]))
   -- The top continuation applies the evaluated entry action to no arguments
@@ -5415,7 +5447,7 @@ generateHelper env helper =
       (context, contextParameters) <- freshContext
       function <- fresh "function"
       continuation <- fresh "continuation"
-      values <- forM shape $ \ty -> (,ty) <$> fresh "value"
+      values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
       beginBlock (Label "entry") []
       arguments <- if null shape then pure (OperandLiteral LitNull) else typedOperand <$> emitValue "arguments" Ptr (StackAlloc (toInteger (8 * length shape)) (byteAlignment 8))
       continuationSlot <- typedOperand <$> emitValue "slot" Ptr (StackAlloc word (wordAlignment 1))
@@ -5447,7 +5479,7 @@ generateHelper env helper =
         ( TailCallIndirect
             (typedOperand entry)
             (contextOperands context <> (OperandVar current : OperandVar continuation : [OperandVar var | (var, _) <- values]))
-            (Signature (contextTypes <> (Ptr : Ptr : shape)) [] AihcConvention)
+            (Signature (contextTypes <> (Ptr : Ptr : map fst shape)) [] AihcConvention)
         )
       beginBlock (Label "slow") []
       forM_ (zip [0 :: Int ..] values) $ \(index, (var, ty)) ->
@@ -5468,7 +5500,7 @@ generateHelper env helper =
       (context, contextParameters) <- freshContext
       function <- fresh "function"
       continuation <- fresh "continuation"
-      valueGroups <- forM groups (mapM (\ty -> (,ty) <$> fresh "value"))
+      valueGroups <- forM groups (mapM (\(ty, _) -> (,ty) <$> fresh "value"))
       let values = concat valueGroups
       beginBlock (Label "entry") []
       arguments <- if null values then pure (OperandLiteral LitNull) else typedOperand <$> emitValue "arguments" Ptr (StackAlloc (toInteger (8 * length values)) (byteAlignment 8))
@@ -5508,12 +5540,12 @@ generateHelper env helper =
         ( TailCallIndirect
             (typedOperand entry)
             (contextOperands context <> (OperandVar current : OperandVar continuation : [OperandVar var | (var, _) <- values]))
-            (Signature (contextTypes <> (Ptr : Ptr : concat groups)) [] AihcConvention)
+            (Signature (contextTypes <> (Ptr : Ptr : map fst (concat groups))) [] AihcConvention)
         )
       forM_ [1 .. count - 1] $ \taken -> do
         beginBlock (overLabel taken) []
         let (supplied, held) = splitAt taken valueGroups
-        applyOverSaturated context (OperandVar current) (OperandVar continuation) header supplied held
+        applyOverSaturated context (OperandVar current) (OperandVar continuation) header supplied held (drop taken groups)
       beginBlock (Label "slow") []
       forM_ (zip [0 :: Int ..] values) $ \(index, (var, ty)) ->
         storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
@@ -5523,10 +5555,10 @@ generateHelper env helper =
     -- The frame applies the function that arrives to the groups it holds,
     -- with the parent as the continuation.
     HelperApplyFrame groups -> do
-      continuationInfoItems (ContinuationSpec (applyFrameInfoSymbol groups) symbol (Ptr : concat groups) [Ptr] ContinuationFrameNormal)
+      continuationInfoItems (ContinuationSpec (applyFrameInfoSymbol groups) symbol ((Ptr, True) : concat groups) [Ptr] ContinuationFrameNormal)
       (context, contextParameters) <- freshContext
       parent <- fresh "parent"
-      values <- forM (concat groups) $ \ty -> (,ty) <$> fresh "value"
+      values <- forM (concat groups) $ \(ty, _) -> (,ty) <$> fresh "value"
       applied <- fresh "applied"
       beginBlock (Label "entry") []
       apply <- requireHelper (HelperApply groups)
@@ -5702,13 +5734,12 @@ applyPartial context function continuation header groups values slow = do
 -- the application supplies. It pushes a frame that holds the other groups
 -- on the stack of the thread, then enters the closure with the groups it
 -- takes. A push does not collect, so no value moves.
-applyOverSaturated :: Context -> Operand -> Operand -> Operand -> [[(Var, Type)]] -> [[(Var, Type)]] -> LowerM ()
-applyOverSaturated context function continuation header supplied held = do
-  let heldTypes = map (map snd) held
-      heldValues = concat held
-  _ <- requireHelper (HelperApplyFrame heldTypes)
+applyOverSaturated :: Context -> Operand -> Operand -> Operand -> [[(Var, Type)]] -> [[(Var, Type)]] -> [ApplyShape] -> LowerM ()
+applyOverSaturated context function continuation header supplied held heldShapes = do
+  let heldValues = concat held
+  _ <- requireHelper (HelperApplyFrame heldShapes)
   (frame, parent, pushed) <- pushStackFrame context (2 + length heldValues) continuation
-  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol (applyFrameInfoSymbol heldTypes))) frame 0
+  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol (applyFrameInfoSymbol heldShapes))) frame 0
   storeSlot StackRegion Ptr parent frame 8
   forM_ (zip [0 :: Int ..] heldValues) $ \(index, (var, ty)) ->
     storeSlot StackRegion ty (OperandVar var) frame (toInteger (8 * (index + 2)))

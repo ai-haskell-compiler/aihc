@@ -442,6 +442,16 @@ struct AihcCapability {
   uint64_t spares_waiting;
   uint64_t spare_grants;
   uint64_t spares_starting;
+  /* The signal dispatch action of base, on the capability that registered
+     it. The action is a root of this capability only, thus a local
+     collection of this capability moves it. Null on the other
+     capabilities. See aihc_signal_set_dispatch. */
+  AihcValue *signal_dispatch;
+  /* The BlockedIndefinitelyOnMVar exception of base, on the capability
+     that registered it. The value is a root of this capability only, thus
+     a local collection of this capability can move it. Null on the other
+     capabilities. See aihc_set_deadlock_exception. */
+  AihcValue *deadlock_exception;
 };
 
 /* The reason that starts a collection. The statistics report a count for
@@ -515,6 +525,12 @@ struct AihcMachine {
   uint64_t stm_forever_count;
   uint64_t stm_commit_count;
   void *stm_wait_lock;
+  /* The capability that keeps the deadlock exception, or null before the
+     first aihc_set_deadlock_exception. */
+  AihcCapability *deadlock_capability;
+  /* One when a deadlock test found threads that wait for an MVar, until
+     the deadlock capability raises the exception in each of them. */
+  uint8_t deadlock_pending;
   /* The pinned blocks and large objects of gen2. A block that a promotion
      moved into gen2 can stay on the young list of its capability until the
      next collection of that capability. */
@@ -992,6 +1008,13 @@ uint64_t rts_getThreadId(void *thread);
 /* The state of a thread, with the AIHC_BLOCKED_ values: zero for a thread
    that runs or can run. GHC.Conc.Sync.threadStatus decodes the value. */
 int64_t aihc_thread_status(AihcCapability *capability, AihcThread *thread);
+/* Keep the BlockedIndefinitelyOnMVar exception of base. When no thread can
+   run, no IO request is open, and threads wait for MVars, the runtime
+   raises this exception in each of these threads, as GHC does. The
+   runtime keeps the value of the first call only. The result is one when
+   the call keeps the value, and zero when it ignores it. */
+int64_t aihc_set_deadlock_exception(AihcCapability *capability,
+                                    AihcValue *exception);
 void *aihc_mvar_new(AihcCapability *capability);
 const AihcResume *aihc_mvar_read(AihcCapability *capability, void *mvar,
                                  AihcValue *continuation);
@@ -1130,6 +1153,27 @@ void aihc_set_exit_status(AihcCapability *capability, int64_t status);
 int64_t aihc_get_exit_status(const AihcCapability *capability);
 _Noreturn void aihc_exit_process(int64_t status);
 AihcEntry aihc_halt(AihcCapability *capability);
+/* Signals. The C signal handler of the host records each delivery, and
+   the scheduler of the dispatch capability starts one thread for each
+   delivery. The thread runs the dispatch action of base, which takes one
+   delivery with aihc_signal_take. */
+/* Record a delivery of a signal, with a copy of its siginfo_t (or null).
+   The host signal handler calls this function, thus it uses only atomic
+   operations and a write to a wake-up descriptor. */
+void aihc_signal_record(int signal_number, const void *info, uint64_t size);
+/* Keep the dispatch action and wake its capability at each later
+   delivery. Only the first call has an effect. The result is one when the
+   runtime keeps the action, and zero otherwise. A host without signals
+   gives zero. */
+int64_t aihc_signal_set_dispatch(AihcCapability *capability, AihcValue *action);
+/* Take one recorded delivery. The result is the signal number, or -1 when
+   no delivery waits. *info gets a malloc buffer of AIHC_SIGNAL_INFO_BYTES
+   bytes with the siginfo_t of the delivery. The caller frees it. */
+int64_t aihc_signal_take(void **info);
+#define AIHC_SIGNAL_INFO_BYTES 128
+/* End the process with the default action of a signal, as GHC's
+   shutdownHaskellAndSignal does. A host without signals returns. */
+void aihc_exit_by_signal(int64_t signal_number);
 /* The entry points of GHC's RTS API that package C code calls, declared for
    it by the Rts.h that Aihc.Hackage.Headers writes. Their names are GHC's,
    because the callers are not aihc's to rename. */

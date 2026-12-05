@@ -418,3 +418,6 @@ int stg_sig_install(int signal_number, int action, void *mask) {
   (void)mask;
   return -3;
 }
+
+/* WASI has no signals, so the caller continues with its own exit. */
+void aihc_exit_by_signal(int64_t signal_number) { (void)signal_number; }

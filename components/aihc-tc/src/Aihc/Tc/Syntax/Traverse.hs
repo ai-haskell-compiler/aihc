@@ -762,12 +762,13 @@ instance Walkable ClassDeclItem where
     ClassItemPragma pragma -> pure (ClassItemPragma pragma)
 
 instance Walkable InstanceDecl where
-  walk w (InstanceDecl pragmas warning binders context instHead items checked derived) =
+  walk w (InstanceDecl pragmas warning binders context instHead items noMethodError checked derived) =
     InstanceDecl pragmas warning
       <$> walk w binders
       <*> walk w context
       <*> walk w instHead
       <*> walk w items
+      <*> walk w noMethodError
       <*> traverse (factInstance (walkFacts w)) checked
       <*> pure derived
 

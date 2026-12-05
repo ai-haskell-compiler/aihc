@@ -3,7 +3,8 @@
 {-# LANGUAGE UnboxedTuples #-}
 
 -- | Text and block transfers on handles. Text goes through the byte
--- buffer as UTF-8.
+-- buffer as UTF-8, or as one byte for each character on a binary or
+-- Latin-1 handle.
 module GHC.IO.Handle.Text
   ( hPutChar,
     hPutStr,
@@ -55,7 +56,7 @@ import GHC.IORef (readIORef, writeIORef)
 import GHC.Int (Int (..))
 import GHC.Internal.Base (Monad (..), String, otherwise, ($), (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Internal.IO.Handle.Read (fillIfEmpty, readByte, readUtf8Char)
+import GHC.Internal.IO.Handle.Read (byteMode, fillIfEmpty, readByte, readChar)
 import GHC.Internal.IO.Types
   ( BufferMode (..),
     Handle (..),
@@ -152,7 +153,7 @@ writeChars handle_@Handle__ {haByteBuffer} = fill False
           False -> return buffer
       Encoded rest offset newline' <-
         withRawBuffer (bufRaw buffer') $ \pointer ->
-          encodeChars pointer (bufSize buffer' - 4) (bufR buffer') newline text
+          encodeChars (byteMode handle_) pointer (bufSize buffer' - 4) (bufR buffer') newline text
       writeIORef haByteBuffer buffer' {bufR = offset}
       fill newline' rest
 
@@ -160,29 +161,39 @@ writeChars handle_@Handle__ {haByteBuffer} = fill False
 -- next offset, and whether the encoded characters had a newline.
 data Encoded = Encoded String !Int !Bool
 
--- | Encode characters as UTF-8 at @offset@ until the text ends or the
--- offset is past @limit@. One character needs at most four bytes, so the
--- buffer must have four bytes after @limit@.
-encodeChars :: Ptr Word8 -> Int -> Int -> Bool -> String -> IO Encoded
-encodeChars (Ptr address) (I# limit) (I# offset) newline text =
+-- | Encode characters at @offset@ until the text ends or the offset is
+-- past @limit@. One character needs at most four bytes, so the buffer must
+-- have four bytes after @limit@. In byte mode, each character is the byte
+-- of its low eight bits, as in a GHC binary handle. Otherwise, the bytes
+-- are UTF-8.
+encodeChars :: Bool -> Ptr Word8 -> Int -> Int -> Bool -> String -> IO Encoded
+encodeChars bytes (Ptr address) (I# limit) (I# offset) newline text =
   IO
-    ( \state -> case encodeChars# address limit offset (newlineFlag newline) text state of
+    ( \state -> case encodeChars# (flag bytes) address limit offset (flag newline) text state of
         (# state', rest, offset', newline' #) -> (# state', Encoded rest (I# offset') (isTrue# newline') #)
     )
   where
-    newlineFlag True = 1#
-    newlineFlag False = 0#
+    flag True = 1#
+    flag False = 0#
 
-encodeChars# :: Addr# -> Int# -> Int# -> Int# -> String -> State# RealWorld -> (# State# RealWorld, String, Int#, Int# #)
-encodeChars# address limit offset newline text state =
+encodeChars# :: Int# -> Addr# -> Int# -> Int# -> Int# -> String -> State# RealWorld -> (# State# RealWorld, String, Int#, Int# #)
+encodeChars# bytes address limit offset newline text state =
   case text of
     [] -> (# state, [], offset, newline #)
     C# character : rest -> case offset ># limit of
       1# -> (# state, text, offset, newline #)
       _ ->
         let code = ord# character
-         in case encodeUtf8# address offset code state of
-              (# state', offset' #) -> encodeChars# address limit offset' (newline `orI#` (code ==# 10#)) rest state'
+         in case encodeOne# bytes address offset code state of
+              (# state', offset' #) -> encodeChars# bytes address limit offset' (newline `orI#` (code ==# 10#)) rest state'
+
+-- | Write one character and give the next offset.
+encodeOne# :: Int# -> Addr# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
+encodeOne# bytes address offset code state =
+  case bytes of
+    1# -> case writeWord8OffAddr# address offset (wordToWord8# (int2Word# (code `andI#` 0xFF#))) state of
+      state' -> (# state', offset +# 1# #)
+    _ -> encodeUtf8# address offset code state
 
 -- | Write one code point as UTF-8 and give the next offset.
 encodeUtf8# :: Addr# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
@@ -236,19 +247,19 @@ writeRawChars handle_ raw index count =
 -- ---------------------------------------------------------------------
 -- Text input
 
--- | Read one character. The bytes are UTF-8.
+-- | Read one character with the encoding of the handle.
 hGetChar :: Handle -> IO Char
 hGetChar handle =
   wantReadableHandle_ "hGetChar" handle $ \handle_ -> do
     flushCharReadBuffer handle_
-    result <- readUtf8Char handle_
+    result <- readChar handle_
     maybe ioe_EOF return result
 
 hGetLine :: Handle -> IO String
 hGetLine handle =
   wantReadableHandle_ "hGetLine" handle $ \handle_ -> do
     flushCharReadBuffer handle_
-    first <- readUtf8Char handle_
+    first <- readChar handle_
     case first of
       Nothing -> ioe_EOF
       Just character -> readLine handle_ character
@@ -258,7 +269,7 @@ readLine handle_ character =
   case character == '\n' of
     True -> return []
     False -> do
-      next <- readUtf8Char handle_
+      next <- readChar handle_
       case next of
         Nothing -> return [character]
         Just following -> do
@@ -286,17 +297,35 @@ lazyReadBuffer handle_@Handle__ {haByteBuffer} = do
     True -> do
       buffer@Buffer {bufRaw, bufL, bufR} <- readIORef haByteBuffer
       rest <- lazyRead handle_
-      withRawBuffer bufRaw $ \pointer -> do
-        stop <- completeUtf8 pointer bufL bufR
-        case stop == bufL of
-          -- The bytes of the first character are not all in the buffer.
-          -- 'readUtf8Char' reads them across the refill.
-          True -> do
-            next <- readUtf8Char handle_
-            return (maybe [] (: rest) next)
-          False -> do
-            writeIORef haByteBuffer buffer {bufL = stop}
-            decodeUtf8 pointer bufL stop rest
+      withRawBuffer bufRaw $ \pointer -> case byteMode handle_ of
+        -- Each byte is one character.
+        True -> do
+          writeIORef haByteBuffer buffer {bufL = bufR}
+          decodeBytes pointer bufL bufR rest
+        False -> do
+          stop <- completeUtf8 pointer bufL bufR
+          case stop == bufL of
+            -- The bytes of the first character are not all in the buffer.
+            -- 'readChar' reads them across the refill.
+            True -> do
+              next <- readChar handle_
+              return (maybe [] (: rest) next)
+            False -> do
+              writeIORef haByteBuffer buffer {bufL = stop}
+              decodeUtf8 pointer bufL stop rest
+
+-- | The characters of the bytes from @index@ to @stop@ in front of @rest@,
+-- one character for each byte.
+decodeBytes :: Ptr Word8 -> Int -> Int -> String -> IO String
+decodeBytes (Ptr address) (I# index) (I# stop) rest = IO (decodeBytes# address index stop rest)
+
+decodeBytes# :: Addr# -> Int# -> Int# -> String -> State# RealWorld -> (# State# RealWorld, String #)
+decodeBytes# address index stop rest state =
+  case index >=# stop of
+    1# -> (# state, rest #)
+    _ -> case readUtf8Byte# address index state of
+      (# state1, code #) -> case decodeBytes# address (index +# 1#) stop rest state1 of
+        (# state2, text #) -> (# state2, C# (chr# code) : text #)
 
 -- | The offset after the last complete UTF-8 character that starts at or
 -- after @index@ and ends before @end@.
@@ -319,7 +348,7 @@ completeUtf8# address index end state =
 
 -- | Decode the UTF-8 characters from @index@ to @stop@ in front of @rest@.
 -- All the bytes of each character must be before @stop@. The decoding is
--- the one of 'readUtf8Char'.
+-- the one of 'GHC.Internal.IO.Handle.Read.readUtf8Char'.
 decodeUtf8 :: Ptr Word8 -> Int -> Int -> String -> IO String
 decodeUtf8 (Ptr address) (I# index) (I# stop) rest = IO (decodeUtf8# address index stop rest)
 
@@ -350,7 +379,7 @@ utf8Length# leading =
 
 -- | The code point of the character at @index@ and the offset after it. A
 -- bad sequence gives the replacement character, and a bad continuation
--- byte ends the character, as in 'readUtf8Char'.
+-- byte ends the character, as in 'GHC.Internal.IO.Handle.Read.readUtf8Char'.
 readUtf8# :: Addr# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, Int#, Int# #)
 readUtf8# address index leading state =
   case leading <# 0x80# of
@@ -380,7 +409,7 @@ hGetContents' handle =
 
 strictRead :: Handle__ -> IO String
 strictRead handle_ = do
-  next <- readUtf8Char handle_
+  next <- readChar handle_
   case next of
     Nothing -> return []
     Just character -> do

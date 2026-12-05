@@ -32,8 +32,9 @@ source: |
                       (# _, flag #) -> Result first raised handled restored again killed invalid unknown (int64ToInt# flag))
 return: "@0"
 heap: |
-  @0 = CResult -1 0 -3 -2 -1 -3 -3 -3 0
+  @0 = CResult -1 0 -2 -4 -1 -3 -3 -3 0
 status: pass
 reason: >-
-  The unix package installs the default and ignore actions through stg_sig_install.
-  The runtime refuses a Haskell handler, an invalid signal, and an unknown action code.
+  The unix package installs the default, ignore, and handler actions through stg_sig_install.
+  Each call gives the previous action, and a Haskell handler gives -4, as in GHC.
+  The runtime refuses an invalid signal and an unknown action code.

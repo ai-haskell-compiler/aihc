@@ -17,7 +17,7 @@ import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classField
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (givenKindEqualities, rewriteGivenKind, tcTypeKind, typeVariableUniques)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
+import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types hiding (typeShape)
@@ -199,7 +199,11 @@ proveFromEqualitiesDirect equalities left right
               new <- concat <$> traverse (projection . snd) fresh
               go (List.foldl' (flip Set.insert) done (map fst fresh)) (projections <> new) closed
     projection (a, b) = case (a, b) of
-      (TcTyCon {}, TcTyCon {}) -> project a b
+      -- A family application with extra arguments splits as an
+      -- application, as 'isApplicationSplit' tells.
+      (TcTyCon {}, TcTyCon {}) -> do
+        split <- isApplicationSplit a b
+        if split then projectApplication a b else project a b
       (TcFunTy {}, TcFunTy {}) -> project a b
       (TcAppTy {}, TcAppTy {}) -> projectApplication a b
       (TcAppTy {}, TcTyCon {}) -> projectApplication a b

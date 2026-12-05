@@ -11,7 +11,9 @@
 ;   --RTS  ends option processing; every later argument is a program argument
 ;
 ; The first argument is the program name and never an option. The recognized
-; option is -M<size>, a heap limit with an optional K, M, G, or T suffix.
+; options are the ones that @aihc_rts_parse_option names, for example
+; -M<size>, a heap limit with an optional K, M, G, or T suffix. Some GHC
+; options have no meaning here, and the parser accepts and ignores them.
 ; -T makes GHC.Stats give the runtime statistics, as it does in GHC.
 ; Static reference tables always determine static object liveness.
 ;
@@ -436,10 +438,48 @@ statistics_option:
   %statistics_end = load i8 [%size_text] align 1
   %statistics_alone = eq i8 %statistics_end, 0
   %statistics = and i1 %is_statistics, %statistics_alone
-  br %statistics, enable_statistics, unknown
+  br %statistics, enable_statistics, hint_option
 
 enable_statistics:
   global.set @aihc_rts_option_statistics, 1
+  return
+
+; GHC programs and users give these options for the GHC runtime. They tune
+; parts that this runtime does not have, or that it controls itself, thus
+; the parser accepts them and ignores them. A size must still be valid.
+;   -H[size]       the suggested heap size
+;   -K<size>       the stack limit: a stack here has no separate limit
+;   -s, -S, -t     the GHC statistics summary: use AIHC_RTS_STATS
+;   -I<seconds>    the idle collection delay
+;   -c[n]          the compacting collection of the oldest generation
+;   -qg, -qb, -qn, -qa, -qm   the parallel collector and thread placement
+hint_option:
+  switch i8 %second {
+    'H' -> suggested_heap
+    'K' -> checked_size
+    's', 'S', 't', 'I', 'c' -> ignored
+    'q' -> parallel_option
+    default -> unknown
+  }
+
+; -H without a size is valid.
+suggested_heap:
+  %heap_first = load i8 [%size_text] align 1
+  %no_heap_size = eq i8 %heap_first, 0
+  br %no_heap_size, ignored, checked_size
+
+checked_size:
+  %ignored_size = call @aihc_rts_parse_heap_size(%size_text)
+  return
+
+parallel_option:
+  %third = load i8 [%argument + 2] align 1
+  switch i8 %third {
+    'g', 'b', 'n', 'a', 'm' -> ignored
+    default -> unknown
+  }
+
+ignored:
   return
 
 maximum_capabilities:

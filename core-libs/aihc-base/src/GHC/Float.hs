@@ -164,6 +164,14 @@ class (Fractional a) => Floating a where
   log1pexp :: a -> a
   log1mexp :: a -> a
 
+  -- The other defaults of GHC: an instance must define 'pi', 'exp', 'log',
+  -- 'sin', 'cos', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'asinh', 'acosh',
+  -- and 'atanh'.
+  x ** y = exp (log x * y)
+  logBase x y = log y / log x
+  sqrt x = x ** 0.5
+  tan x = sin x / cos x
+  tanh x = sinh x / cosh x
   log1p x = log (1 + x)
   expm1 x = exp x - 1
   log1pexp x = log1p (exp x)
@@ -187,6 +195,33 @@ class (RealFrac a, Floating a) => RealFloat a where
   isNegativeZero :: a -> Bool
   isIEEE :: a -> Bool
   atan2 :: a -> a -> a
+
+  -- The defaults of GHC.
+  exponent x =
+    case decodeFloat x of
+      (mantissa, power) -> case mantissa == 0 of
+        True -> 0
+        False -> power + floatDigits x
+  significand x =
+    case decodeFloat x of
+      (mantissa, _) -> encodeFloat mantissa (negate (floatDigits x))
+  scaleFloat 0 x = x
+  scaleFloat k x
+    | x == 0 || isNaN x || isInfinite x = x
+    | otherwise =
+        case (decodeFloat x, floatRange x) of
+          ((mantissa, power), (low, high)) ->
+            let bound = high - low + 4 * floatDigits x
+             in encodeFloat mantissa (power + max (negate bound) (min bound k))
+  atan2 y x
+    | x > 0 = atan (y / x)
+    | x == 0 && y > 0 = pi / 2
+    | x < 0 && y > 0 = pi + atan (y / x)
+    | (x <= 0 && y < 0) || (x < 0 && isNegativeZero y) || (isNegativeZero x && isNegativeZero y) =
+        negate (atan2 (negate y) x)
+    | y == 0 && (x < 0 || isNegativeZero x) = pi
+    | x == 0 && y == 0 = y
+    | otherwise = x + y
 
 -- | Round a list of digits in the given base to the given number of digits.
 -- The result carries a leading one when the rounding overflows.

@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-11-29T07:11:21Z"
+index-state = "2026-12-05T10:59:48Z"
 
 [platforms]
 linux-x86_64 = [
@@ -16,7 +16,7 @@ linux-x86_64 = [
   {name = "aihc-hackage", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-cabal-syntax", "aihc-prim", "bytestring", "containers", "directory", "filepath", "text"]},
   {name = "aihc-hackage-fetch", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-hackage", "aihc-http", "aihc-prim", "bytestring", "containers", "cryptohash-sha256", "directory", "filepath", "tar", "time", "zlib"]},
   {name = "aihc-haddock", version = "0.1.0.0", source = "local", depends = ["aeson", "aeson-pretty", "aihc-base", "aihc-cabal-syntax", "aihc-hackage", "aihc-hackage-fetch", "aihc-package-plan", "aihc-parser", "aihc-prim", "aihc-resolve", "bytestring", "containers", "directory", "filepath", "monoidmap", "optparse-applicative", "prettyprinter", "tasty", "tasty-hedgehog", "tasty-hunit", "text", "transformers"]},
-  {name = "aihc-http", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "http-client", "http-client-tls", "http-types"]},
+  {name = "aihc-http", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "crypton-x509-system", "http-client", "http-client-tls", "http-types"]},
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
   {name = "aihc-package-plan", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-cabal-syntax", "aihc-cpp", "aihc-hackage", "aihc-parser", "aihc-prim", "bytestring", "containers", "cryptohash-sha256", "deepseq", "directory", "filepath", "megaparsec", "monoidmap", "text", "time", "transformers"]},
   {name = "aihc-parser", version = "7.1.0.1", source = "hackage", revision = 0, sha256 = "b41df654f64e5de96c389600c688f3501ba6f609e39c3b58ceff10e05b3c13de", cabal-sha256 = "a1b2daf1a52d5ca511f1fa12bd92ed00f9bd0393185fc7ddafbd64edb00e8058", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
@@ -177,7 +177,7 @@ osx-aarch64 = [
   {name = "aihc-hackage", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-cabal-syntax", "aihc-prim", "bytestring", "containers", "directory", "filepath", "text"]},
   {name = "aihc-hackage-fetch", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-hackage", "aihc-http", "aihc-prim", "bytestring", "containers", "cryptohash-sha256", "directory", "filepath", "tar", "time", "zlib"]},
   {name = "aihc-haddock", version = "0.1.0.0", source = "local", depends = ["aeson", "aeson-pretty", "aihc-base", "aihc-cabal-syntax", "aihc-hackage", "aihc-hackage-fetch", "aihc-package-plan", "aihc-parser", "aihc-prim", "aihc-resolve", "bytestring", "containers", "directory", "filepath", "monoidmap", "optparse-applicative", "prettyprinter", "tasty", "tasty-hedgehog", "tasty-hunit", "text", "transformers"]},
-  {name = "aihc-http", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "http-client", "http-client-tls", "http-types"]},
+  {name = "aihc-http", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "crypton-x509-system", "http-client", "http-client-tls", "http-types"]},
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
   {name = "aihc-package-plan", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-cabal-syntax", "aihc-cpp", "aihc-hackage", "aihc-parser", "aihc-prim", "bytestring", "containers", "cryptohash-sha256", "deepseq", "directory", "filepath", "megaparsec", "monoidmap", "text", "time", "transformers"]},
   {name = "aihc-parser", version = "7.1.0.1", source = "hackage", revision = 0, sha256 = "b41df654f64e5de96c389600c688f3501ba6f609e39c3b58ceff10e05b3c13de", cabal-sha256 = "a1b2daf1a52d5ca511f1fa12bd92ed00f9bd0393185fc7ddafbd64edb00e8058", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},

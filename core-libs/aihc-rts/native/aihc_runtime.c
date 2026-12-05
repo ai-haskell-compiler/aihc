@@ -143,6 +143,8 @@ _Noreturn void aihc_fail(const char *message) { aihc_host_fail(message); }
 static const AihcResume *aihc_schedule(AihcCapability *capability);
 static void aihc_try_deliver_locked(AihcCapability *capability,
                                     AihcThread *thread);
+static void aihc_cancel_wait_locked(AihcCapability *capability,
+                                    AihcThread *thread);
 static int aihc_take_interrupt(AihcCapability *capability, AihcThread *current);
 static const AihcResume *aihc_select_or_raise(AihcCapability *capability,
                                               AihcThread *thread);
@@ -1202,6 +1204,19 @@ static void aihc_handover_acquire(AihcCapability *capability,
   call->frame->allow_callbacks = AIHC_FOREIGN_SAFE;
 }
 
+static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode);
+
+/* Without workers, a transaction in retry can wait for a safe call of its
+   capability. See aihc_stm_wait_request. When the call ends, each waiter
+   runs its transaction again. If the transaction retries and no other
+   thread can commit, it then raises BlockedIndefinitelyOnSTM. */
+static void aihc_stm_wake_after_safe_call(AihcMachine *machine) {
+  if (!machine->workers_active &&
+      __atomic_load_n(&machine->stm_waiters, __ATOMIC_SEQ_CST) != NULL) {
+    aihc_stm_wake_waiters(machine, AIHC_STM_WAIT_WOKEN);
+  }
+}
+
 /* Remove the record of a safe call that ends. */
 static void aihc_safe_call_end(AihcCapability *capability, AihcSafeCall *call) {
   AihcSafeCall **link = &capability->safe_calls;
@@ -1276,6 +1291,7 @@ void aihc_foreign_leave(AihcCapability *capability, AihcForeignFrame *frame) {
   }
   if (call != NULL) {
     aihc_safe_call_end(capability, call);
+    aihc_stm_wake_after_safe_call(capability->machine);
   }
   /* Other OS threads can add frames to the list during a handover, so the
      frame need not be the first. */
@@ -1550,6 +1566,7 @@ void aihc_visit_capability_roots(AihcCapability *capability,
     aihc_visit_value(&frame->closure, visitor, context);
     aihc_visit_value(&frame->continuation, visitor, context);
   }
+  aihc_visit_value(&capability->signal_dispatch, visitor, context);
   for (AihcForeignFrame *frame = capability->foreign_frames; frame != NULL;
        frame = frame->previous) {
     for (uint64_t index = 0; index < frame->count; ++index) {
@@ -1562,6 +1579,7 @@ void aihc_visit_capability_roots(AihcCapability *capability,
        call = call->next) {
     call->thread = aihc_visit_pointer(call->thread, visitor, context);
   }
+  aihc_visit_value(&capability->deadlock_exception, visitor, context);
   aihc_visit_value(&capability->selected_resume.function, visitor, context);
   aihc_visit_value(&capability->selected_resume.continuation, visitor, context);
   if ((capability->selected_resume.kind == AIHC_RESUME_CONTINUE ||
@@ -1854,6 +1872,18 @@ uint64_t rts_getThreadId(void *thread) { return ((AihcThread *)thread)->id; }
    makes a timer request. Thus an IO wait on a timer request is an STM wait.
    The object lock guards the wait fields, so the request stays the request
    of the wait while the call reads it. */
+int64_t aihc_set_deadlock_exception(AihcCapability *capability,
+                                    AihcValue *exception) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&machine->deadlock_capability, __ATOMIC_SEQ_CST) !=
+      NULL) {
+    return 0;
+  }
+  capability->deadlock_exception = exception;
+  __atomic_store_n(&machine->deadlock_capability, capability, __ATOMIC_SEQ_CST);
+  return 1;
+}
+
 int64_t aihc_thread_status(AihcCapability *capability, AihcThread *thread) {
   AihcMachine *machine = capability->machine;
   aihc_object_lock(machine);
@@ -2530,6 +2560,9 @@ enum {
    the count, so a reader that sees no request also sees the thread. A
    sender sets the interrupt before it waits. */
 static int aihc_machine_work(AihcMachine *machine) {
+  if (__atomic_load_n(&machine->deadlock_pending, __ATOMIC_SEQ_CST)) {
+    return AIHC_MACHINE_WORK;
+  }
   uint64_t requests = 0;
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *each = machine->capabilities[index];
@@ -2549,10 +2582,78 @@ static int aihc_machine_work(AihcMachine *machine) {
   return requests == forever ? AIHC_MACHINE_STM_DEADLOCK : AIHC_MACHINE_WORK;
 }
 
+/* Start the raise of BlockedIndefinitelyOnMVar after a deadlock test found
+   no work. The caller is the only capability that runs, thus no other
+   capability changes the wait fields of a thread. The deadlock capability
+   raises the exception in its scheduler, because the raise can collect.
+   The result is zero when base gave no exception or when no thread waits
+   for an MVar. */
+static int aihc_deadlock_begin(AihcMachine *machine) {
+  AihcCapability *owner =
+      __atomic_load_n(&machine->deadlock_capability, __ATOMIC_SEQ_CST);
+  if (owner == NULL) {
+    return 0;
+  }
+  int waits = 0;
+  for (AihcStack *stack = machine->stacks; stack != NULL; stack = stack->next) {
+    if (stack->thread->blocked_kind == AIHC_BLOCKED_MVAR) {
+      waits = 1;
+      break;
+    }
+  }
+  if (!waits) {
+    return 0;
+  }
+  /* The flag is work, thus the next deadlock test does not start the raise
+     again. The flag store comes before the read of the idle flag, and the
+     idle wait sets the idle flag before it reads the work. Thus either the
+     wait sees the flag, or this function wakes the capability. */
+  __atomic_store_n(&machine->deadlock_pending, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
+    aihc_host_wake(owner);
+  }
+  return 1;
+}
+
+/* Raise BlockedIndefinitelyOnMVar in each thread that waits for an MVar.
+   GHC raises it in each blocked thread that a collection does not reach
+   from a root. A deadlock leaves no root that reaches a waiting thread,
+   thus each waiting thread gets the exception. As in GHC, the masking
+   state does not stop the raise. The caller is the scheduler of the
+   deadlock capability, which is a safepoint. */
+static void aihc_deadlock_raise(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  /* A thread of another capability cannot keep a value of the local heap
+     of this capability. */
+  AihcValue *exception = capability->deadlock_exception;
+  if (machine->capability_count > 1 &&
+      aihc_value_is_young(machine, (AihcValue *)(uintptr_t)aihc_untag(
+                                       (AihcSlot)(uintptr_t)exception))) {
+    exception = aihc_promote(capability, exception, 0, NULL, NULL);
+    capability->deadlock_exception = exception;
+  }
+  aihc_object_lock(machine);
+  for (AihcStack *stack = machine->stacks; stack != NULL; stack = stack->next) {
+    AihcThread *thread = stack->thread;
+    if (thread->blocked_kind != AIHC_BLOCKED_MVAR ||
+        thread->async_exception != NULL) {
+      continue;
+    }
+    aihc_write_barrier(capability, (AihcValue *)thread);
+    thread->async_exception = exception;
+    aihc_cancel_wait_locked(capability, thread);
+    aihc_enqueue_thread(capability, thread);
+  }
+  aihc_object_unlock(machine);
+  /* The threads are in their queues before the flag goes, so a deadlock
+     test always sees work. */
+  __atomic_store_n(&machine->deadlock_pending, 0, __ATOMIC_SEQ_CST);
+}
+
 /* Enter the idle wait. The last running capability tests for a deadlock:
-   no capability runs, and no capability has work. When the only work is
-   transactions that wait in retry, each of them raises
-   BlockedIndefinitelyOnSTM, as in GHC. */
+   no capability runs, and no capability has work. Then each thread that
+   waits for an MVar raises BlockedIndefinitelyOnMVar, and each transaction
+   that waits in retry raises BlockedIndefinitelyOnSTM, as in GHC. */
 void aihc_idle_enter(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   aihc_host_lock_acquire(machine->stop_lock);
@@ -2560,9 +2661,13 @@ void aihc_idle_enter(AihcCapability *capability) {
       !machine->stop_requested) {
     switch (aihc_machine_work(machine)) {
     case AIHC_MACHINE_NO_WORK:
+      if (aihc_deadlock_begin(machine)) {
+        break;
+      }
       aihc_host_lock_release(machine->stop_lock);
       aihc_fail("no runnable threads");
     case AIHC_MACHINE_STM_DEADLOCK:
+      (void)aihc_deadlock_begin(machine);
       aihc_stm_wake_waiters(machine, AIHC_STM_WAIT_ABANDONED);
       break;
     default:
@@ -2682,6 +2787,8 @@ void aihc_stop_end(AihcCapability *capability) {
   aihc_host_lock_release(machine->stop_lock);
 }
 
+static void aihc_signal_start_handlers(AihcCapability *capability);
+
 static const AihcResume *aihc_schedule(AihcCapability *capability) {
   if (capability->callback_frames != NULL) {
     aihc_fail("a foreign callback cannot suspend");
@@ -2714,10 +2821,15 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
       aihc_handover_yield(capability, 0);
       continue;
     }
+    if (__atomic_load_n(&machine->deadlock_pending, __ATOMIC_SEQ_CST) &&
+        capability->deadlock_exception != NULL) {
+      aihc_deadlock_raise(capability);
+    }
     aihc_take_inbox(capability);
     if (__atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED)) {
       (void)aihc_take_interrupt(capability, NULL);
     }
+    aihc_signal_start_handlers(capability);
     (void)machine->io_backend->poll(capability, 0);
     if (capability->run_queue_head != NULL) {
       if (machine->workers_active) {
@@ -2761,6 +2873,9 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
        free until then. */
     if (capability->safe_calls != NULL) {
       aihc_handover_yield(capability, 1);
+      continue;
+    }
+    if (aihc_deadlock_begin(machine)) {
       continue;
     }
     aihc_fail("no runnable threads");
@@ -4977,7 +5092,10 @@ const AihcResume *aihc_continuation_resume(AihcCapability *capability,
   return resume;
 }
 
-AihcSlot aihc_fork(AihcCapability *capability, AihcValue *action) {
+/* Start a thread that applies the action, with the given masking state.
+   The caller reserved the words of the thread record. */
+static AihcThread *aihc_fork_masked(AihcCapability *capability,
+                                    AihcValue *action, uint8_t mask) {
   if (capability->machine->thread_done_info == NULL) {
     aihc_fail("thread completion continuation is not initialized");
   }
@@ -4992,14 +5110,131 @@ AihcSlot aihc_fork(AihcCapability *capability, AihcValue *action) {
   }
 #endif
   AihcThread *child = aihc_thread_new(capability, &stack);
-  /* As in GHC, the child starts with the masking state of its parent. */
-  child->mask_state = capability->current_thread->mask_state;
+  child->mask_state = mask;
   /* The new stack starts with the frame that ends the thread. */
   AihcValue *done = (AihcValue *)aihc_stack_base(stack);
   done->header = (AihcSlot)(uintptr_t)capability->machine->thread_done_info;
   aihc_suspend_apply(child, action, done);
   aihc_enqueue_thread(capability, child);
-  return (AihcSlot)child;
+  return child;
+}
+
+AihcSlot aihc_fork(AihcCapability *capability, AihcValue *action) {
+  /* As in GHC, the child starts with the masking state of its parent. */
+  return (AihcSlot)aihc_fork_masked(capability, action,
+                                    capability->current_thread->mask_state);
+}
+
+/* Signals. The host signal handler records each delivery in the tables
+   below and wakes the dispatch capability, as a timer tick does. The
+   scheduler of that capability then starts one thread for each delivery,
+   as the scheduler of GHC starts its signal handler threads. Each thread
+   runs the dispatch action of base, which takes one delivery and calls
+   GHC.Conc.Signal.runHandlersPtr.
+
+   No Haskell thread waits for a signal. Such a thread would never end, and
+   the runtime would wait for it instead of raising BlockedIndefinitely in a
+   thread that waits for an MVar that no thread fills. */
+#define AIHC_SIGNAL_LIMIT 65
+/* The deliveries that wait for aihc_signal_take, for each signal. */
+static uint64_t aihc_signal_pending[AIHC_SIGNAL_LIMIT];
+/* The siginfo_t of the last delivery of each signal. A delivery that
+   arrives while a reader copies the bytes can mix two records, which is
+   accepted, because both records are of the same signal. */
+static uint8_t aihc_signal_info[AIHC_SIGNAL_LIMIT][AIHC_SIGNAL_INFO_BYTES];
+/* The deliveries that have no thread yet. */
+static uint64_t aihc_signal_unstarted;
+/* The capability whose root is the dispatch action, or null before the
+   first aihc_signal_set_dispatch. */
+static AihcCapability *aihc_signal_capability;
+
+void aihc_signal_record(int signal_number, const void *info, uint64_t size) {
+  if (signal_number <= 0 || signal_number >= AIHC_SIGNAL_LIMIT) {
+    return;
+  }
+  uint8_t *target = aihc_signal_info[signal_number];
+  for (uint64_t index = 0; index < AIHC_SIGNAL_INFO_BYTES; ++index) {
+    target[index] = info != NULL && index < size
+                        ? ((const uint8_t *)info)[index]
+                        : (uint8_t)0;
+  }
+  __atomic_add_fetch(&aihc_signal_pending[signal_number], 1, __ATOMIC_SEQ_CST);
+  __atomic_add_fetch(&aihc_signal_unstarted, 1, __ATOMIC_SEQ_CST);
+  AihcCapability *capability =
+      __atomic_load_n(&aihc_signal_capability, __ATOMIC_SEQ_CST);
+  if (capability != NULL) {
+    /* A running thread goes to the scheduler at its next heap check, and
+       the write to the wake-up descriptor ends an idle wait. */
+    __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&capability->heap_limit, (uint8_t *)NULL,
+                     __ATOMIC_SEQ_CST);
+    aihc_host_wake(capability);
+  }
+}
+
+int64_t aihc_signal_set_dispatch(AihcCapability *capability,
+                                 AihcValue *action) {
+  if (__atomic_load_n(&aihc_signal_capability, __ATOMIC_SEQ_CST) != NULL) {
+    return 1;
+  }
+  /* The signal handler writes to the wake-up descriptor of the capability,
+     thus the descriptors must exist before the handler can read the
+     capability. */
+  if (!aihc_host_wake_prepare(capability->machine)) {
+    return 0;
+  }
+  capability->signal_dispatch = action;
+  __atomic_store_n(&aihc_signal_capability, capability, __ATOMIC_SEQ_CST);
+  /* A delivery before this call has no thread yet. */
+  if (__atomic_load_n(&aihc_signal_unstarted, __ATOMIC_SEQ_CST) != 0) {
+    __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&capability->heap_limit, (uint8_t *)NULL,
+                     __ATOMIC_SEQ_CST);
+  }
+  return 1;
+}
+
+int64_t aihc_signal_take(void **info) {
+  for (int signal_number = 1; signal_number < AIHC_SIGNAL_LIMIT;
+       ++signal_number) {
+    uint64_t count =
+        __atomic_load_n(&aihc_signal_pending[signal_number], __ATOMIC_SEQ_CST);
+    while (count != 0) {
+      if (__atomic_compare_exchange_n(&aihc_signal_pending[signal_number],
+                                      &count, count - 1, 0, __ATOMIC_SEQ_CST,
+                                      __ATOMIC_SEQ_CST)) {
+        uint8_t *copy = malloc(AIHC_SIGNAL_INFO_BYTES);
+        if (copy == NULL) {
+          aihc_fail("out of memory");
+        }
+        memcpy(copy, aihc_signal_info[signal_number], AIHC_SIGNAL_INFO_BYTES);
+        *info = copy;
+        return signal_number;
+      }
+    }
+  }
+  *info = NULL;
+  return -1;
+}
+
+/* Start one thread for each delivery that has no thread yet. Only the
+   dispatch capability starts them. As in GHC, a handler thread starts
+   unmasked. */
+static void aihc_signal_start_handlers(AihcCapability *capability) {
+  if (capability->signal_dispatch == NULL ||
+      __atomic_load_n(&aihc_signal_unstarted, __ATOMIC_RELAXED) == 0) {
+    return;
+  }
+  uint64_t count =
+      __atomic_exchange_n(&aihc_signal_unstarted, 0, __ATOMIC_SEQ_CST);
+  for (uint64_t index = 0; index < count; ++index) {
+    /* The scheduler is a safepoint, thus the reservation can collect. The
+       collection moves the action, so the start reads it again. */
+    aihc_ensure_heap(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,
+                     NULL);
+    (void)aihc_fork_masked(capability, capability->signal_dispatch,
+                           AIHC_MASK_UNMASKED);
+  }
 }
 
 const AihcResume *aihc_yield(AihcCapability *capability,
@@ -5362,9 +5597,12 @@ AihcSlot aihc_tvar_read_io(AihcCapability *capability, AihcValue *variable) {
    for the next commit or the earliest STM timer. Without workers, another
    thread of the capability can commit while this thread waits. Thus a
    request with an STM timer also waits for the next commit or that timer.
-   Without workers and without a timer, the request lets the other threads
-   run once when they have work. Otherwise it ends at once and gives zero,
-   and the transaction raises BlockedIndefinitelyOnSTM. */
+   Without workers, a thread in a safe call of the capability can commit
+   when the call returns. Thus the request also waits for the next commit
+   or the end of a safe call. Without workers, without a timer, and without
+   a safe call, the request lets the other threads run once when they have
+   work. Otherwise it ends at once and gives zero, and the transaction
+   raises BlockedIndefinitelyOnSTM. */
 void *aihc_stm_wait_request(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   AihcIoRequest *request = aihc_io_request_new(capability);
@@ -5387,7 +5625,8 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
     request->result = 1;
     return request;
   }
-  if (machine->workers_active || request->deadline != UINT64_MAX) {
+  if (machine->workers_active || request->deadline != UINT64_MAX ||
+      capability->safe_calls != NULL) {
     AihcStmWaiter *waiter = malloc(sizeof(*waiter));
     if (waiter == NULL) {
       aihc_fail("out of memory");

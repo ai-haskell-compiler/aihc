@@ -1,0 +1,28 @@
+extensions:
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type, Int)
+
+  class R l where
+    type OpC l :: Type -> Type
+
+  data Aliases rep
+
+  instance R rep => R (Aliases rep) where
+    type OpC (Aliases rep) = OpC rep
+
+  data MemOp inner rep = Alloc Int | Inner (inner rep)
+
+  data Exp rep = Op (OpC rep rep) | Other Int
+
+  -- The given OpC rep rep ~ MemOp inner rep is an equality of two
+  -- applications. Its function parts give OpC rep ~ MemOp inner, which
+  -- the match at Aliases rep needs.
+  f :: (R rep, OpC rep rep ~ MemOp inner rep) => Exp (Aliases rep) -> Int
+  f (Op (Alloc n)) = n
+  f (Other n) = n
+status: pass
+reason: a given between an over-saturated family application and a constructor application splits as an application, with left and right projections

@@ -193,7 +193,13 @@ concurrencyPrimitives =
     "killThread#",
     -- aihcThreadStatus# only reads the wait fields of a thread record. It
     -- takes the machine for the object lock.
-    "aihcThreadStatus#"
+    "aihcThreadStatus#",
+    -- aihcSetSignalDispatch# keeps its argument as a root of the
+    -- capability, which is a field of the machine.
+    "aihcSetSignalDispatch#",
+    -- aihcSetDeadlockException# keeps its argument as a root of the
+    -- capability, which is a field of the machine.
+    "aihcSetDeadlockException#"
   ]
 
 -- | The primitives the lowering compiles from their argument expressions

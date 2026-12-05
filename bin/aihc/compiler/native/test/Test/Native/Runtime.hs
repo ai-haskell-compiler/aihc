@@ -31,6 +31,10 @@ tests =
         ["+RTS", "-M2k", "-RTS", "kept", "--RTS", "+RTS", "-M1X"]
         runtimeOptionsSource,
       runtimeProgramTest
+        "the RTS option parser accepts and ignores the GHC tuning options"
+        ["+RTS", "-H1G", "-H", "-K64m", "-s", "-Sstats", "-t", "-I0", "-I0.3", "-c", "-qg", "-qb0", "-qn2", "-qa", "-qm", "-RTS", "kept"]
+        ignoredOptionsSource,
+      runtimeProgramTest
         "the runtime defines the GHC RTS functions that unix imports"
         ["+RTS", "-M2k", "-RTS", "kept"]
         unixImportsSource,
@@ -178,6 +182,28 @@ runtimeOptionsSource =
       "  if (aihc_runtime_arguments_initialize(replaced, sizeof(replaced) - 1) != -1) return 16;",
       "  if (aihc_runtime_arguments_initialize(replaced, sizeof(replaced)) != -1) return 17;",
       "  if (aihc_program_arguments_size() != 0) return 18;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | GHC programs give RTS options that tune parts of the GHC runtime that
+-- this runtime does not have. The parser accepts them, removes them from the
+-- arguments, and changes no option.
+ignoredOptionsSource :: String
+ignoredOptionsSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <string.h>",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  if (capability->machine->heap_limit_enabled) return 1;",
+      "  if (aihc_rts_stats_path() != NULL) return 2;",
+      "  size_t name_length = strlen(argv[0]) + 1;",
+      "  char buffer[512];",
+      "  if (aihc_program_arguments_copy(buffer, sizeof(buffer)) != (int64_t)(name_length + sizeof(\"kept\"))) return 3;",
+      "  if (strcmp(buffer + name_length, \"kept\") != 0) return 4;",
       "  return 0;",
       "}"
     ]

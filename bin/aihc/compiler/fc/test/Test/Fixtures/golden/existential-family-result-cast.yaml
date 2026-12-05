@@ -1,0 +1,32 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- PolyKinds
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool, Type)
+  data Some (f :: k -> Type) where
+    Some :: f x -> Some f
+  data Flavor = FA | FB
+  data FlavorRepr (f :: Flavor) where
+    FARepr :: FlavorRepr 'FA
+  data BT = BV Bool | BoolT
+  data SR = SRBV Flavor Bool
+  type family SRBase (sr :: SR) :: BT where
+    SRBase ('SRBV f w) = 'BV w
+  data SRRepr (sr :: SR) where
+    SRBVRepr :: FlavorRepr f -> SRRepr ('SRBV f w)
+  data E (tp :: BT) = E
+  srIte :: SRRepr sr -> E (SRBase sr) -> E (SRBase sr) -> E (SRBase sr)
+  srIte _ x _ = x
+  same :: E ('BV w) -> E ('BV w) -> Some FlavorRepr
+  same _ _ = Some FARepr
+  ite :: E ('BV w) -> E ('BV w) -> E ('BV w)
+  ite x y = case same x y of
+    Some flv -> srIte (SRBVRepr flv) x y
+status: pass
+reason: The match on Some binds the existential x of the flavor. The result of srIte has the family type SRBase ('SRBV x w), and its cast to E ('BV w) mentions x. The cast must stay in the scope of x, as in what4.

@@ -1,0 +1,4 @@
+status: pass
+reason: >-
+  A promoted constructor from a synonym of another module of the package keeps
+  its kind arguments, so a given equality from the synonym proves the wanted.

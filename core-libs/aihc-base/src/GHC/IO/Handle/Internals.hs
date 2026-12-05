@@ -72,8 +72,8 @@ import GHC.Int (Int)
 import GHC.Internal.Base (Monad (..), String, ($), (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..))
+import GHC.Internal.IO.Handle.Read (fillIfEmpty, readChar)
 import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)
-import GHC.Internal.IO.Handle.Read (fillIfEmpty, readUtf8Char)
 import GHC.Internal.IO.Types hiding (flushWriteBuffer)
 import GHC.Internal.IO.Types qualified as Buffered (emptyWriteBuffer, flushWriteBuffer, newBuffer)
 import GHC.Internal.Num (Num (..))
@@ -506,7 +506,7 @@ hLookAhead_ handle_@Handle__ {haByteBuffer} = do
     False -> ioe_EOF
     True -> do
       buffer <- readIORef haByteBuffer
-      result <- readUtf8Char handle_
+      result <- readChar handle_
       case result of
         Nothing -> ioe_EOF
         Just character -> do
@@ -520,7 +520,7 @@ hLookAhead_ handle_@Handle__ {haByteBuffer} = do
 -- error when the device has nothing left.
 readTextDevice :: Handle__ -> CharBuffer -> IO CharBuffer
 readTextDevice handle_@Handle__ {haByteBuffer} buffer = do
-  character <- readUtf8Char handle_
+  character <- readChar handle_
   case character of
     Nothing -> ioe_EOF
     Just first -> do
@@ -532,7 +532,7 @@ readTextDevice handle_@Handle__ {haByteBuffer} buffer = do
       case isEmptyBuffer bytes || isFullCharBuffer filled of
         True -> return filled
         False -> do
-          character <- readUtf8Char handle_
+          character <- readChar handle_
           case character of
             Nothing -> return filled
             Just next -> do
