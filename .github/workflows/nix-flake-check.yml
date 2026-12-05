@@ -116,7 +116,9 @@ jobs:
     if: github.event_name != 'push'
     needs: aihc-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # The tests run the compiler that aihc builds at -O0. That compiler is
+    # 10 to 20 times slower than the compiler that GHC builds.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
