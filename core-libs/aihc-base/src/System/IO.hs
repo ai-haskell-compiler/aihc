@@ -161,8 +161,10 @@ openTempFile' location binary permissions directory template
         (_, []) -> (template, "")
         (extension, '.' : rest) -> (reverse rest, '.' : reverse extension)
         _ -> (template, "")
-    base = case directory of
-      "" -> ""
+    -- As GHC, add a separator only when the directory does not end with one.
+    base = case reverse directory of
+      [] -> ""
+      '/' : _ -> directory
       _ -> directory ++ "/"
     -- Each attempt takes a new number from a counter of the process, as in
     -- GHC. Two threads thus do not try the same names in the same sequence.
