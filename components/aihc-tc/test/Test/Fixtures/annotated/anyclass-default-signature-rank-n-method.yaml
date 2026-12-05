@@ -1,0 +1,52 @@
+annotated:
+- |-
+  {-# LANGUAGE DefaultSignatures, DeriveAnyClass, RankNTypes #-}
+  module Test where
+  class P p where
+  └─ class methods: pid ∷ ∀ p a b. (P p) ⇒ p a b → p a b
+    pid :: p a b -> p a b
+  type Optic s = forall p. P p => p s s -> p s s
+       └─ type: Type → Type
+  class D a where
+  └─ class methods: d ∷ ∀ a. (D a) ⇒ a → ()
+    d :: a -> ()
+  class W s where
+  └─ class methods: w ∷ ∀ s p. (W s, P p) ⇒ p s s → p s s
+    w :: Optic s
+    default w :: D s => Optic s
+    w x = pid x
+    │ │   └─ type: p s s → p s s; type-args: p, s, s; evidence: given P p
+    │ └─ type: p s s
+    └─ w ∷ ∀ s p. (W s, D s, P p) ⇒ p s s → p s s
+  data T = T deriving W
+  │    │   └─ type: T └─ $fWT ∷ () ⇒ W T
+  │    └─ type: Type
+  └─ deriving plans: anyclass W T [context: ()] [methods: w]
+  instance D T where
+  └─ $fDT ∷ () ⇒ D T
+    d _ = ()
+    │ │   └─ type: ()
+    │ └─ type: T
+    └─ d ∷ T → ()
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DefaultSignatures, DeriveAnyClass, RankNTypes #-}
+  module Test where
+  class P p where
+    pid :: p a b -> p a b
+  type Optic s = forall p. P p => p s s -> p s s
+  class D a where
+    d :: a -> ()
+  class W s where
+    w :: Optic s
+    default w :: D s => Optic s
+    w x = pid x
+  data T = T deriving W
+  instance D T where
+    d _ = ()
+status: pass
+reason: The method type of w binds p and gives P p. The default signature
+  repeats that constraint, because the synonym Optic expands to it. Thus P p
+  is not an obligation of the derived instance. Only D T is, and an instance
+  gives it. This is the Wrapped class of lens, which cabal-debian derives.
