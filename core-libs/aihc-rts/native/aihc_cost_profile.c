@@ -225,20 +225,21 @@ static size_t aihc_cost_walk(const AihcCapability *capability,
   return length;
 }
 
+/* The full hash. Each table masks it to its own size. */
 static uint32_t aihc_cost_hash(uint32_t parent, const AihcCostCentre *centre) {
   uint64_t key = ((uint64_t)(uintptr_t)centre >> 3) ^
                  ((uint64_t)parent * UINT64_C(0x9e3779b97f4a7c15));
   key ^= key >> 29;
   key *= UINT64_C(0xbf58476d1ce4e5b9);
   key ^= key >> 32;
-  return (uint32_t)key & (AIHC_COST_TABLE_SLOTS - 1);
+  return (uint32_t)key;
 }
 
 /* The child of a node for a cost centre, made when it is new. The result
    is AIHC_COST_MAX_NODES when the tree is full. */
 static uint32_t aihc_cost_child(AihcCostTree *tree, uint32_t parent,
                                 const AihcCostCentre *centre) {
-  uint32_t slot = aihc_cost_hash(parent, centre);
+  uint32_t slot = aihc_cost_hash(parent, centre) & (AIHC_COST_TABLE_SLOTS - 1);
   for (;;) {
     uint32_t entry = tree->table[slot];
     if (entry == 0) {
