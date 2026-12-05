@@ -7,6 +7,7 @@ This part of the manual is for people who use the compiler.
 | [Getting started](getting-started.md) | Get the compiler and build a first program. |
 | [Command line](command-line.md) | The `aihc` commands and their options. |
 | [Foreign callbacks](callbacks.md) | Call Haskell functions from C. |
+| [Eventlog](eventlog.md) | Record the collections, threads, and markers of a run, and read them with the GHC tools. |
 | [Libraries](libraries.md) | The released AIHC libraries that other projects can use. |
 
 !!! note
