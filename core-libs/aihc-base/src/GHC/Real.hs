@@ -105,6 +105,17 @@ class (Real a, Enum a) => Integral a where
   divMod :: a -> a -> (a, a)
   toInteger :: a -> Integer
 
+  -- The defaults of GHC: an instance must define 'quotRem' and 'toInteger'.
+  quot numerator denominator = case quotRem numerator denominator of (quotient, _) -> quotient
+  rem numerator denominator = case quotRem numerator denominator of (_, remainder) -> remainder
+  div numerator denominator = case divMod numerator denominator of (quotient, _) -> quotient
+  mod numerator denominator = case divMod numerator denominator of (_, remainder) -> remainder
+  divMod numerator denominator =
+    case quotRem numerator denominator of
+      (quotient, remainder) -> case signum remainder == negate (signum denominator) of
+        True -> (quotient - 1, remainder + denominator)
+        False -> (quotient, remainder)
+
 infixl 7 `quot`, `rem`, `div`, `mod`
 
 class (Real a, Fractional a) => RealFrac a where
@@ -113,6 +124,31 @@ class (Real a, Fractional a) => RealFrac a where
   round :: (Integral b) => a -> b
   ceiling :: (Integral b) => a -> b
   floor :: (Integral b) => a -> b
+
+  -- The defaults of GHC: an instance must define 'properFraction'.
+  truncate value = case properFraction value of (integral, _) -> integral
+  round value =
+    case properFraction value of
+      (integral, fraction) ->
+        let away = case fraction < 0 of
+              True -> integral - 1
+              False -> integral + 1
+         in case compare (abs fraction) 0.5 of
+              LT -> integral
+              EQ -> case even integral of
+                True -> integral
+                False -> away
+              GT -> away
+  ceiling value =
+    case properFraction value of
+      (integral, fraction) -> case fraction > 0 of
+        True -> integral + 1
+        False -> integral
+  floor value =
+    case properFraction value of
+      (integral, fraction) -> case fraction < 0 of
+        True -> integral - 1
+        False -> integral
 
 instance Real Int where
   toRational (I# value) = IS value :% IS 1#
