@@ -5119,8 +5119,8 @@ static void aihc_signal_start_handlers(AihcCapability *capability) {
   for (uint64_t index = 0; index < count; ++index) {
     /* The scheduler is a safepoint, thus the reservation can collect. The
        collection moves the action, so the start reads it again. */
-    aihc_ensure_heap(capability, aihc_record_words(sizeof(AihcThread)), 0,
-                     NULL, NULL);
+    aihc_ensure_heap(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,
+                     NULL);
     (void)aihc_fork_masked(capability, capability->signal_dispatch,
                            AIHC_MASK_UNMASKED);
   }

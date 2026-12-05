@@ -1147,8 +1147,7 @@ void aihc_signal_record(int signal_number, const void *info, uint64_t size);
    delivery. Only the first call has an effect. The result is one when the
    runtime keeps the action, and zero otherwise. A host without signals
    gives zero. */
-int64_t aihc_signal_set_dispatch(AihcCapability *capability,
-                                 AihcValue *action);
+int64_t aihc_signal_set_dispatch(AihcCapability *capability, AihcValue *action);
 /* Take one recorded delivery. The result is the signal number, or -1 when
    no delivery waits. *info gets a malloc buffer of AIHC_SIGNAL_INFO_BYTES
    bytes with the siginfo_t of the delivery. The caller frees it. */
