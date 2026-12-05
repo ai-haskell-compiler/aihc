@@ -885,8 +885,12 @@ coercionEndpoints env coercion =
       left <- TyFun <$> repOf env leftDomain <*> repOf env leftRange <*> pure leftDomain <*> pure leftRange
       right <- TyFun <$> repOf env rightDomain <*> repOf env rightRange <*> pure rightDomain <*> pure rightRange
       pure (left, right)
+    -- The body can use the bound variable. For example, a function
+    -- coercion in the body needs the kind of the variable for the
+    -- representations of its sides. Thus, the variable is in scope, as
+    -- in the lint.
     CoForAll binder body -> do
-      (left, right) <- coercionEndpoints env body
+      (left, right) <- coercionEndpoints (extendBinder env binder) body
       pure (TyForAll binder left, TyForAll binder right)
     CoTyConApp name arguments -> do
       endpoints <- traverse (coercionEndpoints env) arguments
