@@ -111,7 +111,9 @@ build() {
   export XDG_CACHE_HOME="$cache/xdg"
   # Use the same options for each aihc command. Then the commands share the
   # store and the build root.
-  local aihc_flags=(--locked --target "$target" --store "$cache/store" --build-root "$cache/build" -O0)
+  # The tests run the compiler that this build makes. At -O0 that compiler
+  # is 10 to 20 times slower than at -O1, so -O1 is the default.
+  local aihc_flags=(--locked --target "$target" --store "$cache/store" --build-root "$cache/build" -O "${AIHC_CI_OPTIMIZATION:-1}")
   summary_header "aihc build"
   step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}"
   local package
