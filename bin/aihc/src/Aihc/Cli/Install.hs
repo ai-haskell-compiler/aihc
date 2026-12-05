@@ -611,18 +611,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- @--profile-allocations@ asks. Each unit has its own counters and
     -- registers them with the runtime itself.
     compileProfileAllocations :: !Bool,
-    -- | Give the whole program the time profile tables and entry stores, as
-    -- @--profile-time@ asks. Only the whole-program object and the entry
-    -- get them, because the tables of two units would have the same
-    -- symbols.
-    compileProfileTime :: !Bool,
     -- | Give each unit late cost centres, as @--profile@ asks. Each unit
     -- holds its own descriptors, and the entry starts the profiler.
     compileProfile :: !Bool,
-    -- | Give the units this config compiles the time profile that the
-    -- config asks for. 'compileLtoProgram' sets it for the whole-program
-    -- object alone.
-    compileProfileUnit :: !Bool,
     -- | Count the entries of each function of each unit, as @--ticky@ asks.
     -- Each unit has its own counter table and registers it with the
     -- runtime itself.
@@ -923,9 +914,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileGrinPointsTo = planGrinPointsTo plan,
         compileModuleInterfaces = planModuleInterfaces plan,
         compileProfileAllocations = False,
-        compileProfileTime = False,
         compileProfile = False,
-        compileProfileUnit = False,
         compileTicky = False,
         compileNoCode = False,
         compileOptimization = level,
@@ -2960,7 +2949,6 @@ backendOptionsKey config =
         <> nativeSplicesKeyParts config
         <> quotePackageKeyParts config
         <> ["profile-allocations" | compileProfileAllocations config]
-        <> ["profile-time" | compileProfileTime config]
         <> ["ticky" | compileTicky config]
         <> ["profile" | compileProfile config]
     )
@@ -4790,7 +4778,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileProfileUnit config && compileProfileTime config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2])
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2])
     compileOne (grinTotal, nativeTotal) fcModule = do
       (grinNs, nativeNs) <-
         if null (Fc.programDecls (fcProgram fcModule))
@@ -4866,12 +4854,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
       when keepGrin $ do
         writeGrinFile (outputCpsGrinPath paths) (Grin.cpsGrinProgram cpsProgram)
         verbose ("Write CPS-GRIN: " <> T.unpack name)
-      -- A time profile gives one entry for each function, so it keeps
-      -- identical functions apart.
-      let lowered = Grin.lowerGc cpsProgram
-          gcProgram
-            | compileProfileTime config = lowered
-            | otherwise = Grin.mergeIdenticalFunctions lowered
+      let gcProgram = Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram)
       when (compileLint config) $ do
         let gcErrors = Grin.lintGcProgram gcProgram
         unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show gcErrors)))

@@ -176,13 +176,6 @@ data LowerOptions = LowerOptions
     -- registers them with the runtime. Only a whole program can ask for
     -- it, because the counters of two units would have the same symbols.
     lowerProfileAllocations :: !Bool,
-    -- | Give the capability the code and the continuation of each function
-    -- at its entry, so the time profiler of the runtime can sample the
-    -- Haskell stack. A library unit defines the name table of its
-    -- functions and info tables, and the executable entry registers it with
-    -- the runtime. Only a whole program can ask for it, for the same reason
-    -- as 'lowerProfileAllocations'.
-    lowerProfileTime :: !Bool,
     -- | Count the entries of each function, in one counter row for each
     -- capability. Each unit defines its own table, and its code registers
     -- the table with the runtime at the first count. See 'countTickyEntry'.
@@ -210,8 +203,6 @@ data ModuleSettings = ModuleSettings
     moduleCheckPrimBounds :: !Bool,
     -- | See 'lowerProfileAllocations'.
     moduleProfileAllocations :: !Bool,
-    -- | See 'lowerProfileTime'.
-    moduleProfileTime :: !Bool,
     -- | See 'lowerTicky'.
     moduleTicky :: !Bool,
     -- | See 'lowerProfileCostCentres'.
@@ -223,7 +214,7 @@ data ModuleSettings = ModuleSettings
 
 -- | No bounds checks, no profile, and copies of continuations.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleProfileTime = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -233,7 +224,6 @@ libraryOptions target settings =
       lowerTarget = target,
       lowerCheckPrimBounds = moduleCheckPrimBounds settings,
       lowerProfileAllocations = moduleProfileAllocations settings,
-      lowerProfileTime = moduleProfileTime settings,
       lowerTicky = moduleTicky settings,
       lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerCopyContinuations = moduleCopyContinuations settings
@@ -244,17 +234,17 @@ lowerModule :: LowerTarget -> ModuleSettings -> GcGrinProgram -> Either LowerErr
 lowerModule target settings =
   lowerProgramWith (libraryOptions target settings)
 
--- | Lower the fixed executable entry unit. With the first flag, @main@
--- registers the time profile tables of the program with the runtime. With
--- the second flag, @main@ starts the cost-centre profiler of the runtime. The entry has
--- no allocation counters: each unit with counters registers its own table. The list holds the default RTS options of the executable,
+-- | Lower the fixed executable entry unit. With the flag, @main@ starts
+-- the cost-centre profiler of the runtime. The entry has no allocation
+-- counters: each unit with counters registers its own table. The list
+-- holds the default RTS options of the executable,
 -- one option in each element. The @main@ of a POSIX host gives them to the
 -- runtime before the arguments. The WASI P3 entry does not use them: its
 -- driver gives the arguments to the runtime before the entry starts.
-lowerEntry :: LowerTarget -> Bool -> Bool -> [Text] -> Either LowerError Module
-lowerEntry target profileTime profileCostCentres runtimeOptions = do
+lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
+lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerProfileTime = profileTime, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -523,8 +513,6 @@ data LowerState = LowerState
     stateTarget :: !LowerTarget,
     -- | See 'lowerProfileAllocations'.
     stateProfileAllocations :: !Bool,
-    -- | See 'lowerProfileTime'.
-    stateProfileTime :: !Bool,
     -- | See 'lowerProfileCostCentres'.
     stateProfileCostCentres :: !Bool,
     -- | The descriptor of each cost centre so far, by the name of the
@@ -649,7 +637,6 @@ initialLowerState options env gcProgram =
     { stateNext = 0,
       stateTarget = lowerTarget options,
       stateProfileAllocations = lowerProfileAllocations options,
-      stateProfileTime = lowerProfileTime options,
       stateProfileCostCentres = lowerProfileCostCentres options,
       stateCostCentres = Map.empty,
       stateProfileSites = Map.empty,
@@ -1266,8 +1253,8 @@ capabilityPauseTopOffset :: LowerTarget -> Integer
 capabilityPauseTopOffset target = 6 * toInteger (lowerWordSize target) + 16
 
 -- | The code of the function that started last, after the top frame of a
--- promotion. Only a time profile and a unit with cost centres store it. See
--- 'storeProfileEntry' and 'storeCostCentreEntry'.
+-- promotion. Only a unit with cost centres stores it: the descriptor of the
+-- cost centre. See 'storeCostCentreEntry'.
 capabilityProfileCodeOffset :: LowerTarget -> Integer
 capabilityProfileCodeOffset target = capabilityPauseTopOffset target + toInteger (lowerWordSize target)
 
@@ -1575,7 +1562,6 @@ lowerUnitActions env program@(GrinProgram _ _ _ _ functions _ _) =
     <> [lowerStaticReferenceTables env]
     <> [emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes bytes, DataInt I8 0])) | (bytes, symbol) <- Map.toAscList (envAddrLiterals env)]
     <> [lowerAllocationProfile | lowerProfileAllocations (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
-    <> [lowerTimeProfile env functions | lowerProfileTime (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerTickyTable | lowerTicky (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerCostCentres | lowerProfileCostCentres (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
   where
@@ -1598,7 +1584,7 @@ lowerUnitActions env program@(GrinProgram _ _ _ _ functions _ _) =
 -- keep the code that the copies add small.
 copiedContinuations :: LowerEnv -> Map FunctionName GrinFunction -> Set FunctionName -> [FunctionName] -> [GrinFunction]
 copiedContinuations env byName grouped group
-  | lowerProfileTime (envOptions env) || not (lowerCopyContinuations (envOptions env)) = []
+  | not (lowerCopyContinuations (envOptions env)) = []
   | otherwise = go (Set.fromList group) 0 (concatMap callees group) []
   where
     go seen total pending copies = case pending of
@@ -1659,13 +1645,10 @@ tailCallees expression =
 -- Then the lowering can merge it into the Lir function of its caller (see
 -- 'lowerFunctionGroup'). A function that the runtime or another unit can
 -- name does not qualify: an exported function, a continuation, a forwarding
--- function, an entry of a frame or a thunk, and each function when the time
--- profile names every function.
+-- function, and an entry of a frame or a thunk.
 tailCallCallers :: LowerEnv -> GrinProgram -> Map FunctionName FunctionName
-tailCallCallers env program
-  | lowerProfileTime (envOptions env) = Map.empty
-  | otherwise =
-      Map.fromList
+tailCallCallers env program =
+  Map.fromList
         [ (callee, caller)
         | (callee, callers@(caller : _)) <- Map.toList tailCalls,
           all (== caller) callers,
@@ -2141,8 +2124,6 @@ lowerFunction env function = do
           loaded <> supplied,
           Just (Replay symbol replayArguments (Just (OperandVar object, toInteger (8 * (count + 1)))))
         )
-  when (lowerProfileTime (envOptions env)) $
-    storeProfileEntry (grinFunctionName function) (profileContinuation env function [lirVar | (_, lirVar, _) <- parameters])
   when (lowerProfileCostCentres (envOptions env)) $
     storeCostCentreEntry (costCentreFunction (envContinuationFunctions env) (grinFunctionName function)) (profileContinuation env function [lirVar | (_, lirVar, _) <- parameters])
   let srt = maybe (OperandLiteral LitNull) (OperandLiteral . LitSymbol) (Map.lookup (grinFunctionName function) (envSrtSymbols env))
@@ -2174,7 +2155,7 @@ lowerFunction env function = do
 -- continuation parameter of a computation, or the parent of a
 -- continuation. The CPS pass gives the parent of a continuation the name of
 -- the hidden parameter of its function, and a continuation can take it at
--- any position. See 'lowerProfileTime'.
+-- any position. See 'lowerProfileCostCentres'.
 profileContinuation :: LowerEnv -> GrinFunction -> [Var] -> Maybe Var
 profileContinuation env function parameters =
   case Map.lookup name (envFunctionContinuations env) of
@@ -2185,17 +2166,6 @@ profileContinuation env function parameters =
       | otherwise -> Nothing
   where
     name = grinFunctionName function
-
--- | Give the capability the continuation and the code of the function that
--- starts, in that order. The time profiler reads the two fields when a
--- sample interrupts the thread, so the code that it sees never belongs to
--- an older function than the continuation. See 'lowerProfileTime'.
-storeProfileEntry :: FunctionName -> Maybe Var -> LowerM ()
-storeProfileEntry name continuation = do
-  target <- targetM
-  capability <- currentCapability
-  emit [] (Store Ptr (maybe (OperandLiteral LitNull) OperandVar continuation) (byteAddress capability (capabilityProfileFrameOffset target)) (wordAlignment 1))
-  emit [] (Store Ptr (OperandLiteral (LitSymbol (functionSymbol name))) (byteAddress capability (capabilityProfileCodeOffset target)) (wordAlignment 1))
 
 -- | Give the capability the continuation of the function that starts, if
 -- the function has one, and then the descriptor of its cost centre. The
@@ -3311,34 +3281,6 @@ lowerAllocationProfile = do
   emitItem (ItemData (DataItem allocationNamesSymbol Internal False (toInteger (lowerWordSize target)) (if null names then [DataNull] else [DataSymbol symbol 0 | symbol <- names])))
   emitItem (ItemData (DataItem allocationTableSymbol Internal True 8 [DataInt I64 (toInteger (length sites)), DataInt I64 0, DataSymbol allocationNamesSymbol 0, DataSymbol allocationCountsSymbol 0, DataNull]))
 
--- | The symbols of the time profile tables: the code of each function, its
--- name, and their number, then the info tables of the functions and their
--- number. The runtime names a sampled code from the first table. It reads a
--- frame only when its info table is in the second table.
-timeProfileCodesSymbol, timeProfileNamesSymbol, timeProfileCodeCountSymbol, timeProfileInfosSymbol, timeProfileInfoCountSymbol :: Symbol
-timeProfileCodesSymbol = Symbol "aihc_time_profile_codes"
-timeProfileNamesSymbol = Symbol "aihc_time_profile_names"
-timeProfileCodeCountSymbol = Symbol "aihc_time_profile_code_count"
-timeProfileInfosSymbol = Symbol "aihc_time_profile_infos"
-timeProfileInfoCountSymbol = Symbol "aihc_time_profile_info_count"
-
--- | The time profile tables of a unit. See 'lowerProfileTime'.
-lowerTimeProfile :: LowerEnv -> [GrinFunction] -> LowerM ()
-lowerTimeProfile env functions = do
-  target <- targetM
-  let names = [grinFunctionName function | function <- functions, grinFunctionName function `Set.notMember` envForwardingFunctions env]
-      infos = [infoSymbol info | info <- envInfos env, DataCode (Just _) <- [infoIdentity info]]
-      word = toInteger (lowerWordSize target)
-  nameSymbols <- forM (zip [0 :: Int ..] names) $ \(index, name) -> do
-    let symbol = Symbol ("aihc_time_profile_name_" <> T.pack (show index))
-    emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes (TE.encodeUtf8 (profileFunctionName name)), DataInt I8 0]))
-    pure symbol
-  emitItem (ItemData (DataItem timeProfileCodesSymbol Export False word (if null names then [DataNull] else [DataCode (Just (functionSymbol name)) | name <- names])))
-  emitItem (ItemData (DataItem timeProfileNamesSymbol Export False word (if null nameSymbols then [DataNull] else [DataSymbol symbol 0 | symbol <- nameSymbols])))
-  emitItem (ItemData (DataItem timeProfileCodeCountSymbol Export False 8 [DataInt I64 (toInteger (length names))]))
-  emitItem (ItemData (DataItem timeProfileInfosSymbol Export False word (if null infos then [DataNull] else [DataSymbol symbol 0 | symbol <- infos])))
-  emitItem (ItemData (DataItem timeProfileInfoCountSymbol Export False 8 [DataInt I64 (toInteger (length infos))]))
-
 -- | Add one to the entry counter of a function, in the counter row of the
 -- capability. The table of the unit holds the rows and the bytes of one
 -- row. A table without rows gets them from the runtime first: the first
@@ -3427,7 +3369,6 @@ lowerTickyTable = do
 -- cannot hold.
 profileFunctionName :: FunctionName -> Text
 profileFunctionName = T.map (\c -> if c < ' ' then ':' else c) . unFunctionName
-
 -- | Take the given words from heap that a reservation has already made: the
 -- object starts at the heap pointer, and the heap pointer advances past it.
 -- The caller writes the header and every field, so nothing zeroes the slots.
@@ -5452,12 +5393,6 @@ lowerExecutableMain runtimeOptions gcProgram = do
     void (callRuntime "aihc_runtime_default_options" [Ptr, I64] [] [OperandLiteral (LitSymbol optionsSymbol), OperandLiteral (LitInt (toInteger (BS.length optionBytes)))])
   _ <- callRuntime "aihc_program_arguments_initialize" [I32, Ptr] [] [OperandVar argc, OperandVar argv]
   _ <- callRuntime "aihc_program_environment_initialize" [] [] []
-  profilingTime <- gets stateProfileTime
-  when profilingTime $ do
-    let tables = [timeProfileCodesSymbol, timeProfileNamesSymbol, timeProfileCodeCountSymbol, timeProfileInfosSymbol, timeProfileInfoCountSymbol]
-    mapM_ requireExternData tables
-    _ <- callRuntime "aihc_time_profile_register" (replicate 6 Ptr) [] (capability : map (OperandLiteral . LitSymbol) tables)
-    pure ()
   profilingCostCentres <- gets stateProfileCostCentres
   when profilingCostCentres $
     void (callRuntime "aihc_cost_profile_start" [Ptr] [] [capability])

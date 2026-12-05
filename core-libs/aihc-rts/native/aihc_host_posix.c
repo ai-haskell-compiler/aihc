@@ -293,7 +293,7 @@ static void aihc_posix_drain_wake(const AihcCapability *capability) {
 }
 
 static void *aihc_worker_main(void *argument) {
-  aihc_time_profile_thread(argument);
+  aihc_cost_profile_thread(argument);
   aihc_worker_run(argument);
 }
 
@@ -332,7 +332,7 @@ int aihc_host_wake_prepare(AihcMachine *machine) {
 }
 
 static void *aihc_handover_worker_main(void *argument) {
-  aihc_time_profile_thread(argument);
+  aihc_cost_profile_thread(argument);
   aihc_handover_worker_run(argument);
 }
 
