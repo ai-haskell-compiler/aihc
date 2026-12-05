@@ -254,8 +254,8 @@ static uint32_t aihc_cost_child(AihcCostTree *tree, uint32_t parent,
     return AIHC_COST_MAX_NODES;
   }
   uint32_t index = tree->node_count++;
-  tree->nodes[index] =
-      (AihcCostNode){.centre = centre, .parent = parent, .ticks = 0, .bytes = 0};
+  tree->nodes[index] = (AihcCostNode){
+      .centre = centre, .parent = parent, .ticks = 0, .bytes = 0};
   tree->table[slot] = index + 1;
   return index;
 }
@@ -442,8 +442,7 @@ static uint32_t aihc_cost_report_child(AihcCostReport *report, uint32_t parent,
   if (2 * (uint64_t)report->count >= report->table_slots) {
     aihc_cost_report_grow(report);
   }
-  uint32_t slot =
-      aihc_cost_hash(parent, centre) & (report->table_slots - 1);
+  uint32_t slot = aihc_cost_hash(parent, centre) & (report->table_slots - 1);
   for (;;) {
     uint32_t entry = report->table[slot];
     if (entry == 0) {
@@ -464,7 +463,8 @@ static uint32_t aihc_cost_report_child(AihcCostReport *report, uint32_t parent,
     }
   }
   uint32_t index = report->count++;
-  report->nodes[index] = (AihcCostReportNode){.centre = centre, .parent = parent};
+  report->nodes[index] =
+      (AihcCostReportNode){.centre = centre, .parent = parent};
   report->table[slot] = index + 1;
   return index;
 }
@@ -490,8 +490,8 @@ static int aihc_cost_compare_children(const void *left, const void *right) {
 /* Add the trees of all threads into one report. */
 static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
   report->capacity = 1024;
-  report->nodes = aihc_cost_allocate(report->capacity,
-                                     sizeof(AihcCostReportNode));
+  report->nodes =
+      aihc_cost_allocate(report->capacity, sizeof(AihcCostReportNode));
   report->table_slots = 2048;
   report->table = aihc_cost_allocate(report->table_slots, sizeof(uint32_t));
   report->nodes[0] = (AihcCostReportNode){.centre = &aihc_cost_main};
@@ -530,9 +530,8 @@ static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
     AihcCostReportNode *node = &report->nodes[index];
     node->depth = report->nodes[node->parent].depth + 1;
     if ((int)node->depth > report->indent) {
-      report->indent = node->depth > AIHC_COST_MAX_INDENT
-                           ? AIHC_COST_MAX_INDENT
-                           : (int)node->depth;
+      report->indent = node->depth > AIHC_COST_MAX_INDENT ? AIHC_COST_MAX_INDENT
+                                                          : (int)node->depth;
     }
   }
   report->children = aihc_cost_allocate(report->count, sizeof(uint32_t));
@@ -618,16 +617,16 @@ static void aihc_cost_write_tree(FILE *file, const AihcCostReport *report,
     const AihcCostReportNode *node = &report->nodes[index];
     int indent = node->depth > AIHC_COST_MAX_INDENT ? AIHC_COST_MAX_INDENT
                                                     : (int)node->depth;
-    fprintf(file,
-            "%*s%-*s %-*s %-*s %7u %10llu %15llu %6.1f %6.1f %6.1f %6.1f\n",
-            indent, "", widths.name + report->indent - indent, node->centre->name,
-            widths.module, aihc_cost_text(node->centre->module), widths.package,
-            aihc_cost_text(node->centre->package), index, (unsigned long long)node->ticks,
-            (unsigned long long)node->bytes,
-            aihc_cost_percent(node->ticks, ticks),
-            aihc_cost_percent(node->bytes, bytes),
-            aihc_cost_percent(node->inherited_ticks, ticks),
-            aihc_cost_percent(node->inherited_bytes, bytes));
+    fprintf(
+        file, "%*s%-*s %-*s %-*s %7u %10llu %15llu %6.1f %6.1f %6.1f %6.1f\n",
+        indent, "", widths.name + report->indent - indent, node->centre->name,
+        widths.module, aihc_cost_text(node->centre->module), widths.package,
+        aihc_cost_text(node->centre->package), index,
+        (unsigned long long)node->ticks, (unsigned long long)node->bytes,
+        aihc_cost_percent(node->ticks, ticks),
+        aihc_cost_percent(node->bytes, bytes),
+        aihc_cost_percent(node->inherited_ticks, ticks),
+        aihc_cost_percent(node->inherited_bytes, bytes));
     for (uint32_t child = node->child_count; child > 0; --child) {
       pending[count++] = report->children[node->first_child + child - 1];
     }
@@ -651,8 +650,7 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
           (unsigned long long)(aihc_cost_machine == NULL
                                    ? 1
                                    : aihc_cost_machine->capability_count));
-  fprintf(file,
-          "\ttotal alloc = %15llu bytes  (a sample at each %llu bytes)\n",
+  fprintf(file, "\ttotal alloc = %15llu bytes  (a sample at each %llu bytes)\n",
           (unsigned long long)bytes,
           (unsigned long long)aihc_cost_allocation_bytes);
   if (dropped != 0) {
@@ -664,9 +662,9 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
   AihcCostTotal *totals =
       aihc_cost_allocate(report->count, sizeof(AihcCostTotal));
   for (uint32_t index = 0; index < report->count; ++index) {
-    totals[index] = (AihcCostTotal){report->nodes[index].centre,
-                                    report->nodes[index].ticks,
-                                    report->nodes[index].bytes};
+    totals[index] =
+        (AihcCostTotal){report->nodes[index].centre, report->nodes[index].ticks,
+                        report->nodes[index].bytes};
   }
   qsort(totals, report->count, sizeof(AihcCostTotal),
         aihc_cost_compare_centres);
@@ -705,12 +703,12 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
   }
   free(totals);
   fprintf(file, "\n\n%*s %*s %*s %7s %10s %15s %13s %13s\n",
-          widths.name + report->indent, "", widths.module, "", widths.package, "", "",
-          "", "", "individual", "inherited");
+          widths.name + report->indent, "", widths.module, "", widths.package,
+          "", "", "", "", "individual", "inherited");
   fprintf(file, "%-*s %-*s %-*s %7s %10s %15s %6s %6s %6s %6s\n\n",
           widths.name + report->indent, "COST CENTRE", widths.module, "MODULE",
-          widths.package, "PACKAGE", "no.", "ticks", "bytes", "%time",
-          "%alloc", "%time", "%alloc");
+          widths.package, "PACKAGE", "no.", "ticks", "bytes", "%time", "%alloc",
+          "%time", "%alloc");
   aihc_cost_write_tree(file, report, widths, ticks, bytes);
 }
 
@@ -737,7 +735,8 @@ static void aihc_cost_write_folded(FILE *file, const AihcCostReport *report) {
       path[length++] = each;
     }
     for (size_t position = length; position > 0; --position) {
-      aihc_cost_write_folded_name(file, report->nodes[path[position - 1]].centre);
+      aihc_cost_write_folded_name(file,
+                                  report->nodes[path[position - 1]].centre);
       fputc(position == 1 ? ' ' : ';', file);
     }
     fprintf(file, "%llu\n", (unsigned long long)node->ticks);
@@ -785,8 +784,9 @@ static void aihc_cost_finish(void) {
   aihc_cost_paths(path, folded, sizeof(path));
   FILE *file = fopen(path, "w");
   if (file == NULL) {
-    fprintf(stderr, "aihc runtime: cannot write the cost-centre profile %s: %s\n",
-            path, strerror(errno));
+    fprintf(stderr,
+            "aihc runtime: cannot write the cost-centre profile %s: %s\n", path,
+            strerror(errno));
   } else {
     aihc_cost_write_report(file, &report, dropped);
     fclose(file);

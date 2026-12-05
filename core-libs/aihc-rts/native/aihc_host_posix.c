@@ -108,8 +108,7 @@ size_t aihc_host_image_ranges(uintptr_t *starts, uintptr_t *ends,
   const uint8_t *commands =
       (const uint8_t *)header + sizeof(struct mach_header_64);
   size_t count = 0;
-  for (uint32_t index = 0; index < header->ncmds && count < capacity;
-       ++index) {
+  for (uint32_t index = 0; index < header->ncmds && count < capacity; ++index) {
     const struct load_command *command = (const struct load_command *)commands;
     if (command->cmd == LC_SEGMENT_64) {
       const struct segment_command_64 *segment =
@@ -170,13 +169,12 @@ typedef struct {
 } AihcImageRanges;
 
 /* The first object that dl_iterate_phdr gives is the program. */
-static int aihc_image_ranges_probe(struct dl_phdr_info *image,
-                                   size_t info_size, void *context) {
+static int aihc_image_ranges_probe(struct dl_phdr_info *image, size_t info_size,
+                                   void *context) {
   (void)info_size;
   AihcImageRanges *ranges = context;
   for (size_t index = 0;
-       index < image->dlpi_phnum && ranges->count < ranges->capacity;
-       ++index) {
+       index < image->dlpi_phnum && ranges->count < ranges->capacity; ++index) {
     const ElfW(Phdr) *segment = &image->dlpi_phdr[index];
     if (segment->p_type == PT_LOAD && (segment->p_flags & PF_R) != 0 &&
         segment->p_memsz != 0) {
