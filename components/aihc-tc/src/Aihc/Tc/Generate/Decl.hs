@@ -682,7 +682,12 @@ tcModuleBodyWithDefaults schemes m = do
   -- Phase 3: group and type-check value bindings using signatures.
   let sourceGroups = zip [0 :: Int ..] (groupValueDecls (moduleDecls m))
   grouped <- sortDeclGroups schemes sourceGroups
-  groupResults <- concat <$> mapM (tcDeclComponent schemes) grouped
+  -- Each binding group starts with empty solver caches, as each declaration
+  -- does in 'atDecl'. A cached dictionary is a term that the new evidence
+  -- shares. If the cache stays from one group to the next, the evidence of
+  -- a later group can share terms many times over. A walk of such evidence
+  -- then visits each shared term again, and its cost becomes exponential.
+  groupResults <- concat <$> mapM (\group -> resetFunDepFuel >> tcDeclComponent schemes group) grouped
   let valueResults = concatMap tcGroupBindingResults groupResults
       checkedGroups =
         Map.fromList
