@@ -1761,7 +1761,9 @@ test_buildAsmSources getStore = do
 
 -- A @foreign export@ defines a C function that runs Haskell code. The
 -- fixture's C code calls two exports from inside a safe foreign call, so
--- the link fails if an export defines no symbol.
+-- the link fails if an export defines no symbol. A third export allocates
+-- more than one nursery while the frame of main keeps a young list. A
+-- collection in the callback must scan the frames of the caller.
 test_buildForeignExport :: IO SeedStore -> Assertion
 test_buildForeignExport getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/foreign-export"
@@ -1803,7 +1805,7 @@ test_buildForeignExport getStore = do
     assertEqual "built executables" [targetRoot </> "bin" </> "callback"] outputs
     (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> "callback") [] ""
     assertEqual "callback exit status" ExitSuccess status
-    assertEqual "callback stdout" "142\n" stdout
+    assertEqual "callback stdout" "142\n(500000500000,5050)\n" stdout
     assertEqual "callback stderr" "" stderr
 
 -- The @ghc-options@ of a Cabal executable can give default RTS options
