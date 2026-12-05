@@ -34,17 +34,18 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
   | otherwise = do
       let givens = pcGivenCts patternCheck
           givesEquality = any (isEqPred . ctPred) givens
-      -- When the uses of a local binder came first (see
-      -- 'Aihc.Tc.Generate.Bind.inferLocalDeclGroup'), the result type of
-      -- the branch can still hold their meta variables. As in GHC, a
-      -- branch that gives an equality does not fix them: another branch
-      -- does. In @let m = case t of Empty -> Empty; _ -> PlusZero s t@,
-      -- the second branch fixes the index of the type of @m@ at @x@, and
-      -- the given @x ~ 'EmptyCtx@ of the first branch proves that its
-      -- result has that type. Thus such an equality leaves the branch
-      -- with the givens.
-      usesFirst <- localUsesFirst
-      resultMetas <- if usesFirst then metaVariables <$> zonkType branchResultType else pure []
+      -- The result type of the branch can hold meta variables of the
+      -- enclosing scope. As in GHC, a branch that gives an equality does
+      -- not fix them: another branch does. In @Out (case isI rep of Some
+      -- Refl -> succAll xs; None -> xs)@, the second branch fixes the
+      -- element type of the list at @a@, and the given @a ~ I@ of the
+      -- first branch proves that its result has that type. In @let m =
+      -- case t of Empty -> Empty; _ -> PlusZero s t@, where the uses of
+      -- @m@ came first (see 'Aihc.Tc.Generate.Bind.inferLocalDeclGroup'),
+      -- the second branch fixes the index of the type of @m@ at @x@ in
+      -- the same way. Thus such an equality leaves the branch with the
+      -- givens.
+      resultMetas <- metaVariables <$> zonkType branchResultType
       binderMetas <- localBinderMetas
       let leavingMetas = resultMetas <> binderMetas
       (leaving, staying) <-
