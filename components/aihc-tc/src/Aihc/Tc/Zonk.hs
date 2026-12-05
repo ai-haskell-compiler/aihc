@@ -5,6 +5,7 @@
 -- ambiguity errors or are defaulted.
 module Aihc.Tc.Zonk
   ( zonkType,
+    zonkTyVar,
     zonkPred,
     zonkImplicitParamPred,
     defaultTypeKinds,
