@@ -410,8 +410,12 @@ typedef struct {
    lines at this indent. */
 #define AIHC_COST_MAX_INDENT 100
 
+/* Each caller asks for one element or more. */
 static void *aihc_cost_allocate(size_t count, size_t size) {
-  void *memory = calloc(count == 0 ? 1 : count, size);
+  if (count == 0 || size == 0) {
+    aihc_fail("an empty allocation in the cost-centre profile");
+  }
+  void *memory = calloc(count, size);
   if (memory == NULL) {
     aihc_fail("out of memory");
   }
@@ -420,6 +424,9 @@ static void *aihc_cost_allocate(size_t count, size_t size) {
 
 static void aihc_cost_report_grow(AihcCostReport *report) {
   uint32_t slots = report->table_slots * 2;
+  if (slots <= report->table_slots) {
+    aihc_fail("the cost-centre profile is too large");
+  }
   uint32_t *table = aihc_cost_allocate(slots, sizeof(uint32_t));
   for (uint32_t index = 1; index < report->count; ++index) {
     const AihcCostReportNode *node = &report->nodes[index];
@@ -456,11 +463,12 @@ static uint32_t aihc_cost_report_child(AihcCostReport *report, uint32_t parent,
   }
   if (report->count == report->capacity) {
     report->capacity *= 2;
-    report->nodes =
+    AihcCostReportNode *nodes =
         realloc(report->nodes, report->capacity * sizeof(AihcCostReportNode));
-    if (report->nodes == NULL) {
+    if (nodes == NULL) {
       aihc_fail("out of memory");
     }
+    report->nodes = nodes;
   }
   uint32_t index = report->count++;
   report->nodes[index] =
@@ -627,7 +635,10 @@ static void aihc_cost_write_tree(FILE *file, const AihcCostReport *report,
         aihc_cost_percent(node->bytes, bytes),
         aihc_cost_percent(node->inherited_ticks, ticks),
         aihc_cost_percent(node->inherited_bytes, bytes));
-    for (uint32_t child = node->child_count; child > 0; --child) {
+    /* Each node goes on the stack once, so the stack never holds more
+       than the nodes. */
+    for (uint32_t child = node->child_count; child > 0 && count < report->count;
+         --child) {
       pending[count++] = report->children[node->first_child + child - 1];
     }
   }
