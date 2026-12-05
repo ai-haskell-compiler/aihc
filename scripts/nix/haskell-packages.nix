@@ -343,6 +343,62 @@ in rec {
             ver = "0.4.0";
             sha256 = "1qgwh3zip36pbjn7c5pn1l6zv044d6l77mnariz66bdhwy9hrx1s";
           } {});
+          # The pinned package set has crypton-x509-system 1.6.x. This version
+          # reads an empty SSL_CERT_FILE as a file name and trusts no certificate.
+          # aihc-http requires crypton-x509-system >= 1.10.2. That version needs
+          # crypton 2, the newer X.509 packages, and tls 2.5 below. The versions
+          # are the same as in the aihc.lock files.
+          # Remove these overrides once the package set has these versions.
+          crypton = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "crypton";
+            ver = "2.2.6";
+            sha256 = "11anwn27kvy8h4rf04dx4bs01hliql64mp19iawdwf3g39fx8prf";
+          } {});
+          # Revision 4 permits tls 2.5 and crypton-x509-system 1.10.
+          crypton-connection = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "crypton-connection";
+            ver = "0.4.6";
+            sha256 = "0q1h8npbka73nkgf7hp24w4yfd12bf91psvayrqi22js830cdrq7";
+            rev = {
+              revision = "4";
+              sha256 = "5e47c9ff31a365ca56e3c7eea23087ad4574b9b5e2fbfd6ba500ed72e5fa8341";
+            };
+          } {});
+          crypton-x509 = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "crypton-x509";
+            ver = "1.11.1";
+            sha256 = "0a46qsrnlsdn4bzsi9aidpmhmi8866sxyxybmka29y3rr9b9c3hn";
+          } {});
+          crypton-x509-store = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "crypton-x509-store";
+            ver = "1.10.2";
+            sha256 = "11irx4z2rzvwhflhnkh58dvcfh98i29fsvqhqg4hc86m0cd7hldz";
+          } {});
+          crypton-x509-system = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "crypton-x509-system";
+            ver = "1.10.2";
+            sha256 = "007nqiawmdv6w7xjpax5j0rvaki5w57a89jjij53854w5vkpbm5x";
+          } {});
+          crypton-x509-validation = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "crypton-x509-validation";
+            ver = "1.11.0";
+            sha256 = "03syxmd1n836s223a4ijp4clhw0vpzvzplblfb3izm4i5siq9jgl";
+          } {});
+          ech-config = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "ech-config";
+            ver = "0.0.2";
+            sha256 = "158jbm4ks60brq9n3j0n3pf5v10h35wyyf021hvlsby3y89sy2a5";
+          } {});
+          hpke = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "hpke";
+            ver = "0.4.0";
+            sha256 = "1dbg970x607xgl40g83c8bxprb2kpgdlkdr1181wwj4jaqcig1lc";
+          } {});
+          tls = mkHackageLibrary hsLib (final.callHackageDirect {
+            pkg = "tls";
+            ver = "2.5.5";
+            sha256 = "1j6cjv77g54vj2l1qvmvbrqx8hnzwyqlm1v51vcsi2rcjymp5q7y";
+          } {});
           aihc-hackage = hsLib.dontCheck (hsLib.dontHaddock (
             hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
               final.callCabal2nix "aihc-hackage" (sources.hackageSrc pkgs) {}
