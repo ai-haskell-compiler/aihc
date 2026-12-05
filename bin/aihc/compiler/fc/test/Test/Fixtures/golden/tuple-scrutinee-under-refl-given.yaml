@@ -1,0 +1,27 @@
+extensions:
+- DataKinds
+- GADTs
+- KindSignatures
+- TypeOperators
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeOperators #-}
+  module Test where
+  import GHC.Types (Bool (..))
+  data a :~: b where
+    Refl :: a :~: a
+  data Info a = Defined a | Other
+  data Ty a = Ty
+  teq :: Ty a -> Ty b -> Maybe (a :~: b)
+  teq _ _ = Nothing
+  data Maybe a = Nothing | Just a
+  test :: Ty a -> Ty b -> Info a -> Info b -> Bool
+  test ta tb i1 i2 =
+    case teq ta tb of
+      Just Refl ->
+        case (i1, i2) of
+          (Defined _, Defined _) -> True
+          (_, _) -> False
+      Nothing -> False
+status: pass
+reason: The match on Refl gives the given a ~ b. The tuple scrutinee has the type (Info a, Info b), and the pattern binders must have the field types of that tuple, as in what4.

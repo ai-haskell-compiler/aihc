@@ -106,11 +106,11 @@ expected: |-
   pub val 2.vhybrid :: ∀(p : sType) (r : sType). t$Dict$Ml p → p → (tMCt p → tUnit → r) → tBox r
     = Λ(p : sType) (r : sType). λ($dMl : t$Dict$Ml p) (x : p) (y : tMCt p → tUnit → r).
       vmapBox @(tTuple2 (tCt p) tUnit) @r (λ(x{1} : tTuple2 (tCt p) tUnit).
-        let $co : tCt p ~ tMCt p =
+        let! c(,) (c : tCt p) (n : tUnit) = x{1};
+        y (let $co : tCt p ~ tMCt p =
           let! c$Dict$Ml (unused $dKem : t$Dict$Kem p) ($co{1} : tCt p ~ tMCt p) = $dMl;
           $co{1};
-        let! c(,) (c : tMCt p) (n : tUnit) = x{1} ▷ tycon-co tTuple2 ($co) (refl tUnit);
-        y c n) (venc @p (let! c$Dict$Ml ($dKem : t$Dict$Kem p) (unused $co : tCt p ~ tMCt p) = $dMl;
+        c ▷ $co) n) (venc @p (let! c$Dict$Ml ($dKem : t$Dict$Kem p) (unused $co : tCt p ~ tMCt p) = $dMl;
       $dKem) x)
 status: pass
 reason: A superclass equality changes the type of a lambda argument, and the type checker casts it before the tuple pattern. The lambda binder must have the argument type that the function takes, not the cast target.

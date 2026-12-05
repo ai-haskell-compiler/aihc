@@ -745,19 +745,23 @@ checkTuplePattern sp flavor items scrutTy = do
   tupleTyCon <- registeredWiredTyCon wired
   -- A constructor pattern of a GADT reads the type indices from its
   -- scrutinee type. With a fresh meta variable, an index is a new meta
-  -- variable that nothing solves. Thus, when an item contains a
-  -- constructor pattern, a known tuple type gives its element types to
-  -- all items. The tuple equality is then reflexive. If another item got
-  -- a fresh meta variable, the tuple equality could need a given of the
-  -- constructor pattern, but the cast of the tuple pattern is outside the
-  -- scope of that given. A tuple without a constructor pattern keeps
-  -- fresh meta variables.
+  -- variable that nothing solves. Thus, a known tuple type gives its
+  -- element types to all items. The tuple equality is then reflexive. If
+  -- an item got a fresh meta variable, the tuple equality could need a
+  -- given of the constructor pattern, but the cast of the tuple pattern is
+  -- outside the scope of that given.
+  --
+  -- A tuple without a constructor pattern also takes the known element
+  -- types. Under the given @a ~ b@, the solver can solve the equality
+  -- @(Info a, Info b) ~ (t1, t2)@ through the given, with @t2 := Info a@.
+  -- The alternative @(Defined x, Defined y)@ of the same case has the
+  -- element types @(Info a, Info b)@. The two alternatives then cast the
+  -- scrutinee to two different types.
   knownScrutTy <- zonkType scrutTy
   elemTys <- case knownScrutTy of
     TcTyCon scrutTyCon arguments
       | scrutTyCon == tupleTyCon,
-        length arguments == arity,
-        any containsConstructorPattern items ->
+        length arguments == arity ->
           pure arguments
     _ -> mapM (const freshMetaTv) items
   let tupleTy = TcTyCon tupleTyCon elemTys
@@ -766,27 +770,6 @@ checkTuplePattern sp flavor items scrutTy = do
   let tuplePattern = annotatePendingPatternAt sp (pendingAnnotation tupleTy [] [] []) (PTuple flavor (pcPatterns itemChecks))
       castPattern = PTc (PatternCast (pendingCast CastToRight tupleTy (ctEvVar eqCt))) tuplePattern
   pure itemChecks {pcWantedCts = eqCt : pcWantedCts itemChecks, pcPatterns = [castPattern]}
-
--- | Whether a pattern contains a constructor pattern.
-containsConstructorPattern :: Pattern -> Bool
-containsConstructorPattern pat =
-  case pat of
-    PCon {} -> True
-    PBuiltinCon {} -> True
-    PInfix {} -> True
-    PRecord {} -> True
-    PAnn _ inner -> containsConstructorPattern inner
-    PTc _ inner -> containsConstructorPattern inner
-    PParen inner -> containsConstructorPattern inner
-    PAs _ inner -> containsConstructorPattern inner
-    PStrict inner -> containsConstructorPattern inner
-    PIrrefutable inner -> containsConstructorPattern inner
-    PView _ inner -> containsConstructorPattern inner
-    PTypeSig inner _ -> containsConstructorPattern inner
-    PUnboxedSum _ _ inner -> containsConstructorPattern inner
-    PTuple _ inner -> any containsConstructorPattern inner
-    PList _ inner -> any containsConstructorPattern inner
-    _ -> False
 
 checkedOnly :: Pattern -> PatternCheck
 checkedOnly pat = mempty {pcPatterns = [pat]}
