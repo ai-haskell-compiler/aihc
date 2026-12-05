@@ -5266,8 +5266,8 @@ uint64_t aihc_rts_statistic(int64_t index) {
     uint64_t count =
         __atomic_load_n(&machine->capability_count, __ATOMIC_ACQUIRE);
     for (uint64_t each = 0; each < count; ++each) {
-      total += __atomic_load_n(&machine->capabilities[each]->heap_allocated_bytes,
-                               __ATOMIC_RELAXED);
+      total += __atomic_load_n(
+          &machine->capabilities[each]->heap_allocated_bytes, __ATOMIC_RELAXED);
     }
     return total;
   }
