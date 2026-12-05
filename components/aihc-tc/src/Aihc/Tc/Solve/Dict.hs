@@ -343,8 +343,17 @@ solveNormalizedDictWith kindContext visited givens ct
                       -- binding of the open group is such a dictionary.
                       -- Evidence that names an evidence variable depends
                       -- on other wanteds.
+                      --
+                      -- A closed group of recursive dictionaries is correct
+                      -- evidence, but each use of the cache puts a full copy
+                      -- of the group in the program. A copy can occur in the
+                      -- binding of a later group, so the copies nest. In
+                      -- futhark Futhark.IR.MCMem, one method got 3,951 copies
+                      -- of one group. Thus, the solver solves such a wanted
+                      -- again, in the group that is open at that place.
                       Just term
                         | not (mentionsEvidenceVariable term),
+                          not (containsRecursiveDictionary term),
                           not (any (`mentionsGiven` term) recursive) ->
                             recordSolvedDict givens' predicate term
                       _ -> pure ()
@@ -1331,6 +1340,35 @@ mentionsGiven predicate evidence =
       predicate `notElem` [inner | (inner, _, _) <- bindings]
         && (any (\(_, _, dictionary) -> mentionsGiven predicate dictionary) bindings || mentionsGiven predicate body)
     EvVarTerm {} -> False
+    EvEqualityDict {} -> False
+    EvCoercible {} -> False
+    EvCoercion {} -> False
+    EvTypeLit {} -> False
+    EvHasField {} -> False
+    EvWithDict {} -> False
+    EvCallStackEmpty {} -> False
+    EvExceptionContextEmpty {} -> False
+
+-- | Whether evidence holds a recursive dictionary or a group of recursive
+-- dictionaries.
+containsRecursiveDictionary :: EvTerm -> Bool
+containsRecursiveDictionary evidence =
+  case evidence of
+    EvRecursive {} -> True
+    EvRecursiveGroup {} -> True
+    EvDict _ _ _ arguments -> any containsRecursiveDictionary arguments
+    EvSuperClass inner _ _ _ _ -> containsRecursiveDictionary inner
+    EvCast inner _ -> containsRecursiveDictionary inner
+    EvTypeable _ _ _ kindArguments arguments -> any (containsRecursiveDictionary . snd) kindArguments || any containsRecursiveDictionary arguments
+    EvTypeableLiteral _ _ _ inner -> containsRecursiveDictionary inner
+    EvTypeableApp _ _ _ functionEvidence argumentEvidence -> containsRecursiveDictionary functionEvidence || containsRecursiveDictionary argumentEvidence
+    EvTypeLam _ body -> containsRecursiveDictionary body
+    EvDictLam _ _ body -> containsRecursiveDictionary body
+    EvTypeApp function _ -> containsRecursiveDictionary function
+    EvDictApp function argument -> containsRecursiveDictionary function || containsRecursiveDictionary argument
+    EvCallStackPush _ _ _ parent -> containsRecursiveDictionary parent
+    EvVarTerm {} -> False
+    EvGiven {} -> False
     EvEqualityDict {} -> False
     EvCoercible {} -> False
     EvCoercion {} -> False

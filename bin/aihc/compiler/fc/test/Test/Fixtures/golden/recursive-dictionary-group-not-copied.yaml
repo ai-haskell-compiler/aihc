@@ -1,0 +1,139 @@
+extensions:
+- FlexibleContexts
+- UndecidableInstances
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool(..))
+
+  class A a where
+    fa :: a -> Bool
+
+  class B a where
+    fb :: a -> Bool
+
+  class D a where
+    fd :: a -> Bool
+
+  data W a = W
+
+  -- A (W a) and B (W a) make a cycle of recursive dictionaries.
+  instance B (W a) => A (W a) where
+    fa _ = True
+
+  instance A (W a) => B (W a) where
+    fb _ = False
+
+  instance (A a, B a) => D a where
+    fd _ = True
+
+  pick :: Bool -> Bool -> Bool -> Bool
+  pick x _ _ = x
+
+  -- The dictionary of D (W Bool) uses one group of A (W Bool) and
+  -- B (W Bool). It does not hold copies of the groups that the
+  -- dictionaries of fa and fb use.
+  f :: W Bool -> Bool
+  f x = pick (fa x) (fb x) (fd x)
+status: pass
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$A (a : sType) :: sType {
+    pub 1.c$Dict$A :: ∀(a : sType). (a → tBool) → t$Dict$A a
+  }
+
+  pub type 1.t$Dict$B (a : sType) :: sType {
+    pub 1.c$Dict$B :: ∀(a : sType). (a → tBool) → t$Dict$B a
+  }
+
+  pub type 1.t$Dict$D (a : sType) :: sType {
+    pub 1.c$Dict$D :: ∀(a : sType). (a → tBool) → t$Dict$D a
+  }
+
+  pub type 1.tW (a : sType) :: sType {
+    pub 1.cW :: ∀(a : sType). tW a
+  }
+
+  pub val 1.vfa :: ∀(a : sType). t$Dict$A a → a → tBool
+    = Λ(a : sType). λ($dA : t$Dict$A a).
+      let! c$Dict$A ($cfa : a → tBool) = $dA;
+      $cfa
+
+  pub val 1.vfb :: ∀(a : sType). t$Dict$B a → a → tBool
+    = Λ(a : sType). λ($dB : t$Dict$B a).
+      let! c$Dict$B ($cfb : a → tBool) = $dB;
+      $cfb
+
+  pub val 1.vfd :: ∀(a : sType). t$Dict$D a → a → tBool
+    = Λ(a : sType). λ($dD : t$Dict$D a).
+      let! c$Dict$D ($cfd : a → tBool) = $dD;
+      $cfd
+
+  pub val 1.v$fAWa :: ∀(a : sType). t$Dict$B (tW a) → t$Dict$A (tW a)
+    = Λ(a : sType). λ($dB : t$Dict$B (tW a)).
+      c$Dict$A @(tW a) (v$fAWa$cfa @a $dB)
+
+  val 1.v$fAWa$cfa :: ∀(a : sType). t$Dict$B (tW a) → tW a → tBool
+    = Λ(a : sType). λ(unused $dB : t$Dict$B (tW a)) (unused x : tW a).
+      cTrue
+
+  pub val 1.v$fBWa :: ∀(a : sType). t$Dict$A (tW a) → t$Dict$B (tW a)
+    = Λ(a : sType). λ($dA : t$Dict$A (tW a)).
+      c$Dict$B @(tW a) (v$fBWa$cfb @a $dA)
+
+  val 1.v$fBWa$cfb :: ∀(a : sType). t$Dict$A (tW a) → tW a → tBool
+    = Λ(a : sType). λ(unused $dA : t$Dict$A (tW a)) (unused x : tW a).
+      cFalse
+
+  pub val 1.v$fDa :: ∀(a : sType). t$Dict$A a → t$Dict$B a → t$Dict$D a
+    = Λ(a : sType). λ($dA : t$Dict$A a) ($dB : t$Dict$B a).
+      c$Dict$D @a (v$fDa$cfd @a $dA $dB)
+
+  val 1.v$fDa$cfd :: ∀(a : sType). t$Dict$A a → t$Dict$B a → a → tBool
+    = Λ(a : sType). λ(unused $dA : t$Dict$A a) (unused $dB : t$Dict$B a) (unused x : a).
+      cTrue
+
+  pub val 1.vpick :: tBool → tBool → tBool → tBool
+    = λ(x : tBool) (unused y : tBool) (unused z : tBool).
+      x
+
+  pub val 1.vf :: tW tBool → tBool
+    = λ(x : tW tBool).
+      vpick (vfa @(tW tBool) (rec {
+        $dA : t$Dict$A (tW tBool) =
+          v$fAWa @tBool $dB;
+        $dB : t$Dict$B (tW tBool) =
+          v$fBWa @tBool $dA
+      } in
+      v$fAWa @tBool $dB) x) (vfb @(tW tBool) (rec {
+        $dA : t$Dict$A (tW tBool) =
+          v$fAWa @tBool $dB;
+        $dB : t$Dict$B (tW tBool) =
+          v$fBWa @tBool $dA
+      } in
+      v$fBWa @tBool $dA) x) (vfd @(tW tBool) (rec {
+        $dA : t$Dict$A (tW tBool) =
+          v$fAWa @tBool $dB;
+        $dB : t$Dict$B (tW tBool) =
+          v$fBWa @tBool $dA
+      } in
+      v$fDa @(tW tBool) $dA $dB) x)
