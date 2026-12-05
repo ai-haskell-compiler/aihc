@@ -132,6 +132,7 @@ testBuildOptions options =
       buildProfileAllocations = False,
       buildProfileTime = False,
       buildTicky = False,
+      buildProfile = False,
       buildLto = testLto options,
       buildOptimization = testOptimization options,
       buildNoLink = False,

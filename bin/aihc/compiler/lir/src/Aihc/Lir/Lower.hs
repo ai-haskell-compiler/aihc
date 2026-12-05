@@ -98,7 +98,7 @@ import Control.Monad (foldM, forM, forM_, mfilter, unless, void, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
 import Data.ByteString qualified as BS
-import Data.Char (ord)
+import Data.Char (isDigit, ord)
 import Data.Foldable (for_)
 import Data.Functor.Const (Const (..))
 import Data.List qualified as List
@@ -187,6 +187,16 @@ data LowerOptions = LowerOptions
     -- capability. Each unit defines its own table, and its code registers
     -- the table with the runtime at the first count. See 'countTickyEntry'.
     lowerTicky :: !Bool,
+    -- | Give each function a late cost centre: a descriptor with its name,
+    -- which the function stores in the capability at its entry, after it
+    -- stores its continuation. The info table of each function object also
+    -- names the descriptor, so the cost-centre profiler of the runtime can
+    -- name each continuation frame on the stack. A continuation counts as
+    -- the function that it continues. The stores do not change the other
+    -- code, so a unit with cost centres keeps the code of an optimized
+    -- unit. Each unit holds its own descriptors, so the units do not need
+    -- a whole-program build.
+    lowerProfileCostCentres :: !Bool,
     -- | Copy small continuations into the functions that call them by
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
@@ -204,6 +214,8 @@ data ModuleSettings = ModuleSettings
     moduleProfileTime :: !Bool,
     -- | See 'lowerTicky'.
     moduleTicky :: !Bool,
+    -- | See 'lowerProfileCostCentres'.
+    moduleProfileCostCentres :: !Bool,
     -- | See 'lowerCopyContinuations'.
     moduleCopyContinuations :: !Bool
   }
@@ -211,7 +223,7 @@ data ModuleSettings = ModuleSettings
 
 -- | No bounds checks, no profile, and copies of continuations.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleProfileTime = False, moduleTicky = False, moduleCopyContinuations = True}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleProfileTime = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -223,6 +235,7 @@ libraryOptions target settings =
       lowerProfileAllocations = moduleProfileAllocations settings,
       lowerProfileTime = moduleProfileTime settings,
       lowerTicky = moduleTicky settings,
+      lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerCopyContinuations = moduleCopyContinuations settings
     }
 
@@ -231,16 +244,17 @@ lowerModule :: LowerTarget -> ModuleSettings -> GcGrinProgram -> Either LowerErr
 lowerModule target settings =
   lowerProgramWith (libraryOptions target settings)
 
--- | Lower the fixed executable entry unit. With the flag, @main@ registers
--- the time profile tables of the program with the runtime. The entry has
+-- | Lower the fixed executable entry unit. With the first flag, @main@
+-- registers the time profile tables of the program with the runtime. With
+-- the second flag, @main@ starts the cost-centre profiler of the runtime. The entry has
 -- no allocation counters: each unit with counters registers its own table. The list holds the default RTS options of the executable,
 -- one option in each element. The @main@ of a POSIX host gives them to the
 -- runtime before the arguments. The WASI P3 entry does not use them: its
 -- driver gives the arguments to the runtime before the entry starts.
-lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
-lowerEntry target profileTime runtimeOptions = do
+lowerEntry :: LowerTarget -> Bool -> Bool -> [Text] -> Either LowerError Module
+lowerEntry target profileTime profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerProfileTime = profileTime, lowerTicky = False, lowerCopyContinuations = False} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerProfileTime = profileTime, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -350,7 +364,10 @@ data RuntimeInfo = RuntimeInfo
     infoSrt :: !(Maybe Symbol),
     -- | The index of a constructor in its data declaration, and zero for
     -- every other object.
-    infoConstructorIndex :: !Int
+    infoConstructorIndex :: !Int,
+    -- | The function whose cost centre the table names when the unit has
+    -- cost centres. See 'lowerProfileCostCentres'.
+    infoCostCentre :: !(Maybe FunctionName)
   }
 
 -- | Function bodies are separate from the shared conversion metadata.
@@ -508,6 +525,11 @@ data LowerState = LowerState
     stateProfileAllocations :: !Bool,
     -- | See 'lowerProfileTime'.
     stateProfileTime :: !Bool,
+    -- | See 'lowerProfileCostCentres'.
+    stateProfileCostCentres :: !Bool,
+    -- | The descriptor of each cost centre so far, by the name of the
+    -- function that the cost centre names.
+    stateCostCentres :: !(Map FunctionName Symbol),
     -- | The allocation counter of each info table so far: its index and
     -- the name the profile shows.
     stateProfileSites :: !(Map Symbol (Int, Text)),
@@ -628,6 +650,8 @@ initialLowerState options env gcProgram =
       stateTarget = lowerTarget options,
       stateProfileAllocations = lowerProfileAllocations options,
       stateProfileTime = lowerProfileTime options,
+      stateProfileCostCentres = lowerProfileCostCentres options,
+      stateCostCentres = Map.empty,
       stateProfileSites = Map.empty,
       stateTickyFunctions = Map.empty,
       -- An extern function of the program is an entry of another unit.
@@ -767,7 +791,8 @@ lowerEnvironment options gcProgram =
               infoFrameKind = Nothing,
               infoObjectKind = runtimeInfoKeyObjectKind key,
               infoSrt = Nothing,
-              infoConstructorIndex = Map.findWithDefault 0 name constructorIndices
+              infoConstructorIndex = Map.findWithDefault 0 name constructorIndices,
+              infoCostCentre = Nothing
             }
         )
       | (name, layouts) <- constructorLayouts,
@@ -797,7 +822,8 @@ lowerEnvironment options gcProgram =
               infoFrameKind = Map.lookup name continuationFrames,
               infoObjectKind = runtimeInfoKeyObjectKind key,
               infoSrt = Map.lookup name srtSymbols,
-              infoConstructorIndex = 0
+              infoConstructorIndex = 0,
+              infoCostCentre = if name `Set.member` forwardingFunctions then Nothing else Just (costCentreFunction continuationFunctions name)
             }
         )
       | (key, symbol) <- Map.toAscList infoSymbols,
@@ -1240,7 +1266,8 @@ capabilityPauseTopOffset :: LowerTarget -> Integer
 capabilityPauseTopOffset target = 6 * toInteger (lowerWordSize target) + 16
 
 -- | The code of the function that started last, after the top frame of a
--- promotion. Only a time profile stores it. See 'storeProfileEntry'.
+-- promotion. Only a time profile and a unit with cost centres store it. See
+-- 'storeProfileEntry' and 'storeCostCentreEntry'.
 capabilityProfileCodeOffset :: LowerTarget -> Integer
 capabilityProfileCodeOffset target = capabilityPauseTopOffset target + toInteger (lowerWordSize target)
 
@@ -1550,6 +1577,7 @@ lowerUnitActions env program@(GrinProgram _ _ _ _ functions _ _) =
     <> [lowerAllocationProfile | lowerProfileAllocations (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerTimeProfile env functions | lowerProfileTime (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerTickyTable | lowerTicky (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerCostCentres | lowerProfileCostCentres (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
   where
     absorbed = tailCallCallers env program
     byName = Map.fromList [(grinFunctionName function, function) | function <- functions]
@@ -1815,6 +1843,10 @@ lowerInfo info = do
     failWith (LowerUnsupportedValue ("an info table with a next stage that its kind does not allow: " <> unSymbol (infoSymbol info)))
   bitmap <- internBitmap (infoBitmap info)
   entry <- traverse (enterFunction (infoSymbol info)) (infoEnter info)
+  profiling <- gets stateProfileCostCentres
+  costCentre <- case infoCostCentre info of
+    Just name | profiling, not hasNext -> Just <$> costCentreSymbol name
+    _ -> pure Nothing
   emitItem
     ( ItemData
         DataItem
@@ -1835,6 +1867,7 @@ lowerInfo info = do
                 DataInt I16 (toInteger (infoConstructorIndex info))
               ]
                 <> [maybe DataNull (`DataSymbol` 0) (infoNext info) | hasNext]
+                <> [DataSymbol symbol 0 | Just symbol <- [costCentre]]
           }
     )
 
@@ -1911,7 +1944,8 @@ continuationInfoItems spec = lowerInfo info
           infoFrameKind = Just (continuationFrame spec),
           infoObjectKind = runtimeObjectClosure,
           infoSrt = Nothing,
-          infoConstructorIndex = 0
+          infoConstructorIndex = 0,
+          infoCostCentre = Nothing
         }
     -- Info tables carry pointer bitmaps, so recover a representation from
     -- the Lir type.
@@ -2109,6 +2143,8 @@ lowerFunction env function = do
         )
   when (lowerProfileTime (envOptions env)) $
     storeProfileEntry (grinFunctionName function) (profileContinuation env function [lirVar | (_, lirVar, _) <- parameters])
+  when (lowerProfileCostCentres (envOptions env)) $
+    storeCostCentreEntry (costCentreFunction (envContinuationFunctions env) (grinFunctionName function)) (profileContinuation env function [lirVar | (_, lirVar, _) <- parameters])
   let srt = maybe (OperandLiteral LitNull) (OperandLiteral . LitSymbol) (Map.lookup (grinFunctionName function) (envSrtSymbols env))
   roots <-
     case maximumRoots (grinFunctionBody function) of
@@ -2134,16 +2170,18 @@ lowerFunction env function = do
     []
     AihcConvention
 
--- | The continuation of a function as the time profiler sees it: the
--- hidden continuation parameter of a computation, or the parent of a
--- continuation frame, which the frame gives as the first parameter. See
--- 'lowerProfileTime'.
+-- | The continuation of a function as the profilers see it: the hidden
+-- continuation parameter of a computation, or the parent of a
+-- continuation. The CPS pass gives the parent of a continuation the name of
+-- the hidden parameter of its function, and a continuation can take it at
+-- any position. See 'lowerProfileTime'.
 profileContinuation :: LowerEnv -> GrinFunction -> [Var] -> Maybe Var
 profileContinuation env function parameters =
   case Map.lookup name (envFunctionContinuations env) of
     Just continuation -> lookup continuation (zip (grinFunctionParameters function) parameters)
     Nothing
-      | name `Set.member` envContinuationFunctions env -> listToMaybe parameters
+      | name `Set.member` envContinuationFunctions env ->
+          listToMaybe [parameter | (var, parameter) <- zip (grinFunctionParameters function) parameters, grinVarName var == "$cps_return"]
       | otherwise -> Nothing
   where
     name = grinFunctionName function
@@ -2158,6 +2196,81 @@ storeProfileEntry name continuation = do
   capability <- currentCapability
   emit [] (Store Ptr (maybe (OperandLiteral LitNull) OperandVar continuation) (byteAddress capability (capabilityProfileFrameOffset target)) (wordAlignment 1))
   emit [] (Store Ptr (OperandLiteral (LitSymbol (functionSymbol name))) (byteAddress capability (capabilityProfileCodeOffset target)) (wordAlignment 1))
+
+-- | Give the capability the continuation of the function that starts, if
+-- the function has one, and then the descriptor of its cost centre. The
+-- profiler reads the two fields when it takes a sample. A function without
+-- a continuation keeps the continuation of the code before it. See
+-- 'lowerProfileCostCentres'.
+storeCostCentreEntry :: FunctionName -> Maybe Var -> LowerM ()
+storeCostCentreEntry name continuation = do
+  target <- targetM
+  capability <- currentCapability
+  forM_ continuation $ \var ->
+    emit [] (Store Ptr (OperandVar var) (byteAddress capability (capabilityProfileFrameOffset target)) (wordAlignment 1))
+  descriptor <- costCentreSymbol name
+  emit [] (Store Ptr (OperandLiteral (LitSymbol descriptor)) (byteAddress capability (capabilityProfileCodeOffset target)) (wordAlignment 1))
+
+-- | The function whose cost centre a function uses. A continuation that the
+-- CPS pass made has the name of its function with @_cont@ and an optional
+-- number, and it uses the cost centre of that function. The frame entry of
+-- a continuation has the name of the continuation with @_frame@. Each other
+-- function has its own cost centre.
+costCentreFunction :: Set FunctionName -> FunctionName -> FunctionName
+costCentreFunction continuations name
+  | name `Set.member` continuations = FunctionName (stripContinuation (dropFrame (unFunctionName name)))
+  | otherwise = name
+  where
+    dropFrame text = fromMaybe text (T.stripSuffix "_frame" text)
+    stripContinuation text =
+      case T.stripSuffix "_cont" text of
+        Just parent -> parent
+        Nothing ->
+          let (base, digits) = T.breakOnEnd "_cont_" text
+           in case T.stripSuffix "_cont_" base of
+                Just parent | not (T.null digits), T.all isDigit digits -> parent
+                _ -> text
+
+-- | The descriptor of the cost centre of a function. The first use makes
+-- the symbol, and 'lowerCostCentres' emits the data at the end of the unit.
+costCentreSymbol :: FunctionName -> LowerM Symbol
+costCentreSymbol name = do
+  known <- gets stateCostCentres
+  case Map.lookup name known of
+    Just symbol -> pure symbol
+    Nothing -> do
+      let symbol = Symbol ("aihc_cost_centre_" <> T.pack (show (Map.size known)))
+      modify' (\state -> state {stateCostCentres = Map.insert name symbol known})
+      pure symbol
+
+-- | The value in the first word of each cost-centre descriptor. The
+-- profiler of the runtime reads a descriptor only when this word is in it,
+-- because a stale frame can name an info table without a descriptor. The
+-- runtime has the same value in @AIHC_COST_CENTRE_MAGIC@.
+costCentreMagic :: Integer
+costCentreMagic = 0x6169686363637631
+
+-- | The cost-centre descriptors of a unit: the magic word, then the name,
+-- the module, and the package of the function, each a C string. See
+-- @AihcCostCentre@ in the runtime.
+lowerCostCentres :: LowerM ()
+lowerCostCentres = do
+  centres <- gets (List.sortOn snd . Map.toList . stateCostCentres)
+  let (scopes, bases) = unzip [(scope, base) | (name, _) <- centres, let (scope, base) = costCentreParts name]
+      texts = Map.fromList (zip (List.nub (concat [[moduleName, packageName] | (packageName, moduleName) <- scopes] <> bases)) [0 :: Int ..])
+      textSymbol text = Symbol ("aihc_cost_centre_text_" <> T.pack (show (texts Map.! text)))
+  forM_ (List.sortOn snd (Map.toList texts)) $ \(text, _) ->
+    emitItem (ItemData (DataItem (textSymbol text) Internal False 1 [DataBytes (TE.encodeUtf8 text), DataInt I8 0]))
+  forM_ (zip centres (zip scopes bases)) $ \((_, symbol), ((packageName, moduleName), base)) ->
+    emitItem (ItemData (DataItem symbol Internal False 8 [DataInt I64 costCentreMagic, DataSymbol (textSymbol base) 0, DataSymbol (textSymbol moduleName) 0, DataSymbol (textSymbol packageName) 0]))
+  where
+    costCentreParts name =
+      case grinNameScope (unFunctionName name) of
+        Just (GrinScope packageName moduleName, base) -> ((printable packageName, printable moduleName), printable (dropSigil base))
+        Nothing -> (("", ""), printable (dropSigil (unFunctionName name)))
+    -- A GRIN function of a value has the name of the value after a sigil.
+    dropSigil text = fromMaybe text (T.stripPrefix "$" text)
+    printable = T.map (\c -> if c < ' ' then ':' else c)
 
 varBase :: GrinVar -> Text
 varBase var = T.filter (\character -> character /= '"' && character /= '\\') (grinVarName var)
@@ -5345,6 +5458,9 @@ lowerExecutableMain runtimeOptions gcProgram = do
     mapM_ requireExternData tables
     _ <- callRuntime "aihc_time_profile_register" (replicate 6 Ptr) [] (capability : map (OperandLiteral . LitSymbol) tables)
     pure ()
+  profilingCostCentres <- gets stateProfileCostCentres
+  when profilingCostCentres $
+    void (callRuntime "aihc_cost_profile_start" [Ptr] [] [capability])
   _ <- startMachine
   _ <- callRuntime "aihc_runtime_statistics_report" [] [] []
   terminate (Return [OperandLiteral (LitInt 0)])

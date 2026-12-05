@@ -640,8 +640,10 @@ static char *aihc_append_allocations(char *cursor,
 }
 
 void (*aihc_time_profile_finish)(void);
+void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
 void aihc_runtime_statistics_report(void) {
+  aihc_eventlog_finish();
   if (aihc_time_profile_finish != NULL) {
     void (*finish)(void) = aihc_time_profile_finish;
     aihc_time_profile_finish = NULL;
@@ -1855,6 +1857,9 @@ static AihcThread *aihc_thread_new(AihcCapability *capability,
   thread->async_next = NULL;
   thread->async_listed = 0;
   *stack = aihc_stack_new(capability, thread);
+  if (aihc_eventlog_scheduler_enabled) {
+    aihc_eventlog_create_thread(capability, thread);
+  }
   return thread;
 }
 
@@ -2092,6 +2097,8 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
   capability->machine->heap_limit_enabled = aihc_rts_heap_limit_enabled() != 0;
   aihc_gc_apply_limit(capability);
   aihc_gc_collect(capability, 0, 0, NULL, NULL);
+  /* The capabilities exist now, and the main thread does not. */
+  aihc_eventlog_start(capability->machine);
   if (global_count > INT64_MAX / sizeof(*capability->machine->globals)) {
     aihc_fail("global table is too large");
   }
@@ -2111,6 +2118,9 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
   AihcStack *stack;
   capability->current_thread = aihc_thread_new(capability, &stack);
   capability->stack_next = aihc_stack_base(stack);
+  if (aihc_eventlog_scheduler_enabled) {
+    aihc_eventlog_run_thread(capability, capability->current_thread);
+  }
   aihc_stack_set_limit(capability);
   capability->machine->program_started = 1;
   if (capability->machine->capability_count > 1) {
@@ -2433,6 +2443,9 @@ static void aihc_move_threads(AihcCapability *capability, uint64_t pushes) {
     }
     AihcThread *thread = aihc_dequeue_last_thread(capability);
     thread->capability = target->index;
+    if (aihc_eventlog_scheduler_enabled) {
+      aihc_eventlog_migrate_thread(capability, thread, target->index);
+    }
     aihc_stack_move(thread, target);
     aihc_enqueue_thread(capability, thread);
     ++capability->push_count;
@@ -2807,6 +2820,9 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
   AihcThread *previous = capability->current_thread;
   if (previous != NULL) {
     previous->saved_errno = errno;
+    if (aihc_eventlog_scheduler_enabled) {
+      aihc_eventlog_stop_thread(capability, previous);
+    }
   }
   if (previous != NULL && previous->pending_head != NULL &&
       previous->blocked_kind != AIHC_BLOCKED_NONE) {
@@ -2842,6 +2858,9 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
          thread that continues without a schedule keeps errno as it is. */
       AihcThread *next = aihc_dequeue_thread(capability);
       errno = next->saved_errno;
+      if (aihc_eventlog_scheduler_enabled) {
+        aihc_eventlog_run_thread(capability, next);
+      }
       return aihc_select_or_raise(capability, next);
     }
     if (machine->workers_active) {

@@ -17,7 +17,7 @@ import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
 import Aihc.Lir.Interpret (Value (..), renderValues)
-import Aihc.Lir.Lower (LowerTarget, defaultModuleSettings, lowerEntry, lowerModule)
+import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, lowerEntry, lowerModule)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
@@ -46,7 +46,7 @@ import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (</>))
 import System.IO (hClose, hFlush, hPutStr, openTempFile)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readProcessWithExitCode, waitForProcess)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readCreateProcessWithExitCode, readProcessWithExitCode, waitForProcess)
 import Test.Lir.Observed (lowerObservedProgram)
 import Test.Native.Observed (snapshotSourcePath)
 import Test.Tasty (TestTree, testGroup, withResource)
@@ -101,7 +101,8 @@ tests backend = do
             [ testCase "runs fork# and yield# with FIFO scheduling" (programTest backend "PCAB" schedulerProgram),
               testCase "catches a synchronous exception" (programTest backend "E" synchronousExceptionProgram),
               testCase "blocks and wakes threads that enter a shared blackhole" (programTest backend "TA" blackholeSchedulerProgram),
-              testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend)
+              testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
+              testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend)
             ]
         ]
     )
@@ -418,7 +419,12 @@ runObservedUnit backend fixture output metadata =
 -- | Lower a program as a library module and link it with the Lir entry unit
 -- and the C runtime.
 compileProgramUnits :: NativeBackend -> GrinProgram -> IO [BackendOutput]
-compileProgramUnits backend program = do
+compileProgramUnits backend = compileProgramUnitsWith backend defaultModuleSettings False
+
+-- | Lower a program with the given module settings. The flag gives the
+-- entry unit the start of the cost-centre profiler.
+compileProgramUnitsWith :: NativeBackend -> ModuleSettings -> Bool -> GrinProgram -> IO [BackendOutput]
+compileProgramUnitsWith backend settings profile program = do
   let linkedProgram =
         program
           { grinGlobals =
@@ -428,8 +434,8 @@ compileProgramUnits backend program = do
           }
   assertEqual "direct GRIN lint" [] (lintProgram linkedProgram)
   gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
-  moduleLir <- either (assertFailure . show) pure (lowerModule (backendLowerTarget backend) defaultModuleSettings gc)
-  entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
+  moduleLir <- either (assertFailure . show) pure (lowerModule (backendLowerTarget backend) settings gc)
+  entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False profile [])
   assertEqual "module Lir lint" [] (map renderLintError (lintModule moduleLir))
   assertEqual "entry Lir lint" [] (map renderLintError (lintModule entryLir))
   moduleUnit <-
@@ -437,7 +443,7 @@ compileProgramUnits backend program = do
       then withTempDirectory "aihc-grin-object" $ \directory -> do
         let path = directory </> "stream.o"
             dump = directory </> "stream.lir"
-        wroteSource <- compileGrinTo True defaultModuleSettings FastCode (backendTarget backend) (Just dump) gc (directory </> "stream.s") path
+        wroteSource <- compileGrinTo True settings FastCode (backendTarget backend) (Just dump) gc (directory </> "stream.s") path
         assertEqual "native object output" False wroteSource
         dumped <- loadModule dump >>= either (assertFailure . renderLoadError) pure
         assertEqual "incremental Lir dump lint" [] (map renderLintError (lintModule dumped))
@@ -458,6 +464,65 @@ programTest backend expected program = do
       (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
       assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
       assertEqual "program stdout" expected programOut
+
+-- | A program built with cost centres writes the report and the folded
+-- stacks at exit. The allocation samples are the same on each run, so the
+-- test examines them: @build@ allocates all the list cells, under the
+-- stack of @main@, and the recursion of @build@ does not make the stack
+-- deeper. A time sample depends on the timer, so the test does not examine
+-- the ticks.
+costCentreProfileTest :: NativeBackend -> IO ()
+costCentreProfileTest backend = do
+  program <- either (assertFailure . Grin.renderParseError) pure (parseProgram costCentreProgram)
+  units <- compileProgramUnitsWith backend defaultModuleSettings {moduleProfileCostCentres = True} True program
+  when (backendRuns backend) $
+    withProgramExecutable backend units $ \executablePath ->
+      withTempDirectory "aihc-cost-profile" $ \directory -> do
+        let reportPath = directory </> "program.prof"
+            foldedPath = directory </> "program.folded"
+        (programExit, _, programErr) <-
+          readCreateProcessWithExitCode
+            (proc executablePath []) {env = Just [("AIHC_PROFILE", reportPath), ("AIHC_PROFILE_ALLOCATION_BYTES", "4096")]}
+            ""
+        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+        report <- TIO.readFile reportPath
+        folded <- doesFileExist foldedPath
+        assertBool "the folded stacks exist" folded
+        -- The tree lines: the name, the module, the package, the number,
+        -- the ticks, the bytes, and four percentages.
+        let treeLines = [(T.length line - T.length (T.stripStart line), fields) | line <- dropWhile (not . T.isPrefixOf "COST CENTRE") (drop 1 (dropWhile (not . T.isPrefixOf "COST CENTRE") (T.lines report))), fields@(_ : _ : _ : _ : _ : _ : _) <- [T.words line]]
+            stacks = [(indent, name, bytes) | (indent, name : _ : _ : _ : _ : bytes : _) <- treeLines]
+        case [stack | stack@(_, name, _) <- stacks, name `elem` ["MAIN", "main", "build"]] of
+          [(0, "MAIN", _), (1, "main", _), (2, "build", bytes)] ->
+            -- 20000 cells of three words is 480000 bytes. The samples come
+            -- at the refills of the nursery, so the bytes after the last
+            -- refill are not in a sample.
+            assertBool ("the bytes of build: " <> T.unpack bytes) (read (T.unpack bytes) >= (400000 :: Integer))
+          other -> assertFailure ("the stacks of MAIN, main, and build: " <> show other <> "\n" <> T.unpack report)
+
+-- | @main@ builds a list of 20000 cells with a recursion that is not a
+-- tail call, so each level pushes a continuation frame of @build@.
+costCentreProgram :: Text
+costCentreProgram =
+  T.unlines
+    [ "primitive -# :: IntRep/2",
+      "constructor Nil/0 []",
+      "constructor Cons/2 [IntRep, BoxedRep Lifted]",
+      "pub global main = (P$main/[[]])",
+      "",
+      "$build (n :: IntRep) -> BoxedRep Lifted =",
+      "  case (n :: IntRep) as tested :: IntRep of",
+      "    0 ->",
+      "      store (CNil)",
+      "    _ ->",
+      "      (m :: IntRep) <- primitive-call @IntRep -# (n :: IntRep) (1 :: IntRep)",
+      "      (rest :: BoxedRep Lifted) <- call @(BoxedRep Lifted) $build (m :: IntRep)",
+      "      store (CCons (n :: IntRep) (rest :: BoxedRep Lifted))",
+      "",
+      "$main -> BoxedRep Lifted =",
+      "  (list :: BoxedRep Lifted) <- call @(BoxedRep Lifted) $build (20000 :: IntRep)",
+      "  store (CNil)"
+    ]
 
 stdioTest :: NativeBackend -> IO ()
 stdioTest backend = do

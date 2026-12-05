@@ -205,6 +205,7 @@ runFrontend options = do
             compileModuleInterfaces = False,
             compileProfileAllocations = False,
             compileProfileTime = False,
+            compileProfile = False,
             compileProfileUnit = False,
             compileTicky = False,
             compileNoCode = True,

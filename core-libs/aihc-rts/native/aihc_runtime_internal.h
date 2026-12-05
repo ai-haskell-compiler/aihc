@@ -624,6 +624,11 @@ void aihc_gc_walk_objects(AihcCapability *capability, AihcObjectVisitor visitor,
 /* Test whether the executable image contains the complete range. */
 int aihc_host_image_contains(const void *anchor, uintptr_t address,
                              size_t size);
+/* Write the start and the end of each readable segment of the executable
+   image, at most capacity of them, and give their number. The POSIX hosts
+   define it. */
+size_t aihc_host_image_ranges(uintptr_t *starts, uintptr_t *ends,
+                              size_t capacity);
 
 /* Give the region table its lock on a machine with workers. */
 void aihc_regions_set_lock(void *lock);
@@ -940,6 +945,36 @@ extern void (*aihc_time_profile_finish)(void);
 /* Gives the time profiler the capability that the calling OS thread runs.
    Only the POSIX hosts define it. */
 void aihc_time_profile_thread(AihcCapability *capability);
+/* The timer that sends SIGPROF to each thread of the program that used an
+   interval of CPU time. Both profilers use it. Only the POSIX hosts define
+   it. See aihc_profile.c. */
+void aihc_profile_timer_start(long interval_us);
+void aihc_profile_timer_stop(void);
+/* The sample interval of AIHC_PROFILE_INTERVAL_US, or the default. */
+long aihc_profile_interval_us(void);
+
+/* The descriptor of one late cost centre. The lowering emits one for each
+   function of a unit built with --profile, and the info table of each
+   function object names it after the byte fields. See
+   "Cost-centre profile" in docs/native-runtime-objects.md. */
+#define AIHC_COST_CENTRE_MAGIC UINT64_C(0x6169686363637631)
+typedef struct AihcCostCentre {
+  uint64_t magic;
+  const char *name;
+  const char *module;
+  const char *package;
+} AihcCostCentre;
+/* Start the cost-centre profiler. The entry of a program built with
+   --profile calls it before the capability starts. */
+void aihc_cost_profile_start(AihcCapability *capability);
+/* Give the cost-centre profiler the capability that the calling OS thread
+   runs. */
+void aihc_cost_profile_thread(AihcCapability *capability);
+/* Takes an allocation sample of the capability when it allocated the
+   sample interval since its last sample. The cost-centre profiler sets it,
+   and a refill of the nursery calls it. Null on a host without the
+   profiler. */
+extern void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 /* Flatten one null-terminated list of NAME=VALUE strings for the parser. */
 void aihc_environment_initialize(char *const envp[]);
 uint64_t aihc_object_words(const AihcInfo *info);
@@ -1079,6 +1114,40 @@ void aihc_host_sleep_ns(uint64_t duration);
 void aihc_host_ticker_start(AihcMachine *machine);
 /* Ask each running capability for a context switch. */
 void aihc_machine_tick(AihcMachine *machine);
+/* The GHC-compatible eventlog. See aihc_eventlog.c.
+   The flags are not zero while the eventlog records the scheduler, the
+   collector, or the user events. Each hook tests its flag first. */
+extern int aihc_eventlog_scheduler_enabled;
+extern int aihc_eventlog_gc_enabled;
+extern int aihc_eventlog_user_enabled;
+/* The option parser calls these two for -l<classes> and -ol<file>. */
+void aihc_eventlog_request(const char *classes);
+void aihc_eventlog_set_path(const char *path);
+/* Open the file and write the header and the process events. */
+void aihc_eventlog_start(AihcMachine *machine);
+/* Write all buffers and close the file. */
+void aihc_eventlog_finish(void);
+/* Write all buffers. */
+void aihc_eventlog_flush(void);
+void aihc_eventlog_create_thread(AihcCapability *capability,
+                                 const AihcThread *thread);
+void aihc_eventlog_run_thread(AihcCapability *capability,
+                              const AihcThread *thread);
+void aihc_eventlog_stop_thread(AihcCapability *capability,
+                               const AihcThread *thread);
+void aihc_eventlog_migrate_thread(AihcCapability *capability,
+                                  const AihcThread *thread, uint64_t target);
+/* A collection on a capability. A global collection stops all
+   capabilities. */
+void aihc_eventlog_gc_start(AihcCapability *capability, int global);
+void aihc_eventlog_gc_end(AihcCapability *capability, unsigned generation,
+                          uint64_t copied_bytes);
+/* Debug.Trace calls these with UTF-8 text. */
+void aihc_eventlog_user_message(const char *text, int64_t length);
+void aihc_eventlog_user_marker(const char *text, int64_t length);
+/* Not zero while the eventlog records the user events. */
+int64_t aihc_eventlog_user_active(void);
+
 /* Replace the file at path with the given bytes. The result is zero, or an
    errno value when the host cannot write the file. */
 int aihc_host_write_file(const char *path, const void *bytes, size_t length);

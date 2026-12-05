@@ -97,6 +97,9 @@ data BuildOptions = BuildOptions
     -- | Count the entries of each function, in one counter row for each
     -- capability, and write the counts to the AIHC_TICKY file.
     buildTicky :: !Bool,
+    -- | Give each function of each unit a late cost centre, and write the
+    -- cost-centre profile of time and allocation when the program exits.
+    buildProfile :: !Bool,
     buildLto :: !Bool,
     buildOptimization :: !OptimizationLevel,
     buildNoLink :: !Bool,
@@ -412,6 +415,10 @@ buildOptionsParser =
     <*> OA.switch
       ( OA.long "ticky"
           <> OA.help "Count the entries of each function, also in the dependencies, and write the counts to the AIHC_TICKY file (default PROGRAM.ticky.json). POSIX targets only"
+      )
+    <*> OA.switch
+      ( OA.long "profile"
+          <> OA.help "Give each top-level function a late cost centre after optimization. The program writes its time and allocation by cost-centre stack to the AIHC_PROFILE file (default PROGRAM.prof) and folded stacks to the same name with .folded. POSIX targets only"
       )
     <*> ltoOption
     <*> optimizationOption

@@ -97,6 +97,32 @@ int aihc_host_image_contains(const void *anchor, uintptr_t address,
   }
   return found_anchor && found_address;
 }
+
+size_t aihc_host_image_ranges(uintptr_t *starts, uintptr_t *ends,
+                              size_t capacity) {
+  const struct mach_header *header = _dyld_get_image_header(0);
+  if (header == NULL || header->magic != MH_MAGIC_64) {
+    return 0;
+  }
+  intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+  const uint8_t *commands =
+      (const uint8_t *)header + sizeof(struct mach_header_64);
+  size_t count = 0;
+  for (uint32_t index = 0; index < header->ncmds && count < capacity; ++index) {
+    const struct load_command *command = (const struct load_command *)commands;
+    if (command->cmd == LC_SEGMENT_64) {
+      const struct segment_command_64 *segment =
+          (const struct segment_command_64 *)command;
+      if ((segment->initprot & VM_PROT_READ) != 0 && segment->vmsize != 0) {
+        starts[count] = (uintptr_t)segment->vmaddr + (uintptr_t)slide;
+        ends[count] = starts[count] + (uintptr_t)segment->vmsize;
+        ++count;
+      }
+    }
+    commands += command->cmdsize;
+  }
+  return count;
+}
 #elif defined(__linux__)
 typedef struct {
   uintptr_t anchor;
@@ -134,12 +160,54 @@ int aihc_host_image_contains(const void *anchor, uintptr_t address,
   dl_iterate_phdr(aihc_image_probe, &probe);
   return probe.found;
 }
+
+typedef struct {
+  uintptr_t *starts;
+  uintptr_t *ends;
+  size_t capacity;
+  size_t count;
+} AihcImageRanges;
+
+/* The first object that dl_iterate_phdr gives is the program. */
+static int aihc_image_ranges_probe(struct dl_phdr_info *image, size_t info_size,
+                                   void *context) {
+  (void)info_size;
+  AihcImageRanges *ranges = context;
+  for (size_t index = 0;
+       index < image->dlpi_phnum && ranges->count < ranges->capacity; ++index) {
+    const ElfW(Phdr) *segment = &image->dlpi_phdr[index];
+    if (segment->p_type == PT_LOAD && (segment->p_flags & PF_R) != 0 &&
+        segment->p_memsz != 0) {
+      uintptr_t start = image->dlpi_addr + segment->p_vaddr;
+      ranges->starts[ranges->count] = start;
+      ranges->ends[ranges->count] = start + segment->p_memsz;
+      ++ranges->count;
+    }
+  }
+  return 1;
+}
+
+size_t aihc_host_image_ranges(uintptr_t *starts, uintptr_t *ends,
+                              size_t capacity) {
+  AihcImageRanges ranges = {
+      .starts = starts, .ends = ends, .capacity = capacity, .count = 0};
+  dl_iterate_phdr(aihc_image_ranges_probe, &ranges);
+  return ranges.count;
+}
 #else
 int aihc_host_image_contains(const void *anchor, uintptr_t address,
                              size_t size) {
   (void)anchor;
   (void)address;
   (void)size;
+  return 0;
+}
+
+size_t aihc_host_image_ranges(uintptr_t *starts, uintptr_t *ends,
+                              size_t capacity) {
+  (void)starts;
+  (void)ends;
+  (void)capacity;
   return 0;
 }
 #endif

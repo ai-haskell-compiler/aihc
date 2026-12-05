@@ -616,6 +616,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- get them, because the tables of two units would have the same
     -- symbols.
     compileProfileTime :: !Bool,
+    -- | Give each unit late cost centres, as @--profile@ asks. Each unit
+    -- holds its own descriptors, and the entry starts the profiler.
+    compileProfile :: !Bool,
     -- | Give the units this config compiles the time profile that the
     -- config asks for. 'compileLtoProgram' sets it for the whole-program
     -- object alone.
@@ -921,6 +924,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileModuleInterfaces = planModuleInterfaces plan,
         compileProfileAllocations = False,
         compileProfileTime = False,
+        compileProfile = False,
         compileProfileUnit = False,
         compileTicky = False,
         compileNoCode = False,
@@ -2958,6 +2962,7 @@ backendOptionsKey config =
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["profile-time" | compileProfileTime config]
         <> ["ticky" | compileTicky config]
+        <> ["profile" | compileProfile config]
     )
 
 -- | The temporary root of a store package: a directory with the name of
@@ -4785,7 +4790,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileProfileUnit config && compileProfileTime config) (compileTicky config) (compileOptimization config `elem` [O1, O2])
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileProfileUnit config && compileProfileTime config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2])
     compileOne (grinTotal, nativeTotal) fcModule = do
       (grinNs, nativeNs) <-
         if null (Fc.programDecls (fcProgram fcModule))
