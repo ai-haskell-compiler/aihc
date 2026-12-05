@@ -1349,17 +1349,16 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
   /* During a handover, other OS threads can add frames to the list, and
      the call of this OS thread has a record. */
   AihcSafeCall *call = aihc_safe_call_top;
+  int handover = call != NULL && call->capability == capability &&
+                 call->frame->allow_callbacks == AIHC_FOREIGN_HANDOVER;
   AihcForeignFrame *foreign =
-      call != NULL && call->capability == capability &&
-              call->frame->allow_callbacks == AIHC_FOREIGN_HANDOVER
-          ? call->frame
-          : capability->foreign_frames;
+      handover ? call->frame : capability->foreign_frames;
   if (foreign != NULL && foreign->allow_callbacks == AIHC_FOREIGN_UNSAFE) {
     aihc_fail("an unsafe foreign call cannot enter a Haskell callback");
   }
   /* The callback runs Haskell code, so it needs the capability that the
      safe call gave up. The callback leave gives it up again. */
-  if (foreign != NULL && foreign->allow_callbacks == AIHC_FOREIGN_HANDOVER) {
+  if (handover && call != NULL) {
     aihc_handover_acquire(capability, call);
   } else if (foreign != NULL &&
              foreign->allow_callbacks == AIHC_FOREIGN_RELEASED) {
