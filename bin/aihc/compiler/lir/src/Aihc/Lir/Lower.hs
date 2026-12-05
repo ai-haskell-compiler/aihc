@@ -3455,11 +3455,18 @@ lowerForeignExportEntry call = do
 
 -- | The stop frame of a callback gives the context back to the capability:
 -- the foreign call that ran the callback loads the heap context from there.
+--
+-- The stop frame goes above the frames of the thread that made the foreign
+-- call, in the same stack chunk. A collector walks the frames of a chunk
+-- through their parent fields, and it records that it scanned all frames
+-- below the first frame it walked. Thus the stop frame has one pointer
+-- field: the top frame of that thread, or null. The runtime fills it.
 callbackStopFunction :: Symbol -> Symbol -> GrinForeignSignature -> LowerM ()
 callbackStopFunction info stop signature = do
   let resultTypes = map repType (grinForeignCallResultReps signature)
-  continuationInfoItems (ContinuationSpec info stop [] resultTypes ContinuationFrameStop)
+  continuationInfoItems (ContinuationSpec info stop [Ptr] resultTypes ContinuationFrameStop)
   (context, contextParameters) <- freshContext
+  parent <- fresh "parent"
   values <- mapM (\ty -> (,ty) <$> fresh "result") resultTypes
   beginBlock (Label "entry") []
   result <- case values of
@@ -3470,7 +3477,7 @@ callbackStopFunction info stop signature = do
   storeContext capability context
   _ <- callRuntime "aihc_callback_return" [Ptr, I64] [] [capability, result]
   terminate (Return [])
-  finishFunction stop Internal (contextParameters <> values) [] AihcConvention
+  finishFunction stop Internal (contextParameters <> ((parent, Ptr) : values)) [] AihcConvention
 
 -- | A C function that runs a Haskell callback. The enter action fills the
 -- callback frame: the capability, the closure, and the stop frame.

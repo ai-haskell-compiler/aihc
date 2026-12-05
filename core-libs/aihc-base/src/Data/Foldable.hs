@@ -101,4 +101,4 @@ find predicate = foldr choose Nothing
         False -> rest
 
 thenApplicative :: (Applicative f) => f a -> f b -> f b
-thenApplicative first second = fmap (\_ value -> value) first <*> second
+thenApplicative = (*>)

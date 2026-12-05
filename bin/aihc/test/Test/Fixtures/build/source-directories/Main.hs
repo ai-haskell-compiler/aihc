@@ -1,6 +1,7 @@
 module Main where
 
 import BlackholeChecks (blackholeChecks)
+import BlockingChecks (blockingChecks, isBlocking)
 import EnvironmentBlankChecks (environmentBlankChecks)
 import FamilyBindChecks (familyBindChecks)
 import FileInputChecks (fileInputChecks)
@@ -10,13 +11,12 @@ import PrimitiveChecks (primitiveChecks)
 import ReadyChecks (readyChecks)
 import RecordUpdateChecks (recordUpdateChecks)
 import ResponseFileChecks (responseFileChecks)
-import SafeCallChecks (safeCallChecks)
 import STMChecks (stmChecks)
 import UnpackChecks (unpackChecks)
 import SumChecks (sumChecks)
 import Message
 import System.Environment (getArgs)
-import System.IO ()
+import System.IO (hFlush, stdout)
 
 main :: IO ()
 main = do
@@ -28,8 +28,8 @@ main = do
   if environment then pure () else error "blank environment check failed"
   ready <- readyChecks
   if ready then pure () else error "input ready check failed"
-  safeCalls <- safeCallChecks
-  if safeCalls then pure () else error "safe call check failed"
+  blocking <- blockingChecks
+  if blocking then pure () else error "blocking descriptor check failed"
   blackholes <- blackholeChecks
   transactions <- stmChecks
   if blackholes && primitiveChecks && transactions && frozenChecks && familyBindChecks && kindOrderChecks && sumChecks && recordUpdateChecks && unpackChecks then run else error "primitive check failed"
@@ -43,3 +43,7 @@ run = do
       putStrLn first
       putStrLn second
     _ -> putStrLn "unexpected arguments"
+  -- The parent process shares stdout. A write must not change its mode.
+  hFlush stdout
+  shared <- isBlocking 1
+  if shared then pure () else error "stdout is in non-blocking mode"

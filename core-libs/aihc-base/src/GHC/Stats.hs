@@ -1,7 +1,11 @@
+{-# LANGUAGE ForeignFunctionInterface #-}
+
 -- | Runtime statistics.
 --
--- The aihc runtime does not collect these statistics yet.
--- 'getRTSStatsEnabled' returns 'False' and 'getRTSStats' returns zero values.
+-- As in GHC, the RTS option @-T@ enables the statistics.
+-- The aihc runtime gives the collection counts, the allocated bytes, the
+-- live bytes, the peak heap size, and the collection time.
+-- Each other field is zero.
 module GHC.Stats
   ( RTSStats (..),
     GCDetails (..),
@@ -13,7 +17,8 @@ where
 
 import Data.Int (Int64)
 import Data.Word (Word32, Word64)
-import Prelude
+import GHC.IO.Exception (IOErrorType (UnsupportedOperation), IOException (IOError), ioError)
+import Prelude hiding (ioError)
 
 -- | Time values from the RTS, in nanoseconds.
 type RtsTime = Int64
@@ -73,15 +78,61 @@ data GCDetails = GCDetails
   }
   deriving (Read, Show)
 
--- | Return 'True' if the RTS collects statistics.
--- The aihc runtime does not collect them, thus this is always 'False'.
+-- | Return 'True' if the RTS option @-T@ enables the statistics.
 getRTSStatsEnabled :: IO Bool
-getRTSStatsEnabled = return False
+getRTSStatsEnabled = do
+  enabled <- statisticsEnabled
+  return (enabled /= 0)
 
 -- | Return the current runtime statistics.
--- The aihc runtime does not collect them, thus all values are zero.
+-- If the RTS option @-T@ is not given, this throws an 'IOError', as in GHC.
+-- The allocated bytes are the bytes that the capabilities counted at their
+-- last collections.
+-- The times are wall-clock times, thus each CPU time is zero.
 getRTSStats :: IO RTSStats
-getRTSStats = return emptyRTSStats
+getRTSStats = do
+  enabled <- getRTSStatsEnabled
+  if enabled then return () else ioError statisticsDisabled
+  gcCount <- statistic 0
+  majorCount <- statistic 1
+  allocated <- statistic 2
+  maxLive <- statistic 3
+  peak <- statistic 4
+  gcTime <- statistic 5
+  live <- statistic 6
+  generation <- statistic 7
+  return
+    emptyRTSStats
+      { gcs = fromIntegral gcCount,
+        major_gcs = fromIntegral majorCount,
+        allocated_bytes = allocated,
+        max_live_bytes = maxLive,
+        max_mem_in_use_bytes = peak,
+        gc_elapsed_ns = fromIntegral gcTime,
+        gc =
+          emptyGCDetails
+            { gcdetails_gen = fromIntegral generation,
+              gcdetails_live_bytes = live,
+              gcdetails_mem_in_use_bytes = live
+            }
+      }
+
+statisticsDisabled :: IOException
+statisticsDisabled =
+  IOError
+    Nothing
+    UnsupportedOperation
+    ""
+    "GHC.Stats.getRTSStats: GC stats not enabled. Use `+RTS -T -RTS' to enable them."
+    Nothing
+    Nothing
+
+foreign import ccall unsafe "aihc_rts_statistics_enabled"
+  statisticsEnabled :: IO Word64
+
+-- The index is one of the AihcStatistic numbers in aihc_runtime.h.
+foreign import ccall unsafe "aihc_rts_statistic"
+  statistic :: Int -> IO Word64
 
 emptyRTSStats :: RTSStats
 emptyRTSStats =

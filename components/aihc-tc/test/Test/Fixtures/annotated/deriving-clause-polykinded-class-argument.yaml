@@ -1,0 +1,22 @@
+extensions:
+- FlexibleInstances
+- GeneralizedNewtypeDeriving
+- MultiParamTypeClasses
+- PolyKinds
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances, GeneralizedNewtypeDeriving, MultiParamTypeClasses, PolyKinds, NoImplicitPrelude #-}
+  module Test where
+  class C r m where
+    cm :: m r
+  newtype R r a = R a
+  instance C r (R r) where
+    cm = cm
+  -- Ops is poly-kinded, thus rep has a kind meta in the clause. The class
+  -- argument sets it to Type. The target S rep must use the same kind, as
+  -- in the deriving clause of SimpleM in futhark.
+  data Ops rep = Ops
+  newtype S rep a = S (R (Ops rep) a)
+    deriving (C (Ops rep))
+status: pass
+reason: a class argument of a deriving clause and the target type use one kind for a poly-kinded parameter

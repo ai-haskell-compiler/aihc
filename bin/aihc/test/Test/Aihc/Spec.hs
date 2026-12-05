@@ -71,6 +71,7 @@ import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
 import System.Info qualified
 import System.Process (readProcess, readProcessWithExitCode)
+import System.Timeout (timeout)
 import Test.Aihc.SeedStore
   ( Sandbox (..),
     SeedStore,
@@ -123,7 +124,9 @@ tests =
                 testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
                 testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                 testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
+                testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                 testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices coreStore),
+                testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule coreStore),
                 testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow coreStore),
                 testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                 testCase "links each framework of a package" (test_buildFrameworks coreStore),
@@ -874,6 +877,47 @@ test_buildNativeSplices getStore =
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "64\n3\nLabel \"text\"\n" out
     assertEqual "stderr" "" err
+
+-- | A second build with no change reuses the artifacts of a module with
+-- a splice and does not run the splice again. Before, the build ran the
+-- splices of each module before it examined the stamps. Thus, each build
+-- started the splice program again for each module with splices. The
+-- splice of the program writes a line to a file each time that it runs.
+test_buildReusesSpliceModule :: IO SeedStore -> Assertion
+test_buildReusesSpliceModule getStore =
+  withBuildModuleSandbox getStore "aihc-splice-reuse" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        runs = sourceRoot </> "runs.txt"
+        output = sandboxRoot sandbox </> "program"
+    createDirectoryIfMissing True sourceRoot
+    writeFile
+      (sourceRoot </> "Main.hs")
+      ( unlines
+          [ "{-# LANGUAGE TemplateHaskell #-}",
+            "module Main (main) where",
+            "import Language.Haskell.TH.Syntax (lift, runIO)",
+            "main :: IO ()",
+            "main = print $(runIO (appendFile " <> show runs <> " \"run\\n\") >> lift (7 :: Int))"
+          ]
+      )
+    let buildProgram =
+          void $
+            buildWithConfig
+              (quietProgress SystemIO.stdout)
+              options
+                { buildInput = sourceRoot </> "Main.hs",
+                  buildSourceDirectories = [sourceRoot],
+                  buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+                  buildOutput = Just output
+                }
+              (withNativeSplices [(mkPackageName "program", Nothing)])
+    buildProgram
+    buildProgram
+    (status, out, _) <- readProcessWithExitCode output [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "7\n" out
+    count <- length . lines <$> readFile runs
+    assertEqual "the number of splice runs" 1 count
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
 -- library, is below one of its dependencies. The package @quote-below@
@@ -1719,7 +1763,9 @@ test_buildAsmSources getStore = do
 
 -- A @foreign export@ defines a C function that runs Haskell code. The
 -- fixture's C code calls two exports from inside a safe foreign call, so
--- the link fails if an export defines no symbol.
+-- the link fails if an export defines no symbol. A third export allocates
+-- more than one nursery while the frame of main keeps a young list. A
+-- collection in the callback must scan the frames of the caller.
 test_buildForeignExport :: IO SeedStore -> Assertion
 test_buildForeignExport getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/foreign-export"
@@ -1761,14 +1807,14 @@ test_buildForeignExport getStore = do
     assertEqual "built executables" [targetRoot </> "bin" </> "callback"] outputs
     (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> "callback") [] ""
     assertEqual "callback exit status" ExitSuccess status
-    assertEqual "callback stdout" "142\n" stdout
+    assertEqual "callback stdout" "142\n(500000500000,5050)\n" stdout
     assertEqual "callback stderr" "" stderr
 
 -- The @ghc-options@ of a Cabal executable can give default RTS options
 -- with @-with-rtsopts@. The runtime applies them before the options of the
 -- command line, and it ignores a default option that it does not know. The
--- fixture asks for three capabilities and gives two GHC options that the
--- runtime does not have.
+-- fixture asks for three capabilities and the statistics of GHC.Stats, and
+-- it gives one GHC option that the runtime does not have.
 test_buildRuntimeOptions :: IO SeedStore -> Assertion
 test_buildRuntimeOptions getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/runtime-options"
@@ -1809,11 +1855,66 @@ test_buildRuntimeOptions getStore = do
     outputs <- build options
     let executable = targetRoot </> "bin" </> "capabilities"
     assertEqual "built executables" [executable] outputs
-    forM_ [([], "3\n"), (["+RTS", "-N2", "-RTS"], "2\n")] $ \(arguments, expected) -> do
+    forM_ [([], "3\nTrue\n"), (["+RTS", "-N2", "-RTS"], "2\nTrue\n")] $ \(arguments, expected) -> do
       (status, stdout, stderr) <- readProcessWithExitCode executable arguments ""
       assertEqual "capabilities exit status" ExitSuccess status
       assertEqual "capabilities stdout" expected stdout
       assertEqual "capabilities stderr" "" stderr
+
+-- A safe foreign call releases the capability, so the other threads run
+-- during the call, as in GHC. The main thread of the fixture reads a pipe in
+-- a safe call, and only a forked thread writes to the pipe. With one
+-- capability, the program hangs when the call keeps the capability, so a
+-- time limit stops it. The program must also complete with two
+-- capabilities.
+test_buildSafeCallHandover :: IO SeedStore -> Assertion
+test_buildSafeCallHandover getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/safe-call-handover"
+  withSandbox getStore "aihc-build-safe-call-handover" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildProfileTime = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "safe-call-handover"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N2", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual "safe-call-handover exit status" ExitSuccess status
+          assertEqual "safe-call-handover stdout" "(1,42)\n" stdout
+          assertEqual "safe-call-handover stderr" "" stderr
 
 -- A package with @cxx-sources@ compiles them as C++ with its
 -- @cxx-options@, records in its manifest that its objects need the C++

@@ -1,0 +1,24 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Applicative (liftA)
+
+    newtype Box a = Box a
+
+    -- The Functor instance uses liftA, as containers does for its State type.
+    instance Functor Box where
+      fmap = liftA
+
+    instance Applicative Box where
+      pure = Box
+      Box f <*> Box a = Box (f a)
+
+    result :: Bool
+    result = case fmap not (Box False) of
+      Box value -> value
+expression: result
+output: |
+  True
+status: pass
+reason: liftA uses only pure and (<*>), as GHC does. Thus an instance can define fmap as liftA.

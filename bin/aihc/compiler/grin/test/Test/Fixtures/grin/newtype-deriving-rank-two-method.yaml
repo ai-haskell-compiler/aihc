@@ -1,0 +1,75 @@
+reason: lowers a newtype-derived method at -O1, where a cast with a coercion under a forall is an argument
+level: "1"
+source: |
+  {-# LANGUAGE RankNTypes, GeneralizedNewtypeDeriving #-}
+  module Test where
+  class Sh a where
+    sh :: a -> a
+  class C t where
+    liftWith :: Sh a => ((forall b. Sh b => t b -> b) -> a) -> t a
+  newtype S a = S a
+  instance C S where
+    liftWith f = S (f (\(S x) -> x))
+  newtype W a = W (S a)
+    deriving (C)
+expected: |-
+  scope 1 = "" Test
+
+  pub constructor 1.$Dict$Sh [BoxedRep Lifted]
+
+  pub constructor 1.$Dict$C [BoxedRep Lifted]
+
+  pub global 1.sh = (P1.$sh/1)
+
+  pub global 1.liftWith = (P1.$liftWith/2)
+
+  pub global 1.$fCS = (C1.$Dict$C global-ref 1.$fCS$cliftWith)
+
+  pub global 1.$fCW = (C1.$Dict$C global-ref 1.$fCW$cliftWith)
+
+  global 1.$fCS$cliftWith = (P1.$$fCS$cliftWith/2)
+
+  global 1.$fCW$cliftWith = (P1.$$fCW$cliftWith/2)
+
+  1.$sh ($dSh :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case_value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) ($dSh :: BoxedRep Lifted)
+    $csh :: BoxedRep Lifted <-
+      fetch (C1.$Dict$Sh) (case_value :: BoxedRep Lifted)
+    eval @(BoxedRep Lifted) ($csh :: BoxedRep Lifted)
+
+  pub 1.$sh$p_p$p (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) global-ref 1.sh (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted)
+
+  1.$liftWith ($dC :: BoxedRep Lifted) ($dSh :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case_value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) ($dC :: BoxedRep Lifted)
+    $cliftWith :: BoxedRep Lifted <-
+      fetch (C1.$Dict$C) (case_value :: BoxedRep Lifted)
+    function_whnf :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) ($cliftWith :: BoxedRep Lifted)
+    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) ($dSh :: BoxedRep Lifted)
+
+  pub 1.$liftWith$p_p_p$p (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) (argument%2 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) global-ref 1.liftWith (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) (argument%2 :: BoxedRep Lifted)
+
+  1.$$fCS$cliftWith_closure ($dSh :: BoxedRep Lifted) (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+
+  1.$$fCS$cliftWith ($dSh :: BoxedRep Lifted) (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    function_whnf :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    argument :: BoxedRep Lifted <-
+      store (P1.$$fCS$cliftWith_closure/2)
+    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
+
+  1.$$fCW$cliftWith_closure ($dSh :: BoxedRep Lifted) (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+
+  1.$$fCW$cliftWith ($dSh :: BoxedRep Lifted) (eta :: BoxedRep Lifted) -> BoxedRep Lifted =
+    function_whnf :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (eta :: BoxedRep Lifted)
+    argument :: BoxedRep Lifted <-
+      store (P1.$$fCW$cliftWith_closure/2)
+    apply @(BoxedRep Lifted) (function_whnf :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
+status: pass

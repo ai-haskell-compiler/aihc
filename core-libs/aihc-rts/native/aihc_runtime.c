@@ -147,7 +147,6 @@ static int aihc_take_interrupt(AihcCapability *capability, AihcThread *current);
 static const AihcResume *aihc_select_or_raise(AihcCapability *capability,
                                               AihcThread *thread);
 static void aihc_workers_start(AihcCapability *capability);
-static void aihc_interrupt_capability(AihcCapability *target);
 
 /* aihc_helpers.lir defines the indirection table, because the update of a
    thunk without waiters writes it there. */
@@ -921,6 +920,11 @@ static AihcBackendEntry aihc_callback_create_locked(AihcCapability *capability,
                                                     uint64_t count);
 
 static void aihc_take_inbox(AihcCapability *capability);
+static int aihc_inbox_used(AihcCapability *capability);
+static const AihcResume *aihc_schedule(AihcCapability *capability);
+extern void aihc_lir_worker_enter(AihcCapability *capability,
+                                  const AihcResume *resume);
+typedef struct AihcSafeCall AihcSafeCall;
 static void aihc_move_threads(AihcCapability *capability, uint64_t pushes);
 static uint64_t aihc_available_capabilities(AihcMachine *machine);
 static void aihc_busy_check(AihcCapability *capability, uint64_t root_count,
@@ -970,201 +974,259 @@ static void aihc_capability_reacquire(AihcCapability *capability) {
   aihc_host_lock_release(machine->stop_lock);
 }
 
-/* The spare worker. With one capability and no workers, a safe foreign
-   call that has runnable threads behind it lends the capability to the
-   spare worker, an OS thread that runs those threads during the call. GHC
-   does the same: its safe call gives the capability to another OS thread.
-   Only one OS thread runs Haskell code at a time, so the machine stays
-   without locks.
-
-   The calling thread stays the owner of the call. Its stack is a running
-   stack for the collector (lent_stack_next), and the roots of its foreign
-   frame name its top frame. The lend claims the thunks of its update
-   frames, as a pause does, so a thread of the spare worker waits for such a
-   thunk and does not evaluate it again. An asynchronous exception for the
-   thread waits until the call returns, as in GHC.
-
-   The spare worker takes the lent capability when it wakes. A call that
-   returns before that takes the lend back and does not wait: the wake of
-   an OS thread can take longer than a short call. A later return asks for
-   the capability back. The spare worker gives it back at its next
-   schedule: the context switch flag makes the running thread go to the
-   schedule at its next evaluation. The spare worker also gives the
-   capability back when it has no runnable thread.
-   A thread of the spare worker does not lend the capability again, and a
-   callback takes the capability back for the rest of the call.
-
-   The lend state changes under the lend lock. */
-typedef enum {
-  /* The spare worker does not have the capability. */
-  AIHC_LEND_NONE,
-  /* A call lent the capability, and the spare worker did not take it. */
-  AIHC_LEND_OFFERED,
-  /* The spare worker runs the threads of the capability. */
-  AIHC_LEND_TAKEN,
-  /* The call returned and waits for the capability. */
-  AIHC_LEND_RETURN
-} AihcLendState;
-
-static struct {
-  void *lock;
-  void *condition;
-  AihcLendState state;
-  /* Not zero when the spare worker runs. */
-  uint8_t started;
-  /* The thread that made the call, and the parts of the capability that
-     belong to it. The thread record and the stack chunks do not move. */
+/* A safe call that saved the context of its thread. The record belongs to
+   the OS thread of the call, and the calls of one OS thread nest: a call
+   in a callback ends before the callback. See "Safe calls" in
+   docs/multi-threaded-rts-design.md. */
+struct AihcSafeCall {
+  /* The enclosing safe call of the same OS thread. */
+  AihcSafeCall *outer;
+  /* The link of the safe_calls list of the capability. */
+  AihcSafeCall *next;
+  /* The link of the returner queue of the capability. */
+  AihcSafeCall *waiting;
+  AihcCapability *capability;
+  AihcForeignFrame *frame;
+  /* The thread of the call and its context: the stack pointer and the
+     highest live frame. The thread continues at this stack pointer. */
   AihcThread *thread;
   uint8_t *stack_next;
-  AihcValue *pause_top;
-  /* The foreign frame of the call. */
-  AihcForeignFrame *frame;
-} aihc_lending;
+  AihcValue *top;
+  /* Not zero when the release gave the capability to a worker. */
+  uint8_t handed;
+  /* Not zero when the holder of the capability gave it to this call. */
+  uint8_t granted;
+};
 
-/* Not zero on the OS thread of the spare worker. */
-static _Thread_local uint8_t aihc_on_spare_worker;
+static _Thread_local AihcSafeCall *aihc_safe_call_top;
+/* Records that the calls of this OS thread can use again. */
+static _Thread_local AihcSafeCall *aihc_safe_call_spare;
+/* Not zero on an OS thread that aihc_handover_worker_run started. */
+static _Thread_local int aihc_thread_is_handover_worker;
 
-static AihcLendState aihc_lend_state(void) {
-  return __atomic_load_n(&aihc_lending.state, __ATOMIC_ACQUIRE);
+/* Whether a capability has threads to run now or later: a runnable thread,
+   a thread in its inbox, or an IO request. */
+static int aihc_capability_has_work(AihcCapability *capability) {
+  return capability->run_queue_head != NULL ||
+         capability->io_request_count != 0 || aihc_inbox_used(capability);
 }
 
-static void aihc_lend_set_state(AihcLendState state) {
-  __atomic_store_n(&aihc_lending.state, state, __ATOMIC_RELEASE);
-  aihc_host_condition_broadcast(aihc_lending.condition);
-}
-
-/* Whether the thread made the safe call that lends the capability. */
-static int aihc_thread_lent(const AihcThread *thread) {
-  return aihc_lending.thread == thread && aihc_lending.thread != NULL;
-}
-
-/* The spare worker waits for a lend and takes it. The caller holds the
-   lend lock. */
-static void aihc_lend_take(void) {
-  while (aihc_lend_state() != AIHC_LEND_OFFERED) {
-    aihc_host_condition_wait(aihc_lending.condition, aihc_lending.lock);
+/* Make the lock and the condition of the handover, and the wake-up
+   descriptors. The result is zero when the host has no threads. Only the
+   holder of the capability calls this function. */
+static int aihc_handover_prepare(AihcCapability *capability) {
+  if (capability->handover_lock != NULL) {
+    return 1;
   }
-  aihc_lend_set_state(AIHC_LEND_TAKEN);
+  if (!aihc_host_wake_prepare(capability->machine)) {
+    return 0;
+  }
+  capability->handover_condition = aihc_host_condition_new();
+  capability->handover_lock = aihc_host_lock_new();
+  return 1;
 }
 
-/* Whether the spare worker must go to its schedule now. */
-static int aihc_lend_wants_return(void) {
-  return aihc_on_spare_worker && aihc_lend_state() == AIHC_LEND_RETURN;
+/* Wait until a grant gives the capability to this OS thread as a worker.
+   The caller holds the handover lock. */
+static void aihc_handover_wait_grant_locked(AihcCapability *capability) {
+  ++capability->spares_waiting;
+  aihc_host_condition_broadcast(capability->handover_condition);
+  while (capability->spare_grants == 0) {
+    aihc_host_condition_wait(capability->handover_condition,
+                             capability->handover_lock);
+  }
+  --capability->spare_grants;
+  --capability->spares_waiting;
 }
 
-extern void aihc_lir_worker_enter(AihcCapability *capability,
-                                  const AihcResume *resume);
-
-/* The entry of the spare worker. It waits for the first lend. Later lends
-   continue its schedule. See aihc_lend_park. */
-_Noreturn void aihc_spare_worker_run(AihcCapability *capability) {
-  aihc_on_spare_worker = 1;
-  aihc_thread_capability = capability;
-  aihc_host_lock_acquire(aihc_lending.lock);
-  aihc_lend_take();
-  aihc_host_lock_release(aihc_lending.lock);
-  aihc_lir_worker_enter(capability, aihc_schedule(capability));
-  aihc_fail("the spare worker returned");
-}
-
-/* The spare worker gives the capability back, and it waits for the next
-   lend. The caller is the schedule, which holds no thread. */
-static void aihc_lend_park(AihcCapability *capability) {
-  if (capability->foreign_frames == NULL ||
-      capability->foreign_frames->allow_callbacks != AIHC_FOREIGN_LENT ||
-      capability->callback_frames != NULL) {
-    aihc_fail("the spare worker parks with foreign frames of its own");
+/* The holder of the capability is at a safepoint of the scheduler, and its
+   last thread is suspended. Give the capability to the oldest returned
+   safe call. When none waits and idle is not zero, leave the capability
+   free. In both cases, wait until a grant gives the capability back to
+   this OS thread. */
+static void aihc_handover_yield(AihcCapability *capability, int idle) {
+  aihc_host_lock_acquire(capability->handover_lock);
+  AihcSafeCall *call = capability->returners_head;
+  if (call == NULL && !idle) {
+    aihc_host_lock_release(capability->handover_lock);
+    return;
   }
   capability->current_thread = NULL;
   capability->stack_next = NULL;
-  aihc_host_lock_acquire(aihc_lending.lock);
-  aihc_lend_set_state(AIHC_LEND_NONE);
-  aihc_lend_take();
-  aihc_host_lock_release(aihc_lending.lock);
+  aihc_stack_set_limit(capability);
+  if (call != NULL) {
+    capability->returners_head = call->waiting;
+    if (capability->returners_head == NULL) {
+      capability->returners_tail = NULL;
+    }
+    call->waiting = NULL;
+    __atomic_sub_fetch(&capability->returner_count, 1, __ATOMIC_SEQ_CST);
+    call->granted = 1;
+  } else {
+    capability->handover_free = 1;
+  }
+  aihc_handover_wait_grant_locked(capability);
+  aihc_host_lock_release(capability->handover_lock);
 }
 
-/* Lend the capability to the spare worker for a safe call, when it has a
-   runnable thread. The result is zero when the call keeps the capability. */
-static int aihc_lend(AihcCapability *capability, AihcForeignFrame *frame) {
+/* Release the capability for a safe call and save the context of the
+   thread, so another OS thread can run the capability during the call.
+   The roots of the thread are in the foreign frame, and its stack keeps
+   its frames up to the highest live frame, as for a suspended thread. The
+   result is zero when the context cannot be saved. The caller then keeps
+   the capability. */
+static int aihc_handover_release(AihcCapability *capability,
+                                 AihcForeignFrame *frame, AihcSafeCall *call) {
   AihcMachine *machine = capability->machine;
-  if (machine->workers_active || machine->capability_count != 1 ||
-      capability->run_queue_head == NULL || aihc_on_spare_worker ||
-      frame->previous != NULL || capability->callback_frames != NULL ||
-      capability->stop_depth != 0 || capability->current_thread == NULL ||
-      capability->stack_next == NULL || !aihc_host_threads_supported()) {
+  AihcValue *top =
+      aihc_safe_call_top_frame(capability, frame->count, frame->roots);
+  if (top == NULL || capability->callback_frames != NULL ||
+      !aihc_handover_prepare(capability)) {
     return 0;
   }
-  if (!aihc_lending.started) {
-    aihc_lending.lock = aihc_host_lock_new();
-    aihc_lending.condition = aihc_host_condition_new();
-    aihc_lending.started = 1;
-    aihc_host_spare_worker_start(capability);
+  if (call == NULL) {
+    call = aihc_safe_call_spare;
+    if (call != NULL) {
+      aihc_safe_call_spare = call->outer;
+    } else {
+      call = malloc(sizeof(*call));
+      if (call == NULL) {
+        aihc_fail("out of memory");
+      }
+    }
+    *call = (AihcSafeCall){
+        .outer = aihc_safe_call_top, .capability = capability, .frame = frame};
+    aihc_safe_call_top = call;
+    call->next = capability->safe_calls;
+    capability->safe_calls = call;
   }
-  /* The thread pauses as at a context switch, so its thunks under
-     evaluation are claimed by it. */
-  AihcThread *thread = capability->current_thread;
-  AihcValue *top = aihc_top_live_frame(capability, frame->count, frame->roots);
-  if (top != NULL) {
-    aihc_thread_pause(capability, top);
-  }
-  aihc_lending.thread = thread;
-  aihc_lending.frame = frame;
-  aihc_lending.stack_next = capability->stack_next;
-  aihc_lending.pause_top = capability->pause_top;
-  capability->lent_stack_next = capability->stack_next;
+  call->thread = capability->current_thread;
+  call->stack_next = capability->stack_next;
+  call->top = top;
+  call->handed = 0;
+  call->granted = 0;
+  /* As at a context switch: claim the thunks of the update frames, so
+     another thread waits for them, and mark the top of the stack. */
+  aihc_thread_pause(capability, top);
+  aihc_stack_note_top(top);
   capability->current_thread = NULL;
   capability->stack_next = NULL;
   capability->pause_top = NULL;
   aihc_stack_set_limit(capability);
-  frame->allow_callbacks = AIHC_FOREIGN_LENT;
-  aihc_host_lock_acquire(aihc_lending.lock);
-  aihc_lend_set_state(AIHC_LEND_OFFERED);
-  aihc_host_lock_release(aihc_lending.lock);
+  int work = aihc_capability_has_work(capability);
+  /* The count of safe calls goes up before a worker runs: the worker must
+     not report a deadlock while this call can still give work. */
+  if (machine->stop_lock != NULL) {
+    aihc_host_lock_acquire(machine->stop_lock);
+    if (!work) {
+      --machine->running_count;
+    }
+    ++machine->foreign_count;
+    aihc_host_condition_broadcast(machine->stop_condition);
+    aihc_host_lock_release(machine->stop_lock);
+  }
+  int start = 0;
+  aihc_host_lock_acquire(capability->handover_lock);
+  if (work) {
+    call->handed = 1;
+    ++capability->spare_grants;
+    if (capability->spare_grants >
+        capability->spares_waiting + capability->spares_starting) {
+      ++capability->spares_starting;
+      start = 1;
+    }
+    aihc_host_condition_broadcast(capability->handover_condition);
+  } else {
+    capability->handover_free = 1;
+  }
+  aihc_host_lock_release(capability->handover_lock);
+  if (start && !aihc_host_handover_worker_start(capability)) {
+    aihc_fail("cannot start a worker");
+  }
+  frame->allow_callbacks = AIHC_FOREIGN_HANDOVER;
   return 1;
 }
 
-/* Take the capability back from the spare worker. The thread of the call
-   runs again. */
-static void aihc_lend_return(AihcCapability *capability,
-                             AihcForeignFrame *frame) {
-  aihc_host_lock_acquire(aihc_lending.lock);
-  switch (aihc_lend_state()) {
-  case AIHC_LEND_OFFERED:
-    /* The spare worker did not take the lend, so the call takes it back. */
-    aihc_lend_set_state(AIHC_LEND_NONE);
-    break;
-  case AIHC_LEND_TAKEN:
-    aihc_lend_set_state(AIHC_LEND_RETURN);
-    /* The running thread of the spare worker goes to the schedule at its
-       next evaluation, as at a tick. */
+/* Take the capability back after a safe call that released it with
+   aihc_handover_release, and restore the context of the thread. */
+static void aihc_handover_acquire(AihcCapability *capability,
+                                  AihcSafeCall *call) {
+  AihcMachine *machine = capability->machine;
+  int granted = 0;
+  aihc_host_lock_acquire(capability->handover_lock);
+  if (capability->handover_free) {
+    capability->handover_free = 0;
+  } else {
+    if (capability->returners_tail == NULL) {
+      capability->returners_head = call;
+    } else {
+      capability->returners_tail->waiting = call;
+    }
+    capability->returners_tail = call;
+    __atomic_add_fetch(&capability->returner_count, 1, __ATOMIC_SEQ_CST);
+    /* The holder gives the capability back at its next schedule: a
+       context switch ends the running thread, and the wake-up ends an
+       idle wait. */
     __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
     __atomic_store_n(&capability->heap_limit, (uint8_t *)NULL,
                      __ATOMIC_SEQ_CST);
-    while (aihc_lend_state() != AIHC_LEND_NONE) {
-      aihc_host_condition_wait(aihc_lending.condition, aihc_lending.lock);
+    aihc_host_wake(capability);
+    while (!call->granted) {
+      aihc_host_condition_wait(capability->handover_condition,
+                               capability->handover_lock);
     }
-    break;
-  default:
-    /* The spare worker gave the capability back already. */
-    break;
+    granted = 1;
   }
-  aihc_host_lock_release(aihc_lending.lock);
-  AihcThread *thread = aihc_lending.thread;
-  capability->current_thread = thread;
-  capability->stack_next = aihc_lending.stack_next;
-  capability->pause_top = aihc_lending.pause_top;
-  capability->lent_stack_next = NULL;
+  aihc_host_lock_release(capability->handover_lock);
+  if (machine->stop_lock != NULL) {
+    aihc_host_lock_acquire(machine->stop_lock);
+    if (!granted) {
+      /* The free capability does not run during a stop. */
+      while (machine->stop_requested) {
+        aihc_host_condition_wait(machine->stop_condition, machine->stop_lock);
+      }
+      ++machine->running_count;
+    }
+    --machine->foreign_count;
+    aihc_host_lock_release(machine->stop_lock);
+    /* A granted capability counts as running, so it parks when a stop
+       started after the grant. */
+    if (granted) {
+      aihc_safepoint(capability, 0, NULL);
+    }
+  }
+  capability->current_thread = call->thread;
+  capability->stack_next = call->stack_next;
+  aihc_stack_enter_chunk(capability, call->top);
   aihc_stack_set_limit(capability);
-  aihc_lending.thread = NULL;
-  aihc_lending.frame = NULL;
-  aihc_lending.stack_next = NULL;
-  aihc_lending.pause_top = NULL;
-  frame->allow_callbacks = AIHC_FOREIGN_SAFE;
-  /* An exception that a thread of the spare worker sent waits in the queue
-     of the thread. The next heap check delivers it. */
-  if (thread->pending_head != NULL) {
-    aihc_interrupt_capability(capability);
+  call->frame->allow_callbacks = AIHC_FOREIGN_SAFE;
+}
+
+/* Remove the record of a safe call that ends. */
+static void aihc_safe_call_end(AihcCapability *capability, AihcSafeCall *call) {
+  AihcSafeCall **link = &capability->safe_calls;
+  while (*link != call) {
+    if (*link == NULL) {
+      aihc_fail("a safe call is not on its capability");
+    }
+    link = &(*link)->next;
   }
+  *link = call->next;
+  aihc_safe_call_top = call->outer;
+  call->outer = aihc_safe_call_spare;
+  aihc_safe_call_spare = call;
+}
+
+/* The worker of a handover. It waits for a grant, and then it runs the
+   threads of the capability. */
+_Noreturn void aihc_handover_worker_run(AihcCapability *capability) {
+  aihc_thread_is_handover_worker = 1;
+  aihc_host_lock_acquire(capability->handover_lock);
+  --capability->spares_starting;
+  aihc_handover_wait_grant_locked(capability);
+  aihc_host_lock_release(capability->handover_lock);
+  aihc_lir_worker_enter(capability, aihc_schedule(capability));
+  aihc_fail("a worker returned");
 }
 
 void aihc_foreign_enter(AihcCapability *capability, AihcForeignFrame *frame,
@@ -1174,35 +1236,57 @@ void aihc_foreign_enter(AihcCapability *capability, AihcForeignFrame *frame,
                               allow_callbacks};
   aihc_thread_capability = capability;
   capability->foreign_frames = frame;
-  if (allow_callbacks != AIHC_FOREIGN_SAFE) {
+  /* A safe call can block for a long time, for example in waitpid. A stop
+     that ran during a collection holds the capability. */
+  if (allow_callbacks != AIHC_FOREIGN_SAFE || capability->stop_depth != 0) {
     return;
   }
-  /* A safe call can block for a long time, for example in waitpid. With
-     workers, the call releases the capability. With one capability, the
-     call lends it to the spare worker when other threads can run. A stop
-     that ran during a collection holds the capability. */
-  if (capability->machine->stop_lock != NULL && capability->stop_depth == 0) {
+  AihcMachine *machine = capability->machine;
+  if (machine->stop_lock != NULL) {
     aihc_move_runnable_threads(capability);
+  }
+  /* Other threads of the capability run during the call on another OS
+     thread. Without other threads, the call only releases the capability
+     for a stop, and a single-threaded program pays no handover. After the
+     first handover, every safe call saves its context, because a returned
+     call can take the free capability. */
+  if ((capability->handover_lock != NULL ||
+       aihc_capability_has_work(capability)) &&
+      aihc_handover_release(capability, frame, NULL)) {
+    return;
+  }
+  if (machine->stop_lock != NULL) {
     frame->allow_callbacks = AIHC_FOREIGN_RELEASED;
     aihc_capability_release(capability);
-    return;
   }
-  (void)aihc_lend(capability, frame);
 }
 
 void aihc_foreign_leave(AihcCapability *capability, AihcForeignFrame *frame) {
-  /* While the capability is lent, the frames of the spare worker can be
-     above this frame. They are gone when the capability comes back. */
-  if (frame->allow_callbacks == AIHC_FOREIGN_LENT) {
-    aihc_lend_return(capability, frame);
+  AihcSafeCall *call = aihc_safe_call_top;
+  if (call != NULL && call->frame != frame) {
+    call = NULL;
   }
-  if (capability->foreign_frames != frame) {
-    aihc_fail("foreign frames are out of order");
-  }
-  if (frame->allow_callbacks == AIHC_FOREIGN_RELEASED) {
+  if (frame->allow_callbacks == AIHC_FOREIGN_HANDOVER) {
+    if (call == NULL) {
+      aihc_fail("a safe call has no record");
+    }
+    aihc_handover_acquire(capability, call);
+  } else if (frame->allow_callbacks == AIHC_FOREIGN_RELEASED) {
     aihc_capability_reacquire(capability);
   }
-  capability->foreign_frames = frame->previous;
+  if (call != NULL) {
+    aihc_safe_call_end(capability, call);
+  }
+  /* Other OS threads can add frames to the list during a handover, so the
+     frame need not be the first. */
+  AihcForeignFrame **link = &capability->foreign_frames;
+  while (*link != frame) {
+    if (*link == NULL) {
+      aihc_fail("foreign frames are out of order");
+    }
+    link = &(*link)->previous;
+  }
+  *link = frame->previous;
 }
 
 AihcBackendEntry aihc_callback_create(AihcCapability *capability,
@@ -1262,18 +1346,22 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
                                       AihcCapability *capability,
                                       AihcValue *closure,
                                       const AihcInfo *stop_info) {
-  /* A lent capability comes back for the rest of the call. Until then,
-     the frames of the spare worker can be above the frame of the call. */
-  if (!aihc_on_spare_worker && aihc_lending.frame != NULL) {
-    aihc_lend_return(capability, aihc_lending.frame);
-  }
-  AihcForeignFrame *foreign = capability->foreign_frames;
+  /* During a handover, other OS threads can add frames to the list, and
+     the call of this OS thread has a record. */
+  AihcSafeCall *call = aihc_safe_call_top;
+  int handover = call != NULL && call->capability == capability &&
+                 call->frame->allow_callbacks == AIHC_FOREIGN_HANDOVER;
+  AihcForeignFrame *foreign =
+      handover ? call->frame : capability->foreign_frames;
   if (foreign != NULL && foreign->allow_callbacks == AIHC_FOREIGN_UNSAFE) {
     aihc_fail("an unsafe foreign call cannot enter a Haskell callback");
   }
   /* The callback runs Haskell code, so it needs the capability that the
      safe call gave up. The callback leave gives it up again. */
-  if (foreign != NULL && foreign->allow_callbacks == AIHC_FOREIGN_RELEASED) {
+  if (handover && call != NULL) {
+    aihc_handover_acquire(capability, call);
+  } else if (foreign != NULL &&
+             foreign->allow_callbacks == AIHC_FOREIGN_RELEASED) {
     aihc_capability_reacquire(capability);
     foreign->allow_callbacks = AIHC_FOREIGN_SAFE;
   }
@@ -1285,9 +1373,19 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
   capability->callback_frames = frame;
   /* The callback runs on the stack of the thread that made the foreign call.
      Its stop frame goes above the frames of that thread. When the callback
-     enters the stop frame, the stack pointer is back where it was. */
-  frame->continuation = aihc_stack_push(capability, 1, NULL);
+     enters the stop frame, the stack pointer is back where it was. A
+     collector walks the frames of a chunk through their parents, and it
+     records that it scanned every frame below the first frame of the walk.
+     Thus the field of the stop frame is the top frame of the foreign call,
+     the parent of the stop frame. Without it, a collection in the callback
+     does not scan the frames of the caller. */
+  AihcValue *parent =
+      foreign == NULL
+          ? NULL
+          : aihc_top_live_frame(capability, foreign->count, foreign->roots);
+  frame->continuation = aihc_stack_push(capability, 2, &parent);
   frame->continuation->header = (AihcSlot)(uintptr_t)stop_info;
+  frame->continuation->fields[0] = (AihcSlot)(uintptr_t)parent;
   aihc_stack_enter_chunk(capability, frame->continuation);
 }
 
@@ -1341,7 +1439,16 @@ uint64_t aihc_callback_leave(AihcCallbackFrame *frame) {
   AihcCapability *capability = frame->capability;
   capability->callback_frames = frame->previous;
   capability->stack_limit = frame->stack_limit;
-  AihcForeignFrame *foreign = capability->foreign_frames;
+  AihcSafeCall *call = aihc_safe_call_top;
+  if (call != NULL && call->capability == capability &&
+      call->frame->allow_callbacks == AIHC_FOREIGN_SAFE &&
+      capability->stop_depth == 0 && capability->callback_frames == NULL &&
+      aihc_handover_release(capability, call->frame, call)) {
+    return result;
+  }
+  AihcForeignFrame *foreign = call != NULL && call->capability == capability
+                                  ? call->frame
+                                  : capability->foreign_frames;
   if (foreign != NULL && foreign->allow_callbacks == AIHC_FOREIGN_SAFE &&
       capability->machine->stop_lock != NULL && capability->stop_depth == 0 &&
       capability->callback_frames == NULL) {
@@ -1448,6 +1555,12 @@ void aihc_visit_capability_roots(AihcCapability *capability,
     for (uint64_t index = 0; index < frame->count; ++index) {
       frame->roots[index] = visitor(frame->roots[index], context);
     }
+  }
+  /* A thread in a safe call that saved its context is in no queue and does
+     not run. */
+  for (AihcSafeCall *call = capability->safe_calls; call != NULL;
+       call = call->next) {
+    call->thread = aihc_visit_pointer(call->thread, visitor, context);
   }
   aihc_visit_value(&capability->selected_resume.function, visitor, context);
   aihc_visit_value(&capability->selected_resume.continuation, visitor, context);
@@ -2595,19 +2708,17 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     /* The scheduler is a safepoint: the roots of the capability are in its
        records. */
     aihc_safepoint(capability, 0, NULL);
+    /* A safe call returned, and its thread continues on its own OS thread.
+       This OS thread waits until it gets the capability again. */
+    if (__atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) {
+      aihc_handover_yield(capability, 0);
+      continue;
+    }
     aihc_take_inbox(capability);
     if (__atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED)) {
       (void)aihc_take_interrupt(capability, NULL);
     }
     (void)machine->io_backend->poll(capability, 0);
-    /* The spare worker gives the capability back when the call that lent
-       it returned, or when it has no runnable thread. A thread that waits
-       for IO or a timer then waits for the end of the call. */
-    if (aihc_on_spare_worker && (aihc_lend_state() == AIHC_LEND_RETURN ||
-                                 capability->run_queue_head == NULL)) {
-      aihc_lend_park(capability);
-      continue;
-    }
     if (capability->run_queue_head != NULL) {
       if (machine->workers_active) {
         aihc_push_threads(capability);
@@ -2644,6 +2755,12 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
           AIHC_IO_POLL_SUSPENDED) {
         return NULL;
       }
+      continue;
+    }
+    /* A thread in a safe call can return and give work. The capability is
+       free until then. */
+    if (capability->safe_calls != NULL) {
+      aihc_handover_yield(capability, 1);
       continue;
     }
     aihc_fail("no runnable threads");
@@ -3922,10 +4039,8 @@ static void aihc_try_deliver_locked(AihcCapability *capability,
     aihc_release_messages_locked(capability, thread);
     return;
   }
-  /* The thread of a lent safe call takes its messages when the call
-     returns. */
   if (thread->async_exception != NULL || thread->pending_head == NULL ||
-      !aihc_async_deliverable(thread) || aihc_thread_lent(thread)) {
+      !aihc_async_deliverable(thread)) {
     return;
   }
   AihcValue *exception = aihc_take_message_locked(capability, thread);
@@ -4051,9 +4166,7 @@ const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
   int give_up = 0;
   if (waiting) {
     give_up = ++capability->safepoint_misses >= AIHC_SAFEPOINT_MISSES;
-    /* A call that waits for its lent capability keeps its request: the
-       spare worker gives the capability back only at a schedule. */
-    if (give_up && !aihc_lend_wants_return()) {
+    if (give_up) {
       capability->safepoint_misses = 0;
       __atomic_store_n(&capability->context_switch, 0, __ATOMIC_SEQ_CST);
     }
@@ -4166,7 +4279,11 @@ const AihcResume *aihc_replay_suspend(AihcCapability *capability,
     capability->stack_next = NULL;
     (void)capability->machine->io_backend->poll(capability, 0);
     aihc_take_inbox(capability);
-    if (capability->run_queue_head != NULL || aihc_lend_wants_return()) {
+    /* A returned safe call waits for the capability in the schedule. A
+       callback cannot suspend, so its thread continues. */
+    if ((capability->run_queue_head != NULL ||
+         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) &&
+        capability->callback_frames == NULL) {
       aihc_enqueue_thread(capability, current);
       return aihc_schedule(capability);
     }
@@ -4202,7 +4319,11 @@ const AihcResume *aihc_eval_collect(AihcCapability *capability, uint64_t words,
     capability->stack_next = NULL;
     (void)capability->machine->io_backend->poll(capability, 0);
     aihc_take_inbox(capability);
-    if (capability->run_queue_head != NULL || aihc_lend_wants_return()) {
+    /* A returned safe call waits for the capability in the schedule. A
+       callback cannot suspend, so its thread continues. */
+    if ((capability->run_queue_head != NULL ||
+         __atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) &&
+        capability->callback_frames == NULL) {
       aihc_enqueue_thread(capability, current);
       return aihc_schedule(capability);
     }
@@ -4921,7 +5042,7 @@ void aihc_set_thread_done_continuation(AihcCapability *capability,
 }
 
 AihcEntry aihc_halt(AihcCapability *capability) {
-  if (capability->index != 0 || aihc_on_spare_worker) {
+  if (capability->index != 0 || aihc_thread_is_handover_worker) {
     /* The main thread ran on a worker, which did not start the program.
        The process ends here, as main ends it after its exit function. */
     aihc_exit_process(0);
@@ -5472,3 +5593,37 @@ int64_t aihc_capability_count(void) {
 }
 
 int64_t aihc_processor_count(void) { return aihc_host_processor_count(); }
+
+/* A collection on another capability can change a counter while this reads
+   it, so each read is atomic. The allocated bytes are the bytes that each
+   capability counted at its last collection or statistics report. */
+uint64_t aihc_rts_statistic(int64_t index) {
+  AihcMachine *machine = &aihc_machine;
+  switch ((AihcStatistic)index) {
+  case AIHC_STATISTIC_GC_COUNT:
+    return __atomic_load_n(&machine->gc_count, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_MAJOR_GC_COUNT:
+    return __atomic_load_n(&machine->gc_full_count, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_ALLOCATED_BYTES: {
+    uint64_t total = 0;
+    uint64_t count =
+        __atomic_load_n(&machine->capability_count, __ATOMIC_ACQUIRE);
+    for (uint64_t each = 0; each < count; ++each) {
+      total += __atomic_load_n(
+          &machine->capabilities[each]->heap_allocated_bytes, __ATOMIC_RELAXED);
+    }
+    return total;
+  }
+  case AIHC_STATISTIC_MAX_LIVE_BYTES:
+    return __atomic_load_n(&machine->heap_max_live_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_PEAK_HEAP_BYTES:
+    return __atomic_load_n(&machine->heap_peak_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_GC_TIME_NS:
+    return __atomic_load_n(&machine->gc_time_ns, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_LIVE_BYTES:
+    return __atomic_load_n(&machine->heap_live_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_LAST_GENERATION:
+    return __atomic_load_n(&machine->gc_last_generation, __ATOMIC_RELAXED);
+  }
+  return 0;
+}

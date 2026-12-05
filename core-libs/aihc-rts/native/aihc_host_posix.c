@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -232,19 +233,18 @@ static void *aihc_worker_main(void *argument) {
    thread. */
 #define AIHC_WORKER_STACK_BYTES ((size_t)8 << 20)
 
-void aihc_host_workers_start(AihcCapability *capability) {
-  AihcMachine *machine = capability->machine;
-  uint64_t count = machine->capability_count;
-  aihc_wake_pipes = calloc(count, sizeof(*aihc_wake_pipes));
-  if (aihc_wake_pipes == NULL) {
+/* Make one wake-up descriptor for each capability. */
+static void aihc_posix_make_wake_pipes(uint64_t count) {
+  int (*pipes)[2] = calloc(count, sizeof(*pipes));
+  if (pipes == NULL) {
     aihc_fail("out of memory");
   }
   for (uint64_t index = 0; index < count; ++index) {
-    if (pipe(aihc_wake_pipes[index]) != 0) {
+    if (pipe(pipes[index]) != 0) {
       aihc_fail("cannot make a wake-up descriptor");
     }
     for (int end = 0; end < 2; ++end) {
-      int descriptor = aihc_wake_pipes[index][end];
+      int descriptor = pipes[index][end];
       if (fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK) !=
               0 ||
           fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0) {
@@ -252,7 +252,45 @@ void aihc_host_workers_start(AihcCapability *capability) {
       }
     }
   }
+  aihc_wake_pipes = pipes;
   aihc_wake_pipe_count = count;
+}
+
+int aihc_host_wake_prepare(AihcMachine *machine) {
+  if (aihc_wake_pipe_count == 0) {
+    aihc_posix_make_wake_pipes(machine->capability_count);
+  }
+  return 1;
+}
+
+static void *aihc_handover_worker_main(void *argument) {
+  aihc_time_profile_thread(argument);
+  aihc_handover_worker_run(argument);
+}
+
+int aihc_host_handover_worker_start(AihcCapability *capability) {
+  pthread_attr_t attributes;
+  aihc_posix_check(pthread_attr_init(&attributes), "worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED),
+      "worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setstacksize(&attributes, AIHC_WORKER_STACK_BYTES),
+      "worker setup failed");
+  pthread_t thread;
+  aihc_posix_check(pthread_create(&thread, &attributes,
+                                  aihc_handover_worker_main, capability),
+                   "cannot start a worker");
+  aihc_posix_check(pthread_attr_destroy(&attributes), "worker setup failed");
+  return 1;
+}
+
+void aihc_host_workers_start(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  uint64_t count = machine->capability_count;
+  if (aihc_wake_pipe_count == 0) {
+    aihc_posix_make_wake_pipes(count);
+  }
   for (uint64_t index = 0; index < count; ++index) {
     machine->capabilities[index]->inbox_lock = aihc_host_lock_new();
   }
@@ -271,29 +309,6 @@ void aihc_host_workers_start(AihcCapability *capability) {
                      "cannot start a worker");
   }
   aihc_posix_check(pthread_attr_destroy(&attributes), "worker setup failed");
-}
-
-int aihc_host_threads_supported(void) { return 1; }
-
-static void *aihc_spare_worker_main(void *argument) {
-  aihc_spare_worker_run(argument);
-}
-
-void aihc_host_spare_worker_start(AihcCapability *capability) {
-  pthread_attr_t attributes;
-  aihc_posix_check(pthread_attr_init(&attributes), "spare worker setup failed");
-  aihc_posix_check(
-      pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED),
-      "spare worker setup failed");
-  aihc_posix_check(
-      pthread_attr_setstacksize(&attributes, AIHC_WORKER_STACK_BYTES),
-      "spare worker setup failed");
-  pthread_t thread;
-  aihc_posix_check(
-      pthread_create(&thread, &attributes, aihc_spare_worker_main, capability),
-      "cannot start the spare worker");
-  aihc_posix_check(pthread_attr_destroy(&attributes),
-                   "spare worker setup failed");
 }
 
 /* The interval of the ticker. See "Context switches" in
@@ -444,10 +459,9 @@ int64_t aihc_io_descriptor_mode(int64_t descriptor) {
   }
 }
 
-/* The handle borrows the descriptor rather than opening one, so nothing here
-   changes the descriptor's flags; a read or a write sets O_NONBLOCK on it the
-   same way it does for a descriptor the runtime opened. Closing the handle
-   closes the descriptor, which is what a Handle over it promises. */
+/* The handle borrows the descriptor and does not open one. The runtime
+   never changes the flags of the descriptor. See aihc_posix_prepare. A close
+   of the handle closes the descriptor, as a Handle over it promises. */
 void *aihc_io_adopt(AihcCapability *capability, int64_t descriptor,
                     int64_t mode) {
   AihcIoHandle *handle = aihc_io_handle_new(capability);
@@ -557,24 +571,75 @@ static int64_t aihc_posix_open(AihcIoRequest *request) {
   return 0;
 }
 
-/* A descriptor that the runtime did not open can lose O_NONBLOCK, because
-   another process can share it. Thus each request on it reads its flags
-   again. A descriptor that the runtime opened keeps the flag. */
+/* The runtime does not change the flags of a descriptor that it did not
+   open, for example stdin, stdout, stderr, or a pipe from fdToHandle. The
+   O_NONBLOCK flag belongs to the open file description, and other processes
+   can share the description. A pager that shares the terminal with stdin
+   then gets EAGAIN and stops. GHC also keeps these descriptors in blocking
+   mode. aihc_posix_borrowed_ready examines such a descriptor before each
+   transfer. */
 static int aihc_posix_prepare(AihcIoRequest *request) {
-  if (request->kind == AIHC_IO_OPEN || request->kind == AIHC_IO_TIMER ||
-      request->kind == AIHC_IO_WAIT || request->handle->nonblocking) {
-    return 0;
-  }
+  (void)request;
+  return 0;
+}
+
+/* Find out if a read or a write of a descriptor that the runtime did not
+   open can start without a block. The result is 0 when the descriptor is
+   not ready, and 1 when the transfer can start. The result is -1 when an
+   error occurs, and then *result holds the error.
+
+   A descriptor that is already in non-blocking mode needs no check: the
+   transfer gives EAGAIN. A regular file or a block device does not block.
+   For other descriptors, the function uses poll with a time of zero. After
+   POLLIN, a read gives the available bytes and does not block. After
+   POLLOUT, a pipe or a socket has space for at least PIPE_BUF bytes. Thus
+   the function limits a write to PIPE_BUF bytes, and the write does not
+   block. The caller writes the remaining bytes in a subsequent request.
+   Another process can read the same bytes between poll and the read. Then
+   the read blocks until more input comes, as the read of GHC does on its
+   safe-call thread. */
+static int aihc_posix_borrowed_ready(AihcIoRequest *request, size_t *length,
+                                     int64_t *result) {
   int descriptor = aihc_posix_descriptor(request->handle);
   int flags = fcntl(descriptor, F_GETFL);
   if (flags == -1) {
-    return errno;
+    *result = aihc_io_error(errno);
+    return -1;
   }
-  if ((flags & O_NONBLOCK) == 0 &&
-      fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == -1) {
-    return errno;
+  if ((flags & O_NONBLOCK) != 0) {
+    return 1;
   }
-  return 0;
+  struct stat status;
+  if (fstat(descriptor, &status) == -1) {
+    *result = aihc_io_error(errno);
+    return -1;
+  }
+  if (S_ISREG(status.st_mode) || S_ISBLK(status.st_mode)) {
+    return 1;
+  }
+  struct pollfd entry = {
+      .fd = descriptor,
+      .events = request->kind == AIHC_IO_READ ? POLLIN : POLLOUT,
+      .revents = 0,
+  };
+  int ready;
+  do {
+    ready = poll(&entry, 1, 0);
+  } while (ready == -1 && errno == EINTR);
+  if (ready == -1) {
+    *result = aihc_io_error(errno);
+    return -1;
+  }
+  if (ready == 0) {
+    return 0;
+  }
+  /* An error or a hang-up makes the descriptor ready. The transfer then
+     reports the condition. macOS gives POLLNVAL for some open devices, for
+     example /dev/null. */
+  if (request->kind == AIHC_IO_WRITE && *length > PIPE_BUF) {
+    *length = PIPE_BUF;
+  }
+  return 1;
 }
 
 /* Examine the descriptor of a wait request without a block. The request
@@ -637,15 +702,21 @@ static int aihc_posix_try_request(AihcIoRequest *request, int64_t *result) {
   if (request->kind == AIHC_IO_WAIT) {
     return aihc_posix_try_wait(request, result);
   }
+  size_t length = request->length;
+  if (!request->handle->nonblocking) {
+    int ready = aihc_posix_borrowed_ready(request, &length, result);
+    if (ready <= 0) {
+      return ready != 0;
+    }
+  }
   for (;;) {
     ssize_t transferred;
     uint8_t *bytes = request->buffer + request->offset;
     if (request->kind == AIHC_IO_READ) {
-      transferred =
-          read(aihc_posix_descriptor(request->handle), bytes, request->length);
+      transferred = read(aihc_posix_descriptor(request->handle), bytes, length);
     } else {
       transferred =
-          write(aihc_posix_descriptor(request->handle), bytes, request->length);
+          write(aihc_posix_descriptor(request->handle), bytes, length);
     }
     if (transferred >= 0) {
       *result = (int64_t)transferred;
@@ -707,12 +778,15 @@ static int aihc_posix_poll_timeout(int may_block, int has_timer,
 static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
                                          int may_block) {
   /* With workers, a wait that may block is the idle wait of the
-     capability. It also polls the wake-up descriptor in the first slot. */
+     capability. A wait that may block also polls the wake-up descriptor in
+     the first slot when it exists: a safe call that returns writes to it to
+     take the capability back. */
   int idle = may_block && capability->machine->workers_active != 0;
+  int wake = may_block && capability->index < aihc_wake_pipe_count;
   if (capability->io_request_count == 0 && !idle) {
     return AIHC_IO_POLL_PROGRESS;
   }
-  size_t count = idle ? 1 : 0;
+  size_t count = wake ? 1 : 0;
   size_t first = count;
   int has_timer = 0;
   uint64_t earliest = UINT64_MAX;
@@ -746,7 +820,7 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
                  : aihc_byte_array_contents(aihc_host_byte_array(
                        capability, &frame, sizeof(*descriptors) * count));
   aihc_record_allocation(capability);
-  if (idle) {
+  if (wake) {
     descriptors[0].fd = aihc_wake_pipes[capability->index][0];
     descriptors[0].events = POLLIN;
   }
@@ -775,6 +849,8 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
   int error = errno;
   if (idle) {
     aihc_idle_exit(capability);
+  }
+  if (wake) {
     aihc_posix_drain_wake(capability);
   }
   if (ready == -1) {

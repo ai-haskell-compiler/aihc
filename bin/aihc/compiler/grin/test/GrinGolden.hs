@@ -10,9 +10,11 @@ module GrinGolden
   )
 where
 
+import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Fc (DesugarConfig, FcDesugarResult (..), desugarModuleFc, moduleDesugarConfig)
 import Aihc.Fc qualified as Fc
 import Aihc.Grin (lintProgram, lowerProgram, prettyProgram)
+import Aihc.Native (OptimizationLevel, parseOptimizationLevel)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
@@ -70,6 +72,9 @@ data GrinCase = GrinCase
   { caseId :: !String,
     caseExtensions :: ![Extension],
     caseModules :: ![Text],
+    -- | The optimization level whose System FC passes run before the
+    -- lowering. The default is @-O0@, which runs no pass.
+    caseLevel :: !OptimizationLevel,
     caseExpected :: !String,
     caseStatus :: !ExpectedStatus
   }
@@ -94,11 +99,26 @@ evaluateGrinCase fixture =
 
 renderCase :: GrinCase -> Either String String
 renderCase fixture = do
-  programs <- buildFcPrograms (caseExtensions fixture) (caseModules fixture)
+  programs <- optimizeFcPrograms (caseLevel fixture) <$> buildFcPrograms (caseExtensions fixture) (caseModules fixture)
   lowered <- traverse (lowerProgram (PackageId "aihc-prim")) programs
   case concatMap lintProgram lowered of
     [] -> pure (trim (unlines (map (renderString . layoutPretty defaultLayoutOptions . prettyProgram) lowered)))
     errors -> Left ("GRIN lint error: " <> show errors)
+
+-- | Run the System FC passes of an optimization level on the desugared
+-- programs, as a build at that level runs them. A whole-program level
+-- merges the modules into one program first. At a level that optimizes
+-- each module on its own, a module does not get the optimizer interfaces
+-- of the modules that it imports.
+optimizeFcPrograms :: OptimizationLevel -> [Fc.Program] -> [Fc.Program]
+optimizeFcPrograms level programs
+  | null passes = programs
+  | planWholeProgram plan = [fst (Fc.runPasses (Fc.PassEnv primPackage Nothing Nothing mempty) passes (Fc.mergePrograms programs))]
+  | otherwise = [fst (Fc.runPasses (Fc.PassEnv primPackage (Fc.declaredHome program) Nothing mempty) passes program) | program <- programs]
+  where
+    plan = optimizationPlan False level
+    passes = planPasses plan
+    primPackage = PackageId "aihc-prim"
 
 buildFcPrograms :: [Extension] -> [Text] -> Either String [Fc.Program]
 buildFcPrograms extensions sources = do
@@ -290,19 +310,21 @@ loadCase root path = do
 
 parseFixture :: FilePath -> FilePath -> Y.Value -> Either String GrinCase
 parseFixture root path value = do
-  (extensionNames, source, modules, expected, statusText) <-
+  (extensionNames, source, modules, levelText, expected, statusText) <-
     parseEither
       ( withObject "GRIN fixture" $ \object ->
-          (,,,,)
+          (,,,,,)
             <$> object .:? "extensions" .!= []
             <*> object .:? "source"
             <*> object .:? "modules"
+            <*> object .:? "level" .!= "0"
             <*> object .:? "expected" .!= ""
             <*> object .: "status"
       )
       value
   extensions <- traverse parseExtension extensionNames
   status <- parseStatus statusText
+  level <- either (\problem -> Left ("Invalid GRIN fixture level in " <> path <> ": " <> problem)) Right (parseOptimizationLevel (T.unpack levelText))
   moduleTexts <-
     case (source, modules) of
       (Just one, Nothing) -> Right [one]
@@ -313,6 +335,7 @@ parseFixture root path value = do
       { caseId = makeRelative root path,
         caseExtensions = extensions,
         caseModules = moduleTexts,
+        caseLevel = level,
         caseExpected = trim (T.unpack expected),
         caseStatus = status
       }

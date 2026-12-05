@@ -61,6 +61,7 @@ module Aihc.Fc.Simplify
     hasLocalCandidate,
     collectSpine,
     castedSpine,
+    coercionVariables,
     exprValueNames,
     maxLocalUnique,
     safePrimitiveCall,

@@ -47,7 +47,7 @@ import Aihc.Tc.Syntax
   )
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
-import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds)
+import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, zonkTyVar, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, zipWithM, zipWithM_, (<=<))
 import Data.List (nub, (\\))
@@ -292,9 +292,17 @@ checkDerivingPlanFor extensions targetFlavor targetTypeFor dataType params tvEnv
                 fallback <- defaultStockFallback className (ciOrigin classInfo) strategy checkedStrategy
                 kinds <- getKinds
                 methods <- derivingClassMethods classInfo
-                let headTypes = checkedArguments <> [targetType]
+                -- The defaults of the class arguments can set a kind meta of a
+                -- parameter to 'Type', as for @rep@ in @deriving (C (Ops rep))@
+                -- with a poly-kinded @Ops@. Zonk the target and the parameters
+                -- with the same solutions. If not, the instance head has the
+                -- parameter at the old kind beside the parameter at 'Type', and
+                -- instance matching sees two different variables.
+                settledTarget <- zonkType targetType
+                settledParams <- mapM zonkParam params
+                let headTypes = checkedArguments <> [settledTarget]
                     strategyTypes = case checkedStrategy of TcDerivingVia viaType -> [viaType]; _ -> []
-                    quantified = filter (\param -> any (typeMentionsTyVar (paramTyVar param)) (headTypes <> strategyTypes)) (params <> argumentParams)
+                    quantified = filter (\param -> any (typeMentionsTyVar (paramTyVar param)) (headTypes <> strategyTypes)) (settledParams <> argumentParams)
                 pure (Just ((mkDerivingPlan kinds classSpan checkedStrategy classInfo (map paramTyVar quantified) headTypes dataType TcDerivingInferContext methods) {tcDerivingStockFallback = fallback}))
   where
     argumentParam name = do
@@ -304,6 +312,9 @@ checkDerivingPlanFor extensions targetFlavor targetTypeFor dataType params tvEnv
       pure ParamInfo {paramName = name, paramTyVar = tyVar, paramKind = kind}
     defaultArgumentParam param = do
       tyVar <- defaultTyVarKinds (paramTyVar param)
+      pure param {paramTyVar = tyVar, paramKind = tvKind tyVar}
+    zonkParam param = do
+      tyVar <- zonkTyVar (paramTyVar param)
       pure param {paramTyVar = tyVar, paramKind = tvKind tyVar}
 
 -- | The variables a via type mentions that the datatype head does not bind.

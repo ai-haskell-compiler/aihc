@@ -130,14 +130,6 @@ The leader of a stop can collect the local heap of that capability, because the 
 After the call, the capability waits for the end of a stop before it runs again.
 A callback takes the capability back for the time that it runs.
 The OS thread of the call keeps the capability, so a thread that the call wakes on that capability waits for the end of the call.
-With one capability, a `safe` call that has runnable threads behind it lends the capability to the spare worker, an OS thread that runs those threads during the call, as GHC with `-threaded` and `-N1` does.
-The stack of the calling thread stays a running stack for the collector, and the roots of its foreign frame name its top frame.
-The lend claims the thunks of its update frames, as a pause does.
-An asynchronous exception for the calling thread waits until the call returns.
-The spare worker takes the lend when it wakes. A call that returns before that takes the lend back and does not wait.
-After a return, the spare worker gives the capability back at its next schedule, or when it has no runnable thread.
-A thread of the spare worker does not lend the capability again, and a callback takes the capability back for the rest of the call.
-Thus a thread that waits for IO or a timer still waits for the end of the call.
 `getNumCapabilities` gives the count that `-N` sets.
 A transaction that retries waits in a timer request until the next commit or the earliest STM timer.
 This first version does not keep a watcher list on each `TVar`: each commit with writes ends every wait, and each woken transaction runs again.
@@ -178,7 +170,10 @@ Before the workers start, a collection promotes the startup data, which the root
 An install of new program arguments or a new environment takes an immovable copy outside the heap.
 The STM timers and their variables are global.
 The schedule clears the stack pointer of the capability, so a collection in the schedule takes the stack of the suspended thread for a suspended stack.
-Still open: local collections that run at the same time, the promotion of the values of STM timers, a handover of the capability to another OS thread during a foreign call with several capabilities or from a thread of the spare worker, `setNumCapabilities`, and the ticker.
+A safe foreign call gives the capability to a worker on another OS thread when the capability has other threads or IO requests.
+The thread of the call continues on its own OS thread when it gets the capability back.
+Refer to "Safe calls" in the FFI section.
+Still open: local collections that run at the same time, the promotion of the values of STM timers, `setNumCapabilities`, and the ticker.
 WASM keeps one capability until WASI supports the required thread operations.
 
 ## Goals
@@ -1958,6 +1953,40 @@ requirement. A stop takes the capability lock, so the list cannot change
 during a collection.
 
 `rtsSupportsBoundThreads` stays zero until bound threads exist.
+
+### Safe calls
+
+The implementation keeps the thread of a `safe` call on the capability of
+the call. Only the OS thread that runs the capability changes:
+
+1. Before the call, the runtime examines the capability. When it has no
+   runnable thread, no thread in its inbox, and no IO request, the call
+   keeps the old behaviour: it releases the capability for a stop only. A
+   single-threaded program thus pays no handover.
+2. Otherwise, the runtime saves the context of the thread: the stack
+   pointer and the highest live frame among the roots of the foreign
+   frame. It does the pause walk of a context switch and records the top
+   of the stack, so a collection takes the stack for a suspended stack.
+   A record of the call on the `safe_calls` list of the capability keeps
+   the thread record alive.
+3. The runtime gives the capability to a waiting worker of the
+   capability, or it starts a new worker. The worker runs the scheduler.
+4. After the first handover of a capability, each `safe` call saves its
+   context. When the capability has no work, the call leaves it free.
+5. When the call returns, the OS thread takes the free capability. When
+   another OS thread runs the capability, the call joins the returner
+   queue, sets the context switch flag, and writes to the wake-up
+   descriptor. The holder gives the capability to the oldest returner at
+   the safepoint of its next schedule. Then the holder waits until a later
+   handover gives the capability to it again.
+6. The returner restores the context of the thread and continues it.
+
+A scheduler with no runnable thread and no IO request leaves the
+capability free while a `safe` call of the capability is open, because
+that call can return with work. A callback in a `safe` call takes the
+capability back first, and its end releases it again. A `safe` call in a
+callback keeps the capability, because the scheduler cannot run while a
+callback frame is open.
 
 ### Callbacks
 

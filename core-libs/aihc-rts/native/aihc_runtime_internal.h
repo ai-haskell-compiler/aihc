@@ -243,7 +243,8 @@ struct AihcIoHandle {
   uint8_t append;
   uint8_t closed;
   /* The runtime opened the descriptor itself with O_NONBLOCK. Another
-     process does not share it, so a request needs no check of its flags. */
+     process does not share it, so a request needs no readiness check. The
+     runtime does not change the flags of other descriptors. */
   uint8_t nonblocking;
 };
 
@@ -852,6 +853,12 @@ AihcValue *aihc_stack_grow(AihcCapability *capability, uint8_t *stack_next,
    frame of the running stack. */
 AihcValue *aihc_top_live_frame(AihcCapability *capability, uint64_t count,
                                const AihcSlot *roots);
+/* The highest live frame among roots when it is in the chunk of the stack
+   pointer, or null. A safe call that saves the context of its thread needs
+   this frame: the thread can then continue from it at the same stack
+   pointer. */
+AihcValue *aihc_safe_call_top_frame(AihcCapability *capability, uint64_t count,
+                                    const AihcSlot *roots);
 /* Store zero to the heap limit again when the capability has an interrupt
    to take. Each writer of the heap limit calls it after the write. */
 void aihc_heap_limit_rearm(AihcCapability *capability);
@@ -918,6 +925,9 @@ void aihc_gc_apply_limit(AihcCapability *capability);
 /* The zero-terminated path of the statistics file, or null when the
    environment names none. */
 const char *aihc_rts_stats_path(void);
+/* One when the -T option asks for the statistics that GHC.Stats gives.
+   GHC.Stats.getRTSStatsEnabled calls it. */
+uint64_t aihc_rts_statistics_enabled(void);
 /* Stops the time profiler and writes its samples. A program built with
    --profile-time sets it, and the statistics report calls it once. */
 extern void (*aihc_time_profile_finish)(void);
@@ -1020,13 +1030,15 @@ void aihc_host_wake(AihcCapability *capability);
 /* The entry of a worker: it runs the threads of its capability and does
    not return. */
 _Noreturn void aihc_worker_run(AihcCapability *capability);
-/* Whether the host can start an OS thread for the spare worker. */
-int aihc_host_threads_supported(void);
-/* Start the spare worker on its own OS thread. See aihc_lend in
-   aihc_runtime.c. */
-void aihc_host_spare_worker_start(AihcCapability *capability);
-/* The entry of the spare worker. It does not return. */
-_Noreturn void aihc_spare_worker_run(AihcCapability *capability);
+/* The entry of a worker that runs a capability while a safe call of
+   another OS thread holds the thread of that call. It does not return. */
+_Noreturn void aihc_handover_worker_run(AihcCapability *capability);
+/* Start an OS thread that calls aihc_handover_worker_run. The result is
+   zero when the host has no threads. */
+int aihc_host_handover_worker_start(AihcCapability *capability);
+/* Make the wake-up descriptors of the capabilities, when they do not exist
+   yet. The result is zero when the host has no threads. */
+int aihc_host_wake_prepare(AihcMachine *machine);
 /* The locks of a machine with workers. Without workers they do nothing.
    The heap lock guards the shared allocators and the gen2 marking, and its
    holder can take it again. The object lock guards the MVars, the
