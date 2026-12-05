@@ -131,6 +131,7 @@ testBuildOptions options =
       buildCheckPrimBounds = testCheckPrimBounds options,
       buildProfileAllocations = False,
       buildProfileTime = False,
+      buildProfile = False,
       buildLto = testLto options,
       buildOptimization = testOptimization options,
       buildNoLink = False,

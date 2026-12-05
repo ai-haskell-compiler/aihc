@@ -51,5 +51,6 @@ library
       wasm/generated/command.c
   else
     c-sources:
+      native/aihc_cost_profile.c
       native/aihc_host_posix.c
       native/aihc_profile.c

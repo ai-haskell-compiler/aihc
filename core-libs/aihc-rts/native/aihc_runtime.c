@@ -638,6 +638,7 @@ static char *aihc_append_allocations(char *cursor,
 }
 
 void (*aihc_time_profile_finish)(void);
+void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
 void aihc_runtime_statistics_report(void) {
   if (aihc_time_profile_finish != NULL) {

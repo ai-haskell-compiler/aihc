@@ -166,6 +166,11 @@ linkPrograms reporter options adjust targetsOf = do
   -- The time profiler samples from a POSIX timer signal.
   when (buildProfileTime options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--profile-time needs a POSIX target")
+  when (buildProfile options && buildTarget options == Wasm32Wasip3) $
+    ioError (userError "--profile needs a POSIX target")
+  -- The two profilers use the same capability fields and signal.
+  when (buildProfile options && buildProfileTime options) $
+    ioError (userError "--profile and --profile-time cannot be used together")
   storeRoot <- maybe defaultStoreRoot pure (buildStoreRoot options)
   let target = buildTarget options
       targetDirectory = nativeTargetStoreDirectory target
@@ -184,6 +189,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileCheckPrimBounds = buildCheckPrimBounds options,
               compileProfileAllocations = buildProfileAllocations options,
               compileProfileTime = buildProfileTime options,
+              compileProfile = buildProfile options,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
               compileUseColor = progressColor reporter,

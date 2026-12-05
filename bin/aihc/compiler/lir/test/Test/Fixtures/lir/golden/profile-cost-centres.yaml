@@ -1,0 +1,151 @@
+profile-cost-centres: true
+program: |
+  $leaf -> IntRep =
+    constant (7 :: IntRep)
+
+  $other -> IntRep =
+    call @IntRep $leaf
+
+  $entry -> IntRep =
+    (value%1 :: IntRep) <- call @IntRep $other
+    (sum%2 :: IntRep) <- primitive-call @IntRep +# (value%1 :: IntRep) (value%1 :: IntRep)
+    constant (sum%2 :: IntRep)
+expected: |
+  extern func @aihc_heap_collect_replay(ptr, i64, i64, ptr, ptr, i64) -> i64 cc c
+
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  extern func @aihc_lir_resume(ptr, ptr)
+
+  extern func @aihc_replay_suspend(ptr, ptr) -> ptr cc c
+
+  extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
+
+  extern data @aihc_replay_srt
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
+  entry:
+    store ptr %$cps_return_3, [%base_2 + 80] align 1 word
+    store ptr @aihc_cost_centre_0, [%base_2 + 72] align 1 word
+    %roots_4 = stack.alloc 8 align 8
+    %hp_limit_5 = load ptr [%base_2 + 24] align 1 word
+    %heap_fits_6 = le.u ptr %hp_0, %hp_limit_5
+    br %heap_fits_6, gc_reserved_8, gc_collect_7
+
+  cold gc_collect_7:
+    tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 0)
+
+  gc_reserved_8:
+    %sp_9 = ptr.add %sp_1, 16
+    %sp_limit_10 = load ptr [%base_2 + 88] align 1 word
+    %stack_fits_11 = le.u ptr %sp_9, %sp_limit_10
+    br %stack_fits_11, stack_pushed_13(%sp_1, %sp_9, %$cps_return_3), stack_grow_12
+
+  cold stack_grow_12:
+    store ptr %hp_0, [%base_2 + 16] align 1 word
+    %result_14 = call @aihc_stack_grow(%base_2, %sp_1, 2, %$cps_return_3)
+    %sp_15 = ptr.add %result_14, 16
+    %parent_16 = ptr.add %result_14, -16
+    jump stack_pushed_13(%result_14, %sp_15, %parent_16)
+
+  stack_pushed_13(%frame_17: ptr, %sp_18: ptr, %parent_19: ptr):
+    store ptr @aihc_lir_info_0, [%frame_17] align 8 region stack
+    store ptr %parent_19, [%frame_17 + 8] align 8 region stack
+    store ptr %frame_17, [%base_2 + 80] align 1 word
+    store ptr @aihc_cost_centre_2, [%base_2 + 72] align 1 word
+    store ptr %frame_17, [%base_2 + 80] align 1 word
+    store ptr @aihc_cost_centre_1, [%base_2 + 72] align 1 word
+    %inl0$header_word_24 = load i64 [%frame_17] align 8 region stack
+    %inl0$info_word_25 = and i64 %inl0$header_word_24, -4
+    %inl0$header_26 = ptr.from_int %inl0$info_word_25
+    %inl0$entry_27 = load.invariant code [%inl0$header_26 + 16] align 1 word
+    %inl0$forward_30 = eq code %inl0$entry_27, null
+    br %inl0$forward_30, inl0$continue_slow_28, inl0$continue_enter_29
+
+  cold inl0$continue_slow_28:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_18, %base_2, %frame_17, 7)
+
+  inl0$continue_enter_29:
+    tailcall.indirect %inl0$entry_27(%hp_0, %frame_17, %base_2, %frame_17, 7) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  func @aihc_f_aihc_entry___sentry__ucont(%hp_35: ptr, %sp_36: ptr, %base_37: ptr, %frame_40: ptr, %value_39: i64) {
+  entry:
+    %stored_41 = load ptr [%frame_40 + 8] align 8 region stack
+    store ptr %stored_41, [%base_37 + 80] align 1 word
+    store ptr @aihc_cost_centre_0, [%base_37 + 72] align 1 word
+    %result_42 = add i64 %value_39, %value_39
+    %header_word_43 = load i64 [%stored_41] align 8 region stack
+    %info_word_44 = and i64 %header_word_43, -4
+    %header_45 = ptr.from_int %info_word_44
+    %entry_46 = load.invariant code [%header_45 + 16] align 1 word
+    %forward_49 = eq code %entry_46, null
+    br %forward_49, continue_slow_47, continue_enter_48
+
+  cold continue_slow_47:
+    tailcall @aihc_lir_continue_i(%hp_35, %sp_36, %base_37, %stored_41, %result_42)
+
+  continue_enter_48:
+    tailcall.indirect %entry_46(%hp_35, %stored_41, %base_37, %stored_41, %result_42) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x01\x00" }
+
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_f_aihc_entry___sentry__ucont, ptr null, i16 1, i8 1, i8 1, i8 1, i8 0, i16 0, ptr @aihc_cost_centre_0 }
+
+  data @aihc_cost_centre_text_0 align 1 = { bytes "", i8 0 }
+
+  data @aihc_cost_centre_text_1 align 1 = { bytes "entry", i8 0 }
+
+  data @aihc_cost_centre_text_2 align 1 = { bytes "leaf", i8 0 }
+
+  data @aihc_cost_centre_text_3 align 1 = { bytes "other", i8 0 }
+
+  data @aihc_cost_centre_0 align 8 = { i64 7019256270312142385, ptr @aihc_cost_centre_text_1, ptr @aihc_cost_centre_text_0, ptr @aihc_cost_centre_text_0 }
+
+  data @aihc_cost_centre_1 align 8 = { i64 7019256270312142385, ptr @aihc_cost_centre_text_2, ptr @aihc_cost_centre_text_0, ptr @aihc_cost_centre_text_0 }
+
+  data @aihc_cost_centre_2 align 8 = { i64 7019256270312142385, ptr @aihc_cost_centre_text_3, ptr @aihc_cost_centre_text_0, ptr @aihc_cost_centre_text_0 }
+
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x01" }
+
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 1, i8 0, i16 0 }
+
+  func @aihc_lir_collect_replay_p(%hp_50: ptr, %sp_51: ptr, %base_52: ptr, %value_53: ptr, %code_54: code, %srt_55: ptr, %words_56: i64) {
+  entry:
+    %roots_57 = stack.alloc 8 align 8
+    store ptr %value_53, [%roots_57] align 8
+    store ptr %hp_50, [%base_52 + 16] align 1 word
+    store ptr %sp_51, [%base_52 + 32] align 1 word
+    %result_58 = call @aihc_heap_collect_replay(%base_52, %words_56, 1, %roots_57, %srt_55, 5)
+    %value_59 = load ptr [%roots_57] align 8
+    %hp_60 = load ptr [%base_52 + 16] align 1 word
+    %suspended_61 = ne i64 %result_58, 0
+    br %suspended_61, suspend_62, enter_63
+
+  cold suspend_62:
+    store ptr @aihc_lir_replay_info_p, [%hp_60] align 8 region heap
+    store i64 -1, [%hp_60 + 8] align 8 region heap
+    store code %code_54, [%hp_60 + 16] align 8 region heap
+    store ptr %srt_55, [%hp_60 + 24] align 8 region heap
+    store ptr %value_59, [%hp_60 + 32] align 8 region heap
+    %hp_64 = ptr.add %hp_60, 40
+    store ptr %hp_64, [%base_52 + 16] align 1 word
+    store ptr %sp_51, [%base_52 + 32] align 1 word
+    %result_65 = call @aihc_replay_suspend(%base_52, %hp_60)
+    tailcall @aihc_lir_resume(%base_52, %result_65)
+
+  enter_63:
+    tailcall.indirect %code_54(%hp_60, %sp_51, %base_52, %value_59) : (ptr, ptr, ptr, ptr)
+  }
+
+  func @aihc_lir_replay_entry_p(%hp_66: ptr, %sp_67: ptr, %base_68: ptr, %closure_69: ptr, %continuation_70: ptr) {
+  entry:
+    %index_71 = load i64 [%closure_69 + 8] align 8 region heap
+    %argument_72 = load ptr [%closure_69 + 32] align 8 region heap
+    %is_continuation_73 = eq i64 %index_71, 0
+    %argument_74 = select ptr %is_continuation_73, %continuation_70, %argument_72
+    %code_75 = load code [%closure_69 + 16] align 8 region heap
+    tailcall.indirect %code_75(%hp_66, %sp_67, %base_68, %argument_74) : (ptr, ptr, ptr, ptr)
+  }
+status: pass
