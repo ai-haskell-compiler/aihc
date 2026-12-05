@@ -3,7 +3,7 @@ name: Nix Flake Check
 on:
   pull_request:
   merge_group:
-  # A push to main only saves the Cabal build cache. The pull requests and
+  # A push to main only saves the aihc build cache. The pull requests and
   # the merge queue restore it.
   push:
     branches:
@@ -41,18 +41,21 @@ jobs:
       - name: Run flake checks
         run: nix flake check --max-jobs 4 --print-build-logs
 
-  # Build aihc with Cabal. The GitHub cache keeps the Cabal store and the
-  # build directory, so Cabal and GHC compile only the modules that a change
-  # affects. The job gives the executables to the cabal-tests jobs.
+  # Build aihc with the released aihc. The GitHub cache keeps the aihc
+  # store, the build root, and the Hackage releases, so the released aihc
+  # compiles only the modules that a change affects. The job gives the
+  # executables to the aihc-tests jobs.
   #
   # Only a push to main saves the cache. A pull request can restore the
   # entries of main, but its own entries are only visible to that pull
   # request. Thus, entries from pull requests would only use the 10 GiB of
   # the repository. One entry is about 0.2 GB.
-  cabal-build:
-    name: Cabal build
+  aihc-build:
+    name: aihc build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # A cold build at -O1 compiles the local packages one time for each
+    # aihc command, and takes more than one hour.
+    timeout-minutes: 120
     env:
       AIHC_CI_CACHE: /home/runner/aihc-ci
     steps:
@@ -67,23 +70,26 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
-      # The build directory has the Nix store paths of GHC and the tools, so
-      # an entry is only for one flake.lock. The newest entry of main is the
-      # nearest build. The package index is not in the cache, because
-      # `cabal update` downloads it again in a few seconds.
-      - name: Restore the Cabal build
+      # The store and the build root are only for one release of aihc, so an
+      # entry is only for one aihc-release.nix. The newest entry of main is
+      # the nearest build. The aihc store keeps each package by the hash of
+      # its inputs, so a change to a lock file builds only the packages that
+      # changed. The Hackage index is not in the cache, because it is large
+      # and a locked plan does not read it.
+      - name: Restore the aihc build
         id: restore
         uses: actions/cache/restore@v6
         with:
           path: |
-            ${{ env.AIHC_CI_CACHE }}/dist-newstyle
-            ${{ env.AIHC_CI_CACHE }}/cabal/store
-          key: cabal-tests-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ github.sha }}
+            ${{ env.AIHC_CI_CACHE }}/store
+            ${{ env.AIHC_CI_CACHE }}/build
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
+          key: aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
           restore-keys: |
-            cabal-tests-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
+            aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
 
       - name: Build aihc
-        run: nix develop .#ci --command scripts/ci-cabal-tests.sh build "$RUNNER_TEMP/aihc-bundle"
+        run: nix develop .#ci --command scripts/ci-aihc-tests.sh build "$RUNNER_TEMP/aihc-bundle"
 
       # On main, the tests do not run. They already passed in the merge
       # queue.
@@ -95,23 +101,26 @@ jobs:
           path: ${{ runner.temp }}/aihc-bundle
           retention-days: 1
 
-      - name: Save the Cabal build
+      - name: Save the aihc build
         if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
-            ${{ env.AIHC_CI_CACHE }}/dist-newstyle
-            ${{ env.AIHC_CI_CACHE }}/cabal/store
+            ${{ env.AIHC_CI_CACHE }}/store
+            ${{ env.AIHC_CI_CACHE }}/build
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
           key: ${{ steps.restore.outputs.cache-primary-key }}
 
-  # Run the checks that need the compiler that GHC builds, in parallel parts.
-  # See scripts/ci-cabal-tests.sh for the parts.
-  cabal-tests:
-    name: Cabal tests (${{ matrix.shard }})
+  # Run the checks that need the compiler that the release builds, in
+  # parallel parts. See scripts/ci-aihc-tests.sh for the parts.
+  aihc-tests:
+    name: aihc tests (${{ matrix.shard }})
     if: github.event_name != 'push'
-    needs: cabal-build
+    needs: aihc-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # The tests run the compiler that aihc builds at -O0. That compiler is
+    # 10 to 20 times slower than the compiler that GHC builds.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -140,20 +149,21 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           chmod +x "$RUNNER_TEMP"/aihc-bundle/*
-          nix develop .#ci --command scripts/ci-cabal-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
+          nix develop .#ci --command scripts/ci-aihc-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
 
-  # The one required check for the Cabal jobs. The names of the matrix jobs
-  # change when the shards change.
-  cabal-result:
+  # The one required check for the aihc build and test jobs. The names of
+  # the matrix jobs change when the shards change. The check keeps its old
+  # name, because the branch protection of main requires that name.
+  aihc-result:
     name: Cabal build and tests
     if: always() && github.event_name != 'push'
-    needs: [cabal-build, cabal-tests]
+    needs: [aihc-build, aihc-tests]
     runs-on: ubuntu-24.04
     steps:
       - name: Check the results
         env:
-          BUILD: ${{ needs.cabal-build.result }}
-          TESTS: ${{ needs.cabal-tests.result }}
+          BUILD: ${{ needs.aihc-build.result }}
+          TESTS: ${{ needs.aihc-tests.result }}
         run: |
           echo "Build: $BUILD. Tests: $TESTS."
           test "$BUILD" = success
