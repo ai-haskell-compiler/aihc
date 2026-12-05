@@ -15,6 +15,8 @@
 ; -M<size>, a heap limit with an optional K, M, G, or T suffix. Some GHC
 ; options have no meaning here, and the parser accepts and ignores them.
 ; -T makes GHC.Stats give the runtime statistics, as it does in GHC.
+; -l[classes] writes the eventlog, and -ol<file> names its file, as in GHC.
+; See aihc_eventlog.c.
 ; Static reference tables always determine static object liveness.
 ;
 ; The executable can hold default RTS options: the options that the
@@ -43,6 +45,8 @@ extern func @aihc_byte_array_contents(ptr) -> ptr cc c
 extern func @aihc_byte_array_get_size(ptr) -> i64 cc c
 extern func @aihc_memory_copy(ptr, ptr, i64) cc c
 extern func @aihc_host_processor_count() -> i64 cc c
+extern func @aihc_eventlog_request(ptr) cc c
+extern func @aihc_eventlog_set_path(ptr) cc c
 
 ; The kept arguments, and the number of bytes they occupy.
 global @aihc_program_argument_buffer: ptr
@@ -438,10 +442,32 @@ statistics_option:
   %statistics_end = load i8 [%size_text] align 1
   %statistics_alone = eq i8 %statistics_end, 0
   %statistics = and i1 %is_statistics, %statistics_alone
-  br %statistics, enable_statistics, hint_option
+  br %statistics, enable_statistics, eventlog_option
 
 enable_statistics:
   global.set @aihc_rts_option_statistics, 1
+  return
+
+; -l takes an optional list of event classes.
+eventlog_option:
+  %is_eventlog = eq i8 %second, 'l'
+  br %is_eventlog, eventlog, eventlog_file_option
+
+eventlog:
+  call @aihc_eventlog_request(%size_text)
+  return
+
+; -ol<file> names the eventlog file.
+eventlog_file_option:
+  %is_output = eq i8 %second, 'o'
+  %output_kind = load i8 [%size_text] align 1
+  %is_log = eq i8 %output_kind, 'l'
+  %eventlog_file = and i1 %is_output, %is_log
+  br %eventlog_file, eventlog_path, hint_option
+
+eventlog_path:
+  %path_text = ptr.add %argument, 3
+  call @aihc_eventlog_set_path(%path_text)
   return
 
 ; GHC programs and users give these options for the GHC runtime. They tune

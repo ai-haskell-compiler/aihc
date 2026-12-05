@@ -1,0 +1,4 @@
++RTS
+-l
+-olexample.eventlog
+-RTS
