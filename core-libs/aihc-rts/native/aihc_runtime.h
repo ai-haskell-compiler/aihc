@@ -439,6 +439,19 @@ typedef enum {
   AIHC_GC_REASON_COUNT
 } AihcGcReason;
 
+/* The statistics that aihc_rts_statistic gives. GHC.Stats uses the same
+   numbers, so do not change them. */
+typedef enum AihcStatistic {
+  AIHC_STATISTIC_GC_COUNT = 0,
+  AIHC_STATISTIC_MAJOR_GC_COUNT = 1,
+  AIHC_STATISTIC_ALLOCATED_BYTES = 2,
+  AIHC_STATISTIC_MAX_LIVE_BYTES = 3,
+  AIHC_STATISTIC_PEAK_HEAP_BYTES = 4,
+  AIHC_STATISTIC_GC_TIME_NS = 5,
+  AIHC_STATISTIC_LIVE_BYTES = 6,
+  AIHC_STATISTIC_LAST_GENERATION = 7,
+} AihcStatistic;
+
 /* The process state shared by all capabilities. */
 struct AihcMachine {
   /* The capability records, which never move: compiled code finds its
@@ -491,6 +504,8 @@ struct AihcMachine {
      the last collection kept: the copied objects and the pinned blocks. */
   uint64_t gc_max_pause_ns;
   uint64_t heap_live_bytes;
+  /* The most bytes that a collection kept, for GHC.Stats. */
+  uint64_t heap_max_live_bytes;
   /* Gen2, which every capability shares. Only bytes is used: the bytes of
      its occupied slots. */
   AihcGeneration gen2;
@@ -1010,6 +1025,9 @@ void aihc_keep_cafs(void);
 int64_t aihc_capability_count(void);
 /* The number of processors of the machine, for getNumProcessors. */
 int64_t aihc_processor_count(void);
+/* One statistic of the machine for GHC.Stats.getRTSStats. The index is one
+   of AihcStatistic. */
+uint64_t aihc_rts_statistic(int64_t index);
 int64_t aihc_io_open_result_error(void *result);
 int64_t aihc_io_close(void *handle);
 int64_t aihc_errno_get(void);

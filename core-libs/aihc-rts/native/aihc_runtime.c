@@ -5250,3 +5250,37 @@ int64_t aihc_capability_count(void) {
 }
 
 int64_t aihc_processor_count(void) { return aihc_host_processor_count(); }
+
+/* A collection on another capability can change a counter while this reads
+   it, so each read is atomic. The allocated bytes are the bytes that each
+   capability counted at its last collection or statistics report. */
+uint64_t aihc_rts_statistic(int64_t index) {
+  AihcMachine *machine = &aihc_machine;
+  switch ((AihcStatistic)index) {
+  case AIHC_STATISTIC_GC_COUNT:
+    return __atomic_load_n(&machine->gc_count, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_MAJOR_GC_COUNT:
+    return __atomic_load_n(&machine->gc_full_count, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_ALLOCATED_BYTES: {
+    uint64_t total = 0;
+    uint64_t count =
+        __atomic_load_n(&machine->capability_count, __ATOMIC_ACQUIRE);
+    for (uint64_t each = 0; each < count; ++each) {
+      total += __atomic_load_n(&machine->capabilities[each]->heap_allocated_bytes,
+                               __ATOMIC_RELAXED);
+    }
+    return total;
+  }
+  case AIHC_STATISTIC_MAX_LIVE_BYTES:
+    return __atomic_load_n(&machine->heap_max_live_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_PEAK_HEAP_BYTES:
+    return __atomic_load_n(&machine->heap_peak_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_GC_TIME_NS:
+    return __atomic_load_n(&machine->gc_time_ns, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_LIVE_BYTES:
+    return __atomic_load_n(&machine->heap_live_bytes, __ATOMIC_RELAXED);
+  case AIHC_STATISTIC_LAST_GENERATION:
+    return __atomic_load_n(&machine->gc_last_generation, __ATOMIC_RELAXED);
+  }
+  return 0;
+}

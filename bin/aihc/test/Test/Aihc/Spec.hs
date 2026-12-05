@@ -1809,8 +1809,8 @@ test_buildForeignExport getStore = do
 -- The @ghc-options@ of a Cabal executable can give default RTS options
 -- with @-with-rtsopts@. The runtime applies them before the options of the
 -- command line, and it ignores a default option that it does not know. The
--- fixture asks for three capabilities and gives two GHC options that the
--- runtime does not have.
+-- fixture asks for three capabilities and the statistics of GHC.Stats, and
+-- it gives one GHC option that the runtime does not have.
 test_buildRuntimeOptions :: IO SeedStore -> Assertion
 test_buildRuntimeOptions getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/runtime-options"
@@ -1851,7 +1851,7 @@ test_buildRuntimeOptions getStore = do
     outputs <- build options
     let executable = targetRoot </> "bin" </> "capabilities"
     assertEqual "built executables" [executable] outputs
-    forM_ [([], "3\n"), (["+RTS", "-N2", "-RTS"], "2\n")] $ \(arguments, expected) -> do
+    forM_ [([], "3\nTrue\n"), (["+RTS", "-N2", "-RTS"], "2\nTrue\n")] $ \(arguments, expected) -> do
       (status, stdout, stderr) <- readProcessWithExitCode executable arguments ""
       assertEqual "capabilities exit status" ExitSuccess status
       assertEqual "capabilities stdout" expected stdout

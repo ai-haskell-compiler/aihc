@@ -4824,6 +4824,11 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     aihc_sweep_slice(capability);
   }
   capability->machine->heap_live_bytes = aihc_occupied_bytes(capability);
+  if (capability->machine->heap_live_bytes >
+      capability->machine->heap_max_live_bytes) {
+    capability->machine->heap_max_live_bytes =
+        capability->machine->heap_live_bytes;
+  }
 #ifdef AIHC_GC_VERIFY
   aihc_gc_verify(capability, root_count, roots, srt, only);
 #endif
