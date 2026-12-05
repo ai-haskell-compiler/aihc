@@ -1020,6 +1020,13 @@ void aihc_host_wake(AihcCapability *capability);
 /* The entry of a worker: it runs the threads of its capability and does
    not return. */
 _Noreturn void aihc_worker_run(AihcCapability *capability);
+/* Whether the host can start an OS thread for the spare worker. */
+int aihc_host_threads_supported(void);
+/* Start the spare worker on its own OS thread. See aihc_lend in
+   aihc_runtime.c. */
+void aihc_host_spare_worker_start(AihcCapability *capability);
+/* The entry of the spare worker. It does not return. */
+_Noreturn void aihc_spare_worker_run(AihcCapability *capability);
 /* The locks of a machine with workers. Without workers they do nothing.
    The heap lock guards the shared allocators and the gen2 marking, and its
    holder can take it again. The object lock guards the MVars, the

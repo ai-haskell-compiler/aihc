@@ -10,6 +10,7 @@ import PrimitiveChecks (primitiveChecks)
 import ReadyChecks (readyChecks)
 import RecordUpdateChecks (recordUpdateChecks)
 import ResponseFileChecks (responseFileChecks)
+import SafeCallChecks (safeCallChecks)
 import STMChecks (stmChecks)
 import UnpackChecks (unpackChecks)
 import SumChecks (sumChecks)
@@ -27,6 +28,8 @@ main = do
   if environment then pure () else error "blank environment check failed"
   ready <- readyChecks
   if ready then pure () else error "input ready check failed"
+  safeCalls <- safeCallChecks
+  if safeCalls then pure () else error "safe call check failed"
   blackholes <- blackholeChecks
   transactions <- stmChecks
   if blackholes && primitiveChecks && transactions && frozenChecks && familyBindChecks && kindOrderChecks && sumChecks && recordUpdateChecks && unpackChecks then run else error "primitive check failed"

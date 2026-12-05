@@ -1276,27 +1276,35 @@ void aihc_stack_set_limit(AihcCapability *capability) {
           : aihc_stack_chunk_end(capability->stack_next - 1);
 }
 
-/* The capability that runs a stack: the stack holds its stack pointer. A
+/* The stack pointer of a running stack, or NULL. A stack runs when it
+   holds the stack pointer of a capability, or the stack pointer of the
+   thread whose safe foreign call lent a capability to the spare worker. A
    stopped capability without a thread has no stack pointer. */
-static const AihcCapability *aihc_running_capability(const AihcMachine *machine,
-                                                     const AihcStack *stack) {
+static uint8_t *aihc_running_stack_pointer(const AihcMachine *machine,
+                                           const AihcStack *stack) {
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     const AihcCapability *capability = machine->capabilities[index];
     if (capability->stack_next != NULL &&
         aihc_stack_chunk_of(capability->stack_next - 1)->stack == stack) {
-      return capability;
+      return capability->stack_next;
+    }
+    if (capability->lent_stack_next != NULL &&
+        aihc_stack_chunk_of(capability->lent_stack_next - 1)->stack == stack) {
+      return capability->lent_stack_next;
     }
   }
   return NULL;
 }
 
-/* Whether a chunk holds the stack pointer of a capability. */
+/* Whether a chunk holds a running stack pointer. */
 static int aihc_chunk_is_running(const AihcMachine *machine,
                                  const AihcStackChunk *chunk) {
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     const AihcCapability *capability = machine->capabilities[index];
-    if (capability->stack_next != NULL &&
-        aihc_stack_chunk_of(capability->stack_next - 1) == chunk) {
+    if ((capability->stack_next != NULL &&
+         aihc_stack_chunk_of(capability->stack_next - 1) == chunk) ||
+        (capability->lent_stack_next != NULL &&
+         aihc_stack_chunk_of(capability->lent_stack_next - 1) == chunk)) {
       return 1;
     }
   }
@@ -3225,7 +3233,7 @@ static void aihc_trace_kept_stacks(AihcGcContext *context) {
                                             ? context->kept_stacks[index]
                                             : NULL)
                                      : stack->next) {
-      if (aihc_running_capability(capability->machine, stack) != NULL ||
+      if (aihc_running_stack_pointer(capability->machine, stack) != NULL ||
           stack->top == NULL ||
           aihc_chunk_generation(aihc_stack_chunk_of(stack->top)) >
               context->collected ||
@@ -3758,12 +3766,12 @@ static int aihc_frame_is_live(const AihcCapability *capability,
   if (stack == NULL) {
     return 0;
   }
-  const AihcCapability *running =
-      aihc_running_capability(capability->machine, stack);
+  const uint8_t *running =
+      aihc_running_stack_pointer(capability->machine, stack);
   if (running != NULL) {
-    AihcStackChunk *top = aihc_stack_chunk_of(running->stack_next - 1);
+    AihcStackChunk *top = aihc_stack_chunk_of(running - 1);
     return chunk->depth < top->depth ||
-           (chunk == top && (const uint8_t *)frame < running->stack_next);
+           (chunk == top && (const uint8_t *)frame < running);
   }
   return stack->top != NULL && !aihc_frame_above(frame, stack->top);
 }
@@ -4122,7 +4130,7 @@ static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
   }
   for (AihcStack *stack = capability->machine->stacks; stack != NULL;
        stack = stack->next) {
-    if (aihc_running_capability(capability->machine, stack) == NULL &&
+    if (aihc_running_stack_pointer(capability->machine, stack) == NULL &&
         stack->top != NULL) {
       aihc_mark_frames(capability, stack->top);
     }
@@ -6929,6 +6937,10 @@ static void aihc_verify_stacks(const AihcCapability *capability) {
         aihc_stack_chunk_of(other->stack_next - 1)->stack == NULL) {
       aihc_fail("verifier: the stack pointer is in a released chunk");
     }
+    if (other->lent_stack_next != NULL &&
+        aihc_stack_chunk_of(other->lent_stack_next - 1)->stack == NULL) {
+      aihc_fail("verifier: the lent stack pointer is in a released chunk");
+    }
   }
   for (AihcStack *stack = capability->machine->stacks; stack != NULL;
        stack = stack->next) {
@@ -6943,10 +6955,10 @@ static void aihc_verify_stacks(const AihcCapability *capability) {
       }
     }
     AihcStackChunk *top = NULL;
-    const AihcCapability *running =
-        aihc_running_capability(capability->machine, stack);
+    const uint8_t *running =
+        aihc_running_stack_pointer(capability->machine, stack);
     if (running != NULL) {
-      top = aihc_stack_chunk_of(running->stack_next - 1);
+      top = aihc_stack_chunk_of(running - 1);
     } else if (stack->top != NULL) {
       top = aihc_stack_chunk_of(stack->top);
     }

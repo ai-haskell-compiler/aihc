@@ -130,6 +130,14 @@ The leader of a stop can collect the local heap of that capability, because the 
 After the call, the capability waits for the end of a stop before it runs again.
 A callback takes the capability back for the time that it runs.
 The OS thread of the call keeps the capability, so a thread that the call wakes on that capability waits for the end of the call.
+With one capability, a `safe` call that has runnable threads behind it lends the capability to the spare worker, an OS thread that runs those threads during the call, as GHC with `-threaded` and `-N1` does.
+The stack of the calling thread stays a running stack for the collector, and the roots of its foreign frame name its top frame.
+The lend claims the thunks of its update frames, as a pause does.
+An asynchronous exception for the calling thread waits until the call returns.
+The spare worker takes the lend when it wakes. A call that returns before that takes the lend back and does not wait.
+After a return, the spare worker gives the capability back at its next schedule, or when it has no runnable thread.
+A thread of the spare worker does not lend the capability again, and a callback takes the capability back for the rest of the call.
+Thus a thread that waits for IO or a timer still waits for the end of the call.
 `getNumCapabilities` gives the count that `-N` sets.
 A transaction that retries waits in a timer request until the next commit or the earliest STM timer.
 This first version does not keep a watcher list on each `TVar`: each commit with writes ends every wait, and each woken transaction runs again.
@@ -170,7 +178,7 @@ Before the workers start, a collection promotes the startup data, which the root
 An install of new program arguments or a new environment takes an immovable copy outside the heap.
 The STM timers and their variables are global.
 The schedule clears the stack pointer of the capability, so a collection in the schedule takes the stack of the suspended thread for a suspended stack.
-Still open: local collections that run at the same time, the promotion of the values of STM timers, a handover of the capability to another OS thread during a foreign call, `setNumCapabilities`, and the ticker.
+Still open: local collections that run at the same time, the promotion of the values of STM timers, a handover of the capability to another OS thread during a foreign call with several capabilities or from a thread of the spare worker, `setNumCapabilities`, and the ticker.
 WASM keeps one capability until WASI supports the required thread operations.
 
 ## Goals

@@ -273,6 +273,29 @@ void aihc_host_workers_start(AihcCapability *capability) {
   aihc_posix_check(pthread_attr_destroy(&attributes), "worker setup failed");
 }
 
+int aihc_host_threads_supported(void) { return 1; }
+
+static void *aihc_spare_worker_main(void *argument) {
+  aihc_spare_worker_run(argument);
+}
+
+void aihc_host_spare_worker_start(AihcCapability *capability) {
+  pthread_attr_t attributes;
+  aihc_posix_check(pthread_attr_init(&attributes), "spare worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED),
+      "spare worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setstacksize(&attributes, AIHC_WORKER_STACK_BYTES),
+      "spare worker setup failed");
+  pthread_t thread;
+  aihc_posix_check(
+      pthread_create(&thread, &attributes, aihc_spare_worker_main, capability),
+      "cannot start the spare worker");
+  aihc_posix_check(pthread_attr_destroy(&attributes),
+                   "spare worker setup failed");
+}
+
 /* The interval of the ticker. See "Context switches" in
    docs/multi-threaded-rts-design.md. */
 #define AIHC_TICK_NS ((uint64_t)20000000)

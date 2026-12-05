@@ -249,16 +249,18 @@ typedef struct AihcForeignFrame {
   uint64_t count;
   const AihcSrt *srt;
   /* AIHC_FOREIGN_UNSAFE for an unsafe call, AIHC_FOREIGN_SAFE for a safe
-     call that holds the capability, and AIHC_FOREIGN_RELEASED for a safe
-     call that released it. Compiled code reserves five words for the frame,
-     so this word keeps both facts. */
+     call that holds the capability, AIHC_FOREIGN_RELEASED for a safe call
+     that released it, and AIHC_FOREIGN_LENT for a safe call that lent it to
+     the spare worker. Compiled code reserves five words for the frame, so
+     this word keeps both facts. */
   uint64_t allow_callbacks;
 } AihcForeignFrame;
 
 enum {
   AIHC_FOREIGN_UNSAFE = 0,
   AIHC_FOREIGN_SAFE = 1,
-  AIHC_FOREIGN_RELEASED = 2
+  AIHC_FOREIGN_RELEASED = 2,
+  AIHC_FOREIGN_LENT = 3
 };
 
 typedef struct AihcCallbackFrame AihcCallbackFrame;
@@ -416,6 +418,11 @@ struct AihcCapability {
   /* The earliest time of the next busy check. See aihc_busy_check in
      aihc_runtime.c. */
   uint64_t busy_check_ns;
+  /* The stack pointer of the thread whose safe foreign call lent this
+     capability to the spare worker, or NULL. The stack of that thread is
+     still a running stack: its frames stay live, and the roots of its
+     foreign frame name its top frame. See aihc_lend in aihc_runtime.c. */
+  uint8_t *lent_stack_next;
 };
 
 /* The reason that starts a collection. The statistics report a count for
