@@ -62,6 +62,9 @@ promoted into gen2 since the last slice, 2 by default.
 The `wasm32-wasip3` host starts its machine before it parses the arguments,
 so a `-A` option takes effect only when the nursery is still empty.
 
+The `-l[classes]` option writes an eventlog in the GHC format, and the
+`-ol<file>` option names its file. Refer to "Eventlog" below.
+
 The runtime accepts some GHC RTS options and ignores them.
 These options tune parts of the GHC runtime that this runtime does not have:
 
@@ -979,6 +982,52 @@ The machine has no list that retains every MVar.
 The collector can reclaim unreachable MVars, waiters, and their values, including cycles.
 A wake removes the waiter from its queue without direct memory release.
 MVars and waiters count toward managed allocation statistics and the `-M` limit.
+
+### Eventlog
+
+Give the RTS option `-l` to write an eventlog in the format of the GHC
+eventlog. The default file is the program name with `.eventlog` added, in the
+current directory. The option `-ol<file>` changes the file. Read the file with
+the GHC tools, for example `ghc-events`, ThreadScope, or eventlog2html:
+
+```bash
+./main +RTS -l -N4 -RTS
+nix shell nixpkgs#haskellPackages.ghc-events -c ghc-events show main.eventlog
+```
+
+The eventlog has these events:
+
+| Class | Events |
+| --- | --- |
+| Process | `CAPSET_CREATE`, `RTS_IDENTIFIER`, `PROGRAM_ARGS`, `OSPROCESS_PID`, `OSPROCESS_PPID`, `WALL_CLOCK_TIME`, `CAP_CREATE`, `CAPSET_ASSIGN_CAP`, `HEAP_INFO_GHC` |
+| `s`, the scheduler | `CREATE_THREAD`, `RUN_THREAD`, `STOP_THREAD`, `MIGRATE_THREAD` |
+| `g`, the collector | `GC_START`, `GC_END`, `REQUEST_PAR_GC`, `GC_GLOBAL_SYNC`, `GC_STATS_GHC`, `HEAP_ALLOCATED`, `HEAP_SIZE`, `HEAP_LIVE` |
+| `u`, the user events | `USER_MSG` from `traceEvent`, `USER_MARKER` from `traceMarker` |
+
+`-l` alone records all classes. As in GHC, `-l` can take a list of classes:
+a letter adds its class, and a minus sign before a letter removes it. For
+example, `-l-s` records the collector and the user events. `a` adds all
+classes. The runtime accepts the GHC classes `p`, `f`, `T`, and `n`, but it
+has no events for them. An unknown class stops the program.
+
+- Each capability writes into its own buffer of 2 MiB. A full buffer goes to
+  the file as one block, as in GHC. The exit of the program writes all
+  buffers. `flushEventLog` writes them while the program runs.
+- A local collection gives `GC_START` and `GC_END` on its capability. A
+  collection that stops all capabilities also gives `REQUEST_PAR_GC` and
+  `GC_GLOBAL_SYNC` on the capability that leads it.
+- `GC_STATS_GHC` gives the generation of the collection (0 for the nursery,
+  1 for gen1, and 2 for a full collection) and the copied bytes. The
+  collector copies on one thread, and it has no slop and no fragmentation
+  count.
+- `HEAP_LIVE` is `live_bytes` of the runtime statistics. `HEAP_SIZE` is the
+  live bytes and the nurseries of all capabilities.
+- `STOP_THREAD` gives the GHC status of the wait: an `MVar`, a black hole,
+  STM, a `throwTo`, the end of the thread, or a yield. An IO wait gives the
+  status `ThreadBlocked`.
+- A thread ID is the low 32 bits of the ID of the thread.
+- The `wasm32-wasip3` host has no eventlog. The option `-l` stops a program
+  there.
 
 ## Static objects
 

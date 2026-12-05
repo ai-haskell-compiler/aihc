@@ -26,6 +26,7 @@ library
   default-language: GHC2021
   include-dirs: native
   c-sources:
+    native/aihc_eventlog.c
     native/aihc_gc.c
     native/aihc_heap_regions.c
     native/aihc_limbs.c

@@ -1073,6 +1073,40 @@ void aihc_host_sleep_ns(uint64_t duration);
 void aihc_host_ticker_start(AihcMachine *machine);
 /* Ask each running capability for a context switch. */
 void aihc_machine_tick(AihcMachine *machine);
+/* The GHC-compatible eventlog. See aihc_eventlog.c.
+   The flags are not zero while the eventlog records the scheduler, the
+   collector, or the user events. Each hook tests its flag first. */
+extern int aihc_eventlog_scheduler_enabled;
+extern int aihc_eventlog_gc_enabled;
+extern int aihc_eventlog_user_enabled;
+/* The option parser calls these two for -l<classes> and -ol<file>. */
+void aihc_eventlog_request(const char *classes);
+void aihc_eventlog_set_path(const char *path);
+/* Open the file and write the header and the process events. */
+void aihc_eventlog_start(AihcMachine *machine);
+/* Write all buffers and close the file. */
+void aihc_eventlog_finish(void);
+/* Write all buffers. */
+void aihc_eventlog_flush(void);
+void aihc_eventlog_create_thread(AihcCapability *capability,
+                                 const AihcThread *thread);
+void aihc_eventlog_run_thread(AihcCapability *capability,
+                              const AihcThread *thread);
+void aihc_eventlog_stop_thread(AihcCapability *capability,
+                               const AihcThread *thread);
+void aihc_eventlog_migrate_thread(AihcCapability *capability,
+                                  const AihcThread *thread, uint64_t target);
+/* A collection on a capability. A global collection stops all
+   capabilities. */
+void aihc_eventlog_gc_start(AihcCapability *capability, int global);
+void aihc_eventlog_gc_end(AihcCapability *capability, unsigned generation,
+                          uint64_t copied_bytes);
+/* Debug.Trace calls these with UTF-8 text. */
+void aihc_eventlog_user_message(const char *text, int64_t length);
+void aihc_eventlog_user_marker(const char *text, int64_t length);
+/* Not zero while the eventlog records the user events. */
+int64_t aihc_eventlog_user_active(void);
+
 /* Replace the file at path with the given bytes. The result is zero, or an
    errno value when the host cannot write the file. */
 int aihc_host_write_file(const char *path, const void *bytes, size_t length);

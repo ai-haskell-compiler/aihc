@@ -1,3 +1,5 @@
+{-# LANGUAGE ForeignFunctionInterface #-}
+
 -- | Functions for tracing and monitoring execution.
 module Debug.Trace
   ( trace,
@@ -20,11 +22,17 @@ module Debug.Trace
   )
 where
 
+import Control.Monad (when)
+import Data.Int (Int64)
+import Foreign.C.String (CString)
+import GHC.Foreign (withCStringLen)
 import GHC.IO (IO)
+import GHC.IO.Encoding.UTF8 (utf8)
 import GHC.IO.Handle.Text (hPutStrLn)
 import GHC.IO.StdHandles (stderr)
-import GHC.IO.Unsafe (unsafePerformIO)
-import GHC.Internal.Base (Applicative (..), String, seq, (.))
+import GHC.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
+import GHC.Internal.Base (Applicative (..), Monad (..), String, seq, (.), (/=))
+import GHC.Real (fromIntegral)
 import GHC.Show (Show (..))
 
 -- | Write the message to the standard error stream.
@@ -74,30 +82,47 @@ traceShowM = traceM . show
 traceStack :: String -> a -> a
 traceStack = trace
 
--- | Return the second argument. GHC writes the message to the eventlog, but
--- aihc has no eventlog. Thus, this function ignores the message.
+-- | Write the message to the eventlog as a user event, then return the
+-- second argument. The message is written when the result is forced. The
+-- eventlog records user events when the program runs with @+RTS -l@.
 traceEvent :: String -> a -> a
-traceEvent _ result = result
+traceEvent message result = unsafeDupablePerformIO (traceEventIO message) `seq` result
 
 -- | Like 'traceEvent', but the message is derived from the value.
 traceEventWith :: (a -> String) -> a -> a
-traceEventWith _ value = value
+traceEventWith describe value = traceEvent (describe value) value
 
--- | Do nothing. GHC writes the message to the eventlog, but aihc has no
--- eventlog.
+-- | Write the message to the eventlog as a user event.
 traceEventIO :: String -> IO ()
-traceEventIO _ = pure ()
+traceEventIO = traceUser eventlogUserMessage
 
--- | Do nothing. aihc has no eventlog to flush.
+-- | Write the buffered events to the eventlog file.
 flushEventLog :: IO ()
-flushEventLog = pure ()
+flushEventLog = eventlogFlush
 
--- | Return the second argument. GHC writes the marker to the eventlog, but
--- aihc has no eventlog. Thus, this function ignores the marker.
+-- | Write the marker to the eventlog, then return the second argument. The
+-- marker is written when the result is forced.
 traceMarker :: String -> a -> a
-traceMarker _ result = result
+traceMarker message result = unsafeDupablePerformIO (traceMarkerIO message) `seq` result
 
--- | Do nothing. GHC writes the marker to the eventlog, but aihc has no
--- eventlog.
+-- | Write the marker to the eventlog.
 traceMarkerIO :: String -> IO ()
-traceMarkerIO _ = pure ()
+traceMarkerIO = traceUser eventlogUserMarker
+
+-- The message is encoded only when the eventlog records user events.
+traceUser :: (CString -> Int64 -> IO ()) -> String -> IO ()
+traceUser write message =
+  eventlogUserEnabled >>= \enabled ->
+    when (enabled /= 0) (withCStringLen utf8 message (\(text, len) -> write text (fromIntegral len)))
+
+foreign import ccall unsafe "aihc_eventlog_user_active"
+  eventlogUserEnabled :: IO Int64
+
+foreign import ccall unsafe "aihc_eventlog_user_message"
+  eventlogUserMessage :: CString -> Int64 -> IO ()
+
+foreign import ccall unsafe "aihc_eventlog_user_marker"
+  eventlogUserMarker :: CString -> Int64 -> IO ()
+
+foreign import ccall unsafe "aihc_eventlog_flush"
+  eventlogFlush :: IO ()

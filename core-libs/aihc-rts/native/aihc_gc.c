@@ -4548,6 +4548,9 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   AihcMachine *machine = capability->machine;
   uint64_t capability_count = machine->capability_count;
   AihcCapability *only = local && collected < 2 ? capability : NULL;
+  if (aihc_eventlog_gc_enabled) {
+    aihc_eventlog_gc_start(capability, only == NULL && capability_count > 1);
+  }
   /* The machine has its capabilities. The test is explicit for the static
      analyzer, which follows the loops below with no capability. */
   if (capability_count == 0) {
@@ -4845,6 +4848,9 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
 #ifdef AIHC_GC_VERIFY
   aihc_gc_verify(capability, root_count, roots, srt, only);
 #endif
+  if (aihc_eventlog_gc_enabled) {
+    aihc_eventlog_gc_end(capability, collected, context.copied_bytes);
+  }
   uint64_t pause_ns = aihc_host_monotonic_ns() - started_ns;
   capability->machine->gc_time_ns += pause_ns;
   if (pause_ns > capability->machine->gc_max_pause_ns) {
