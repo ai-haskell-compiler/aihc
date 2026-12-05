@@ -614,6 +614,7 @@ convertInstanceDecl hooks decl =
     <*> traverse (convertType hooks) (P.instanceDeclContext decl)
     <*> convertType hooks (P.instanceDeclHead decl)
     <*> traverse (convertInstanceDeclItem hooks) (P.instanceDeclItems decl)
+    <*> pure Nothing
 
 convertInstanceDeclItem :: (Applicative f) => SpliceHooks f -> P.InstanceDeclItem -> f InstanceDeclItem
 convertInstanceDeclItem hooks item =

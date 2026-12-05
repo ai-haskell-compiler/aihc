@@ -1,3 +1,4 @@
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PatternSynonyms #-}
 
 -- The export list bundles the ErrorCall pattern with its type. The GHC
@@ -55,9 +56,11 @@ module Control.Exception.Base
     MaskingState (..),
     getMaskingState,
     interruptible,
+    noMethodBindingError,
   )
 where
 
+import GHC.CString (unpackCStringUtf8#)
 import GHC.Conc.Sync (throwTo)
 import GHC.Exception (ArithException (..), ErrorCall (..), Exception (..), SomeException (..), throw)
 import GHC.IO (MaskingState (..), bracket, catch, evaluate, finally, getMaskingState, interruptible, mask, mask_, onException, throwIO, uninterruptibleMask, uninterruptibleMask_)
@@ -83,7 +86,8 @@ import GHC.Internal.Base (assert)
 import GHC.Internal.Exception.Type (ExceptionWithContext (..), WhileHandling (..))
 import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)
 import GHC.Show (Show (..), showString)
-import Prelude (Either (..), IO, Maybe (..), String, const, pure, (.), (>>=))
+import GHC.Prim (Addr#)
+import Prelude (Either (..), IO, Maybe (..), String, break, const, pure, (++), (.), (==), (>>=))
 
 handle :: (Exception e) => (e -> IO a) -> IO a -> IO a
 handle handler action = catch action handler
@@ -168,6 +172,24 @@ instance Show NoMethodError where
   showsPrec _ (NoMethodError message) = showString message
 
 instance Exception NoMethodError
+
+-- | The compiler calls this function for a class method that an instance
+-- does not define and that the class gives no default for. The argument is
+-- a UTF-8 string with the location of the instance, a @|@, and the name of
+-- the method. As in GHC, the function throws 'NoMethodError'.
+noMethodBindingError :: Addr# -> a
+noMethodBindingError coded =
+  throw (NoMethodError (untangle (unpackCStringUtf8# coded) "No instance nor default method for class operation"))
+
+-- | Make the message of a run-time error from a location, a @|@, details,
+-- and the text of the error, as GHC does.
+untangle :: String -> String -> String
+untangle coded message = location ++ ": " ++ message ++ details ++ "\n"
+  where
+    (location, rest) = break (== '|') coded
+    details = case rest of
+      '|' : detail -> ' ' : detail
+      _ -> ""
 
 -- | A deferred type error.
 newtype TypeError = TypeError String

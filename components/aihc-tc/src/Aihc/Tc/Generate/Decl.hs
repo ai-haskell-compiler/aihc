@@ -2460,6 +2460,10 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
               (OtherError ("no implementation of " <> T.unpack methodName <> ", and class " <> T.unpack classNameText <> " gives no default; calling it raises at run time"))
         )
         missingMethods
+      noMethodError <-
+        if null missingMethods
+          then pure Nothing
+          else checkNoMethodBindingError (sourceSpanFromAnns (nameAnns className)) (instanceDeclNoMethodError instanceDecl)
       contextDicts <- mapM predDictBinder context
       superClassBinders <- mapM predDictBinder superClasses
       familyInstances <- getTypeFamilyInstances
@@ -2516,12 +2520,36 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
                 tcInstanceDefaultMethodEvidence = [(methodName, evidence) | (methodName, _, evidence) <- defaultMethodUses],
                 tcInstanceDefaultMethodTypes = [(methodName, signatureTypes) | (methodName, signatureTypes, _) <- defaultMethodUses],
                 tcInstanceAssociatedTypes = associatedEquations,
+                tcInstanceNoMethodError = noMethodError,
                 tcInstanceCoerced = Nothing
               }
       checkedAnn <- case coercedPlan of
         Nothing -> pure instAnn
         Just plan -> checkCoercedInstance origin solveInstanceSuperClass methodExpectedScheme plan info context instAnn
       pure (DeclInstance (instanceDecl {instanceDeclItems = items, instanceDeclTc = Just checkedAnn}))
+
+-- | The function that the body of a missing method calls. GHC calls
+-- @noMethodBindingError@ of @Control.Exception.Base@, thus the method
+-- raises a 'NoMethodError' that a program can catch. The type must be
+-- @forall a. Addr# -> a@, because the desugarer applies the function to a
+-- string literal at the type of the method.
+checkNoMethodBindingError :: Maybe SourceSpan -> Maybe Name -> TcM (Maybe Resolved)
+checkNoMethodBindingError sp name =
+  case nameResolved =<< name of
+    Nothing -> do
+      emitError sp (OtherError "an instance leaves out a method with no default, but noMethodBindingError of Control.Exception.Base is not visible")
+      pure Nothing
+    Just resolution -> do
+      binder <- lookupResolvedTerm "noMethodBindingError" (resolutionTarget resolution)
+      case binder of
+        Just (TcIdBinder (ForAll [variable] [] (TcFunTy (TcTyCon addrTyCon []) (TcTyVar result))) _)
+          | tvUnique variable == tvUnique result,
+            tyConName addrTyCon == "Addr#",
+            tyConModuleName addrTyCon == "GHC.Prim" ->
+              pure (Just resolution)
+        _ -> do
+          emitError sp (OtherError "noMethodBindingError must have the type forall a. Addr# -> a")
+          pure Nothing
 
 classMethodFromInfo :: ClassInfo -> Int -> (Text, TypeScheme) -> TcClassMethodAnnotation
 classMethodFromInfo info index (methodName, scheme) =

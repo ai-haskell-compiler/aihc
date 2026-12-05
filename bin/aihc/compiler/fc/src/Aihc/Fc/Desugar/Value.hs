@@ -87,7 +87,9 @@ import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
 import Aihc.Tc.Match (matchTypes)
+import Aihc.Parser.Syntax (mergeSourceSpans)
 import Aihc.Tc.Syntax qualified as Syn
+import Aihc.Tc.Syntax.Traverse (annotationList)
 import Aihc.Tc.Types
   ( Pred (..),
     TcKinds,
@@ -129,12 +131,14 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
 import Data.Graph qualified as Graph
+import Data.List (maximumBy, minimumBy)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Ord (comparing)
 import Data.Ratio (denominator, numerator)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -1490,7 +1494,7 @@ desugarInstance annotation instanceDecl = withTypeVariables (tcInstanceTyVars an
         methodBodies <- case derived of
           Nothing ->
             mapM
-              (\name -> (name,) <$> desugarInstanceMethod annotation contextDictionaries methods name)
+              (\name -> (name,) <$> desugarInstanceMethod annotation (instanceHeadSpan (Syn.instanceDeclHead instanceDecl)) contextDictionaries methods name)
               (tcInstanceMethodOrder annotation)
           Just body ->
             mapM
@@ -1634,19 +1638,34 @@ desugarCoercedMethod annotation derived method = withTypeVariables (tcCoercedMet
   cast <- withCoercion (tcCoercedMethodCoercion method) (pure . ExCast applied)
   pure (foldr ExTyLam (foldr ExLam cast dictionaries) typeBinders)
 
-desugarInstanceMethod :: TcInstanceAnnotation -> [Dictionary] -> Map Text (TcType, [Syn.Match]) -> Text -> ValueM Expr
-desugarInstanceMethod annotation dictionaries methods methodName =
+desugarInstanceMethod :: TcInstanceAnnotation -> Maybe Syn.SourceSpan -> [Dictionary] -> Map Text (TcType, [Syn.Match]) -> Text -> ValueM Expr
+desugarInstanceMethod annotation headSpan dictionaries methods methodName =
   case Map.lookup methodName methods of
     Just (methodType, matches) -> withDictionaries dictionaries (desugarMatches methodType matches)
     Nothing
       | methodName `elem` tcInstanceDefaultMethods annotation -> desugarDefaultMethod annotation dictionaries methodName
-      | otherwise -> desugarMissingMethod annotation methodName
+      | otherwise -> desugarMissingMethod annotation headSpan methodName
+
+-- | The source span of an instance head, for the message of a missing
+-- method. The span goes from the first part of the head to its last part.
+instanceHeadSpan :: Syn.Type -> Maybe Syn.SourceSpan
+instanceHeadSpan ty =
+  case mapMaybe Syn.annotationSpan (annotationList ty) of
+    [] -> Nothing
+    spans ->
+      Just
+        ( mergeSourceSpans
+            (minimumBy (comparing (\s -> (Syn.sourceSpanStartLine s, Syn.sourceSpanStartCol s))) spans)
+            (maximumBy (comparing (\s -> (Syn.sourceSpanEndLine s, Syn.sourceSpanEndCol s))) spans)
+        )
 
 -- | A method the instance leaves out and the class gives no default for.
 -- GHC warns and fills the slot with a body that raises when it is forced,
--- so a program that never calls the method still compiles and runs.
-desugarMissingMethod :: TcInstanceAnnotation -> Text -> ValueM Expr
-desugarMissingMethod annotation methodName = do
+-- so a program that never calls the method still compiles and runs. As in
+-- GHC, the body is @noMethodBindingError "location|method"#@. The function
+-- throws a 'NoMethodError' that a program can catch.
+desugarMissingMethod :: TcInstanceAnnotation -> Maybe Syn.SourceSpan -> Text -> ValueM Expr
+desugarMissingMethod annotation headSpan methodName = do
   method <-
     case [candidate | candidate <- tcInstanceClassMethods annotation, tcClassMethodName candidate == methodName] of
       candidate : _ -> pure candidate
@@ -1659,28 +1678,36 @@ desugarMissingMethod annotation methodName = do
       (methodPredicates, methodBody) = peelConstraints methodAfterForAlls
       extraPredicates = map (applySubstPred substitution) (dropClassPredicate classTyCon methodPredicates)
       resultType = applySubst substitution methodBody
-      instanceHead = T.unwords (tyConName classTyCon : map describeInstanceHeadType (tcInstanceHeadTypes annotation))
+  resolution <-
+    maybe
+      (failValue ("instance leaves out " <> T.unpack methodName <> ", but the type checker gave no noMethodBindingError"))
+      pure
+      (tcInstanceNoMethodError annotation)
   extraTypeBinders <- convertTypeBinders extraTyVars
   extraDictionaries <- mapM freshDictionaryBinder extraPredicates
-  (_, moduleName') <- gets vsModuleOrigin
-  body <-
-    raiseErrorValue
-      resultType
-      (moduleName' <> ": no implementation of " <> methodName <> " in instance " <> instanceHead)
-  pure (foldr ExTyLam (foldr ExLam body extraDictionaries) extraTypeBinders)
+  -- The function has the type @forall a. Addr# -> a@. The one type
+  -- argument is the type of the method.
+  let occurrence =
+        TcAnnotation
+          { tcAnnType = resultType,
+            tcAnnTypeBinders = [],
+            tcAnnTypeArgs = [resultType],
+            tcAnnEvidenceTerms = [],
+            tcAnnEvidenceBinders = [],
+            tcAnnTermArgTypes = [],
+            tcAnnInferredTypeArgs = 0
+          }
+  function <- desugarResolvedOccurrence occurrence resolution
+  coded <- desugarUtf8AddrLiteral (maybe "<unknown>" renderSourceSpan headSpan <> "|" <> methodName)
+  pure (foldr ExTyLam (foldr ExLam (ExApp function coded) extraDictionaries) extraTypeBinders)
 
--- | Name an instance head type for a run-time error message.
-describeInstanceHeadType :: TcType -> Text
-describeInstanceHeadType ty =
-  case ty of
-    TcTyVar tyVar -> tvName tyVar
-    TcTyCon tyCon [] -> tyConName tyCon
-    TcTyCon tyCon arguments -> parenthesize (tyConName tyCon : map describeInstanceHeadType arguments)
-    TcFunTy argument result -> parenthesize [describeInstanceHeadType argument, "->", describeInstanceHeadType result]
-    TcAppTy function argument -> parenthesize [describeInstanceHeadType function, describeInstanceHeadType argument]
-    _ -> "_"
-  where
-    parenthesize parts = "(" <> T.unwords parts <> ")"
+-- | A UTF-8 @Addr#@ literal, as GHC gives to the run-time error functions.
+desugarUtf8AddrLiteral :: Text -> ValueM Expr
+desugarUtf8AddrLiteral text = do
+  addrHashType <- TyCon <$> primitiveName "GHC.Prim" "Addr#" SortTypeConstructor
+  kinds <- valueKinds
+  representation <- convertRuntimeRep (addrRep kinds)
+  pure (ExLit (LitAddr representation (TE.encodeUtf8 text)) addrHashType)
 
 desugarDefaultMethod :: TcInstanceAnnotation -> [Dictionary] -> Text -> ValueM Expr
 desugarDefaultMethod annotation dictionaries methodName = do
@@ -5779,7 +5806,9 @@ doStmtSourceSpan statement =
     _ -> Nothing
 
 -- | A span as GHC prints it: @file:line:col-col@ on one line, and
--- @file:(line,col)-(line,col)@ otherwise.
+-- @file:(line,col)-(line,col)@ otherwise. The end column of a span is the
+-- column after the last character, but GHC prints the column of the last
+-- character.
 renderSourceSpan :: Syn.SourceSpan -> Text
 renderSourceSpan span' =
   Syn.sourceSpanSourceName span' <> ":" <> position
@@ -5790,10 +5819,11 @@ renderSourceSpan span' =
     endCol = Syn.sourceSpanEndCol span'
     showText :: Int -> Text
     showText = T.pack . show
+    lastCol = if endCol == 0 then endCol else endCol - 1
     position
-      | startLine == endLine && startCol == endCol = showText startLine <> ":" <> showText startCol
-      | startLine == endLine = showText startLine <> ":" <> showText startCol <> "-" <> showText endCol
-      | otherwise = "(" <> showText startLine <> "," <> showText startCol <> ")-(" <> showText endLine <> "," <> showText endCol <> ")"
+      | startLine == endLine && endCol - startCol <= 1 = showText startLine <> ":" <> showText startCol
+      | startLine == endLine = showText startLine <> ":" <> showText startCol <> "-" <> showText lastCol
+      | otherwise = "(" <> showText startLine <> "," <> showText startCol <> ")-(" <> showText endLine <> "," <> showText lastCol <> ")"
 
 -- | Desugar a @rec@ statement as
 --
