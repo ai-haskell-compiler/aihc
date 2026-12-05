@@ -1628,6 +1628,10 @@ evalPrimitive "getMaskingState#" [] = do
 -- result zero says so, as on a host without signals.
 evalPrimitive "aihcSetSignalDispatch#" [_] =
   pure [RuntimeLit (GrinLitInt IntRep 0)]
+-- The interpreter does not raise BlockedIndefinitelyOnMVar, so it keeps no
+-- deadlock exception. The result zero says that it ignores the value.
+evalPrimitive "aihcSetDeadlockException#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
 evalPrimitive "myThreadId#" [] = do
   thread <- getsMachine machineCurrentThread
   pure [thread]

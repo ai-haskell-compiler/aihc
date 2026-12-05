@@ -447,6 +447,11 @@ struct AihcCapability {
      collection of this capability moves it. Null on the other
      capabilities. See aihc_signal_set_dispatch. */
   AihcValue *signal_dispatch;
+  /* The BlockedIndefinitelyOnMVar exception of base, on the capability
+     that registered it. The value is a root of this capability only, thus
+     a local collection of this capability can move it. Null on the other
+     capabilities. See aihc_set_deadlock_exception. */
+  AihcValue *deadlock_exception;
 };
 
 /* The reason that starts a collection. The statistics report a count for
@@ -520,6 +525,12 @@ struct AihcMachine {
   uint64_t stm_forever_count;
   uint64_t stm_commit_count;
   void *stm_wait_lock;
+  /* The capability that keeps the deadlock exception, or null before the
+     first aihc_set_deadlock_exception. */
+  AihcCapability *deadlock_capability;
+  /* One when a deadlock test found threads that wait for an MVar, until
+     the deadlock capability raises the exception in each of them. */
+  uint8_t deadlock_pending;
   /* The pinned blocks and large objects of gen2. A block that a promotion
      moved into gen2 can stay on the young list of its capability until the
      next collection of that capability. */
@@ -997,6 +1008,13 @@ uint64_t rts_getThreadId(void *thread);
 /* The state of a thread, with the AIHC_BLOCKED_ values: zero for a thread
    that runs or can run. GHC.Conc.Sync.threadStatus decodes the value. */
 int64_t aihc_thread_status(AihcCapability *capability, AihcThread *thread);
+/* Keep the BlockedIndefinitelyOnMVar exception of base. When no thread can
+   run, no IO request is open, and threads wait for MVars, the runtime
+   raises this exception in each of these threads, as GHC does. The
+   runtime keeps the value of the first call only. The result is one when
+   the call keeps the value, and zero when it ignores it. */
+int64_t aihc_set_deadlock_exception(AihcCapability *capability,
+                                    AihcValue *exception);
 void *aihc_mvar_new(AihcCapability *capability);
 const AihcResume *aihc_mvar_read(AihcCapability *capability, void *mvar,
                                  AihcValue *continuation);

@@ -27,9 +27,9 @@ import Foreign.C.Types (CInt (..))
 import GHC.Conc.Signal (setHandler)
 import GHC.Conc.Sync (myThreadId, throwTo, yield)
 import GHC.IO (IO (..))
-import GHC.IO.Exception (IOErrorType (ResourceVanished), IOException (..))
+import GHC.IO.Exception (IOErrorType (ResourceVanished), IOException (..), blockedIndefinitelyOnMVar)
 import GHC.Int (Int (..), Int64)
-import GHC.Prim (Int#, RealWorld, State#)
+import GHC.Prim (Int#, RealWorld, State#, seq#)
 import GHC.Ptr (Ptr, nullPtr)
 import GHC.Weak (deRefWeak)
 import System.Environment (getProgName)
@@ -42,6 +42,7 @@ import Prelude
 -- exception. Then, the shutdown flushes them again, as in GHC.
 runMainIO :: IO a -> IO a
 runMainIO action = do
+  registerDeadlockException
   mainThread <- myThreadId
   weakMainThread <- mkWeakThreadId mainThread
   installInterruptHandler $ do
@@ -74,6 +75,20 @@ signalHandlerOnce :: CInt
 signalHandlerOnce = -5
 
 foreign import ccall unsafe "stg_sig_install" stgSigInstall :: CInt -> CInt -> Ptr () -> IO CInt
+
+-- | Give 'blockedIndefinitelyOnMVar' to the runtime. GHC's runtime has this
+-- exception as a static closure. The aihc runtime gets it here, and it
+-- raises it in each thread that waits for an MVar when no thread can run.
+-- The runtime keeps the value, thus the value is evaluated first.
+registerDeadlockException :: IO ()
+registerDeadlockException =
+  IO
+    ( \state -> case seq# blockedIndefinitelyOnMVar state of
+        (# evaluatedState, evaluated #) -> case aihcSetDeadlockException# evaluated evaluatedState of
+          (# next, _ #) -> (# next, () #)
+    )
+
+foreign import prim aihcSetDeadlockException# :: SomeException -> State# RealWorld -> (# State# RealWorld, Int# #)
 
 -- | The top handler of the main thread.
 mainHandler :: SomeException -> IO a

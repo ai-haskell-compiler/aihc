@@ -196,7 +196,10 @@ concurrencyPrimitives =
     "aihcThreadStatus#",
     -- aihcSetSignalDispatch# keeps its argument as a root of the
     -- capability, which is a field of the machine.
-    "aihcSetSignalDispatch#"
+    "aihcSetSignalDispatch#",
+    -- aihcSetDeadlockException# keeps its argument as a root of the
+    -- capability, which is a field of the machine.
+    "aihcSetDeadlockException#"
   ]
 
 -- | The primitives the lowering compiles from their argument expressions
