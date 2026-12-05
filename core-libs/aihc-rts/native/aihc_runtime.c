@@ -1550,6 +1550,7 @@ void aihc_visit_capability_roots(AihcCapability *capability,
     aihc_visit_value(&frame->closure, visitor, context);
     aihc_visit_value(&frame->continuation, visitor, context);
   }
+  aihc_visit_value(&capability->signal_dispatch, visitor, context);
   for (AihcForeignFrame *frame = capability->foreign_frames; frame != NULL;
        frame = frame->previous) {
     for (uint64_t index = 0; index < frame->count; ++index) {
@@ -2682,6 +2683,8 @@ void aihc_stop_end(AihcCapability *capability) {
   aihc_host_lock_release(machine->stop_lock);
 }
 
+static void aihc_signal_start_handlers(AihcCapability *capability);
+
 static const AihcResume *aihc_schedule(AihcCapability *capability) {
   if (capability->callback_frames != NULL) {
     aihc_fail("a foreign callback cannot suspend");
@@ -2718,6 +2721,7 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     if (__atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED)) {
       (void)aihc_take_interrupt(capability, NULL);
     }
+    aihc_signal_start_handlers(capability);
     (void)machine->io_backend->poll(capability, 0);
     if (capability->run_queue_head != NULL) {
       if (machine->workers_active) {
@@ -4977,7 +4981,10 @@ const AihcResume *aihc_continuation_resume(AihcCapability *capability,
   return resume;
 }
 
-AihcSlot aihc_fork(AihcCapability *capability, AihcValue *action) {
+/* Start a thread that applies the action, with the given masking state.
+   The caller reserved the words of the thread record. */
+static AihcThread *aihc_fork_masked(AihcCapability *capability,
+                                    AihcValue *action, uint8_t mask) {
   if (capability->machine->thread_done_info == NULL) {
     aihc_fail("thread completion continuation is not initialized");
   }
@@ -4992,14 +4999,131 @@ AihcSlot aihc_fork(AihcCapability *capability, AihcValue *action) {
   }
 #endif
   AihcThread *child = aihc_thread_new(capability, &stack);
-  /* As in GHC, the child starts with the masking state of its parent. */
-  child->mask_state = capability->current_thread->mask_state;
+  child->mask_state = mask;
   /* The new stack starts with the frame that ends the thread. */
   AihcValue *done = (AihcValue *)aihc_stack_base(stack);
   done->header = (AihcSlot)(uintptr_t)capability->machine->thread_done_info;
   aihc_suspend_apply(child, action, done);
   aihc_enqueue_thread(capability, child);
-  return (AihcSlot)child;
+  return child;
+}
+
+AihcSlot aihc_fork(AihcCapability *capability, AihcValue *action) {
+  /* As in GHC, the child starts with the masking state of its parent. */
+  return (AihcSlot)aihc_fork_masked(capability, action,
+                                    capability->current_thread->mask_state);
+}
+
+/* Signals. The host signal handler records each delivery in the tables
+   below and wakes the dispatch capability, as a timer tick does. The
+   scheduler of that capability then starts one thread for each delivery,
+   as the scheduler of GHC starts its signal handler threads. Each thread
+   runs the dispatch action of base, which takes one delivery and calls
+   GHC.Conc.Signal.runHandlersPtr.
+
+   No Haskell thread waits for a signal. Such a thread would never end, and
+   the runtime would wait for it instead of raising BlockedIndefinitely in a
+   thread that waits for an MVar that no thread fills. */
+#define AIHC_SIGNAL_LIMIT 65
+/* The deliveries that wait for aihc_signal_take, for each signal. */
+static uint64_t aihc_signal_pending[AIHC_SIGNAL_LIMIT];
+/* The siginfo_t of the last delivery of each signal. A delivery that
+   arrives while a reader copies the bytes can mix two records, which is
+   accepted, because both records are of the same signal. */
+static uint8_t aihc_signal_info[AIHC_SIGNAL_LIMIT][AIHC_SIGNAL_INFO_BYTES];
+/* The deliveries that have no thread yet. */
+static uint64_t aihc_signal_unstarted;
+/* The capability whose root is the dispatch action, or null before the
+   first aihc_signal_set_dispatch. */
+static AihcCapability *aihc_signal_capability;
+
+void aihc_signal_record(int signal_number, const void *info, uint64_t size) {
+  if (signal_number <= 0 || signal_number >= AIHC_SIGNAL_LIMIT) {
+    return;
+  }
+  uint8_t *target = aihc_signal_info[signal_number];
+  for (uint64_t index = 0; index < AIHC_SIGNAL_INFO_BYTES; ++index) {
+    target[index] = info != NULL && index < size
+                        ? ((const uint8_t *)info)[index]
+                        : (uint8_t)0;
+  }
+  __atomic_add_fetch(&aihc_signal_pending[signal_number], 1, __ATOMIC_SEQ_CST);
+  __atomic_add_fetch(&aihc_signal_unstarted, 1, __ATOMIC_SEQ_CST);
+  AihcCapability *capability =
+      __atomic_load_n(&aihc_signal_capability, __ATOMIC_SEQ_CST);
+  if (capability != NULL) {
+    /* A running thread goes to the scheduler at its next heap check, and
+       the write to the wake-up descriptor ends an idle wait. */
+    __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&capability->heap_limit, (uint8_t *)NULL,
+                     __ATOMIC_SEQ_CST);
+    aihc_host_wake(capability);
+  }
+}
+
+int64_t aihc_signal_set_dispatch(AihcCapability *capability,
+                                 AihcValue *action) {
+  if (__atomic_load_n(&aihc_signal_capability, __ATOMIC_SEQ_CST) != NULL) {
+    return 1;
+  }
+  /* The signal handler writes to the wake-up descriptor of the capability,
+     thus the descriptors must exist before the handler can read the
+     capability. */
+  if (!aihc_host_wake_prepare(capability->machine)) {
+    return 0;
+  }
+  capability->signal_dispatch = action;
+  __atomic_store_n(&aihc_signal_capability, capability, __ATOMIC_SEQ_CST);
+  /* A delivery before this call has no thread yet. */
+  if (__atomic_load_n(&aihc_signal_unstarted, __ATOMIC_SEQ_CST) != 0) {
+    __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&capability->heap_limit, (uint8_t *)NULL,
+                     __ATOMIC_SEQ_CST);
+  }
+  return 1;
+}
+
+int64_t aihc_signal_take(void **info) {
+  for (int signal_number = 1; signal_number < AIHC_SIGNAL_LIMIT;
+       ++signal_number) {
+    uint64_t count =
+        __atomic_load_n(&aihc_signal_pending[signal_number], __ATOMIC_SEQ_CST);
+    while (count != 0) {
+      if (__atomic_compare_exchange_n(&aihc_signal_pending[signal_number],
+                                      &count, count - 1, 0, __ATOMIC_SEQ_CST,
+                                      __ATOMIC_SEQ_CST)) {
+        uint8_t *copy = malloc(AIHC_SIGNAL_INFO_BYTES);
+        if (copy == NULL) {
+          aihc_fail("out of memory");
+        }
+        memcpy(copy, aihc_signal_info[signal_number], AIHC_SIGNAL_INFO_BYTES);
+        *info = copy;
+        return signal_number;
+      }
+    }
+  }
+  *info = NULL;
+  return -1;
+}
+
+/* Start one thread for each delivery that has no thread yet. Only the
+   dispatch capability starts them. As in GHC, a handler thread starts
+   unmasked. */
+static void aihc_signal_start_handlers(AihcCapability *capability) {
+  if (capability->signal_dispatch == NULL ||
+      __atomic_load_n(&aihc_signal_unstarted, __ATOMIC_RELAXED) == 0) {
+    return;
+  }
+  uint64_t count =
+      __atomic_exchange_n(&aihc_signal_unstarted, 0, __ATOMIC_SEQ_CST);
+  for (uint64_t index = 0; index < count; ++index) {
+    /* The scheduler is a safepoint, thus the reservation can collect. The
+       collection moves the action, so the start reads it again. */
+    aihc_ensure_heap(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,
+                     NULL);
+    (void)aihc_fork_masked(capability, capability->signal_dispatch,
+                           AIHC_MASK_UNMASKED);
+  }
 }
 
 const AihcResume *aihc_yield(AihcCapability *capability,

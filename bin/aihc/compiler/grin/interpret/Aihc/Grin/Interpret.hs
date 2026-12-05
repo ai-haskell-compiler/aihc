@@ -1624,6 +1624,10 @@ evalPrimitive "makeStableName#" [value] = do
 evalPrimitive "getMaskingState#" [] = do
   state <- currentMaskState
   pure [RuntimeLit (GrinLitInt IntRep state)]
+-- The interpreter has no signals, so it keeps no dispatch action. The
+-- result zero says so, as on a host without signals.
+evalPrimitive "aihcSetSignalDispatch#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
 evalPrimitive "myThreadId#" [] = do
   thread <- getsMachine machineCurrentThread
   pure [thread]

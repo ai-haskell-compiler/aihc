@@ -1,12 +1,21 @@
+{-# LANGUAGE GHCForeignImportPrim #-}
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE UnliftedFFITypes #-}
+
 -- | POSIX signal handlers.
 --
--- The handler table below mirrors the one in GHC's @GHC.Internal.Conc.Signal@:
--- 'setHandler' records a handler for a signal number and 'runHandlers' looks
--- one up and runs it. In GHC the RTS is what calls 'runHandlers', from the
--- signal handler it installs on the C side; aihc's runtime has no such
--- callback yet, so nothing ever invokes 'runHandlers' on its own. Until it
--- does, installing a handler through @System.Posix.Signals@ records it here
--- and it simply never fires.
+-- The handler table below is the same as the table in GHC's
+-- @GHC.Internal.Conc.Signal@: 'setHandler' records a handler for a signal
+-- number, and 'runHandlers' finds the handler and runs it in a new thread.
+--
+-- The runtime calls the handlers. Its C signal handler records each
+-- delivery, and its scheduler starts one thread for each delivery. That
+-- thread runs 'dispatchSignal', which takes the delivery from the runtime
+-- and calls 'runHandlersPtr'. 'setHandler' gives 'dispatchSignal' to the
+-- runtime before @System.Posix.Signals@ installs the C handler.
+--
+-- A host without signals, for example WASI, never runs a handler.
 module GHC.Conc.Signal
   ( Signal,
     HandlerFun,
@@ -18,15 +27,21 @@ where
 
 import Control.Monad (void, when)
 import Data.Dynamic (Dynamic)
+import Data.Maybe (isJust)
 import Foreign.C.Types (CInt)
 import Foreign.ForeignPtr (ForeignPtr, newForeignPtr)
-import Foreign.Marshal.Alloc (finalizerFree)
+import Foreign.Marshal.Alloc (alloca, finalizerFree)
+import Foreign.Storable (peek)
 import GHC.Conc.Sync (forkIO)
+import GHC.IO (IO (..), mask, onException)
 import GHC.IOArray (IOArray, newIOArray, unsafeReadIOArray, unsafeWriteIOArray)
+import GHC.Int (Int64)
+import GHC.MVar (MVar, newMVar, putMVar, takeMVar)
+import GHC.Prim (Int#, RealWorld, State#, seq#)
 import GHC.Ptr (Ptr)
 import GHC.Word (Word8)
 import System.IO.Unsafe (unsafePerformIO)
-import Prelude (Bool, IO, Int, Maybe (..), Ord (..), errorWithoutStackTrace, fromIntegral, return, ($), (&&))
+import Prelude (Bool, Int, Maybe (..), Ord (..), errorWithoutStackTrace, fromIntegral, return, ($), (&&), (>>=))
 
 type Signal = CInt
 
@@ -39,17 +54,27 @@ type HandlerFun = ForeignPtr Word8 -> IO ()
 
 -- | The installed handler for every signal number in @[0, 'maxSig']@.
 --
--- GHC guards this array with an 'Control.Concurrent.MVar.MVar' and shares it
--- across copies of @base@ via the RTS. Neither is needed here: aihc has no
--- signal delivery, so there is no handler to race with, and there is only
--- ever one copy of this module.
-signalHandlers :: IOArray Int (Maybe (HandlerFun, Dynamic))
-signalHandlers = unsafePerformIO (newIOArray (0, maxSig) Nothing)
+-- As in GHC, an 'MVar' guards the array, because a handler thread reads it
+-- while the program can change it. There is only one copy of this module,
+-- thus the runtime does not share the array between copies of @base@, as
+-- GHC's runtime does.
+signalHandlers :: MVar (IOArray Int (Maybe (HandlerFun, Dynamic)))
+signalHandlers = unsafePerformIO (newIOArray (0, maxSig) Nothing >>= newMVar)
 {-# NOINLINE signalHandlers #-}
 
 -- | Whether a signal number has a slot in 'signalHandlers'.
 inTable :: Int -> Bool
 inTable index = index >= 0 && index <= maxSig
+
+-- | Run an action with the handler array, as 'Control.Concurrent.MVar.withMVar'
+-- does. An exception in the action puts the array back.
+withHandlers :: (IOArray Int (Maybe (HandlerFun, Dynamic)) -> IO a) -> IO a
+withHandlers action =
+  mask $ \restore -> do
+    handlers <- takeMVar signalHandlers
+    result <- restore (action handlers) `onException` putMVar signalHandlers handlers
+    putMVar signalHandlers handlers
+    return result
 
 -- | Install @handler@ for @sig@, returning the handler it replaced.
 setHandler :: Signal -> Maybe (HandlerFun, Dynamic) -> IO (Maybe (HandlerFun, Dynamic))
@@ -57,29 +82,48 @@ setHandler sig handler =
   let index = fromIntegral sig
    in if inTable index
         then do
-          old <- unsafeReadIOArray signalHandlers index
-          unsafeWriteIOArray signalHandlers index handler
-          return old
+          when (isJust handler) registerDispatch
+          withHandlers $ \handlers -> do
+            old <- unsafeReadIOArray handlers index
+            unsafeWriteIOArray handlers index handler
+            return old
         else errorWithoutStackTrace "GHC.Conc.setHandler: signal out of range"
 
 -- | Run the handler installed for @sig@, if any, in a new thread.
---
--- Nothing in aihc's runtime calls this yet; see the module header.
 runHandlers :: ForeignPtr Word8 -> Signal -> IO ()
 runHandlers info sig =
   let index = fromIntegral sig
-   in when (inTable index) $ do
-        handler <- unsafeReadIOArray signalHandlers index
+   in when (inTable index) $ withHandlers $ \handlers -> do
+        handler <- unsafeReadIOArray handlers index
         case handler of
           Nothing -> return ()
           Just (run, _) -> void (forkIO (run info))
 
 -- | 'runHandlers' for a @siginfo_t@ buffer we are handed ownership of.
---
--- The finalizer that frees the buffer is 'finalizerFree', which aihc does not
--- have yet, so attaching it throws. Like 'runHandlers', nothing calls this
--- until the runtime delivers signals.
+-- 'finalizerFree' frees the buffer when no handler uses it.
 runHandlersPtr :: Ptr Word8 -> Signal -> IO ()
 runHandlersPtr info sig = do
   managed <- newForeignPtr finalizerFree info
   runHandlers managed sig
+
+-- | The action of each thread that the runtime starts for a delivery: take
+-- one delivery from the runtime and run its handler.
+dispatchSignal :: IO ()
+dispatchSignal = do
+  (sig, info) <- alloca $ \slot -> do
+    sig <- aihcSignalTake slot
+    info <- peek slot
+    return (sig, info)
+  when (sig >= 0) (runHandlersPtr info (fromIntegral sig))
+
+-- | Give 'dispatchSignal' to the runtime. The runtime keeps only the action
+-- of the first call, and it ignores the later calls. The runtime applies
+-- the action and does not evaluate it, thus the action is evaluated first.
+registerDispatch :: IO ()
+registerDispatch =
+  case dispatchSignal of
+    IO action -> IO (\state -> case seq# action state of (# evaluatedState, evaluated #) -> case aihcSetSignalDispatch# evaluated evaluatedState of (# next, _ #) -> (# next, () #))
+
+foreign import prim aihcSetSignalDispatch# :: (State# RealWorld -> (# State# RealWorld, () #)) -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+foreign import ccall unsafe "aihc_signal_take" aihcSignalTake :: Ptr (Ptr Word8) -> IO Int64
