@@ -1135,6 +1135,10 @@ void aihc_eventlog_run_thread(AihcCapability *capability,
                               const AihcThread *thread);
 void aihc_eventlog_stop_thread(AihcCapability *capability,
                                const AihcThread *thread);
+/* A thread gives its capability to another OS thread for a safe foreign
+   call. GHC gives this stop the status of a foreign call. */
+void aihc_eventlog_foreign_call(AihcCapability *capability,
+                                const AihcThread *thread);
 void aihc_eventlog_migrate_thread(AihcCapability *capability,
                                   const AihcThread *thread, uint64_t target);
 /* A collection on a capability. A global collection stops all

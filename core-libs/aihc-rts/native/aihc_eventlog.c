@@ -100,6 +100,7 @@ enum {
   AIHC_STOP_THREAD_YIELDING = 3,
   AIHC_STOP_THREAD_BLOCKED = 4,
   AIHC_STOP_THREAD_FINISHED = 5,
+  AIHC_STOP_FOREIGN_CALL = 6,
   AIHC_STOP_BLOCKED_ON_MVAR = 7,
   AIHC_STOP_BLOCKED_ON_BLACKHOLE = 8,
   AIHC_STOP_BLOCKED_ON_STM = 12,
@@ -612,8 +613,8 @@ static uint16_t aihc_eventlog_stop_status(const AihcThread *thread) {
   }
 }
 
-void aihc_eventlog_stop_thread(AihcCapability *capability,
-                               const AihcThread *thread) {
+static void aihc_eventlog_stop_with(AihcCapability *capability,
+                                    const AihcThread *thread, uint16_t status) {
   AihcEventBuffer *buffer = aihc_eventlog_acquire(capability->index);
   if (buffer == NULL) {
     return;
@@ -622,11 +623,22 @@ void aihc_eventlog_stop_thread(AihcCapability *capability,
   if (buffer->running == thread->id) {
     uint8_t *cursor = aihc_buffer_event(buffer, AIHC_EVENT_STOP_THREAD, 10);
     cursor = aihc_put32(cursor, (uint32_t)thread->id);
-    cursor = aihc_put16(cursor, aihc_eventlog_stop_status(thread));
+    cursor = aihc_put16(cursor, status);
     (void)aihc_put32(cursor, 0);
     buffer->running = 0;
   }
   aihc_buffer_unlock(buffer);
+}
+
+void aihc_eventlog_stop_thread(AihcCapability *capability,
+                               const AihcThread *thread) {
+  aihc_eventlog_stop_with(capability, thread,
+                          aihc_eventlog_stop_status(thread));
+}
+
+void aihc_eventlog_foreign_call(AihcCapability *capability,
+                                const AihcThread *thread) {
+  aihc_eventlog_stop_with(capability, thread, AIHC_STOP_FOREIGN_CALL);
 }
 
 void aihc_eventlog_migrate_thread(AihcCapability *capability,
@@ -756,6 +768,11 @@ void aihc_eventlog_run_thread(AihcCapability *capability,
 }
 void aihc_eventlog_stop_thread(AihcCapability *capability,
                                const AihcThread *thread) {
+  (void)capability;
+  (void)thread;
+}
+void aihc_eventlog_foreign_call(AihcCapability *capability,
+                                const AihcThread *thread) {
   (void)capability;
   (void)thread;
 }

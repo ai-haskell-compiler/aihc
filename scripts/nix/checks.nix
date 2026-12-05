@@ -46,9 +46,9 @@
   # WASI has no signals, no raise, and no dup2, so these examples do not run
   # on wasm32-wasip3.
   signalExampleNames = ["signal-broken-pipe" "signal-interrupt"];
-  # The wasm32-wasip3 host has no eventlog, so this example does not run
+  # The wasm32-wasip3 host has no eventlog, so these examples do not run
   # there.
-  eventlogExampleNames = ["eventlog"];
+  eventlogExampleNames = ["eventlog" "eventlog-safe-calls"];
   wasip3CoreExampleNames = builtins.filter (name: !builtins.elem name (threadedExampleNames ++ descriptorExampleNames ++ signalExampleNames ++ eventlogExampleNames)) coreExampleNames;
   # The test C sources include the runtime headers by name, as the tests
   # compile them with the include directories of the aihc-rts package.

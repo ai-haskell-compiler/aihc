@@ -1116,6 +1116,11 @@ static int aihc_handover_release(AihcCapability *capability,
      another thread waits for them, and mark the top of the stack. */
   aihc_thread_pause(capability, top);
   aihc_stack_note_top(top);
+  /* Other threads can run on the capability during the call, so the
+     thread stops here and runs again when the call returns. */
+  if (aihc_eventlog_scheduler_enabled) {
+    aihc_eventlog_foreign_call(capability, call->thread);
+  }
   capability->current_thread = NULL;
   capability->stack_next = NULL;
   capability->pause_top = NULL;
@@ -1205,6 +1210,9 @@ static void aihc_handover_acquire(AihcCapability *capability,
   capability->current_thread = call->thread;
   capability->stack_next = call->stack_next;
   aihc_stack_enter_chunk(capability, call->top);
+  if (aihc_eventlog_scheduler_enabled) {
+    aihc_eventlog_run_thread(capability, call->thread);
+  }
   aihc_stack_set_limit(capability);
   call->frame->allow_callbacks = AIHC_FOREIGN_SAFE;
 }
