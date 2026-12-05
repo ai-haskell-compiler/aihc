@@ -243,7 +243,8 @@ struct AihcIoHandle {
   uint8_t append;
   uint8_t closed;
   /* The runtime opened the descriptor itself with O_NONBLOCK. Another
-     process does not share it, so a request needs no check of its flags. */
+     process does not share it, so a request needs no readiness check. The
+     runtime does not change the flags of other descriptors. */
   uint8_t nonblocking;
 };
 
