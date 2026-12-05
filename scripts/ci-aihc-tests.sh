@@ -81,12 +81,12 @@ bundle_name() {
   echo "${1//:/-}"
 }
 
-# The build root of the packages of one lock. `aihc build aihc` and
-# `aihc test aihc` share one build root, because aihc reuses the local
-# packages between the two commands. The lock of aihc-play has other
-# versions, so aihc-play has its own build root.
+# The build root of all aihc commands. aihc reuses the local packages
+# between the commands, because the locks of aihc and aihc-play have the
+# same versions. Keep the two locks the same: with other versions, each
+# command compiles the local packages again over the output of the other.
 build_root() {
-  echo "$cache/build/$1"
+  echo "$cache/build"
 }
 
 # The file that the released aihc writes for a component. Each build root
@@ -96,11 +96,11 @@ component_path() {
   IFS=: read -r package kind name <<<"$1"
   case "$kind" in
   exe)
-    root="$(build_root "$package")"
+    root="$(build_root)"
     pattern="*/bin/$name"
     ;;
   test)
-    root="$(build_root "$package")"
+    root="$(build_root)"
     pattern="*/test-bin/$package/$name"
     ;;
   esac
@@ -113,7 +113,7 @@ component_path() {
 build_test_suites() {
   local package="$1"
   shift
-  aihc test "$package" "$@" --build-root "$(build_root "$package")" \
+  aihc test "$package" "$@" --build-root "$(build_root)" \
     --test-option=--list-tests >"$work/$package-tests.txt"
   wc -l "$work/$package-tests.txt"
 }
@@ -125,13 +125,13 @@ build() {
   # The aihc cache keeps the Hackage releases of the lock.
   export XDG_CACHE_HOME="$cache/xdg"
   # Use the same options for each aihc command. Then the commands share the
-  # store, and the commands of one lock share the local packages.
+  # store and the build root.
   # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
   # compiler that this build makes, and at -O0 that compiler is 10 to 20
   # times slower than at -O1.
   local aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
   summary_header "aihc build"
-  step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}" --build-root "$(build_root aihc)"
+  step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}" --build-root "$(build_root)"
   local package
   for package in aihc aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
