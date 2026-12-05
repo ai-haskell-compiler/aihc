@@ -103,6 +103,7 @@ nav:
       - Getting started: users/getting-started.md
       - Command line: users/command-line.md
       - Foreign callbacks: users/callbacks.md
+      - Ticky counters: users/ticky-counters.md
       - Libraries: users/libraries.md
   - Developer manual:
       - developers/index.md
