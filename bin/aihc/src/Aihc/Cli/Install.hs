@@ -2649,15 +2649,16 @@ partitionModules graph shared build sourceSlots = do
                 { taskId = runtimeResolveTask runtime,
                   taskKind = TaskResolve,
                   taskOrder = unitOrder,
-                  -- A unit with a splice waits for the types of the units
-                  -- below, because a splice can ask for those type facts.
-                  -- A unit without a splice reads only the exports of the
-                  -- units below, so it waits only for their resolve. Then
-                  -- its resolve can run while the units below it type
-                  -- check, and its type check can start as soon as the
-                  -- last type check below it ends. A resolve task goes
-                  -- after the ready type checks and backends, so the
-                  -- resolved trees do not run far ahead of the type checks.
+                  -- A unit waits for the types of the units below, and not
+                  -- only for their resolve. A splice can ask for those type
+                  -- facts. Also, a resolved unit waits for its type check,
+                  -- and its tree uses memory while it waits. If the resolve
+                  -- ran far before the type check, the trees of most
+                  -- modules of a large graph would be live at one time.
+                  -- The task priority alone does not stop this. With a wait
+                  -- for the resolve below only, a cold -O2 build of
+                  -- aihc-parser-stackage on 4 capabilities used 2.2 to 2.4
+                  -- GB and not 1.1 to 1.4 GB.
                   -- A unit with a splice also waits for the packages that
                   -- the package depends on. The install of the splice
                   -- package then takes them from the staging directory
@@ -2665,9 +2666,8 @@ partitionModules graph shared build sourceSlots = do
                   -- 'compileStagedPackages'.
                   taskDependencies =
                     Set.fromList
-                      ( if unitHasSplices unit
-                          then map runtimeTypeTask below <> moduleBuildFinishAfter build
-                          else map runtimeResolveTask below
+                      ( map runtimeTypeTask below
+                          <> (if unitHasSplices unit then moduleBuildFinishAfter build else [])
                       ),
                   taskAction = inItem (runResolveUnit context runtimeMap runtime)
                 },
