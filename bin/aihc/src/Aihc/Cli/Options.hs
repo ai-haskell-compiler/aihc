@@ -449,7 +449,7 @@ buildOptionsParser defaultLevel =
       )
     <*> OA.switch
       ( OA.long "debug-symbols"
-          <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. Linux targets only: Apple objects always name the functions"
+          <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. The WebAssembly and LLVM targets ignore this option"
       )
     <*> ltoOption
     <*> optimizationOptionWith defaultLevel
