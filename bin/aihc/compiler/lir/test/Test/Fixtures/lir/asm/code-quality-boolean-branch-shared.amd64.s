@@ -6,7 +6,6 @@ shared:
 	jne .Llir_0_2
 	mov r9, rax
 .Llir_0_1:
-	mov rax, r9
 	ret
 .Llir_0_2:
 	ret
@@ -25,24 +24,22 @@ signed:
 	neg rbx
 	cmp rbx, 0x1
 	je .Llir_2_1
-	jmp .Llir_2_2
-.Llir_2_1:
-	mov eax, 0xb
-	ret
 .Llir_2_2:
 	mov eax, 0x16
+	ret
+.Llir_2_1:
+	mov eax, 0xb
 	ret
 	.text
 	.p2align 4
 integer:
 	cmp rbx, 0x1
 	je .Llir_3_1
-	jmp .Llir_3_2
-.Llir_3_1:
-	mov eax, 0xb
-	ret
 .Llir_3_2:
 	mov eax, 0x16
+	ret
+.Llir_3_1:
+	mov eax, 0xb
 	ret
 	.text
 	.p2align 4

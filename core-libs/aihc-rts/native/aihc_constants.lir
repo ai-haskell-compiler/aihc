@@ -17,8 +17,8 @@ const @AIHC_INFO_SRT_OFFSET = 3 words
 const @AIHC_INFO_COUNT_OFFSET = 4 words
 const @AIHC_INFO_ARITY_OFFSET = 4 words + 2
 const @AIHC_INFO_FRAME_OFFSET = 4 words + 3
-const @AIHC_INFO_KIND_OFFSET = 4 words + 4
-const @AIHC_INFO_NEEDS_EVAL_OFFSET = 4 words + 5
+const @AIHC_INFO_NEEDS_EVAL_OFFSET = 4 words + 4
+const @AIHC_INFO_KIND_OFFSET = 4 words + 5
 const @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET = 4 words + 6
 const @AIHC_INFO_BYTES = 4 words + 8
 const @AIHC_INFO_NEXT_OFFSET = 4 words + 8
@@ -79,6 +79,12 @@ const @AIHC_OBJECT_BYTE_ARRAY = 17
 const @AIHC_NEEDS_EVAL_NONE = 0
 const @AIHC_NEEDS_EVAL_ENTER = 1
 const @AIHC_NEEDS_EVAL_FOLLOW = 2
+; The constructor_index field of a table whose needs_eval is not zero. Only
+; a thunk header carries the two low bits, and compiled code reads the
+; needs_eval byte through the header without a mask. With the bits, the
+; load reads the object kind or a byte of this field, and each of them is
+; not zero. Thus the check goes to its slow branch.
+const @AIHC_INFO_NOT_VALUE_INDEX = 65535
 
 ; Frame kinds, the frame_kind field of an info table.
 const @AIHC_FRAME_NONE = 0

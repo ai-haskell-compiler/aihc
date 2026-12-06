@@ -15,7 +15,9 @@ _dense:
 	b .Llir_0_4
 	b .Llir_0_5
 	b .Llir_0_6
-	b .Llir_0_7
+.Llir_0_7:
+	mov x0, #0
+	ret
 .Llir_0_1:
 	mov x0, #20
 	ret
@@ -33,7 +35,4 @@ _dense:
 	ret
 .Llir_0_6:
 	mov x0, #80
-	ret
-.Llir_0_7:
-	mov x0, #0
 	ret

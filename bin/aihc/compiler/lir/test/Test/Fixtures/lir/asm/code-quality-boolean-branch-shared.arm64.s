@@ -26,24 +26,22 @@ _signed:
 	sub x19, xzr, x19
 	cmp x19, #1
 	b.eq .Llir_2_1
-	b .Llir_2_2
-.Llir_2_1:
-	mov x0, #11
-	ret
 .Llir_2_2:
 	mov x0, #22
+	ret
+.Llir_2_1:
+	mov x0, #11
 	ret
 	.text
 	.p2align 2
 _integer:
 	cmp x19, #1
 	b.eq .Llir_3_1
-	b .Llir_3_2
-.Llir_3_1:
-	mov x0, #11
-	ret
 .Llir_3_2:
 	mov x0, #22
+	ret
+.Llir_3_1:
+	mov x0, #11
 	ret
 	.text
 	.p2align 2

@@ -2,16 +2,16 @@
 	.p2align 4
 pick:
 	test r15, r15
-	jne .Llir_0_2
+	je .Llir_0_1
+.Llir_0_2:
+	add r15, rbp
+	jmp next
 .Llir_0_1:
 	sub rsp, 0x8
 	xor eax, eax
 	call report
 	add rsp, 0x8
 	jmp .Llir_trap_0
-.Llir_0_2:
-	add r15, rbp
-	jmp next
 	.text
 	.p2align 4
 .Llir_trap_0:

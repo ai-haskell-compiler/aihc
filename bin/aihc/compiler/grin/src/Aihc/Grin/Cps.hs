@@ -243,9 +243,14 @@ transformTail parent bound resultRep continuation expression =
               continuation
               (bindAtTail resultVars (grinAltRhs alternative) afterCase)
           pure alternative {grinAltRhs = rhs}
+        -- A join point takes the pointer of an object in place of two or
+        -- more of its fields, as a continuation does. Its body fetches the
+        -- fields again, so the continuations in the body can also capture
+        -- the pointer in place of the fields.
         shareBody = do
-          ordered <- orderCaptures captures
-          joinName <- liftJoinPoint parent resultRep ordered resultVars body
+          (joinBody, joinCaptures) <- rematerialize bound Set.empty body
+          ordered <- orderCaptures (Set.toAscList joinCaptures)
+          joinName <- liftJoinPoint parent resultRep ordered resultVars joinBody
           pure (GrinCall resultRep joinName (map GrinVarValue (ordered <> resultVars)))
         -- What the shared body needs from the scope around the case. The
         -- results of the bind are not in that scope; they are the other
@@ -581,7 +586,7 @@ reifyContinuation parent bound resultRep outerContinuation resultVars body = do
       GrinVarValue var -> pure var
       GrinGlobalValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
       GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
-  (rematerializedBody, freeCaptures) <- rematerialize bound parentContinuation transformedBody
+  (rematerializedBody, freeCaptures) <- rematerialize bound (Set.singleton parentContinuation) transformedBody
   let others = Set.toAscList (Set.delete parentContinuation freeCaptures)
       frameFields = parentContinuation : others
   -- The direct entry takes the captures in the order of the parameters of
@@ -640,8 +645,8 @@ reifyContinuation parent bound resultRep outerContinuation resultVars body = do
 -- load each where they are used. A large closure keeps its captured values
 -- in such an object (see "Aihc.Grin.Lower"), so each continuation of its
 -- entry keeps one pointer in place of all of them.
-rematerialize :: Set GrinVar -> GrinVar -> GrinExpr -> CpsM (GrinExpr, Set GrinVar)
-rematerialize bound parentContinuation body = do
+rematerialize :: Set GrinVar -> Set GrinVar -> GrinExpr -> CpsM (GrinExpr, Set GrinVar)
+rematerialize bound kept body = do
   fetched <- cpsFetchedFields <$> get
   let free = freeExprVars body `Set.intersection` bound
       byFetch =
@@ -649,7 +654,7 @@ rematerialize bound parentContinuation body = do
           (<>)
           [ ((pointer, tag, fields), [var])
           | var <- Set.toList free,
-            var /= parentContinuation,
+            Set.notMember var kept,
             Just (tag, pointer, fields) <- [Map.lookup var fetched],
             Set.member pointer bound
           ]

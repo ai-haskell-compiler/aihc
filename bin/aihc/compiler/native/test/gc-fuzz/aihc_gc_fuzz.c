@@ -320,6 +320,7 @@ static void initialize_statics(void) {
   for (int index = 0; index < STATIC_THUNKS; ++index) {
     static_thunk_info[index].object_kind = AIHC_OBJECT_THUNK;
     static_thunk_info[index].needs_eval = AIHC_NEEDS_EVAL_ENTER;
+    static_thunk_info[index].constructor_index = AIHC_INFO_NOT_VALUE_INDEX;
     static_thunk_info[index].frame_kind = AIHC_FRAME_NONE;
     static_thunk_info[index].identity = 0;
     static_thunks[index].header =
@@ -1587,6 +1588,9 @@ static void command_new(char **tokens, size_t count) {
   info->object_kind = kind;
   info->needs_eval =
       kind == AIHC_OBJECT_THUNK ? AIHC_NEEDS_EVAL_ENTER : AIHC_NEEDS_EVAL_NONE;
+  if (info->needs_eval != AIHC_NEEDS_EVAL_NONE) {
+    info->constructor_index = AIHC_INFO_NOT_VALUE_INDEX;
+  }
   info->srt = srt_of(parse_signed(tokens[4]));
   /* A partial constructor carries its applied count in field zero and shares
      one info table with the saturated form the count is measured against. */

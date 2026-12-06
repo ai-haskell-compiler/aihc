@@ -257,6 +257,7 @@ library
     Aihc.Grin.Allocation
     Aihc.Grin.Anf
     Aihc.Grin.ArrayLoops
+    Aihc.Grin.Bundle
     Aihc.Grin.Cps
     Aihc.Grin.Dce
     Aihc.Grin.Gc

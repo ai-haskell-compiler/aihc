@@ -147,6 +147,12 @@ data NativeBackend statement register error = NativeBackend
     nbQuadSymbol :: Text -> statement,
     nbQuadSymbolAddend :: Text -> Int64 -> statement,
     nbAsCode :: statement -> Maybe SlotEffect,
+    -- | The name of a label statement.
+    nbLabelName :: statement -> Maybe Name,
+    -- | The labels a branch statement can go to, and whether the next
+    -- statement can follow it. Without this function, the reload pass
+    -- forgets all that it knows at each label.
+    nbBranchTargets :: Maybe (statement -> Maybe ([Name], Bool)),
     -- | Join adjacent statements during emission.
     nbCombine :: statement -> statement -> Maybe statement,
     nbRenderTraps :: [(Text, Int)] -> [statement],
@@ -169,6 +175,8 @@ data NativeBackend statement register error = NativeBackend
     nbBlockFrameBase :: Int,
     nbBlockFrameEnter :: Int -> [statement],
     nbBlockFrameLeave :: Int -> [statement],
+    -- | How far the stack pointer goes down for a block frame of a size.
+    nbBlockFrameDrop :: Int -> Int,
     nbSaveReg :: register -> Int -> statement,
     nbReturn :: Ctx register -> [statement],
     nbLoadSlot :: register -> Int -> statement,
@@ -300,7 +308,10 @@ data Ctx register = Ctx
     ctxFusions :: !(Map Var Fusion),
     -- | The code values that the terminator of the current block knows are
     -- not null. See 'nonNullCode'.
-    ctxNonNullCode :: !(Set Var)
+    ctxNonNullCode :: !(Set Var),
+    -- | The bytes to add to the offset of a spill slot. A block frame moves
+    -- the stack pointer down below the slots in the red zone.
+    ctxSlotBias :: !Int
   }
 
 -- | How instruction selection joins the instruction that defines a value
@@ -611,7 +622,7 @@ compileFunctionTo backend output signatures index input state =
   case runStateT selection state of
     Left err -> pure (Left err)
     Right (chunks, next) -> do
-      mapM_ output (releaseStatements backend IntMap.empty Nothing (concat chunks))
+      mapM_ output (releaseStatements backend (concat chunks))
       pure (Right next)
   where
     forwarded = forwardCopies (lowerWideDivision (isJust (nbQuotRemWide backend)) input)
@@ -639,10 +650,14 @@ compileFunctionTo backend output signatures index input state =
         let (instructions, fused) = fuseCompare backend ctx (blockInstructions block) (blockTerminator block)
             framed = hasBlockFrame ctx (blockLabel block)
             lastNumber = first + length instructions - 1
-            tailCtx = jumpArgumentInPlace ctx (blockInstructions block) instructions (blockTerminator block)
-            terminatorCtx = tailCtx {ctxNonNullCode = Map.findWithDefault Set.empty (blockLabel block) nonNull}
+            -- The instructions of a block frame see the slots in the red
+            -- zone above the frame.
+            bias = if framed then nbBlockFrameDrop backend (layoutSize (ctxLayout ctx)) else 0
+            blockCtx = ctx {ctxSlotBias = bias}
+            tailCtx = jumpArgumentInPlace blockCtx (blockInstructions block) instructions (blockTerminator block)
+            terminatorCtx = tailCtx {ctxNonNullCode = Map.findWithDefault Set.empty (blockLabel block) nonNull, ctxSlotBias = 0}
         selected <- forM (zip [first ..] instructions) $ \(number, instruction) ->
-          let instructionCtx = if number == lastNumber then tailCtx else ctx
+          let instructionCtx = if number == lastNumber then tailCtx else blockCtx
            in coldCallSaves backend instructionCtx number <$> compileInstruction backend instructionCtx instruction
         terminator <- compileTerminator backend terminatorCtx (blockLabel <$> next) fused (blockTerminator block)
         pure $
@@ -658,12 +673,17 @@ compileFunctionTo backend output signatures index input state =
 -- | The statements that go to the output. A statement that only repeats a
 -- value that its register already holds goes away. A statement that the
 -- backend can combine with the statement before it becomes part of it.
-releaseStatements :: NativeBackend statement register error -> IntMap.IntMap Source -> Maybe statement -> [statement] -> [statement]
-releaseStatements backend = go
+releaseStatements :: NativeBackend statement register error -> [statement] -> [statement]
+releaseStatements backend statements = go IntMap.empty Nothing statements
   where
+    known = maybe Map.empty (\targets -> labelSlots backend targets statements) (nbBranchTargets backend)
+    -- A label keeps what is true on each path to it.
+    effect held statement = case nbLabelName backend statement of
+      Just name | Just state <- Map.lookup name known -> (True, state)
+      _ -> slotStep held (nbAsCode backend statement)
     go _ pending [] = maybe [] pure pending
     go held pending (statement : rest) =
-      let (keep, next) = slotStep held (nbAsCode backend statement)
+      let (keep, next) = effect held statement
        in next `seq`
             if not keep
               then go next pending rest
@@ -672,6 +692,47 @@ releaseStatements backend = go
                 Just previous -> case nbCombine backend previous statement of
                   Just combined -> go next (Just combined) rest
                   Nothing -> previous : go next (Just statement) rest
+
+-- | What the reload pass knows at each local label of one function: what
+-- is true on every path to the label. A path is the fall-through from the
+-- statement before the label, or a branch to it. The walk starts with
+-- nothing known for a label that only later branches go to, and repeats
+-- until the result does not change. A label that the walk does not settle
+-- on, and a label with no known path, gets nothing.
+labelSlots :: NativeBackend statement register error -> (statement -> Maybe ([Name], Bool)) -> [statement] -> Map Name (IntMap.IntMap Source)
+labelSlots backend targets statements = settle (8 :: Int) Map.empty
+  where
+    local = Set.fromList [name | statement <- statements, Just name@LocalName {} <- [nbLabelName backend statement]]
+    settle budget incoming
+      | budget <= 0 = Map.empty
+      | otherwise =
+          let (states, incoming') = walk incoming
+           in if incoming' == incoming then states else settle (budget - 1) incoming'
+    -- One walk: the state at each label from the branches of the last walk,
+    -- and the branches of this walk.
+    walk incoming = loop (Just IntMap.empty) Map.empty Map.empty statements
+      where
+        loop _ states branches [] = (states, branches)
+        loop current states branches (statement : rest) =
+          case nbLabelName backend statement of
+            Just name
+              | Set.member name local ->
+                  let state = case (current, Map.lookup name incoming) of
+                        (Just here, Just there) -> meet here there
+                        (Just here, Nothing) -> here
+                        (Nothing, Just there) -> there
+                        (Nothing, Nothing) -> IntMap.empty
+                   in loop (Just state) (Map.insert name state states) branches rest
+            _ -> case current of
+              Nothing -> loop Nothing states branches rest
+              Just held ->
+                let (_, next) = slotStep held (nbAsCode backend statement)
+                 in case targets statement of
+                      Just (names, continues) ->
+                        let branches' = foldr (\name -> Map.insertWith meet name held) branches [name | name <- names, Set.member name local]
+                         in loop (if continues then Just next else Nothing) states branches' rest
+                      Nothing -> loop (Just next) states branches rest
+    meet = IntMap.mergeWithKey (\_ left right -> if left == right then Just left else Nothing) (const IntMap.empty) (const IntMap.empty)
 
 -- | Put the result of the last instruction of a block in the register of
 -- the block parameter that a jump gives it to, when nothing else reads the
@@ -841,17 +902,68 @@ dropUnreadStackAllocations readers function
         }
 
 -- | Put the blocks in the order of emission: the entry block, then the
--- other blocks that are not cold, then the cold blocks. Each group keeps the
--- source order. Thus the hot path is dense in the instruction cache, and a
+-- other blocks that are not cold, then the cold blocks. The cold blocks keep
+-- the source order. Thus the hot path is dense in the instruction cache, and a
 -- branch to a cold block jumps forward, out of the hot path.
 --
 -- Only the emission order changes. The allocation sees the source order,
 -- because an interval that reaches a cold block at the end of the function
 -- would keep its register through all of the hot code.
 layoutBlocks :: [(Block, a)] -> [(Block, a)]
-layoutBlocks blocks = case blocks of
-  entry : rest -> entry : filter (not . blockCold . fst) rest <> filter (blockCold . fst) rest
+layoutBlocks blocks = case indexed of
+  entry : rest -> map snd (chain Set.empty (entry : filter (not . cold) rest) <> filter cold rest)
   [] -> []
+  where
+    -- Each block has its position as its identity, so that two blocks with
+    -- the same label both go to the output, and the object reports the
+    -- duplicate label.
+    indexed = zip [0 :: Int ..] blocks
+    cold = blockCold . fst . snd
+    byLabel = Map.fromListWith (\_ first -> first) [(blockLabel block, item) | item@(_, (block, _)) <- indexed]
+    -- Put the hot blocks in chains. After a block, put the hot successor
+    -- that its terminator goes to without a branch, if it has no place yet.
+    -- Thus a jump to that successor becomes a fall-through. When the chain
+    -- stops, it continues with the first hot block in the source order that
+    -- has no place.
+    chain placed pending = case dropWhile ((`Set.member` placed) . fst) pending of
+      [] -> []
+      first : others -> follow placed first others
+    follow placed item@(position, (block, _)) pending =
+      let placed' = Set.insert position placed
+          successor = nextInChain placed' block
+          -- A jump to a loop header puts the body of the loop first. The
+          -- body then falls through to the header at its end, and the
+          -- header branches back to the body. Thus each iteration takes one
+          -- branch, and only the entry to the loop takes a jump.
+          rotated = case (blockTerminator block, successor) of
+            (Jump _, Just header) -> loopBody placed' header
+            _ -> Nothing
+       in item : maybe (chain placed' pending) (\next -> follow placed' next pending) (rotated <|> successor)
+    nextInChain placed block =
+      List.find
+        (\next@(position, _) -> not (cold next) && Set.notMember position placed)
+        [next | target <- chainTargets block, Just next <- [Map.lookup (targetLabel target) byLabel]]
+    chainTargets block = case blockTerminator block of
+      Jump target -> [target]
+      Branch _ whenTrue whenFalse -> [whenFalse, whenTrue]
+      Switch _ _ _ (Just fallback) -> [fallback]
+      _ -> []
+    -- The successor of a header whose chain comes back to the header with a
+    -- jump.
+    loopBody placed (headerPosition, (header, _)) = case blockTerminator header of
+      Branch _ whenTrue whenFalse ->
+        List.find
+          (\body@(position, (block, _)) -> not (cold body) && Set.notMember position inside && returns (Set.insert position inside) block (64 :: Int))
+          [body | target <- [whenFalse, whenTrue], Just body <- [Map.lookup (targetLabel target) byLabel]]
+      _ -> Nothing
+      where
+        inside = Set.insert headerPosition placed
+        returns seen block budget
+          | budget <= 0 = False
+          | Jump target <- blockTerminator block, targetLabel target == blockLabel header = True
+          | otherwise = case nextInChain seen block of
+              Just (position, (next, _)) -> returns (Set.insert position seen) next (budget - 1)
+              Nothing -> False
 
 prepareFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> MonoidMap Var (Sum Int) -> Function -> NativeM error (Ctx register, [statement])
 prepareFunction backend signatures index functionReads function = do
@@ -879,7 +991,8 @@ prepareFunction backend signatures index functionReads function = do
             ctxReads = functionReads,
             ctxRotations = Map.empty,
             ctxFusions = Map.empty,
-            ctxNonNullCode = Set.empty
+            ctxNonNullCode = Set.empty,
+            ctxSlotBias = 0
           }
   prologue <- functionPrologue backend ctx
   pure
@@ -956,9 +1069,14 @@ functionLayout backend signatures function = do
       saved = zip savedRegisters [slotsEnd, slotsEnd + 8 ..]
       allocations = [(var, size, alignmentInBytes wordBytes alignment) | block <- take 1 blocks, Instruction [var] (StackAlloc size alignment) <- blockInstructions block]
       tailCallFrame = nbTailCallFrame backend signatures function
+      -- The spill slots of a function with block frames are in the red
+      -- zone. Each block frame goes below them. Each block frame computes
+      -- the address of a stack allocation again, but only into a register,
+      -- so a function with stack allocations keeps one frame.
+      slotsInRedZone = not (Map.null slots) && 8 * slotCount <= nbRedZone backend && null allocations
       blockFrames
         | convention == AihcConvention,
-          Map.null slots,
+          Map.null slots || slotsInRedZone,
           null incomingHomes,
           not (null calls),
           not tailCallFrame =
@@ -971,14 +1089,19 @@ functionLayout backend signatures function = do
   let end = case Map.elems allocs of
         [] -> allocsStart
         placed -> maximum [offset + allocated | (offset, allocated) <- placed]
-      size = ((end + 15) `div` 16) * 16
+      redZoneSlotBytes = if isJust blockFrames then 8 * slotCount else 0
+      -- A block frame also goes below the slots in the red zone.
+      grow candidate
+        | redZoneSlotBytes == 0 || nbBlockFrameDrop backend candidate >= end + redZoneSlotBytes = candidate
+        | otherwise = grow (candidate + 16)
+      size = grow (((end + 15) `div` 16) * 16)
   case nbMaxFrameBytes backend of
     Just limit | size > limit -> unsupported backend ("function " <> unSymbol (functionName function) <> " needs a frame larger than 32000 bytes")
     _ -> pure ()
   let layout =
         Layout
           { layoutRegisters = allocationRegisters allocation,
-            layoutSlots = slots,
+            layoutSlots = if isJust blockFrames then Map.map (subtract redZoneSlotBytes) slots else slots,
             layoutSaved = saved,
             layoutColdSaves = coldSaves,
             layoutAllocs = allocs,
@@ -1050,7 +1173,7 @@ shareSlots function spilled
         (var, (start, end)) : rest ->
           let (expired, still) = List.partition (\(activeEnd, _) -> activeEnd < start) active
               free' = map snd expired <> free
-              preferred = [slot | partner <- Map.findWithDefault [] var partners, Just slot <- [Map.lookup partner assigned], slot `elem` free']
+              preferred = [partnerSlot | partner <- Map.findWithDefault [] var partners, Just partnerSlot <- [Map.lookup partner assigned], partnerSlot `elem` free']
               (slot, free'', next') = case preferred <> free' of
                 chosen : _ -> (chosen, List.delete chosen free', next)
                 [] -> (next, free', next + 1)
@@ -1172,7 +1295,7 @@ home ctx var =
     Just register -> LocRegister register
     Nothing ->
       case Map.lookup var (layoutSlots (ctxLayout ctx)) of
-        Just offset -> LocSlot offset
+        Just offset -> LocSlot (offset + ctxSlotBias ctx)
         Nothing -> error ("Aihc.Native.Lir: unknown value " <> T.unpack (unVar var))
 
 operandSource :: Ctx register -> Type -> Operand -> MoveSource register

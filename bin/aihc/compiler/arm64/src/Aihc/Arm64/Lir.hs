@@ -241,6 +241,8 @@ arm64Backend =
       nbQuadSymbol = arm64QuadSymbol,
       nbQuadSymbolAddend = arm64QuadSymbolAddend,
       nbAsCode = arm64AsCode,
+      nbLabelName = \statement -> case statement of Arm64Label name -> Just name; _ -> Nothing,
+      nbBranchTargets = Nothing,
       nbCombine = combineStatements,
       nbRenderTraps = renderTraps,
       -- A conditional branch reaches 1 MB. A whole-program object is
@@ -254,6 +256,7 @@ arm64Backend =
       nbBlockFrameBase = 16,
       nbBlockFrameEnter = blockFrameEnter,
       nbBlockFrameLeave = blockFrameLeave,
+      nbBlockFrameDrop = id,
       nbSaveReg = storeSlot,
       nbReturn = \ctx -> adjustStack ArmAdd (ctxIncomingOverflow ctx) <> [arm64Instruction ArmRet],
       nbLoadSlot = loadSlot,

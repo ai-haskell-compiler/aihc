@@ -181,16 +181,20 @@ struct AihcInfo {
   /* Continuation closures have their parent in field zero. This kind is
      backend-independent so the runtime can unwind them uniformly. */
   AihcFrameKind frame_kind;
-  AihcObjectKind object_kind;
   /* Nonzero for an object that is not a value: AIHC_NEEDS_EVAL_FOLLOW for
      an indirection, and AIHC_NEEDS_EVAL_ENTER for a thunk or a blackhole.
      AIHC_NEEDS_EVAL_NONE for every other kind. The inline evaluation check
      of compiled code reads only this byte. A thunk under evaluation keeps
      its thunk table, and an update changes the header to the indirection
-     table. Thus the table always gives the correct value. */
+     table. Thus the table always gives the correct value. Compiled code
+     reads this byte through the header word without a mask. Only a thunk
+     header carries the two low bits, and then the load reads object_kind
+     or a byte of constructor_index, which are not zero in such a table. */
   uint8_t needs_eval;
-  /* The index of a constructor in its data declaration, and zero for every
-     other kind. A case with many alternatives selects its alternative from
+  AihcObjectKind object_kind;
+  /* The index of a constructor in its data declaration.
+     AIHC_INFO_NOT_VALUE_INDEX for a table whose needs_eval is not zero, and
+     zero for every other kind. A case with many alternatives selects its alternative from
      this field. The field uses padding, so the table is 40 bytes on a
      64-bit target and 24 bytes on wasm32. */
   uint16_t constructor_index;
@@ -694,6 +698,9 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
 #define AIHC_HEADER_CLAIMING UINT64_C(2)
 #define AIHC_FRAME_PROCESSED UINT64_C(2)
 #define AIHC_HEADER_TAG_MASK UINT64_C(3)
+/* The constructor_index of a table whose needs_eval is not zero. See
+   AihcInfo.needs_eval. */
+#define AIHC_INFO_NOT_VALUE_INDEX UINT16_C(0xffff)
 
 static inline const AihcInfo *aihc_value_info_table(const AihcValue *value) {
   return (const AihcInfo *)(uintptr_t)(value->header & ~AIHC_HEADER_TAG_MASK);

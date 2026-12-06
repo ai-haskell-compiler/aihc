@@ -1027,9 +1027,9 @@ export data @aihc_indirection_info align 8 = {
   i16 1,                             ; field_count
   i8 0,                              ; remaining_arity
   i8 @AIHC_FRAME_NONE,               ; frame_kind
-  i8 @AIHC_OBJECT_INDIRECTION,       ; object_kind
   i8 @AIHC_NEEDS_EVAL_FOLLOW,        ; needs_eval
-  i16 0                              ; constructor_index
+  i8 @AIHC_OBJECT_INDIRECTION,       ; object_kind
+  i16 @AIHC_INFO_NOT_VALUE_INDEX    ; constructor_index
 }
 
 ; The forward frame at the start of each chunk after the first one of a
@@ -1047,8 +1047,8 @@ export data @aihc_lir_chunk_forward_info align 8 = {
   i16 1,                             ; field_count
   i8 0,                              ; remaining_arity
   i8 @AIHC_FRAME_FORWARD,            ; frame_kind
-  i8 @AIHC_OBJECT_CLOSURE,           ; object_kind
   i8 @AIHC_NEEDS_EVAL_NONE,          ; needs_eval
+  i8 @AIHC_OBJECT_CLOSURE,           ; object_kind
   i16 0                              ; constructor_index
 }
 
@@ -1066,8 +1066,8 @@ export data @aihc_lir_cps_update_info align 8 = {
   i16 2,                                  ; field_count
   i8 1,                                   ; remaining_arity
   i8 @AIHC_FRAME_UPDATE,                  ; frame_kind
-  i8 @AIHC_OBJECT_CLOSURE,                ; object_kind
   i8 @AIHC_NEEDS_EVAL_NONE,               ; needs_eval
+  i8 @AIHC_OBJECT_CLOSURE,                ; object_kind
   i16 0                                   ; constructor_index
 }
 
@@ -1095,8 +1095,8 @@ export data @aihc_lir_restore_mask_info align 8 = {
   i16 2,                                  ; field_count
   i8 1,                                   ; remaining_arity
   i8 @AIHC_FRAME_RESTORE_MASK,            ; frame_kind
-  i8 @AIHC_OBJECT_CLOSURE,                ; object_kind
   i8 @AIHC_NEEDS_EVAL_NONE,               ; needs_eval
+  i8 @AIHC_OBJECT_CLOSURE,                ; object_kind
   i16 0                                   ; constructor_index
 }
 
@@ -1125,7 +1125,7 @@ export data @aihc_lir_ap_stack_info align 8 = {
   i16 5,                                  ; field_count
   i8 0,                                   ; remaining_arity
   i8 @AIHC_FRAME_NONE,                    ; frame_kind
-  i8 @AIHC_OBJECT_THUNK,                  ; object_kind
   i8 @AIHC_NEEDS_EVAL_ENTER,              ; needs_eval
-  i16 0                                   ; constructor_index
+  i8 @AIHC_OBJECT_THUNK,                  ; object_kind
+  i16 @AIHC_INFO_NOT_VALUE_INDEX    ; constructor_index
 }
