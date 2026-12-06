@@ -1,6 +1,9 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE TupleSections #-}
+-- The callers specialise 'walk' to their monad. They can do this only when
+-- this module exposes the unfolding of each instance.
+{-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 
 -- | A hand-written walk over the syntax tree of "Aihc.Tc.Syntax". The
 -- walk visits the type checker information through the hooks

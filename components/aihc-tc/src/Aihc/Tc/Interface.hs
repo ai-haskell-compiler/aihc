@@ -35,6 +35,7 @@ module Aihc.Tc.Interface
     globalNameOrigin,
     factEnvTerm,
     factEnvTyCon,
+    factEnvTypeFamily,
     factEnvDataType,
     factEnvClass,
     factEnvPatSyn,
@@ -54,6 +55,7 @@ import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text (Text)
 import GHC.Generics (Generic)
 
@@ -289,21 +291,40 @@ data FactEnv = FactEnv
   { factEnvModules :: !(Map.Map ModuleOrigin TcInterface),
     factEnvExtra :: !TcInterface,
     -- | A number above each unique in the facts.
-    factEnvUniqueBound :: !Int
+    factEnvUniqueBound :: !Int,
+    -- | The key of each type family in the facts. Most type constructors
+    -- are not type families, and the solver asks for each one whether it
+    -- is. A key that is not in this set is not a type family, and the
+    -- question needs no lookup in the interfaces. The field is lazy: an
+    -- environment that the solver does not use does not compute it.
+    factEnvFamilies :: Set.Set GlobalName
   }
   deriving (Show)
 
+-- | An environment of the given facts.
+mkFactEnv :: Map.Map ModuleOrigin TcInterface -> TcInterface -> Int -> FactEnv
+mkFactEnv modules extra bound =
+  FactEnv
+    { factEnvModules = modules,
+      factEnvExtra = extra,
+      factEnvUniqueBound = bound,
+      factEnvFamilies = Set.unions (map families (extra : Map.elems modules))
+    }
+  where
+    families interface =
+      Map.keysSet (Map.filter ((== TypeFamilyTyCon) . tciFlavor) (tcInterfaceTyConMap interface))
+
 emptyFactEnv :: FactEnv
-emptyFactEnv = FactEnv Map.empty emptyTcInterface 0
+emptyFactEnv = mkFactEnv Map.empty emptyTcInterface 0
 
 -- | The facts of one merged interface. Each lookup reads that interface.
 factEnvFromInterface :: TcInterface -> FactEnv
-factEnvFromInterface interface = FactEnv Map.empty interface (tcInterfaceUniqueBound interface)
+factEnvFromInterface interface = mkFactEnv Map.empty interface (tcInterfaceUniqueBound interface)
 
 -- | The facts of the given modules, and the extra facts.
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
 factEnvFromModules modules extra =
-  FactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
+  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
 
 -- | All facts as one interface. This is a merge of each module, so use it
 -- only where a consumer needs one interface.
@@ -335,6 +356,15 @@ factEnvTerm key = lookupFact tcInterfaceTermMap (entityOrigin key) key
 
 factEnvTyCon :: GlobalName -> FactEnv -> Maybe TyConInfo
 factEnvTyCon key = lookupFact tcInterfaceTyConMap (Just (globalNameOrigin key)) key
+
+-- | The type constructor with the given key, when a fact declares the key
+-- as a type family. Then the result is the result of 'factEnvTyCon'. For
+-- each other key, the result is 'Nothing', and the interfaces get no
+-- lookup.
+factEnvTypeFamily :: GlobalName -> FactEnv -> Maybe TyConInfo
+factEnvTypeFamily key env
+  | Set.member key (factEnvFamilies env) = factEnvTyCon key env
+  | otherwise = Nothing
 
 factEnvDataType :: GlobalName -> FactEnv -> Maybe DataTypeInfo
 factEnvDataType key = lookupFact tcInterfaceDataTypeMap (Just (globalNameOrigin key)) key

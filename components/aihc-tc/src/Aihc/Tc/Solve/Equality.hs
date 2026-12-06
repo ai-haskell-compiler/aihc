@@ -31,20 +31,36 @@ solveGivenEquality givens ct = case ctPred ct of
     left' <- zonkType left
     right' <- zonkType right
     predicates <- mapM zonkPred givens
-    asWritten <- proveGivenEquality predicates left' right'
     -- A given can name a family application that the wanted has reduced:
     -- the given @AllB c b ~ GAll 0 c (GAllRepB b)@ against the wanted
     -- @AllB c b ~ GAll 0 c (TagSelf0' ...)@. Compare both in the reduced
     -- form. Each proof still names its given as written, and the System FC
     -- lint compares the types up to the same reductions.
-    result <- case asWritten of
-      Just proof -> pure (Just (proof, left', right'))
-      Nothing -> do
-        equalities <- allGivenEqualities predicates
-        reduced <- traverse (\(givenLeft, givenRight, proof) -> (,,proof) <$> reduceTypeFamilies givenLeft <*> reduceTypeFamilies givenRight) equalities
-        reducedLeft <- reduceTypeFamilies left'
-        reducedRight <- reduceTypeFamilies right'
-        fmap (,reducedLeft,reducedRight) <$> proveFromEqualities reduced reducedLeft reducedRight
+    --
+    -- With no given, only reflexivity proves the wanted. This is the
+    -- frequent case, and the given equalities need no computation then.
+    result <-
+      if null predicates
+        then
+          if sameType left' right'
+            then pure (Just (Refl (reflexiveWitness left' right'), left', right'))
+            else do
+              reducedLeft <- reduceTypeFamilies left'
+              reducedRight <- reduceTypeFamilies right'
+              pure $
+                if sameType reducedLeft reducedRight
+                  then Just (Refl (reflexiveWitness reducedLeft reducedRight), reducedLeft, reducedRight)
+                  else Nothing
+        else do
+          asWritten <- proveGivenEquality predicates left' right'
+          case asWritten of
+            Just proof -> pure (Just (proof, left', right'))
+            Nothing -> do
+              equalities <- allGivenEqualities predicates
+              reduced <- traverse (\(givenLeft, givenRight, proof) -> (,,proof) <$> reduceTypeFamilies givenLeft <*> reduceTypeFamilies givenRight) equalities
+              reducedLeft <- reduceTypeFamilies left'
+              reducedRight <- reduceTypeFamilies right'
+              fmap (,reducedLeft,reducedRight) <$> proveFromEqualities reduced reducedLeft reducedRight
     case result of
       Just (proof, provedLeft, provedRight) -> do
         alignProvedKinds left' right'
@@ -138,9 +154,37 @@ solveEqualityInScope ct = do
   -- e -> r@, and the functional dependency of @HasDict@ fixes @c@ later.
   if any isUnknownConstraint branchGivens
     then pure (EqStuck ct)
-    else do
-      proved <- solveGivenEquality givens ct
-      if proved then pure EqSolved else solveRewrittenByGivens givens ct
+    else
+      if null givens
+        then solveWithNoGivens ct
+        else do
+          proved <- solveGivenEquality givens ct
+          if proved then pure EqSolved else solveRewrittenByGivens givens ct
+
+-- | Solve a wanted equality in a scope with no given. The result is the
+-- result of 'solveGivenEquality' and then 'solveWithoutGivens', but each
+-- side is reduced only one time.
+solveWithNoGivens :: Ct -> TcM EqResult
+solveWithNoGivens ct = case ctPred ct of
+  EqPred left right -> do
+    left' <- zonkType left
+    right' <- zonkType right
+    if sameType left' right'
+      then reflexive left' right' left' right'
+      else do
+        reducedLeft <- reduceTypeFamilies left'
+        reducedRight <- reduceTypeFamilies right'
+        if sameType reducedLeft reducedRight
+          then reflexive left' right' reducedLeft reducedRight
+          else solveEq (ct {ctPred = EqPred reducedLeft reducedRight}) reducedLeft reducedRight
+  _ -> pure (EqStuck ct)
+  where
+    -- The same steps as a proof in 'solveGivenEquality'.
+    reflexive left right provedLeft provedRight = do
+      alignProvedKinds left right
+      alignProvedKinds provedLeft provedRight
+      bindEvidence (ctEvVar ct) (EvCoercion (Refl (reflexiveWitness provedLeft provedRight)))
+      pure EqSolved
 
 -- | A wanted that still holds a meta variable cannot be proved from the
 -- givens as it stands: with the given @texp ~ TExp a@, the wanted
