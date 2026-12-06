@@ -41,6 +41,7 @@
       "type": "required_status_checks",
       "parameters": {
         "contexts": [
+          "nix-checks",
           "Build components with GHC 9.8.4",
           "Build components with GHC 9.10.3",
           "Build components with GHC 9.12.4",

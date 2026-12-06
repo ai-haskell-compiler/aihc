@@ -22,7 +22,10 @@ permissions:
   contents: read
 
 jobs:
-  flake-check:
+  # The format checks, the lint checks, the checks of the generated files,
+  # and the test suites of the flake. The ruleset of main requires this name.
+  nix-checks:
+    name: nix-checks
     if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
