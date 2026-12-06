@@ -493,7 +493,7 @@ runtime statistics of a program. When the program exits normally, the runtime
 writes one JSON object to that file:
 
 ```json
-{"schema": 5, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0}
+{"schema": 5, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0}
 ```
 
 A normal exit is a return from `main` or an `exitWith` call. A runtime failure
@@ -541,6 +541,12 @@ writes no file. An empty value counts as an unset variable.
   `gc_time_ns` by the oldest generation that each collection copied. The
   mark and sweep slices of a gen2 cycle go to the time of the collection
   that runs them.
+- `gc_mark_time_ns` and `gc_sweep_time_ns` are the time of the gen2 mark
+  slices and of the gen2 sweep slices. The mark time includes the end of
+  each gen2 cycle. A slice runs in a collection, so its time is also in
+  the kind time of that collection. Most gen2 cycles run as slices in gen1
+  collections, so `gc_gen1_time_ns` minus these two times is the cost of
+  the copy into gen1.
 - `gc_marked_bytes` adds the gen2 bytes that each finished gen2 cycle
   marked. The marked bytes include the objects that went into gen2 while
   the cycle marked, because these objects are live by construction.

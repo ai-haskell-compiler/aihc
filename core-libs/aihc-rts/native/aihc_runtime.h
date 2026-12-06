@@ -410,6 +410,10 @@ struct AihcCapability {
      copied generation is g. */
   uint64_t gc_copied_bytes[3];
   uint64_t gc_kind_time_ns[3];
+  /* The time of the gen2 mark slices and of the gen2 sweep slices. The
+     time of a slice is also in the kind time of its collection. */
+  uint64_t gc_mark_time_ns;
+  uint64_t gc_sweep_time_ns;
   /* The inbox: the threads that other capabilities push or wake into this
      capability. inbox_lock guards the inbox, and the worker moves it into
      the run queue at each schedule. Without workers, the lock is NULL and

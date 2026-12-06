@@ -928,6 +928,7 @@ static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
    slice, so the sweep is paced by collections and no pause depends on the
    size of gen2. */
 static void aihc_sweep_slice(AihcCapability *capability) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
   unsigned budget = AIHC_SWEEP_SLICE;
   unsigned idle = 0;
   aihc_gen2_lock_acquire();
@@ -945,6 +946,7 @@ static void aihc_sweep_slice(AihcCapability *capability) {
     --budget;
   }
   aihc_gen2_lock_release();
+  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
 }
 
 /* The segment the allocator fills next for a size class. */
@@ -4248,7 +4250,7 @@ static void aihc_cycle_finish(AihcCapability *capability) {
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
    nothing is left: the mark stack, the static reference tables, and the
    deferred frames of every stack. */
-static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
+static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
   uint64_t done = 0;
   while (done < budget) {
     if (aihc_srt_worklist.count != 0) {
@@ -4299,6 +4301,13 @@ static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
     aihc_cycle_finish(capability);
     return;
   }
+}
+
+/* Do a mark slice, and add its time to the statistics of the capability. */
+static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  aihc_mark_slice_work(capability, budget);
+  capability->gc_mark_time_ns += aihc_host_monotonic_ns() - started_ns;
 }
 
 /* The budget of the slice at the end of a collection: the work the

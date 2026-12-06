@@ -663,6 +663,8 @@ void aihc_runtime_statistics_report(void) {
   uint64_t pushes = 0;
   uint64_t copied[3] = {0, 0, 0};
   uint64_t kind_time[3] = {0, 0, 0};
+  uint64_t mark_time = 0;
+  uint64_t sweep_time = 0;
   for (uint64_t index = 0; index < capability->machine->capability_count;
        ++index) {
     AihcCapability *each = capability->machine->capabilities[index];
@@ -674,12 +676,13 @@ void aihc_runtime_statistics_report(void) {
       copied[generation] += each->gc_copied_bytes[generation];
       kind_time[generation] += each->gc_kind_time_ns[generation];
     }
+    mark_time += each->gc_mark_time_ns;
+    sweep_time += each->gc_sweep_time_ns;
   }
-  /* The fixed text is 620 bytes and the twenty-five numbers take at most
-     500.
-     An allocation entry takes its name, which can double with escapes, and
-     at most 90 more bytes. */
-  size_t capacity = 1024;
+  /* The fixed text is less than 620 bytes and the twenty-seven numbers
+     take at most 540. An allocation entry takes its name, which can double
+     with escapes, and at most 90 more bytes. */
+  size_t capacity = 1536;
   uint64_t entry_count = 0;
   AihcAllocationEntry *entries = aihc_allocation_entries(&entry_count);
   for (uint64_t index = 0; index < entry_count; ++index) {
@@ -735,6 +738,10 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_decimal(cursor, kind_time[1]);
   cursor = aihc_append_text(cursor, ", \"gc_full_time_ns\": ");
   cursor = aihc_append_decimal(cursor, kind_time[2]);
+  cursor = aihc_append_text(cursor, ", \"gc_mark_time_ns\": ");
+  cursor = aihc_append_decimal(cursor, mark_time);
+  cursor = aihc_append_text(cursor, ", \"gc_sweep_time_ns\": ");
+  cursor = aihc_append_decimal(cursor, sweep_time);
   cursor = aihc_append_text(cursor, ", \"gc_marked_bytes\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->gc_marked_bytes);
   cursor = aihc_append_text(cursor, ", \"gc_swept_free_bytes\": ");
