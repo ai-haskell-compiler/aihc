@@ -2545,6 +2545,7 @@ partitionModules graph shared build sourceSlots = do
       (if temporary then storeRoot else takeDirectory outputRoot)
       [takeDirectory outputRoot | temporary]
       storeRoot
+      (readMVar (sharedStagingRoot shared))
       (moduleBuildPackageRoot build)
       (not temporary)
       (sharedFileDigests shared)

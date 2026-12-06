@@ -34,7 +34,7 @@ import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedMo
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
-import Control.Monad (foldM, forM_, void)
+import Control.Monad (foldM, forM, forM_, void)
 import Data.Aeson (FromJSON (..), withObject, (.!=), (.:), (.:?))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -132,6 +132,7 @@ tests =
                 testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                 testCase "links each framework of a package" (test_buildFrameworks coreStore),
                 testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
+                testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage primStore),
                 -- The --lto builds need core libraries built with the flag,
                 -- which the other stores do not hold.
                 withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
@@ -1984,6 +1985,43 @@ test_buildSafeCallHandover getStore = do
           assertEqual "safe-call-handover exit status" ExitSuccess status
           assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
+
+-- | A build compiles a store package in a staging directory, and the
+-- modules of a local package that import it read its optimizer interfaces
+-- there. The stamps of those modules must name the interfaces at their
+-- place in the store, where the install moves them at the end. Before, a
+-- stamp kept the path in the staging directory, and the next build
+-- compiled the modules again. The seeded store has no aihc-base at @-O1@,
+-- so the first build compiles aihc-base into the store.
+test_buildReusesAfterStorePackage :: IO SeedStore -> Assertion
+test_buildReusesAfterStorePackage getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/store-dependency-reuse"
+  withBuildPackageSandbox getStore "aihc-build-store-dependency-reuse" $ \_sandbox buildRoot options -> do
+    let reuseOptions = options {buildInput = fixtureRoot, buildOptimization = O1}
+    outputs <- build reuseOptions
+    stamps <- unitStampTimes buildRoot
+    assertBool "the build writes unit stamps" (not (null stamps))
+    void (build reuseOptions)
+    rebuilt <- unitStampTimes buildRoot
+    assertEqual "the second build reuses each unit" stamps rebuilt
+    forM_ outputs $ \executable -> do
+      (status, stdout, _) <- readProcessWithExitCode executable [] ""
+      assertEqual "exit status" ExitSuccess status
+      assertEqual "stdout" "42\n" stdout
+  where
+    unitStampTimes root = do
+      paths <- filter (".unit.cbor" `isSuffixOf`) <$> filesBelow root
+      forM (sort paths) $ \path -> (,) path <$> getModificationTime path
+    filesBelow directory = do
+      names <- listDirectory directory
+      concat
+        <$> forM
+          names
+          ( \name -> do
+              let path = directory </> name
+              isDirectory <- doesDirectoryExist path
+              if isDirectory then filesBelow path else pure [path]
+          )
 
 -- A package with @cxx-sources@ compiles them as C++ with its
 -- @cxx-options@, records in its manifest that its objects need the C++
