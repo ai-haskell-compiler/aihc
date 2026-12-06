@@ -49,17 +49,15 @@ See [perf.aihc.app](https://perf.aihc.app/) for the build times, the executable 
 **macOS on Apple silicon**
 
 ```bash
-mkdir aihc
-curl -L https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-apple-arm64.tar.gz | tar -xz -C aihc --strip-components=1
-sudo install aihc/aihc /usr/local/bin/aihc
+curl -L https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-apple-arm64.gz | gunzip > aihc
+sudo install aihc /usr/local/bin/aihc
 ```
 
 **Linux on AMD64**
 
 ```bash
-mkdir aihc
-curl -L https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-linux-amd64.tar.gz | tar -xz -C aihc --strip-components=1
-sudo install aihc/aihc /usr/local/bin/aihc
+curl -L https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-linux-amd64.gz | gunzip > aihc
+sudo install aihc /usr/local/bin/aihc
 ```
 
 **Fedora**
