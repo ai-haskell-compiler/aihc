@@ -116,7 +116,7 @@ import Aihc.Parser.Syntax
     peelTypeHead,
     recordFieldValue,
   )
-import Aihc.Resolve.Span (peelExportSpecSpan, spanStartNameSpan)
+import Aihc.Resolve.Span (peelExportSpecSpan, knownSourceSpan, spanStartNameSpan)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
