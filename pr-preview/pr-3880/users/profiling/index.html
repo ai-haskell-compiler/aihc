@@ -1446,7 +1446,7 @@ The <code>wasm32-wasip3</code> target refuses it.</p>
 <p>Run the program as usual:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>./count
 </code></pre></div>
-<p>When the program stops, it writes two files in the current directory:</p>
+<p>When the program stops, it writes the profile files in the current directory:</p>
 <table>
 <thead>
 <tr>
@@ -1462,6 +1462,10 @@ The <code>wasm32-wasip3</code> target refuses it.</p>
 <tr>
 <td><code>count.folded</code></td>
 <td>The same stacks as folded stacks, for a flame graph.</td>
+</tr>
+<tr>
+<td><code>count.instructions.folded</code></td>
+<td>On Apple silicon with a hardware counter, the same stacks with instruction weights.</td>
 </tr>
 </tbody>
 </table>
@@ -1492,11 +1496,6 @@ The <code>wasm32-wasip3</code> target refuses it.</p>
 <td><code>262144</code></td>
 <td>The bytes that a capability allocates between two allocation samples.</td>
 </tr>
-<tr>
-<td><code>AIHC_PROFILE_INSTRUCTIONS</code></td>
-<td><code>0</code></td>
-<td>Set this variable to <code>1</code> for retired instruction counts on Apple silicon.</td>
-</tr>
 </tbody>
 </table>
 <p>For example, this command writes the report to <code>/tmp/run.prof</code> and the folded stacks to <code>/tmp/run.folded</code>:</p>
@@ -1504,9 +1503,8 @@ The <code>wasm32-wasip3</code> target refuses it.</p>
 </code></pre></div>
 <p>A smaller interval gives more samples and a larger report.</p>
 <h2 id="measure-retired-instructions-on-apple-silicon">Measure retired instructions on Apple silicon<a class="headerlink" href="#measure-retired-instructions-on-apple-silicon" title="Permanent link">&para;</a></h2>
-<p>Use the same profiled executable for time, allocation, and instruction counts.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nv">AIHC_PROFILE_INSTRUCTIONS</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>./count
-</code></pre></div>
+<p>On Apple silicon, <code>--profile</code> also records retired instructions when macOS supplies a hardware counter.
+Run the program as usual.</p>
 <p>The <code>instructions</code> header gives the hardware count for all registered worker threads during the profile.
 It includes runtime work and sample collection on those threads.
 It excludes the sampler thread and the report writer.
@@ -1518,14 +1516,14 @@ The <code>%instructions</code> columns give the individual and inherited shares 
 The cost-centre table also includes centres with at least 1% of the instructions.</p>
 <p>The additional file <code>count.instructions.folded</code> gives the instruction count for each sampled stack.
 The original file <code>count.folded</code> continues to use ticks.
-If the host cannot supply thread instruction counts, the report shows <code>instruction counter unavailable</code>.
+If macOS cannot supply thread instruction counts on Apple silicon, the report shows <code>instruction counter unavailable</code>.
 Time and allocation remain available.</p>
 <h2 id="read-the-report">Read the report<a class="headerlink" href="#read-the-report" title="Permanent link">&para;</a></h2>
 <p>The report has three parts: a header, a table of the cost centres, and a tree of the cost-centre stacks.</p>
 <h3 id="header">Header<a class="headerlink" href="#header" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>total time  =         0.10 secs   (99 ticks @ 1000 us, 1 capabilities)
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>total alloc =       198883928 bytes  (a sample at each 262144 bytes)
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>dropped     = 112 samples
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>total time  =         0.10 secs   (99 ticks @ 1000 us, 1 capabilities)
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>total alloc =       198883928 bytes  (a sample at each 262144 bytes)
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>dropped     = 112 samples
 </code></pre></div>
 <ul>
 <li><code>total time</code> is the sum of the CPU time of all threads.
@@ -1538,25 +1536,25 @@ Time and allocation remain available.</p>
 <h3 id="table-of-cost-centres">Table of cost centres<a class="headerlink" href="#table-of-cost-centres" title="Permanent link">&para;</a></h3>
 <p>The table shows each cost centre with 1% or more of the time or the allocation.
 It adds the costs of each cost centre in all its stacks.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>COST CENTRE        MODULE     PACKAGE             %time %alloc
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>[collection]       &lt;runtime&gt;  &lt;built-in&gt;           38.4    0.0
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>compareList        Prelude    aihc-base-4.21.2.0   32.3    4.1
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>countWords_loop_2  Main       exe                  19.2   65.0
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>showsUnsignedInt   GHC.Show   aihc-base-4.21.2.0    2.0    8.1
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>COST CENTRE        MODULE     PACKAGE             %time %alloc
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>[collection]       &lt;runtime&gt;  &lt;built-in&gt;           38.4    0.0
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>compareList        Prelude    aihc-base-4.21.2.0   32.3    4.1
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>countWords_loop_2  Main       exe                  19.2   65.0
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>showsUnsignedInt   GHC.Show   aihc-base-4.21.2.0    2.0    8.1
 </code></pre></div>
 <p>The package <code>exe</code> is the main program.</p>
 <h3 id="tree-of-cost-centre-stacks">Tree of cost-centre stacks<a class="headerlink" href="#tree-of-cost-centre-stacks" title="Permanent link">&para;</a></h3>
 <p>The tree shows each cost-centre stack that has a sample.
 The indent of a line shows its depth: the callers of a cost centre are the lines above it with less indent.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>                                                                          individual     inherited
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>COST CENTRE          MODULE     PACKAGE      no.  ticks      bytes  %time %alloc  %time %alloc
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>MAIN                 MAIN       &lt;built-in&gt;     0      0          0    0.0    0.0  100.0  100.0
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a> [truncated]         &lt;runtime&gt;  &lt;built-in&gt;    12      0          0    0.0    0.0   81.8   78.4
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>  countWords_loop    Main       exe           13      1    5484512    1.0    2.8   81.8   78.4
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>   countWords_loop_2 Main       exe           24     17  101199448   17.2   50.9   49.5   56.2
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>    compareList      Prelude    aihc-base-4.  26     25    6163440   25.3    3.1   25.3    3.1
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>                                                                          individual     inherited
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>COST CENTRE          MODULE     PACKAGE      no.  ticks      bytes  %time %alloc  %time %alloc
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>MAIN                 MAIN       &lt;built-in&gt;     0      0          0    0.0    0.0  100.0  100.0
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a> [truncated]         &lt;runtime&gt;  &lt;built-in&gt;    12      0          0    0.0    0.0   81.8   78.4
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>  countWords_loop    Main       exe           13      1    5484512    1.0    2.8   81.8   78.4
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>   countWords_loop_2 Main       exe           24     17  101199448   17.2   50.9   49.5   56.2
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>    compareList      Prelude    aihc-base-4.  26     25    6163440   25.3    3.1   25.3    3.1
 </code></pre></div>
 <table>
 <thead>
@@ -1652,27 +1650,27 @@ The stack of a thunk starts at the place that forces it, not at the place that m
 <p>This report comes from a profiled AIHC compiler.
 The compiler was built with <code>aihc build exe:aihc -O1 --profile</code>.
 Then it compiled the <code>text</code> package and the <code>binary</code> package with 12 capabilities:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>aihc<span class="w"> </span>install<span class="w"> </span>text<span class="w"> </span>-O1<span class="w"> </span>--reinstall<span class="w"> </span>+RTS<span class="w"> </span>-N12<span class="w"> </span>-RTS
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>aihc<span class="w"> </span>install<span class="w"> </span>text<span class="w"> </span>-O1<span class="w"> </span>--reinstall<span class="w"> </span>+RTS<span class="w"> </span>-N12<span class="w"> </span>-RTS
 </code></pre></div>
 <p>The header and the table of cost centres:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>total time  =        34.70 secs   (34695 ticks @ 1000 us, 12 capabilities)
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>total alloc =     54154938648 bytes  (a sample at each 262144 bytes)
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>COST CENTRE               MODULE             PACKAGE             %time %alloc
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>
-<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>[collection]              &lt;runtime&gt;          &lt;built-in&gt;           15.3    0.0
-<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>$w$fOrdName$ccompare      Aihc.Fc.Name       aihc-0.3.4            8.6    0.0
-<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>$fOrdName$ccompare$p_p$p  Aihc.Fc.Name       aihc-0.3.4            1.9    0.0
-<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>transaction_closure_2     GHC.Conc.Sync      aihc-base-4.21.2.0    1.7    0.0
-<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>atomically_closure_5      GHC.Conc.Sync      aihc-base-4.21.2.0    1.5    0.0
-<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>balance$p_p_p_p$p         Data.Map.Internal  containers-0.7        1.1    4.5
-<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>balanceL$p_p_p_p$p        Data.Map.Internal  containers-0.7        0.9    2.7
-<a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>balanceL$p_p_p$p          Data.Set.Internal  containers-0.7        0.7    1.5
-<a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>balanceR$p_p_p$p          Data.Set.Internal  containers-0.7        0.7    1.9
-<a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a>map$p_p$p                 GHC.Internal.Base  aihc-base-4.21.2.0    0.7    2.9
-<a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a>zip$p_p$p                 Prelude            aihc-base-4.21.2.0    0.4    2.0
-<a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a>++$p_p$p                  GHC.Internal.Base  aihc-base-4.21.2.0    0.4    1.4
-<a id="__codelineno-8-18" name="__codelineno-8-18" href="#__codelineno-8-18"></a>simplifyExpr$p_p$p        Aihc.Fc.Simplify   aihc-0.3.4            0.2    1.1
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>total time  =        34.70 secs   (34695 ticks @ 1000 us, 12 capabilities)
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>total alloc =     54154938648 bytes  (a sample at each 262144 bytes)
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>COST CENTRE               MODULE             PACKAGE             %time %alloc
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>[collection]              &lt;runtime&gt;          &lt;built-in&gt;           15.3    0.0
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>$w$fOrdName$ccompare      Aihc.Fc.Name       aihc-0.3.4            8.6    0.0
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>$fOrdName$ccompare$p_p$p  Aihc.Fc.Name       aihc-0.3.4            1.9    0.0
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>transaction_closure_2     GHC.Conc.Sync      aihc-base-4.21.2.0    1.7    0.0
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a>atomically_closure_5      GHC.Conc.Sync      aihc-base-4.21.2.0    1.5    0.0
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a>balance$p_p_p_p$p         Data.Map.Internal  containers-0.7        1.1    4.5
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a>balanceL$p_p_p_p$p        Data.Map.Internal  containers-0.7        0.9    2.7
+<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a>balanceL$p_p_p$p          Data.Set.Internal  containers-0.7        0.7    1.5
+<a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a>balanceR$p_p_p$p          Data.Set.Internal  containers-0.7        0.7    1.9
+<a id="__codelineno-7-15" name="__codelineno-7-15" href="#__codelineno-7-15"></a>map$p_p$p                 GHC.Internal.Base  aihc-base-4.21.2.0    0.7    2.9
+<a id="__codelineno-7-16" name="__codelineno-7-16" href="#__codelineno-7-16"></a>zip$p_p$p                 Prelude            aihc-base-4.21.2.0    0.4    2.0
+<a id="__codelineno-7-17" name="__codelineno-7-17" href="#__codelineno-7-17"></a>++$p_p$p                  GHC.Internal.Base  aihc-base-4.21.2.0    0.4    1.4
+<a id="__codelineno-7-18" name="__codelineno-7-18" href="#__codelineno-7-18"></a>simplifyExpr$p_p$p        Aihc.Fc.Simplify   aihc-0.3.4            0.2    1.1
 </code></pre></div>
 <p>The run used 34.06 s of user CPU time and 2.52 s of system CPU time.
 The total time of the report is 95% of the sum.
@@ -1680,37 +1678,37 @@ The profiler does not sample threads that do not run a capability, or child proc
 <p>The tree has 281,000 lines.
 This part shows only the stacks with 15% or more of the inherited time.
 The columns are narrower than in the file.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>                                                                                                                              individual     inherited
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>COST CENTRE                                     MODULE                            PACKAGE              no. ticks    bytes  %time %alloc  %time %alloc
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>
-<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>MAIN                                            MAIN                              &lt;built-in&gt;             0     0        0    0.0    0.0  100.0  100.0
-<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a> asyncUsing_closure_7                           Control.Concurrent.Async.Internal async-2.2.6            1     0        0    0.0    0.0   99.4   99.7
-<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>  concurrently&#39;_closure_2                       Control.Concurrent.Async.Internal async-2.2.6            2     0        0    0.0    0.0   99.4   99.7
-<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>   runTaskGraphWith_closure_3                   Aihc.Cli.TaskGraph                aihc-0.3.4             3     0        0    0.0    0.0   99.4   99.7
-<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a>    runWorker                                   Aihc.Cli.TaskGraph                aihc-0.3.4             4     0   278128    0.0    0.0   99.4   99.7
-<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a>     runWorker_closure_7                        Aihc.Cli.TaskGraph                aihc-0.3.4             5     0        0    0.0    0.0   98.7   99.7
-<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a>      runWorker_closure_4                       Aihc.Cli.TaskGraph                aihc-0.3.4             6     0   275736    0.0    0.0   98.7   99.7
-<a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a>       addModuleBuild_closure_73                Aihc.Cli.Install                  aihc-0.3.4             7     0        0    0.0    0.0   82.9   86.3
-<a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a>        tryWithContext                          Control.Exception                 aihc-base-4.21.2.0     8     0        0    0.0    0.0   82.9   86.3
-<a id="__codelineno-9-13" name="__codelineno-9-13" href="#__codelineno-9-13"></a>         addModuleBuild_closure_74              Aihc.Cli.Install                  aihc-0.3.4          1122     0        0    0.0    0.0   81.4   84.6
-<a id="__codelineno-9-14" name="__codelineno-9-14" href="#__codelineno-9-14"></a>          addModuleBuild_loop_121               Aihc.Cli.Install                  aihc-0.3.4          1198     0        0    0.0    0.0   54.7   48.7
-<a id="__codelineno-9-15" name="__codelineno-9-15" href="#__codelineno-9-15"></a>           stripInterfaces$p_p_p$p              Aihc.Fc.Interface                 aihc-0.3.4          1199     0        0    0.0    0.0   54.0   48.1
-<a id="__codelineno-9-16" name="__codelineno-9-16" href="#__codelineno-9-16"></a>            optimizeFcProgram_argument_thunk    Aihc.Cli.Install                  aihc-0.3.4          1200     0        0    0.0    0.0   54.0   48.1
-<a id="__codelineno-9-17" name="__codelineno-9-17" href="#__codelineno-9-17"></a>             pruneImports$p$p                   Aihc.Fc.Imports                   aihc-0.3.4          1201     0        0    0.0    0.0   54.0   48.1
-<a id="__codelineno-9-18" name="__codelineno-9-18" href="#__codelineno-9-18"></a>              planSlot_packageDirectory_thunk_2 Aihc.Cli.Install                  aihc-0.3.4          1202     0        0    0.0    0.0   47.5   48.1
-<a id="__codelineno-9-19" name="__codelineno-9-19" href="#__codelineno-9-19"></a>               $wrunPass_rewritten_thunk        Aihc.Fc.Pass                      aihc-0.3.4          1205     0        0    0.0    0.0   47.5   48.1
-<a id="__codelineno-9-20" name="__codelineno-9-20" href="#__codelineno-9-20"></a>                inlineProgram_result_thunk      Aihc.Fc.Inline                    aihc-0.3.4          1219     0        0    0.0    0.0   29.0   25.4
-<a id="__codelineno-9-21" name="__codelineno-9-21" href="#__codelineno-9-21"></a>                 addTupleImports$p$p            Aihc.Fc.Imports                   aihc-0.3.4          1220     0        0    0.0    0.0   28.4   24.5
-<a id="__codelineno-9-22" name="__codelineno-9-22" href="#__codelineno-9-22"></a>                  addTupleImports_loop          Aihc.Fc.Imports                   aihc-0.3.4          6808     0        0    0.0    0.0   18.0   15.0
-<a id="__codelineno-9-23" name="__codelineno-9-23" href="#__codelineno-9-23"></a>                   mapMaybe$p_p$p               Data.Maybe                        aihc-base-4.21.2.0 11204    16 30780952    0.0    0.1   17.8   14.9
-<a id="__codelineno-9-24" name="__codelineno-9-24" href="#__codelineno-9-24"></a>                    inlineProgram_closure_31    Aihc.Fc.Inline                    aihc-0.3.4         11205     0        0    0.0    0.0   17.1   14.0
-<a id="__codelineno-9-25" name="__codelineno-9-25" href="#__codelineno-9-25"></a>                     inlineProgram_final_thunk  Aihc.Fc.Inline                    aihc-0.3.4         11206     0        0    0.0    0.0   17.1   14.0
-<a id="__codelineno-9-26" name="__codelineno-9-26" href="#__codelineno-9-26"></a>                      $wrunRounds               Aihc.Fc.Inline                    aihc-0.3.4         11488     0        0    0.0    0.0   15.4   12.5
-<a id="__codelineno-9-27" name="__codelineno-9-27" href="#__codelineno-9-27"></a>          compileFcModules_closure_2            Aihc.Cli.Install                  aihc-0.3.4          1304     0        0    0.0    0.0   21.7   31.5
-<a id="__codelineno-9-28" name="__codelineno-9-28" href="#__codelineno-9-28"></a>           compileGrinToFor                     Aihc.Cli.Backend                  aihc-0.3.4          1323     0        0    0.0    0.0   19.9   29.9
-<a id="__codelineno-9-29" name="__codelineno-9-29" href="#__codelineno-9-29"></a>            withObjectWriter                    Aihc.Native.ObjectWriter          aihc-0.3.4          1324     0        0    0.0    0.0   19.9   29.9
-<a id="__codelineno-9-30" name="__codelineno-9-30" href="#__codelineno-9-30"></a>             writeGrinObjectWith_closure_4      Aihc.Native.Emit                  aihc-0.3.4          1325     0        0    0.0    0.0   19.0   28.6
-<a id="__codelineno-9-31" name="__codelineno-9-31" href="#__codelineno-9-31"></a>              $fApplicativeIO$c*&gt;               GHC.Prim.Base                     aihc-prim-0.13.0    1365     6        0    0.0    0.0   17.0   26.1
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>                                                                                                                              individual     inherited
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>COST CENTRE                                     MODULE                            PACKAGE              no. ticks    bytes  %time %alloc  %time %alloc
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>MAIN                                            MAIN                              &lt;built-in&gt;             0     0        0    0.0    0.0  100.0  100.0
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a> asyncUsing_closure_7                           Control.Concurrent.Async.Internal async-2.2.6            1     0        0    0.0    0.0   99.4   99.7
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>  concurrently&#39;_closure_2                       Control.Concurrent.Async.Internal async-2.2.6            2     0        0    0.0    0.0   99.4   99.7
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>   runTaskGraphWith_closure_3                   Aihc.Cli.TaskGraph                aihc-0.3.4             3     0        0    0.0    0.0   99.4   99.7
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>    runWorker                                   Aihc.Cli.TaskGraph                aihc-0.3.4             4     0   278128    0.0    0.0   99.4   99.7
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>     runWorker_closure_7                        Aihc.Cli.TaskGraph                aihc-0.3.4             5     0        0    0.0    0.0   98.7   99.7
+<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>      runWorker_closure_4                       Aihc.Cli.TaskGraph                aihc-0.3.4             6     0   275736    0.0    0.0   98.7   99.7
+<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>       addModuleBuild_closure_73                Aihc.Cli.Install                  aihc-0.3.4             7     0        0    0.0    0.0   82.9   86.3
+<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>        tryWithContext                          Control.Exception                 aihc-base-4.21.2.0     8     0        0    0.0    0.0   82.9   86.3
+<a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>         addModuleBuild_closure_74              Aihc.Cli.Install                  aihc-0.3.4          1122     0        0    0.0    0.0   81.4   84.6
+<a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>          addModuleBuild_loop_121               Aihc.Cli.Install                  aihc-0.3.4          1198     0        0    0.0    0.0   54.7   48.7
+<a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a>           stripInterfaces$p_p_p$p              Aihc.Fc.Interface                 aihc-0.3.4          1199     0        0    0.0    0.0   54.0   48.1
+<a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a>            optimizeFcProgram_argument_thunk    Aihc.Cli.Install                  aihc-0.3.4          1200     0        0    0.0    0.0   54.0   48.1
+<a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a>             pruneImports$p$p                   Aihc.Fc.Imports                   aihc-0.3.4          1201     0        0    0.0    0.0   54.0   48.1
+<a id="__codelineno-8-18" name="__codelineno-8-18" href="#__codelineno-8-18"></a>              planSlot_packageDirectory_thunk_2 Aihc.Cli.Install                  aihc-0.3.4          1202     0        0    0.0    0.0   47.5   48.1
+<a id="__codelineno-8-19" name="__codelineno-8-19" href="#__codelineno-8-19"></a>               $wrunPass_rewritten_thunk        Aihc.Fc.Pass                      aihc-0.3.4          1205     0        0    0.0    0.0   47.5   48.1
+<a id="__codelineno-8-20" name="__codelineno-8-20" href="#__codelineno-8-20"></a>                inlineProgram_result_thunk      Aihc.Fc.Inline                    aihc-0.3.4          1219     0        0    0.0    0.0   29.0   25.4
+<a id="__codelineno-8-21" name="__codelineno-8-21" href="#__codelineno-8-21"></a>                 addTupleImports$p$p            Aihc.Fc.Imports                   aihc-0.3.4          1220     0        0    0.0    0.0   28.4   24.5
+<a id="__codelineno-8-22" name="__codelineno-8-22" href="#__codelineno-8-22"></a>                  addTupleImports_loop          Aihc.Fc.Imports                   aihc-0.3.4          6808     0        0    0.0    0.0   18.0   15.0
+<a id="__codelineno-8-23" name="__codelineno-8-23" href="#__codelineno-8-23"></a>                   mapMaybe$p_p$p               Data.Maybe                        aihc-base-4.21.2.0 11204    16 30780952    0.0    0.1   17.8   14.9
+<a id="__codelineno-8-24" name="__codelineno-8-24" href="#__codelineno-8-24"></a>                    inlineProgram_closure_31    Aihc.Fc.Inline                    aihc-0.3.4         11205     0        0    0.0    0.0   17.1   14.0
+<a id="__codelineno-8-25" name="__codelineno-8-25" href="#__codelineno-8-25"></a>                     inlineProgram_final_thunk  Aihc.Fc.Inline                    aihc-0.3.4         11206     0        0    0.0    0.0   17.1   14.0
+<a id="__codelineno-8-26" name="__codelineno-8-26" href="#__codelineno-8-26"></a>                      $wrunRounds               Aihc.Fc.Inline                    aihc-0.3.4         11488     0        0    0.0    0.0   15.4   12.5
+<a id="__codelineno-8-27" name="__codelineno-8-27" href="#__codelineno-8-27"></a>          compileFcModules_closure_2            Aihc.Cli.Install                  aihc-0.3.4          1304     0        0    0.0    0.0   21.7   31.5
+<a id="__codelineno-8-28" name="__codelineno-8-28" href="#__codelineno-8-28"></a>           compileGrinToFor                     Aihc.Cli.Backend                  aihc-0.3.4          1323     0        0    0.0    0.0   19.9   29.9
+<a id="__codelineno-8-29" name="__codelineno-8-29" href="#__codelineno-8-29"></a>            withObjectWriter                    Aihc.Native.ObjectWriter          aihc-0.3.4          1324     0        0    0.0    0.0   19.9   29.9
+<a id="__codelineno-8-30" name="__codelineno-8-30" href="#__codelineno-8-30"></a>             writeGrinObjectWith_closure_4      Aihc.Native.Emit                  aihc-0.3.4          1325     0        0    0.0    0.0   19.0   28.6
+<a id="__codelineno-8-31" name="__codelineno-8-31" href="#__codelineno-8-31"></a>              $fApplicativeIO$c*&gt;               GHC.Prim.Base                     aihc-prim-0.13.0    1365     6        0    0.0    0.0   17.0   26.1
 </code></pre></div>
 <p>The report shows these facts:</p>
 <ul>
@@ -1726,7 +1724,7 @@ The columns are narrower than in the file.</p>
 <p>The <code>.folded</code> file has one stack on each line, followed by its number of ticks.
 Tools that read the folded format can show it as a flame graph.
 Examples are <code>flamegraph.pl</code> and the web application speedscope:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>flamegraph.pl<span class="w"> </span>count.folded<span class="w"> </span>&gt;<span class="w"> </span>count.svg
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>flamegraph.pl<span class="w"> </span>count.folded<span class="w"> </span>&gt;<span class="w"> </span>count.svg
 </code></pre></div>
 <h2 id="costs-of-the-profile">Costs of the profile<a class="headerlink" href="#costs-of-the-profile" title="Permanent link">&para;</a></h2>
 <p>On the compiler itself, at <code>-N12</code>, a profiled build had these costs compared with a build without <code>--profile</code>:</p>
