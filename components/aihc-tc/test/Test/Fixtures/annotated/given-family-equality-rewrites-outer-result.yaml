@@ -1,0 +1,151 @@
+annotated:
+- |-
+  {-# LANGUAGE KindSignatures, TypeFamilies, GADTs, RankNTypes, ConstraintKinds, ScopedTypeVariables, TypeApplications, AllowAmbiguousTypes, MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, UndecidableInstances, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  data Dict c where
+       └─ type: GHC.Types.Constraint → Type
+    Dict :: c => Dict c
+    └─ type: ∀ c. (c) ⇒ Dict c
+  newtype a :- b = Sub (a => Dict b)
+            │      └─ type: ∀ a b. ((a) ⇒ Dict b) → :- a b
+            └─ type: GHC.Types.Constraint → GHC.Types.Constraint → Type
+  class HasDict c e | e -> c where
+  └─ class methods: evidence ∷ ∀ c e. (HasDict c e) ⇒ e → Dict c; fundeps: e → c
+    evidence :: e -> Dict c
+  instance a => HasDict b (a :- b) where
+  └─ $fHasDictb:-ab ∷ ∀ a b. (a) ⇒ HasDict b (:- a b)
+    evidence (Sub x) = x
+    │         │   │    └─ type: Dict b; evidence: given a
+    │         │   └─ type: (a) ⇒ Dict b
+    │         └─ type: :- a b
+    └─ evidence ∷ :- a b → Dict b
+  withDict :: HasDict c e => e -> (c => r) -> r
+  withDict d r = case evidence d of
+  │        │ │   │    └─ type: e → Dict c; type-args: c, e; evidence: given HasDict c e
+  │        │ │   └─ type: r
+  │        │ └─ type: (c) ⇒ r
+  │        └─ type: e
+  └─ type: ∀ c e r. (HasDict c e) ⇒ e → ((c) ⇒ r) → r
+    Dict -> r
+    │       └─ type: r; evidence: given c
+    └─ type: Dict c; type-args: c; evidence: given c
+  (\\) :: HasDict c e => (c => r) -> e -> r
+  r \\ d = withDict d r
+  ││    │   └─ type: (c) ⇒ r
+  ││    │   └─ type: r; evidence: given c
+  ││    │   └─ type: e → ((c) ⇒ r) → r; type-args: c, e, r; evidence: given HasDict c e
+  ││    └─ type: e
+  └─ type: (c) ⇒ r
+  └─ type: ∀ c e r. (HasDict c e) ⇒ ((c) ⇒ r) → e → r
+  data Either a b = Left a | Right b
+       │            │        └─ type: ∀ a b. b → Either a b
+       │            └─ type: ∀ a b. a → Either a b
+       └─ type: Type → Type → Type
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  newtype V a = V a
+          │     └─ type: ∀ a. a → V a
+          └─ type: Type → Type
+  newtype W x r = W (V (Ap r x))
+          │       └─ type: ∀ x r. V (Ap r x) → W x r
+          └─ type: Type → Type → Type
+  data P f g r = P (f r) (g r)
+       │         └─ type: ∀ f g r. f r → g r → P f g r
+       └─ type: (Type → Type) → (Type → Type) → Type → Type
+  type family Ap r x
+              └─ type: Type → Type → Type
+  type family Rm r
+              └─ type: Type → Type
+  type family Sel r :: Type -> Type
+              └─ type: Type → Type → Type
+  type family Elem r
+              └─ type: Type → Type
+  trial :: V r -> Either (V (Rm r)) (Elem r)
+  trial = trial
+  │       └─ type: V r → Either (V (Rm r)) (Elem r); type-args: r
+  └─ type: ∀ r. V r → Either (V (Rm r)) (Elem r)
+  proof :: forall x r f. (Sel r ~ f) :- (Elem (Ap r x) ~ f x, Rm (Ap r x) ~ Ap (Rm r) x)
+  proof = proof @x @r @f
+  │       └─ type: :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r x)) (f x)) (GHC.Types.~ (Rm (Ap r x)) (Ap (Rm r) x))); type-args: x, r, f
+  └─ type: ∀ x r f. :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r x)) (f x)) (GHC.Types.~ (Rm (Ap r x)) (Ap (Rm r) x)))
+  outer :: forall x y z. V x -> V y -> z -> z
+  outer _ _ z = z
+  │     │ │ └─ type: z
+  │     │ └─ type: V y
+  │     └─ type: V x
+  └─ type: ∀ x y z. V x → V y → z → z
+    where
+      g :: forall r f. (Sel r ~ f) => V (Ap r x) -> V (Ap r y) -> Either (P (W x) (W y) (Rm r)) z
+      g a b = case (trial a \\ proof @x @r @f, trial b \\ proof @y @r @f) of
+      │ │ │   │    │││       │  │               ││       │  └─ type: :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r y)) (f y)) (GHC.Types.~ (Rm (Ap r y)) (Ap (Rm r) y))); type-args: y, r, f
+      │ │ │   │    │││       │  │               ││       └─ type: ((GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r y)) (f y)) (GHC.Types.~ (Rm (Ap r y)) (Ap (Rm r) y))) ⇒ Either (V (Ap (Rm r) y)) (f y)) → :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r y)) (f y)) (GHC.Types.~ (Rm (Ap r y)) (Ap (Rm r) y))) → Either (V (Ap (Rm r) y)) (f y); type-args: CTuple2 (~ (Elem (Ap r y)) (f y)) (~ (Rm (Ap r y)) (Ap (Rm r) y)), :- (~ (Sel r) f) (CTuple2 (~ (Elem (Ap r y)) (f y)) (~ (Rm (Ap r y)) (Ap (Rm r) y))), Either (V (Ap (Rm r) y)) (f y); evidence: cast($fHasDictb:-ab @~ f f @CTuple2 (~ (Elem (Ap r y)) (f y)) (~ (Rm (Ap r y)) (Ap (Rm r) y)) (equality @f @f), sym (HasDict refl CTuple2 (~ (Elem (Ap r y)) (f y)) (~ (Rm (Ap r y)) (Ap (Rm r) y)) :- ~ given Sel r ~ f refl f refl CTuple2 (~ (Elem (Ap r y)) (f y)) (~ (Rm (Ap r y)) (Ap (Rm r) y))))
+      │ │ │   │    │││       │  │               └─ type: (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r y)) (f y)) (GHC.Types.~ (Rm (Ap r y)) (Ap (Rm r) y))) ⇒ Either (V (Ap (Rm r) y)) (f y)
+      │ │ │   │    │││       │  │               └─ type: V (Ap r y) → Either (V (Rm (Ap r y))) (Elem (Ap r y)); type-args: Ap r y
+      │ │ │   │    │││       │  └─ type: :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r x)) (f x)) (GHC.Types.~ (Rm (Ap r x)) (Ap (Rm r) x))); type-args: x, r, f
+      │ │ │   │    │││       └─ type: ((GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r x)) (f x)) (GHC.Types.~ (Rm (Ap r x)) (Ap (Rm r) x))) ⇒ Either (V (Ap (Rm r) x)) (f x)) → :- (GHC.Types.~ (Sel r) f) (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r x)) (f x)) (GHC.Types.~ (Rm (Ap r x)) (Ap (Rm r) x))) → Either (V (Ap (Rm r) x)) (f x); type-args: CTuple2 (~ (Elem (Ap r x)) (f x)) (~ (Rm (Ap r x)) (Ap (Rm r) x)), :- (~ (Sel r) f) (CTuple2 (~ (Elem (Ap r x)) (f x)) (~ (Rm (Ap r x)) (Ap (Rm r) x))), Either (V (Ap (Rm r) x)) (f x); evidence: cast($fHasDictb:-ab @~ f f @CTuple2 (~ (Elem (Ap r x)) (f x)) (~ (Rm (Ap r x)) (Ap (Rm r) x)) (equality @f @f), sym (HasDict refl CTuple2 (~ (Elem (Ap r x)) (f x)) (~ (Rm (Ap r x)) (Ap (Rm r) x)) :- ~ given Sel r ~ f refl f refl CTuple2 (~ (Elem (Ap r x)) (f x)) (~ (Rm (Ap r x)) (Ap (Rm r) x))))
+      │ │ │   │    │└─ type: (GHC.Classes.CTuple2 (GHC.Types.~ (Elem (Ap r x)) (f x)) (GHC.Types.~ (Rm (Ap r x)) (Ap (Rm r) x))) ⇒ Either (V (Ap (Rm r) x)) (f x)
+      │ │ │   │    │└─ type: V (Ap r x) → Either (V (Rm (Ap r x))) (Elem (Ap r x)); type-args: Ap r x
+      │ │ │   │    └─ type: (Either (V (Ap (Rm r) x)) (f x), Either (V (Ap (Rm r) y)) (f y)); type-args: Either (V (Ap (Rm r) x)) (f x), Either (V (Ap (Rm r) y)) (f y)
+      │ │ │   └─ type: Either (P (W x) (W y) (Rm r)) z
+      │ │ └─ type: V (Ap r y)
+      │ └─ type: V (Ap r x)
+      └─ type: ∀ r f. ((Sel r) ~ f) ⇒ V (Ap r x) → V (Ap r y) → Either (P (W x) (W y) (Rm r)) z
+        (Left us, Left vs) -> Left (P (W us) (W vs))
+        ││    │   │    │      │     │  │      └─ type: V (Ap (Rm r) y) → W y (Rm r); type-args: y, Rm r
+        ││    │   │    │      │     │  └─ type: V (Ap (Rm r) x) → W x (Rm r); type-args: x, Rm r
+        ││    │   │    │      │     └─ type: W x (Rm r) → W y (Rm r) → P (W x) (W y) (Rm r); type-args: W x, W y, Rm r
+        ││    │   │    │      └─ type: P (W x) (W y) (Rm r) → Either (P (W x) (W y) (Rm r)) z; type-args: P (W x) (W y) (Rm r), z
+        ││    │   │    └─ type: V (Ap (Rm r) y)
+        ││    │   └─ type: Either (V (Ap (Rm r) y)) (f y)
+        ││    └─ type: V (Ap (Rm r) x)
+        │└─ type: Either (V (Ap (Rm r) x)) (f x)
+        └─ type: (Either (V (Ap (Rm r) x)) (f x), Either (V (Ap (Rm r) y)) (f y))
+        _ -> g @r a b
+        │    └─ type: V (Ap r x) → V (Ap r y) → Either (P (W x) (W y) (Rm r)) z; type-args: r, f; evidence: given Sel r ~ f
+        └─ type: (Either (V (Ap (Rm r) x)) (f x), Either (V (Ap (Rm r) y)) (f y))
+extensions: []
+modules:
+- |
+  {-# LANGUAGE KindSignatures, TypeFamilies, GADTs, RankNTypes, ConstraintKinds, ScopedTypeVariables, TypeApplications, AllowAmbiguousTypes, MultiParamTypeClasses, FunctionalDependencies, FlexibleInstances, UndecidableInstances, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  data Dict c where
+    Dict :: c => Dict c
+  newtype a :- b = Sub (a => Dict b)
+  class HasDict c e | e -> c where
+    evidence :: e -> Dict c
+  instance a => HasDict b (a :- b) where
+    evidence (Sub x) = x
+  withDict :: HasDict c e => e -> (c => r) -> r
+  withDict d r = case evidence d of
+    Dict -> r
+  (\\) :: HasDict c e => (c => r) -> e -> r
+  r \\ d = withDict d r
+  data Either a b = Left a | Right b
+  data U = U
+  newtype V a = V a
+  newtype W x r = W (V (Ap r x))
+  data P f g r = P (f r) (g r)
+  type family Ap r x
+  type family Rm r
+  type family Sel r :: Type -> Type
+  type family Elem r
+  trial :: V r -> Either (V (Rm r)) (Elem r)
+  trial = trial
+  proof :: forall x r f. (Sel r ~ f) :- (Elem (Ap r x) ~ f x, Rm (Ap r x) ~ Ap (Rm r) x)
+  proof = proof @x @r @f
+  outer :: forall x y z. V x -> V y -> z -> z
+  outer _ _ z = z
+    where
+      g :: forall r f. (Sel r ~ f) => V (Ap r x) -> V (Ap r y) -> Either (P (W x) (W y) (Rm r)) z
+      g a b = case (trial a \\ proof @x @r @f, trial b \\ proof @y @r @f) of
+        (Left us, Left vs) -> Left (P (W us) (W vs))
+        _ -> g @r a b
+status: pass
+reason: A local binding with a signature solves an equality that left an
+  argument of type c => r with its givens after the other equalities, as the
+  solver does at the top level. The use W us fixes the type of us to V (Ap (Rm
+  r) x), and the given Rm (Ap r x) ~ Ap (Rm r) x proves the result of trial a
+  at that type. This is eraseZipSingle in Data.Row.Variants of row-types.

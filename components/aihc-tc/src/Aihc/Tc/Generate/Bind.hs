@@ -1198,7 +1198,7 @@ solveEscapeEqualities (ForAll tyVars predicates _) outerMetas cts
   | null tyVars || null outerMetas = pure cts
   | otherwise = do
       let (equalityCts, otherCts) = partition isEqualityCt cts
-      residualEqualities <- concat <$> mapM solveEqualityCt equalityCts
+      residualEqualities <- concat <$> mapM solveEqualityCt (branchEqualitiesLast equalityCts)
       pure (residualEqualities <> otherCts)
   where
     isEqualityCt ct =
@@ -1212,6 +1212,20 @@ solveEscapeEqualities (ForAll tyVars predicates _) outerMetas cts
         EqSolved -> []
         EqStuck stuck -> [stuck]
         EqError err -> [err]
+
+-- | Put the equalities that left a scope with its givens after the other
+-- equalities, as the solver does (see 'Aihc.Tc.Solve.addWork'). The other
+-- equalities can fix a meta variable that such an equality mentions, and
+-- the givens then prove it. If it came first, it would fix the meta
+-- variable without the rewrites of the givens. In @case (trial r \\\\
+-- apSingleHas, ...) of (Left us, _) -> VApS us@ in a local binding, the
+-- argument equality has the given @ApSingle r x .- l ~ ApSingle (r .- l)
+-- x@. The use @VApS us@ fixes the type of @us@ to @ApSingle (r .- l) x@,
+-- and the given proves the argument equality.
+branchEqualitiesLast :: [Ct] -> [Ct]
+branchEqualitiesLast cts =
+  let (branchCts, plainCts) = partition (not . null . ctBranchGivens) cts
+   in plainCts <> branchCts
 
 -- | Report a type variable of a local signature that escapes its scope.
 --
@@ -1251,7 +1265,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
   | null predicates = pure cts
   | otherwise = do
       let (equalityCts, dictionaryCts) = partition isEqualityCt cts
-      residualEqualities <- concat <$> mapM solveEqualityCt equalityCts
+      residualEqualities <- concat <$> mapM solveEqualityCt (branchEqualitiesLast equalityCts)
       -- An equality superclass of a wanted must hold, so it can fix a meta
       -- variable of the wanted before the improvement compares it with a
       -- given. For @class (i ~ Ix r rs) => C r rs rs' i | r rs i -> rs'@,
