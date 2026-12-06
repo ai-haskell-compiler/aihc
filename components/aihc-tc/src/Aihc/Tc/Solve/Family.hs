@@ -25,7 +25,7 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTyConByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTyCon, trackKindMeta)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getKindLookup, getKinds, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, recordHeadReduction, readMetaTv, readMetaTvKind, stateTypeFamily, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (TypeLitValue (..), evaluateTypeLitFamily, simplifyTypeLitFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
@@ -186,7 +186,7 @@ applicationHead ty =
 isTypeFamilyTyCon :: TcM (TyCon -> Bool)
 isTypeFamilyTyCon = do
   state <- lift get
-  pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTyCon (tyConKey tyCon) state))
+  pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily (tyConKey tyCon) state))
 
 -- | Whether a type is a saturated application of a type family that no
 -- equation reduces yet. The equality solver waits for such a type.
@@ -203,7 +203,7 @@ isTypeFamilyApplication ty =
     _ -> pure False
   where
     saturatedFamily tyCon count = do
-      maybeInfo <- lookupTyConByIdentity tyCon
+      maybeInfo <- lookupTypeFamilyByIdentity tyCon
       pure $ case maybeInfo of
         Just info -> tciFlavor info == TypeFamilyTyCon && count == tciArity info
         Nothing -> False
@@ -244,7 +244,7 @@ familyArgumentMentionsMeta :: TcM (TcType -> Bool)
 familyArgumentMentionsMeta = do
   state <- lift get
   let familyArity tyCon =
-        case stateTyCon (tyConKey tyCon) state of
+        case stateTypeFamily (tyConKey tyCon) state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
           _ -> Nothing
       go ty =
@@ -266,7 +266,7 @@ leafOutsideFamilies :: TcM ((TcType -> Bool) -> TcType -> Bool)
 leafOutsideFamilies = do
   state <- lift get
   let familyArity tyCon =
-        case stateTyCon (tyConKey tyCon) state of
+        case stateTypeFamily (tyConKey tyCon) state of
           Just info | tciFlavor info == TypeFamilyTyCon -> Just (tciArity info)
           _ -> Nothing
       occurs isTarget = go
@@ -302,7 +302,7 @@ unsaturateFamilyApplication :: TcType -> TcM TcType
 unsaturateFamilyApplication ty =
   case ty of
     TcTyConApp tyCon kindArguments arguments -> do
-      maybeInfo <- lookupTyConByIdentity tyCon
+      maybeInfo <- lookupTypeFamilyByIdentity tyCon
       pure $ case maybeInfo of
         Just info
           | tciFlavor info == TypeFamilyTyCon,
@@ -317,7 +317,7 @@ reduceHead :: TcType -> TcM TcType
 reduceHead ty =
   case ty of
     TcTyCon tyCon arguments -> do
-      maybeInfo <- lookupTyConByIdentity tyCon
+      maybeInfo <- lookupTypeFamilyByIdentity tyCon
       case maybeInfo of
         Just info
           | tciFlavor info == TypeFamilyTyCon,

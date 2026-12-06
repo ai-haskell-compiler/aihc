@@ -1,5 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
+-- The finalize walk visits each node of a module. Without a specialised
+-- 'walk', each step calls the 'Applicative' methods of 'TcM' through a
+-- dictionary.
+{-# OPTIONS_GHC -fspecialise-aggressively #-}
 
 -- | Finalize the type checker information after constraint solving.
 module Aihc.Tc.Finalize
