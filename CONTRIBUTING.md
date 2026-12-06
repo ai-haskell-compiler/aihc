@@ -117,6 +117,7 @@ CI runs on the merge commit at `pull/<n>/merge`, not only on the branch head.
 These checks must pass:
 
 - `nix-checks`, which runs the format checks, the lint checks, and the flake checks.
+- `aihc build and tests`, which builds aihc with the released aihc and runs the test shards.
 - A build of the components with each supported GHC version.
 
 If local checks pass and CI fails, merge `origin/main` into the branch.
