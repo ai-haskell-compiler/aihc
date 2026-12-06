@@ -75,7 +75,7 @@ import Control.Monad (forM, guard, zipWithM)
 import Data.Foldable (find, foldrM)
 import Data.Functor ((<&>))
 import Data.List (nub)
-import Data.Maybe (catMaybes, fromMaybe, isNothing, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 
