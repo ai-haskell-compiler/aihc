@@ -208,13 +208,18 @@ data ModuleSettings = ModuleSettings
     -- | See 'lowerProfileCostCentres'.
     moduleProfileCostCentres :: !Bool,
     -- | See 'lowerCopyContinuations'.
-    moduleCopyContinuations :: !Bool
+    moduleCopyContinuations :: !Bool,
+    -- | Give each private function a named symbol in the object, so that a
+    -- profiler such as @perf@ can name it. The lowering does not read this
+    -- setting. The object writers read it.
+    moduleDebugSymbols :: !Bool
   }
   deriving (Eq, Show)
 
--- | No bounds checks, no profile, and copies of continuations.
+-- | No bounds checks, no profile, copies of continuations, and no debug
+-- symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True, moduleDebugSymbols = False}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =

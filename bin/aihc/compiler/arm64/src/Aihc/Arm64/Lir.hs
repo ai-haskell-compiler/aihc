@@ -100,7 +100,7 @@ objectBackend =
     { Emit.obNative = arm64Backend,
       Emit.obLowerTarget = appleArm64Target,
       Emit.obStatement = applyStatement,
-      Emit.obImage = writeArm64MachO,
+      Emit.obImage = const writeArm64MachO,
       Emit.obError = Arm64LirObjectError . T.pack . show
     }
 

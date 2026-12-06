@@ -100,6 +100,7 @@ runExplorerBuild input target directory level send = do
             buildProfileAllocations = False,
             buildTicky = False,
             buildProfile = False,
+            buildDebugSymbols = False,
             buildLto = False,
             buildOptimization = level,
             buildNoLink = False,

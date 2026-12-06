@@ -108,6 +108,9 @@ data BuildOptions = BuildOptions
     -- | Give each function of each unit a late cost centre, and write the
     -- cost-centre profile of time and allocation when the program exits.
     buildProfile :: !Bool,
+    -- | Give each private function of each unit a named symbol in the
+    -- object, for a profiler such as @perf@.
+    buildDebugSymbols :: !Bool,
     buildLto :: !Bool,
     buildOptimization :: !OptimizationLevel,
     buildNoLink :: !Bool,
@@ -443,6 +446,10 @@ buildOptionsParser defaultLevel =
     <*> OA.switch
       ( OA.long "profile"
           <> OA.help "Give each top-level function a late cost centre after optimization. Write time and allocation by cost-centre stack to AIHC_PROFILE (default PROGRAM.prof). Write folded stacks to PROGRAM.folded. On Apple silicon, include retired instructions when available and write PROGRAM.instructions.folded. POSIX targets only"
+      )
+    <*> OA.switch
+      ( OA.long "debug-symbols"
+          <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. Linux targets only: Apple objects always name the functions"
       )
     <*> ltoOption
     <*> optimizationOptionWith defaultLevel

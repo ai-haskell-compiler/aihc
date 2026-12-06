@@ -206,6 +206,7 @@ runFrontend options = do
             compileProfileAllocations = False,
             compileProfile = False,
             compileTicky = False,
+            compileDebugSymbols = False,
             compileNoCode = True,
             compileOptimization = defaultOptimizationLevel,
             compileTarget = target,
