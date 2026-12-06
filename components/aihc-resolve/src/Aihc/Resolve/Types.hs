@@ -11,11 +11,17 @@ module Aihc.Resolve.Types
     ModuleUnit (..),
     modulesInPackage,
     GlobalName (..),
-    ExactTerm (..),
+    exactNameText,
+    decodeExactText,
+    exactName,
+    exactBinderName,
+    exactInNamespace,
     exactTerm,
     exactBinderTerm,
-    ExactType (..),
     exactType,
+    nameOccurrence,
+    unqualifiedNameOccurrence,
+    renderNameOccurrence,
     LocalId (..),
     Entity (.., GlobalTerm),
     globalTerm,
@@ -26,6 +32,7 @@ module Aihc.Resolve.Types
     resolvedOf,
     ResolveError (..),
     resolveErrorAt,
+    knownSourceSpan,
   )
 where
 
@@ -35,11 +42,11 @@ import Aihc.Parser.Syntax
     Name (..),
     SourceSpan,
     TupleFlavor (..),
+    noSourceSpan,
     UnqualifiedName (..),
-    fromAnnotation,
   )
+import Aihc.Parser.Instances.NFData ()
 import Control.DeepSeq (NFData)
-import Data.Maybe (listToMaybe)
 import Data.Set qualified as Set
 import Data.String (IsString (..))
 import Data.Text (Text)
@@ -98,29 +105,99 @@ data GlobalName = GlobalName
   }
   deriving (Eq, Ord, Show, Read, Generic)
 
--- | A mark on a name occurrence that gives its top-level term. The resolver
--- gives the occurrence that term and does not look in the scope. The
--- result of a Template Haskell splice has such names: a quote binds a name
--- to its definition, and the scope at the splice can be different.
-newtype ExactTerm = ExactTerm GlobalName
-  deriving (Eq, Show)
+-- | The text of a parser name that a Template Haskell splice binds to a
+-- top-level definition. The resolver gives such a name that definition and
+-- does not look in the scope. The result of a splice has such names: a
+-- quote binds a name to its definition, and the scope at the splice can be
+-- different.
+--
+-- The parser tree has no field for the definition. Thus, the text holds
+-- the occurrence, the namespace, the package and the module, with a NUL
+-- character between them. A source name cannot have a NUL character, so
+-- this text is different from each source name. The resolver puts the
+-- definition into an explicit field of its own tree, and the phases after
+-- name resolution do not see this text.
+exactNameText :: GlobalName -> Text
+exactNameText global =
+  T.intercalate
+    exactSeparator
+    [ globalNameText global,
+      namespaceTag (globalNameNamespace global),
+      packageIdText (globalNamePackage global),
+      globalNameModule global
+    ]
+  where
+    namespaceTag namespace =
+      case namespace of
+        ResolutionNamespaceTerm -> "term"
+        ResolutionNamespaceType -> "type"
+        ResolutionNamespaceModule -> "module"
 
--- | The term that a mark on the name gives, if the name has a mark.
+-- | The definition that the text of a parser name gives, if the text comes
+-- from 'exactNameText'.
+decodeExactText :: Text -> Maybe GlobalName
+decodeExactText text =
+  case T.splitOn exactSeparator text of
+    [occurrence, tag, package, home] -> (\namespace -> GlobalName occurrence (PackageId package) home namespace) <$> namespaceOfTag tag
+    _ -> Nothing
+  where
+    namespaceOfTag tag =
+      case tag of
+        "term" -> Just ResolutionNamespaceTerm
+        "type" -> Just ResolutionNamespaceType
+        "module" -> Just ResolutionNamespaceModule
+        _ -> Nothing
+
+exactSeparator :: Text
+exactSeparator = "\NUL"
+
+-- | The definition that a Template Haskell splice binds a name occurrence
+-- to, if the splice binds it.
+exactName :: Name -> Maybe GlobalName
+exactName = decodeExactText . nameText
+
+-- | The definition that a Template Haskell splice binds a binder to, if
+-- the splice binds it.
+exactBinderName :: UnqualifiedName -> Maybe GlobalName
+exactBinderName = decodeExactText . unqualifiedNameText
+
+-- | The definition, if it is in the namespace.
+exactInNamespace :: ResolutionNamespace -> Maybe GlobalName -> Maybe GlobalName
+exactInNamespace namespace exact =
+  case exact of
+    Just global | globalNameNamespace global == namespace -> Just global
+    _ -> Nothing
+
+-- | The top-level term that a splice binds a name occurrence to.
 exactTerm :: Name -> Maybe GlobalName
-exactTerm name = listToMaybe [global | Just (ExactTerm global) <- map fromAnnotation (nameAnns name)]
+exactTerm = exactInNamespace ResolutionNamespaceTerm . exactName
 
--- | The term that a mark on a binder gives, if the binder has a mark.
+-- | The top-level term that a splice binds a binder to.
 exactBinderTerm :: UnqualifiedName -> Maybe GlobalName
-exactBinderTerm name = listToMaybe [global | Just (ExactTerm global) <- map fromAnnotation (unqualifiedNameAnns name)]
+exactBinderTerm = exactInNamespace ResolutionNamespaceTerm . exactBinderName
 
--- | A mark on a type constructor occurrence that gives its top-level type
--- or class, as 'ExactTerm' does for a term.
-newtype ExactType = ExactType GlobalName
-  deriving (Eq, Show)
-
--- | The type that a mark on the name gives, if the name has a mark.
+-- | The top-level type or class that a splice binds a name occurrence to.
 exactType :: Name -> Maybe GlobalName
-exactType name = listToMaybe [global | Just (ExactType global) <- map fromAnnotation (nameAnns name)]
+exactType = exactInNamespace ResolutionNamespaceType . exactName
+
+-- | The text of a name occurrence without the definition that
+-- 'exactNameText' puts into it. Name resolution reads a parser name with
+-- this function, and it reads the definition with 'exactName'.
+nameOccurrence :: Name -> Text
+nameOccurrence name = maybe (nameText name) globalNameText (exactName name)
+
+-- | The text of a binder without the definition that 'exactNameText' puts
+-- into it.
+unqualifiedNameOccurrence :: UnqualifiedName -> Text
+unqualifiedNameOccurrence name = maybe (unqualifiedNameText name) globalNameText (exactBinderName name)
+
+-- | The rendered name occurrence with its qualifier, as 'renderName' gives
+-- it, without the definition that 'exactNameText' puts into it.
+renderNameOccurrence :: Name -> Text
+renderNameOccurrence name =
+  case nameQualifier name of
+    Just qualifier -> qualifier <> "." <> nameOccurrence name
+    Nothing -> nameOccurrence name
 
 -- | The identity of one local binder, unique within a compilation unit.
 newtype LocalId = LocalId {localIdUnique :: Int}
@@ -253,3 +330,10 @@ resolveErrorAt span' identifier namespace message =
       resolveErrorNamespace = namespace,
       resolveErrorMessage = message
     }
+
+-- | The span, if it comes from a source file. Syntax that the compiler or a
+-- Template Haskell splice makes has the span 'noSourceSpan'.
+knownSourceSpan :: SourceSpan -> Maybe SourceSpan
+knownSourceSpan span'
+  | span' == noSourceSpan = Nothing
+  | otherwise = Just span'

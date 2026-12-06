@@ -13,7 +13,7 @@ where
 
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( SourceSpan,
     ArithSeq (..),
     ClassDeclItem (..),
     Cmd (..),
@@ -31,10 +31,10 @@ import Aihc.Tc.Syntax
     Pattern (..),
     SourceSpan,
     Type (..),
-    annotationSpan,
+    knownSourceSpan,
     sourceSpanSourceName,
   )
-import Aihc.Tc.Syntax.Traverse (Walk (..), collectAnnotations, idWalk, walk)
+import Aihc.Tc.Syntax.Traverse (Walk (..), collectSourceSpans, idWalk, walk)
 import Control.Applicative ((<|>))
 import Control.Monad.Trans.State.Strict (State, execState, get, modify', put)
 import Data.List qualified as List
@@ -60,7 +60,7 @@ attachSccDiagnostics diagnostics modules =
     -- included file. Thus a diagnostic that matches no module source name
     -- goes to the module that contains its exact span. The span sets are
     -- lazy, so they are made only for such a diagnostic.
-    moduleSpans = map (Set.fromList . collectAnnotations annotationSpan) modules
+    moduleSpans = map (Set.fromList . collectSourceSpans knownSourceSpan) modules
     routed = concatMap route diagnostics
     route diagnostic =
       case diagLoc diagnostic of
@@ -85,7 +85,7 @@ diagnosticRuns =
 
 moduleSourceNames :: Module -> [Text]
 moduleSourceNames modu =
-  map sourceSpanSourceName (maybeToList (spanFromAnnotations (moduleAnns modu)))
+  map sourceSpanSourceName (maybeToList (knownSourceSpan (moduleSourceSpan modu)))
 
 -- | Give a module one group of diagnostics.
 annotateModuleDiagnostics :: [TcDiagnostic] -> Module -> Module
@@ -158,7 +158,7 @@ locatedEntries m located =
 placementWalk :: Walk (State Placement)
 placementWalk =
   idWalk
-    { walkAnnotationList = placeAt spanFromAnnotations,
+    { walkSourceSpanField = placeAt knownSourceSpan,
       walkExpr = placeAt (wrappedSpan peelExprOnce),
       walkPattern = placeAt (wrappedSpan peelPatternOnce),
       walkType = placeAt (wrappedSpan peelTypeOnce),
@@ -199,87 +199,83 @@ placementWalk =
 -- | The span of the leading wrappers of a node. A wrapper that holds a
 -- resolution, an error, or type checker information has no span, and the
 -- peel goes through it.
-wrappedSpan :: (node -> Maybe ([Annotation], node)) -> node -> Maybe SourceSpan
+wrappedSpan :: (node -> Maybe (Maybe SourceSpan, node)) -> node -> Maybe SourceSpan
 wrappedSpan peel =
   go
   where
     go node =
       case peel node of
-        Just (anns, inner) -> spanFromAnnotations anns <|> go inner
+        Just (span', inner) -> span' <|> go inner
         Nothing -> Nothing
 
-peelExprOnce :: Expr -> Maybe ([Annotation], Expr)
-peelExprOnce (EAnn ann inner) = Just ([ann], inner)
-peelExprOnce (ETc _ inner) = Just ([], inner)
+peelExprOnce :: Expr -> Maybe (Maybe SourceSpan, Expr)
+peelExprOnce (ESourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelExprOnce (ETc _ inner) = Just (Nothing, inner)
 peelExprOnce _ = Nothing
 
-peelPatternOnce :: Pattern -> Maybe ([Annotation], Pattern)
-peelPatternOnce (PAnn ann inner) = Just ([ann], inner)
-peelPatternOnce (PTc _ inner) = Just ([], inner)
+peelPatternOnce :: Pattern -> Maybe (Maybe SourceSpan, Pattern)
+peelPatternOnce (PSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelPatternOnce (PTc _ inner) = Just (Nothing, inner)
 peelPatternOnce _ = Nothing
 
-peelTypeOnce :: Type -> Maybe ([Annotation], Type)
-peelTypeOnce (TAnn ann inner) = Just ([ann], inner)
+peelTypeOnce :: Type -> Maybe (Maybe SourceSpan, Type)
+peelTypeOnce (TSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
 peelTypeOnce _ = Nothing
 
-peelDeclOnce :: Decl -> Maybe ([Annotation], Decl)
-peelDeclOnce (DeclAnn ann inner) = Just ([ann], inner)
-peelDeclOnce (DeclTc _ inner) = Just ([], inner)
-peelDeclOnce (DeclError _ inner) = Just ([], inner)
+peelDeclOnce :: Decl -> Maybe (Maybe SourceSpan, Decl)
+peelDeclOnce (DeclSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelDeclOnce (DeclTc _ inner) = Just (Nothing, inner)
+peelDeclOnce (DeclError _ inner) = Just (Nothing, inner)
 peelDeclOnce _ = Nothing
 
-peelDataConOnce :: DataConDecl -> Maybe ([Annotation], DataConDecl)
-peelDataConOnce (DataConAnn ann inner) = Just ([ann], inner)
+peelDataConOnce :: DataConDecl -> Maybe (Maybe SourceSpan, DataConDecl)
+peelDataConOnce (DataConSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
 peelDataConOnce _ = Nothing
 
-peelLiteralOnce :: Literal -> Maybe ([Annotation], Literal)
-peelLiteralOnce (LitAnn ann inner) = Just ([ann], inner)
-peelLiteralOnce (LitTc _ inner) = Just ([], inner)
+peelLiteralOnce :: Literal -> Maybe (Maybe SourceSpan, Literal)
+peelLiteralOnce (LitSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelLiteralOnce (LitTc _ inner) = Just (Nothing, inner)
 peelLiteralOnce _ = Nothing
 
-peelGuardOnce :: GuardQualifier -> Maybe ([Annotation], GuardQualifier)
-peelGuardOnce (GuardAnn ann inner) = Just ([ann], inner)
+peelGuardOnce :: GuardQualifier -> Maybe (Maybe SourceSpan, GuardQualifier)
+peelGuardOnce (GuardSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
 peelGuardOnce _ = Nothing
 
-peelDoOnce :: DoStmt body -> Maybe ([Annotation], DoStmt body)
-peelDoOnce (DoAnn ann inner) = Just ([ann], inner)
-peelDoOnce (DoRecKnot _ inner) = Just ([], inner)
+peelDoOnce :: DoStmt body -> Maybe (Maybe SourceSpan, DoStmt body)
+peelDoOnce (DoSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelDoOnce (DoRecKnot _ inner) = Just (Nothing, inner)
 peelDoOnce _ = Nothing
 
-peelCompOnce :: CompStmt -> Maybe ([Annotation], CompStmt)
-peelCompOnce (CompAnn ann inner) = Just ([ann], inner)
+peelCompOnce :: CompStmt -> Maybe (Maybe SourceSpan, CompStmt)
+peelCompOnce (CompSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
 peelCompOnce _ = Nothing
 
-peelArithSeqOnce :: ArithSeq -> Maybe ([Annotation], ArithSeq)
-peelArithSeqOnce (ArithSeqAnn ann inner) = Just ([ann], inner)
+peelArithSeqOnce :: ArithSeq -> Maybe (Maybe SourceSpan, ArithSeq)
+peelArithSeqOnce (ArithSeqSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
 peelArithSeqOnce _ = Nothing
 
-peelClassItemOnce :: ClassDeclItem -> Maybe ([Annotation], ClassDeclItem)
-peelClassItemOnce (ClassItemAnn ann inner) = Just ([ann], inner)
-peelClassItemOnce (ClassItemError _ inner) = Just ([], inner)
+peelClassItemOnce :: ClassDeclItem -> Maybe (Maybe SourceSpan, ClassDeclItem)
+peelClassItemOnce (ClassItemSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelClassItemOnce (ClassItemError _ inner) = Just (Nothing, inner)
 peelClassItemOnce _ = Nothing
 
-peelInstanceItemOnce :: InstanceDeclItem -> Maybe ([Annotation], InstanceDeclItem)
-peelInstanceItemOnce (InstanceItemAnn ann inner) = Just ([ann], inner)
-peelInstanceItemOnce (InstanceItemError _ inner) = Just ([], inner)
+peelInstanceItemOnce :: InstanceDeclItem -> Maybe (Maybe SourceSpan, InstanceDeclItem)
+peelInstanceItemOnce (InstanceItemSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelInstanceItemOnce (InstanceItemError _ inner) = Just (Nothing, inner)
 peelInstanceItemOnce _ = Nothing
 
-peelCmdOnce :: Cmd -> Maybe ([Annotation], Cmd)
-peelCmdOnce (CmdAnn ann inner) = Just ([ann], inner)
+peelCmdOnce :: Cmd -> Maybe (Maybe SourceSpan, Cmd)
+peelCmdOnce (CmdSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
 peelCmdOnce _ = Nothing
 
-peelExportOnce :: ExportSpec -> Maybe ([Annotation], ExportSpec)
-peelExportOnce (ExportAnn ann inner) = Just ([ann], inner)
+peelExportOnce :: ExportSpec -> Maybe (Maybe SourceSpan, ExportSpec)
+peelExportOnce (ExportSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
 peelExportOnce _ = Nothing
 
-peelImportOnce :: ImportItem -> Maybe ([Annotation], ImportItem)
-peelImportOnce (ImportAnn ann inner) = Just ([ann], inner)
-peelImportOnce (ImportItemError _ inner) = Just ([], inner)
+peelImportOnce :: ImportItem -> Maybe (Maybe SourceSpan, ImportItem)
+peelImportOnce (ImportSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelImportOnce (ImportItemError _ inner) = Just (Nothing, inner)
 peelImportOnce _ = Nothing
-
-spanFromAnnotations :: [Annotation] -> Maybe SourceSpan
-spanFromAnnotations =
-  foldr ((<|>) . annotationSpan) Nothing
 
 internalAbortDiagnostic :: String -> TcDiagnostic
 internalAbortDiagnostic msg =

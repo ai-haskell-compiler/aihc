@@ -25,7 +25,7 @@ import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkSurfaceType, defaultKindMet
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( SourceSpan,
     BinderHead,
     Decl (..),
     DerivingClause (..),
@@ -36,7 +36,7 @@ import Aihc.Tc.Syntax
     StandaloneDerivingDecl (..),
     Type (..),
     UnqualifiedName,
-    annotationSpan,
+    knownSourceSpan,
     binderHeadName,
     binderHeadParams,
     binderResolved,
@@ -222,7 +222,7 @@ attachedDerivingClassHeads :: DerivingClause -> TcM [AttachedDerivingClassHead]
 attachedDerivingClassHeads clause =
   case derivingClasses clause of
     Left className ->
-      pure [AttachedDerivingClassHead className [] (nameSourceSpan className)]
+      pure [AttachedDerivingClassHead className [] (knownNameSpan className)]
     Right classTypes -> catMaybes <$> mapM classTypeHead classTypes
   where
     classTypeHead classType =
@@ -233,7 +233,7 @@ attachedDerivingClassHeads clause =
                 AttachedDerivingClassHead
                   { attachedClassName = className,
                     attachedClassArguments = instanceHeadArguments classType,
-                    attachedClassSpan = nameSourceSpan className <|> typeSpan classType
+                    attachedClassSpan = knownNameSpan className <|> typeSpan classType
                   }
             )
         Nothing -> do
@@ -382,7 +382,7 @@ checkStandaloneDerivingPlan extensions derivingDecl =
       pure Nothing
     Just classNameSyntax -> do
       let className = nameText classNameSyntax
-          classSpan = nameSourceSpan classNameSyntax <|> typeSpan (standaloneDerivingHead derivingDecl)
+          classSpan = knownNameSpan classNameSyntax <|> typeSpan (standaloneDerivingHead derivingDecl)
           headArguments = instanceHeadArguments (standaloneDerivingHead derivingDecl)
           surfaceTypes = standaloneDerivingContext derivingDecl <> headArguments <> derivingStrategyTypes (standaloneDerivingStrategy derivingDecl)
           explicitNames = map tyVarBinderName (standaloneDerivingForall derivingDecl)
@@ -658,17 +658,14 @@ standaloneDerivingArityError className expected supplied =
         <> show supplied
     )
 
-nameSourceSpan :: Name -> Maybe SourceSpan
-nameSourceSpan = sourceSpanFromAnns . nameAnns
+knownNameSpan :: Name -> Maybe SourceSpan
+knownNameSpan = knownSourceSpan . nameSourceSpan
 
-sourceSpanFromAnns :: [Annotation] -> Maybe SourceSpan
-sourceSpanFromAnns annotations =
-  listToMaybe [sourceSpan | annotation <- annotations, Just sourceSpan <- [annotationSpan annotation]]
 
 typeSpan :: Type -> Maybe SourceSpan
 typeSpan ty =
   case ty of
-    TAnn annotation inner -> annotationSpan annotation <|> typeSpan inner
+    TSourceSpan annotation inner -> knownSourceSpan annotation <|> typeSpan inner
     TParen inner -> typeSpan inner
     TForall _ inner -> typeSpan inner
     TContext _ inner -> typeSpan inner

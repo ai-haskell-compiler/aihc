@@ -24,9 +24,9 @@ module Aihc.Resolve.Syntax.Traverse
   ( Walkable (..),
     Walk (..),
     idWalk,
-    traverseAnnotations,
-    annotationList,
-    collectAnnotations,
+    traverseSourceSpans,
+    sourceSpanList,
+    collectSourceSpans,
     collectResolutions,
     Collect,
     collected,
@@ -39,14 +39,15 @@ import Aihc.Resolve.Syntax
 -- | The hooks of one walk. 'idWalk' walks every node and leaves it as it
 -- is. A caller sets the hooks it needs.
 data Walk f = Walk
-  { -- | Every annotation, where it is attached.
-    walkAnnotation :: Annotation -> f Annotation,
+  { -- | Every source span: the span of a wrapper constructor and the span
+    -- field of a node.
+    walkSourceSpan :: SourceSpan -> f SourceSpan,
     -- | Every resolution result, where it is attached: on a name or on a
     -- binder.
     walkResolution :: ResolutionResult -> f ResolutionResult,
-    -- | Every annotation list of a node that holds its annotations in a
-    -- list, such as a name or a module. The argument walks the elements.
-    walkAnnotationList :: ([Annotation] -> f [Annotation]) -> [Annotation] -> f [Annotation],
+    -- | Every source span field of a node, such as a name or a module.
+    -- The argument walks the span with 'walkSourceSpan'.
+    walkSourceSpanField :: (SourceSpan -> f SourceSpan) -> SourceSpan -> f SourceSpan,
     walkName :: (Name -> f Name) -> Name -> f Name,
     -- | Every unqualified name, such as a binder.
     walkUnqualifiedName :: (UnqualifiedName -> f UnqualifiedName) -> UnqualifiedName -> f UnqualifiedName,
@@ -71,9 +72,9 @@ data Walk f = Walk
 idWalk :: (Applicative f) => Walk f
 idWalk =
   Walk
-    { walkAnnotation = pure,
+    { walkSourceSpan = pure,
       walkResolution = pure,
-      walkAnnotationList = id,
+      walkSourceSpanField = id,
       walkName = id,
       walkUnqualifiedName = id,
       walkExpr = id,
@@ -98,9 +99,9 @@ class Walkable a where
   -- | Apply the hooks of a walk to every node, in source order.
   walk :: (Applicative f) => Walk f -> a -> f a
 
--- | The annotation list of one node.
-walkAnns :: (Applicative f) => Walk f -> [Annotation] -> f [Annotation]
-walkAnns w = walkAnnotationList w (traverse (walkAnnotation w))
+-- | The source span field of one node.
+walkSpanField :: (Applicative f) => Walk f -> SourceSpan -> f SourceSpan
+walkSpanField w = walkSourceSpanField w (walkSourceSpan w)
 
 -- | The resolution result of a name or a binder, if it has one.
 walkMaybeResolution :: (Applicative f) => Walk f -> Maybe ResolutionResult -> f (Maybe ResolutionResult)
@@ -113,23 +114,22 @@ collectResolutions select = runCollect (walk idWalk {walkResolution = step})
   where
     step result = Collect (fmap (:) (select result))
 
--- | Apply an effect to every annotation, in source order.
-traverseAnnotations :: (Walkable a, Applicative f) => (Annotation -> f Annotation) -> a -> f a
-traverseAnnotations f = walk idWalk {walkAnnotation = f}
+-- | Apply an effect to every source span, in source order.
+traverseSourceSpans :: (Walkable a, Applicative f) => (SourceSpan -> f SourceSpan) -> a -> f a
+traverseSourceSpans f = walk idWalk {walkSourceSpan = f}
 
--- | Every annotation of a piece of syntax, in source order.
-annotationList :: (Walkable a) => a -> [Annotation]
-annotationList = collectAnnotations Just
+-- | Every source span of a piece of syntax, in source order.
+sourceSpanList :: (Walkable a) => a -> [SourceSpan]
+sourceSpanList = collectSourceSpans Just
 
--- | The values that one function selects from the annotations of a piece
--- of syntax, in source order. An annotation that the function rejects adds
--- no value to the result.
+-- | The values that one function selects from the source spans of a piece
+-- of syntax, in source order. A span that the function rejects adds no
+-- value to the result.
 --
--- Most callers keep few annotations of a module, or none. The walk thus
--- builds the result as a difference list and appends no lists. A walk that
--- keeps no annotation of a module allocates nothing.
-collectAnnotations :: (Walkable a) => (Annotation -> Maybe r) -> a -> [r]
-collectAnnotations select = runCollect (traverseAnnotations step)
+-- The walk builds the result as a difference list and appends no lists.
+-- A walk that keeps no span of a module allocates nothing.
+collectSourceSpans :: (Walkable a) => (SourceSpan -> Maybe r) -> a -> [r]
+collectSourceSpans select = runCollect (traverseSourceSpans step)
   where
     step ann = Collect (fmap (:) (select ann))
 
@@ -167,8 +167,8 @@ appendCollected Nothing right = right
 appendCollected left Nothing = left
 appendCollected (Just left) (Just right) = Just (left . right)
 
-instance Walkable Annotation where
-  walk = walkAnnotation
+instance Walkable SourceSpan where
+  walk = walkSourceSpan
 
 instance (Walkable a) => Walkable [a] where
   walk w = traverse (walk w)
@@ -186,14 +186,14 @@ instance (Walkable a, Walkable b) => Walkable (a, b) where
 
 instance Walkable Name where
   walk w = walkName w $ \name ->
-    (\anns resolution -> name {nameAnns = anns, nameResolution = resolution})
-      <$> walkAnns w (nameAnns name)
+    (\anns resolution -> name {nameSourceSpan = anns, nameResolution = resolution})
+      <$> walkSpanField w (nameSourceSpan name)
       <*> walkMaybeResolution w (nameResolution name)
 
 instance Walkable UnqualifiedName where
   walk w = walkUnqualifiedName w $ \name ->
-    (\anns resolution -> name {unqualifiedNameAnns = anns, unqualifiedNameResolution = resolution})
-      <$> walkAnns w (unqualifiedNameAnns name)
+    (\anns resolution -> name {unqualifiedNameSourceSpan = anns, unqualifiedNameResolution = resolution})
+      <$> walkSpanField w (unqualifiedNameSourceSpan name)
       <*> walkMaybeResolution w (unqualifiedNameResolution name)
 
 -- Modules, exports, and imports
@@ -201,7 +201,7 @@ instance Walkable UnqualifiedName where
 instance Walkable Module where
   walk w (Module anns modHead pragmas imports decls) =
     Module
-      <$> walkAnns w anns
+      <$> walkSpanField w anns
       <*> walk w modHead
       <*> pure pragmas
       <*> walk w imports
@@ -209,7 +209,7 @@ instance Walkable Module where
 
 instance Walkable ModuleHead where
   walk w (ModuleHead anns name warning exports) =
-    ModuleHead <$> walkAnns w anns <*> pure name <*> pure warning <*> walk w exports
+    ModuleHead <$> walkSpanField w anns <*> pure name <*> pure warning <*> walk w exports
 
 instance Walkable IEBundledMember where
   walk w (IEBundledMember namespace name) =
@@ -225,17 +225,17 @@ instance Walkable ExportSpec where
       ExportWith pragma namespace <$> walk w name <*> walk w members
     ExportWithAll pragma namespace name position members ->
       ExportWithAll pragma namespace <$> walk w name <*> pure position <*> walk w members
-    ExportAnn ann inner -> ExportAnn <$> walkAnnotation w ann <*> walk w inner
+    ExportSourceSpan ann inner -> ExportSourceSpan <$> walkSourceSpan w ann <*> walk w inner
 
 instance Walkable ImportDecl where
   walk w decl =
-    (\anns spec -> decl {importDeclAnns = anns, importDeclSpec = spec})
-      <$> walkAnns w (importDeclAnns decl)
+    (\anns spec -> decl {importDeclSourceSpan = anns, importDeclSpec = spec})
+      <$> walkSpanField w (importDeclSourceSpan decl)
       <*> walk w (importDeclSpec decl)
 
 instance Walkable ImportSpec where
   walk w (ImportSpec anns hiding items) =
-    ImportSpec <$> walkAnns w anns <*> pure hiding <*> walk w items
+    ImportSpec <$> walkSpanField w anns <*> pure hiding <*> walk w items
 
 instance Walkable ImportItem where
   walk w = walkImportItem w $ \case
@@ -246,14 +246,14 @@ instance Walkable ImportItem where
       ImportItemWith namespace <$> walk w name <*> walk w members
     ImportItemAllWith namespace name position members ->
       ImportItemAllWith namespace <$> walk w name <*> pure position <*> walk w members
-    ImportAnn ann inner -> ImportAnn <$> walkAnnotation w ann <*> walk w inner
+    ImportSourceSpan ann inner -> ImportSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     ImportItemError err inner -> ImportItemError err <$> walk w inner
 
 -- Declarations
 
 instance Walkable Decl where
   walk w = walkDecl w $ \case
-    DeclAnn ann inner -> DeclAnn <$> walkAnnotation w ann <*> walk w inner
+    DeclSourceSpan ann inner -> DeclSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     DeclError err inner -> DeclError err <$> walk w inner
     DeclValue value -> DeclValue <$> walk w value
     DeclImplicitParam name expr decls ->
@@ -286,9 +286,9 @@ instance Walkable Decl where
 instance Walkable RuleDecl where
   walk w rule =
     ( \anns typeBinders binders lhs rhs ->
-        rule {ruleAnns = anns, ruleTypeBinders = typeBinders, ruleBinders = binders, ruleLhs = lhs, ruleRhs = rhs}
+        rule {ruleSourceSpan = anns, ruleTypeBinders = typeBinders, ruleBinders = binders, ruleLhs = lhs, ruleRhs = rhs}
     )
-      <$> walkAnns w (ruleAnns rule)
+      <$> walkSpanField w (ruleSourceSpan rule)
       <*> walk w (ruleTypeBinders rule)
       <*> walk w (ruleBinders rule)
       <*> walk w (ruleLhs rule)
@@ -296,8 +296,8 @@ instance Walkable RuleDecl where
 
 instance Walkable RuleBinder where
   walk w binder =
-    (\anns name ty -> binder {ruleBinderAnns = anns, ruleBinderName = name, ruleBinderType = ty})
-      <$> walkAnns w (ruleBinderAnns binder)
+    (\anns name ty -> binder {ruleBinderSourceSpan = anns, ruleBinderName = name, ruleBinderType = ty})
+      <$> walkSpanField w (ruleBinderSourceSpan binder)
       <*> walk w (ruleBinderName binder)
       <*> walk w (ruleBinderType binder)
 
@@ -317,7 +317,7 @@ instance Walkable MultiplicityTag where
 
 instance Walkable Match where
   walk w (Match anns headForm pats rhs) =
-    Match <$> walkAnns w anns <*> pure headForm <*> walk w pats <*> walk w rhs
+    Match <$> walkSpanField w anns <*> pure headForm <*> walk w pats <*> walk w rhs
 
 instance Walkable PatSynDecl where
   walk w (PatSynDecl name args pat direction) =
@@ -334,17 +334,17 @@ instance (Walkable body) => Walkable (Rhs body) where
   walk w rhs =
     case rhs of
       UnguardedRhs anns body decls ->
-        UnguardedRhs <$> walkAnns w anns <*> walk w body <*> walk w decls
+        UnguardedRhs <$> walkSpanField w anns <*> walk w body <*> walk w decls
       GuardedRhss anns guarded decls ->
-        GuardedRhss <$> walkAnns w anns <*> walk w guarded <*> walk w decls
+        GuardedRhss <$> walkSpanField w anns <*> walk w guarded <*> walk w decls
 
 instance (Walkable body) => Walkable (GuardedRhs body) where
   walk w (GuardedRhs anns guards body) =
-    GuardedRhs <$> walkAnns w anns <*> walk w guards <*> walk w body
+    GuardedRhs <$> walkSpanField w anns <*> walk w guards <*> walk w body
 
 instance Walkable GuardQualifier where
   walk w = walkGuardQualifier w $ \case
-    GuardAnn ann inner -> GuardAnn <$> walkAnnotation w ann <*> walk w inner
+    GuardSourceSpan ann inner -> GuardSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     GuardExpr expr -> GuardExpr <$> walk w expr
     GuardPat pat expr -> GuardPat <$> walk w pat <*> walk w expr
     GuardLet decls -> GuardLet <$> walk w decls
@@ -352,7 +352,7 @@ instance Walkable GuardQualifier where
 instance Walkable Literal where
   walk w = walkLiteral w $ \literal ->
     case literal of
-      LitAnn ann inner -> LitAnn <$> walkAnnotation w ann <*> walk w inner
+      LitSourceSpan ann inner -> LitSourceSpan <$> walkSourceSpan w ann <*> walk w inner
       LitInt {} -> pure literal
       LitFloat {} -> pure literal
       LitChar {} -> pure literal
@@ -392,7 +392,7 @@ instance Walkable LiteralSyntax where
 
 instance Walkable Pattern where
   walk w = walkPattern w $ \case
-    PAnn ann inner -> PAnn <$> walkAnnotation w ann <*> walk w inner
+    PSourceSpan ann inner -> PSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     PVar name -> PVar <$> walk w name
     PTypeBinder binder -> PTypeBinder <$> walk w binder
     PTypeSyntax form ty -> PTypeSyntax form <$> walk w ty
@@ -431,7 +431,7 @@ instance Walkable ArrowKind where
 
 instance Walkable Type where
   walk w = walkType w $ \case
-    TAnn ann inner -> TAnn <$> walkAnnotation w ann <*> walk w inner
+    TSourceSpan ann inner -> TSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     TVar name -> TVar <$> walk w name
     TCon name promotion -> TCon <$> walk w name <*> pure promotion
     TBuiltinCon builtin promotion -> pure (TBuiltinCon builtin promotion)
@@ -457,8 +457,8 @@ instance Walkable Type where
 
 instance Walkable TyVarBinder where
   walk w binder =
-    (\anns kind -> binder {tyVarBinderAnns = anns, tyVarBinderKind = kind})
-      <$> walkAnns w (tyVarBinderAnns binder)
+    (\anns kind -> binder {tyVarBinderSourceSpan = anns, tyVarBinderKind = kind})
+      <$> walkSpanField w (tyVarBinderSourceSpan binder)
       <*> walk w (tyVarBinderKind binder)
 
 instance (Walkable name) => Walkable (BinderHead name) where
@@ -500,13 +500,13 @@ instance Walkable TypeFamilyResultSig where
 
 instance Walkable TypeFamilyInjectivity where
   walk w injectivity =
-    (\anns -> injectivity {typeFamilyInjectivityAnns = anns})
-      <$> walkAnns w (typeFamilyInjectivityAnns injectivity)
+    (\anns -> injectivity {typeFamilyInjectivitySourceSpan = anns})
+      <$> walkSpanField w (typeFamilyInjectivitySourceSpan injectivity)
 
 instance Walkable TypeFamilyEq where
   walk w (TypeFamilyEq anns binders headForm lhs rhs) =
     TypeFamilyEq
-      <$> walkAnns w anns
+      <$> walkSpanField w anns
       <*> walk w binders
       <*> pure headForm
       <*> walk w lhs
@@ -549,7 +549,7 @@ instance Walkable NewtypeDecl where
 
 instance Walkable DataConDecl where
   walk w = walkDataConDecl w $ \case
-    DataConAnn ann inner -> DataConAnn <$> walkAnnotation w ann <*> walk w inner
+    DataConSourceSpan ann inner -> DataConSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     PrefixCon binders context name fields ->
       PrefixCon <$> walk w binders <*> walk w context <*> walk w name <*> walk w fields
     InfixCon binders context lhs name rhs ->
@@ -577,11 +577,11 @@ instance Walkable GadtBody where
 
 instance Walkable BangType where
   walk w (BangType anns pragmas strict lazy ty) =
-    BangType <$> walkAnns w anns <*> pure pragmas <*> pure strict <*> pure lazy <*> walk w ty
+    BangType <$> walkSpanField w anns <*> pure pragmas <*> pure strict <*> pure lazy <*> walk w ty
 
 instance Walkable FieldDecl where
   walk w (FieldDecl anns names multiplicity ty) =
-    FieldDecl <$> walkAnns w anns <*> walk w names <*> walk w multiplicity <*> walk w ty
+    FieldDecl <$> walkSpanField w anns <*> walk w names <*> walk w multiplicity <*> walk w ty
 
 instance Walkable DerivingClause where
   walk w (DerivingClause strategy classes) =
@@ -617,12 +617,12 @@ instance Walkable ClassDecl where
 
 instance Walkable FunctionalDependency where
   walk w fundep =
-    (\anns -> fundep {functionalDependencyAnns = anns})
-      <$> walkAnns w (functionalDependencyAnns fundep)
+    (\anns -> fundep {functionalDependencySourceSpan = anns})
+      <$> walkSpanField w (functionalDependencySourceSpan fundep)
 
 instance Walkable ClassDeclItem where
   walk w = walkClassDeclItem w $ \case
-    ClassItemAnn ann inner -> ClassItemAnn <$> walkAnnotation w ann <*> walk w inner
+    ClassItemSourceSpan ann inner -> ClassItemSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     ClassItemError err inner -> ClassItemError err <$> walk w inner
     ClassItemTypeSig names ty -> ClassItemTypeSig <$> walk w names <*> walk w ty
     ClassItemDefaultSig name ty -> ClassItemDefaultSig <$> walk w name <*> walk w ty
@@ -645,7 +645,7 @@ instance Walkable InstanceDecl where
 
 instance Walkable InstanceDeclItem where
   walk w = walkInstanceDeclItem w $ \case
-    InstanceItemAnn ann inner -> InstanceItemAnn <$> walkAnnotation w ann <*> walk w inner
+    InstanceItemSourceSpan ann inner -> InstanceItemSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     InstanceItemError err inner -> InstanceItemError err <$> walk w inner
     InstanceItemBind value -> InstanceItemBind <$> walk w value
     InstanceItemTypeSig names ty -> InstanceItemTypeSig <$> walk w names <*> walk w ty
@@ -666,7 +666,7 @@ instance Walkable ForeignDecl where
 instance Walkable Expr where
   walk w = walkExpr w $ \expr ->
     case expr of
-      EAnn ann inner -> EAnn <$> walkAnnotation w ann <*> walk w inner
+      ESourceSpan ann inner -> ESourceSpan <$> walkSourceSpan w ann <*> walk w inner
       EVar name -> EVar <$> walk w name
       EImplicitParam {} -> pure expr
       ETypeSyntax form ty -> ETypeSyntax form <$> walk w ty
@@ -721,15 +721,15 @@ instance Walkable Expr where
 
 instance (Walkable body) => Walkable (CaseAlt body) where
   walk w (CaseAlt anns pat rhs) =
-    CaseAlt <$> walkAnns w anns <*> walk w pat <*> walk w rhs
+    CaseAlt <$> walkSpanField w anns <*> walk w pat <*> walk w rhs
 
 instance Walkable LambdaCaseAlt where
   walk w (LambdaCaseAlt anns pats rhs) =
-    LambdaCaseAlt <$> walkAnns w anns <*> walk w pats <*> walk w rhs
+    LambdaCaseAlt <$> walkSpanField w anns <*> walk w pats <*> walk w rhs
 
 instance (Walkable body) => Walkable (DoStmt body) where
   walk w = walkDoStmt w $ \case
-    DoAnn ann inner -> DoAnn <$> walkAnnotation w ann <*> walk w inner
+    DoSourceSpan ann inner -> DoSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     DoRecKnot knot inner -> DoRecKnot knot <$> walk w inner
     DoBind methods pat body -> DoBind <$> walk w methods <*> walk w pat <*> walk w body
     DoLetDecls decls -> DoLetDecls <$> walk w decls
@@ -746,7 +746,7 @@ instance Walkable DoRecMethods where
 
 instance Walkable Cmd where
   walk w = walkCmd w $ \case
-    CmdAnn ann inner -> CmdAnn <$> walkAnnotation w ann <*> walk w inner
+    CmdSourceSpan ann inner -> CmdSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     CmdArrApp function appType argument ->
       CmdArrApp <$> walk w function <*> pure appType <*> walk w argument
     CmdInfix lhs name rhs -> CmdInfix <$> walk w lhs <*> walk w name <*> walk w rhs
@@ -761,7 +761,7 @@ instance Walkable Cmd where
 
 instance Walkable CompStmt where
   walk w = walkCompStmt w $ \case
-    CompAnn ann inner -> CompAnn <$> walkAnnotation w ann <*> walk w inner
+    CompSourceSpan ann inner -> CompSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     CompGen pat expr -> CompGen <$> walk w pat <*> walk w expr
     CompGuard expr -> CompGuard <$> walk w expr
     CompLetDecls decls -> CompLetDecls <$> walk w decls
@@ -772,7 +772,7 @@ instance Walkable CompStmt where
 
 instance Walkable ArithSeq where
   walk w = walkArithSeq w $ \case
-    ArithSeqAnn ann inner -> ArithSeqAnn <$> walkAnnotation w ann <*> walk w inner
+    ArithSeqSourceSpan ann inner -> ArithSeqSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     ArithSeqFrom method from -> ArithSeqFrom <$> walk w method <*> walk w from
     ArithSeqFromThen method from next -> ArithSeqFromThen <$> walk w method <*> walk w from <*> walk w next
     ArithSeqFromTo method from to -> ArithSeqFromTo <$> walk w method <*> walk w from <*> walk w to

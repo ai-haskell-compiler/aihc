@@ -37,7 +37,7 @@ import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( noSourceSpan, SourceSpan,
     ArithSeq (..),
     CaseAlt (..),
     CompStmt (..),
@@ -64,18 +64,17 @@ import Aihc.Tc.Syntax
     addNameTc,
     annotateFunCast,
     annotateRhsCast,
-    annotationSpan,
+    knownSourceSpan,
     arithSeqMethod,
     doBindMethodsNames,
     doRecMethodsNames,
     listMatchNames,
     literalMatchNames,
     literalSyntaxNames,
-    mkSpanAnnotation,
     nPlusKMatchNames,
     nameResolved,
-    peelDeclAnn,
-    peelDoStmtAnn,
+    peelDeclSourceSpan,
+    peelDoStmtSourceSpan,
     unqualifiedNameText,
   )
 import Aihc.Tc.Syntax.Traverse (Collect, Walk (..), Walkable, collected, idWalk, runCollect, walk)
@@ -145,7 +144,7 @@ localSignatureBinders decls = do
   concat <$> mapM (extract binderKeys) decls
   where
     extract binderKeys decl =
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclTypeSig names ty
           | not (hasWildcardType ty) -> do
               scheme <- localSigToScheme ty
@@ -258,7 +257,7 @@ localDeclComponents decls = do
   pure (if null loose then components else components <> [(loose, map (decls !!) loose)])
   where
     signatureOwners (index, decl, _, _) =
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclTypeSig names ty -> do
           keys <- mapM resolvedUnqualifiedTermKey names
           pure [(index, key, not (hasWildcardType ty)) | key <- keys]
@@ -299,9 +298,9 @@ annotateRecursiveTermOccurrences recursiveSchemes decls
           case pending of
             Nothing -> pure expr
             Just annotation ->
-              pure $ case mapMaybe annotationSpan (nameAnns name) of
-                sp : _ -> EAnn (mkSpanAnnotation sp) (EVar (addNameTc (fromTcAnnotation annotation) name))
-                [] -> EVar (addNameTc (fromTcAnnotation annotation) name)
+              pure $ case knownSourceSpan (nameSourceSpan name) of
+                Just sp -> ESourceSpan sp (EVar (addNameTc (fromTcAnnotation annotation) name))
+                Nothing -> EVar (addNameTc (fromTcAnnotation annotation) name)
         EInfix left operator right -> (\operator' -> EInfix left operator' right) <$> annotateOperator schemes operator
         ESectionL tc left operator -> ESectionL tc left <$> annotateOperator schemes operator
         ESectionR tc operator right -> (\operator' -> ESectionR tc operator' right) <$> annotateOperator schemes operator
@@ -359,7 +358,7 @@ declTermReferences decl = do
 -- | The binders that a declaration defines.
 declaredBinderKeys :: Decl -> TcM [Entity]
 declaredBinderKeys decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (FunctionBind name _) -> (: []) <$> resolvedUnqualifiedTermKey name
     DeclValue (PatternBind _ pat _) -> Set.toList <$> patternBinderKeys pat
     DeclPatSyn patSyn -> (: []) <$> resolvedUnqualifiedTermKey (patSynDeclName patSyn)
@@ -486,7 +485,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
 
 isImplicitParamDecl :: Decl -> Bool
 isImplicitParamDecl decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclImplicitParam {} -> True
     _ -> False
 
@@ -511,9 +510,9 @@ inferImplicitParamDecls inferExpr decls body = do
 inferImplicitParamDecl :: InferExpr -> Decl -> TcM (Decl, Text, TcType, [Ct])
 inferImplicitParamDecl inferExpr decl =
   case decl of
-    DeclAnn ann inner -> do
+    DeclSourceSpan ann inner -> do
       (inner', name, ty, cts) <- inferImplicitParamDecl inferExpr inner
-      pure (DeclAnn ann inner', name, ty, cts)
+      pure (DeclSourceSpan ann inner', name, ty, cts)
     DeclTc ann inner -> do
       (inner', name, ty, cts) <- inferImplicitParamDecl inferExpr inner
       pure (DeclTc ann inner', name, ty, cts)
@@ -593,7 +592,7 @@ annotateLocalBindingDecl generalized binders decl =
               pendings <- mapM (binderPending rhsTyVars) schemes
               let pending' = foldr TcForAllTy pending rhsTyVars
               pure (DeclTc pending' (DeclValue (PatternBind mult (reannotatePatternBinders pendings pat) rhs)))
-    DeclAnn ann inner -> DeclAnn ann <$> annotateLocalBindingDecl generalized binders inner
+    DeclSourceSpan ann inner -> DeclSourceSpan ann <$> annotateLocalBindingDecl generalized binders inner
     DeclTc ann inner -> DeclTc ann <$> annotateLocalBindingDecl generalized binders inner
     DeclError ann inner -> DeclError ann <$> annotateLocalBindingDecl generalized binders inner
     DeclValue (PatternBind _ pat _)
@@ -672,7 +671,7 @@ checkGuardedRhss inferExpr checkBody resultTy guardedRhss = do
 
 inferGuardedRhs :: InferExpr -> InferExpr -> TcType -> GuardedRhs Expr -> TcM (GuardedRhs Expr, [Ct])
 inferGuardedRhs inferExpr checkBody resultTy guardedRhs = do
-  let sp = sourceSpanFromAnnotations (guardedRhsAnns guardedRhs)
+  let sp = knownSourceSpan (guardedRhsSourceSpan guardedRhs)
   (qualifiers', body', cts) <-
     inferGuardQualifiers inferExpr sp resultTy (guardedRhsGuards guardedRhs) $ do
       (body', bodyTy, bodyCts) <- checkBody (guardedRhsBody guardedRhs)
@@ -689,10 +688,10 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
     [] -> do
       (result, cts) <- rest
       pure ([], result, cts)
-    GuardAnn ann inner : more -> do
+    GuardSourceSpan ann inner : more -> do
       (qualifiers', result, cts) <- inferGuardQualifiers inferExpr sp resultTy (inner : more) rest
       case qualifiers' of
-        inner' : more' -> pure (GuardAnn ann inner' : more', result, cts)
+        inner' : more' -> pure (GuardSourceSpan ann inner' : more', result, cts)
         [] -> pure ([], result, cts)
     GuardExpr condition : more -> do
       (condition', conditionTy, conditionCts) <- inferExpr condition
@@ -954,14 +953,14 @@ restrictedBinderKeys groups = do
     complexPatternKeys group =
       case group of
         SingleDecl decl ->
-          case peelDeclAnn decl of
+          case peelDeclSourceSpan decl of
             DeclValue (PatternBind _ pat _)
               | not (isVariablePattern pat) -> patternBinderKeyList pat
             _ -> pure []
         MergedFunctionBind {} -> pure []
     isVariablePattern pat =
       case pat of
-        PAnn _ inner -> isVariablePattern inner
+        PSourceSpan _ inner -> isVariablePattern inner
         PTc _ inner -> isVariablePattern inner
         PParen inner -> isVariablePattern inner
         PVar {} -> True
@@ -972,7 +971,7 @@ restrictedBinderKeys groups = do
           | null (matchPats match) -> (: []) <$> resolvedLocalTermKey name
         MergedFunctionBind {} -> pure []
         SingleDecl decl ->
-          case peelDeclAnn decl of
+          case peelDeclSourceSpan decl of
             DeclValue (PatternBind _ pat _) -> patternBinderKeyList pat
             DeclValue (FunctionBind name (match : _))
               | null (matchPats match) -> (: []) <$> resolvedLocalTermKey name
@@ -1013,9 +1012,9 @@ inferLocalGroup inferExpr sigs scopedSigs placeholders group =
 inferLocalSingleDecl :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> Decl -> TcM (Decl, [Ct], Map Entity TypeScheme)
 inferLocalSingleDecl inferExpr sigs scopedSigs placeholders decl =
   case decl of
-    DeclAnn ann inner -> do
+    DeclSourceSpan ann inner -> do
       (inner', cts, schemes) <- inferLocalSingleDecl inferExpr sigs scopedSigs placeholders inner
-      pure (DeclAnn ann inner', cts, schemes)
+      pure (DeclSourceSpan ann inner', cts, schemes)
     DeclTc ann inner -> do
       (inner', cts, schemes) <- inferLocalSingleDecl inferExpr sigs scopedSigs placeholders inner
       pure (DeclTc ann inner', cts, schemes)
@@ -1127,7 +1126,7 @@ strictBinderSignature sigs pat =
   where
     strictPatternBinderName pattern' =
       case pattern' of
-        PAnn _ inner -> strictPatternBinderName inner
+        PSourceSpan _ inner -> strictPatternBinderName inner
         PTc _ inner -> strictPatternBinderName inner
         PParen inner -> strictPatternBinderName inner
         PStrict inner -> patternBinderName inner
@@ -1228,7 +1227,7 @@ rejectEscapingSignatureVariables name (ForAll tyVars _ _) outerMetas
       escaped <- filterM mentionsSignatureVariable outerMetas
       unless (null escaped) $
         emitError
-          (sourceSpanFromAnnotations (unqualifiedNameAnns name))
+          (knownSourceSpan (unqualifiedNameSourceSpan name))
           ( OtherError
               ( "a type variable of the signature of "
                   <> T.unpack (unqualifiedNameText name)
@@ -1399,7 +1398,7 @@ checkMatchesAgainst ty matches@(m0 : _)
       results <- forM matches $ \match -> do
         (rhs', rhsTy, rhsCts) <- checkRhs ty (matchRhs match)
         ev <- freshEvVar
-        let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (sourceSpanFromAnnotations (matchAnns match))
+        let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (knownSourceSpan (matchSourceSpan match))
             eqCt = mkWantedCt (EqPred rhsTy ty) ev (AppOrigin rhsLocation) rhsLocation
         pure (match {matchRhs = annotateRhsCast ty ev rhs'}, rhsCts ++ [eqCt])
       pure (map fst results, ty, concatMap snd results)
@@ -1447,7 +1446,7 @@ inferZeroArgMatch inferExpr match = do
 tcMatchEquation :: [TcType] -> TcType -> Match -> TcM (Match, [Ct])
 tcMatchEquation argTys resTy match = do
   let pats = matchPats match
-      matchSpan = sourceSpanFromAnnotations (matchAnns match)
+      matchSpan = knownSourceSpan (matchSourceSpan match)
   when (length pats > length argTys) $
     abortTc ("internal type checker error: equation with " <> show (length pats) <> " patterns checked against " <> show (length argTys) <> " argument types")
   patCheck <- checkFunctionPatterns matchSpan (zip pats argTys)
@@ -1463,22 +1462,19 @@ tcMatchEquation argTys resTy match = do
   remainingCts <- solvePatternBranch rhsLocation patCheck resTy bodyWanteds
   pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
 
-sourceSpanFromAnnotations :: [Annotation] -> Maybe SourceSpan
-sourceSpanFromAnnotations = listToMaybe . mapMaybe annotationSpan
-
 unifyMatchRhs :: InferExpr -> TcType -> Match -> TcM (Match, [Ct])
 unifyMatchRhs inferExpr expectedTy match = do
   (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr (matchRhs match)
   ev <- freshEvVar
-  let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (sourceSpanFromAnnotations (matchAnns match))
+  let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (knownSourceSpan (matchSourceSpan match))
       eqCt = mkWantedCt (EqPred rhsTy expectedTy) ev (AppOrigin rhsLocation) rhsLocation
   pure (match {matchRhs = rhs'}, rhsCts ++ [eqCt])
 
 rhsSourceSpan :: Rhs body -> Maybe SourceSpan
 rhsSourceSpan rhs =
   case rhs of
-    UnguardedRhs annotations _ _ _ -> sourceSpanFromAnnotations annotations
-    GuardedRhss annotations _ _ _ -> sourceSpanFromAnnotations annotations
+    UnguardedRhs annotations _ _ _ -> knownSourceSpan annotations
+    GuardedRhss annotations _ _ _ -> knownSourceSpan annotations
 
 shouldGeneralizeLocal :: Set.Set Entity -> [Decl] -> TcM Bool
 shouldGeneralizeLocal binderSet decls = do
@@ -1498,13 +1494,13 @@ shouldGeneralizeLocal binderSet decls = do
 -- | Whether a declaration is a pattern binding with a bang on its pattern.
 isStrictPatternBind :: Decl -> Bool
 isStrictPatternBind decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (PatternBind _ pat _) -> patternIsStrict pat
     _ -> False
   where
     patternIsStrict pat =
       case pat of
-        PAnn _ inner -> patternIsStrict inner
+        PSourceSpan _ inner -> patternIsStrict inner
         PTc _ inner -> patternIsStrict inner
         PParen inner -> patternIsStrict inner
         PStrict _ -> True
@@ -1550,14 +1546,14 @@ groupBinders group =
   case group of
     MergedFunctionBind name _ _ -> [name]
     SingleDecl decl ->
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclValue (FunctionBind name _) -> [name]
         DeclValue (PatternBind _ pat _) -> patternBinderNames pat
         _ -> []
 
 extractFunctionBind :: Decl -> Maybe (UnqualifiedName, [Match])
 extractFunctionBind decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (FunctionBind name matches) -> Just (name, matches)
     _ -> Nothing
 
@@ -1578,14 +1574,14 @@ replaceFunctionDeclMatches matches decls =
 
 functionDeclMatchCount :: Decl -> Int
 functionDeclMatchCount decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (FunctionBind _ matches) -> length matches
     _ -> 0
 
 replaceDeclFunctionMatches :: [Match] -> Decl -> Decl
 replaceDeclFunctionMatches matches decl =
   case decl of
-    DeclAnn ann inner -> DeclAnn ann (replaceDeclFunctionMatches matches inner)
+    DeclSourceSpan ann inner -> DeclSourceSpan ann (replaceDeclFunctionMatches matches inner)
     DeclTc ann inner -> DeclTc ann (replaceDeclFunctionMatches matches inner)
     DeclError ann inner -> DeclError ann (replaceDeclFunctionMatches matches inner)
     DeclValue (FunctionBind name _) -> DeclValue (FunctionBind name matches)
@@ -1596,7 +1592,7 @@ collectRawSigs decls = Map.fromList . concat <$> mapM extractSig decls
   where
     extractSig (DeclTypeSig names ty) =
       mapM (fmap (,ty) . resolvedLocalTermKey) names
-    extractSig (DeclAnn _ inner) = extractSig inner
+    extractSig (DeclSourceSpan _ inner) = extractSig inner
     extractSig (DeclTc _ inner) = extractSig inner
     extractSig (DeclError _ inner) = extractSig inner
     extractSig _ = pure []
@@ -1604,7 +1600,7 @@ collectRawSigs decls = Map.fromList . concat <$> mapM extractSig decls
 patternBinderName :: Pattern -> Maybe UnqualifiedName
 patternBinderName (PVar n) = Just n
 patternBinderName (PParen inner) = patternBinderName inner
-patternBinderName (PAnn _ inner) = patternBinderName inner
+patternBinderName (PSourceSpan _ inner) = patternBinderName inner
 patternBinderName (PTc _ inner) = patternBinderName inner
 patternBinderName _ = Nothing
 
@@ -1614,7 +1610,7 @@ freeVarsDecls decls =
 
 freeVarsDecl :: Decl -> TcM (Set.Set Entity)
 freeVarsDecl decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (FunctionBind name matches) -> do
       vars <- Set.unions <$> mapM freeVarsMatch matches
       binder <- resolvedUnqualifiedTermKey name
@@ -1624,7 +1620,7 @@ freeVarsDecl decl =
       patVars <- freeVarsPattern pat
       binders <- patternBinderKeys pat
       pure (Set.difference (vars <> patVars) binders)
-    DeclImplicitParam _ expr maybeDecls -> freeVarsRhs (UnguardedRhs [] [] expr maybeDecls)
+    DeclImplicitParam _ expr maybeDecls -> freeVarsRhs (UnguardedRhs noSourceSpan [] expr maybeDecls)
     DeclTypeSig {} -> pure Set.empty
     DeclPatSyn patSyn -> do
       patVars <- freeVarsPattern (patSynDeclPat patSyn)
@@ -1648,7 +1644,7 @@ freeVarsMatch match = do
 freeVarsPattern :: Pattern -> TcM (Set.Set Entity)
 freeVarsPattern pat =
   case pat of
-    PAnn _ inner -> freeVarsPattern inner
+    PSourceSpan _ inner -> freeVarsPattern inner
     PTc _ inner -> freeVarsPattern inner
     PParen inner -> freeVarsPattern inner
     PAs _ inner -> freeVarsPattern inner
@@ -1700,7 +1696,7 @@ freeVarsGuardQualifiers :: [GuardQualifier] -> TcM (Set.Set Entity) -> TcM (Set.
 freeVarsGuardQualifiers qualifiers bodyVars =
   case qualifiers of
     [] -> bodyVars
-    GuardAnn _ inner : rest -> freeVarsGuardQualifiers (inner : rest) bodyVars
+    GuardSourceSpan _ inner : rest -> freeVarsGuardQualifiers (inner : rest) bodyVars
     GuardExpr condition : rest ->
       Set.union <$> freeVarsExpr condition <*> freeVarsGuardQualifiers rest bodyVars
     GuardPat pat scrutinee : rest -> do
@@ -1744,7 +1740,7 @@ freeVarsExprChildren :: Expr -> TcM (Set.Set Entity)
 freeVarsExprChildren expr =
   case expr of
     EVar name -> Set.singleton <$> resolvedTermKey name
-    EAnn _ inner -> freeVarsExpr inner
+    ESourceSpan _ inner -> freeVarsExpr inner
     ETc _ inner -> freeVarsExpr inner
     EIf _ _ a b c -> Set.unions <$> mapM freeVarsExpr [a, b, c]
     EMultiWayIf _ alternatives -> Set.unions <$> mapM freeVarsGuardedRhs alternatives
@@ -1828,7 +1824,7 @@ freeVarsCompStmts :: [CompStmt] -> TcM (Set.Set Entity) -> TcM (Set.Set Entity)
 freeVarsCompStmts stmts bodyVars =
   case stmts of
     [] -> bodyVars
-    CompAnn _ inner : rest -> freeVarsCompStmts (inner : rest) bodyVars
+    CompSourceSpan _ inner : rest -> freeVarsCompStmts (inner : rest) bodyVars
     CompGen _ pat source : rest -> do
       sourceVars <- freeVarsExpr source
       patVars <- freeVarsPattern pat
@@ -1858,7 +1854,7 @@ compStmtsBinderKeys stmts =
   where
     binderKeys stmt =
       case stmt of
-        CompAnn _ inner -> compStmtsBinderKeys [inner]
+        CompSourceSpan _ inner -> compStmtsBinderKeys [inner]
         CompGen _ pat _ -> patternBinderKeys pat
         CompLetDecls _ decls -> declBinderKeys decls
         _ -> pure Set.empty
@@ -1890,7 +1886,7 @@ freeVarsDoStmts stmts =
 -- | The method names of a statement, under its wrappers.
 doStmtMethodNames :: DoStmt body -> [Name]
 doStmtMethodNames stmt =
-  case peelDoStmtAnn stmt of
+  case peelDoStmtSourceSpan stmt of
     DoBind methods _ _ -> foldMap doBindMethodsNames methods
     DoExpr method _ -> maybeToList method
     DoRecStmt _ methods _ -> foldMap doRecMethodsNames methods
@@ -1899,7 +1895,7 @@ doStmtMethodNames stmt =
 freeVarsDoStmtsChildren :: DoStmt Expr -> [DoStmt Expr] -> TcM (Set.Set Entity)
 freeVarsDoStmtsChildren stmt rest =
   case stmt of
-    DoAnn _ inner -> freeVarsDoStmtsChildren inner rest
+    DoSourceSpan _ inner -> freeVarsDoStmtsChildren inner rest
     DoRecKnot _ inner -> freeVarsDoStmtsChildren inner rest
     DoExpr _ body -> Set.union <$> freeVarsExpr body <*> freeVarsDoStmts rest
     DoBind _ pat body -> do
@@ -1931,7 +1927,7 @@ freeVarsArithSeq arithSeq = do
 freeVarsArithSeqItems :: ArithSeq -> TcM (Set.Set Entity)
 freeVarsArithSeqItems arithSeq =
   case arithSeq of
-    ArithSeqAnn _ inner -> freeVarsArithSeqItems inner
+    ArithSeqSourceSpan _ inner -> freeVarsArithSeqItems inner
     ArithSeqFrom _ from -> freeVarsExpr from
     ArithSeqFromThen _ from thenExpr -> Set.union <$> freeVarsExpr from <*> freeVarsExpr thenExpr
     ArithSeqFromTo _ from to -> Set.union <$> freeVarsExpr from <*> freeVarsExpr to
@@ -1950,7 +1946,7 @@ declBinderKeys decls =
 
 declBinderKeySet :: Decl -> TcM (Set.Set Entity)
 declBinderKeySet decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (FunctionBind name _) -> Set.singleton <$> resolvedUnqualifiedTermKey name
     DeclValue (PatternBind _ pat _) -> patternBinderKeys pat
     _ -> pure Set.empty
@@ -1963,6 +1959,6 @@ patternBinderKeyList = mapM resolvedLocalTermKey . patternBinderNames
 
 hasPartialTypeSig :: Decl -> Bool
 hasPartialTypeSig decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclTypeSig _ ty -> hasWildcardType ty
     _ -> False

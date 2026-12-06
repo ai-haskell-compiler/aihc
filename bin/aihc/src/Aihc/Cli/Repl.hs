@@ -255,7 +255,7 @@ isDeclarations text =
   where
     isSplice decl =
       case decl of
-        DeclAnn _ inner -> isSplice inner
+        DeclSourceSpan _ inner -> isSplice inner
         DeclSplice _ -> True
         _ -> False
 

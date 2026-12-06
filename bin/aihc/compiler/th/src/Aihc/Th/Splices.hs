@@ -49,10 +49,11 @@ module Aihc.Th.Splices
   )
 where
 
+import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve (OperatorFixity)
-import Aihc.Resolve.Types (GlobalName, ResolutionNamespace (..))
+import Aihc.Resolve.Types (GlobalName, ResolutionNamespace (..), knownSourceSpan)
 import Aihc.Tc.Interface (TcInterface)
 import Aihc.Th.Quote (quoteAlias, quoteImports)
 import Aihc.Th.Walk (gmapM, gmapQ)
@@ -259,7 +260,7 @@ firstSplicePosition modu =
   where
     isDeclarationSplice decl =
       case decl of
-        DeclAnn _ inner -> isDeclarationSplice inner
+        DeclSourceSpan _ inner -> isDeclarationSplice inner
         DeclSplice _ -> True
         _ -> False
 
@@ -380,7 +381,7 @@ traverseSplicesAt onExpression onType onPattern onDeclaration = go Nothing
     expression :: Maybe SourceSpan -> Expr -> m Expr
     expression here expr =
       case expr of
-        EAnn annotation inner -> EAnn annotation <$> expression (annotationSpan here annotation) inner
+        ESourceSpan annotation inner -> ESourceSpan annotation <$> expression (innerSpan here annotation) inner
         ETHSplice body -> onExpression here Nothing body
         ETHTypedSplice body -> onExpression here (Just body) (typedSpliceBody body)
         EQuasiQuote quoter text -> onExpression here Nothing (quasiQuoteBody QuoteExpression quoter text)
@@ -393,14 +394,14 @@ traverseSplicesAt onExpression onType onPattern onDeclaration = go Nothing
     typ :: Maybe SourceSpan -> Type -> m Type
     typ here ty =
       case ty of
-        TAnn annotation inner -> TAnn annotation <$> typ (annotationSpan here annotation) inner
+        TSourceSpan annotation inner -> TSourceSpan annotation <$> typ (innerSpan here annotation) inner
         TSplice body -> onType here body
         TQuasiQuote quoter text -> onType here (quasiQuoteBody QuoteType quoter text)
         _ -> gmapM (go here) ty
     pattern' :: Maybe SourceSpan -> Pattern -> m Pattern
     pattern' here pat =
       case pat of
-        PAnn annotation inner -> PAnn annotation <$> pattern' (annotationSpan here annotation) inner
+        PSourceSpan annotation inner -> PSourceSpan annotation <$> pattern' (innerSpan here annotation) inner
         PSplice body -> onPattern here body
         PQuasiQuote quoter text -> onPattern here (quasiQuoteBody QuotePattern quoter text)
         _ -> gmapM (go here) pat
@@ -410,15 +411,15 @@ traverseSplicesAt onExpression onType onPattern onDeclaration = go Nothing
        in case declarationSpliceBody decl of
             Just body -> onDeclaration here' decl body
             Nothing -> pure <$> gmapM (go here') decl
-    -- The span of the outermost annotation of a declaration.
+    -- The span of the outermost span wrapper of a declaration.
     declarationSpan here decl =
       case decl of
-        DeclAnn annotation _ -> annotationSpan here annotation
+        DeclSourceSpan annotation _ -> innerSpan here annotation
         _ -> here
-    annotationSpan here annotation = fromAnnotation annotation <|> here
+    innerSpan here span' = knownSourceSpan span' <|> here
     declarationSpliceBody decl =
       case decl of
-        DeclAnn _ inner -> declarationSpliceBody inner
+        DeclSourceSpan _ inner -> declarationSpliceBody inner
         DeclSplice body -> Just (explicitSpliceBody body)
         _ -> Nothing
     -- A declaration splice with the splice syntax, @$(e)@, has the
@@ -426,7 +427,7 @@ traverseSplicesAt onExpression onType onPattern onDeclaration = go Nothing
     -- that syntax has @e@ itself.
     explicitSpliceBody body =
       case body of
-        EAnn _ inner
+        ESourceSpan _ inner
           | ETHSplice _ <- explicitSplice inner -> explicitSpliceBody inner
           | EQuasiQuote {} <- explicitSplice inner -> explicitSpliceBody inner
         ETHSplice inner -> inner
@@ -434,7 +435,7 @@ traverseSplicesAt onExpression onType onPattern onDeclaration = go Nothing
         _ -> body
     explicitSplice expr =
       case expr of
-        EAnn _ inner -> explicitSplice inner
+        ESourceSpan _ inner -> explicitSplice inner
         _ -> expr
 
 -- | The body of the splice of a typed splice @$$e@: @unTypeCode e@. GHC
@@ -552,8 +553,8 @@ spliceModuleText request =
   where
     header =
       Module
-        { moduleAnns = [],
-          moduleHead = Just (ModuleHead [] spliceModuleName Nothing Nothing),
+        { moduleSourceSpan = noSourceSpan,
+          moduleHead = Just (ModuleHead noSourceSpan spliceModuleName Nothing Nothing),
           moduleLanguagePragmas = spliceRequestPragmas request,
           -- A name quote in a splice body can be a call of the quote
           -- library. The splice package always depends on
@@ -569,7 +570,7 @@ spliceModuleText request =
       ]
     runnerImport =
       ImportDecl
-        { importDeclAnns = [],
+        { importDeclSourceSpan = noSourceSpan,
           importDeclLevel = Nothing,
           importDeclPackage = Nothing,
           importDeclSourcePragma = Nothing,
@@ -600,7 +601,7 @@ spliceModuleText request =
       | otherwise = EParen body
     hasParentheses expr =
       case expr of
-        EAnn _ inner -> hasParentheses inner
+        ESourceSpan _ inner -> hasParentheses inner
         EParen _ -> True
         _ -> False
 
@@ -748,7 +749,7 @@ localsGuardedRhs scope guarded = do
   where
     guard current qualifier =
       case qualifier of
-        GuardAnn _ inner -> guard current inner
+        GuardSourceSpan _ inner -> guard current inner
         GuardExpr condition -> current <$ localsExpr current condition
         GuardPat pat source -> do
           localsExpr current source
@@ -766,7 +767,7 @@ localsStatements = foldM statement
   where
     statement current stmt =
       case stmt of
-        DoAnn _ inner -> statement current inner
+        DoSourceSpan _ inner -> statement current inner
         DoBind pat source -> do
           localsExpr current source
           localsPattern current pat
@@ -782,7 +783,7 @@ localsStatements = foldM statement
           pure current'
     statementBinders stmt =
       case stmt of
-        DoAnn _ inner -> statementBinders inner
+        DoSourceSpan _ inner -> statementBinders inner
         DoBind pat _ -> patternBinders pat
         DoLetDecls decls -> declBinders decls
         DoExpr _ -> []
@@ -793,7 +794,7 @@ localsCompStatements = foldM statement
   where
     statement current stmt =
       case stmt of
-        CompAnn _ inner -> statement current inner
+        CompSourceSpan _ inner -> statement current inner
         CompGen pat source -> do
           localsExpr current source
           localsPattern current pat
@@ -812,7 +813,7 @@ bindNames names scope = Set.union (Set.fromList names) scope
 patternBinders :: Pattern -> [Text]
 patternBinders pat =
   case pat of
-    PAnn _ inner -> patternBinders inner
+    PSourceSpan _ inner -> patternBinders inner
     PVar name -> [unqualifiedNameText name]
     PAs name inner -> unqualifiedNameText name : patternBinders inner
     PNPlusK name _ -> [unqualifiedNameText name]
@@ -836,7 +837,7 @@ declBinders = concatMap binders
   where
     binders decl =
       case decl of
-        DeclAnn _ inner -> binders inner
+        DeclSourceSpan _ inner -> binders inner
         DeclValue (FunctionBind name _) -> [unqualifiedNameText name]
         DeclValue (PatternBind _ pat _) -> patternBinders pat
         _ -> []

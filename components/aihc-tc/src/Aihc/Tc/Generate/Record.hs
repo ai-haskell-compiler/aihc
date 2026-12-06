@@ -22,7 +22,7 @@ import Aihc.Resolve (Identifier (..), ResolutionNamespace (..), Resolved (..), g
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), RecordHead (..), TyConFlavor (..), dataConRecordHead, patSynRecordHead)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
-  ( Name (..),
+  ( noSourceSpan, Name (..),
     NameType (..),
     RecordField (..),
     ResolutionResult (..),
@@ -156,7 +156,7 @@ synthesizedRecordLocal text = do
     ( UnqualifiedName
         NameVarId
         text
-        []
+        noSourceSpan
         (Just (ResolutionOk (Resolved Nothing (IdentifierNamed text) ResolutionNamespaceTerm (EntityLocal (LocalId unique)))))
         Nothing
     )
@@ -165,7 +165,7 @@ synthesizedRecordLocal text = do
 -- of a record update expansion use it.
 recordHeadNameSyntax :: RecordHead -> Name
 recordHeadNameSyntax head' =
-  Name (Just moduleName') nameType' text [] (Just (ResolutionOk (Resolved Nothing (IdentifierNamed text) ResolutionNamespaceTerm (globalTerm packageId moduleName' text)))) Nothing Nothing
+  Name (Just moduleName') nameType' text noSourceSpan (Just (ResolutionOk (Resolved Nothing (IdentifierNamed text) ResolutionNamespaceTerm (globalTerm packageId moduleName' text)))) Nothing Nothing
   where
     (packageId, moduleName') = rhOrigin head'
     text = rhName head'

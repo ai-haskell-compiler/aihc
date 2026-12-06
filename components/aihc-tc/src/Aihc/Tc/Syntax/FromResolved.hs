@@ -35,8 +35,8 @@ instance (FromResolved a, FromResolved b) => FromResolved (Either a b) where
   type ToTc (Either a b) = Either (ToTc a) (ToTc b)
   fromResolved = either (Left . fromResolved) (Right . fromResolved)
 
-instance FromResolved Annotation where
-  type ToTc Annotation = Annotation
+instance FromResolved SourceSpan where
+  type ToTc SourceSpan = SourceSpan
   fromResolved = id
 
 instance FromResolved ArrAppType where
@@ -199,13 +199,13 @@ instance FromResolved R.Name where
   type ToTc R.Name = Name
   fromResolved node =
     case node of
-      R.Name x1 x2 x3 x4 x5 -> Name (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5) Nothing Nothing
+      R.Name x1 x2 x3 x4 _ x6 -> Name (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x6) Nothing Nothing
 
 instance FromResolved R.UnqualifiedName where
   type ToTc R.UnqualifiedName = UnqualifiedName
   fromResolved node =
     case node of
-      R.UnqualifiedName x1 x2 x3 x4 -> UnqualifiedName (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) Nothing
+      R.UnqualifiedName x1 x2 x3 _ x5 -> UnqualifiedName (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x5) Nothing
 
 instance FromResolved R.Module where
   type ToTc R.Module = Module
@@ -235,7 +235,7 @@ instance FromResolved R.ExportSpec where
       R.ExportAll x1 x2 x3 -> ExportAll (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.ExportWith x1 x2 x3 x4 -> ExportWith (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)
       R.ExportWithAll x1 x2 x3 x4 x5 -> ExportWithAll (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5)
-      R.ExportAnn x1 x2 -> ExportAnn (fromResolved x1) (fromResolved x2)
+      R.ExportSourceSpan x1 x2 -> ExportSourceSpan (fromResolved x1) (fromResolved x2)
 
 instance FromResolved R.ImportDecl where
   type ToTc R.ImportDecl = ImportDecl
@@ -258,14 +258,14 @@ instance FromResolved R.ImportItem where
       R.ImportItemAll x1 x2 -> ImportItemAll (fromResolved x1) (fromResolved x2)
       R.ImportItemWith x1 x2 x3 -> ImportItemWith (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.ImportItemAllWith x1 x2 x3 x4 -> ImportItemAllWith (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)
-      R.ImportAnn x1 x2 -> ImportAnn (fromResolved x1) (fromResolved x2)
+      R.ImportSourceSpan x1 x2 -> ImportSourceSpan (fromResolved x1) (fromResolved x2)
       R.ImportItemError x1 x2 -> ImportItemError (fromResolved x1) (fromResolved x2)
 
 instance FromResolved R.Decl where
   type ToTc R.Decl = Decl
   fromResolved node =
     case node of
-      R.DeclAnn x1 x2 -> DeclAnn (fromResolved x1) (fromResolved x2)
+      R.DeclSourceSpan x1 x2 -> DeclSourceSpan (fromResolved x1) (fromResolved x2)
       R.DeclError x1 x2 -> DeclError (fromResolved x1) (fromResolved x2)
       R.DeclValue x1 -> DeclValue (fromResolved x1)
       R.DeclImplicitParam x1 x2 x3 -> DeclImplicitParam (fromResolved x1) (fromResolved x2) (fromResolved x3)
@@ -357,7 +357,7 @@ instance FromResolved R.GuardQualifier where
   type ToTc R.GuardQualifier = GuardQualifier
   fromResolved node =
     case node of
-      R.GuardAnn x1 x2 -> GuardAnn (fromResolved x1) (fromResolved x2)
+      R.GuardSourceSpan x1 x2 -> GuardSourceSpan (fromResolved x1) (fromResolved x2)
       R.GuardExpr x1 -> GuardExpr (fromResolved x1)
       R.GuardPat x1 x2 -> GuardPat (fromResolved x1) (fromResolved x2)
       R.GuardLet x1 -> GuardLet (fromResolved x1)
@@ -409,7 +409,7 @@ instance FromResolved R.Pattern where
   type ToTc R.Pattern = Pattern
   fromResolved node =
     case node of
-      R.PAnn x1 x2 -> PAnn (fromResolved x1) (fromResolved x2)
+      R.PSourceSpan x1 x2 -> PSourceSpan (fromResolved x1) (fromResolved x2)
       R.PVar x1 -> PVar (fromResolved x1)
       R.PTypeBinder x1 -> PTypeBinder (fromResolved x1)
       R.PTypeSyntax x1 x2 -> PTypeSyntax (fromResolved x1) (fromResolved x2)
@@ -451,7 +451,7 @@ instance FromResolved R.Type where
   type ToTc R.Type = Type
   fromResolved node =
     case node of
-      R.TAnn x1 x2 -> TAnn (fromResolved x1) (fromResolved x2)
+      R.TSourceSpan x1 x2 -> TSourceSpan (fromResolved x1) (fromResolved x2)
       R.TVar x1 -> TVar (fromResolved x1)
       R.TCon x1 x2 -> TCon (fromResolved x1) (fromResolved x2)
       R.TBuiltinCon x1 x2 -> TBuiltinCon (fromResolved x1) (fromResolved x2)
@@ -552,7 +552,7 @@ instance FromResolved R.DataConDecl where
   type ToTc R.DataConDecl = DataConDecl
   fromResolved node =
     case node of
-      R.DataConAnn x1 x2 -> DataConAnn (fromResolved x1) (fromResolved x2)
+      R.DataConSourceSpan x1 x2 -> DataConSourceSpan (fromResolved x1) (fromResolved x2)
       R.PrefixCon x1 x2 x3 x4 -> PrefixCon Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)
       R.InfixCon x1 x2 x3 x4 x5 -> InfixCon Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5)
       R.RecordCon x1 x2 x3 x4 -> RecordCon Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)
@@ -611,7 +611,7 @@ instance FromResolved R.ClassDeclItem where
   type ToTc R.ClassDeclItem = ClassDeclItem
   fromResolved node =
     case node of
-      R.ClassItemAnn x1 x2 -> ClassItemAnn (fromResolved x1) (fromResolved x2)
+      R.ClassItemSourceSpan x1 x2 -> ClassItemSourceSpan (fromResolved x1) (fromResolved x2)
       R.ClassItemError x1 x2 -> ClassItemError (fromResolved x1) (fromResolved x2)
       R.ClassItemTypeSig x1 x2 -> ClassItemTypeSig (fromResolved x1) (fromResolved x2)
       R.ClassItemDefaultSig x1 x2 -> ClassItemDefaultSig (fromResolved x1) (fromResolved x2)
@@ -632,7 +632,7 @@ instance FromResolved R.InstanceDeclItem where
   type ToTc R.InstanceDeclItem = InstanceDeclItem
   fromResolved node =
     case node of
-      R.InstanceItemAnn x1 x2 -> InstanceItemAnn (fromResolved x1) (fromResolved x2)
+      R.InstanceItemSourceSpan x1 x2 -> InstanceItemSourceSpan (fromResolved x1) (fromResolved x2)
       R.InstanceItemError x1 x2 -> InstanceItemError (fromResolved x1) (fromResolved x2)
       R.InstanceItemBind x1 -> InstanceItemBind Nothing (fromResolved x1)
       R.InstanceItemTypeSig x1 x2 -> InstanceItemTypeSig (fromResolved x1) (fromResolved x2)
@@ -651,7 +651,7 @@ instance FromResolved R.Expr where
   type ToTc R.Expr = Expr
   fromResolved node =
     case node of
-      R.EAnn x1 x2 -> EAnn (fromResolved x1) (fromResolved x2)
+      R.ESourceSpan x1 x2 -> ESourceSpan (fromResolved x1) (fromResolved x2)
       R.EVar x1 -> EVar (fromResolved x1)
       R.EImplicitParam x1 -> EImplicitParam Nothing (fromResolved x1)
       R.ETypeSyntax x1 x2 -> ETypeSyntax (fromResolved x1) (fromResolved x2)
@@ -719,7 +719,7 @@ instance (FromResolved body) => FromResolved (R.DoStmt body) where
   type ToTc (R.DoStmt body) = DoStmt (ToTc body)
   fromResolved node =
     case node of
-      R.DoAnn x1 x2 -> DoAnn (fromResolved x1) (fromResolved x2)
+      R.DoSourceSpan x1 x2 -> DoSourceSpan (fromResolved x1) (fromResolved x2)
       R.DoRecKnot x1 x2 -> DoRecKnot (fromResolved x1) (fromResolved x2)
       R.DoBind x1 x2 x3 -> DoBind (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.DoLetDecls x1 -> DoLetDecls (fromResolved x1)
@@ -730,7 +730,7 @@ instance FromResolved R.Cmd where
   type ToTc R.Cmd = Cmd
   fromResolved node =
     case node of
-      R.CmdAnn x1 x2 -> CmdAnn (fromResolved x1) (fromResolved x2)
+      R.CmdSourceSpan x1 x2 -> CmdSourceSpan (fromResolved x1) (fromResolved x2)
       R.CmdArrApp x1 x2 x3 -> CmdArrApp (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.CmdInfix x1 x2 x3 -> CmdInfix (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.CmdDo x1 -> CmdDo (fromResolved x1)
@@ -745,7 +745,7 @@ instance FromResolved R.CompStmt where
   type ToTc R.CompStmt = CompStmt
   fromResolved node =
     case node of
-      R.CompAnn x1 x2 -> CompAnn (fromResolved x1) (fromResolved x2)
+      R.CompSourceSpan x1 x2 -> CompSourceSpan (fromResolved x1) (fromResolved x2)
       R.CompGen x1 x2 -> CompGen Nothing (fromResolved x1) (fromResolved x2)
       R.CompGuard x1 -> CompGuard Nothing (fromResolved x1)
       R.CompLetDecls x1 -> CompLetDecls Nothing (fromResolved x1)
@@ -758,7 +758,7 @@ instance FromResolved R.ArithSeq where
   type ToTc R.ArithSeq = ArithSeq
   fromResolved node =
     case node of
-      R.ArithSeqAnn x1 x2 -> ArithSeqAnn (fromResolved x1) (fromResolved x2)
+      R.ArithSeqSourceSpan x1 x2 -> ArithSeqSourceSpan (fromResolved x1) (fromResolved x2)
       R.ArithSeqFrom x1 x2 -> ArithSeqFrom (fromResolved x1) (fromResolved x2)
       R.ArithSeqFromThen x1 x2 x3 -> ArithSeqFromThen (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.ArithSeqFromTo x1 x2 x3 -> ArithSeqFromTo (fromResolved x1) (fromResolved x2) (fromResolved x3)
@@ -768,7 +768,7 @@ instance FromResolved P.Literal where
   type ToTc P.Literal = Literal
   fromResolved node =
     case node of
-      P.LitAnn x1 x2 -> LitAnn (fromResolved x1) (fromResolved x2)
+      P.LitSourceSpan x1 x2 -> LitSourceSpan (fromResolved x1) (fromResolved x2)
       P.LitInt x1 x2 x3 -> LitInt (fromResolved x1) (fromResolved x2) (fromResolved x3)
       P.LitFloat x1 x2 x3 -> LitFloat (fromResolved x1) (fromResolved x2) (fromResolved x3)
       P.LitChar x1 x2 -> LitChar (fromResolved x1) (fromResolved x2)

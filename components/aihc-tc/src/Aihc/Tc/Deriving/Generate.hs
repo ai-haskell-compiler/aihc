@@ -34,7 +34,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( noSourceSpan, SourceSpan,
     ArrowKind (..),
     BuiltinCon (..),
     CaseAlt (..),
@@ -67,7 +67,6 @@ import Aihc.Tc.Syntax
     TypePromotion (..),
     UnqualifiedName (..),
     ValueDecl (..),
-    mkSpanAnnotation,
     mkUnqualifiedName,
     qualifyName,
   )
@@ -95,7 +94,7 @@ generateDerivedInstances selected origin modu = do
 declDerivedInstances :: (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> (Text, Text) -> Decl -> TcM [Decl]
 declDerivedInstances selected references primPackage unlifted origin decl =
   case decl of
-    DeclAnn _ inner -> declDerivedInstances selected references primPackage unlifted origin inner
+    DeclSourceSpan _ inner -> declDerivedInstances selected references primPackage unlifted origin inner
     DeclTc _ inner -> declDerivedInstances selected references primPackage unlifted origin inner
     DeclError _ inner -> declDerivedInstances selected references primPackage unlifted origin inner
     _ ->
@@ -148,7 +147,7 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
                   surfaceContext = headerContext <> maybe [] snd polyKinded
               pure $
                 items <&> \generated ->
-                  maybe id (DeclAnn . mkSpanAnnotation) (genSpan gen) $
+                  maybe id DeclSourceSpan (genSpan gen) $
                     DeclInstance
                       InstanceDecl
                         { instanceDeclPragmas = [],
@@ -289,7 +288,7 @@ openKindBinders plan context = do
       usedNames = map (tvName . fst) kinds
       kindNames = zip openUniques (filter (`notElem` usedNames) [T.pack ("k" <> show index) | index <- [0 :: Int ..]])
       kindVariable unique = TVar . mkUnqualifiedName NameVarId <$> lookup unique kindNames
-      binder name kind = TyVarBinder [] name kind TyVarBSpecified TyVarBVisible
+      binder name kind = TyVarBinder noSourceSpan name kind TyVarBSpecified TyVarBVisible
       parameterKind kind
         | null (kindMetas kind) = Nothing
         | otherwise = openSurfaceKind kindNames kind
@@ -1700,7 +1699,7 @@ genericKindBinders gen dataType = do
       case argument of
         TcTyVar tyVar -> Just (tvName tyVar)
         _ -> Nothing
-    binder name kind = TyVarBinder [] name kind TyVarBSpecified TyVarBVisible
+    binder name kind = TyVarBinder noSourceSpan name kind TyVarBSpecified TyVarBVisible
     surfaceKind kind
       | kind == typeKind (genKinds gen) = Just (TStar "*")
       | otherwise =
@@ -1970,31 +1969,31 @@ genericExpr gen select = referenceExpr gen (select . derivingGeneric)
 -- and annotations of the generated code point at the clause.
 methodBind :: Gen -> Text -> [Match] -> InstanceDeclItem
 methodBind gen name matches =
-  maybe id (InstanceItemAnn . mkSpanAnnotation) (genSpan gen) $
+  maybe id InstanceItemSourceSpan (genSpan gen) $
     InstanceItemBind Nothing (FunctionBind (UnqualifiedName (variableNameType name) name (genSpanAnns gen) Nothing Nothing) matches)
 
 simpleMatch :: Gen -> [Pattern] -> Expr -> Match
 simpleMatch gen patterns body =
   Match
-    { matchAnns = genSpanAnns gen,
+    { matchSourceSpan = genSpanAnns gen,
       matchArityCast = Nothing,
       matchHeadForm = MatchHeadPrefix,
       matchPats = patterns,
-      matchRhs = UnguardedRhs [] [] body Nothing
+      matchRhs = UnguardedRhs noSourceSpan [] body Nothing
     }
 
 -- | Place a generated expression at the deriving clause, so every type
 -- annotation the checker attaches to it has a source position.
 at :: Gen -> Expr -> Expr
-at gen = maybe id (EAnn . mkSpanAnnotation) (genSpan gen)
+at gen = maybe id ESourceSpan (genSpan gen)
 
 -- | The span annotation of generated syntax, or none when the deriving
 -- clause it came from had no span of its own.
-genSpanAnns :: Gen -> [Annotation]
-genSpanAnns = map mkSpanAnnotation . maybeToList . genSpan
+genSpanAnns :: Gen -> SourceSpan
+genSpanAnns = fromMaybe noSourceSpan . genSpan
 
 atPattern :: Gen -> Pattern -> Pattern
-atPattern gen = maybe id (PAnn . mkSpanAnnotation) (genSpan gen)
+atPattern gen = maybe id PSourceSpan (genSpan gen)
 
 caseOf :: Gen -> Expr -> [(Pattern, Expr)] -> Expr
 caseOf gen scrutinee alternatives =
@@ -2002,7 +2001,7 @@ caseOf gen scrutinee alternatives =
     ECase
       Nothing
       scrutinee
-      [ CaseAlt {caseAltAnns = genSpanAnns gen, caseAltPattern = atPattern gen pat, caseAltRhs = UnguardedRhs [] [] body Nothing}
+      [ CaseAlt {caseAltSourceSpan = genSpanAnns gen, caseAltPattern = atPattern gen pat, caseAltRhs = UnguardedRhs noSourceSpan [] body Nothing}
       | (pat, body) <- alternatives
       ]
 
@@ -2105,12 +2104,12 @@ listExpr gen = EList Nothing (syntaxName gen "[]") Nothing
 -- read its resolution, so the name has none.
 syntaxName :: Gen -> Text -> Name
 syntaxName gen text =
-  Name Nothing NameConSym text (map mkSpanAnnotation (maybeToList (genSpan gen))) Nothing Nothing Nothing
+  Name Nothing NameConSym text (fromMaybe noSourceSpan (genSpan gen)) Nothing Nothing Nothing
 
 -- | The name of the type @Int#@ of a primitive literal.
 intHashName :: Gen -> Name
 intHashName gen =
-  Name Nothing NameConId "Int#" (map mkSpanAnnotation (maybeToList (genSpan gen))) (Just (primitiveIntTypeAnnotation gen)) Nothing Nothing
+  Name Nothing NameConId "Int#" (fromMaybe noSourceSpan (genSpan gen)) (Just (primitiveIntTypeAnnotation gen)) Nothing Nothing
 
 -- | An unboxed @Int#@ literal pattern, which matches a tag without the
 -- @Eq@ and @Num@ instances an overloaded literal pattern would ask for.
@@ -2122,7 +2121,7 @@ intHashPattern gen value =
 -- | Place a generated literal at the deriving clause, because the checker
 -- attaches the literal type to the literal itself.
 atLiteral :: Gen -> Literal -> Literal
-atLiteral gen = maybe id (LitAnn . mkSpanAnnotation) (genSpan gen)
+atLiteral gen = maybe id LitSourceSpan (genSpan gen)
 
 -- | The resolution of @Int#@ that a primitive literal carries, which is
 -- what the resolver leaves on one it read from source.
@@ -2140,7 +2139,7 @@ resolvedName sp packageId moduleName' nameType namespace text =
     (Just moduleName')
     nameType
     text
-    (map mkSpanAnnotation (maybeToList sp))
+    (fromMaybe noSourceSpan sp)
     (Just (ResolutionOk (Resolved sp (IdentifierNamed text) namespace (EntityGlobal (GlobalName text packageId moduleName' namespace)))))
     Nothing
     Nothing

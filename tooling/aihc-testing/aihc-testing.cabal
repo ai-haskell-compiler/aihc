@@ -24,7 +24,7 @@ library
   extra-libraries: ffi
   build-depends:
     aeson,
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     base >=4.16 && <5,
     containers,
     directory,
@@ -40,7 +40,7 @@ executable fixture-extension-progress
   main-is: Main.hs
   hs-source-dirs: app/fixture-extension-progress
   build-depends:
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-testing,
     base >=4.16 && <5,
     containers,
@@ -64,7 +64,7 @@ test-suite spec
   hs-source-dirs: test
   main-is: Spec.hs
   build-depends:
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-testing,
     base >=4.16 && <5,
     bytestring,

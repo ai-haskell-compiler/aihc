@@ -21,11 +21,9 @@ import Aihc.Parser
     parseModule,
   )
 import Aihc.Parser.Syntax
-  ( Annotation,
-    Extension,
+  ( Extension,
     LanguageEdition (Haskell2010Edition),
     SourceSpan,
-    fromAnnotation,
     parseExtensionName,
   )
 import Aihc.Resolve
@@ -49,6 +47,7 @@ import Aihc.Resolve
     resolvedModules,
     unnamedPackage,
   )
+import Aihc.Resolve.Types (knownSourceSpan)
 import qualified Aihc.Resolve.Syntax as R
 import qualified Aihc.Resolve.Syntax.Traverse as RWalk
 import Aihc.Testing.AnnotatedModule (renderLabeledSource)
@@ -268,28 +267,27 @@ renderAnnotatedResolveResult sources resolved =
 -- | The labels of a resolved module. A resolution goes at the span of the
 -- syntax that it resolves:
 --
--- * A name or a binder: the span of its annotations.
+-- * A name or a binder: its source span.
 -- * A syntax name of an expression, a statement, a type, a sequence, or a
 --   constructor declaration, such as @fromInteger@ for @1@: the first span
 --   of the chain of wrappers around the node.
 -- * A name of the match of a pattern, such as @fromInteger@ for @1@: the
 --   first span of the chain of wrappers around the pattern. The parser can
 --   give a pattern two spans, such as @-1@ and @1@ for @-1@.
--- * An import declaration or a rule: the span of its annotations.
+-- * An import declaration or a rule: its source span.
 moduleLabels :: R.Module -> [(SourceSpan, Doc ann)]
 moduleLabels modu =
   concatMap importLabels (R.moduleImports modu) <> RWalk.runCollect (RWalk.walk labelWalk) modu
   where
-    importLabels decl = errorLabels (R.importDeclAnns decl) (R.importDeclError decl)
+    importLabels decl = errorLabels (R.importDeclSourceSpan decl) (R.importDeclError decl)
 
 labelWalk :: RWalk.Walk (RWalk.Collect (SourceSpan, Doc ann))
 labelWalk =
   RWalk.idWalk
-    { RWalk.walkAnnotationList = \_ anns -> RWalk.collected (labelsAt (spanFromAnnotations anns) (mapMaybe resolutionAnnotationDoc anns)),
-      RWalk.walkName = \children name ->
-        RWalk.collected (resultLabels (R.nameAnns name) (R.nameResolution name)) *> children name,
+    { RWalk.walkName = \children name ->
+        RWalk.collected (resultLabels (R.nameSourceSpan name) (R.nameResolution name)) *> children name,
       RWalk.walkUnqualifiedName = \children name ->
-        RWalk.collected (resultLabels (R.unqualifiedNameAnns name) (R.unqualifiedNameResolution name)) *> children name,
+        RWalk.collected (resultLabels (R.unqualifiedNameSourceSpan name) (R.unqualifiedNameResolution name)) *> children name,
       RWalk.walkExpr = wrappedWith exprSyntax peelExpr,
       RWalk.walkPattern = wrappedWith patternMatch peelPattern,
       RWalk.walkType = wrappedWith typeSyntax peelType,
@@ -307,19 +305,19 @@ labelWalk =
       RWalk.walkImportItem = wrapped peelImportItem
     }
   where
-    resultLabels anns result = labelsAt (spanFromAnnotations anns) (map resultDoc (maybeToList result))
+    resultLabels span' result = labelsAt (knownSourceSpan span') (map resultDoc (maybeToList result))
     ruleLabels decl =
       case decl of
-        R.DeclRules rules -> RWalk.collected (concat [errorLabels (R.ruleAnns rule) (R.ruleError rule) | rule <- rules])
+        R.DeclRules rules -> RWalk.collected (concat [errorLabels (R.ruleSourceSpan rule) (R.ruleError rule) | rule <- rules])
         _ -> pure decl
 
 -- | The labels of the error of an import declaration or a rule.
-errorLabels :: [Annotation] -> Maybe ResolveError -> [(SourceSpan, Doc ann)]
-errorLabels anns resolveError = labelsAt (spanFromAnnotations anns) (map (pretty . errorLabel) (maybeToList resolveError))
+errorLabels :: SourceSpan -> Maybe ResolveError -> [(SourceSpan, Doc ann)]
+errorLabels span' resolveError = labelsAt (knownSourceSpan span') (map (pretty . errorLabel) (maybeToList resolveError))
 
--- | One wrapper of a node: an annotation, or a resolve error.
+-- | One wrapper of a node: a source span, or a resolve error.
 data Wrapper
-  = WrapperAnnotation Annotation
+  = WrapperSpan SourceSpan
   | WrapperError ResolveError
   | WrapperOther
 
@@ -340,9 +338,9 @@ wrappedWith own peel children node =
   case (peelAll [] node, own base) of
     (([], _), ([], _)) -> children node
     ((wrappers, _), (results, base')) ->
-      let anns = [ann | WrapperAnnotation ann <- wrappers]
+      let spans = [span' | WrapperSpan span' <- wrappers]
           docs = concatMap wrapperDoc wrappers <> map resultDoc results
-       in RWalk.collected (labelsAt (spanFromAnnotations anns) docs) *> (node <$ children base')
+       in RWalk.collected (labelsAt (firstKnownSpan spans) docs) *> (node <$ children base')
   where
     base = snd (peelAll [] node)
     peelAll wrappers current =
@@ -351,14 +349,14 @@ wrappedWith own peel children node =
         Nothing -> (reverse wrappers, current)
     wrapperDoc wrapper =
       case wrapper of
-        WrapperAnnotation ann -> maybeToList (resolutionAnnotationDoc ann)
+        WrapperSpan _ -> []
         WrapperError resolveError -> [pretty (errorLabel resolveError)]
         WrapperOther -> []
 
 peelExpr :: R.Expr -> Maybe (Wrapper, R.Expr)
 peelExpr expr =
   case expr of
-    R.EAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.ESourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 -- | The results of the syntax names of an expression, and the expression
@@ -416,7 +414,7 @@ patternMatch pat =
 peelPattern :: R.Pattern -> Maybe (Wrapper, R.Pattern)
 peelPattern pat =
   case pat of
-    R.PAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.PSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 -- | The result of the syntax name of a tuple or a list type, and the type
@@ -455,32 +453,32 @@ unresolvedName name = name {R.nameResolution = Nothing}
 peelType :: R.Type -> Maybe (Wrapper, R.Type)
 peelType ty =
   case ty of
-    R.TAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.TSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 peelDecl :: R.Decl -> Maybe (Wrapper, R.Decl)
 peelDecl decl =
   case decl of
-    R.DeclAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.DeclSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     R.DeclError resolveError inner -> Just (WrapperError resolveError, inner)
     _ -> Nothing
 
 peelDataCon :: R.DataConDecl -> Maybe (Wrapper, R.DataConDecl)
 peelDataCon decl =
   case decl of
-    R.DataConAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.DataConSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 peelLiteral :: R.Literal -> Maybe (Wrapper, R.Literal)
 peelLiteral literal =
   case literal of
-    R.LitAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.LitSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 peelGuard :: R.GuardQualifier -> Maybe (Wrapper, R.GuardQualifier)
 peelGuard qualifier =
   case qualifier of
-    R.GuardAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.GuardSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 -- | The results of the method names of a do statement, and the statement
@@ -502,52 +500,52 @@ doStmtMethods stmt =
 peelDoStmt :: R.DoStmt body -> Maybe (Wrapper, R.DoStmt body)
 peelDoStmt stmt =
   case stmt of
-    R.DoAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.DoSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     R.DoRecKnot _ inner -> Just (WrapperOther, inner)
     _ -> Nothing
 
 peelCompStmt :: R.CompStmt -> Maybe (Wrapper, R.CompStmt)
 peelCompStmt stmt =
   case stmt of
-    R.CompAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.CompSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 peelArithSeq :: R.ArithSeq -> Maybe (Wrapper, R.ArithSeq)
 peelArithSeq arithSeq =
   case arithSeq of
-    R.ArithSeqAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.ArithSeqSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 peelClassItem :: R.ClassDeclItem -> Maybe (Wrapper, R.ClassDeclItem)
 peelClassItem item =
   case item of
-    R.ClassItemAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.ClassItemSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     R.ClassItemError resolveError inner -> Just (WrapperError resolveError, inner)
     _ -> Nothing
 
 peelInstanceItem :: R.InstanceDeclItem -> Maybe (Wrapper, R.InstanceDeclItem)
 peelInstanceItem item =
   case item of
-    R.InstanceItemAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.InstanceItemSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     R.InstanceItemError resolveError inner -> Just (WrapperError resolveError, inner)
     _ -> Nothing
 
 peelCmd :: R.Cmd -> Maybe (Wrapper, R.Cmd)
 peelCmd cmd =
   case cmd of
-    R.CmdAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.CmdSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 peelExport :: R.ExportSpec -> Maybe (Wrapper, R.ExportSpec)
 peelExport spec =
   case spec of
-    R.ExportAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.ExportSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     _ -> Nothing
 
 peelImportItem :: R.ImportItem -> Maybe (Wrapper, R.ImportItem)
 peelImportItem item =
   case item of
-    R.ImportAnn ann inner -> Just (WrapperAnnotation ann, inner)
+    R.ImportSourceSpan ann inner -> Just (WrapperSpan ann, inner)
     R.ImportItemError resolveError inner -> Just (WrapperError resolveError, inner)
     _ -> Nothing
 
@@ -558,20 +556,14 @@ labelsAt _ [] = []
 labelsAt (Just span') docs = map (span',) docs
 labelsAt Nothing docs = error ("renderAnnotatedResolveResult: a label has no source span: " <> show (map show docs))
 
-spanFromAnnotations :: [Annotation] -> Maybe SourceSpan
-spanFromAnnotations = listToMaybe . mapMaybe fromAnnotation
+firstKnownSpan :: [SourceSpan] -> Maybe SourceSpan
+firstKnownSpan = listToMaybe . mapMaybe knownSourceSpan
 
 resultDoc :: ResolutionResult -> Doc ann
 resultDoc result =
   case result of
     ResolutionOk resolution -> pretty (annotationLabel resolution)
     ResolutionError resolveError -> pretty (errorLabel resolveError)
-
--- | The label of a resolution that succeeded, or of one that failed.
-resolutionAnnotationDoc :: Annotation -> Maybe (Doc ann)
-resolutionAnnotationDoc annotation =
-  (pretty . annotationLabel <$> fromAnnotation annotation)
-    <|> (pretty . errorLabel <$> fromAnnotation annotation)
 
 errorLabel :: ResolveError -> Text
 errorLabel resolveError =

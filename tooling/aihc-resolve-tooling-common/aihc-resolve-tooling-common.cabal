@@ -17,7 +17,7 @@ library
 
   build-depends:
     aeson,
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-testing,
     base >=4.16 && <5,
@@ -46,7 +46,7 @@ executable resolve-extension-progress
   main-is: Main.hs
   hs-source-dirs: app/resolve-extension-progress
   build-depends:
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve-tooling-common,
     base >=4.16 && <5,
     containers,

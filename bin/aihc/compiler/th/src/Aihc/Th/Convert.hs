@@ -24,9 +24,10 @@ module Aihc.Th.Convert
   )
 where
 
+import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Parens (addDeclParens, addExprParens, addPatternParens, addTypeParens)
 import Aihc.Parser.Syntax
-import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText, exactNameText)
 import Aihc.Th.Walk (gmapQ, gmapT)
 import Aihc.Th.Wire (Tree (..))
 import Control.Monad ((>=>))
@@ -75,7 +76,7 @@ declaration tree =
     TreeNode "ValD" [TreeNode "VarP" [name], body, locals] -> do
       binder <- binderFromTree name
       rhs <- rightSide body locals
-      pure (DeclValue (FunctionBind binder [Match [] MatchHeadPrefix [] rhs]))
+      pure (DeclValue (FunctionBind binder [Match noSourceSpan MatchHeadPrefix [] rhs]))
     TreeNode "ValD" [pattern', body, locals] -> DeclValue <$> (PatternBind NoMultiplicityTag <$> patternFromTree pattern' <*> rightSide body locals)
     TreeNode "TySynInstD" [equation] -> DeclTypeFamilyInst <$> typeFamilyInstance equation
     TreeNode "TySynD" [name, binders, body] -> do
@@ -143,12 +144,11 @@ declaration tree =
             (DeclValue binding, _) -> Right [InstanceItemBind binding]
             _ -> unsupported "instance member" item
     -- The binder of a method keeps the package and the module of a bound
-    -- name. The method name of such a binder does not have to be in
-    -- scope, as with GHC.
+    -- name in its text. The method name of such a binder does not have to
+    -- be in scope, as with GHC.
     methodBinder name = do
-      binder <- binderFromTree name
-      annotations <- nameAnns <$> nameFromTree name
-      Right binder {unqualifiedNameAnns = annotations}
+      Name {nameType, nameText} <- nameFromTree name
+      Right (mkUnqualifiedName nameType nameText)
     -- A pragma in a class, such as @MINIMAL@, does not change the meaning
     -- of the class. The conversion leaves it out.
     classItem item =
@@ -166,7 +166,7 @@ declaration tree =
         TreeNode "FunDep" [determiners, determined] -> do
           determiners' <- list determiners >>= mapM variableText
           determined' <- list determined >>= mapM variableText
-          pure (FunctionalDependency [] determiners' determined')
+          pure (FunctionalDependency noSourceSpan determiners' determined')
         _ -> unsupported "functional dependency" dependency
     variableText = fmap unqualifiedNameText . binderFromTree
     -- The left side of an equation is the family applied to its arguments.
@@ -204,7 +204,7 @@ declaration tree =
           pure (DataFamilyInst isNewtype (fromMaybe [] binders') left' kind' constructors' clauses')
     clause clauseTree =
       case clauseTree of
-        TreeNode "Clause" [patterns, body, locals] -> Match [] MatchHeadPrefix <$> (list patterns >>= mapM patternFromTree) <*> rightSide body locals
+        TreeNode "Clause" [patterns, body, locals] -> Match noSourceSpan MatchHeadPrefix <$> (list patterns >>= mapM patternFromTree) <*> rightSide body locals
         _ -> unsupported "clause" clauseTree
 
 -- | A foreign import or a foreign export. The entity text has the same
@@ -278,7 +278,7 @@ dataConstructor tree =
       case fieldTree of
         TreeNode "(,,)" [name, bang, content] -> do
           name' <- binderFromTree name
-          FieldDecl [] [name'] Nothing <$> strictField (TreeNode "(,)" [bang, content])
+          FieldDecl noSourceSpan [name'] Nothing <$> strictField (TreeNode "(,)" [bang, content])
         _ -> unsupported "record field" fieldTree
 
 -- | A field type of a constructor, with its strictness and its unpack
@@ -297,7 +297,7 @@ strictField tree =
         "SourceStrict" -> Right (True, False)
         "SourceLazy" -> Right (False, True)
         _ -> unsupported "strictness" (TreeNode strictness [])
-      BangType [] pragmas strict lazy <$> typeFromTree content
+      BangType noSourceSpan pragmas strict lazy <$> typeFromTree content
     _ -> unsupported "field type" tree
 
 -- | A @deriving@ clause, with its strategy.
@@ -325,16 +325,16 @@ rightSide body locals = do
   locals' <- declarations locals
   let localDecls = if null locals' then Nothing else Just locals'
   case body of
-    TreeNode "NormalB" [value] -> (\value' -> UnguardedRhs [] value' localDecls) <$> expression value
-    TreeNode "GuardedB" [guarded] -> (\branches -> GuardedRhss [] branches localDecls) <$> (list guarded >>= mapM guardedValue)
+    TreeNode "NormalB" [value] -> (\value' -> UnguardedRhs noSourceSpan value' localDecls) <$> expression value
+    TreeNode "GuardedB" [guarded] -> (\branches -> GuardedRhss noSourceSpan branches localDecls) <$> (list guarded >>= mapM guardedValue)
     _ -> unsupported "body" body
 
 -- | A guard and its value, from a @(Guard, Exp)@ tree.
 guardedValue :: Tree -> Either Text (GuardedRhs Expr)
 guardedValue tree =
   case tree of
-    TreeNode "(,)" [TreeNode "NormalG" [condition], value] -> (\condition' value' -> GuardedRhs [] [GuardExpr condition'] value') <$> expression condition <*> expression value
-    TreeNode "(,)" [TreeNode "PatG" [statements], value] -> GuardedRhs [] <$> (list statements >>= mapM qualifier) <*> expression value
+    TreeNode "(,)" [TreeNode "NormalG" [condition], value] -> (\condition' value' -> GuardedRhs noSourceSpan [GuardExpr condition'] value') <$> expression condition <*> expression value
+    TreeNode "(,)" [TreeNode "PatG" [statements], value] -> GuardedRhs noSourceSpan <$> (list statements >>= mapM qualifier) <*> expression value
     _ -> unsupported "guard" tree
   where
     qualifier statement =
@@ -463,7 +463,7 @@ expression tree =
         _ -> unsupported "module name" nameTree
     lambdaCaseAlternative clauseTree =
       case clauseTree of
-        TreeNode "Clause" [patterns, body, locals] -> LambdaCaseAlt [] <$> (list patterns >>= mapM patternFromTree) <*> rightSide body locals
+        TreeNode "Clause" [patterns, body, locals] -> LambdaCaseAlt noSourceSpan <$> (list patterns >>= mapM patternFromTree) <*> rightSide body locals
         _ -> unsupported "clause" clauseTree
     doStatement statement =
       case statement of
@@ -496,7 +496,7 @@ expression tree =
         _ -> unsupported "range" range
     alternative matchTree =
       case matchTree of
-        TreeNode "Match" [pattern', body, locals] -> CaseAlt [] <$> patternFromTree pattern' <*> rightSide body locals
+        TreeNode "Match" [pattern', body, locals] -> CaseAlt noSourceSpan <$> patternFromTree pattern' <*> rightSide body locals
         _ -> unsupported "case alternative" matchTree
     field fieldTree =
       case fieldTree of
@@ -628,12 +628,14 @@ patternFromTree tree =
         TreeNode "(,)" [name, value] -> (\name' value' -> RecordField name' value' False) <$> nameFromTree name <*> patternFromTree value
         _ -> unsupported "record field" fieldTree
 
--- | The binder of a @Name@ tree. A binder has no module.
+-- | The binder of a @Name@ tree. A binder has no module. A binder of a
+-- name that is bound to its package and its module binds the occurrence
+-- name.
 binderFromTree :: Tree -> Either Text UnqualifiedName
 binderFromTree tree = do
   Name {nameQualifier, nameType, nameText} <- nameFromTree tree
   case nameQualifier of
-    Nothing -> Right (mkUnqualifiedName nameType nameText)
+    Nothing -> Right (mkUnqualifiedName nameType (maybe nameText globalNameText (decodeExactText nameText)))
     Just _ -> Left "A splice result binds a qualified name."
 
 -- | A binder of a type variable: @PlainTV@ or @KindedTV@, with a flag. The
@@ -650,7 +652,7 @@ typeVariableBinder tree =
       variable <- binderFromTree name
       pure
         TyVarBinder
-          { tyVarBinderAnns = [],
+          { tyVarBinderSourceSpan = noSourceSpan,
             tyVarBinderName = unqualifiedNameText variable,
             tyVarBinderKind = kind,
             tyVarBinderSpecificity = case flag of
@@ -664,8 +666,9 @@ typeVariableBinder tree =
 
 -- | The name of a @Name@ tree. A name with no module, a name with a module
 -- qualifier, a unique name, and a name that is bound to its package and
--- module are in the subset. The last has an 'ExactTerm' or an 'ExactType'
--- mark, so name resolution gives it that term or type in each scope. A name that Template Haskell made
+-- module are in the subset. The text of the last holds its package and
+-- its module (see 'exactNameText'), so name resolution gives it that term
+-- or type in each scope. A name that Template Haskell made
 -- unique is not in the subset.
 nameFromTree :: Tree -> Either Text Name
 nameFromTree tree =
@@ -682,11 +685,9 @@ nameFromTree tree =
             TreeNode "NameU" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#u" <> T.pack (show unique)))
             TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString home]]
               | space `elem` ["VarName", "DataName"] ->
-                  let global = GlobalName occurrence (PackageId package) home ResolutionNamespaceTerm
-                   in Right (mkName Nothing (occurrenceType occurrence) occurrence) {nameAnns = [mkAnnotation (ExactTerm global)]}
+                  Right (mkName Nothing (occurrenceType occurrence) (exactNameText (GlobalName occurrence (PackageId package) home ResolutionNamespaceTerm)))
               | space == "TcClsName" ->
-                  let global = GlobalName occurrence (PackageId package) home ResolutionNamespaceType
-                   in Right (mkName Nothing (occurrenceType occurrence) occurrence) {nameAnns = [mkAnnotation (ExactType global)]}
+                  Right (mkName Nothing (occurrenceType occurrence) (exactNameText (GlobalName occurrence (PackageId package) home ResolutionNamespaceType)))
             _ -> unsupported "name flavour" flavour
     _ -> unsupported "name" tree
 

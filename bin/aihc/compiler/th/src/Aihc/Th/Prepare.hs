@@ -20,7 +20,8 @@ module Aihc.Th.Prepare
   )
 where
 
-import Aihc.Parser.Syntax (Expr, ImportDecl (..), Module (..), Name (..), SourceSpan, fromAnnotation, mkAnnotation, moduleName)
+import Aihc.Parser.Instances.Data ()
+import Aihc.Parser.Syntax (Expr, ImportDecl (..), Module (..), Name (..), SourceSpan, UnqualifiedName (..), moduleName)
 import Aihc.Resolve
   ( Builtins,
     ModuleExports,
@@ -38,7 +39,7 @@ import Aihc.Resolve
     spliceBodyImports,
     ownPackageImport,
   )
-import Aihc.Resolve.Types (ExactTerm (..), ExactType (..), GlobalName (..), PackageId (..))
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText, exactNameText)
 import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, moduleHasQuote, quoteImports, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices)
 import Aihc.Th.Walk (gmapT)
@@ -168,20 +169,22 @@ resolveUnitQuotes quotePackage builtinScope parsed =
     unitKey unit = (moduleUnitPackage unit, moduleName (moduleUnitAst unit))
     hasQuoteImports modu = any ((`elem` map importDeclModule quoteImports) . importDeclModule) (moduleImports modu) && moduleHasQuote modu
 
--- | Change the package of each name that has an 'ExactTerm' or an
--- 'ExactType' mark, from the first package id to the second package id.
+-- | Change the package of each name that a Template Haskell splice binds
+-- to a definition (see 'exactNameText'), from the first package id to the
+-- second package id.
 renameExactPackage :: (Data syntax) => Text -> Text -> syntax -> syntax
 renameExactPackage from to = go
   where
     go :: forall value. (Data value) => value -> value
     go value =
       case eqT @value @Name of
-        Just Refl -> value {nameAnns = map renameAnnotation (nameAnns value)}
-        Nothing -> gmapT go value
-    renameAnnotation annotation
-      | Just (ExactTerm global) <- fromAnnotation annotation = mkAnnotation (ExactTerm (renamedGlobal global))
-      | Just (ExactType global) <- fromAnnotation annotation = mkAnnotation (ExactType (renamedGlobal global))
-      | otherwise = annotation
-    renamedGlobal global
-      | globalNamePackage global == PackageId from = global {globalNamePackage = PackageId to}
-      | otherwise = global
+        Just Refl -> value {nameText = renamedText (nameText value)}
+        Nothing ->
+          case eqT @value @UnqualifiedName of
+            Just Refl -> value {unqualifiedNameText = renamedText (unqualifiedNameText value)}
+            Nothing -> gmapT go value
+    renamedText text =
+      case decodeExactText text of
+        Just global
+          | globalNamePackage global == PackageId from -> exactNameText global {globalNamePackage = PackageId to}
+        _ -> text

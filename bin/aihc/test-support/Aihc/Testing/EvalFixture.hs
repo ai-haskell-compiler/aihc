@@ -32,7 +32,7 @@ import Aihc.Parser
     parseModule,
   )
 import Aihc.Parser.Syntax
-  ( Decl (..),
+  ( noSourceSpan, Decl (..),
     Expr,
     Extension (ImplicitPrelude, MagicHash),
     ImportDecl (..),
@@ -485,7 +485,7 @@ ownTopLevelNames modu =
 emptyEvalModule :: Expr -> Module
 emptyEvalModule expr =
   Module
-    { moduleAnns = [],
+    { moduleSourceSpan = noSourceSpan,
       moduleHead = Nothing,
       moduleLanguagePragmas = [],
       moduleImports = [],
@@ -498,10 +498,10 @@ evalDecl expr =
     FunctionBind
       (mkUnqualifiedName NameVarId evalBindingName)
       [ Match
-          { matchAnns = [],
+          { matchSourceSpan = noSourceSpan,
             matchHeadForm = MatchHeadPrefix,
             matchPats = [],
-            matchRhs = UnguardedRhs [] expr Nothing
+            matchRhs = UnguardedRhs noSourceSpan expr Nothing
           }
       ]
 

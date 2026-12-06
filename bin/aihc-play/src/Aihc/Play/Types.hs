@@ -23,7 +23,7 @@ import Aihc.Tc.Syntax
     SourceSpan,
     UnqualifiedName (..),
     ValueDecl (..),
-    annotationSpan,
+    knownSourceSpan,
     moduleName,
     sourceSpanStartLine,
   )
@@ -66,7 +66,7 @@ inferredSignatures wiring modu =
 signatureNames :: Decl -> [Text]
 signatureNames decl =
   case decl of
-    DeclAnn _ inner -> signatureNames inner
+    DeclSourceSpan _ inner -> signatureNames inner
     DeclTc _ inner -> signatureNames inner
     DeclError _ inner -> signatureNames inner
     DeclTypeSig names _ -> map unqualifiedNameText names
@@ -78,7 +78,7 @@ binding = go Nothing
   where
     go span' decl =
       case decl of
-        DeclAnn ann inner -> go (annotationSpan ann <|> span') inner
+        DeclSourceSpan ann inner -> go (knownSourceSpan ann <|> span') inner
         DeclTc _ inner -> go span' inner
         DeclError _ inner -> go span' inner
         DeclValue (FunctionBind name _) -> [(line span', [unqualifiedNameText name])]

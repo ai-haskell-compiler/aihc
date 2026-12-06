@@ -4,7 +4,7 @@
 --
 -- The tree of "Aihc.Tc.Syntax" holds these types in explicit fields.
 module Aihc.Tc.Annotations
-  ( -- * Annotation type
+  ( -- * SourceSpan type
     TcAnnotation (..),
     TcCastAnnotation (..),
     CastDirection (..),
