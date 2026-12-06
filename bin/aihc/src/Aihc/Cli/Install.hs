@@ -674,6 +674,13 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- the package. 'slotConfig' sets it. Thus, @aihc-base@ gets the same
     -- store entry in each splice mode.
     compileCanRunSplices :: !Bool,
+    -- | Store packages that an install around this one has finished but
+    -- not published yet, by the name of their store entry. The install of
+    -- a splice package runs inside the install of the module that has the
+    -- splice, and that install publishes its store packages only at its
+    -- end. With these packages, the inner install does not compile them
+    -- again. "Aihc.Cli.Splice" sets it from 'spliceRequestStagedPackages'.
+    compileStagedPackages :: !(Map.Map FilePath FilePath),
     -- | The name of a splice package and the package id of its original
     -- package. "Aihc.Cli.Splice" sets it for the build of a splice package.
     compileSpliceOrigin :: !(Maybe (Text, Text)),
@@ -805,7 +812,9 @@ data PackageTaskContext = PackageTaskContext
     taskBackendPhaseTimings :: !(IORef BackendPhaseTimings),
     -- | The splices of one module of the graph run while the task holds
     -- this lock. See 'sharedSpliceLock'.
-    taskSpliceLock :: !(MVar ())
+    taskSpliceLock :: !(MVar ()),
+    -- | See 'sharedFinishedStaged'.
+    taskFinishedStaged :: !(IORef (Map.Map FilePath FilePath))
   }
 
 -- | Install a package with the progress on stderr, and name the store
@@ -944,6 +953,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileHostRunsTarget = False,
         compileNativeSplices = False,
         compileCanRunSplices = True,
+        compileStagedPackages = Map.empty,
         compileSpliceOrigin = Nothing,
         compileQuotePackageId = Nothing,
         compileProviderCache = Nothing,
@@ -1211,6 +1221,11 @@ data InstallShared = InstallShared
     -- seconds. A nested build of a splice has a lock of its own, so it does
     -- not wait for the run that started it.
     sharedSpliceLock :: !(MVar ()),
+    -- | The store packages of this install that are complete in the
+    -- staging directory, by the name of their store entry. A splice of a
+    -- module gives them to the install of its splice package. See
+    -- 'compileStagedPackages'.
+    sharedFinishedStaged :: !(IORef (Map.Map FilePath FilePath)),
     -- | Builds each build tool of the graph one time, however many
     -- packages need it.
     sharedBuildTools :: !((PackageName, Text, FilePath) -> IO FilePath -> IO FilePath)
@@ -1354,6 +1369,7 @@ installGraph config locations plans components = do
   phaseTimings <- newIORef mempty
   providerCache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
   spliceLock <- newMVar ()
+  finishedStaged <- newIORef Map.empty
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
@@ -1367,6 +1383,7 @@ installGraph config locations plans components = do
             sharedProviderCache = providerCache,
             sharedFileDigests = fileDigests,
             sharedSpliceLock = spliceLock,
+            sharedFinishedStaged = finishedStaged,
             sharedBuildTools = buildTools
           }
       removeTemporaryRoots = do
@@ -1709,6 +1726,8 @@ packageModuleBuild shared slot installed build =
       moduleBuildFinished = \compiled -> do
         built <- finishPackageBuild config build compiled
         progressReport (compileProgress config) (ProgressDone item)
+        when (buildImmutable build) $
+          atomicModifyIORef' (sharedFinishedStaged shared) (\finished -> (Map.insert (takeFileName (buildPublishPath build)) (buildPath build) finished, ()))
         atomically (putTMVar (slotBuilt slot) built)
         releaseReaders (slot : slotClosure slot)
     }
@@ -1966,16 +1985,28 @@ prepareStorePackage shared config named reinstall dependencies headerPackages pl
         )
   let storePath = storeRoot </> packageDirectory
   exists <- doesDirectoryExist storePath
-  if exists && not reinstall
-    then do
-      package <- loadInstalledPackage True storePath
-      requireInstalledFlags config named package
-      pure (package, Nothing)
-    else do
+  staged <- case Map.lookup packageDirectory (compileStagedPackages config) of
+    Just path | not exists -> do
+      complete <- doesDirectoryExist path
+      pure (if complete then Just path else Nothing)
+    _ -> pure Nothing
+  case staged of
+    _
+      | exists && not reinstall -> reuse storePath
+    Just path
+      | not reinstall -> reuse path
+    _ -> do
       createDirectoryIfMissing True storeRoot
       temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
       atomicModifyIORef' (sharedTemporaryRoots shared) (\roots -> (Set.insert temporaryRoot roots, ()))
       preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configured tools
+  where
+    -- A package of the store, or a package that an install around this
+    -- one finished and did not publish yet. See 'compileStagedPackages'.
+    reuse path = do
+      package <- loadInstalledPackage True path
+      requireInstalledFlags config named package
+      pure (package, Nothing)
 
 -- | Move a built package from its temporary root to its store entry.
 publishStorePackage :: InstallShared -> PackageBuild -> InstalledPackage -> IO InstalledPackage
@@ -2410,7 +2441,8 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestSplices = [],
                       spliceRequestSourceFile = makeRelative (moduleBuildPackageRoot build) (HackageCabal.fileInfoPath file),
                       spliceRequestSpans = [],
-                      spliceRequestNative = compileNativeSplices (moduleBuildConfig build)
+                      spliceRequestNative = compileNativeSplices (moduleBuildConfig build),
+                      spliceRequestStagedPackages = Map.empty
                     }
     _ -> pure Nothing
   where
@@ -2573,7 +2605,8 @@ partitionModules graph shared build sourceSlots = do
             taskCapiStubOptions = moduleBuildCapiOptions build,
             taskStampRoots = stampRoots,
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
-            taskSpliceLock = sharedSpliceLock shared
+            taskSpliceLock = sharedSpliceLock shared,
+            taskFinishedStaged = sharedFinishedStaged shared
           }
       localRuntimes unit = map (lookupRuntime runtimeMap) (sourceUnitDependencies unit)
       -- The units of the dependencies that hold the modules the unit
@@ -2611,7 +2644,17 @@ partitionModules graph shared build sourceSlots = do
                   -- last type check below it ends. A resolve task goes
                   -- after the ready type checks and backends, so the
                   -- resolved trees do not run far ahead of the type checks.
-                  taskDependencies = Set.fromList (map (if unitHasSplices unit then runtimeTypeTask else runtimeResolveTask) below),
+                  -- A unit with a splice also waits for the packages that
+                  -- the package depends on. The install of the splice
+                  -- package then takes them from the staging directory
+                  -- and does not compile them again. See
+                  -- 'compileStagedPackages'.
+                  taskDependencies =
+                    Set.fromList
+                      ( if unitHasSplices unit
+                          then map runtimeTypeTask below <> moduleBuildFinishAfter build
+                          else map runtimeResolveTask below
+                      ),
                   taskAction = inItem (runResolveUnit context runtimeMap runtime)
                 },
               Task
@@ -3737,7 +3780,11 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                        in runSplice index (spliceNameLookup topLevel modu) (facts prefix) (pure . fixities prefix)
                   )
                   bound
-          expanded <- withMVar (taskSpliceLock context) (\() -> run request expandWith)
+          -- The request gets the store packages that are complete when the
+          -- splices start. The packages below the module are among them.
+          expanded <- withMVar (taskSpliceLock context) $ \() -> do
+            staged <- readIORef (taskFinishedStaged context)
+            run request {spliceRequestStagedPackages = staged} expandWith
           pure moduleUnit {moduleUnitAst = expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
