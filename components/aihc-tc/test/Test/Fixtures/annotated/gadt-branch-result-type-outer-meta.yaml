@@ -1,0 +1,83 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Equal a b where
+       └─ type: Type → Type → Type
+    Refl :: Equal a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Equal a b
+  data Rep a = Rep
+       │       └─ type: ∀ a. Rep a
+       └─ type: Type → Type
+  data Box where
+       └─ type: Type
+    Box :: Rep a -> [a] -> Box
+    └─ type: ∀ a. Rep a → [a] → Box
+  data Out where
+       └─ type: Type
+    Out :: [b] -> Out
+    └─ type: ∀ b. [b] → Out
+  data Opt a = None | Some a
+       │       │      └─ type: ∀ a. a → Opt a
+       │       └─ type: ∀ a. Opt a
+       └─ type: Type → Type
+  data I = I
+       │   └─ type: I
+       └─ type: Type
+  isI :: Rep a -> Opt (Equal a I)
+  isI _ = None
+  │   │   └─ type: Opt (Equal a I); type-args: Equal a I
+  │   └─ type: Rep a
+  └─ type: ∀ a. Rep a → Opt (Equal a I)
+  succAll :: [I] -> [I]
+  succAll xs = xs
+  │       └─ type: [I]
+  └─ type: [I] → [I]
+  update :: Box -> Out
+  update (Box rep xs) =
+  │       │   │   └─ type: [a]
+  │       │   └─ type: Rep a
+  │       └─ type: Rep a → [a] → Box; type-args: a
+  └─ type: Box → Out
+    Out
+    └─ type: [a] → Out; type-args: a
+      ( case isI rep of
+        │    └─ type: Rep a → Opt (Equal a I); type-args: a
+        └─ type: [a]
+          Some Refl -> succAll xs
+          │    └─ type: Equal a I; type-args: a, I; evidence: given I ~ a
+          └─ type: Opt (Equal a I)
+          None -> xs
+          └─ type: Opt (Equal a I)
+      )
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE GADTs #-}
+    module Test where
+    data Equal a b where
+      Refl :: Equal a a
+    data Rep a = Rep
+    data Box where
+      Box :: Rep a -> [a] -> Box
+    data Out where
+      Out :: [b] -> Out
+    data Opt a = None | Some a
+    data I = I
+    isI :: Rep a -> Opt (Equal a I)
+    isI _ = None
+    succAll :: [I] -> [I]
+    succAll xs = xs
+    update :: Box -> Out
+    update (Box rep xs) =
+      Out
+        ( case isI rep of
+            Some Refl -> succAll xs
+            None -> xs
+        )
+reason: |
+  The case result type is a meta variable of the outer level. The Some Refl
+  branch has the given a ~ Int, so it must not set that meta variable to I.
+  The None branch sets it to a, and the given then solves a ~ I.
+  GHC accepts this program. This is reduced from dataframe-core.
+status: pass
