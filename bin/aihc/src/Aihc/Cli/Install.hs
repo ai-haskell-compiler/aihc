@@ -577,9 +577,15 @@ data UnitRuntime = UnitRuntime
     runtimeResolveTask :: !TaskId,
     runtimeTypeTask :: !TaskId,
     runtimeBackendTask :: !TaskId,
+    -- | The task that desugars the checked unit to System FC and writes
+    -- its optimizer interface. It is not part of the type-check task, so
+    -- the type checks of the units above can start before it ends.
+    runtimeDesugarTask :: !TaskId,
     runtimeResolveResult :: !(TMVar ResolveUnitResult),
     runtimeTypeInput :: !(TMVar TypeInput),
     runtimeTypeResult :: !(TMVar TypeUnitResult),
+    -- | The desugar step of the checked unit, which the desugar task takes.
+    runtimeDesugarInput :: !(TMVar (IO (Maybe PendingBackend))),
     runtimeBackendInput :: !(TMVar (Maybe PendingBackend))
   }
 
@@ -2512,11 +2518,12 @@ partitionModules graph shared build sourceSlots = do
         ]
           <> [(resolvePackage, Map.keys externalReexports, externalReexports, StorePackage (moduleBuildOutputRoot build)) | not (Map.null externalReexports)]
       )
-  unitBase <- allocateTaskIds graph (3 * length units)
+  unitBase <- allocateTaskIds graph (4 * length units)
   runtimes <-
     forM (zip [0 ..] units) $ \(index, unit) ->
-      UnitRuntime unit (TaskId (unitBase + 3 * index)) (TaskId (unitBase + 3 * index + 1)) (TaskId (unitBase + 3 * index + 2))
+      UnitRuntime unit (TaskId (unitBase + 4 * index)) (TaskId (unitBase + 4 * index + 1)) (TaskId (unitBase + 4 * index + 2)) (TaskId (unitBase + 4 * index + 3))
         <$> newEmptyTMVarIO
+        <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
@@ -2596,15 +2603,31 @@ partitionModules graph shared build sourceSlots = do
                   taskAction = reportCompiling >> inItem (runTypeUnit context runtimeMap runtime) >> when noCode (reportCompiled unit)
                 }
             ]
-              <> [ Task
-                     { taskId = runtimeBackendTask runtime,
-                       taskKind = TaskBackend,
-                       taskOrder = negate (sum (map sourceModuleSize (sourceUnitSources unit))),
-                       taskDependencies = Set.singleton (runtimeTypeTask runtime),
-                       taskAction = inItem (runBackendUnit context runtime) >> reportCompiled unit
-                     }
-                 | not noCode
-                 ]
+              <> concat
+                [ [ Task
+                      { taskId = runtimeDesugarTask runtime,
+                        taskKind = TaskBackend,
+                        -- A desugar task is short, and the backend tasks
+                        -- above it wait for it. Thus, it goes before the
+                        -- other backend tasks.
+                        taskOrder = minBound,
+                        -- The backend of a unit reads the optimizer
+                        -- interfaces of the modules below it, also of the
+                        -- modules below its imports. Thus, the desugar task
+                        -- of a unit ends after those of the units below it.
+                        taskDependencies = Set.fromList (runtimeTypeTask runtime : map runtimeDesugarTask below),
+                        taskAction = inItem (runDesugarUnit runtime)
+                      },
+                    Task
+                      { taskId = runtimeBackendTask runtime,
+                        taskKind = TaskBackend,
+                        taskOrder = negate (sum (map sourceModuleSize (sourceUnitSources unit))),
+                        taskDependencies = Set.singleton (runtimeDesugarTask runtime),
+                        taskAction = inItem (runBackendUnit context runtime) >> reportCompiled unit
+                      }
+                  ]
+                | not noCode
+                ]
       finishTask =
         Task
           { taskId = moduleBuildFinishTask build,
@@ -2612,7 +2635,7 @@ partitionModules graph shared build sourceSlots = do
             taskOrder = order,
             taskDependencies =
               Set.fromList
-                ( concat [runtimeTypeTask runtime : [runtimeBackendTask runtime | not noCode] | runtime <- runtimes]
+                ( concat [runtimeTypeTask runtime : concat [[runtimeDesugarTask runtime, runtimeBackendTask runtime] | not noCode] | runtime <- runtimes]
                     <> moduleBuildFinishAfter build
                 ),
             taskAction = inItem (finishModules build runtimes parsed >>= moduleBuildFinished build)
@@ -4088,7 +4111,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                   typeUnitPendingStamp = Nothing,
                   typeUnitSuccess = False
                 }
-            putTMVar (runtimeBackendInput runtime) Nothing
+            putTMVar (runtimeDesugarInput runtime) (pure Nothing)
     Just recorded -> do
       artifacts <- mapM (readTypeArtifactFile . (storePath </>) . typePath) sources
       factsArtifact <- readTypeArtifactFile (storePath </> factsPath)
@@ -4113,7 +4136,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitPendingStamp = Nothing,
               typeUnitSuccess = True
             }
-        putTMVar (runtimeBackendInput runtime) Nothing
+        putTMVar (runtimeDesugarInput runtime) (pure Nothing)
     Nothing -> do
       ((checkedModules, newInterface), diagnostics) <- checkUnit
       let checkedInterface = shareTcInterface newInterface
@@ -4156,48 +4179,48 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             -- this one, so it changes with any of them.
             pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
           else pure (Map.empty, "")
-      -- The unit goes all the way to System FC here, so the checked AST
-      -- ends with this task: the backend takes the FC and nothing else.
-      pendingBackend <-
-        if compileNoCode config || not success
-          then pure Nothing
-          else do
-            let desugarConfigs =
-                  Map.fromList
-                    [ (name, withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))
-                    | name <- unitNames
-                    ]
-                -- A quote can name a top-level name that the module does
-                -- not export. The code that a splice makes from the quote
-                -- refers to that name from a different module. Thus, the
-                -- name must be public.
-                quotedNames =
-                  Map.fromListWith
-                    Set.union
-                    [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
-                    | checked <- checkedModules,
-                      let home = fromMaybe "Main" (TcSyntax.moduleName checked)
-                    ]
-                withQuotedNames name desugarConfig =
-                  case Map.lookup name quotedNames of
-                    Just names
-                      | not (Set.null names) ->
-                          desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
-                    _ -> desugarConfig
-            (fcModules, desugarNs) <-
-              measureTime
-                ( desugarCheckedModules
-                    config
-                    verbose
-                    primIdentity
-                    desugarFacts
-                    (moduleOutputPaths storePath (compileTarget config))
-                    desugarConfigs
-                    checkedModules
-                )
-            atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> mempty {backendDesugarNs = desugarNs}, ()))
-            capiStubs <- evaluate (force [(name, renderCapiStub name (moduleCapiWrappers name checkedInterface)) | name <- unitNames])
-            pure (Just (PendingBackend fcModules capiStubs))
+      -- The desugar task takes the checked AST, and the AST ends there:
+      -- the backend takes the FC and nothing else.
+      let desugarUnit =
+            if compileNoCode config || not success
+              then pure Nothing
+              else do
+                let desugarConfigs =
+                      Map.fromList
+                        [ (name, withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))
+                        | name <- unitNames
+                        ]
+                    -- A quote can name a top-level name that the module does
+                    -- not export. The code that a splice makes from the quote
+                    -- refers to that name from a different module. Thus, the
+                    -- name must be public.
+                    quotedNames =
+                      Map.fromListWith
+                        Set.union
+                        [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
+                        | checked <- checkedModules,
+                          let home = fromMaybe "Main" (TcSyntax.moduleName checked)
+                        ]
+                    withQuotedNames name desugarConfig =
+                      case Map.lookup name quotedNames of
+                        Just names
+                          | not (Set.null names) ->
+                              desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
+                        _ -> desugarConfig
+                (fcModules, desugarNs) <-
+                  measureTime
+                    ( desugarCheckedModules
+                        config
+                        verbose
+                        primIdentity
+                        desugarFacts
+                        (moduleOutputPaths storePath (compileTarget config))
+                        desugarConfigs
+                        checkedModules
+                    )
+                atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> mempty {backendDesugarNs = desugarNs}, ()))
+                capiStubs <- evaluate (force [(name, renderCapiStub name (moduleCapiWrappers name checkedInterface)) | name <- unitNames])
+                pure (Just (PendingBackend fcModules capiStubs))
       let unitSet = Set.fromList unitNames
           -- A unit with warnings also gets a stamp. The install reports
           -- only errors, so a unit without a stamp only compiles again
@@ -4236,10 +4259,18 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           \pending -> writeUnitStamp (taskStampRoots context) pending Nothing
       atomically $ do
         putTMVar (runtimeTypeResult runtime) typeResult
-        putTMVar (runtimeBackendInput runtime) pendingBackend
+        putTMVar (runtimeDesugarInput runtime) desugarUnit
   where
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
+
+-- | Desugar a checked unit to System FC, and give the result to its
+-- backend task.
+runDesugarUnit :: UnitRuntime -> IO ()
+runDesugarUnit runtime = do
+  desugarUnit <- atomically (takeTMVar (runtimeDesugarInput runtime))
+  pending <- desugarUnit
+  atomically (putTMVar (runtimeBackendInput runtime) pending)
 
 -- | The stamp of a unit whose type artifacts, and objects when code is
 -- wanted, were built from the same inputs and are still the recorded files.
