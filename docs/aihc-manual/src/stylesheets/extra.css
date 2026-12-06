@@ -264,6 +264,13 @@
    that the reader can see which pages are in the section. A bar on the
    guide line shows the current page. */
 @media screen and (min-width: 76.25em) {
+  /* A section without an index page has a label and not a link. Show
+     the label like the link of a section with an index page. */
+  .md-nav--primary .md-nav__item--section > label.md-nav__link {
+    color: var(--md-default-fg-color);
+    font-weight: 700;
+  }
+
   .md-nav--primary .md-nav[data-md-level="2"] > .md-nav__list,
   .md-nav--primary .md-nav[data-md-level="3"] > .md-nav__list {
     margin: 0.3rem 0 0.6rem 0.2rem;
