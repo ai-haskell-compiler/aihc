@@ -135,9 +135,13 @@ static long aihc_cost_interval_us;
 static uint64_t aihc_cost_allocation_bytes;
 static AihcMachine *aihc_cost_machine;
 static uint64_t aihc_cost_unbound;
-static int aihc_cost_instruction_requested;
+#if defined(__APPLE__) && defined(__aarch64__)
+#define AIHC_COST_HAS_INSTRUCTION_COUNTER 1
+#else
+#define AIHC_COST_HAS_INSTRUCTION_COUNTER 0
+#endif
 /* The timer owns these values until it stops. */
-static int aihc_cost_instruction_available;
+static int aihc_cost_instruction_available = AIHC_COST_HAS_INSTRUCTION_COUNTER;
 static uint64_t aihc_cost_instruction_total;
 
 /* Whether the image holds the complete range. Only an address in the image
@@ -323,7 +327,7 @@ static void aihc_cost_sample(AihcCostTree *tree,
   size_t length = aihc_cost_walk(capability, tree->path);
   uint64_t ticks =
       __atomic_exchange_n(&tree->pending_ticks, 0, __ATOMIC_RELAXED);
-  uint64_t instructions = aihc_cost_instruction_requested
+  uint64_t instructions = AIHC_COST_HAS_INSTRUCTION_COUNTER
                               ? __atomic_exchange_n(&tree->pending_instructions,
                                                     0, __ATOMIC_RELAXED)
                               : 0;
@@ -977,7 +981,7 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
             (unsigned long long)aihc_cost_instruction_total,
             (unsigned long long)(aihc_cost_instruction_total -
                                  root->inherited_instructions));
-  } else if (aihc_cost_instruction_requested) {
+  } else if (AIHC_COST_HAS_INSTRUCTION_COUNTER) {
     fputs("\tinstruction counter unavailable\n", file);
   }
   if (dropped != 0) {
@@ -1159,17 +1163,6 @@ void aihc_cost_profile_start(AihcCapability *capability) {
   aihc_cost_range_count = aihc_host_image_ranges(
       aihc_cost_range_starts, aihc_cost_range_ends, AIHC_COST_MAX_RANGES);
   aihc_cost_machine = capability->machine;
-  const char *instructions = getenv("AIHC_PROFILE_INSTRUCTIONS");
-  if (instructions != NULL && *instructions != 0 &&
-      strcmp(instructions, "0") != 0) {
-    if (strcmp(instructions, "1") != 0) {
-      aihc_fail("AIHC_PROFILE_INSTRUCTIONS must be 0 or 1");
-    }
-    aihc_cost_instruction_requested = 1;
-#if defined(__APPLE__) && defined(__aarch64__)
-    aihc_cost_instruction_available = 1;
-#endif
-  }
   aihc_cost_interval_us = aihc_cost_interval();
   aihc_cost_allocation_bytes = AIHC_COST_DEFAULT_ALLOCATION_BYTES;
   const char *requested = getenv("AIHC_PROFILE_ALLOCATION_BYTES");

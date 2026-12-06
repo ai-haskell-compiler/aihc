@@ -30,12 +30,13 @@ Run the program as usual:
 ./count
 ```
 
-When the program stops, it writes two files in the current directory:
+When the program stops, it writes the profile files in the current directory:
 
 | File | Content |
 | --- | --- |
 | `count.prof` | The report: the time and the allocation of each cost centre and each cost-centre stack. |
 | `count.folded` | The same stacks as folded stacks, for a flame graph. |
+| `count.instructions.folded` | On Apple silicon with a hardware counter, the same stacks with instruction weights. |
 
 The name of each file comes from the name of the program.
 
@@ -48,7 +49,6 @@ Set these environment variables when you run the program:
 | `AIHC_PROFILE` | `PROGRAM.prof` | The path of the report. The folded stacks go to the same path with `.folded` in place of `.prof`. |
 | `AIHC_PROFILE_INTERVAL_US` | `1000` | The CPU time of a thread between two time samples, in microseconds. |
 | `AIHC_PROFILE_ALLOCATION_BYTES` | `262144` | The bytes that a capability allocates between two allocation samples. |
-| `AIHC_PROFILE_INSTRUCTIONS` | `0` | Set this variable to `1` for retired instruction counts on Apple silicon. |
 
 For example, this command writes the report to `/tmp/run.prof` and the folded stacks to `/tmp/run.folded`:
 
@@ -60,11 +60,8 @@ A smaller interval gives more samples and a larger report.
 
 ## Measure retired instructions on Apple silicon
 
-Use the same profiled executable for time, allocation, and instruction counts.
-
-```bash
-AIHC_PROFILE_INSTRUCTIONS=1 ./count
-```
+On Apple silicon, `--profile` also records retired instructions when macOS supplies a hardware counter.
+Run the program as usual.
 
 The `instructions` header gives the hardware count for all registered worker threads during the profile.
 It includes runtime work and sample collection on those threads.
@@ -79,7 +76,7 @@ The cost-centre table also includes centres with at least 1% of the instructions
 
 The additional file `count.instructions.folded` gives the instruction count for each sampled stack.
 The original file `count.folded` continues to use ticks.
-If the host cannot supply thread instruction counts, the report shows `instruction counter unavailable`.
+If macOS cannot supply thread instruction counts on Apple silicon, the report shows `instruction counter unavailable`.
 Time and allocation remain available.
 
 ## Read the report
