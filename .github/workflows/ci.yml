@@ -155,7 +155,8 @@ jobs:
           nix develop .#ci --command scripts/ci-aihc-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
 
   # One check for all of the aihc build and test jobs. The names of the
-  # matrix jobs change when the shards change. This name does not change.
+  # matrix jobs change when the shards change. This name does not change,
+  # because the ruleset of main requires it.
   aihc-result:
     name: aihc build and tests
     if: always() && github.event_name != 'push'
