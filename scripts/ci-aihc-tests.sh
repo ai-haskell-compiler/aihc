@@ -22,7 +22,7 @@
 # released aihc compiles only the modules that a change affects.
 set -euo pipefail
 
-shards=(cli-build cli-engine cli-install compiler grin other)
+shards=(cli-build cli-splice cli-engine cli-install compiler grin other)
 
 cache="${AIHC_CI_CACHE:-$PWD/.ci-cache}"
 threads="${AIHC_CI_TEST_THREADS:-$(getconf _NPROCESSORS_ONLN)}"
@@ -192,7 +192,8 @@ build_manual() {
 # shellcheck disable=SC2016
 spec_pattern() {
   case "$1" in
-  cli-build) echo '$2 == "spec" && $4 == "build"' ;;
+  cli-build) echo '$2 == "spec" && $4 == "build" && $5 != "splices"' ;;
+  cli-splice) echo '$2 == "spec" && $4 == "build" && $5 == "splices"' ;;
   cli-engine) echo '$2 == "spec" && $4 == "install" && $5 == "engine"' ;;
   cli-install) echo '$2 == "spec" && $4 != "build" && !($4 == "install" && $5 == "engine")' ;;
   compiler) echo '$2 != "spec" && $2 != "grin-spec"' ;;

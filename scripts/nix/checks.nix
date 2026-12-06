@@ -746,7 +746,7 @@
   # install run back to back. Store entries are named after a content
   # fingerprint, so -n skips the files an earlier copy already put in place.
   specSeedStore = pkgs.runCommand "aihc-spec-seed-store" {} ''
-    mkdir -p "$out/prim" "$out/core" "$out/engine" "$out/lto" "$out/lto-llvm"
+    mkdir -p "$out/prim" "$out/core" "$out/th" "$out/engine" "$out/lto" "$out/lto-llvm"
 
     ${pkgs.lib.concatMapStringsSep "\n" (target: ''
         cp -Rn --no-preserve=mode ${primStoreFor target}/. "$out/prim/"
@@ -759,6 +759,10 @@
     cp -R --no-preserve=mode "$out/prim/." "$out/core/"
     cp -Rn --no-preserve=mode ${exampleToolchainFor hostBackendTarget}/. "$out/core/"
 
+    # The build tests that use Template Haskell share a store that also
+    # holds aihc-internal and aihc-template-haskell.
+    cp -R --no-preserve=mode ${templateHaskellToolchain}/. "$out/th/"
+
     # The engine test builds an image for wasm32-wasip3, which contains
     # aihc-base. The examples of that target use the same store.
     cp -R --no-preserve=mode "$out/prim/." "$out/engine/"
@@ -767,6 +771,20 @@
     cp -R --no-preserve=mode ${ltoStore}/. "$out/lto/"
     cp -R --no-preserve=mode ${ltoStoreFor "llvm"}/. "$out/lto-llvm/"
   '';
+
+  # The toolchain of the host backend with aihc-template-haskell. The install
+  # also puts aihc-internal into the store and reuses aihc-base.
+  templateHaskellToolchain =
+    pkgs.runCommand "aihc-template-haskell-toolchain-${hostBackendTarget}" {
+      src = coreLibrariesSource;
+      nativeBuildInputs = coreLibraryInstallInputs;
+    } ''
+      cd "$src"
+      ${coreLibraryInstallSetup}
+      cp -R --no-preserve=mode ${exampleToolchainFor hostBackendTarget} "$out"
+      ${aihcExe} install core-libs/aihc-template-haskell --store "$out" --immutable --target ${hostBackendTarget}
+      test -s "$(find "$out" -path '*/lib/libaihc-template-haskell.a' -print -quit)"
+    '';
 
   # The compiler owns preparation of the installed toolchain: ordinary package
   # installation emits the reusable library interfaces and target-specific
