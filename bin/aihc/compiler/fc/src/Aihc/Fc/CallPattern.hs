@@ -54,7 +54,7 @@ import Aihc.Fc.Size (isLiftedBinder, isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), extendBinder, repOf, substType, typeEnvFromProgram)
-import Aihc.Fc.Views (exprMentionsAny)
+import Aihc.Fc.Views (exprMentionsAny, isConstructorName)
 import Aihc.Fc.WorkerWrapper (Parameter (..), instantiate, splitLambdas, takeApart, takeArrows, workerType)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -119,7 +119,7 @@ specialiseRound primPackage program =
       step supply decl =
         case decl of
           DeclVal declaration ->
-            let ((body, counts), supply') = runState (walk types (valBody declaration)) supply
+            let ((body, counts), supply') = runState (walk types Map.empty (valBody declaration)) supply
              in (supply', (DeclVal declaration {valBody = body}, counts))
           _ -> (supply, (decl, (0, 0)))
       (_, results) = List.mapAccumL step (maxLocalUnique program + 1) (programDecls program)
@@ -129,46 +129,49 @@ specialiseRound primPackage program =
         then (program, 0, 0)
         else (tidyProgram (addTupleImports program {programDecls = map fst results}), loops, calls)
 
--- | Specialise the loops of an expression, inner loops first.
-walk :: TypeEnv -> Expr -> FreshM (Expr, (Int, Int))
-walk env expr =
+-- | Specialise the loops of an expression, inner loops first. The map
+-- holds the lazy lets in scope whose right-hand side is a constructor of
+-- trivial arguments. See 'letConstructorValue'.
+walk :: TypeEnv -> Map Name Expr -> Expr -> FreshM (Expr, (Int, Int))
+walk env lets expr =
   case expr of
     ExVar {} -> pure (expr, none)
     ExLit {} -> pure (expr, none)
     ExCoercion {} -> pure (expr, none)
     ExApp function argument -> do
-      (function', a) <- walk env function
-      (argument', b) <- walk env argument
+      (function', a) <- walk env lets function
+      (argument', b) <- walk env lets argument
       pure (ExApp function' argument', add a b)
-    ExTyApp function ty -> first (`ExTyApp` ty) <$> walk env function
-    ExLam binder body -> first (ExLam binder) <$> walk (extendBinder env binder) body
-    ExTyLam binder body -> first (ExTyLam binder) <$> walk (extendBinder env binder) body
-    ExAbsurd scrutinee resultType -> first (`ExAbsurd` resultType) <$> walk env scrutinee
-    ExCast body coercion -> first (`ExCast` coercion) <$> walk env body
+    ExTyApp function ty -> first (`ExTyApp` ty) <$> walk env lets function
+    ExLam binder body -> first (ExLam binder) <$> walk (extendBinder env binder) lets body
+    ExTyLam binder body -> first (ExTyLam binder) <$> walk (extendBinder env binder) lets body
+    ExAbsurd scrutinee resultType -> first (`ExAbsurd` resultType) <$> walk env lets scrutinee
+    ExCast body coercion -> first (`ExCast` coercion) <$> walk env lets body
     ExForeignCall call tys arguments -> do
-      results <- traverse (walk env) arguments
+      results <- traverse (walk env lets) arguments
       pure (ExForeignCall call tys (map fst results), List.foldl' add none (foldr ((:) . snd) [] results))
     ExCase scrutinee binder alternatives -> do
-      (scrutinee', a) <- walk env scrutinee
+      (scrutinee', a) <- walk env lets scrutinee
       let inner = foldl' extendBinder env binder
       results <-
         traverse
-          (\alternative -> first (\rhs -> alternative {altRhs = rhs}) <$> walk (List.foldl' extendBinder inner (altTypeBinders alternative <> altBinders alternative)) (altRhs alternative))
+          (\alternative -> first (\rhs -> alternative {altRhs = rhs}) <$> walk (List.foldl' extendBinder inner (altTypeBinders alternative <> altBinders alternative)) lets (altRhs alternative))
           alternatives
       pure (ExCase scrutinee' binder (fmap fst results), List.foldl' add a (foldr ((:) . snd) [] results))
     ExLet (Bind binder rhs) body -> do
-      (rhs', a) <- walk env rhs
-      (body', b) <- walk (extendBinder env binder) body
+      (rhs', a) <- walk env lets rhs
+      let bodyLets = maybe lets (\value -> Map.insert (binderName binder) value lets) (letConstructorValue (Bind binder rhs'))
+      (body', b) <- walk (extendBinder env binder) bodyLets body
       pure (ExLet (Bind binder rhs') body', add a b)
     ExRec binds body -> do
       let env' = List.foldl' extendBinder env (map bindBinder binds)
-      results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> walk env' (bindRhs bind)) binds
-      (body', b) <- walk env' body
+      results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> walk env' lets (bindRhs bind)) binds
+      (body', b) <- walk env' lets body
       let binds' = map fst results
           counts = List.foldl' add b (foldr ((:) . snd) [] results)
       case binds' of
         [bind] -> do
-          specialised <- specialiseLoop env' bind body'
+          specialised <- specialiseLoop env' lets bind body'
           pure $ case specialised of
             Just (expr', calls) -> (expr', add counts (1, calls))
             Nothing -> (ExRec binds' body', counts)
@@ -202,8 +205,8 @@ data Loop = Loop
 
 -- | The copy of a loop, the rewritten body under the group, and the number
 -- of rewritten calls. 'Nothing' when no position passes the tests.
-specialiseLoop :: TypeEnv -> Bind -> Expr -> FreshM (Maybe (Expr, Int))
-specialiseLoop env (Bind binder rhs) body =
+specialiseLoop :: TypeEnv -> Map Name Expr -> Bind -> Expr -> FreshM (Maybe (Expr, Int))
+specialiseLoop env lets (Bind binder rhs) body =
   case shape of
     Nothing -> pure Nothing
     Just (tyBinders, valueBinders, inner, arrows, result, candidates) -> do
@@ -222,7 +225,7 @@ specialiseLoop env (Bind binder rhs) body =
           -- Keep the positions that every recursive call gives as the
           -- constructor, while the parameters of the copy are known.
           settle selected =
-            let calls = recursiveCalls (loopWith selected) inner
+            let calls = recursiveCalls lets (loopWith selected) inner
                 kept = Map.filterWithKey (\index _ -> all (givesConstructor env (known selected) selected index) calls) selected
              in if Map.size kept == Map.size selected then selected else settle kept
           -- Keep the positions that some recursive call gives as the
@@ -230,7 +233,7 @@ specialiseLoop env (Bind binder rhs) body =
           -- original, and the original calls the copy again at its next
           -- call that gives the constructor.
           settleSome selected =
-            let calls = recursiveCalls (loopWith selected) inner
+            let calls = recursiveCalls lets (loopWith selected) inner
                 kept = Map.filterWithKey (\index _ -> any (givesConstructor env (known selected) selected index) calls) selected
              in if Map.size kept == Map.size selected then selected else settleSome kept
           everyCall = settle (Map.fromList positions)
@@ -238,13 +241,14 @@ specialiseLoop env (Bind binder rhs) body =
           -- A recursive call must give the constructor in each chosen
           -- position, or the copy never calls itself.
           selfCalling selected =
-            any (\call -> all (\index -> givesConstructor env (known selected) selected index call) (Map.keys selected)) (recursiveCalls (loopWith selected) inner)
+            any (\call -> all (\index -> givesConstructor env (known selected) selected index call) (Map.keys selected)) (recursiveCalls lets (loopWith selected) inner)
           chosen
             | not (Map.null everyCall) = everyCall
             | not (Map.null someCall), selfCalling someCall = someCall
             | otherwise = Map.empty
           loop = loopWith chosen
-          outside = recursiveCalls loop body
+          outside = recursiveCalls lets loop body
+          outerKnown = Map.mapMaybe knownConstructor lets
       if Map.null chosen || not (any (\call -> all (\index -> givesConstructor env Map.empty chosen index call) (Map.keys chosen)) outside)
         then pure Nothing
         else do
@@ -258,9 +262,9 @@ specialiseLoop env (Bind binder rhs) body =
           case workerType env' tyBinders parameters arrows result of
             Nothing -> pure Nothing
             Just copyType -> do
-              (copyInner, copyCalls) <- rewriteCalls env (known chosen) loop inner
-              (originalInner, originalCalls) <- rewriteCalls env Map.empty loop inner
-              (body', bodyCalls) <- rewriteCalls env Map.empty loop body
+              (copyInner, copyCalls) <- rewriteCalls env (known chosen <> outerKnown) loop inner
+              (originalInner, originalCalls) <- rewriteCalls env outerKnown loop inner
+              (body', bodyCalls) <- rewriteCalls env outerKnown loop body
               -- The copy builds the value again with the constructor, for
               -- the uses that need it whole. A strict field holds an
               -- evaluated value, and each field of the copy comes from a
@@ -330,30 +334,75 @@ specialiseLoop env (Bind binder rhs) body =
     mentions var = exprMentionsAny (Set.singleton var)
 
 -- | The calls of a loop in an expression that give it all its value
--- arguments: the type arguments and the value arguments of each.
-recursiveCalls :: Loop -> Expr -> [([Type], [Expr])]
-recursiveCalls loop = go
+-- arguments: the type arguments and the value arguments of each. An
+-- argument that is a variable of a lazy let around the call, whose
+-- right-hand side is a constructor of trivial arguments, is given as that
+-- constructor application. See 'letConstructorValue'.
+recursiveCalls :: Map Name Expr -> Loop -> Expr -> [([Type], [Expr])]
+recursiveCalls outer loop = go outer
   where
-    go expr =
+    go lets expr =
       case collectSpine expr of
         (ExVar var, args)
           | var == loopName loop,
             length (rights args) >= loopArity loop ->
-              (lefts args, rights args) : concatMap (either (const []) go) args
-        (headExpr, args) -> inside headExpr <> concatMap (either (const []) go) args
-    inside expr =
+              (lefts args, map (resolve lets) (rights args)) : concatMap (either (const []) (go lets)) args
+        (headExpr, args) -> inside lets headExpr <> concatMap (either (const []) (go lets)) args
+    resolve lets argument =
+      case argument of
+        ExVar var | Just value <- Map.lookup var lets -> value
+        _ -> argument
+    inside lets expr =
       case expr of
-        ExLam binder body | binderName binder /= loopName loop -> go body
-        ExTyLam _ body -> go body
+        ExLam binder body | binderName binder /= loopName loop -> go (rebind (binderName binder) lets) body
+        ExTyLam _ body -> go lets body
         ExLet bind body
-          | binderName (bindBinder bind) /= loopName loop -> go (bindRhs bind) <> go body
+          | binderName (bindBinder bind) /= loopName loop ->
+              let name = binderName (bindBinder bind)
+                  lets' = rebind name lets
+                  bodyLets = maybe lets' (\value -> Map.insert name value lets') (letConstructorValue bind)
+               in go lets (bindRhs bind) <> go bodyLets body
         ExRec binds body
-          | all ((/= loopName loop) . binderName . bindBinder) binds -> concatMap (go . bindRhs) binds <> go body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> concatMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExForeignCall _ _ arguments -> concatMap go arguments
+          | all ((/= loopName loop) . binderName . bindBinder) binds ->
+              let lets' = List.foldl' (flip rebind) lets (map (binderName . bindBinder) binds)
+               in concatMap (go lets' . bindRhs) binds <> go lets' body
+        ExCase scrutinee binder (NE.toList -> alternatives) ->
+          go lets scrutinee
+            <> concatMap (\alternative -> go (List.foldl' (flip rebind) lets (map binderName (foldr (:) [] binder <> altBinders alternative))) (altRhs alternative)) alternatives
+        ExAbsurd scrutinee _ -> go lets scrutinee
+        ExCast body _ -> go lets body
+        ExForeignCall _ _ arguments -> concatMap (go lets) arguments
         _ -> []
+
+-- | The right-hand side of a lazy let when it is a constructor application
+-- of trivial arguments. A call that gives the variable gives the
+-- constructor: the arguments are in scope at the call, and the call of a
+-- copy evaluates nothing to take them.
+letConstructorValue :: Bind -> Maybe Expr
+letConstructorValue (Bind _ rhs) =
+  case collectSpine rhs of
+    (ExVar con, args)
+      | isConstructorName con,
+        not (null (rights args)),
+        all isTrivial (rights args) ->
+          Just rhs
+    _ -> Nothing
+
+-- | 'letConstructorValue' as a known constructor and its fields.
+letConstructor :: Bind -> Maybe (Name, [Expr])
+letConstructor bind = letConstructorValue bind >>= knownConstructor
+
+-- | A constructor application as the constructor and its fields.
+knownConstructor :: Expr -> Maybe (Name, [Expr])
+knownConstructor value = do
+  (ExVar con, args) <- Just (collectSpine value)
+  pure (con, rights args)
+
+-- | Forget a known value when a binder binds its name again. The tidied
+-- program gives distinct names to binders that nest, so a known value does
+-- not mention a name that a binder inside its scope binds again.
+rebind :: Name -> Map Name a -> Map Name a
+rebind = Map.delete
 
 -- | Whether the argument of a call in a chosen position is the constructor
 -- of that position, as 'constructorValue' decides.
@@ -460,7 +509,9 @@ rewriteCalls env known loop expr0 = do
               pure (ExLet (Bind binder value') body, a)
           | otherwise -> do
               (value', a) <- go current value
-              (body', b) <- go (Map.delete (binderName binder) current) body
+              let current' = Map.delete (binderName binder) current
+                  bodyKnown = maybe current' (\known' -> Map.insert (binderName binder) known' current') (letConstructor (Bind binder value'))
+              (body', b) <- go bodyKnown body
               pure (ExLet (Bind binder value') body', a + b)
         ExRec binds body
           | any ((== loopName loop) . binderName . bindBinder) binds -> pure (expr, 0)

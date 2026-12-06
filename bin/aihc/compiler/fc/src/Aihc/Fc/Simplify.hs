@@ -3668,11 +3668,36 @@ speculateArguments env headExpr args
 -- A constructor head keeps its arguments: a constructor application is a
 -- value, and a case around it is not. The let or the call that holds the
 -- application binds its cases.
+--
+-- An unboxed tuple is not a value of its own: the tuple gives its fields
+-- to the case or the caller that takes it apart. A lazy field of the
+-- tuple is a thunk. Thus the cheap cases among its fields run before the
+-- tuple.
+--
+-- A case that only selects a literal or a constructor without fields
+-- runs before an unboxed tuple too, because its thunk costs more than its
+-- work. See 'selectionCase'. It also runs before a saturated call of a
+-- local function, such as a loop that call patterns specialised. Before
+-- the call of a top-level function, such a case stays lazy: a case
+-- around a call such as @return@ of a state monad hides the lambda of
+-- the call from eta expansion, and the program then allocates more.
 bindCheapCaseArguments :: Simpl -> Expr -> [Arg] -> SimplM ([Expr -> Expr], [Arg])
 bindCheapCaseArguments env headExpr args
   | ExVar name <- headExpr,
+    isConstructorName name,
+    Map.lookup name (teConRepresentations (spEnv env)) == Just UnboxedTupleConstructor,
+    any (either (const False) tupleField) args = do
+      bound <- mapM tupleArgument args
+      pure (concatMap fst bound, map snd bound)
+  | ExVar name <- headExpr,
     isConstructorName name =
       pure ([], args)
+  | ExVar name <- headExpr,
+    Just arity <- Map.lookup name (spLocalArities env),
+    length (rights args) >= arity,
+    any (either (const False) tupleField) args = do
+      bound <- mapM tupleArgument args
+      pure (concatMap fst bound, map snd bound)
   | any (either (const False) (hasCheapCase env)) args = do
       bound <- mapM argument args
       pure (concatMap fst bound, map snd bound)
@@ -3682,6 +3707,41 @@ bindCheapCaseArguments env headExpr args
       case arg of
         Left _ -> pure ([], arg)
         Right value -> fmap Right <$> bindCheapCases env value
+    tupleField value = selectionCase env value || hasCheapCase env value
+    tupleArgument arg =
+      case arg of
+        Right value
+          | selectionCase env value,
+            Just ty <- exprType (spEnv env) value -> do
+              scrutinee <- evaluateCheapCase env value
+              name <- freshLocal (Name "speculated" SortValue (OriginLocal (Unique 0)))
+              pure ([\inner -> ExCase scrutinee (Just (Binder name ty)) (Alt AltDefault [] [] inner NE.:| [])], Right (ExVar name))
+        _ -> argument arg
+
+-- | A case of a lifted type whose alternatives give only literals and
+-- constructors without fields, such as a comparison that gives a 'Bool'.
+-- The case is cheap (see 'cheapValueWords') and allocates nothing, and it
+-- does not select a variable.
+selectionCase :: Simpl -> Expr -> Bool
+selectionCase env expr =
+  case expr of
+    ExCase {} ->
+      cheapValueWords env expr == Just 0
+        && all constantLeaf (caseLeaves expr)
+        && maybe False (isLiftedType (spEnv env)) (exprType (spEnv env) expr)
+    _ -> False
+  where
+    caseLeaves value =
+      case value of
+        ExCase _ _ alternatives -> concatMap (caseLeaves . altRhs) (NE.toList alternatives)
+        ExLet _ body -> caseLeaves body
+        ExCast body _ -> caseLeaves body
+        _ -> [value]
+    constantLeaf leaf =
+      case leaf of
+        ExLit {} -> True
+        ExVar name -> isConstructorName name
+        _ -> False
 
 -- | Whether an expression is a cheap case, or a constructor application
 -- with a cheap case among its arguments or the arguments of its

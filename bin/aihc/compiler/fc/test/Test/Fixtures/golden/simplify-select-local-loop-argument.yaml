@@ -1,0 +1,76 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (count) where
+
+  import GHC.Prim (Int#, (>#), (-#), (+#))
+  import GHC.Types (Bool (..), Int (..))
+
+  count :: Int# -> Int# -> Int
+  count n m = go n 0# False
+    where
+      go :: Int# -> Int# -> Bool -> Int
+      go k acc b = case k of
+        0# -> I# acc
+        _ -> go (k -# 1#) (case b of { True -> acc +# 1#; False -> acc }) (case k ># m of { 1# -> True; _ -> False })
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    ># = 2.v># :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vcount :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# tInt)
+    = λ(x : tInt#) (y : tInt#).
+      rec {
+        go : FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (tBool → tInt)) =
+          λ(x{1} : tInt#) (y{1} : tInt#) (z : tBool).
+            case x{1} of {
+              0#cIntRep →
+                cI# y{1};
+              _ →
+                let! _ as (speculated : tBool) =
+                  case prim ># x{1} y of {
+                    1#cIntRep →
+                      cTrue;
+                    _ →
+                      cFalse
+                  };
+                go (prim -# x{1} lit (1#cIntRep) :: tInt#) (case z of {
+                  cTrue →
+                    prim +# y{1} lit (1#cIntRep) :: tInt#;
+                  cFalse →
+                    y{1}
+                }) speculated
+            }
+      } in
+      go x lit (0#cIntRep) :: tInt# cFalse
+status: pass
+reason: The comparison that gives the Bool argument of the local loop is cheap and allocates nothing. It must run before the call, because as a lazy argument it is a thunk that costs more than the comparison.
