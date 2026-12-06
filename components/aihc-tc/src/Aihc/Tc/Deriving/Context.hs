@@ -273,7 +273,7 @@ derivingEnv kinds unlifted existingInstances forwarded plans = do
     -- value and puts each value in front of its group, so each step is
     -- constant. An append to the end of a group would make the group
     -- quadratic in its size.
-    groupByClass classKey values = MonoidMap.fromMap (Map.fromListWith (<>) [(classKey value, [value]) | value <- reverse values])
+    groupByClass classKey values = MonoidMap.fromListWith (flip (<>)) [(classKey value, [value]) | value <- reverse values]
 
     inferable = [(plan, obligations) | plan <- plans, Just (Right obligations) <- [inferableObligations kinds unlifted plan]]
     reusing = [plan | (plan, _) <- inferable, reusesInstance (tcDerivingStrategy plan)]
