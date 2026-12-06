@@ -48,6 +48,7 @@ Set these environment variables when you run the program:
 | `AIHC_PROFILE` | `PROGRAM.prof` | The path of the report. The folded stacks go to the same path with `.folded` in place of `.prof`. |
 | `AIHC_PROFILE_INTERVAL_US` | `1000` | The CPU time of a thread between two time samples, in microseconds. |
 | `AIHC_PROFILE_ALLOCATION_BYTES` | `262144` | The bytes that a capability allocates between two allocation samples. |
+| `AIHC_PROFILE_INSTRUCTIONS` | `0` | Set this variable to `1` for retired instruction counts on Apple silicon. |
 
 For example, this command writes the report to `/tmp/run.prof` and the folded stacks to `/tmp/run.folded`:
 
@@ -56,6 +57,30 @@ AIHC_PROFILE=/tmp/run.prof ./count
 ```
 
 A smaller interval gives more samples and a larger report.
+
+## Measure retired instructions on Apple silicon
+
+Use the same profiled executable for time, allocation, and instruction counts.
+
+```bash
+AIHC_PROFILE_INSTRUCTIONS=1 ./count
+```
+
+The `instructions` header gives the hardware count for all registered worker threads during the profile.
+It includes runtime work and sample collection on those threads.
+It excludes the sampler thread and the report writer.
+At each CPU-time sample, the profiler assigns the increase in the instruction count to the sampled Haskell stack.
+The counter measures the instructions, but the cost for each stack is an estimate.
+
+The `unassigned instructions` header includes final intervals and samples without a recorded stack.
+A short run can have a positive instruction count without a stack sample.
+The `%instructions` columns give the individual and inherited shares of the full worker count.
+The cost-centre table also includes centres with at least 1% of the instructions.
+
+The additional file `count.instructions.folded` gives the instruction count for each sampled stack.
+The original file `count.folded` continues to use ticks.
+If the host cannot supply thread instruction counts, the report shows `instruction counter unavailable`.
+Time and allocation remain available.
 
 ## Read the report
 
