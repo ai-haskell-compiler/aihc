@@ -212,6 +212,7 @@ linkPrograms reporter options adjust targetsOf = do
         adjust
           levelConfig
             { compileKeepCore = buildKeepCore options,
+              compileRemarks = buildRemarks options,
               compileKeepGrin = buildKeepGrin options,
               compileKeepLir = buildKeepLir options,
               compileKeepNative = buildKeepNative options,

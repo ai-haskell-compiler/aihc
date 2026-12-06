@@ -27,6 +27,10 @@ module Aihc.Fc.Remark
     RemarkRecord (..),
     remarkRecord,
     renderRecord,
+    remarkFileName,
+    remarkSchema,
+    renderRemarkFile,
+    encodeRecord,
     detailText,
     statusText,
     qualifiedName,
@@ -40,6 +44,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
+import Text.Printf (printf)
 
 -- | What a remark records.
 data RemarkStatus
@@ -253,3 +258,72 @@ qualifiedName name =
   case nameOrigin name of
     OriginTop package moduleName -> packageIdText package <> ":" <> moduleName <> ":" <> nameText name
     OriginLocal _ -> nameText name
+
+-- | The name of the remark file of a unit, beside its other artifacts.
+remarkFileName :: FilePath
+remarkFileName = "remarks.jsonl"
+
+-- | The version of the format of a remark file. A change that a reader
+-- must know about gives a new number.
+remarkSchema :: Int
+remarkSchema = 1
+
+-- | The remark file of a unit: JSON Lines. The first line is a header
+-- with the optimization level and the unit, and each other line is one
+-- remark. Each line ends with a line end.
+renderRemarkFile :: Text -> Text -> [RemarkRecord] -> Text
+renderRemarkFile level unit records =
+  T.unlines (header : map encodeRecord records)
+  where
+    header =
+      object
+        [ ("record", string "header"),
+          ("schema", T.pack (show remarkSchema)),
+          ("unit", string unit),
+          ("level", string level)
+        ]
+
+-- | The line of one remark, without the line end. The keys are in a
+-- fixed order, so that two builds give the same bytes.
+encodeRecord :: RemarkRecord -> Text
+encodeRecord record =
+  object
+    ( [ ("record", string "remark"),
+        ("unit", string (recordUnit record)),
+        ("pass", string (recordPass record))
+      ]
+        <> [("phase", T.pack (show phase)) | Just phase <- [recordPhase record]]
+        <> [ ("step", T.pack (show (recordStep record))),
+             ("status", string (recordStatus record)),
+             ("subject", string (recordSubject record)),
+             ("target", string (recordTarget record)),
+             ("reason", string (recordReason record)),
+             ("detail", object [(key, detail value) | (key, value) <- recordDetail record]),
+             ("count", T.pack (show (recordCount record)))
+           ]
+    )
+  where
+    detail value =
+      case value of
+        DetailInt number -> T.pack (show number)
+        DetailText text -> string text
+        DetailBool flag -> if flag then "true" else "false"
+
+-- | A JSON object from its keys and its encoded values.
+object :: [(Text, Text)] -> Text
+object fields = "{" <> T.intercalate "," [string key <> ":" <> value | (key, value) <- fields] <> "}"
+
+-- | A JSON string.
+string :: Text -> Text
+string text = "\"" <> T.concatMap escape text <> "\""
+  where
+    escape character =
+      case character of
+        '"' -> "\\\""
+        '\\' -> "\\\\"
+        '\n' -> "\\n"
+        '\r' -> "\\r"
+        '\t' -> "\\t"
+        _
+          | character < ' ' -> T.pack (printf "\\u%04x" (fromEnum character))
+          | otherwise -> T.singleton character

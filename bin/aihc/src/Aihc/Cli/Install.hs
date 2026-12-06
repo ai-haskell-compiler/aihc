@@ -466,6 +466,9 @@ dependencyInputs label own unitNames dependencies digests =
 
 data ModuleOutputPaths = ModuleOutputPaths
   { outputFcPath :: !FilePath,
+    -- | The optimization remarks of the passes of the module, with
+    -- @--remarks@.
+    outputRemarksPath :: !FilePath,
     -- | The optimizer interface of the module: what the modules below it
     -- read when each module is optimized on its own.
     outputInterfacePath :: !FilePath,
@@ -650,9 +653,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- output of each phase, such as @aihc-dev explore@, sets it. The build
     -- gives the values only and does no other work for it.
     compileObserver :: !(Maybe (CompileObservation -> IO ())),
-    -- | Whether the System FC passes make optimization remarks. The
-    -- observer receives them. The remarks do not change the program.
-    -- See "Aihc.Fc.Remark".
+    -- | Whether the System FC passes make optimization remarks, and the
+    -- build writes them beside the artifacts of each unit. The remarks do
+    -- not change the program. See "Aihc.Fc.Remark".
     compileRemarks :: !Bool,
     -- | Prepares the splices of a module, and gives a function that runs
     -- one splice, to the action. The action runs the splices in source
@@ -718,11 +721,6 @@ data CompileObservation
   | -- | The output of each phase for one module, or for the merged program
     -- of a whole-program build.
     ObservedPhases !PhaseOutput
-  | -- | The report of one System FC pass, with its remarks, when
-    -- 'compileRemarks' asks for them: the package of the module, the
-    -- module name or @program@ for the merged program, and the position
-    -- of the pass in the plan.
-    ObservedPass !(Maybe Package) !Text !Int !Fc.PassReport
 
 -- | The output of each phase for one module, or for the merged program of a
 -- whole-program build. The System FC is the optimized program that the
@@ -904,6 +902,7 @@ installPlanned reporter options adjust plan = do
         adjust
           levelConfig
             { compileKeepCore = installKeepCore options,
+              compileRemarks = installRemarks options,
               compileKeepGrin = installKeepGrin options,
               compileKeepNative = installKeepNative options,
               compileLint = installLint options,
@@ -975,12 +974,14 @@ newModuleCompileConfig target storeTargetRoot lto level = do
       }
 
 -- | The config of a package the user did not name. The flags that keep the
--- output of a phase name the packages the user named alone, so a
--- dependency in the store is never rejected for lacking those outputs.
+-- output of a phase, and the flag for the optimization remarks, name the
+-- packages the user named alone, so a dependency in the store is never
+-- rejected for lacking those outputs.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   config
     { compileKeepCore = False,
+      compileRemarks = False,
       compileKeepGrin = False,
       compileKeepLir = False,
       compileKeepNative = False,
@@ -2072,6 +2073,7 @@ requireInstalledFlags config named package = do
         | named,
           (wanted, flag) <-
             [ (compileKeepCore config, "keep-core"),
+              (compileRemarks config, "remarks"),
               (compileKeepGrin config, "keep-grin"),
               (compileKeepLir config, "keep-lir"),
               (compileKeepNative config, "keep-native")
@@ -2297,6 +2299,7 @@ compileFlagNames config =
   [ flag
   | (set, flag) <-
       [ (compileKeepCore config, "keep-core"),
+        (compileRemarks config, "remarks"),
         (compileKeepGrin config, "keep-grin"),
         (compileKeepLir config, "keep-lir"),
         (compileKeepNative config, "keep-native"),
@@ -3063,6 +3066,7 @@ backendOptionsKey config =
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["ticky" | compileTicky config]
         <> ["profile" | compileProfile config]
+        <> ["remarks" | compileRemarks config]
     )
 
 -- | The temporary root of a store package: a directory with the name of
@@ -4417,7 +4421,6 @@ runBackendUnit context runtime = do
           observeUnit observe observation =
             observe $ case observation of
               ObservedPhases output -> ObservedPhases output {phasePackage = Just package}
-              ObservedPass _ name index report -> ObservedPass (Just package) name index report
               _ -> observation
           config = unitConfig {compileObserver = observeUnit <$> compileObserver unitConfig}
       forM_ (compileObserver unitConfig) $ \observe ->
@@ -4539,6 +4542,7 @@ unitBackendPaths config unit = concatMap paths (sourceUnitSources unit)
       | otherwise =
           [outputObjectPath (output source)]
             <> [outputFcPath (output source) | compileKeepCore config]
+            <> [outputRemarksPath (output source) | compileRemarks config]
             <> concat [[outputGrinPath (output source), outputCpsGrinPath (output source), outputGcGrinPath (output source)] | compileKeepGrin config]
             <> [outputLirPath (output source) | keepsLirText config]
             <> [outputNativePath (output source) | compileKeepNative config, not (keepNativeIsKeepLir config)]
@@ -4728,7 +4732,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
               env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
           unless (null interfaces) $
             verbose ("Graft FC interfaces: " <> T.unpack (fcModuleName fcModule) <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
-          program <- optimizeFcProgram env config verbose (fcModuleName fcModule) (Fc.graftedProgram grafted)
+          program <- optimizeFcProgram env config verbose (fcModuleName fcModule) (outputRemarksPath (outputPaths (fcModuleName fcModule))) (Fc.graftedProgram grafted)
           let stripped = Fc.stripInterfaces primPackage grafted program
           lintOptimized primPackage config "strip interfaces" (fcModuleName fcModule) stripped
           fcModule {fcProgram = stripped} <$ evaluate (force stripped)
@@ -4797,21 +4801,35 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 --
 -- The passes copy foreign calls, so the result gets the canonical foreign
 -- call types: equal calls are equal values.
-optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> Fc.Program -> IO Fc.Program
-optimizeFcProgram env config verbose name input =
-  Fc.canonicalForeignCalls . Fc.finishPasses (compilePasses config) <$> foldM step input (zip [0 ..] (compilePasses config))
+optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO Fc.Program
+optimizeFcProgram env config verbose name remarksPath input = do
+  (output, reports) <- foldM step (input, []) (compilePasses config)
+  writeRemarks (reverse reports)
+  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) output))
   where
     primPackage = Fc.envPrimPackage env
-    step program (index, pass) = do
+    step (program, reports) pass = do
       let (program', report) = Fc.runPass env {Fc.envRemarks = compileRemarks config} pass program
       verbose (renderPassReport name report)
-      when (compileRemarks config) $
-        forM_ (compileObserver config) (\observe -> observe (ObservedPass Nothing name index report))
       -- The passes keep the imports that the program no longer reaches,
       -- and the lint rejects such an import, so the lint sees the program
       -- that the plan would give after this pass.
       lintOptimized primPackage config (T.unpack (Fc.reportPass report)) name (Fc.finishPasses [pass] program')
-      pure program'
+      -- The records are evaluated here, so that the list does not keep
+      -- the state of each pass.
+      let records = [Fc.remarkRecord name (Fc.reportPass report) (Fc.reportPhase report) (length reports) remark | compileRemarks config, remark <- Fc.reportRemarks report]
+      pure (program', length records `seq` records : reports)
+    -- With @--remarks@, the remarks of the passes go beside the artifacts
+    -- of the unit. Without it, a file of an earlier build goes away: its
+    -- remarks are not the decisions of this build.
+    writeRemarks reports
+      | compileRemarks config = do
+          createDirectoryIfMissing True (takeDirectory remarksPath)
+          TIO.writeFile remarksPath (Fc.renderRemarkFile (T.pack (renderOptimizationLevel (compileOptimization config))) name (concat reports))
+          verbose ("Write remarks: " <> T.unpack name)
+      | otherwise = do
+          stale <- doesFileExist remarksPath
+          when stale (removeFile remarksPath)
 
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.
@@ -4998,6 +5016,7 @@ moduleOutputPaths :: FilePath -> NativeTarget -> Text -> ModuleOutputPaths
 moduleOutputPaths storePath target name =
   ModuleOutputPaths
     { outputFcPath = directory </> Fc.programFileName,
+      outputRemarksPath = directory </> Fc.remarkFileName,
       outputInterfacePath = directory </> Fc.interfaceFileName,
       outputGrinPath = directory </> "plain.grin",
       outputCpsGrinPath = directory </> "cps.grin",

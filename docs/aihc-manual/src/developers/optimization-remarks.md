@@ -5,41 +5,35 @@ An optimization remark is a structured record of one decision of an optimization
 It tells you which transformation a pass applied, which transformation it did not apply, and the reason.
 
 Stage 1 of the [stages](#stages) is in the compiler.
-The inliner writes remarks, and `aihc-dev` has the two commands of this page.
+The inliner makes remarks, `aihc build --remarks` writes them, and `aihc-dev remarks` reads them.
 The other stages are a plan.
 
 ## How to get the remarks of a program
 
-Do these steps from the root of the AIHC repository.
-
-Build `aihc-dev` with `aihc` one time, and again after a change to the compiler:
+Build the program with an optimization level and the option `--remarks`:
 
 ```bash
-aihc build bin/aihc --executable aihc-dev -O1 -o .aihc-target/bin
+aihc build demo/Main.hs -O2 --remarks
 ```
 
-The build puts the executable at `.aihc-target/bin/aihc-dev`.
-A first build takes approximately 7 minutes.
+The passes of this build make the remarks.
+Thus, the remarks are the decisions of the build that made the executable.
+The build writes them to `remarks.jsonl` files in the build root, which is `.aihc-target`.
 
-Then, one command gives the remarks of a program.
-The input is a main module or the directory of a Cabal package.
+Then, read the remarks with `aihc-dev remarks`:
 
 ```bash
-.aihc-target/bin/aihc-dev remarks demo/Main.hs --summary
+aihc-dev remarks --module Main --summary
 ```
-
-The command builds the program as `aihc build` does, in a temporary directory.
-The passes of that build make the remarks.
-Thus, the remarks are the decisions of a real build.
 
 Add filter options to ask a question:
 
 ```bash
-.aihc-target/bin/aihc-dev remarks demo/Main.hs --subject Main:main --status missed
+aihc-dev remarks --subject Main:main --status missed
 ```
 
 ```bash
-.aihc-target/bin/aihc-dev remarks demo/Main.hs --target Main:step
+aihc-dev remarks --target Main:step
 ```
 
 For this function, the last command prints one line:
@@ -53,24 +47,23 @@ step (P a b) x = if even x then P (a + x) b else P a (b + x)
 exe:Main:main$float$19: pass 19, inline grow [1]: applied exe:Main:step: inlined (charge exempt, growth 7)
 ```
 
-Each run builds the program again.
-To ask more than one question, save the remarks one time and then read the file:
-
-```bash
-.aihc-target/bin/aihc-dev remarks demo/Main.hs --save remarks.jsonl --summary
-```
-
-```bash
-.aihc-target/bin/aihc-dev remarks remarks.jsonl --subject Main:main
-```
-
 These rules apply:
 
-- The command keeps the remarks of the modules in the directory of the input. `--all-packages` also keeps the remarks of the dependencies and of the generated entry module.
+- The level of the remarks is the level of the build. The default level of `aihc build` is 0. At level 0, no pass runs, and the build makes no remarks.
+- At level 1, each module of the program gets a file. Each remark is a decision about that module.
+- At level 2 and at level `s`, the passes run on the merged program. One file has the remarks of each value that the program reaches, also the values of the dependencies. Use `--package` or `--module` to select your values.
 - The package of a main module has the name `exe` in a remark, such as `exe:Main:main`.
-- `-O LEVEL` selects the optimization level. The default is 2.
-- The build uses a new store, so it compiles each dependency. For a program with many dependencies, give a store with `--store DIR` to use it again in the next run.
-- A dependency that the store already has is not compiled again. Thus, it gives no remarks with `--all-packages`.
+- `aihc test` and `aihc install` have the same option. `aihc install` writes the files in the store entry of the package.
+- A build without `--remarks` removes the remark file of each unit that it compiles. Thus, a remark file is always from the last build of its unit.
+
+`aihc-dev` is an executable of the AIHC repository.
+If you do not have it, build it from the root of the repository:
+
+```bash
+aihc build bin/aihc --executable aihc-dev -O1 -o .aihc-target/bin
+```
+
+You can also read a `remarks.jsonl` file with `grep` or `jq`, because each line is complete.
 
 The inliner can copy a small value into each caller and then remove the value.
 Such a value is not a subject.
@@ -97,8 +90,9 @@ Thus, the design has these rules:
 - A query command gives a small answer to a small question, so the agent does not read a full file.
 
 The remarks are for compiler developers.
-Only `aihc-dev` writes them.
-The `aihc` commands do not get a remark option in this design.
+`aihc build` writes them, because only the real build knows its level, its flags, and its dependencies.
+A different command would build the program again, and its options could be different from those of the real build.
+`aihc-dev remarks` only reads the files.
 
 LLVM has the same feature.
 Its passes write `Passed`, `Missed`, and `Analysis` remarks to a YAML file.
@@ -172,14 +166,19 @@ A span on each expression uses memory, and each rewrite must then keep it correc
 `PassEnv` has the switch `envRemarks`.
 `PassReport` has the list `reportRemarks` and the phase of the pass.
 
-The switch is off in each build.
+The switch is off in a build without `--remarks`.
 With the switch off, a pass builds no remark.
 The remarks never change a decision of a pass.
 Thus, the program that the compiler makes is the same with and without remarks.
 
-Only `aihc-dev` sets the switch.
-For `aihc-dev remarks`, the build gives each pass report to the compile observer of `aihc-dev`.
-`aihc-dev` filters the remarks when it prints them.
+`--remarks` sets `compileRemarks` in the configuration of the build.
+`optimizeFcProgram` in `Aihc.Cli.Install` is the one function that runs the passes of a unit.
+It sets the switch, and it writes the remark file of the unit after the last pass.
+
+`--remarks` applies to the units that the user named, as `--keep-core` does.
+A dependency in the store gets no remark file, so the build does not compile the dependencies again.
+The option is a part of the key of a unit.
+Thus, a build with the option compiles the named units again if the last build did not have it.
 
 A pass reports a miss only if these two conditions are true:
 
@@ -210,12 +209,16 @@ A value that the pass removes gets no remark.
 
 ## Output
 
-The output is a JSON Lines file.
+Each unit has one file with the name `remarks.jsonl`, beside its other artifacts.
+A unit is a module, or the merged program of an executable.
+Examples are `.aihc-target/<target>/Main/remarks.jsonl` and `.aihc-target/<target>/lto/program/remarks.jsonl`.
+
+The file is a JSON Lines file.
 Each line is one JSON object.
-The first line is a header:
+The first line is a header with the unit and the optimization level:
 
 ```json
-{"record":"header","schema":1,"level":"O2","inputs":["demo/Main.hs"]}
+{"record":"header","schema":1,"unit":"program","level":"2"}
 ```
 
 Each other line is one remark:
@@ -243,20 +246,30 @@ JSON Lines is the correct format for an AI agent:
 Each key is a full word, and each reason code is a short English phrase.
 An agent can then read a line without this page.
 
-The remarks do not go into the store.
-The content of the store stays the same with and without remarks.
+`Aihc.Fc.Remark` writes the lines, and it has no JSON library.
+`aihc-dev` reads them with a JSON library.
 
 ## Commands
 
+### `aihc build --remarks`
+
+`aihc build`, `aihc test`, and `aihc install` have the option `--remarks`.
+It writes the remark file of each unit that the user named.
+Use it together with `-O1`, `-O2`, or `-Os`.
+
 ### `aihc-dev remarks`
 
-`aihc-dev remarks INPUT` prints the remarks of a program.
-`INPUT` is a main module, the directory of a Cabal package, or a remark file (`*.jsonl`) of an earlier run.
+`aihc-dev remarks [PATH]` prints the remarks that a build wrote.
+`PATH` is a build root, a directory of a store, or one remark file.
+The default is `.aihc-target`.
+The command reads each `remarks.jsonl` file below a directory.
 
 These options select the remarks to print:
 
 | Option | Effect |
 | --- | --- |
+| `--package NAME` | Keep the remarks of the subjects of this package, such as `exe` or `containers`. |
+| `--module NAME` | Keep the remarks of the subjects of this module, such as `Main`. |
 | `--subject NAME` | Keep the remarks of this subject. |
 | `--target NAME` | Keep the remarks about this target. |
 | `--status STATUS` | Keep the remarks with this status. |
@@ -267,19 +280,8 @@ These options select the remarks to print:
 
 You can use each filter option again to add a value.
 
-A `NAME` is a full name, such as `exe:Main:go`.
+A `NAME` of a subject or a target is a full name, such as `exe:Main:go`.
 It can also be the end of a full name after a colon, such as `Main:go` or `go`.
-
-These options apply when `INPUT` is a program:
-
-| Option | Effect |
-| --- | --- |
-| `-O LEVEL` | The optimization level of the build. The default is 2. |
-| `--lto` | Build a whole program, as `aihc build --lto` does. |
-| `--target-platform TARGET` | The target of the build. The default is the host. |
-| `--store DIR` | Use this store for the build. The default is a new store. |
-| `--all-packages` | Keep the remarks of the dependencies and of the generated modules too. |
-| `--save FILE` | Write all remarks of the build to `FILE`, before the filters. |
 
 The text line has the subject, the position and the name of the pass, the status, the target, the reason code, and the detail:
 
@@ -406,6 +408,7 @@ Only a filter that names the subject gets these remarks, because each parameter 
 ## Limits
 
 - The remarks are for one run of the passes on one program. A value that another module declares has remarks in that module only.
+- A dependency in the store gets no remark file. At level 1, a remark about a call of a dependency is in the file of the caller only.
 - A `no-body` remark does not say why the interface offered no body. A later stage records that reason.
 - A pass after System FC writes no remarks in the first stages. An example is the points-to analysis of GRIN.
 - In stage 1, only the inliner passes write remarks. The `simplify` pass and the call pattern pass also copy local functions, and they write no remarks.
@@ -414,7 +417,7 @@ Only a filter that names the subject gets these remarks, because each parameter 
 
 | Stage | Content |
 | --- | --- |
-| 1 | The remark type, the switch, the JSON Lines output, the two commands, and the remarks of the inliner. This stage is complete. |
+| 1 | The remark type, the switch, the JSON Lines output, the build option, the two `aihc-dev` commands, and the remarks of the inliner. This stage is complete. |
 | 2 | The remarks of the specialisation passes, of the worker/wrapper pass, and of the call pattern pass. |
 | 3 | The remarks of the rewrite rules and of the demand analysis. |
 | 4 | The reason that an interface offers no body, the declaration spans, the remarks of the GRIN passes, and a remark view in `aihc-dev explore`. |
