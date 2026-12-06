@@ -7,7 +7,8 @@ name: Compile Memory
 # too.
 
 # The check takes about 11 minutes, so it runs each day and not for each pull
-# request.
+# request. A failure opens a GitHub issue, or adds the report to the open
+# issue.
 on:
   schedule:
     - cron: "30 4 * * *"
@@ -127,3 +128,25 @@ jobs:
             echo "::error::The compiler failed with exit status $status."
             exit "$status"
           fi
+
+  # A failed or timed-out job opens an issue, or adds to the open issue.
+  report:
+    name: Report the failure
+    needs: [aihc-parser-stackage]
+    if: ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Open or update the failure issue
+        uses: ./.github/actions/report-failure
+        with:
+          title: "Compile memory failure"
+          label: compile-memory
+          label-description: Compile memory workflow failures

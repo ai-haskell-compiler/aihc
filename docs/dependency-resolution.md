@@ -358,7 +358,7 @@ linux-x86_64 = [
   reached from the roots, so a dependency that was dropped leaves the lock
   stale and is removed on the rewrite.
 
-The daily install workflow in `docs/hackage-install-packages.md` gets its
+The install script of `docs/hackage-install-packages.md` gets its
 pinning from a committed lock in its workspace instead of from exact versions
 in the table and its top-to-bottom ordering.
 

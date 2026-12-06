@@ -1,0 +1,64 @@
+name: Nix Hackage Checks
+
+# Build the Nix Hackage checks: the install matrix of
+# scripts/nix/hackage-packages.nix and the examples that use its packages.
+# The workflow also builds and runs the other example programs. These checks
+# left the PR gate because their install chain was the last derivation of
+# each run. The workflow runs each day. A failure opens a GitHub issue, or
+# adds the report to the open issue.
+
+on:
+  schedule:
+    - cron: "11 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-hackage-checks
+  cancel-in-progress: false
+
+jobs:
+  nix-checks:
+    name: Build the Nix Hackage checks and the examples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      XDG_CACHE_HOME: ${{ github.workspace }}/.cache
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      - name: Build the Hackage checks and the examples
+        run: nix build .#hackage-checks .#examples-tests .#wasip3-example-test --max-jobs 4 --print-build-logs
+
+  # A failed or timed-out job opens an issue, or adds to the open issue.
+  report:
+    name: Report the failure
+    needs: [nix-checks]
+    if: ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Open or update the failure issue
+        uses: ./.github/actions/report-failure
+        with:
+          title: "Nix Hackage checks failure"
+          label: nix-hackage-checks
+          label-description: Nix Hackage checks workflow failures
