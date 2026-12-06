@@ -1292,10 +1292,10 @@
 <h1 id="getting-started">Getting started<a class="headerlink" href="#getting-started" title="Permanent link">&para;</a></h1>
 <p>This page shows how to build the compiler and how to compile a first program.</p>
 <h2 id="requirements">Requirements<a class="headerlink" href="#requirements" title="Permanent link">&para;</a></h2>
-<p>AIHC does not have a binary release.
-Build the compiler from source.</p>
+<p>This page builds the compiler from source.</p>
 <p>The repository has a Nix flake.
-The flake gives a development environment with GHC, Cabal, Clang, and the other tools.
+The flake gives a development environment with the released <code>aihc</code>, Clang, and the other tools.
+The released <code>aihc</code> builds the compiler from source.
 Install <a href="https://nixos.org/download/">Nix</a> and enable flakes.</p>
 <h2 id="build-the-compiler">Build the compiler<a class="headerlink" href="#build-the-compiler" title="Permanent link">&para;</a></h2>
 <p>Clone the repository and enter the development environment:</p>
@@ -1304,32 +1304,30 @@ Install <a href="https://nixos.org/download/">Nix</a> and enable flakes.</p>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>nix<span class="w"> </span>develop
 </code></pre></div>
 <p>Build the <code>aihc</code> executable:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cabal<span class="w"> </span>build<span class="w"> </span>exe:aihc
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>aihc<span class="w"> </span>--locked<span class="w"> </span>-O1<span class="w"> </span>--executable<span class="w"> </span>aihc<span class="w"> </span>-o<span class="w"> </span>.aihc-target/bin
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">aihc_datadir</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$PWD</span><span class="s2">/bin/aihc&quot;</span>
 </code></pre></div>
-<p>Do not use <code>cabal build all</code>.
-Some packages in the repository build only with AIHC.</p>
-<p>Find the executable:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>cabal<span class="w"> </span>list-bin<span class="w"> </span>exe:aihc
-</code></pre></div>
-<p>Put the directory of the executable on your <code>PATH</code>, or run the commands below with <code>cabal run aihc --</code>.</p>
+<p>The executable is <code>.aihc-target/bin/aihc</code>.
+Put its directory on your <code>PATH</code>.
+The executable reads its data files from <code>aihc_datadir</code>.</p>
 <h2 id="build-a-program">Build a program<a class="headerlink" href="#build-a-program" title="Permanent link">&para;</a></h2>
 <p>Write a main module:</p>
-<div class="highlight"><span class="filename">Main.hs</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kr">module</span><span class="w"> </span><span class="nn">Main</span><span class="w"> </span><span class="p">(</span><span class="nf">main</span><span class="p">)</span><span class="w"> </span><span class="kr">where</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="nf">main</span><span class="w"> </span><span class="ow">::</span><span class="w"> </span><span class="kt">IO</span><span class="w"> </span><span class="nb">()</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="nf">main</span><span class="w"> </span><span class="ow">=</span><span class="w"> </span><span class="n">putStrLn</span><span class="w"> </span><span class="s">&quot;Hello from AIHC&quot;</span>
+<div class="highlight"><span class="filename">Main.hs</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kr">module</span><span class="w"> </span><span class="nn">Main</span><span class="w"> </span><span class="p">(</span><span class="nf">main</span><span class="p">)</span><span class="w"> </span><span class="kr">where</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="nf">main</span><span class="w"> </span><span class="ow">::</span><span class="w"> </span><span class="kt">IO</span><span class="w"> </span><span class="nb">()</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="nf">main</span><span class="w"> </span><span class="ow">=</span><span class="w"> </span><span class="n">putStrLn</span><span class="w"> </span><span class="s">&quot;Hello from AIHC&quot;</span>
 </code></pre></div>
 <p>Build the program:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>Main.hs<span class="w"> </span>--output<span class="w"> </span>hello
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>./hello
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>Main.hs<span class="w"> </span>--output<span class="w"> </span>hello
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>./hello
 </code></pre></div>
 <p>The first build installs the core libraries into the AIHC store.
 This step takes several minutes.
 The next builds use the stored libraries.</p>
 <h2 id="build-a-cabal-package">Build a Cabal package<a class="headerlink" href="#build-a-cabal-package" title="Permanent link">&para;</a></h2>
 <p><code>aihc build</code> accepts a local package directory or a Hackage package name:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>./my-package
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>aihc<span class="w"> </span>build<span class="w"> </span>hlint-3.10
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>./my-package
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>aihc<span class="w"> </span>build<span class="w"> </span>hlint-3.10
 </code></pre></div>
 <p>AIHC builds each executable of the package.
 It solves the dependency plan and writes it to <code>aihc.lock</code>.
@@ -1364,7 +1362,7 @@ See <a href="../command-line/">Command line</a> for the options.</p>
 </table>
 <p>The default target is the native target of the host.
 Use <code>--target</code> to select a different target:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>Main.hs<span class="w"> </span>--target<span class="w"> </span>wasm32-wasip3<span class="w"> </span>--output<span class="w"> </span>hello.wasm
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>Main.hs<span class="w"> </span>--target<span class="w"> </span>wasm32-wasip3<span class="w"> </span>--output<span class="w"> </span>hello.wasm
 </code></pre></div>
 
 
