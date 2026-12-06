@@ -1336,7 +1336,7 @@
     };
 in {
   # No check depends on the aihc that GHC builds in Nix. The aihc-tests job
-  # of the Nix Flake Check workflow builds aihc incrementally with the
+  # of the CI workflow builds aihc incrementally with the
   # released aihc, and it does the work of aihc-tests, core-libraries-install,
   # play-tests, and manual. See scripts/ci-aihc-tests.sh. These derivations
   # stay packages.

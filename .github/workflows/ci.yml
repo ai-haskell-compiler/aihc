@@ -1,4 +1,4 @@
-name: Nix Flake Check
+name: CI
 
 on:
   pull_request:
@@ -151,11 +151,10 @@ jobs:
           chmod +x "$RUNNER_TEMP"/aihc-bundle/*
           nix develop .#ci --command scripts/ci-aihc-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
 
-  # The one required check for the aihc build and test jobs. The names of
-  # the matrix jobs change when the shards change. The check keeps its old
-  # name, because the branch protection of main requires that name.
+  # One check for all of the aihc build and test jobs. The names of the
+  # matrix jobs change when the shards change. This name does not change.
   aihc-result:
-    name: Cabal build and tests
+    name: aihc build and tests
     if: always() && github.event_name != 'push'
     needs: [aihc-build, aihc-tests]
     runs-on: ubuntu-24.04
