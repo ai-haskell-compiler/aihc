@@ -53,6 +53,7 @@ where
 
 import Aihc.Parser.Syntax qualified as P
 import Aihc.Resolve.Syntax
+import Aihc.Resolve.Types (GlobalName (..), decodeExactText)
 import Data.Functor.Identity (Identity (..))
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -82,16 +83,26 @@ plainHooks =
 plain :: (SpliceHooks Identity -> a -> Identity b) -> a -> b
 plain convert = runIdentity . convert plainHooks
 
+-- | The copy of a name. A name that a Template Haskell splice binds to a
+-- definition has the definition in its text. The copy puts the
+-- definition into 'nameExact' and keeps only the occurrence as the text.
 fromParserName :: P.Name -> Name
-fromParserName (P.Name qualifier ty txt anns) = Name qualifier ty txt anns Nothing
+fromParserName (P.Name qualifier ty txt span') =
+  case decodeExactText txt of
+    Just global -> Name qualifier ty (globalNameText global) span' (Just global) Nothing
+    Nothing -> Name qualifier ty txt span' Nothing Nothing
 
+-- | The copy of an unqualified name, as 'fromParserName' does it.
 fromParserUnqualifiedName :: P.UnqualifiedName -> UnqualifiedName
-fromParserUnqualifiedName (P.UnqualifiedName ty txt anns) = UnqualifiedName ty txt anns Nothing
+fromParserUnqualifiedName (P.UnqualifiedName ty txt span') =
+  case decodeExactText txt of
+    Just global -> UnqualifiedName ty (globalNameText global) span' (Just global) Nothing
+    Nothing -> UnqualifiedName ty txt span' Nothing Nothing
 
 fromParserModuleHead :: P.ModuleHead -> ModuleHead
 fromParserModuleHead head' =
   ModuleHead
-    { moduleHeadAnns = P.moduleHeadAnns head',
+    { moduleHeadSourceSpan = P.moduleHeadSourceSpan head',
       moduleHeadName = P.moduleHeadName head',
       moduleHeadWarningPragma = P.moduleHeadWarningPragma head',
       moduleHeadExports = map fromParserExportSpec <$> P.moduleHeadExports head'
@@ -112,12 +123,12 @@ fromParserExportSpec spec =
       ExportWith pragma namespace (fromParserName name) (map fromParserIEBundledMember members)
     P.ExportWithAll pragma namespace name index members ->
       ExportWithAll pragma namespace (fromParserName name) index (map fromParserIEBundledMember members)
-    P.ExportAnn ann inner -> ExportAnn ann (fromParserExportSpec inner)
+    P.ExportSourceSpan ann inner -> ExportSourceSpan ann (fromParserExportSpec inner)
 
 fromParserImportDecl :: P.ImportDecl -> ImportDecl
 fromParserImportDecl decl =
   ImportDecl
-    { importDeclAnns = P.importDeclAnns decl,
+    { importDeclSourceSpan = P.importDeclSourceSpan decl,
       importDeclError = Nothing,
       importDeclLevel = P.importDeclLevel decl,
       importDeclPackage = P.importDeclPackage decl,
@@ -133,7 +144,7 @@ fromParserImportDecl decl =
 fromParserImportSpec :: P.ImportSpec -> ImportSpec
 fromParserImportSpec spec =
   ImportSpec
-    { importSpecAnns = P.importSpecAnns spec,
+    { importSpecSourceSpan = P.importSpecSourceSpan spec,
       importSpecHiding = P.importSpecHiding spec,
       importSpecItems = map fromParserImportItem (P.importSpecItems spec)
     }
@@ -148,7 +159,7 @@ fromParserImportItem item =
       ImportItemWith namespace (fromParserUnqualifiedName name) (map fromParserIEBundledMember members)
     P.ImportItemAllWith namespace name index members ->
       ImportItemAllWith namespace (fromParserUnqualifiedName name) index (map fromParserIEBundledMember members)
-    P.ImportAnn ann inner -> ImportAnn ann (fromParserImportItem inner)
+    P.ImportSourceSpan ann inner -> ImportSourceSpan ann (fromParserImportItem inner)
 
 fromParserDecl :: P.Decl -> Decl
 fromParserDecl = plain convertDecl
@@ -206,7 +217,7 @@ fromParserPragmaDecl = DeclPragma
 convertDecl :: (Applicative f) => SpliceHooks f -> P.Decl -> f Decl
 convertDecl hooks decl =
   case decl of
-    P.DeclAnn ann inner -> DeclAnn ann <$> convertDecl hooks inner
+    P.DeclSourceSpan ann inner -> DeclSourceSpan ann <$> convertDecl hooks inner
     P.DeclValue valueDecl -> DeclValue <$> convertValueDecl hooks valueDecl
     P.DeclImplicitParam name expr mDecls ->
       DeclImplicitParam name <$> convertExpr hooks expr <*> traverse (traverse (convertDecl hooks)) mDecls
@@ -237,7 +248,7 @@ convertDecl hooks decl =
 
 convertRuleDecl :: (Applicative f) => SpliceHooks f -> P.RuleDecl -> f RuleDecl
 convertRuleDecl hooks rule =
-  RuleDecl (P.ruleAnns rule) Nothing (P.ruleName rule) (P.ruleActivation rule)
+  RuleDecl (P.ruleSourceSpan rule) Nothing (P.ruleName rule) (P.ruleActivation rule)
     <$> traverse (convertTyVarBinder hooks) (P.ruleTypeBinders rule)
     <*> traverse (convertRuleBinder hooks) (P.ruleBinders rule)
     <*> convertExpr hooks (P.ruleLhs rule)
@@ -245,7 +256,7 @@ convertRuleDecl hooks rule =
 
 convertRuleBinder :: (Applicative f) => SpliceHooks f -> P.RuleBinder -> f RuleBinder
 convertRuleBinder hooks binder =
-  RuleBinder (P.ruleBinderAnns binder) (fromParserUnqualifiedName (P.ruleBinderName binder))
+  RuleBinder (P.ruleBinderSourceSpan binder) (fromParserUnqualifiedName (P.ruleBinderName binder))
     <$> traverse (convertType hooks) (P.ruleBinderType binder)
 
 convertMultiplicityTag :: (Applicative f) => SpliceHooks f -> P.MultiplicityTag -> f MultiplicityTag
@@ -264,7 +275,7 @@ convertValueDecl hooks valueDecl =
 
 convertMatch :: (Applicative f) => SpliceHooks f -> P.Match -> f Match
 convertMatch hooks match =
-  Match (P.matchAnns match) (P.matchHeadForm match)
+  Match (P.matchSourceSpan match) (P.matchHeadForm match)
     <$> traverse (convertPattern hooks) (P.matchPats match)
     <*> convertRhs hooks (convertExpr hooks) (P.matchRhs match)
 
@@ -291,14 +302,14 @@ convertRhs hooks convertBody rhs =
 
 convertGuardedRhs :: (Applicative f) => SpliceHooks f -> (a -> f b) -> P.GuardedRhs a -> f (GuardedRhs b)
 convertGuardedRhs hooks convertBody guarded =
-  GuardedRhs (P.guardedRhsAnns guarded)
+  GuardedRhs (P.guardedRhsSourceSpan guarded)
     <$> traverse (convertGuardQualifier hooks) (P.guardedRhsGuards guarded)
     <*> convertBody (P.guardedRhsBody guarded)
 
 convertGuardQualifier :: (Applicative f) => SpliceHooks f -> P.GuardQualifier -> f GuardQualifier
 convertGuardQualifier hooks qualifier =
   case qualifier of
-    P.GuardAnn ann inner -> GuardAnn ann <$> convertGuardQualifier hooks inner
+    P.GuardSourceSpan ann inner -> GuardSourceSpan ann <$> convertGuardQualifier hooks inner
     P.GuardExpr expr -> GuardExpr <$> convertExpr hooks expr
     P.GuardPat pat expr -> GuardPat <$> convertPattern hooks pat <*> convertExpr hooks expr
     P.GuardLet decls -> GuardLet <$> traverse (convertDecl hooks) decls
@@ -310,7 +321,7 @@ convertRecordField convertValue (P.RecordField name value pun) =
 convertPattern :: (Applicative f) => SpliceHooks f -> P.Pattern -> f Pattern
 convertPattern hooks pat =
   case pat of
-    P.PAnn ann inner -> PAnn ann <$> convertPattern hooks inner
+    P.PSourceSpan ann inner -> PSourceSpan ann <$> convertPattern hooks inner
     P.PVar name -> pure (PVar (fromParserUnqualifiedName name))
     P.PTypeBinder binder -> PTypeBinder <$> convertTyVarBinder hooks binder
     P.PTypeSyntax form ty -> PTypeSyntax form <$> convertType hooks ty
@@ -343,7 +354,7 @@ copiedLiteralMatch negated lit =
   case primitiveLiteralTypeName lit of
     Just typeName -> LiteralMatchPrimitive (copiedName NameConId typeName)
     Nothing ->
-      case peelLiteralAnn lit of
+      case peelLiteralSourceSpan lit of
         LitInt _ TInteger _ -> overloaded (Just (copiedName NameConId "Integer")) "fromInteger"
         LitFloat _ TFractional _ -> overloaded Nothing "fromRational"
         _ -> LiteralMatchFixed
@@ -386,7 +397,7 @@ copiedNPlusKMatch =
     }
 
 copiedName :: NameType -> Text -> Name
-copiedName kind text = Name Nothing kind text [] Nothing
+copiedName kind text = mkName Nothing kind text
 
 convertForallTelescope :: (Applicative f) => SpliceHooks f -> P.ForallTelescope -> f ForallTelescope
 convertForallTelescope hooks (P.ForallTelescope visibility binders) =
@@ -402,7 +413,7 @@ convertArrowKind hooks arrowKind =
 convertType :: (Applicative f) => SpliceHooks f -> P.Type -> f Type
 convertType hooks ty =
   case ty of
-    P.TAnn ann inner -> TAnn ann <$> convertType hooks inner
+    P.TSourceSpan ann inner -> TSourceSpan ann <$> convertType hooks inner
     P.TVar name -> pure (TVar (fromParserUnqualifiedName name))
     P.TCon name promotion -> pure (TCon (fromParserName name) promotion)
     P.TBuiltinCon builtin promotion -> pure (TBuiltinCon builtin promotion)
@@ -427,7 +438,7 @@ convertType hooks ty =
 
 convertTyVarBinder :: (Applicative f) => SpliceHooks f -> P.TyVarBinder -> f TyVarBinder
 convertTyVarBinder hooks binder =
-  (\kind -> TyVarBinder (P.tyVarBinderAnns binder) (P.tyVarBinderName binder) kind (P.tyVarBinderSpecificity binder) (P.tyVarBinderVisibility binder))
+  (\kind -> TyVarBinder (P.tyVarBinderSourceSpan binder) (P.tyVarBinderName binder) kind (P.tyVarBinderSpecificity binder) (P.tyVarBinderVisibility binder))
     <$> traverse (convertType hooks) (P.tyVarBinderKind binder)
 
 convertBinderHead :: (Applicative f) => SpliceHooks f -> P.BinderHead P.UnqualifiedName -> f (BinderHead UnqualifiedName)
@@ -461,7 +472,7 @@ convertTypeFamilyResultSig hooks resultSig =
 
 convertTypeFamilyEq :: (Applicative f) => SpliceHooks f -> P.TypeFamilyEq -> f TypeFamilyEq
 convertTypeFamilyEq hooks equation =
-  (\forall' lhs rhs -> TypeFamilyEq (P.typeFamilyEqAnns equation) forall' (P.typeFamilyEqHeadForm equation) lhs rhs)
+  (\forall' lhs rhs -> TypeFamilyEq (P.typeFamilyEqSourceSpan equation) forall' (P.typeFamilyEqHeadForm equation) lhs rhs)
     <$> traverse (convertTyVarBinder hooks) (P.typeFamilyEqForall equation)
     <*> convertType hooks (P.typeFamilyEqLhs equation)
     <*> convertType hooks (P.typeFamilyEqRhs equation)
@@ -507,7 +518,7 @@ convertNewtypeDecl hooks newtypeDecl =
 convertDataConDecl :: (Applicative f) => SpliceHooks f -> P.DataConDecl -> f DataConDecl
 convertDataConDecl hooks dataConDecl =
   case dataConDecl of
-    P.DataConAnn ann inner -> DataConAnn ann <$> convertDataConDecl hooks inner
+    P.DataConSourceSpan ann inner -> DataConSourceSpan ann <$> convertDataConDecl hooks inner
     P.PrefixCon forallVars context name bangTypes ->
       (\forallVars' context' bangTypes' -> PrefixCon forallVars' context' (fromParserUnqualifiedName name) bangTypes')
         <$> binders forallVars
@@ -555,12 +566,12 @@ convertGadtBody hooks body =
 
 convertBangType :: (Applicative f) => SpliceHooks f -> P.BangType -> f BangType
 convertBangType hooks bangType' =
-  BangType (P.bangAnns bangType') (P.bangPragmas bangType') (P.bangStrict bangType') (P.bangLazy bangType')
+  BangType (P.bangSourceSpan bangType') (P.bangPragmas bangType') (P.bangStrict bangType') (P.bangLazy bangType')
     <$> convertType hooks (P.bangType bangType')
 
 convertFieldDecl :: (Applicative f) => SpliceHooks f -> P.FieldDecl -> f FieldDecl
 convertFieldDecl hooks field =
-  FieldDecl (P.fieldAnns field) (map fromParserUnqualifiedName (P.fieldNames field))
+  FieldDecl (P.fieldSourceSpan field) (map fromParserUnqualifiedName (P.fieldNames field))
     <$> traverse (convertType hooks) (P.fieldMultiplicity field)
     <*> convertBangType hooks (P.fieldType field)
 
@@ -596,7 +607,7 @@ convertClassDecl hooks classDecl =
 convertClassDeclItem :: (Applicative f) => SpliceHooks f -> P.ClassDeclItem -> f ClassDeclItem
 convertClassDeclItem hooks item =
   case item of
-    P.ClassItemAnn ann inner -> ClassItemAnn ann <$> convertClassDeclItem hooks inner
+    P.ClassItemSourceSpan ann inner -> ClassItemSourceSpan ann <$> convertClassDeclItem hooks inner
     P.ClassItemTypeSig names ty -> ClassItemTypeSig (map fromParserUnqualifiedName names) <$> convertType hooks ty
     P.ClassItemDefaultSig name ty -> ClassItemDefaultSig (fromParserUnqualifiedName name) <$> convertType hooks ty
     P.ClassItemFixity assoc namespace precedence ops ->
@@ -619,7 +630,7 @@ convertInstanceDecl hooks decl =
 convertInstanceDeclItem :: (Applicative f) => SpliceHooks f -> P.InstanceDeclItem -> f InstanceDeclItem
 convertInstanceDeclItem hooks item =
   case item of
-    P.InstanceItemAnn ann inner -> InstanceItemAnn ann <$> convertInstanceDeclItem hooks inner
+    P.InstanceItemSourceSpan ann inner -> InstanceItemSourceSpan ann <$> convertInstanceDeclItem hooks inner
     P.InstanceItemBind valueDecl -> InstanceItemBind <$> convertValueDecl hooks valueDecl
     P.InstanceItemTypeSig names ty -> InstanceItemTypeSig (map fromParserUnqualifiedName names) <$> convertType hooks ty
     P.InstanceItemFixity assoc namespace precedence ops ->
@@ -636,7 +647,7 @@ convertForeignDecl hooks decl =
 convertExpr :: (Applicative f) => SpliceHooks f -> P.Expr -> f Expr
 convertExpr hooks expr =
   case expr of
-    P.EAnn ann inner -> EAnn ann <$> go inner
+    P.ESourceSpan ann inner -> ESourceSpan ann <$> go inner
     P.EVar name -> pure (EVar (fromParserName name))
     P.EImplicitParam name -> pure (EImplicitParam name)
     P.ETypeSyntax form ty -> ETypeSyntax form <$> convertType hooks ty
@@ -695,20 +706,20 @@ convertExpr hooks expr =
 
 convertCaseAlt :: (Applicative f) => SpliceHooks f -> (a -> f b) -> P.CaseAlt a -> f (CaseAlt b)
 convertCaseAlt hooks convertBody alt =
-  CaseAlt (P.caseAltAnns alt)
+  CaseAlt (P.caseAltSourceSpan alt)
     <$> convertPattern hooks (P.caseAltPattern alt)
     <*> convertRhs hooks convertBody (P.caseAltRhs alt)
 
 convertLambdaCaseAlt :: (Applicative f) => SpliceHooks f -> P.LambdaCaseAlt -> f LambdaCaseAlt
 convertLambdaCaseAlt hooks alt =
-  LambdaCaseAlt (P.lambdaCaseAltAnns alt)
+  LambdaCaseAlt (P.lambdaCaseAltSourceSpan alt)
     <$> traverse (convertPattern hooks) (P.lambdaCaseAltPats alt)
     <*> convertRhs hooks (convertExpr hooks) (P.lambdaCaseAltRhs alt)
 
 convertDoStmt :: (Applicative f) => SpliceHooks f -> (a -> f b) -> P.DoStmt a -> f (DoStmt b)
 convertDoStmt hooks convertBody stmt =
   case stmt of
-    P.DoAnn ann inner -> DoAnn ann <$> convertDoStmt hooks convertBody inner
+    P.DoSourceSpan ann inner -> DoSourceSpan ann <$> convertDoStmt hooks convertBody inner
     P.DoBind pat body -> DoBind Nothing <$> convertPattern hooks pat <*> convertBody body
     P.DoLetDecls decls -> DoLetDecls <$> traverse (convertDecl hooks) decls
     P.DoExpr body -> DoExpr Nothing <$> convertBody body
@@ -717,7 +728,7 @@ convertDoStmt hooks convertBody stmt =
 convertCmd :: (Applicative f) => SpliceHooks f -> P.Cmd -> f Cmd
 convertCmd hooks cmd =
   case cmd of
-    P.CmdAnn ann inner -> CmdAnn ann <$> go inner
+    P.CmdSourceSpan ann inner -> CmdSourceSpan ann <$> go inner
     P.CmdArrApp left appType right -> (`CmdArrApp` appType) <$> expr left <*> expr right
     P.CmdInfix left op right -> (\left' right' -> CmdInfix left' (fromParserName op) right') <$> go left <*> go right
     P.CmdDo stmts -> CmdDo <$> traverse (convertDoStmt hooks go) stmts
@@ -734,7 +745,7 @@ convertCmd hooks cmd =
 convertCompStmt :: (Applicative f) => SpliceHooks f -> P.CompStmt -> f CompStmt
 convertCompStmt hooks stmt =
   case stmt of
-    P.CompAnn ann inner -> CompAnn ann <$> convertCompStmt hooks inner
+    P.CompSourceSpan ann inner -> CompSourceSpan ann <$> convertCompStmt hooks inner
     P.CompGen pat src -> CompGen <$> convertPattern hooks pat <*> expr src
     P.CompGuard guard -> CompGuard <$> expr guard
     P.CompLetDecls decls -> CompLetDecls <$> traverse (convertDecl hooks) decls
@@ -748,7 +759,7 @@ convertCompStmt hooks stmt =
 convertArithSeq :: (Applicative f) => SpliceHooks f -> P.ArithSeq -> f ArithSeq
 convertArithSeq hooks arithSeq =
   case arithSeq of
-    P.ArithSeqAnn ann inner -> ArithSeqAnn ann <$> convertArithSeq hooks inner
+    P.ArithSeqSourceSpan ann inner -> ArithSeqSourceSpan ann <$> convertArithSeq hooks inner
     P.ArithSeqFrom from -> ArithSeqFrom (method "enumFrom") <$> expr from
     P.ArithSeqFromThen from then' -> ArithSeqFromThen (method "enumFromThen") <$> expr from <*> expr then'
     P.ArithSeqFromTo from to -> ArithSeqFromTo (method "enumFromTo") <$> expr from <*> expr to

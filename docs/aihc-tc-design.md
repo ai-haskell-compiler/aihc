@@ -49,8 +49,8 @@ annotated with typing information. It does not transform the tree structure.
 ## 3. Output model: annotations, not a new AST
 
 Following the pattern established by `aihc-resolve`, the type checker
-attaches its results as `Annotation` values on AST nodes using the existing
-`DeclAnn`/`EAnn`/`PAnn`/`TAnn` wrappers and `Dynamic`-typed `Annotation`.
+attaches its results to the nodes of its copy of the syntax tree, in
+explicit typed fields.
 
 This means:
 
@@ -775,7 +775,7 @@ components/aihc-tc/
 ```
 aihc-tc
   depends on:
-    aihc-parser    (surface AST, SourceSpan, Annotation)
+    aihc-parser    (surface AST, SourceSpan)
     aihc-resolve   (ResolvedName, for linking names to definitions)
     containers
     text

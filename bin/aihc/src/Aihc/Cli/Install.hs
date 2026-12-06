@@ -81,6 +81,7 @@ module Aihc.Cli.Install
   )
 where
 
+import Aihc.Parser.Instances.Data ()
 import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)

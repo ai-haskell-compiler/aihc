@@ -67,7 +67,7 @@ import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( noSourceSpan, SourceSpan,
     BangType (..),
     BinderHead (..),
     BuiltinCon (..),
@@ -140,21 +140,20 @@ import Aihc.Tc.Syntax
     ValueDecl (..),
     annotateDecl,
     annotateRhsCast,
-    annotationSpan,
+    knownSourceSpan,
     binderHeadName,
     binderHeadParams,
     binderResolved,
     gadtBodyResultType,
     instanceHeadName,
-    mkSpanAnnotation,
     moduleExports,
     moduleName,
     nameResolved,
     nameText,
-    peelClassDeclItemAnn,
-    peelDataConAnn,
-    peelDeclAnn,
-    peelInstanceDeclItemAnn,
+    peelClassDeclItemSourceSpan,
+    peelDataConSourceSpan,
+    peelDeclSourceSpan,
+    peelInstanceDeclItemSourceSpan,
     peelTypeHead,
     qualifyName,
     recordSelectorNames,
@@ -163,7 +162,7 @@ import Aihc.Tc.Syntax
     tyVarBinderKind,
     tyVarBinderName,
     typeResolved,
-    unqualifiedNameAnns,
+    unqualifiedNameSourceSpan,
   )
 import Aihc.Tc.Syntax.FromResolved (fromResolved)
 import Aihc.Tc.Syntax.Traverse (collectResolutions, collectTcTypes)
@@ -192,16 +191,12 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | Merge concrete source spans embedded in a list of annotations.
-sourceSpanFromAnns :: [Annotation] -> Maybe SourceSpan
-sourceSpanFromAnns = listToMaybe . mapMaybe annotationSpan
-
 -- | The innermost source span a declaration's annotations carry, or
 -- 'Nothing' for a declaration the compiler synthesized.
 peelDeclSpan :: Decl -> Maybe SourceSpan
 peelDeclSpan = go Nothing
   where
-    go ambient (DeclAnn ann inner) = go (annotationSpan ann <|> ambient) inner
+    go ambient (DeclSourceSpan ann inner) = go (knownSourceSpan ann <|> ambient) inner
     go ambient (DeclTc _ inner) = go ambient inner
     go ambient (DeclError _ inner) = go ambient inner
     go ambient _ = ambient
@@ -291,7 +286,7 @@ data DataConIdentity
 dataConIdentities :: DataConDecl -> [DataConIdentity]
 dataConIdentities dataConDecl =
   case dataConDecl of
-    DataConAnn _ inner -> dataConIdentities inner
+    DataConSourceSpan _ inner -> dataConIdentities inner
     PrefixCon _ _ _ name _ -> [DeclaredDataCon name]
     InfixCon _ _ _ _ name _ -> [DeclaredDataCon name]
     RecordCon _ _ _ name _ -> [DeclaredDataCon name]
@@ -470,9 +465,9 @@ hoistAssociatedDataFamilies modu = modu {moduleDecls = concatMap hoistDecl (modu
   where
     hoistDecl decl =
       case decl of
-        DeclAnn ann inner ->
+        DeclSourceSpan ann inner ->
           case hoistDecl inner of
-            inner' : hoisted -> DeclAnn ann inner' : hoisted
+            inner' : hoisted -> DeclSourceSpan ann inner' : hoisted
             [] -> [decl]
         DeclTc info inner ->
           case hoistDecl inner of
@@ -491,13 +486,13 @@ hoistAssociatedDataFamilies modu = modu {moduleDecls = concatMap hoistDecl (modu
         _ -> [decl]
     classItem item =
       case item of
-        ClassItemAnn ann inner -> either (Left . ClassItemAnn ann) (Right . DeclAnn ann) (classItem inner)
+        ClassItemSourceSpan ann inner -> either (Left . ClassItemSourceSpan ann) (Right . DeclSourceSpan ann) (classItem inner)
         ClassItemError err inner -> either (Left . ClassItemError err) (Right . DeclError err) (classItem inner)
         ClassItemDataFamilyDecl familyDecl -> Right (DeclDataFamilyDecl familyDecl)
         _ -> Left item
     instanceItem item =
       case item of
-        InstanceItemAnn ann inner -> either (Left . InstanceItemAnn ann) (Right . DeclAnn ann) (instanceItem inner)
+        InstanceItemSourceSpan ann inner -> either (Left . InstanceItemSourceSpan ann) (Right . DeclSourceSpan ann) (instanceItem inner)
         InstanceItemError err inner -> either (Left . InstanceItemError err) (Right . DeclError err) (instanceItem inner)
         InstanceItemDataFamilyInst familyInst -> Right (DeclDataFamilyInst familyInst)
         _ -> Left item
@@ -510,8 +505,8 @@ associatedDataFamilyClasses :: [Decl] -> Map GlobalName (BinderHead UnqualifiedN
 associatedDataFamilyClasses declarations =
   Map.fromList
     [ (key, classDeclHead classDecl)
-    | DeclClass classDecl <- map peelDeclAnn declarations,
-      ClassItemDataFamilyDecl familyDecl <- map peelClassDeclItemAnn (classDeclItems classDecl),
+    | DeclClass classDecl <- map peelDeclSourceSpan declarations,
+      ClassItemDataFamilyDecl familyDecl <- map peelClassDeclItemSourceSpan (classDeclItems classDecl),
       Just key <- [resolvedTypeKey (binderHeadName (dataFamilyDeclHead familyDecl))]
     ]
 
@@ -519,7 +514,7 @@ associatedDataFamilyClasses declarations =
 -- explicit nominal roles. A class keeps its explicit representational
 -- roles, because a class parameter is nominal without an annotation.
 registerRoleAnnotations :: Decl -> TcM ()
-registerRoleAnnotations declaration = case peelDeclAnn declaration of
+registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
   DeclRoleAnnotation annotation -> do
     info <- lookupDeclaredTyCon (roleAnnotationName annotation)
     case info of
@@ -669,7 +664,7 @@ tcModuleBody extensions visibleTerms schemes m = withVisibleTerms (map EntityGlo
 -- permits only one for each module.
 moduleDefaultTypes :: [Decl] -> TcM (Maybe [TcType])
 moduleDefaultTypes decls =
-  case [tys | decl <- decls, DeclDefault tys <- [peelDeclAnn decl]] of
+  case [tys | decl <- decls, DeclDefault tys <- [peelDeclSourceSpan decl]] of
     [] -> pure Nothing
     groups -> Just <$> mapM checkDefaultType (last groups)
   where
@@ -730,7 +725,7 @@ annotatePendingModule pending = do
 tcRulesDecl :: Decl -> TcM Decl
 tcRulesDecl decl =
   case decl of
-    DeclAnn ann inner -> DeclAnn ann <$> tcRulesDecl inner
+    DeclSourceSpan ann inner -> DeclSourceSpan ann <$> tcRulesDecl inner
     DeclTc ann inner -> DeclTc ann <$> tcRulesDecl inner
     DeclError ann inner -> DeclError ann <$> tcRulesDecl inner
     DeclRules rules -> DeclRules <$> mapM tcRuleDecl rules
@@ -840,7 +835,7 @@ tcRuleDecl rule = withAmbientSpan sp $ do
                     ruleRhs = rhs'
                   }
   where
-    sp = sourceSpanFromAnns (ruleAnns rule)
+    sp = knownSourceSpan (ruleSourceSpan rule)
 
     isEqualityPred predicate = case predicate of
       EqPred {} -> True
@@ -965,7 +960,7 @@ structuralDeclGroups associatedClasses declarations = map flatten (stronglyConnC
         Just owner <- [Map.lookup classKey owners]
       ]
     associatedFamilyKeys declaration =
-      case peelDeclAnn declaration of
+      case peelDeclSourceSpan declaration of
         DeclDataFamilyDecl {} -> declarationTypeKeys declaration
         _ -> []
     signatures = collectStandaloneKindSignatures (map snd declarations)
@@ -985,7 +980,7 @@ structuralDeclGroups associatedClasses declarations = map flatten (stronglyConnC
 -- declaration that uses one depends on the declaration that binds it.
 declarationDataConKeys :: Decl -> [GlobalName]
 declarationDataConKeys declaration =
-  case peelDeclAnn declaration of
+  case peelDeclSourceSpan declaration of
     DeclData info -> concatMap constructorKeys (dataDeclConstructors info)
     DeclNewtype info -> maybe [] constructorKeys (newtypeDeclConstructor info)
     _ -> []
@@ -995,7 +990,7 @@ declarationDataConKeys declaration =
 
 declarationTypeKeys :: Decl -> [GlobalName]
 declarationTypeKeys declaration =
-  case peelDeclAnn declaration of
+  case peelDeclSourceSpan declaration of
     DeclData info -> key (binderHeadName (dataDeclHead info))
     DeclNewtype info -> key (binderHeadName (newtypeDeclHead info))
     DeclTypeSyn info -> key (binderHeadName (typeSynHead info))
@@ -1451,7 +1446,7 @@ checkTopLevelUnliftedBindings sourceGroups results =
     -- a unit when its type is unlifted (see 'tcPatSynDecl').
     isPatSynGroup group =
       case group of
-        SingleDecl decl | DeclPatSyn {} <- peelDeclAnn decl -> True
+        SingleDecl decl | DeclPatSyn {} <- peelDeclSourceSpan decl -> True
         _ -> False
     isUnliftedKind kind =
       case runtimeRepFromKind kind of
@@ -1496,7 +1491,7 @@ annotateDeclDerivingTc extensions origin = go Nothing
   where
     go declSpan decl =
       case decl of
-        DeclAnn annotation inner -> DeclAnn annotation <$> go (annotationSpan annotation <|> declSpan) inner
+        DeclSourceSpan annotation inner -> DeclSourceSpan annotation <$> go (knownSourceSpan annotation <|> declSpan) inner
         DeclTc info inner -> DeclTc info <$> go declSpan inner
         DeclError err inner -> DeclError err <$> go declSpan inner
         DeclData dataDecl -> do
@@ -1523,8 +1518,8 @@ annotateDeclTc origin classMethods checkedValueTypes derived decl =
   case decl of
     DeclInstance instanceDecl
       | isJust (instanceDeclTc instanceDecl) -> pure decl
-    DeclAnn ann inner ->
-      DeclAnn ann <$> annotateDeclTc origin classMethods checkedValueTypes derived inner
+    DeclSourceSpan ann inner ->
+      DeclSourceSpan ann <$> annotateDeclTc origin classMethods checkedValueTypes derived inner
     DeclTc info inner ->
       DeclTc info <$> annotateDeclTc origin classMethods checkedValueTypes derived inner
     DeclError err inner ->
@@ -1555,7 +1550,7 @@ annotateDeclTc origin classMethods checkedValueTypes derived decl =
 annotateInstanceHeaderTc :: (Text, Text) -> Bool -> Decl -> TcM Decl
 annotateInstanceHeaderTc origin derived decl =
   case decl of
-    DeclAnn ann inner -> DeclAnn ann <$> annotateInstanceHeaderTc origin derived inner
+    DeclSourceSpan ann inner -> DeclSourceSpan ann <$> annotateInstanceHeaderTc origin derived inner
     DeclTc info inner -> DeclTc info <$> annotateInstanceHeaderTc origin derived inner
     DeclError err inner -> DeclError err <$> annotateInstanceHeaderTc origin derived inner
     DeclInstance instanceDecl ->
@@ -1605,7 +1600,7 @@ annotateClassDeclTc classDecl = do
 annotateClassDefaultItem :: TyCon -> ClassDeclItem -> TcM ClassDeclItem
 annotateClassDefaultItem classTyCon item =
   case item of
-    ClassItemAnn ann inner -> ClassItemAnn ann <$> annotateClassDefaultItem classTyCon inner
+    ClassItemSourceSpan ann inner -> ClassItemSourceSpan ann <$> annotateClassDefaultItem classTyCon inner
     ClassItemError ann inner -> ClassItemError ann <$> annotateClassDefaultItem classTyCon inner
     ClassItemDefault _ valueDecl ->
       case valueDeclBinderName valueDecl of
@@ -1765,7 +1760,7 @@ annotateDataConDeclTc parent dataConDecl = do
 recordSelectorTypes :: TyCon -> DataConDecl -> TcM DataConDecl
 recordSelectorTypes parent declaration =
   case declaration of
-    DataConAnn ann inner -> DataConAnn ann <$> recordSelectorTypes parent inner
+    DataConSourceSpan ann inner -> DataConSourceSpan ann <$> recordSelectorTypes parent inner
     RecordCon tc forallVars context constructor fields ->
       RecordCon tc forallVars context constructor <$> mapM annotateField fields
     GadtCon tc forallBinders context constructors (GadtRecordBody fields result) ->
@@ -2314,7 +2309,7 @@ annotateDeclAt :: Maybe SourceSpan -> TcAnnotation -> Decl -> Decl
 annotateDeclAt Nothing tcAnn decl =
   annotateDecl (tcAnnType tcAnn) decl
 annotateDeclAt (Just sp) tcAnn decl =
-  DeclAnn (mkSpanAnnotation sp) (annotateDecl (tcAnnType tcAnn) decl)
+  DeclSourceSpan sp (annotateDecl (tcAnnType tcAnn) decl)
 
 valueDeclSpan :: ValueDecl -> Maybe SourceSpan
 valueDeclSpan valueDecl =
@@ -2324,7 +2319,7 @@ valueDeclSpan valueDecl =
 
 unqualifiedNameSpan :: UnqualifiedName -> Maybe SourceSpan
 unqualifiedNameSpan =
-  sourceSpanFromAnns . unqualifiedNameAnns
+  knownSourceSpan . unqualifiedNameSourceSpan
 
 -- | The kind a declaration head is annotated with.
 --
@@ -2401,7 +2396,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       let definedMethods =
             [ name
             | item <- instanceDeclItems instanceDecl,
-              InstanceItemBind _ valueDecl <- [peelInstanceDeclItemAnn item],
+              InstanceItemBind _ valueDecl <- [peelInstanceDeclItemSourceSpan item],
               name <- valueDeclBinderNames valueDecl
             ]
       defaultMethodUses <-
@@ -2456,14 +2451,14 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       mapM_
         ( \methodName ->
             emitWarning
-              (sourceSpanFromAnns (nameAnns className))
+              (knownSourceSpan (nameSourceSpan className))
               (OtherError ("no implementation of " <> T.unpack methodName <> ", and class " <> T.unpack classNameText <> " gives no default; calling it raises at run time"))
         )
         missingMethods
       noMethodError <-
         if null missingMethods
           then pure Nothing
-          else checkNoMethodBindingError (sourceSpanFromAnns (nameAnns className)) (instanceDeclNoMethodError instanceDecl)
+          else checkNoMethodBindingError (knownSourceSpan (nameSourceSpan className)) (instanceDeclNoMethodError instanceDecl)
       contextDicts <- mapM predDictBinder context
       superClassBinders <- mapM predDictBinder superClasses
       familyInstances <- getTypeFamilyInstances
@@ -2480,7 +2475,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
             ]
           annotateItem item =
             case item of
-              InstanceItemAnn ann inner -> InstanceItemAnn ann (annotateItem inner)
+              InstanceItemSourceSpan ann inner -> InstanceItemSourceSpan ann (annotateItem inner)
               InstanceItemError ann inner -> InstanceItemError ann (annotateItem inner)
               InstanceItemTypeFamilyInst familyInst
                 | Just equation <- explicitEquation familyInst -> InstanceItemTypeFamilyInst familyInst {typeFamilyInstInfo = Just equation}
@@ -2650,8 +2645,8 @@ attemptInstanceConstraint className givens predicate = do
     DictStuck stuck -> pure (Left (stuck, evidenceVariable))
 
 tcClassDeclBodies :: Decl -> TcM Decl
-tcClassDeclBodies (DeclAnn ann inner) =
-  DeclAnn ann <$> tcClassDeclBodies inner
+tcClassDeclBodies (DeclSourceSpan ann inner) =
+  DeclSourceSpan ann <$> tcClassDeclBodies inner
 tcClassDeclBodies (DeclTc info inner) =
   DeclTc info <$> tcClassDeclBodies inner
 tcClassDeclBodies (DeclError err inner) =
@@ -2669,7 +2664,7 @@ tcClassDeclBodies decl = pure decl
 tcClassDefaultBody :: TyCon -> ClassDeclItem -> TcM ClassDeclItem
 tcClassDefaultBody classTyCon item =
   case item of
-    ClassItemAnn ann inner -> ClassItemAnn ann <$> tcClassDefaultBody classTyCon inner
+    ClassItemSourceSpan ann inner -> ClassItemSourceSpan ann <$> tcClassDefaultBody classTyCon inner
     ClassItemError ann inner -> ClassItemError ann <$> tcClassDefaultBody classTyCon inner
     ClassItemDefault tc valueDecl -> do
       checked <- tcClassDefaultValue classTyCon valueDecl
@@ -2721,7 +2716,7 @@ tcInstanceDeclBodies (DeclInstance instanceDecl)
           mapM (tcInstanceItemBody instanceScope schemes givens (instanceMethodSignatures (instanceDeclItems instanceDecl))) (instanceDeclItems instanceDecl)
       pure (DeclInstance (instanceDecl {instanceDeclItems = items}))
 tcInstanceDeclBodies (DeclTc info inner) = DeclTc info <$> tcInstanceDeclBodies inner
-tcInstanceDeclBodies (DeclAnn ann inner) = DeclAnn ann <$> tcInstanceDeclBodies inner
+tcInstanceDeclBodies (DeclSourceSpan ann inner) = DeclSourceSpan ann <$> tcInstanceDeclBodies inner
 tcInstanceDeclBodies (DeclInstance instanceDecl) =
   case (instanceHeadName (instanceDeclHead instanceDecl), instanceHeadArguments (instanceDeclHead instanceDecl)) of
     -- An instance of a nullary class has no head types and still needs to be
@@ -2752,7 +2747,7 @@ tyVarScope tyVars = Map.fromList [(tvName tyVar, (tyVar, tvKind tyVar)) | tyVar 
 instanceMethodSignatures :: [InstanceDeclItem] -> Map Text Type
 instanceMethodSignatures = Map.fromList . concatMap collect
   where
-    collect (InstanceItemAnn _ inner) = collect inner
+    collect (InstanceItemSourceSpan _ inner) = collect inner
     collect (InstanceItemError _ inner) = collect inner
     collect (InstanceItemTypeSig names ty) = [(unqualifiedNameText name, ty) | name <- names]
     collect _ = []
@@ -2803,8 +2798,8 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
 tcInstanceItemBody :: Map Text (TyVarId, TcType) -> Map Text TypeScheme -> [Pred] -> Map Text Type -> InstanceDeclItem -> TcM InstanceDeclItem
 tcInstanceItemBody instanceScope schemes givens signatures item =
   case item of
-    InstanceItemAnn ann inner ->
-      InstanceItemAnn ann <$> tcInstanceItemBody instanceScope schemes givens signatures inner
+    InstanceItemSourceSpan ann inner ->
+      InstanceItemSourceSpan ann <$> tcInstanceItemBody instanceScope schemes givens signatures inner
     InstanceItemError err inner ->
       InstanceItemError err <$> tcInstanceItemBody instanceScope schemes givens signatures inner
     InstanceItemBind _ (FunctionBind name matches) -> do
@@ -3082,7 +3077,7 @@ collectClassMethodNames :: [Decl] -> Map Text [Text]
 collectClassMethodNames = Map.fromList . mapMaybe collect
   where
     collect decl =
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclClass classDecl ->
           Just (unqualifiedNameText (binderHeadName (classDeclHead classDecl)), classDeclMethodNames classDecl)
         _ -> Nothing
@@ -3092,7 +3087,7 @@ classDeclMethodNames classDecl = concatMap classItemMethodNames (classDeclItems 
 
 classItemMethodNames :: ClassDeclItem -> [Text]
 classItemMethodNames item =
-  case peelClassDeclItemAnn item of
+  case peelClassDeclItemSourceSpan item of
     ClassItemTypeSig names _ -> map unqualifiedNameText names
     _ -> []
 
@@ -3103,7 +3098,7 @@ classDeclDefaultMethodNames classDecl = nub (mapMaybe classItemDefaultMethodName
 
 classItemDefaultMethodName :: ClassDeclItem -> Maybe Text
 classItemDefaultMethodName item =
-  case peelClassDeclItemAnn item of
+  case peelClassDeclItemSourceSpan item of
     ClassItemDefault _ valueDecl -> fst <$> valueDeclBinderName valueDecl
     _ -> Nothing
 
@@ -3137,8 +3132,8 @@ collectUserSigs decls = do
             let name = unqualifiedNameText (foreignName foreignDecl)
                 sigSp = ambient <|> unqualifiedNameSpan (foreignName foreignDecl) <|> typeSpan (foreignType foreignDecl)
             pure [(key, UserSig name (foreignType foreignDecl) sigSp False)]
-    extractSig ambient (DeclAnn ann inner) =
-      extractSig (annotationSpan ann <|> ambient) inner
+    extractSig ambient (DeclSourceSpan ann inner) =
+      extractSig (knownSourceSpan ann <|> ambient) inner
     extractSig ambient (DeclTc _ inner) = extractSig ambient inner
     extractSig ambient (DeclError _ inner) = extractSig ambient inner
     extractSig ambient (DeclPatSynSig names ty) = typeSigs True ambient names ty
@@ -3274,7 +3269,7 @@ groupValueDecls (d : ds) = case extractFunctionBind d of
 -- | Extract function bind info from a declaration.
 extractFunctionBind :: Decl -> Maybe (Maybe SourceSpan, UnqualifiedName, [Match])
 extractFunctionBind decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (FunctionBind name matches) ->
       let sp = peelDeclSpan decl
        in Just (sp, name, matches)
@@ -3307,7 +3302,7 @@ sortDeclGroups signatures groups = do
     flattenScc (CyclicSCC cyclicGroups) = cyclicGroups
     completeValueSignature group binder = valueGroup group && maybe False (not . checkedSigPartial) (Map.lookup binder signatures)
     valueGroup MergedFunctionBind {} = True
-    valueGroup (SingleDecl declaration) = case peelDeclAnn declaration of
+    valueGroup (SingleDecl declaration) = case peelDeclSourceSpan declaration of
       DeclValue {} -> True
       _ -> False
 
@@ -3329,7 +3324,7 @@ declGroupBinderKeys group =
   case group of
     MergedFunctionBind _sp binder _decls _matches -> (: []) <$> resolvedUnqualifiedTermKey binder
     SingleDecl decl ->
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclValue (FunctionBind binder _) -> (: []) <$> resolvedUnqualifiedTermKey binder
         DeclValue (PatternBind _ pat _) -> maybe (pure []) (fmap (: []) . resolvedUnqualifiedTermKey) (patternBinderSyntaxName pat)
         -- The record fields of a pattern synonym are top-level binders of
@@ -3367,14 +3362,14 @@ replaceFunctionDeclMatches matches decls =
 
 functionDeclMatchCount :: Decl -> Int
 functionDeclMatchCount decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclValue (FunctionBind _ matches) -> length matches
     _ -> 0
 
 replaceDeclFunctionMatches :: [Match] -> Decl -> Decl
 replaceDeclFunctionMatches matches decl =
   case decl of
-    DeclAnn ann inner -> DeclAnn ann (replaceDeclFunctionMatches matches inner)
+    DeclSourceSpan ann inner -> DeclSourceSpan ann (replaceDeclFunctionMatches matches inner)
     DeclTc ann inner -> DeclTc ann (replaceDeclFunctionMatches matches inner)
     DeclError ann inner -> DeclError ann (replaceDeclFunctionMatches matches inner)
     DeclValue (FunctionBind name _) -> DeclValue (FunctionBind name matches)
@@ -3383,7 +3378,7 @@ replaceDeclFunctionMatches matches decl =
 replacePatternBindRhs :: Rhs Expr -> Decl -> Decl
 replacePatternBindRhs rhs decl =
   case decl of
-    DeclAnn ann inner -> DeclAnn ann (replacePatternBindRhs rhs inner)
+    DeclSourceSpan ann inner -> DeclSourceSpan ann (replacePatternBindRhs rhs inner)
     DeclTc ann inner -> DeclTc ann (replacePatternBindRhs rhs inner)
     DeclError ann inner -> DeclError ann (replacePatternBindRhs rhs inner)
     DeclValue (PatternBind mult pat _) -> DeclValue (PatternBind mult pat rhs)
@@ -3463,7 +3458,7 @@ tcDeclComponent signatures groups = do
         MergedFunctionBind _ binder declarations matches ->
           Just (groupId, binder, matches, (`replaceFunctionDeclMatches` declarations))
         SingleDecl declaration ->
-          case peelDeclAnn declaration of
+          case peelDeclSourceSpan declaration of
             DeclValue (PatternBind _ pattern' rhs)
               | Just binder <- patternBinderSyntaxName pattern' ->
                   Just
@@ -3478,7 +3473,7 @@ tcDeclComponent signatures groups = do
 
 tcSingleDeclGroup :: Map Entity CheckedSig -> Int -> Decl -> TcM TcDeclGroupResult
 tcSingleDeclGroup sigs groupId d =
-  case peelDeclAnn d of
+  case peelDeclSourceSpan d of
     DeclValue (PatternBind _ pat rhs) ->
       case patternBinderSyntaxName pat of
         Just binder -> do
@@ -3624,7 +3619,7 @@ patternRhsTermKey pat = do
 replacePatternBind :: Pattern -> Rhs Expr -> Decl -> Decl
 replacePatternBind pat rhs decl =
   case decl of
-    DeclAnn ann inner -> DeclAnn ann (replacePatternBind pat rhs inner)
+    DeclSourceSpan ann inner -> DeclSourceSpan ann (replacePatternBind pat rhs inner)
     DeclTc ann inner -> DeclTc ann (replacePatternBind pat rhs inner)
     DeclError ann inner -> DeclError ann (replacePatternBind pat rhs inner)
     DeclValue (PatternBind mult _ _) -> DeclValue (PatternBind mult pat rhs)
@@ -3707,7 +3702,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                   PatSynBidirectional ->
                     case patternToExpr pat of
                       Just expr ->
-                        pure (PatSynImplicitBidirectionalInfo, Just (Just (withVoidArgument [Match [] Nothing MatchHeadPrefix (map PVar argBinders) (UnguardedRhs [] [] expr Nothing)])))
+                        pure (PatSynImplicitBidirectionalInfo, Just (Just (withVoidArgument [Match noSourceSpan Nothing MatchHeadPrefix (map PVar argBinders) (UnguardedRhs noSourceSpan [] expr Nothing)])))
                       Nothing -> do
                         emitError nameSpan (OtherError ("the pattern of the bidirectional pattern synonym " <> T.unpack name <> " is not an expression; give explicit builder equations"))
                         pure (PatSynImplicitBidirectionalInfo, Nothing)
@@ -3753,7 +3748,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                           spannedPat =
                             case patternSpan checkedPat of
                               Nothing -> checkedPat
-                              Just patSpan -> PAnn (mkSpanAnnotation patSpan) checkedPat
+                              Just patSpan -> PSourceSpan patSpan checkedPat
                           equations = PatSynEquations matcherMatch' maybeBuilderMatches selectorMatches
                           patSyn' = patSyn {patSynDeclPat = spannedPat, patSynDeclDir = dir', patSynDeclEquations = Just equations}
                           decl' = replacePatSynDecl patSyn' decl
@@ -3778,7 +3773,7 @@ checkBundledPatSyns modu =
   where
     go sp spec =
       case spec of
-        ExportAnn ann inner -> go (annotationSpan ann <|> sp) inner
+        ExportSourceSpan ann inner -> go (knownSourceSpan ann <|> sp) inner
         ExportWith _ _ typeName members -> mapM_ (checkMember sp (nameText typeName)) members
         ExportWithAll _ _ typeName _ members -> mapM_ (checkMember sp (nameText typeName)) members
         _ -> pure ()
@@ -3983,7 +3978,7 @@ commitCheckedHelper key results =
 -- owns them first, and the update still has to find it.
 registerDeclaredRecordPatSyn :: Decl -> TcM ()
 registerDeclaredRecordPatSyn decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclPatSyn patSyn
       | fields@(_ : _) <- patSynRecordFields (patSynDeclArgs patSyn) -> do
           key <- resolvedUnqualifiedTermKey (patSynDeclName patSyn)
@@ -4005,7 +4000,7 @@ registerDeclaredRecordPatSyn decl =
 -- only a set of one name is registered.
 registerCompletePatSyn :: Decl -> TcM ()
 registerCompletePatSyn decl =
-  case peelDeclAnn decl of
+  case peelDeclSourceSpan decl of
     DeclComplete [name] typeName
       | Just resolution <- termResolved name ->
           addDeclaredCompletePatSyn (resolutionTarget resolution) (resolutionTarget <$> (typeResolved =<< typeName))
@@ -4078,21 +4073,21 @@ patSynUse key name argBinders =
     nameType'
       | ":" `T.isPrefixOf` name = NameConSym
       | otherwise = NameConId
-    synonym = Name Nothing nameType' name [] (Just (ResolutionOk (Resolved Nothing (IdentifierNamed name) ResolutionNamespaceTerm key))) Nothing Nothing
+    synonym = Name Nothing nameType' name noSourceSpan (Just (ResolutionOk (Resolved Nothing (IdentifierNamed name) ResolutionNamespaceTerm key))) Nothing Nothing
 
 -- | The equation of a record pattern synonym field selector.
 patSynSelectorMatch :: Pattern -> UnqualifiedName -> Match
 patSynSelectorMatch pat argBinder =
   Match
-    { matchAnns = [],
+    { matchSourceSpan = noSourceSpan,
       matchArityCast = Nothing,
       matchHeadForm = MatchHeadPrefix,
       matchPats = [PVar scrutinee],
       matchRhs =
         UnguardedRhs
+          noSourceSpan
           []
-          []
-          (ECase Nothing (localVar scrutinee) [CaseAlt [] pat (UnguardedRhs [] [] (localVar argBinder) Nothing)])
+          (ECase Nothing (localVar scrutinee) [CaseAlt noSourceSpan pat (UnguardedRhs noSourceSpan [] (localVar argBinder) Nothing)])
           Nothing
     }
   where
@@ -4124,7 +4119,7 @@ patternVarBinder target = go
         PAs name inner
           | unqualifiedNameText name == target -> Just name
           | otherwise -> go inner
-        PAnn _ inner -> go inner
+        PSourceSpan _ inner -> go inner
         PTc _ inner -> go inner
         PParen inner -> go inner
         PStrict inner -> go inner
@@ -4148,7 +4143,7 @@ synthesizedLocal unique text =
   UnqualifiedName
     NameVarId
     text
-    []
+    noSourceSpan
     (Just (ResolutionOk (Resolved Nothing (IdentifierNamed text) ResolutionNamespaceTerm (EntityLocal (LocalId unique)))))
     Nothing
 
@@ -4158,19 +4153,19 @@ localVar = EVar . qualifyName Nothing
 patSynMatcherMatch :: Pattern -> [UnqualifiedName] -> Match
 patSynMatcherMatch pat argBinders =
   Match
-    { matchAnns = [],
+    { matchSourceSpan = noSourceSpan,
       matchArityCast = Nothing,
       matchHeadForm = MatchHeadPrefix,
       matchPats = map PVar [scrutinee, continue, failure],
       matchRhs =
         UnguardedRhs
-          []
+          noSourceSpan
           []
           ( ECase
               Nothing
               (localVar scrutinee)
-              [ CaseAlt [] pat (UnguardedRhs [] [] success Nothing),
-                CaseAlt [] PWildcard (UnguardedRhs [] [] failed Nothing)
+              [ CaseAlt noSourceSpan pat (UnguardedRhs noSourceSpan [] success Nothing),
+                CaseAlt noSourceSpan PWildcard (UnguardedRhs noSourceSpan [] failed Nothing)
               ]
           )
           Nothing
@@ -4195,7 +4190,7 @@ matcherPattern match =
   where
     go expr =
       case expr of
-        EAnn _ inner -> go inner
+        ESourceSpan _ inner -> go inner
         ETc _ inner -> go inner
         EParen inner -> go inner
         EPragma _ inner -> go inner
@@ -4210,7 +4205,7 @@ patternToExpr pat
   | Just expr <- negatedLiteralPatternToExpr pat = Just expr
 patternToExpr pat =
   case pat of
-    PAnn ann inner -> EAnn ann <$> patternToExpr inner
+    PSourceSpan ann inner -> ESourceSpan ann <$> patternToExpr inner
     PTc info inner -> patternTcExpr info <$> patternToExpr inner
     PVar name -> Just (localVar name)
     PTuple flavor items -> ETuple Nothing (tupleSyntaxName flavor (length items)) flavor <$> mapM (fmap Just . patternToExpr) items
@@ -4240,7 +4235,7 @@ patternToExpr pat =
 -- type checker makes. The type checker does not read its resolution, so the
 -- name has none.
 syntaxName :: Text -> Name
-syntaxName text = Name Nothing NameConSym text [] Nothing Nothing Nothing
+syntaxName text = Name Nothing NameConSym text noSourceSpan Nothing Nothing Nothing
 
 -- | An annotated literal pattern as an expression.
 --
@@ -4254,7 +4249,7 @@ literalPatternToExpr = go []
   where
     go wrappers pattern' =
       case pattern' of
-        PAnn ann inner -> go (EAnn ann : wrappers) inner
+        PSourceSpan ann inner -> go (ESourceSpan ann : wrappers) inner
         PTc info inner -> go (patternTcExpr info : wrappers) inner
         PLit match literal ->
           let (literalWrappers, bare) = peelLiteralAnns literal
@@ -4272,7 +4267,7 @@ negatedLiteralPatternToExpr = go []
   where
     go wrappers pattern' =
       case pattern' of
-        PAnn ann inner -> go (EAnn ann : wrappers) inner
+        PSourceSpan ann inner -> go (ESourceSpan ann : wrappers) inner
         PTc info inner -> go (patternTcExpr info : wrappers) inner
         PNegLit match literal -> do
           let (literalWrappers, bare) = peelLiteralAnns literal
@@ -4282,7 +4277,7 @@ negatedLiteralPatternToExpr = go []
           let negation = case match of
                 LiteralMatchOverloaded overloaded -> overloadedLiteralNegate overloaded
                 _ -> Nothing
-          pure (ENegate Nothing (fromMaybe (Name Nothing NameVarId "negate" [] Nothing Nothing Nothing) negation) converted)
+          pure (ENegate Nothing (fromMaybe (Name Nothing NameVarId "negate" noSourceSpan Nothing Nothing Nothing) negation) converted)
         _ -> Nothing
 
 -- | The information of a pattern wrapper as an expression wrapper. Only
@@ -4304,7 +4299,7 @@ wrapAll wrappers expr = foldl (\inner wrap -> wrap inner) expr wrappers
 peelLiteralAnns :: Literal -> ([Expr -> Expr], Literal)
 peelLiteralAnns literal =
   case literal of
-    LitAnn ann inner -> let (wrappers, bare) = peelLiteralAnns inner in (wrappers <> [EAnn ann], bare)
+    LitSourceSpan ann inner -> let (wrappers, bare) = peelLiteralAnns inner in (wrappers <> [ESourceSpan ann], bare)
     LitTc _ inner -> peelLiteralAnns inner
     _ -> ([], literal)
 
@@ -4314,7 +4309,7 @@ peelLiteralAnns literal =
 literalMatchExpr :: LiteralMatch -> Literal -> Maybe Expr
 literalMatchExpr match literal =
   case literal of
-    LitAnn ann inner -> EAnn ann <$> literalMatchExpr match inner
+    LitSourceSpan ann inner -> ESourceSpan ann <$> literalMatchExpr match inner
     LitTc _ inner -> literalMatchExpr match inner
     LitInt value numericType source -> (\syntax -> EInt Nothing syntax value numericType source) <$> numericSyntax
     LitFloat value floatType source -> (\syntax -> EFloat Nothing syntax value floatType source) <$> numericSyntax
@@ -4340,7 +4335,7 @@ literalMatchExpr match literal =
 replacePatSynDecl :: PatSynDecl -> Decl -> Decl
 replacePatSynDecl patSyn decl =
   case decl of
-    DeclAnn ann inner -> DeclAnn ann (replacePatSynDecl patSyn inner)
+    DeclSourceSpan ann inner -> DeclSourceSpan ann (replacePatSynDecl patSyn inner)
     DeclTc ann inner -> DeclTc ann (replacePatSynDecl patSyn inner)
     DeclError ann inner -> DeclError ann (replacePatSynDecl patSyn inner)
     DeclPatSyn {} -> DeclPatSyn patSyn
@@ -4683,7 +4678,7 @@ collectStandaloneKindSignatures = Map.fromList . mapMaybe collect
   where
     collect declaration =
       case declaration of
-        DeclAnn _ inner -> collect inner
+        DeclSourceSpan _ inner -> collect inner
         DeclTc _ inner -> collect inner
         DeclError _ inner -> collect inner
         DeclStandaloneKindSig name kind -> (,kind) <$> resolvedTypeKey name
@@ -4745,7 +4740,7 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
           familyDecl
     )
     (classDeclTypeFamilies classDecl)
-registerTypeDeclHeader associatedClasses kindSchemes (DeclAnn _ inner) = registerTypeDeclHeader associatedClasses kindSchemes inner
+registerTypeDeclHeader associatedClasses kindSchemes (DeclSourceSpan _ inner) = registerTypeDeclHeader associatedClasses kindSchemes inner
 registerTypeDeclHeader associatedClasses kindSchemes (DeclTc _ inner) = registerTypeDeclHeader associatedClasses kindSchemes inner
 registerTypeDeclHeader associatedClasses kindSchemes (DeclError _ inner) = registerTypeDeclHeader associatedClasses kindSchemes inner
 registerTypeDeclHeader _ _ _ = pure ()
@@ -4796,7 +4791,7 @@ convertStandaloneKindSignatures declarations signatures = foldM convert Map.empt
 predeclareTypeConstructor :: Maybe (GlobalName, TypeScheme) -> Decl -> TcM ()
 predeclareTypeConstructor knownScheme declaration =
   case declaration of
-    DeclAnn _ inner -> predeclareTypeConstructor knownScheme inner
+    DeclSourceSpan _ inner -> predeclareTypeConstructor knownScheme inner
     DeclTc _ inner -> predeclareTypeConstructor knownScheme inner
     DeclError _ inner -> predeclareTypeConstructor knownScheme inner
     DeclData dataDeclaration ->
@@ -4880,13 +4875,13 @@ registerStructuralDecl origin (DeclInstance instanceDecl)
 -- a = ... deriving (MonadReader s)@ has the context @MonadReader s m@,
 -- which gives @s@ from @m@. A standalone deriving declaration states its
 -- context, and GHC checks it as a written instance.
-registerStructuralDecl origin (DeclAnn _ inner) = registerStructuralDecl origin inner
+registerStructuralDecl origin (DeclSourceSpan _ inner) = registerStructuralDecl origin inner
 registerStructuralDecl origin (DeclTc _ inner) = registerStructuralDecl origin inner
 registerStructuralDecl origin (DeclError _ inner) = registerStructuralDecl origin inner
 registerStructuralDecl _ _ = pure []
 
 isInstanceDecl :: Decl -> Bool
-isInstanceDecl (DeclAnn _ inner) = isInstanceDecl inner
+isInstanceDecl (DeclSourceSpan _ inner) = isInstanceDecl inner
 isInstanceDecl (DeclTc _ inner) = isInstanceDecl inner
 isInstanceDecl (DeclError _ inner) = isInstanceDecl inner
 isInstanceDecl DeclInstance {} = True
@@ -4895,7 +4890,7 @@ isInstanceDecl _ = False
 predeclareTypeLevelDataConstructors :: Decl -> TcM ()
 predeclareTypeLevelDataConstructors declaration =
   case declaration of
-    DeclAnn _ inner -> predeclareTypeLevelDataConstructors inner
+    DeclSourceSpan _ inner -> predeclareTypeLevelDataConstructors inner
     DeclTc _ inner -> predeclareTypeLevelDataConstructors inner
     DeclError _ inner -> predeclareTypeLevelDataConstructors inner
     DeclData dataDeclaration -> do
@@ -4949,7 +4944,7 @@ checkClassFunDep className paramNames dependency = do
   forM_ unknown (emitError loc . FunDepUnknownTyVar className)
   pure (classFunDep paramNames dependency)
   where
-    loc = sourceSpanFromAnns (functionalDependencyAnns dependency)
+    loc = knownSourceSpan (functionalDependencySourceSpan dependency)
     unknown =
       filter
         (`notElem` paramNames)
@@ -5055,7 +5050,7 @@ classDeclTypeFamilies :: ClassDecl -> [TypeFamilyDecl]
 classDeclTypeFamilies classDecl = mapMaybe familyItem (classDeclItems classDecl)
   where
     familyItem item =
-      case peelClassDeclItemAnn item of
+      case peelClassDeclItemSourceSpan item of
         ClassItemTypeFamilyDecl familyDecl -> Just familyDecl
         _ -> Nothing
 
@@ -5064,7 +5059,7 @@ classDeclTypeFamilyDefaults :: ClassDecl -> [TypeFamilyInst]
 classDeclTypeFamilyDefaults classDecl = mapMaybe defaultItem (classDeclItems classDecl)
   where
     defaultItem item =
-      case peelClassDeclItemAnn item of
+      case peelClassDeclItemSourceSpan item of
         ClassItemDefaultTypeInst familyInst -> Just familyInst
         _ -> Nothing
 
@@ -5074,7 +5069,7 @@ instanceDeclTypeFamilyInsts instanceDecl = mapMaybe familyItem (instanceDeclItem
   where
     familyItem item =
       case item of
-        InstanceItemAnn _ inner -> familyItem inner
+        InstanceItemSourceSpan _ inner -> familyItem inner
         InstanceItemError _ inner -> familyItem inner
         InstanceItemTypeFamilyInst familyInst -> Just familyInst
         _ -> Nothing
@@ -5215,7 +5210,7 @@ typeArguments ty =
 
 registerClassItem :: Bool -> Pred -> TvKindEnv -> [TyVarId] -> ClassDeclItem -> TcM [TcBindingResult]
 registerClassItem polyKinds classPred classTvEnv classTyVars item =
-  case peelClassDeclItemAnn item of
+  case peelClassDeclItemSourceSpan item of
     ClassItemTypeSig names ty -> do
       Scheme inferred specified contextPreds methodBody <- classSignatureScheme classTvEnv classTyVars ty
       -- With PolyKinds, a kind that only the signature leaves open is a
@@ -5243,7 +5238,7 @@ registerClassItem polyKinds classPred classTvEnv classTyVars item =
 
 registerClassDefaultSignature :: TvKindEnv -> [TyVarId] -> ClassDeclItem -> TcM (Maybe (Text, TypeScheme))
 registerClassDefaultSignature classTvEnv classTyVars item =
-  case peelClassDeclItemAnn item of
+  case peelClassDeclItemSourceSpan item of
     ClassItemDefaultSig methodName ty -> do
       scheme <- classSignatureScheme classTvEnv classTyVars ty
       pure (Just (unqualifiedNameText methodName, scheme))
@@ -5297,7 +5292,7 @@ registerInstanceDecl origin instanceDecl =
       tvIds <- resolveInstanceTyVars origin rawTvIds headTys
       classInfo <- lookupClassNamed className >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
       registerInstanceAssociatedTypes origin classInfo dictName tvIds headTys instanceDecl
-      checkInstanceFunDeps (sourceSpanFromAnns (nameAnns className)) classInfo tvIds headTys context
+      checkInstanceFunDeps (knownSourceSpan (nameSourceSpan className)) classInfo tvIds headTys context
       let dictTy = foldr TcForAllTy (TcQualTy context (TcTyCon (ciTyCon classInfo) headTys)) tvIds
       addInstance
         InstanceInfo
@@ -5568,7 +5563,7 @@ dataFamilyInstanceParams familyInst = do
         TApp function argument -> typeLevelVars function <> typeLevelVars argument
         TTypeApp function argument -> typeLevelVars function <> typeLevelVars argument
         TParen inner -> typeLevelVars inner
-        TAnn _ inner -> typeLevelVars inner
+        TSourceSpan _ inner -> typeLevelVars inner
         -- The other forms do not occur in an instance head, or they cannot
         -- have a kind annotation. All of their variables are type parameters.
         _ -> freeTypeVars ty
@@ -5596,7 +5591,7 @@ unqualifiedFromResolvedName name =
   UnqualifiedName
     { unqualifiedNameType = nameType name,
       unqualifiedNameText = nameText name,
-      unqualifiedNameAnns = nameAnns name,
+      unqualifiedNameSourceSpan = nameSourceSpan name,
       unqualifiedNameResolution = nameResolution name,
       unqualifiedNameTc = fromTcAnnotation . toTcAnnotation <$> nameTc name
     }
@@ -5619,7 +5614,7 @@ sourceTypeKey :: (Text, Text) -> Type -> Text
 sourceTypeKey home ty =
   case ty of
     TParen inner -> sourceTypeKey home inner
-    TAnn _ inner -> sourceTypeKey home inner
+    TSourceSpan _ inner -> sourceTypeKey home inner
     TCon name _ -> typeConKey home name
     TVar name -> unqualifiedNameText name
     TApp function argument -> sourceTypeKey home function <> "$" <> sourceTypeKey home argument
@@ -5873,7 +5868,7 @@ registerTypeFamilyInstance origin familyInst = do
 typeFamilyInstEquation :: TypeFamilyInst -> TypeFamilyEq
 typeFamilyInstEquation familyInst =
   TypeFamilyEq
-    { typeFamilyEqAnns = [],
+    { typeFamilyEqSourceSpan = noSourceSpan,
       typeFamilyEqForall = typeFamilyInstForall familyInst,
       typeFamilyEqHeadForm = typeFamilyInstHeadForm familyInst,
       typeFamilyEqLhs = typeFamilyInstLhs familyInst,
@@ -6233,7 +6228,7 @@ resultKindArity = maybe 0 go
         TFun _ _ result -> 1 + go result
         TForall _ inner -> go inner
         TParen inner -> go inner
-        TAnn _ inner -> go inner
+        TSourceSpan _ inner -> go inner
         _ -> 0
 
 registerDataDeclHeader :: Maybe TypeScheme -> DataDecl -> TcM ()
@@ -6553,7 +6548,7 @@ alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
 newtypeConstructorSpan :: NewtypeDecl -> Maybe SourceSpan
 newtypeConstructorSpan = dataConSpan <=< newtypeDeclConstructor
   where
-    dataConSpan (DataConAnn annotation inner) = annotationSpan annotation <|> dataConSpan inner
+    dataConSpan (DataConSourceSpan annotation inner) = knownSourceSpan annotation <|> dataConSpan inner
     dataConSpan _ = Nothing
 
 -- | The C type a @CTYPE@ pragma names.
@@ -6661,7 +6656,7 @@ registerRecordSelectors origin declarations constructors = do
           Just label <- [dcfiLabel field]
         ]
     selectorNames = recordSelectorNames declarations
-    gadtSyntax = any (isGadtCon . peelDataConAnn) declarations
+    gadtSyntax = any (isGadtCon . peelDataConSourceSpan) declarations
     isGadtCon declaration = case declaration of
       GadtCon {} -> True
       _ -> False
@@ -6750,7 +6745,7 @@ registerTypeSynonymHeader maybeKindScheme typeSynDecl = do
       }
 
 registerTypeSynonymBody :: Decl -> TcM ()
-registerTypeSynonymBody (DeclAnn _ inner) = registerTypeSynonymBody inner
+registerTypeSynonymBody (DeclSourceSpan _ inner) = registerTypeSynonymBody inner
 registerTypeSynonymBody (DeclTc _ inner) = registerTypeSynonymBody inner
 registerTypeSynonymBody (DeclError _ inner) = registerTypeSynonymBody inner
 registerTypeSynonymBody (DeclTypeSyn typeSynDecl) = do
@@ -6798,7 +6793,7 @@ invisibleHeadBinders (Scheme _ specified _ _) binders =
   zip [tyVarBinderName binder | binder <- binders, tyVarBinderVisibility binder == TyVarBInvisible] specified
 
 checkTypeSynonymBody :: Decl -> TcM ()
-checkTypeSynonymBody (DeclAnn _ inner) = checkTypeSynonymBody inner
+checkTypeSynonymBody (DeclSourceSpan _ inner) = checkTypeSynonymBody inner
 checkTypeSynonymBody (DeclTc _ inner) = checkTypeSynonymBody inner
 checkTypeSynonymBody (DeclError _ inner) = checkTypeSynonymBody inner
 checkTypeSynonymBody (DeclTypeSyn typeSynDecl) = do
@@ -6853,7 +6848,7 @@ registerDataCon tc kindParams paramInfos =
 -- signature cannot see.
 registerDataConWithResult :: [Text] -> [ParamInfo] -> TcType -> DataConDecl -> TcM TcBindingResult
 registerDataConWithResult gadtHiddenNames paramInfos resTy con = case con of
-  DataConAnn _ inner -> registerDataConWithResult gadtHiddenNames paramInfos resTy inner
+  DataConSourceSpan _ inner -> registerDataConWithResult gadtHiddenNames paramInfos resTy inner
   PrefixCon _ forallVars context conName args ->
     registerH98DataCon forallVars context (Just conName) (unqualifiedNameText conName) (map bangType args)
   InfixCon _ forallVars context lhs conName rhs ->
@@ -7251,7 +7246,7 @@ checkedDataConInfos :: TyCon -> DataConDecl -> TcM [DataConInfo]
 checkedDataConInfos tyCon declaration = do
   let (sourceForm, sourceFields, _) = dataConSourceLayout declaration
       origin = (tyConPackageId tyCon, tyConModuleName tyCon)
-      gadtSyntax = case peelDataConAnn declaration of
+      gadtSyntax = case peelDataConSourceSpan declaration of
         GadtCon {} -> True
         _ -> False
   constructorNames <- dataConNames declaration
@@ -7309,7 +7304,7 @@ fieldUnpack bang =
 dataConSourceLayout :: DataConDecl -> (DataConSourceForm, [(Maybe Text, BangType)], [DataConIdentity])
 dataConSourceLayout declaration =
   case declaration of
-    DataConAnn _ inner -> dataConSourceLayout inner
+    DataConSourceSpan _ inner -> dataConSourceLayout inner
     PrefixCon _ _ _ _ fields ->
       (PrefixDataCon, map (Nothing,) fields, identities)
     InfixCon _ _ _ left _ right ->
@@ -7338,7 +7333,7 @@ recordSourceFields = concatMap $ \field ->
 -- | Type-check a declaration, returning binding results for value bindings.
 tcDecl :: Decl -> TcM [TcBindingResult]
 tcDecl (DeclValue vd) = tcValueDecl vd
-tcDecl (DeclAnn _ inner) = tcDecl inner
+tcDecl (DeclSourceSpan _ inner) = tcDecl inner
 tcDecl (DeclTc _ inner) = tcDecl inner
 tcDecl (DeclError _ inner) = tcDecl inner
 tcDecl _ = pure []
@@ -7374,7 +7369,7 @@ tcValueDecl (PatternBind _ pat rhs) = case patternBinderName pat of
 patternBinderSyntaxName :: Pattern -> Maybe UnqualifiedName
 patternBinderSyntaxName (PVar n) = Just n
 patternBinderSyntaxName (PParen inner) = patternBinderSyntaxName inner
-patternBinderSyntaxName (PAnn _ inner) = patternBinderSyntaxName inner
+patternBinderSyntaxName (PSourceSpan _ inner) = patternBinderSyntaxName inner
 patternBinderSyntaxName (PTc _ inner) = patternBinderSyntaxName inner
 patternBinderSyntaxName _ = Nothing
 
@@ -7385,24 +7380,24 @@ patternBinderName pat =
 zeroArgMatch :: Maybe SourceSpan -> Rhs Expr -> Match
 zeroArgMatch sp rhs =
   Match
-    { matchAnns = sourceSpanAnn sp,
+    { matchSourceSpan = sourceSpanAnn sp,
       matchArityCast = Nothing,
       matchHeadForm = MatchHeadPrefix,
       matchPats = [],
       matchRhs = rhs
     }
 
-sourceSpanAnn :: Maybe SourceSpan -> [Annotation]
-sourceSpanAnn = map mkSpanAnnotation . maybeToList
+sourceSpanAnn :: Maybe SourceSpan -> SourceSpan
+sourceSpanAnn = fromMaybe noSourceSpan
 
 patternSpan :: Pattern -> Maybe SourceSpan
 patternSpan pat =
   case pat of
-    PAnn ann inner -> annotationSpan ann <|> patternSpan inner
+    PSourceSpan ann inner -> knownSourceSpan ann <|> patternSpan inner
     PTc _ inner -> patternSpan inner
-    PVar name -> sourceSpanFromAnns (unqualifiedNameAnns name)
+    PVar name -> knownSourceSpan (unqualifiedNameSourceSpan name)
     PParen inner -> patternSpan inner
-    PAs name _ -> sourceSpanFromAnns (unqualifiedNameAnns name)
+    PAs name _ -> knownSourceSpan (unqualifiedNameSourceSpan name)
     PStrict inner -> patternSpan inner
     PIrrefutable inner -> patternSpan inner
     PCon name _ _ -> nameSpan name
@@ -7411,14 +7406,14 @@ patternSpan pat =
   where
     -- The resolver gives a constructor occurrence its span.
     nameSpan name =
-      sourceSpanFromAnns (nameAnns name)
+      knownSourceSpan (nameSourceSpan name)
         <|> (resolutionSpan =<< nameResolved name)
 
 typeSpan :: Type -> Maybe SourceSpan
 typeSpan ty =
   case ty of
-    TAnn ann inner ->
-      annotationSpan ann <|> typeSpan inner
+    TSourceSpan ann inner ->
+      knownSourceSpan ann <|> typeSpan inner
     TParen inner -> typeSpan inner
     TForall _ inner -> typeSpan inner
     TContext _ inner -> typeSpan inner
@@ -7428,14 +7423,14 @@ typeSpan ty =
 rhsExprSpan :: Rhs Expr -> Maybe SourceSpan
 rhsExprSpan rhs =
   case rhs of
-    UnguardedRhs anns _ expr _ -> exprSpan expr <|> sourceSpanFromAnns anns
-    GuardedRhss anns _ _ _ -> sourceSpanFromAnns anns
+    UnguardedRhs anns _ expr _ -> exprSpan expr <|> knownSourceSpan anns
+    GuardedRhss anns _ _ _ -> knownSourceSpan anns
 
 exprSpan :: Expr -> Maybe SourceSpan
 exprSpan expr =
   case expr of
-    EAnn ann inner ->
-      annotationSpan ann <|> exprSpan inner
+    ESourceSpan ann inner ->
+      knownSourceSpan ann <|> exprSpan inner
     EParen inner -> exprSpan inner
     EPragma _ inner -> exprSpan inner
     ETypeSig inner _ -> exprSpan inner
@@ -7478,7 +7473,7 @@ tcMatches matches@(m0 : _) = do
 tcMatchEquation :: Maybe TypeOrigin -> [TcType] -> TcType -> Match -> TcM (Match, [Ct], [Implication])
 tcMatchEquation expectedOrigin argTys resTy match = do
   let pats = matchPats match
-      sp = sourceSpanFromAnns (matchAnns match)
+      sp = knownSourceSpan (matchSourceSpan match)
   patCheck <- checkFunctionPatterns sp (zip pats argTys)
   -- Infer the RHS under the extended environment.
   (rhs', rhsTy, rhsCts) <- withPatternScope patCheck (checkRhs resTy (matchRhs match))
@@ -7521,7 +7516,7 @@ unifyMatchRhs :: TcType -> Match -> TcM (Match, [Ct])
 unifyMatchRhs expectedTy match = do
   (rhs', rhsTy, rhsCts) <- inferRhsExpr (matchRhs match)
   ev <- freshEvVar
-  let sp = sourceSpanFromAnns (matchAnns match)
+  let sp = knownSourceSpan (matchSourceSpan match)
       rhsSp = rhsExprSpan (matchRhs match) <|> sp
       eqCt =
         mkWantedEqCt

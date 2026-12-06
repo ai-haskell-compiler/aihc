@@ -27,7 +27,7 @@ import Aihc.Tc.Constraint (CtOrigin (..), EqProvenance (..), TypeOrigin (..), Ty
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), EvVar (..))
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( SourceSpan,
     ArithSeq (..),
     ClassDecl (..),
     ClassDeclItem (..),
@@ -62,7 +62,7 @@ import Aihc.Tc.Syntax
     SourceSpan,
     StandaloneDerivingDecl (..),
     Type (..),
-    annotationSpan,
+    knownSourceSpan,
     arithSeqMethod,
     doBindMethodsNames,
     doRecMethodsNames,
@@ -115,14 +115,13 @@ moduleLabels modu =
   where
     currentModule = moduleName modu
     diagnosticLabel diagnostic =
-      [ (placedAt "diagnostic" (diagLoc diagnostic <|> spanFromAnnotations (moduleAnns modu)), pretty (renderDiagnostic diagnostic))
+      [ (placedAt "diagnostic" (diagLoc diagnostic <|> knownSourceSpan (moduleSourceSpan modu)), pretty (renderDiagnostic diagnostic))
       ]
 
 data Labels ann = Labels
   { labelsDone :: [(SourceSpan, Doc ann)],
-    -- | The span of the annotation list that the walk visited last. The
-    -- walk visits the information list of a node right after its
-    -- annotation list.
+    -- | The span field that the walk visited last. The walk visits the
+    -- information of a node right after its span field.
     labelsListSpan :: Maybe SourceSpan,
     labelsModule :: Maybe Text
   }
@@ -130,8 +129,8 @@ data Labels ann = Labels
 labelWalk :: Walk (State (Labels ann))
 labelWalk =
   idWalk
-    { walkAnnotationList = \children anns -> do
-        modify' (\labels -> labels {labelsListSpan = spanFromAnnotations anns})
+    { walkSourceSpanField = \children anns -> do
+        modify' (\labels -> labels {labelsListSpan = knownSourceSpan anns})
         children anns,
       walkTcAnnotation = \info -> do
         span' <- gets labelsListSpan
@@ -160,30 +159,30 @@ labelWalk =
   where
     -- Label the information of the leading wrappers at their first span.
     -- Then walk the children of the node below the wrappers.
-    wrapped :: (node -> Maybe (Maybe Annotation, Maybe TcAnnotation, node)) -> (node -> State (Labels ann) node) -> node -> State (Labels ann) node
+    wrapped :: (node -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, node)) -> (node -> State (Labels ann) node) -> node -> State (Labels ann) node
     wrapped peel children node = do
       let (anns, infos, base) = peelLeading peel node
-      addInfoLabels (spanFromAnnotations anns) (map LabelInfo infos)
+      addInfoLabels (firstKnownSpan anns) (map LabelInfo infos)
       _ <- children base
       pure node
 
     -- The information in the typed fields of a node below its wrappers
     -- gets the first span of the wrappers, before the information of the
     -- wrappers.
-    wrappedFields :: (node -> Maybe (Maybe Annotation, Maybe TcAnnotation, node)) -> (node -> [Label]) -> (node -> State (Labels ann) node) -> node -> State (Labels ann) node
+    wrappedFields :: (node -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, node)) -> (node -> [Label]) -> (node -> State (Labels ann) node) -> node -> State (Labels ann) node
     wrappedFields peel fields children node = do
       let (anns, infos, base) = peelLeading peel node
-      addInfoLabels (spanFromAnnotations anns) (fields base <> map LabelInfo infos)
+      addInfoLabels (firstKnownSpan anns) (fields base <> map LabelInfo infos)
       _ <- children base
       pure node
 
     -- The information of a node below its wrappers gets the first span
     -- of the wrappers, after the information of the wrappers.
-    wrappedOwn :: (node -> Maybe (Maybe Annotation, Maybe TcAnnotation, node)) -> (node -> ([Label], node)) -> (node -> State (Labels ann) node) -> node -> State (Labels ann) node
+    wrappedOwn :: (node -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, node)) -> (node -> ([Label], node)) -> (node -> State (Labels ann) node) -> node -> State (Labels ann) node
     wrappedOwn peel own children node = do
       let (anns, infos, base) = peelLeading peel node
           (ownInfos, base') = own base
-      addInfoLabels (spanFromAnnotations anns) (map LabelInfo infos <> ownInfos)
+      addInfoLabels (firstKnownSpan anns) (map LabelInfo infos <> ownInfos)
       _ <- children base'
       pure node
 
@@ -193,7 +192,7 @@ labelWalk =
       let (anns, infos, base) = peelLeading peelExpr node
           (ownType, typeless) = exprOwnType base
           (syntaxInfos, base') = exprSyntax typeless
-      addInfoLabels (spanFromAnnotations anns) (map LabelInfo infos <> ownType <> map LabelInfo syntaxInfos)
+      addInfoLabels (firstKnownSpan anns) (map LabelInfo infos <> ownType <> map LabelInfo syntaxInfos)
       _ <- children base'
       pure node
 
@@ -203,7 +202,7 @@ labelWalk =
     doLabels children node = do
       let (anns, infos, base) = peelLeading peelDo node
           (methodInfos, base') = doStmtMethods base
-      addInfoLabels (spanFromAnnotations anns) (map LabelInfo (methodInfos <> infos))
+      addInfoLabels (firstKnownSpan anns) (map LabelInfo (methodInfos <> infos))
       _ <- children base'
       pure node
 
@@ -213,7 +212,7 @@ labelWalk =
       let (anns, infos, base) = peelLeading peelArithSeq node
           methodInfos = maybeToList (arithSeqMethod base >>= nameAnn)
           base' = mapArithSeqMethod (\name -> name {nameTc = Nothing}) base
-      addInfoLabels (spanFromAnnotations anns) (map LabelInfo (methodInfos <> infos))
+      addInfoLabels (firstKnownSpan anns) (map LabelInfo (methodInfos <> infos))
       _ <- children base'
       pure node
 
@@ -223,13 +222,13 @@ labelWalk =
     -- pattern span.
     patternLabels children node = do
       let (anns, infos, base) = peelLeading peelPattern node
-          patternSpan = spanFromAnnotations anns
+          patternSpan = firstKnownSpan anns
           (matchInfos, base') = patternMatch base
       addInfoLabels patternSpan (map LabelInfo (infos <> matchInfos))
       case base' of
         PLit _ literal -> do
           let (literalAnns, literalInfos, _) = peelLeading peelLiteral literal
-          addInfoLabels (spanFromAnnotations literalAnns <|> patternSpan) (map LabelInfo literalInfos)
+          addInfoLabels (firstKnownSpan literalAnns <|> patternSpan) (map LabelInfo literalInfos)
         _ -> void (children base')
       pure node
 
@@ -289,7 +288,7 @@ dataConOwn decl =
     TupleCon tc a b c d -> (typeLabel tc, TupleCon Nothing a b c d)
     UnboxedSumCon tc a b c d e -> (typeLabel tc, UnboxedSumCon Nothing a b c d e)
     ListCon tc a b c -> (typeLabel tc, ListCon Nothing a b c)
-    DataConAnn _ _ -> ([], decl)
+    DataConSourceSpan _ _ -> ([], decl)
   where
     typeLabel = maybe [] (\ty -> [LabelType ty])
 
@@ -305,7 +304,7 @@ compStmtOwn stmt =
     CompThenBy tc function key -> (label tc, CompThenBy Nothing function key)
     CompGroupUsing tc function -> (label tc, CompGroupUsing Nothing function)
     CompGroupByUsing tc key function -> (label tc, CompGroupByUsing Nothing key function)
-    CompAnn _ _ -> ([], stmt)
+    CompSourceSpan _ _ -> ([], stmt)
   where
     label = maybe [] (\annotation -> [LabelInfo (toTcAnnotation annotation)])
 
@@ -443,7 +442,7 @@ placedAt :: String -> Maybe SourceSpan -> SourceSpan
 placedAt label =
   fromMaybe (error ("renderAnnotatedTcResults: a label has no source span: " <> show label))
 
-peelLeading :: (node -> Maybe (Maybe Annotation, Maybe TcAnnotation, node)) -> node -> ([Annotation], [TcAnnotation], node)
+peelLeading :: (node -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, node)) -> node -> ([SourceSpan], [TcAnnotation], node)
 peelLeading peel =
   go [] []
   where
@@ -452,8 +451,8 @@ peelLeading peel =
         Just (ann, info, inner) -> go (maybe anns (: anns) ann) (maybe infos (: infos) info) inner
         Nothing -> (reverse anns, reverse infos, node)
 
-peelExpr :: Expr -> Maybe (Maybe Annotation, Maybe TcAnnotation, Expr)
-peelExpr (EAnn ann inner) = Just (Just ann, Nothing, inner)
+peelExpr :: Expr -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Expr)
+peelExpr (ESourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelExpr (ETc (ExprInst annotation) inner) = Just (Nothing, Just (toTcAnnotation annotation), inner)
 peelExpr (ETc (ExprAbs annotation) inner) = Just (Nothing, Just (toTcAnnotation annotation), inner)
 peelExpr (ETc (ExprEta (TcEtaExpansion ty arguments)) inner) =
@@ -461,74 +460,74 @@ peelExpr (ETc (ExprEta (TcEtaExpansion ty arguments)) inner) =
 peelExpr (ETc (ExprCast _) inner) = Just (Nothing, Nothing, inner)
 peelExpr _ = Nothing
 
-peelPattern :: Pattern -> Maybe (Maybe Annotation, Maybe TcAnnotation, Pattern)
-peelPattern (PAnn ann inner) = Just (Just ann, Nothing, inner)
+peelPattern :: Pattern -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Pattern)
+peelPattern (PSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelPattern (PTc (PatternType annotation) inner) = Just (Nothing, Just (toTcAnnotation annotation), inner)
 peelPattern (PTc _ inner) = Just (Nothing, Nothing, inner)
 peelPattern _ = Nothing
 
-peelType :: Type -> Maybe (Maybe Annotation, Maybe TcAnnotation, Type)
-peelType (TAnn ann inner) = Just (Just ann, Nothing, inner)
+peelType :: Type -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Type)
+peelType (TSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelType _ = Nothing
 
-peelDecl :: Decl -> Maybe (Maybe Annotation, Maybe TcAnnotation, Decl)
-peelDecl (DeclAnn ann inner) = Just (Just ann, Nothing, inner)
+peelDecl :: Decl -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Decl)
+peelDecl (DeclSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelDecl (DeclTc ty inner) = Just (Nothing, Just (typeAnnotation ty), inner)
 peelDecl (DeclError _ inner) = Just (Nothing, Nothing, inner)
 peelDecl _ = Nothing
 
-peelDataCon :: DataConDecl -> Maybe (Maybe Annotation, Maybe TcAnnotation, DataConDecl)
-peelDataCon (DataConAnn ann inner) = Just (Just ann, Nothing, inner)
+peelDataCon :: DataConDecl -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, DataConDecl)
+peelDataCon (DataConSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelDataCon _ = Nothing
 
-peelLiteral :: Literal -> Maybe (Maybe Annotation, Maybe TcAnnotation, Literal)
-peelLiteral (LitAnn ann inner) = Just (Just ann, Nothing, inner)
+peelLiteral :: Literal -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Literal)
+peelLiteral (LitSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelLiteral (LitTc ty inner) = Just (Nothing, Just (typeAnnotation ty), inner)
 peelLiteral _ = Nothing
 
-peelGuard :: GuardQualifier -> Maybe (Maybe Annotation, Maybe TcAnnotation, GuardQualifier)
-peelGuard (GuardAnn ann inner) = Just (Just ann, Nothing, inner)
+peelGuard :: GuardQualifier -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, GuardQualifier)
+peelGuard (GuardSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelGuard _ = Nothing
 
-peelDo :: DoStmt body -> Maybe (Maybe Annotation, Maybe TcAnnotation, DoStmt body)
-peelDo (DoAnn ann inner) = Just (Just ann, Nothing, inner)
+peelDo :: DoStmt body -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, DoStmt body)
+peelDo (DoSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelDo (DoRecKnot _ inner) = Just (Nothing, Nothing, inner)
 peelDo _ = Nothing
 
-peelComp :: CompStmt -> Maybe (Maybe Annotation, Maybe TcAnnotation, CompStmt)
-peelComp (CompAnn ann inner) = Just (Just ann, Nothing, inner)
+peelComp :: CompStmt -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, CompStmt)
+peelComp (CompSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelComp _ = Nothing
 
-peelArithSeq :: ArithSeq -> Maybe (Maybe Annotation, Maybe TcAnnotation, ArithSeq)
-peelArithSeq (ArithSeqAnn ann inner) = Just (Just ann, Nothing, inner)
+peelArithSeq :: ArithSeq -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, ArithSeq)
+peelArithSeq (ArithSeqSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelArithSeq _ = Nothing
 
-peelClassItem :: ClassDeclItem -> Maybe (Maybe Annotation, Maybe TcAnnotation, ClassDeclItem)
-peelClassItem (ClassItemAnn ann inner) = Just (Just ann, Nothing, inner)
+peelClassItem :: ClassDeclItem -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, ClassDeclItem)
+peelClassItem (ClassItemSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelClassItem (ClassItemError _ inner) = Just (Nothing, Nothing, inner)
 peelClassItem _ = Nothing
 
-peelInstanceItem :: InstanceDeclItem -> Maybe (Maybe Annotation, Maybe TcAnnotation, InstanceDeclItem)
-peelInstanceItem (InstanceItemAnn ann inner) = Just (Just ann, Nothing, inner)
+peelInstanceItem :: InstanceDeclItem -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, InstanceDeclItem)
+peelInstanceItem (InstanceItemSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelInstanceItem (InstanceItemError _ inner) = Just (Nothing, Nothing, inner)
 peelInstanceItem _ = Nothing
 
-peelCmd :: Cmd -> Maybe (Maybe Annotation, Maybe TcAnnotation, Cmd)
-peelCmd (CmdAnn ann inner) = Just (Just ann, Nothing, inner)
+peelCmd :: Cmd -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Cmd)
+peelCmd (CmdSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelCmd _ = Nothing
 
-peelExport :: ExportSpec -> Maybe (Maybe Annotation, Maybe TcAnnotation, ExportSpec)
-peelExport (ExportAnn ann inner) = Just (Just ann, Nothing, inner)
+peelExport :: ExportSpec -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, ExportSpec)
+peelExport (ExportSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelExport _ = Nothing
 
-peelImport :: ImportItem -> Maybe (Maybe Annotation, Maybe TcAnnotation, ImportItem)
-peelImport (ImportAnn ann inner) = Just (Just ann, Nothing, inner)
+peelImport :: ImportItem -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, ImportItem)
+peelImport (ImportSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelImport (ImportItemError _ inner) = Just (Nothing, Nothing, inner)
 peelImport _ = Nothing
 
-spanFromAnnotations :: [Annotation] -> Maybe SourceSpan
-spanFromAnnotations =
-  foldr ((<|>) . annotationSpan) Nothing
+firstKnownSpan :: [SourceSpan] -> Maybe SourceSpan
+firstKnownSpan =
+  foldr ((<|>) . knownSourceSpan) Nothing
 
 renderTypeAnnotation :: Maybe Text -> TcAnnotation -> String
 renderTypeAnnotation currentModule ann =

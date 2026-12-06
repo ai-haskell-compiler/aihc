@@ -42,7 +42,7 @@ import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( noSourceSpan, SourceSpan,
     BuiltinCon (..),
     CompStmt (..),
     Decl (..),
@@ -63,18 +63,17 @@ import Aihc.Tc.Syntax
     RecordField (..),
     SourceSpan,
     TupleFlavor (..),
-    Type (TAnn, TContext, TForall, TParen),
+    Type (TSourceSpan, TContext, TForall, TParen),
     UnqualifiedName (..),
     ValueDecl (..),
     addNameCast,
     addNameTc,
     annotateFunCast,
-    annotationSpan,
-    mkSpanAnnotation,
+    knownSourceSpan,
     nameText,
-    peelDeclAnn,
-    peelLiteralAnn,
-    peelPatternAnn,
+    peelDeclSourceSpan,
+    peelLiteralSourceSpan,
+    peelPatternSourceSpan,
     qualifyName,
     resolvedBinderEntity,
   )
@@ -99,7 +98,7 @@ import Data.Text qualified as T
 patternBinderNames :: Pattern -> [UnqualifiedName]
 patternBinderNames pat =
   case pat of
-    PAnn _ inner -> patternBinderNames inner
+    PSourceSpan _ inner -> patternBinderNames inner
     PTc _ inner -> patternBinderNames inner
     PVar name -> [name]
     PTypeBinder _ -> []
@@ -133,14 +132,14 @@ recStmtBinderNames =
   where
     stmtBinders stmt =
       case stmt of
-        DoAnn _ inner -> stmtBinders inner
+        DoSourceSpan _ inner -> stmtBinders inner
         DoRecKnot _ inner -> stmtBinders inner
         DoBind _ pat _ -> patternBinderNames pat
         DoLetDecls decls -> concatMap declBinders decls
         DoExpr _ _ -> []
         DoRecStmt _ _ stmts -> concatMap stmtBinders stmts
     declBinders decl =
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclValue (FunctionBind name _) -> [name]
         DeclValue (PatternBind _ pat _) -> patternBinderNames pat
         _ -> []
@@ -155,12 +154,12 @@ compStmtBinderNames =
   where
     stmtBinders stmt =
       case stmt of
-        CompAnn _ inner -> stmtBinders inner
+        CompSourceSpan _ inner -> stmtBinders inner
         CompGen _ pat _ -> patternBinderNames pat
         CompLetDecls _ decls -> concatMap declBinders decls
         _ -> []
     declBinders decl =
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclValue (FunctionBind name _) -> [name]
         DeclValue (PatternBind _ pat _) -> patternBinderNames pat
         _ -> []
@@ -223,7 +222,7 @@ checkFunctionArgument ambient (pat, ty) = do
 functionArgumentName :: Pattern -> Text
 functionArgumentName pat =
   case pat of
-    PAnn _ inner -> functionArgumentName inner
+    PSourceSpan _ inner -> functionArgumentName inner
     PTc _ inner -> functionArgumentName inner
     PVar name -> unqualifiedNameText name
     PParen inner -> functionArgumentName inner
@@ -304,7 +303,7 @@ instantiatePatternType = go []
 -- | A variable keeps the constrained value. A constructor uses it.
 patternNeedsInstantiation :: Pattern -> Bool
 patternNeedsInstantiation pattern' = case pattern' of
-  PAnn _ inner -> patternNeedsInstantiation inner
+  PSourceSpan _ inner -> patternNeedsInstantiation inner
   PTc _ inner -> patternNeedsInstantiation inner
   PParen inner -> patternNeedsInstantiation inner
   PVar {} -> False
@@ -323,7 +322,7 @@ patternNeedsInstantiation pattern' = case pattern' of
   _ -> True
   where
     isSigmaSignature ty = case ty of
-      TAnn _ inner -> isSigmaSignature inner
+      TSourceSpan _ inner -> isSigmaSignature inner
       TParen inner -> isSigmaSignature inner
       TForall {} -> True
       TContext {} -> True
@@ -335,9 +334,9 @@ checkPatternWithoutResultType sp pat scrutTy =
     Just literalCheck -> literalCheck
     Nothing ->
       case pat of
-        PAnn ann inner -> do
+        PSourceSpan ann inner -> do
           innerCheck <- checkPatternWithoutResultType sp inner scrutTy
-          pure innerCheck {pcPatterns = [PAnn ann (checkedPattern innerCheck)]}
+          pure innerCheck {pcPatterns = [PSourceSpan ann (checkedPattern innerCheck)]}
         PTc ann inner -> do
           innerCheck <- checkPatternWithoutResultType sp inner scrutTy
           pure innerCheck {pcPatterns = [PTc ann (checkedPattern innerCheck)]}
@@ -361,12 +360,12 @@ checkedPatternType sp ty pat
 
 annotatePendingPatternAt :: Maybe SourceSpan -> TcAnnotation -> Pattern -> Pattern
 annotatePendingPatternAt Nothing pending = PTc (PatternType (fromTcAnnotation pending))
-annotatePendingPatternAt (Just sp) pending = PAnn (mkSpanAnnotation sp) . PTc (PatternType (fromTcAnnotation pending))
+annotatePendingPatternAt (Just sp) pending = PSourceSpan sp . PTc (PatternType (fromTcAnnotation pending))
 
 patternUsesBinderAnnotation :: Pattern -> Bool
 patternUsesBinderAnnotation pat =
   case pat of
-    PAnn _ inner -> patternUsesBinderAnnotation inner
+    PSourceSpan _ inner -> patternUsesBinderAnnotation inner
     PTc _ inner -> patternUsesBinderAnnotation inner
     PParen inner -> patternUsesBinderAnnotation inner
     PVar {} -> True
@@ -379,7 +378,7 @@ patternUsesBinderAnnotation pat =
 patternNeedsCheckedType :: Pattern -> Bool
 patternNeedsCheckedType pat =
   case pat of
-    PAnn _ inner -> patternNeedsCheckedType inner
+    PSourceSpan _ inner -> patternNeedsCheckedType inner
     PTc _ inner -> patternNeedsCheckedType inner
     PParen inner -> patternNeedsCheckedType inner
     PLit {} -> False
@@ -401,7 +400,7 @@ patternTcHasType item =
 patternHasPendingType :: Pattern -> Bool
 patternHasPendingType pat =
   case pat of
-    PAnn _ inner -> patternHasPendingType inner
+    PSourceSpan _ inner -> patternHasPendingType inner
     PTc info inner -> patternTcHasType info || patternHasPendingType inner
     PParen inner -> patternHasPendingType inner
     PLit _ literal -> literalHasPendingType literal
@@ -413,26 +412,23 @@ patternHasPendingType pat =
 literalHasPendingType :: Literal -> Bool
 literalHasPendingType literal =
   case literal of
-    LitAnn _ inner -> literalHasPendingType inner
+    LitSourceSpan _ inner -> literalHasPendingType inner
     LitTc _ _ -> True
     _ -> False
-
-sourceSpanFromAnnotations :: [Annotation] -> Maybe SourceSpan
-sourceSpanFromAnnotations = listToMaybe . mapMaybe annotationSpan
 
 patternOwnSpan :: Pattern -> Maybe SourceSpan
 patternOwnSpan pat =
   case pat of
-    PAnn ann inner -> annotationSpan ann <|> patternOwnSpan inner
+    PSourceSpan ann inner -> knownSourceSpan ann <|> patternOwnSpan inner
     PTc _ inner -> patternOwnSpan inner
-    PVar name -> sourceSpanFromAnnotations (unqualifiedNameAnns name)
+    PVar name -> knownSourceSpan (unqualifiedNameSourceSpan name)
     PParen inner -> patternOwnSpan inner
-    PAs name _ -> sourceSpanFromAnnotations (unqualifiedNameAnns name)
+    PAs name _ -> knownSourceSpan (unqualifiedNameSourceSpan name)
     PStrict inner -> patternOwnSpan inner
     PIrrefutable inner -> patternOwnSpan inner
-    PCon name _ _ -> sourceSpanFromAnnotations (nameAnns name)
-    PInfix _ name _ -> sourceSpanFromAnnotations (nameAnns name)
-    PRecord name _ _ -> sourceSpanFromAnnotations (nameAnns name)
+    PCon name _ _ -> knownSourceSpan (nameSourceSpan name)
+    PInfix _ name _ -> knownSourceSpan (nameSourceSpan name)
+    PRecord name _ _ -> knownSourceSpan (nameSourceSpan name)
     PTypeSig inner _ -> patternOwnSpan inner
     PView expr inner -> viewExprSpan expr <|> patternOwnSpan inner
     _ -> Nothing
@@ -445,7 +441,7 @@ isVariablePattern :: Pattern -> Bool
 isVariablePattern pat =
   case pat of
     PVar _ -> True
-    PAnn _ inner -> isVariablePattern inner
+    PSourceSpan _ inner -> isVariablePattern inner
     PParen inner -> isVariablePattern inner
     _ -> False
 
@@ -482,9 +478,9 @@ generalizeViewResult (Unique boundary) argumentTy resultTy wanteds = do
 viewExprSpan :: Expr -> Maybe SourceSpan
 viewExprSpan expr =
   case expr of
-    EAnn ann inner -> annotationSpan ann <|> viewExprSpan inner
+    ESourceSpan ann inner -> knownSourceSpan ann <|> viewExprSpan inner
     ETc _ inner -> viewExprSpan inner
-    EVar name -> sourceSpanFromAnnotations (nameAnns name)
+    EVar name -> knownSourceSpan (nameSourceSpan name)
     EParen inner -> viewExprSpan inner
     EPragma _ inner -> viewExprSpan inner
     EApp function _ -> viewExprSpan function
@@ -495,9 +491,9 @@ checkPatternCore sp pat scrutTy =
   case pat of
     PVar name ->
       pure (checkedOnly pat) {pcBindings = [(name, scrutTy)]}
-    PAnn ann inner -> do
+    PSourceSpan ann inner -> do
       innerCheck <- checkPattern sp inner scrutTy
-      pure innerCheck {pcPatterns = [PAnn ann (checkedPattern innerCheck)]}
+      pure innerCheck {pcPatterns = [PSourceSpan ann (checkedPattern innerCheck)]}
     PTc ann inner -> do
       innerCheck <- checkPattern sp inner scrutTy
       pure innerCheck {pcPatterns = [PTc ann (checkedPattern innerCheck)]}
@@ -674,14 +670,13 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
     instantiatingSigPattern boundTyVars knownScrutTy sigTy = do
       local <- synthesizedRecordLocal "$sig"
       -- The view has the span of the signature pattern, so that its
-      -- annotations have a place in the source.
+      -- type information has a place in the source.
       let viewSpan = patternOwnSpan inner <|> sp
-          spanAnnotations = map mkSpanAnnotation (maybeToList viewSpan)
-          binder = local {unqualifiedNameAnns = spanAnnotations}
-          atViewSpan wrap node = foldr wrap node spanAnnotations
+          binder = local {unqualifiedNameSourceSpan = fromMaybe noSourceSpan viewSpan}
+          atViewSpan wrap node = maybe node (`wrap` node) viewSpan
           view =
-            atViewSpan EAnn $
-              ELambdaPats Nothing [atViewSpan PAnn (PVar binder)] (atViewSpan EAnn (EVar (qualifyName Nothing binder)))
+            atViewSpan ESourceSpan $
+              ELambdaPats Nothing [atViewSpan PSourceSpan (PVar binder)] (atViewSpan ESourceSpan (EVar (qualifyName Nothing binder)))
       (view', _, viewCts) <- checkExpr (TcFunTy knownScrutTy sigTy) view
       innerCheck <- checkPattern sp inner sigTy
       pure
@@ -804,7 +799,7 @@ checkListPattern sp items scrutTy =
           predicateGivens <- mapM (constructorGiven sp (tyConName consCon)) predicates
           let nestedCheck = itemCheck <> tailCheck
               checkedTailItems = case checkedPattern tailCheck of
-                PAnn _ (PList _ patterns) -> patterns
+                PSourceSpan _ (PList _ patterns) -> patterns
                 PList _ patterns -> patterns
                 _ -> rest
               checkedItems = checkedPattern itemCheck : checkedTailItems
@@ -840,7 +835,7 @@ checkedPattern check =
 -- must get this type also when the function has no signature.
 plainLiteralPatternType :: Literal -> TcM (Maybe TcType)
 plainLiteralPatternType literal =
-  case peelLiteralAnn literal of
+  case peelLiteralSourceSpan literal of
     LitChar {} -> Just <$> charType
     LitString {} -> Just <$> stringType
     _ -> pure Nothing
@@ -852,7 +847,7 @@ plainLiteralPatternType literal =
 -- primitive type.
 literalPatternCheck :: Maybe SourceSpan -> Pattern -> TcType -> Maybe (TcM PatternCheck)
 literalPatternCheck sp pat scrutTy =
-  case peelPatternAnn pat of
+  case peelPatternSourceSpan pat of
     PNPlusK match name _ -> Just (checkNPlusKPattern sp pat match name scrutTy)
     PList (Just match) items -> Just (checkOverloadedListPattern sp pat match items scrutTy)
     PLit match _ -> literalCheck False match
@@ -867,7 +862,7 @@ literalPatternCheck sp pat scrutTy =
 
 isPrimitiveLiteral :: Literal -> Bool
 isPrimitiveLiteral lit =
-  case peelLiteralAnn lit of
+  case peelLiteralSourceSpan lit of
     LitInt _ numericType _ -> numericType /= TInteger
     LitFloat _ floatType _ -> floatType /= TFractional
     LitCharHash {} -> True
@@ -906,7 +901,7 @@ matchTypeName maybeName =
 checkedLiteralPattern :: TcType -> Pattern -> Pattern
 checkedLiteralPattern ty pat =
   case pat of
-    PAnn ann inner -> PAnn ann (checkedLiteralPattern ty inner)
+    PSourceSpan ann inner -> PSourceSpan ann (checkedLiteralPattern ty inner)
     PTc ann inner -> PTc ann (checkedLiteralPattern ty inner)
     PParen inner -> PParen (checkedLiteralPattern ty inner)
     PStrict inner -> PStrict (checkedLiteralPattern ty inner)
@@ -974,7 +969,7 @@ checkOverloadedListPattern sp pat match items scrutTy = do
   let methodTy = TcFunTy scrutTy listTy
   (toList', methodCts) <- checkPatternMethod sp (listMatchToList match) methodTy methodTy
   listCheck <- checkListPattern sp items listTy
-  let checkedItems = case peelPatternAnn (checkedPattern listCheck) of
+  let checkedItems = case peelPatternSourceSpan (checkedPattern listCheck) of
         PList _ patterns -> patterns
         _ -> items
       pat' = mapPatternBase (const (PList (Just match {listMatchToList = toList'}) checkedItems)) pat
@@ -1023,7 +1018,7 @@ checkNPlusKPattern sp pat match name scrutTy = do
 mapPatternBase :: (Pattern -> Pattern) -> Pattern -> Pattern
 mapPatternBase f pat =
   case pat of
-    PAnn ann inner -> PAnn ann (mapPatternBase f inner)
+    PSourceSpan ann inner -> PSourceSpan ann (mapPatternBase f inner)
     PTc info inner -> PTc info (mapPatternBase f inner)
     _ -> f pat
 
@@ -1118,7 +1113,7 @@ mapPatternBinders annotateBinder replaceVar =
   where
     go pat =
       case pat of
-        PAnn ann inner -> PAnn ann (go inner)
+        PSourceSpan ann inner -> PSourceSpan ann (go inner)
         PTc ann inner -> PTc ann (go inner)
         PVar name -> replaceVar name
         PNPlusK match name literal -> PNPlusK match (annotateBinder name) literal
@@ -1470,7 +1465,7 @@ withPatternScope patCheck action =
 patternCanFail :: Maybe TcType -> Pattern -> TcM Bool
 patternCanFail scrutineeType pat =
   case pat of
-    PAnn _ inner -> patternCanFail scrutineeType inner
+    PSourceSpan _ inner -> patternCanFail scrutineeType inner
     PTc _ inner -> patternCanFail scrutineeType inner
     PParen inner -> patternCanFail scrutineeType inner
     PAs _ inner -> patternCanFail scrutineeType inner
@@ -1583,7 +1578,7 @@ splitMatchType ty matches =
           let hidden = revealed <> fresh
           evidence <- freshEvVar
           let arrow = foldr TcFunTy result hidden
-              location = listToMaybe (mapMaybe annotationSpan (matchAnns first))
+              location = knownSourceSpan (matchSourceSpan first)
               wanted = mkWantedCt (EqPred arrow shownResult) evidence (AppOrigin location) location
               cast = pendingMatchArityCast arrow evidence
           pure (shown <> hidden, result, first {matchArityCast = Just cast} : rest, [wanted])

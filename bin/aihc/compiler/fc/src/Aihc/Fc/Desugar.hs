@@ -65,7 +65,7 @@ import Aihc.Tc.Syntax
     TypeSynDecl (..),
     binderHeadName,
     binderHeadParams,
-    peelDeclAnn,
+    peelDeclSourceSpan,
     tyVarBinderName,
     unqualifiedNameText,
   )
@@ -663,10 +663,10 @@ dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bind
       -- ones and instantiated class defaults, become axioms.
       mapM (convertTypeFamilyEquation env) (tcInstanceAssociatedTypes instanceAnnotation)
     Syn.DeclTc _ inner -> dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings inner
-    Syn.DeclAnn _ inner -> dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings inner
+    Syn.DeclSourceSpan _ inner -> dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings inner
     Syn.DeclError _ inner -> dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings inner
     _ ->
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         Syn.DeclData dataDecl -> do
           info <- lookupDataType DataTyCon package moduleName' (unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))) dataTypes
           (: []) <$> convertDataType env info
@@ -728,7 +728,7 @@ associatedFamilyParamNames familyName classDecl =
   concat
     [ map tyVarBinderName (Syn.typeFamilyDeclParams familyDecl)
     | item <- Syn.classDeclItems classDecl,
-      Syn.ClassItemTypeFamilyDecl familyDecl <- [Syn.peelClassDeclItemAnn item],
+      Syn.ClassItemTypeFamilyDecl familyDecl <- [Syn.peelClassDeclItemSourceSpan item],
       typeFamilyDeclName familyDecl == familyName
     ]
 

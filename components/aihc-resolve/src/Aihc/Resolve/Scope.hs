@@ -112,13 +112,11 @@ import Aihc.Parser.Syntax
     mkUnqualifiedName,
     moduleExports,
     moduleName,
-    peelPatternAnn,
+    peelPatternSourceSpan,
     peelTypeHead,
     recordFieldValue,
-    renderUnqualifiedName,
-    unqualifiedNameText,
   )
-import Aihc.Resolve.Span (peelExportSpecSpan, sourceSpanFromAnns, spanStartNameSpan)
+import Aihc.Resolve.Span (peelExportSpecSpan, knownSourceSpan, spanStartNameSpan)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
@@ -462,7 +460,7 @@ resolveExportList exports (ModuleUnit package extensions modu) =
         ExportAll _ _ name -> nameErrors ResolutionNamespaceType name
         ExportWith _ _ name members -> withMemberErrors name members
         ExportWithAll _ _ name _ members -> withMemberErrors name members
-        ExportAnn _ _ -> []
+        ExportSourceSpan _ _ -> []
       where
         itemSpan = peelExportSpecSpan spec
         -- The members are only checked when the type or class resolves.
@@ -478,27 +476,27 @@ resolveExportList exports (ModuleUnit package extensions modu) =
           | otherwise = [memberError]
           where
             memberName = ieBundledMemberName member
-            memberText = nameText memberName
+            memberText = nameOccurrence memberName
             isTypeMember = ieBundledMemberNamespace member == Just IEBundledNamespaceType
             -- A member with the type keyword is an associated type, or a
             -- constructor of the type at the type level, as GHC accepts.
             typeMembers
               | isTypeMember =
-                  associatedTypeMembers (nameText name) memberScope
-                    <> Map.findWithDefault [] (nameText name) (scopeConstructors memberScope)
-              | otherwise = allTypeMembers (nameText name) memberScope
+                  associatedTypeMembers (nameOccurrence name) memberScope
+                    <> Map.findWithDefault [] (nameOccurrence name) (scopeConstructors memberScope)
+              | otherwise = allTypeMembers (nameOccurrence name) memberScope
             memberError =
               resolveErrorAt
-                (sourceSpanFromAnns (nameAnns memberName) <|> spanStartNameSpan itemSpan memberText)
+                (knownSourceSpan (nameSourceSpan memberName) <|> spanStartNameSpan itemSpan memberText)
                 (IdentifierNamed memberText)
                 (if isTypeMember then ResolutionNamespaceType else ResolutionNamespaceTerm)
-                ("not a constructor, field, or method of " <> T.unpack (nameText name))
+                ("not a constructor, field, or method of " <> T.unpack (nameOccurrence name))
         nameErrors namespace name =
           let resolution =
                 case namespace of
                   ResolutionNamespaceType -> resolveTypeName visibleScope name
                   _ -> resolveTermName visibleScope name
-              rendered = maybe "" (<> ".") (nameQualifier name) <> nameText name
+              rendered = maybe "" (<> ".") (nameQualifier name) <> nameOccurrence name
            in case resolution of
                 Found _ -> []
                 NotFound message -> [resolveErrorAt (spanStartNameSpan itemSpan rendered) (IdentifierNamed rendered) namespace message]
@@ -514,9 +512,9 @@ resolveExportList exports (ModuleUnit package extensions modu) =
       case T.uncons text of
         Just (first, _) -> isUpper first || first == ':'
         Nothing -> False
-    peelExportSpecInner (ExportAnn _ inner) = peelExportSpecInner inner
+    peelExportSpecInner (ExportSourceSpan _ inner) = peelExportSpecInner inner
     peelExportSpecInner other = other
-    completeModules (ExportAnn _ inner) scope = completeModules inner scope
+    completeModules (ExportSourceSpan _ inner) scope = completeModules inner scope
     completeModules (ExportModule _ qualifier) scope =
       List.nub
         [ key
@@ -635,18 +633,18 @@ exportedScopeFor package exports extensions modu =
 
     exportSpecScope spec =
       case spec of
-        ExportAnn _ inner -> exportSpecScope inner
+        ExportSourceSpan _ inner -> exportSpecScope inner
         ExportModule _ exportModuleName
           | exportModuleName == moduleKey modu -> ownScope `unionScope` reexportedQualifier exportModuleName
           | otherwise -> reexportedQualifier exportModuleName
-        ExportVar _ _ name -> selectTerm (nameText name) (exportSource name)
+        ExportVar _ _ name -> selectTerm (nameOccurrence name) (exportSource name)
         ExportAbs _ (Just namespace) name
-          | isTermNamespace namespace -> selectTerm (nameText name) (exportSource name)
-        ExportAbs _ _ name -> selectType (nameText name) (exportSource name)
-        ExportAll _ _ name -> selectTypeWithMembers (nameText name) (bundledMemberScope name) (allTypeMembers (nameText name) (bundledMemberScope name))
-        ExportWith _ _ name members -> selectTypeWithMembers (nameText name) (bundledMemberScope name) (map exportBundledMemberName members)
+          | isTermNamespace namespace -> selectTerm (nameOccurrence name) (exportSource name)
+        ExportAbs _ _ name -> selectType (nameOccurrence name) (exportSource name)
+        ExportAll _ _ name -> selectTypeWithMembers (nameOccurrence name) (bundledMemberScope name) (allTypeMembers (nameOccurrence name) (bundledMemberScope name))
+        ExportWith _ _ name members -> selectTypeWithMembers (nameOccurrence name) (bundledMemberScope name) (map exportBundledMemberName members)
         ExportWithAll _ _ name _ members ->
-          selectTypeWithMembers (nameText name) (bundledMemberScope name) (map exportBundledMemberName members <> allTypeMembers (nameText name) (bundledMemberScope name))
+          selectTypeWithMembers (nameOccurrence name) (bundledMemberScope name) (map exportBundledMemberName members <> allTypeMembers (nameOccurrence name) (bundledMemberScope name))
 
     -- @module X@ re-exports every name that the module has in scope both
     -- unqualified and qualified by @X@, where both spellings name the same
@@ -733,25 +731,25 @@ exportedScopeFor package exports extensions modu =
         -- the field of @Scope@. The union of all imports has only one
         -- @path@, thus it comes last.
         importedTypeFirst scope
-          | Map.notMember (nameText name) (scopeTypes ownScope),
-            Just resolvedType <- Map.lookup (nameText name) (scopeTypes imported) =
+          | Map.notMember (nameOccurrence name) (scopeTypes ownScope),
+            Just resolvedType <- Map.lookup (nameOccurrence name) (scopeTypes imported) =
               let typeImports =
                     [ importScope
                     | importScope <- Map.elems (scopeQualifiedModules imported),
-                      Map.lookup (nameText name) (scopeTypes importScope) == Just resolvedType
+                      Map.lookup (nameOccurrence name) (scopeTypes importScope) == Just resolvedType
                     ]
                   source = List.foldl' unionScope emptyScope typeImports `unionScope` imported
-               in emptyScope {scopeTerms = Map.restrictKeys (scopeTerms source) (Set.fromList (allTypeMembers (nameText name) source))}
+               in emptyScope {scopeTerms = Map.restrictKeys (scopeTerms source) (Set.fromList (allTypeMembers (nameOccurrence name) source))}
                     `unionScope` scope
           | otherwise = scope
 
     qualifiedMemberScopes name =
-      case Map.lookup (nameText name) (scopeTypes (exportSource name)) of
+      case Map.lookup (nameOccurrence name) (scopeTypes (exportSource name)) of
         Nothing -> []
         Just resolvedType ->
           [ qualifiedScope
           | qualifiedScope <- Map.elems (scopeQualifiedModules availableScope),
-            Map.lookup (nameText name) (scopeTypes qualifiedScope) == Just resolvedType
+            Map.lookup (nameOccurrence name) (scopeTypes qualifiedScope) == Just resolvedType
           ]
 
     -- An import can put the members of a type in scope without the type.
@@ -761,15 +759,15 @@ exportedScopeFor package exports extensions modu =
     -- thus the full exports of the module give the members of the type.
     -- A member counts only if the import gives the same entity.
     hiddenTypeMemberScopes name =
-      case Map.lookup (nameText name) (scopeTypes (exportSource name)) of
+      case Map.lookup (nameOccurrence name) (scopeTypes (exportSource name)) of
         Nothing -> []
         Just resolvedType ->
-          [ hiddenTypeMembers (nameText name) full filtered
+          [ hiddenTypeMembers (nameOccurrence name) full filtered
           | importDecl <- moduleImports modu,
             let full = lookupImport package exports importDecl,
-            Map.lookup (nameText name) (scopeTypes full) == Just resolvedType,
+            Map.lookup (nameOccurrence name) (scopeTypes full) == Just resolvedType,
             let filtered = filterImportSpec (importDeclSpec importDecl) full,
-            Map.notMember (nameText name) (scopeTypes filtered)
+            Map.notMember (nameOccurrence name) (scopeTypes filtered)
           ]
 
 -- | The part of a qualified scope that a @module X@ export item names: the
@@ -919,7 +917,7 @@ isTermNamespace namespace =
     IEEntityNamespaceData -> True
 
 exportBundledMemberName :: IEBundledMember -> Text
-exportBundledMemberName = nameText . ieBundledMemberName
+exportBundledMemberName = nameOccurrence . ieBundledMemberName
 
 -- | The top-level scope of one module. The first argument is the scope of
 -- the imports of the module. It gives the record fields of each imported
@@ -956,7 +954,7 @@ topLevelScope imported package extensions modu
     selectorLabels decl
       | FieldSelectors `elem` extensions = []
       | otherwise = concatMap snd (declRecordFieldOwners decl)
-    qualify namespace name = EntityGlobal (GlobalName (unqualifiedNameText name) (packageId package) moduleKeyText namespace)
+    qualify namespace name = EntityGlobal (GlobalName (unqualifiedNameOccurrence name) (packageId package) moduleKeyText namespace)
     -- A pattern binding can come before the data declaration that gives it
     -- the record fields, so collect all fields of the module first.
     visibleFields =
@@ -969,8 +967,8 @@ topLevelScope imported package extensions modu
         }
     addDecl scope decl =
       let declared = declExportedNames visibleFields decl
-          scope' = List.foldl' (\acc name -> insertTerm (renderUnqualifiedName name) (qualify ResolutionNamespaceTerm name) acc) scope [name | name <- declaredTerms declared, renderUnqualifiedName name `notElem` selectorLabels decl]
-          scope'' = List.foldl' (\acc name -> insertType (renderUnqualifiedName name) (qualify ResolutionNamespaceType name) acc) scope' (declaredTypes declared)
+          scope' = List.foldl' (\acc name -> insertTerm (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceTerm name) acc) scope [name | name <- declaredTerms declared, unqualifiedNameOccurrence name `notElem` selectorLabels decl]
+          scope'' = List.foldl' (\acc name -> insertType (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceType name) acc) scope' (declaredTypes declared)
           -- Each data instance of a data family adds constructors to the
           -- entry of the family, so keep the constructors of all instances.
           scope''' = scope'' {scopeConstructors = Map.unionWith (<>) (scopeConstructors scope'') (declaredConstructors declared)}
@@ -999,7 +997,7 @@ data DeclExports = DeclExports
 declExportedNames :: Scope -> Decl -> DeclExports
 declExportedNames fieldScope decl =
   case decl of
-    DeclAnn _ inner -> declExportedNames fieldScope inner
+    DeclSourceSpan _ inner -> declExportedNames fieldScope inner
     DeclValue valueDecl ->
       case valueDecl of
         FunctionBind name _ -> noDeclExports {declaredTerms = [name]}
@@ -1014,7 +1012,7 @@ declExportedNames fieldScope decl =
       | mNamespace /= Just IEEntityNamespaceType ->
           noDeclExports
             { declaredFixities =
-                Map.fromList [(renderUnqualifiedName op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
+                Map.fromList [(unqualifiedNameOccurrence op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
             }
       | otherwise -> noDeclExports
     DeclClass classDecl ->
@@ -1024,8 +1022,8 @@ declExportedNames fieldScope decl =
        in noDeclExports
             { declaredTerms = methodNames,
               declaredTypes = className : associatedNames,
-              declaredMethods = Map.singleton (renderUnqualifiedName className) (map renderUnqualifiedName methodNames),
-              declaredAssociatedTypes = Map.singleton (renderUnqualifiedName className) (map renderUnqualifiedName associatedNames),
+              declaredMethods = Map.singleton (unqualifiedNameOccurrence className) (map unqualifiedNameOccurrence methodNames),
+              declaredAssociatedTypes = Map.singleton (unqualifiedNameOccurrence className) (map unqualifiedNameOccurrence associatedNames),
               declaredFixities = classDeclFixities (classDeclItems classDecl)
             }
     DeclTypeData dataDecl ->
@@ -1088,7 +1086,7 @@ unionDeclExports left right =
 instanceItemDataFamilyExports :: InstanceDeclItem -> Maybe DeclExports
 instanceItemDataFamilyExports item =
   case item of
-    InstanceItemAnn _ inner -> instanceItemDataFamilyExports inner
+    InstanceItemSourceSpan _ inner -> instanceItemDataFamilyExports inner
     InstanceItemDataFamilyInst familyInst -> Just (dataFamilyInstExports familyInst)
     _ -> Nothing
 
@@ -1102,7 +1100,7 @@ patSynFieldNames patSyn =
 patSynRecordFieldMap :: UnqualifiedName -> [UnqualifiedName] -> Map.Map Text [Text]
 patSynRecordFieldMap name fields
   | null fields = Map.empty
-  | otherwise = Map.singleton (renderUnqualifiedName name) (map renderUnqualifiedName fields)
+  | otherwise = Map.singleton (unqualifiedNameOccurrence name) (map unqualifiedNameOccurrence fields)
 
 dataFamilyInstExports :: DataFamilyInst -> DeclExports
 dataFamilyInstExports familyInst =
@@ -1118,8 +1116,8 @@ dataFamilyInstExports familyInst =
 typeFamilyHeadName :: Type -> Maybe UnqualifiedName
 typeFamilyHeadName ty =
   case peelTypeHead ty of
-    TCon name _ -> Just (mkUnqualifiedName (nameType name) (nameText name))
-    TInfix _ name _ _ -> Just (mkUnqualifiedName (nameType name) (nameText name))
+    TCon name _ -> Just (mkUnqualifiedName (nameType name) (nameOccurrence name))
+    TInfix _ name _ _ -> Just (mkUnqualifiedName (nameType name) (nameOccurrence name))
     TApp function _ -> typeFamilyHeadName function
     TTypeApp function _ -> typeFamilyHeadName function
     _ -> Nothing
@@ -1136,19 +1134,19 @@ dataDeclExports headBinder constructors =
 
 constructorMap :: UnqualifiedName -> [UnqualifiedName] -> Map.Map Text [Text]
 constructorMap typeName constructors =
-  Map.singleton (renderUnqualifiedName typeName) (map renderUnqualifiedName constructors)
+  Map.singleton (unqualifiedNameOccurrence typeName) (map unqualifiedNameOccurrence constructors)
 
 recordFieldMap :: [DataConDecl] -> Map.Map Text [Text]
 recordFieldMap constructors =
   Map.fromList
-    [ (renderUnqualifiedName conName, concatMap (map renderUnqualifiedName . fieldNames) fields)
+    [ (unqualifiedNameOccurrence conName, concatMap (map unqualifiedNameOccurrence . fieldNames) fields)
     | (conName, fields) <- concatMap dataConDeclRecordFields constructors
     ]
 
 classDeclMethodNames :: [ClassDeclItem] -> [UnqualifiedName]
 classDeclMethodNames = concatMap go
   where
-    go (ClassItemAnn _ inner) = go inner
+    go (ClassItemSourceSpan _ inner) = go inner
     go (ClassItemTypeSig names _) = names
     go (ClassItemDefaultSig name _) = [name]
     go _ = []
@@ -1157,17 +1155,17 @@ classDeclMethodNames = concatMap go
 classDeclFixities :: [ClassDeclItem] -> Map.Map Text OperatorFixity
 classDeclFixities = Map.fromList . concatMap go
   where
-    go (ClassItemAnn _ inner) = go inner
+    go (ClassItemSourceSpan _ inner) = go inner
     go (ClassItemFixity assoc mNamespace mPrec ops)
       | mNamespace /= Just IEEntityNamespaceType =
-          [(renderUnqualifiedName op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
+          [(unqualifiedNameOccurrence op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
     go _ = []
 
 -- | The associated type and data families that a class declares.
 classDeclAssociatedTypeNames :: [ClassDeclItem] -> [UnqualifiedName]
 classDeclAssociatedTypeNames = concatMap go
   where
-    go (ClassItemAnn _ inner) = go inner
+    go (ClassItemSourceSpan _ inner) = go inner
     go (ClassItemTypeFamilyDecl familyDecl) = maybeToList (typeFamilyHeadName (typeFamilyDeclHead familyDecl))
     go (ClassItemDataFamilyDecl familyDecl) = [binderHeadName (dataFamilyDeclHead familyDecl)]
     go _ = []
@@ -1230,7 +1228,7 @@ duplicateFieldSelectors decls =
 declarationFirstConstructor :: [DataConDecl] -> Maybe Text
 declarationFirstConstructor constructors =
   case concatMap dataConDeclConstructors constructors of
-    first : _ -> Just (renderUnqualifiedName first)
+    first : _ -> Just (unqualifiedNameOccurrence first)
     [] -> Nothing
 
 -- | The first constructor and the field labels of each declaration that
@@ -1238,7 +1236,7 @@ declarationFirstConstructor constructors =
 declRecordFieldOwners :: Decl -> [(Text, [Text])]
 declRecordFieldOwners decl =
   case decl of
-    DeclAnn _ inner -> declRecordFieldOwners inner
+    DeclSourceSpan _ inner -> declRecordFieldOwners inner
     DeclData dataDecl -> owner (dataDeclConstructors dataDecl)
     DeclNewtype newtypeDecl -> owner (maybeToList (newtypeDeclConstructor newtypeDecl))
     DeclDataFamilyInst familyInst -> owner (dataFamilyInstConstructors familyInst)
@@ -1247,7 +1245,7 @@ declRecordFieldOwners decl =
   where
     instanceItemOwners item =
       case item of
-        InstanceItemAnn _ inner -> instanceItemOwners inner
+        InstanceItemSourceSpan _ inner -> instanceItemOwners inner
         InstanceItemDataFamilyInst familyInst -> owner (dataFamilyInstConstructors familyInst)
         _ -> []
     owner constructors =
@@ -1255,7 +1253,7 @@ declRecordFieldOwners decl =
         (Just first, labels@(_ : _)) -> [(first, labels)]
         _ -> []
     labelsOf constructors =
-      List.nub (map renderUnqualifiedName (concatMap (concatMap fieldNames . snd) (concatMap dataConDeclRecordFields constructors)))
+      List.nub (map unqualifiedNameOccurrence (concatMap (concatMap fieldNames . snd) (concatMap dataConDeclRecordFields constructors)))
 
 -- | The constructors that one declaration names. Built-in syntax such as
 -- @(,)@, @(# | #)@ and @[]@ binds no name: a use of it resolves to
@@ -1264,7 +1262,7 @@ declRecordFieldOwners decl =
 dataConDeclConstructors :: DataConDecl -> [UnqualifiedName]
 dataConDeclConstructors dataConDecl =
   case dataConDecl of
-    DataConAnn _ inner -> dataConDeclConstructors inner
+    DataConSourceSpan _ inner -> dataConDeclConstructors inner
     PrefixCon _ _ name _ -> [name]
     InfixCon _ _ _ name _ -> [name]
     RecordCon _ _ name _ -> [name]
@@ -1277,7 +1275,7 @@ dataConDeclRecordFields :: DataConDecl -> [(UnqualifiedName, [FieldDecl])]
 dataConDeclRecordFields dataConDecl =
   let go d =
         case d of
-          DataConAnn _ inner -> go inner
+          DataConSourceSpan _ inner -> go inner
           RecordCon _ _ name fields -> [(name, fields)]
           GadtCon _ _ names (GadtRecordBody fields _) -> [(name, fields) | name <- names]
           _ -> []
@@ -1507,8 +1505,8 @@ filterImportSpec maybeSpec scope =
   where
     bareHiddenConstructor item =
       case item of
-        ImportAnn _ sub -> bareHiddenConstructor sub
-        ImportItemAbs Nothing itemName -> [renderUnqualifiedName itemName]
+        ImportSourceSpan _ sub -> bareHiddenConstructor sub
+        ImportItemAbs Nothing itemName -> [unqualifiedNameOccurrence itemName]
         _ -> []
 
 -- | The type names that an import list admits. A bundled member of a class
@@ -1520,7 +1518,7 @@ allowedTypeNames scope = concatMap allowedTypeNamesForItem
       case importItemTypeName item of
         Nothing -> []
         Just itemName ->
-          let parentName = renderUnqualifiedName itemName
+          let parentName = unqualifiedNameOccurrence itemName
               associated = associatedTypeMembers parentName scope
            in parentName : filter (`elem` associated) (bundledImportMembers scope item)
 
@@ -1530,16 +1528,16 @@ allowedTermNames scope = concatMap (allowedTermNamesForItem scope)
 allowedTermNamesForItem :: Scope -> ImportItem -> [Text]
 allowedTermNamesForItem scope item =
   case item of
-    ImportAnn _ sub -> allowedTermNamesForItem scope sub
-    ImportItemVar _ itemName -> [renderUnqualifiedName itemName]
+    ImportSourceSpan _ sub -> allowedTermNamesForItem scope sub
+    ImportItemVar _ itemName -> [unqualifiedNameOccurrence itemName]
     ImportItemAbs (Just namespace) itemName
-      | isTermNamespace namespace -> [renderUnqualifiedName itemName]
+      | isTermNamespace namespace -> [unqualifiedNameOccurrence itemName]
     ImportItemAbs {} -> []
     _ ->
       case importItemTypeName item of
         Nothing -> []
         Just itemName ->
-          let associated = associatedTypeMembers (renderUnqualifiedName itemName) scope
+          let associated = associatedTypeMembers (unqualifiedNameOccurrence itemName) scope
            in filter (`notElem` associated) (bundledImportMembers scope item)
 
 -- | The bundled members that an import item names, with @(..)@ expanded
@@ -1548,22 +1546,22 @@ allowedTermNamesForItem scope item =
 bundledImportMembers :: Scope -> ImportItem -> [Text]
 bundledImportMembers scope item =
   case item of
-    ImportAnn _ sub -> bundledImportMembers scope sub
+    ImportSourceSpan _ sub -> bundledImportMembers scope sub
     ImportItemAll _ itemName -> allBundledMembers itemName
     ImportItemWith _ _ members -> map bundledMemberName members
     ImportItemAllWith _ itemName _ members -> map bundledMemberName members <> allBundledMembers itemName
     _ -> []
   where
-    bundledMemberName = nameText . ieBundledMemberName
+    bundledMemberName = nameOccurrence . ieBundledMemberName
     allBundledMembers itemName =
-      let parentName = renderUnqualifiedName itemName
+      let parentName = unqualifiedNameOccurrence itemName
           members = allTypeMembers parentName scope
        in if null members then [parentName] else members
 
 importItemTypeName :: ImportItem -> Maybe UnqualifiedName
 importItemTypeName item =
   case item of
-    ImportAnn _ sub -> importItemTypeName sub
+    ImportSourceSpan _ sub -> importItemTypeName sub
     ImportItemVar {} -> Nothing
     ImportItemAbs (Just namespace) _
       | isTermNamespace namespace -> Nothing
@@ -1578,7 +1576,7 @@ resolveTermName scope name =
     Just qualifier ->
       resolveQualifiedName scope lookupTerm qualifier name
     Nothing ->
-      lookupTerm (nameText name) scope
+      lookupTerm (nameOccurrence name) scope
 
 resolveTypeName :: Scope -> Name -> Resolution
 resolveTypeName scope name =
@@ -1586,13 +1584,13 @@ resolveTypeName scope name =
     Just qualifier ->
       resolveQualifiedName scope lookupType qualifier name
     Nothing ->
-      lookupType (nameText name) scope
+      lookupType (nameOccurrence name) scope
 
 resolveQualifiedName :: Scope -> (Text -> Scope -> Resolution) -> Text -> Name -> Resolution
 resolveQualifiedName scope lookupName qualifier name =
   case Map.lookup qualifier (scopeQualifiedModules scope) of
     Nothing -> NotFound ("unknown qualified import: " <> T.unpack qualifier)
-    Just qualifiedScope -> lookupName (nameText name) qualifiedScope
+    Just qualifiedScope -> lookupName (nameOccurrence name) qualifiedScope
 
 moduleKey :: Module -> Text
 moduleKey modu = fromMaybe (T.pack "Main") (moduleName modu)
@@ -1822,9 +1820,9 @@ resolveFixityName scope name =
     Just qualifier ->
       case Map.lookup qualifier (scopeQualifiedModules scope) of
         Nothing -> defaultOperatorFixity
-        Just qualifiedScope -> lookupFixity (nameText name) qualifiedScope
+        Just qualifiedScope -> lookupFixity (nameOccurrence name) qualifiedScope
     Nothing ->
-      lookupFixity (nameText name) scope
+      lookupFixity (nameOccurrence name) scope
 
 -- | The term variables that a pattern binds.
 --
@@ -1838,7 +1836,7 @@ resolveFixityName scope name =
 -- pattern does not list, and only the constructor gives those field names.
 collectPatVarBinders :: Scope -> Maybe SourceSpan -> Pattern -> [(Maybe SourceSpan, UnqualifiedName)]
 collectPatVarBinders fieldScope ambient pat =
-  case peelPatternAnn pat of
+  case peelPatternSourceSpan pat of
     PVar name -> [binderAt name]
     PNPlusK name _ -> [binderAt name]
     PAs alias inner -> binderAt alias : go inner
@@ -1856,9 +1854,9 @@ collectPatVarBinders fieldScope ambient pat =
     PInfix left _ right -> go left <> go right
     PCon _ _ pats -> concatMap go pats
     PBuiltinCon _ _ pats -> concatMap go pats
-    -- 'peelPatternAnn' removes each annotation, but the match must name
+    -- 'peelPatternSourceSpan' removes each annotation, but the match must name
     -- this form to stay exhaustive.
-    PAnn _ inner -> go inner
+    PSourceSpan _ inner -> go inner
     -- These forms bind no term variable.
     PTypeBinder _ -> []
     PTypeSyntax _ _ -> []
@@ -1869,7 +1867,7 @@ collectPatVarBinders fieldScope ambient pat =
     PSplice _ -> []
   where
     go = collectPatVarBinders fieldScope ambient
-    binderAt name = (spanStartNameSpan ambient (renderUnqualifiedName name), name)
+    binderAt name = (spanStartNameSpan ambient (unqualifiedNameOccurrence name), name)
 
 -- | The fields that a record wildcard @..@ stands for: each field of the
 -- constructor that the pattern or the construction does not list.
@@ -1880,9 +1878,9 @@ collectPatVarBinders fieldScope ambient pat =
 recordWildcardFieldNames :: Scope -> Name -> [RecordField a] -> Bool -> [Text]
 recordWildcardFieldNames scope conName fields wildcard
   | not wildcard = []
-  | otherwise = filter (`notElem` explicitFields) (Map.findWithDefault [] (nameText conName) recordFields)
+  | otherwise = filter (`notElem` explicitFields) (Map.findWithDefault [] (nameOccurrence conName) recordFields)
   where
-    explicitFields = map (nameText . recordFieldName) fields
+    explicitFields = map (nameOccurrence . recordFieldName) fields
     recordFields =
       case nameQualifier conName of
         Nothing -> scopeRecordFields scope

@@ -1000,7 +1000,7 @@ moduleDerivingPlans = concatMap declDerivingPlans . moduleDecls
 declDerivingPlans :: Decl -> [TcDerivingPlan]
 declDerivingPlans decl =
   case decl of
-    DeclAnn _ inner -> declDerivingPlans inner
+    DeclSourceSpan _ inner -> declDerivingPlans inner
     DeclTc _ inner -> declDerivingPlans inner
     DeclError _ inner -> declDerivingPlans inner
     DeclData dataDecl -> concatMap derivingPlans (dataDeclDeriving dataDecl)
@@ -1015,7 +1015,7 @@ replaceModulePlans plans modu =
   where
     replaceDecl decl =
       case decl of
-        DeclAnn annotation inner -> DeclAnn annotation (replaceDecl inner)
+        DeclSourceSpan annotation inner -> DeclSourceSpan annotation (replaceDecl inner)
         DeclTc info inner -> DeclTc info (replaceDecl inner)
         DeclError err inner -> DeclError err (replaceDecl inner)
         DeclData dataDecl -> DeclData dataDecl {dataDeclDeriving = map replaceClause (dataDeclDeriving dataDecl)}

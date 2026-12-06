@@ -33,7 +33,7 @@ import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Syntax
-  ( Annotation,
+  ( noSourceSpan, SourceSpan,
     ArithSeq (..),
     CaseAlt (..),
     CompStmt (..),
@@ -66,11 +66,10 @@ import Aihc.Tc.Syntax
     annotateFunCast,
     annotateRhsCast,
     annotateSigCast,
-    annotationSpan,
+    knownSourceSpan,
     arithSeqMethod,
     mapArithSeqMethod,
-    mkSpanAnnotation,
-    peelExprAnn,
+    peelExprSourceSpan,
     qualifyName,
     setCompStmtTc,
   )
@@ -177,7 +176,7 @@ inferExprAt ambient expr = case expr of
   ECase _ scrutinee alts ->
     inferCase (exprSpan expr <|> ambient) scrutinee alts
   ERecordCon name fields wildcard ->
-    inferRecordCon (sourceSpanFromAnns (nameAnns name) <|> ambient) name fields wildcard
+    inferRecordCon (knownSourceSpan (nameSourceSpan name) <|> ambient) name fields wildcard
   ERecordUpd record fields ->
     inferRecordUpdate (exprSpan expr <|> ambient) record fields
   ELetDecls decls body -> do
@@ -199,9 +198,9 @@ inferExprAt ambient expr = case expr of
   EStatic _ method inner -> do
     (inner', innerTy, cs) <- inferExpr inner
     pure (EStatic Nothing method inner', innerTy, cs)
-  EAnn ann inner -> do
-    (inner', ty, cts) <- inferExprAt (annotationSpan ann <|> ambient) inner
-    pure (EAnn ann inner', ty, cts)
+  ESourceSpan ann inner -> do
+    (inner', ty, cts) <- inferExprAt (knownSourceSpan ann <|> ambient) inner
+    pure (ESourceSpan ann inner', ty, cts)
   ETc ann inner -> do
     (inner', ty, cts) <- inferExprAt ambient inner
     pure (ETc ann inner', ty, cts)
@@ -275,7 +274,7 @@ inferTemplateHaskellQuote sp expr =
 -- nested quote are at a different level.
 untypedQuoteSplices :: Expr -> [Expr]
 untypedQuoteSplices expr =
-  case peelExprAnn expr of
+  case peelExprSourceSpan expr of
     ETHExpQuote _ body -> quoteBodySplices body
     ETHDeclQuote _ decls -> concatMap quoteBodySplices decls
     ETHTypeQuote _ ty -> quoteBodySplices ty
@@ -321,7 +320,7 @@ inferVar ambient nameSyntax = do
   let annotated = EVar nameSyntax {nameTc = fromTcAnnotation <$> mPending}
       expr =
         case mPending of
-          Just _ -> atSpan (sourceSpanFromAnns (nameAnns nameSyntax)) annotated
+          Just _ -> atSpan (knownSourceSpan (nameSourceSpan nameSyntax)) annotated
           Nothing -> annotated
   pure (expr, ty, cts)
 
@@ -348,7 +347,7 @@ inferOperator ambient nameSyntax = do
 
 inferNameOccurrence :: Maybe SourceSpan -> Name -> TcM (Maybe TcAnnotation, TcType, [Ct])
 inferNameOccurrence ambient nameSyntax = do
-  let sp = sourceSpanFromAnns (nameAnns nameSyntax) <|> ambient
+  let sp = knownSourceSpan (nameSourceSpan nameSyntax) <|> ambient
       name = nameToText nameSyntax
   target <- resolvedTermTarget nameSyntax
   mBinder <- lookupResolvedTerm name target
@@ -577,7 +576,7 @@ setLiteralTc annotation expr =
 -- | Give an expression its source span, if it has one.
 atSpan :: Maybe SourceSpan -> Expr -> Expr
 atSpan Nothing = id
-atSpan (Just sp) = EAnn (mkSpanAnnotation sp)
+atSpan (Just sp) = ESourceSpan sp
 
 -- | Wrap an expression with its instantiation, at a source span.
 instantiateExprAt :: Maybe SourceSpan -> TcAnnotation -> Expr -> Expr
@@ -633,7 +632,7 @@ annotateLambdaPattern bindings argTy pat =
         else PTc (PatternType (fromTcAnnotation (pendingAnnotation argTy [] [] []))) annotated
 
 lambdaPatternCarriesBinderType :: Pattern -> Bool
-lambdaPatternCarriesBinderType (PAnn _ inner) = lambdaPatternCarriesBinderType inner
+lambdaPatternCarriesBinderType (PSourceSpan _ inner) = lambdaPatternCarriesBinderType inner
 lambdaPatternCarriesBinderType (PTc _ inner) = lambdaPatternCarriesBinderType inner
 lambdaPatternCarriesBinderType PVar {} = True
 lambdaPatternCarriesBinderType (PParen inner) = lambdaPatternCarriesBinderType inner
@@ -663,9 +662,9 @@ lambdaCaseWith sp argTy resTy alts = do
 -- | Pass the expected result into case branches before equality refinement.
 checkExpr :: TcType -> Expr -> TcM (Expr, TcType, [Ct])
 checkExpr expected expression = case expression of
-  EAnn annotation inner | checksExpectedResult inner -> do
+  ESourceSpan annotation inner | checksExpectedResult inner -> do
     (inner', ty, constraints) <- checkExpr expected inner
-    pure (EAnn annotation inner', ty, constraints)
+    pure (ESourceSpan annotation inner', ty, constraints)
   ETc annotation inner | checksExpectedResult inner -> do
     (inner', ty, constraints) <- checkExpr expected inner
     pure (ETc annotation inner', ty, constraints)
@@ -712,9 +711,9 @@ checkExpr expected expression = case expression of
     -- The annotations keep their source spans for the spine, as
     -- 'inferExprAt' keeps them.
     checkApplicationAt ambient expr = case expr of
-      EAnn annotation inner -> do
-        (inner', ty, constraints) <- checkApplicationAt (annotationSpan annotation <|> ambient) inner
-        pure (EAnn annotation inner', ty, constraints)
+      ESourceSpan annotation inner -> do
+        (inner', ty, constraints) <- checkApplicationAt (knownSourceSpan annotation <|> ambient) inner
+        pure (ESourceSpan annotation inner', ty, constraints)
       ETc annotation inner -> do
         (inner', ty, constraints) <- checkApplicationAt ambient inner
         pure (ETc annotation inner', ty, constraints)
@@ -726,7 +725,7 @@ checkExpr expected expression = case expression of
         pure (EPragma pragma inner', ty, constraints)
       _ -> checkApplicationSpine expected ambient expr
     isAnnotatedApplication expr = case expr of
-      EAnn _ inner -> isAnnotatedApplication inner
+      ESourceSpan _ inner -> isAnnotatedApplication inner
       ETc _ inner -> isAnnotatedApplication inner
       EParen inner -> isAnnotatedApplication inner
       EPragma _ inner -> isAnnotatedApplication inner
@@ -834,7 +833,7 @@ checkRhs expected rhs = case rhs of
 -- Keep this list of constructors the same as the list in 'checkExpr'.
 checksExpectedResult :: Expr -> Bool
 checksExpectedResult expression = case expression of
-  EAnn _ inner -> checksExpectedResult inner
+  ESourceSpan _ inner -> checksExpectedResult inner
   ETc _ inner -> checksExpectedResult inner
   EParen inner -> checksExpectedResult inner
   EPragma _ inner -> checksExpectedResult inner
@@ -997,7 +996,7 @@ inferRecordUpdate sp record fields = do
               value : _ -> value
               [] -> EVar (qualifyName Nothing binder)
           body = foldl EApp (EVar conSyntax) (zipWith argument labels binders)
-      pure (CaseAlt [] (PCon conSyntax [] (map PVar binders)) (UnguardedRhs [] [] body Nothing))
+      pure (CaseAlt noSourceSpan (PCon conSyntax [] (map PVar binders)) (UnguardedRhs noSourceSpan [] body Nothing))
 
 -- | Whether a record label is a variable identifier, and not an operator.
 isVariableLabel :: Text -> Bool
@@ -1030,7 +1029,7 @@ inferCaseAlts sp scrutTy resTy alternatives = do
   pure (map fst results, concatMap snd results)
   where
     inferAlt (CaseAlt altAnns pat rhs) = do
-      let altSp = sourceSpanFromAnns altAnns
+      let altSp = knownSourceSpan altAnns
           branchSp = (<|>) altSp sp
       patCheck <- checkPattern branchSp pat scrutTy
       (rhs', rhsTy, rhsCts) <- withPatternScope patCheck (checkRhs resTy rhs)
@@ -1069,9 +1068,6 @@ inferLambdaCaseAlt sp argTys resTy alt = do
   remainingCts <- solvePatternBranch sp patCheck resTy (rhsCts <> [rhsCt])
   pure (alt {lambdaCaseAltPats = pats', lambdaCaseAltRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
 
-sourceSpanFromAnns :: [Annotation] -> Maybe SourceSpan
-sourceSpanFromAnns anns =
-  listToMaybe (mapMaybe annotationSpan anns)
 
 -- | An application spine is a head and the frames applied to it, from the
 -- head outwards. A source span, a parenthesis, or a pragma between the
@@ -1085,7 +1081,7 @@ data SpineFrame
   | SpineTypeArg (Maybe SourceSpan) Type
   | SpineParen
   | SpinePragma Pragma
-  | SpineAnn Annotation
+  | SpineAnn SourceSpan
 
 data SpineHead
   = SpineHeadExpr Expr
@@ -1097,8 +1093,8 @@ collectSpine = go []
   where
     go frames sp expr =
       case expr of
-        EAnn ann inner
-          | Just nodeSpan <- annotationSpan ann ->
+        ESourceSpan ann inner
+          | Just nodeSpan <- knownSourceSpan ann ->
               go (SpineAnn ann : frames) (Just nodeSpan) inner
         EApp fun arg -> go (SpineValueArg sp arg : frames) sp fun
         ETypeApp fun tyArg -> go (SpineTypeArg sp tyArg : frames) sp fun
@@ -1126,8 +1122,8 @@ isGuardedArgument expr =
     ESectionR {} -> True
     EParen inner -> isGuardedArgument inner
     EPragma _ inner -> isGuardedArgument inner
-    EAnn ann inner
-      | Just _ <- annotationSpan ann -> isGuardedArgument inner
+    ESourceSpan ann inner
+      | Just _ <- knownSourceSpan ann -> isGuardedArgument inner
     _ -> False
 
 -- | A value argument after the quick look, before it is checked.
@@ -1158,7 +1154,7 @@ data SpineStep
   | StepTypeArg Type [Ct]
   | StepParen
   | StepPragma Pragma
-  | StepAnn Annotation
+  | StepAnn SourceSpan
 
 -- | Infer an application spine.
 --
@@ -1282,7 +1278,7 @@ containsCheckedArgument expression
       EApp function argument -> containsCheckedArgument function || containsCheckedArgument argument
       EParen inner -> containsCheckedArgument inner
       EPragma _ inner -> containsCheckedArgument inner
-      EAnn _ inner -> containsCheckedArgument inner
+      ESourceSpan _ inner -> containsCheckedArgument inner
       ETc _ inner -> containsCheckedArgument inner
       _ -> False
 
@@ -1333,7 +1329,7 @@ isConstructorArgument expr =
     ESectionR {} -> True
     EParen inner -> isConstructorArgument inner
     EPragma _ inner -> isConstructorArgument inner
-    EAnn _ inner -> isConstructorArgument inner
+    ESourceSpan _ inner -> isConstructorArgument inner
     ETc _ inner -> isConstructorArgument inner
     _ -> False
 
@@ -1354,7 +1350,7 @@ isSectionArgument expr =
     ESectionR {} -> True
     EParen inner -> isSectionArgument inner
     EPragma _ inner -> isSectionArgument inner
-    EAnn _ inner -> isSectionArgument inner
+    ESourceSpan _ inner -> isSectionArgument inner
     ETc _ inner -> isSectionArgument inner
     _ -> False
 
@@ -1621,7 +1617,7 @@ checkSpineSteps = go Nothing
     go _ fun [] = pure (fun, [])
     go operand fun (step : steps) =
       case step of
-        StepAnn ann -> go operand (EAnn ann fun) steps
+        StepAnn ann -> go operand (ESourceSpan ann fun) steps
         StepParen -> go operand (EParen fun) steps
         StepPragma pragma -> go operand (EPragma pragma fun) steps
         StepTypeArg tyArg cts -> do
@@ -1632,7 +1628,7 @@ checkSpineSteps = go Nothing
               -- instantiation of the right operand's function then gets
               -- the span of the operator.
               sp = argPlanSpan plan
-              operatorSpan = operand >>= sourceSpanFromAnns . nameAnns . fst
+              operatorSpan = operand >>= knownSourceSpan . nameSourceSpan . fst
               instantiationSpan = sp <|> (if argPlanIsInfixRhs plan then operatorSpan else Nothing)
               -- A prefix application reads the instantiation of a
               -- variable from an expression annotation, not from the name.
@@ -1686,11 +1682,11 @@ prefixOperatorHead :: Expr -> Expr
 prefixOperatorHead expr =
   case expr of
     EApp fun arg -> EApp (prefixOperatorHead fun) arg
-    EAnn ann inner -> EAnn ann (prefixOperatorHead inner)
+    ESourceSpan ann inner -> ESourceSpan ann (prefixOperatorHead inner)
     ETc ann inner -> ETc ann (prefixOperatorHead inner)
     EVar name ->
       case nameTc name of
-        Just _ -> atSpan (sourceSpanFromAnns (nameAnns name)) expr
+        Just _ -> atSpan (knownSourceSpan (nameSourceSpan name)) expr
         Nothing -> expr
     _ -> expr
 
@@ -1937,7 +1933,7 @@ visibleTypeArgs expr =
     Nothing -> pure (pendingTypeArgs expr)
   where
     occurrenceName current = case current of
-      EAnn _ inner -> occurrenceName inner
+      ESourceSpan _ inner -> occurrenceName inner
       ETc (ExprCast _) inner -> occurrenceName inner
       EVar name -> (name,) <$> nameTc name
       EParen inner -> occurrenceName inner
@@ -1971,7 +1967,7 @@ constructorVisibleTyVars target constructorType = do
 pendingTypeArgs :: Expr -> [TcType]
 pendingTypeArgs expr =
   case expr of
-    EAnn _ inner -> pendingTypeArgs inner
+    ESourceSpan _ inner -> pendingTypeArgs inner
     ETc info inner ->
       case info of
         ExprInst pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending)
@@ -2198,7 +2194,7 @@ inferGetFieldProjection sp method resolution fields = do
 -- record. The result is the type of the field.
 inferFieldSelection :: Maybe SourceSpan -> Resolved -> TcType -> Name -> TcM (Name, TcType, [Ct])
 inferFieldSelection ambient resolution recordTy field = do
-  let sp = sourceSpanFromAnns (nameAnns field) <|> ambient
+  let sp = knownSourceSpan (nameSourceSpan field) <|> ambient
   (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "getField" resolution (nameText field)
   resultTy <- freshMetaTv
   evidence <- freshEvVar
@@ -2421,9 +2417,9 @@ inferArithSeq sp arithSeq = do
 inferArithSeqNode :: Maybe SourceSpan -> ArithSeq -> TcM (ArithSeq, TcType, [Ct])
 inferArithSeqNode sp arithSeq =
   case arithSeq of
-    ArithSeqAnn ann inner -> do
+    ArithSeqSourceSpan ann inner -> do
       (inner', resultTy, cts) <- inferArithSeqNode sp inner
-      pure (ArithSeqAnn ann inner', resultTy, cts)
+      pure (ArithSeqSourceSpan ann inner', resultTy, cts)
     _
       | Just resolution <- syntaxResolution =<< arithSeqMethod arithSeq ->
           inferResolvedArithSeq sp resolution arithSeq
@@ -2461,9 +2457,9 @@ inferResolvedSyntaxMethod sp methodName resolution = do
 inferArithSeqForm :: ArithSeq -> TcM (ArithSeq, [TcType], [Ct])
 inferArithSeqForm arithSeq =
   case arithSeq of
-    ArithSeqAnn ann inner -> do
+    ArithSeqSourceSpan ann inner -> do
       (inner', types, cts) <- inferArithSeqForm inner
-      pure (ArithSeqAnn ann inner', types, cts)
+      pure (ArithSeqSourceSpan ann inner', types, cts)
     ArithSeqFrom method from -> inferForm (ArithSeqFrom method) [from]
     ArithSeqFromThen method from thenExpr -> inferForm2 (ArithSeqFromThen method) from thenExpr
     ArithSeqFromTo method from to -> inferForm2 (ArithSeqFromTo method) from to
@@ -2568,10 +2564,10 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
       pure ([], body', bodyTy, bodyCts)
     go seen ambient (qual : rest) =
       case qual of
-        CompAnn ann inner -> do
+        CompSourceSpan ann inner -> do
           (stmts', body', bodyTy, cts) <- go seen (compStmtSpan qual <|> ambient) (inner : rest)
           case stmts' of
-            inner' : rest' -> pure (CompAnn ann inner' : rest', body', bodyTy, cts)
+            inner' : rest' -> pure (CompSourceSpan ann inner' : rest', body', bodyTy, cts)
             [] -> pure ([], body', bodyTy, cts)
         CompGen tc pat src -> do
           elemTy <- freshMetaTv
@@ -2699,10 +2695,10 @@ inferDoStmtsEnd end expected sp stmts =
 inferLastDoStmt :: Maybe TcType -> Maybe SourceSpan -> DoStmt Expr -> TcM ([DoStmt Expr], TcType, [Ct])
 inferLastDoStmt expected ambient stmt =
   case stmt of
-    DoAnn ann inner -> do
+    DoSourceSpan ann inner -> do
       (stmts', resultTy, cts) <- inferLastDoStmt expected (doStmtSpan stmt <|> ambient) inner
       case stmts' of
-        [inner'] -> pure ([DoAnn ann inner'], resultTy, cts)
+        [inner'] -> pure ([DoSourceSpan ann inner'], resultTy, cts)
         _ -> pure (stmts', resultTy, cts)
     DoRecKnot knot inner -> inferLastWrapped (DoRecKnot knot) inner
     DoExpr method body -> do
@@ -2736,10 +2732,10 @@ inferDoStmt end expected ambient stmt rest =
     DoExpr (Just method) action
       | Just resolution <- syntaxResolution method ->
           inferResolvedDoExpr end expected ambient method resolution action rest
-    DoAnn ann inner -> do
+    DoSourceSpan ann inner -> do
       (stmts', resultTy, cts) <- inferDoStmt end expected (doStmtSpan stmt <|> ambient) inner rest
       case stmts' of
-        inner' : rest' -> pure (DoAnn ann inner' : rest', resultTy, cts)
+        inner' : rest' -> pure (DoSourceSpan ann inner' : rest', resultTy, cts)
         [] -> pure ([], resultTy, cts)
     DoRecKnot knot inner -> inferWrapped (DoRecKnot knot) inner
     DoBind methods pat action -> do
@@ -3025,26 +3021,26 @@ wantedMonad sp monadTy = do
 compStmtSpan :: CompStmt -> Maybe SourceSpan
 compStmtSpan compStmt =
   case compStmt of
-    CompAnn ann _ -> annotationSpan ann
+    CompSourceSpan ann _ -> knownSourceSpan ann
     _ -> Nothing
 
 doStmtSpan :: DoStmt body -> Maybe SourceSpan
 doStmtSpan stmt =
   case stmt of
-    DoAnn ann _ -> annotationSpan ann
+    DoSourceSpan ann _ -> knownSourceSpan ann
     _ -> Nothing
 
 rhsExprSpan :: Rhs Expr -> Maybe SourceSpan
 rhsExprSpan rhs =
   case rhs of
-    UnguardedRhs anns _ expr _ -> exprSpan expr <|> sourceSpanFromAnns anns
-    GuardedRhss anns _ _ _ -> sourceSpanFromAnns anns
+    UnguardedRhs anns _ expr _ -> exprSpan expr <|> knownSourceSpan anns
+    GuardedRhss anns _ _ _ -> knownSourceSpan anns
 
 exprSpan :: Expr -> Maybe SourceSpan
 exprSpan expr =
   case expr of
-    EAnn ann inner ->
-      annotationSpan ann <|> exprSpan inner
+    ESourceSpan ann inner ->
+      knownSourceSpan ann <|> exprSpan inner
     ETc _ inner -> exprSpan inner
     _ -> Nothing
 
@@ -3063,7 +3059,7 @@ isVariableApplication expr =
     ETypeApp fun _ -> isVariableApplication fun
     EParen inner -> isVariableApplication inner
     EPragma _ inner -> isVariableApplication inner
-    EAnn _ inner -> isVariableApplication inner
+    ESourceSpan _ inner -> isVariableApplication inner
     ETc _ inner -> isVariableApplication inner
     _ -> isBareVariable expr
 
@@ -3073,6 +3069,6 @@ isBareVariable expr =
     EVar {} -> True
     EParen inner -> isBareVariable inner
     EPragma _ inner -> isBareVariable inner
-    EAnn _ inner -> isBareVariable inner
+    ESourceSpan _ inner -> isBareVariable inner
     ETc _ inner -> isBareVariable inner
     _ -> False

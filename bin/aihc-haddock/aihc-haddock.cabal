@@ -46,7 +46,7 @@ library
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-hackage,
     aihc-package-plan,
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     base >=4.16 && <5,
     bytestring >=0.10.8 && <0.13,

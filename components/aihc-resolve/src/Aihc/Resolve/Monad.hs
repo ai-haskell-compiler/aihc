@@ -24,8 +24,7 @@ module Aihc.Resolve.Monad
 where
 
 import Aihc.Parser.Syntax
-  ( Annotation,
-    Extension,
+  ( Extension,
     SourceSpan,
   )
 import Aihc.Resolve.Scope
@@ -208,10 +207,10 @@ withEffectiveSpan localSpan action = do
   ambient <- currentSpan
   withAmbientSpan (localSpan <|> ambient) action
 
-withPushedSpan :: Annotation -> ResolveM a -> ResolveM a
+withPushedSpan :: SourceSpan -> ResolveM a -> ResolveM a
 withPushedSpan ann action = do
   ambient <- currentSpan
-  withAmbientSpan (pushSpanFromAnn ambient ann) action
+  withAmbientSpan (pushSourceSpan ambient ann) action
 
 freshLocal :: ResolveM Entity
 freshLocal = do

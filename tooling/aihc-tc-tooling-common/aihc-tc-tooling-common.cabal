@@ -30,7 +30,7 @@ library
 
   build-depends:
     aeson,
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-tc,
     aihc-testing,

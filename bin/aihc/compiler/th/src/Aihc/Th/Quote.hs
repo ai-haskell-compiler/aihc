@@ -44,6 +44,7 @@ module Aihc.Th.Quote
   )
 where
 
+import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Parens (addExprParens)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
@@ -114,7 +115,7 @@ quoteImports =
   where
     qualified alias name =
       ImportDecl
-        { importDeclAnns = [],
+        { importDeclSourceSpan = noSourceSpan,
           importDeclLevel = Nothing,
           importDeclPackage = Nothing,
           importDeclSourcePragma = Nothing,
@@ -269,7 +270,7 @@ quotedModuleNames package home modu
         _ -> Nothing
     bare expr =
       case expr of
-        Tc.EAnn _ inner -> bare inner
+        Tc.ESourceSpan _ inner -> bare inner
         Tc.ETc _ inner -> bare inner
         Tc.EParen inner -> bare inner
         _ -> expr
@@ -380,7 +381,7 @@ bindSpliceNameQuotes dynamic lookupName = runIdentity . outside
         Nothing -> gmapM inside value
     boundName expr =
       case expr of
-        EAnn _ inner -> boundName inner
+        ESourceSpan _ inner -> boundName inner
         EParen inner -> boundName inner
         EVar name
           | isDynamicName dynamic name -> Just (addExprParens (dynamicName (nameText name)))
@@ -388,7 +389,7 @@ bindSpliceNameQuotes dynamic lookupName = runIdentity . outside
         _ -> addExprParens <$> builtinDataName expr
     boundTypeName ty =
       case ty of
-        TAnn _ inner -> boundTypeName inner
+        TSourceSpan _ inner -> boundTypeName inner
         TParen inner -> boundTypeName inner
         TCon name _ -> addExprParens . call "mkNameG_tc" . globalNameParts <$> lookupName ResolutionNamespaceType name
         _ -> addExprParens <$> builtinTypeName ty
@@ -448,7 +449,7 @@ resolvedModuleQuotes = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkExpr
 quotedName :: Set Text -> R.Expr -> Maybe Expr
 quotedName dynamic expr =
   case expr of
-    R.EAnn _ inner -> quotedName dynamic inner
+    R.ESourceSpan _ inner -> quotedName dynamic inner
     R.EParen inner -> quotedName dynamic inner
     R.EVar name ->
       case R.resolvedNameEntity name of
@@ -479,7 +480,7 @@ builtinDataName expr =
 quotedTypeName :: R.Type -> Maybe Expr
 quotedTypeName ty =
   case ty of
-    R.TAnn _ inner -> quotedTypeName inner
+    R.TSourceSpan _ inner -> quotedTypeName inner
     R.TParen inner -> quotedTypeName inner
     R.TCon name _ ->
       case R.resolvedNameEntity name of
@@ -532,7 +533,7 @@ quotedType dynamic binders = go
   where
     go ty =
       case ty of
-        R.TAnn _ inner -> go inner
+        R.TSourceSpan _ inner -> go inner
         R.TParen inner -> go inner
         -- The namespace of the resolution decides the form, not the tick: with
         -- DataKinds, a data constructor with no tick is also promoted.
@@ -582,7 +583,7 @@ quotedType dynamic binders = go
         TyVarBSpecified -> "SpecifiedSpec"
     withoutTypeAnnotations ty =
       case ty of
-        R.TAnn _ inner -> withoutTypeAnnotations inner
+        R.TSourceSpan _ inner -> withoutTypeAnnotations inner
         _ -> ty
 
 -- | The body of each expression splice, typed expression splice, type
@@ -641,7 +642,7 @@ quoted dynamic binders = go
   where
     go expr =
       case expr of
-        R.EAnn _ inner -> go inner
+        R.ESourceSpan _ inner -> go inner
         R.EParen inner -> go inner
         R.EVar name -> lift (variable name)
         R.EInt _ number TInteger _ -> pure (literal "integerL" (integer number))
@@ -724,7 +725,7 @@ quoted dynamic binders = go
         _ -> lift Nothing
     arithmeticSequence sequence' =
       case sequence' of
-        R.ArithSeqAnn _ inner -> arithmeticSequence inner
+        R.ArithSeqSourceSpan _ inner -> arithmeticSequence inner
         R.ArithSeqFrom _ from -> call "fromE" <$> mapM go [from]
         R.ArithSeqFromThen _ from next -> call "fromThenE" <$> mapM go [from, next]
         R.ArithSeqFromTo _ from to -> call "fromToE" <$> mapM go [from, to]
@@ -733,7 +734,7 @@ quoted dynamic binders = go
     -- subset.
     statement stmt =
       case stmt of
-        R.DoAnn _ inner -> statement inner
+        R.DoSourceSpan _ inner -> statement inner
         R.DoRecKnot _ inner -> statement inner
         R.DoBind _ pattern' body -> do
           pattern'' <- quotedPattern dynamic binders pattern'
@@ -785,7 +786,7 @@ quotedPattern dynamic binders = go
   where
     go pattern' =
       case pattern' of
-        R.PAnn _ inner -> go inner
+        R.PSourceSpan _ inner -> go inner
         R.PParen inner -> go inner
         R.PVar binder -> pure (call "varP" [dynamicName (R.unqualifiedNameText binder)])
         R.PWildcard -> pure (library "wildP")
@@ -858,7 +859,7 @@ quotedGuardedRhs dynamic binders (R.GuardedRhs _ guards body) =
   where
     qualifier guard =
       case guard of
-        R.GuardAnn _ inner -> qualifier inner
+        R.GuardSourceSpan _ inner -> qualifier inner
         R.GuardExpr condition -> (\condition' -> call "noBindS" [condition']) <$> quoted dynamic binders condition
         R.GuardPat pattern' value -> do
           pattern'' <- quotedPattern dynamic binders pattern'
@@ -867,7 +868,7 @@ quotedGuardedRhs dynamic binders (R.GuardedRhs _ guards body) =
         R.GuardLet decls -> (\decls' -> call "letS" [EList decls']) <$> quotedDeclarationList dynamic binders decls
     withoutGuardAnnotations guard =
       case guard of
-        R.GuardAnn _ inner -> withoutGuardAnnotations inner
+        R.GuardSourceSpan _ inner -> withoutGuardAnnotations inner
         _ -> guard
 
 -- | The syntax tree of a statement of a list comprehension. A statement of
@@ -876,7 +877,7 @@ quotedGuardedRhs dynamic binders (R.GuardedRhs _ guards body) =
 quotedCompStatement :: Set Text -> Set Entity -> R.CompStmt -> StateT [Expr] Maybe Expr
 quotedCompStatement dynamic binders statement =
   case statement of
-    R.CompAnn _ inner -> quotedCompStatement dynamic binders inner
+    R.CompSourceSpan _ inner -> quotedCompStatement dynamic binders inner
     R.CompGen pattern' value -> do
       pattern'' <- quotedPattern dynamic binders pattern'
       value' <- quoted dynamic binders value
@@ -903,7 +904,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
   where
     declaration decl =
       case decl of
-        R.DeclAnn _ inner -> declaration inner
+        R.DeclSourceSpan _ inner -> declaration inner
         R.DeclError _ inner -> declaration inner
         R.DeclValue valueDecl -> pure <$> valueDeclaration valueDecl
         R.DeclTypeSig names ty -> signatures names ty
@@ -986,7 +987,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
     -- outside the subset.
     constructor dataCon =
       case dataCon of
-        R.DataConAnn _ inner -> constructor inner
+        R.DataConSourceSpan _ inner -> constructor inner
         R.PrefixCon [] [] name fields -> (\fields' -> call "normalC" [binderName name, EList fields']) <$> mapM field fields
         R.InfixCon [] [] left name right -> (\left' right' -> call "infixC" [left', binderName name, right']) <$> field left <*> field right
         R.RecordCon [] [] name fields -> (\fields' -> call "recC" [binderName name, EList (concat fields')]) <$> mapM recordField fields
@@ -1060,7 +1061,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
     maybeExpression = maybe (maybeConstructor "Nothing") (EApp (maybeConstructor "Just"))
     instanceItem item =
       case item of
-        R.InstanceItemAnn _ inner -> instanceItem inner
+        R.InstanceItemSourceSpan _ inner -> instanceItem inner
         R.InstanceItemError _ inner -> instanceItem inner
         R.InstanceItemBind valueDecl -> pure <$> valueDeclaration valueDecl
         R.InstanceItemTypeSig names ty -> signatures names ty
@@ -1096,7 +1097,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
 patternLiteral :: Literal -> Maybe Expr
 patternLiteral literal' =
   case literal' of
-    LitAnn _ inner -> patternLiteral inner
+    LitSourceSpan _ inner -> patternLiteral inner
     LitInt number TInteger _ -> Just (pattern' "integerL" (integer number))
     LitChar char source -> Just (pattern' "charL" (EChar char source))
     LitString string _ -> Just (pattern' "stringL" (stringLiteral string))
@@ -1175,5 +1176,5 @@ libraryConstructor name = EVar (mkName (Just quoteAlias) NameConId name)
 withoutAnnotations :: R.Expr -> R.Expr
 withoutAnnotations expr =
   case expr of
-    R.EAnn _ inner -> withoutAnnotations inner
+    R.ESourceSpan _ inner -> withoutAnnotations inner
     _ -> expr

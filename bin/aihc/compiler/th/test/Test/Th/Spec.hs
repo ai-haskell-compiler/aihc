@@ -7,7 +7,7 @@ module Test.Th.Spec (tests) where
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType)
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
@@ -176,12 +176,12 @@ declarationsTest = do
           DeclValue
             ( FunctionBind
                 (binder "swap")
-                [ Match [] MatchHeadPrefix [PTuple Boxed [PVar (binder "x"), PLit (LitInt 0 TInteger "0")]] (UnguardedRhs [] (EList [EApp (EVar "Just") (EVar "x")]) Nothing),
+                [ Match noSourceSpan MatchHeadPrefix [PTuple Boxed [PVar (binder "x"), PLit (LitInt 0 TInteger "0")]] (UnguardedRhs noSourceSpan (EList [EApp (EVar "Just") (EVar "x")]) Nothing),
                   Match
-                    []
+                    noSourceSpan
                     MatchHeadPrefix
                     [PWildcard]
-                    (UnguardedRhs [] (EVar "none") (Just [DeclValue (FunctionBind (binder "none") [Match [] MatchHeadPrefix [] (UnguardedRhs [] (EList []) Nothing)])]))
+                    (UnguardedRhs noSourceSpan (EVar "none") (Just [DeclValue (FunctionBind (binder "none") [Match noSourceSpan MatchHeadPrefix [] (UnguardedRhs noSourceSpan (EList []) Nothing)])]))
                 ]
             )
         ]
@@ -207,7 +207,7 @@ exactNameTest = do
           ]
   case expressionFromTree tree of
     Right (EVar variableName) -> do
-      assertEqual "the text of the name" "length" (nameText variableName)
+      assertEqual "the occurrence of the name" "length" (nameOccurrence variableName)
       assertEqual
         "the term of the name"
         (Just (GlobalName "length" (PackageId "aihc-base-4.21.2.0") "GHC.Internal.Foldable" ResolutionNamespaceTerm))

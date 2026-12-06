@@ -100,7 +100,7 @@ buildModuleDoc input =
       ]
 
     build = do
-      let headSpan = moduleHead modu >>= listToMaybe . mapMaybe annotationSpan . moduleHeadAnns
+      let headSpan = moduleHead modu >>= knownSourceSpan . moduleHeadSourceSpan
       headerComments <- claimNextRaw headSpan
       let (info', description') = moduleHeader headerComments
       exportItems <- traverse (buildExports headSpan) (moduleExports modu)
@@ -277,13 +277,13 @@ commentExportItem comment =
 exportSpecSpan :: ExportSpec -> Maybe SourceSpan
 exportSpecSpan spec =
   case spec of
-    ExportAnn ann _ -> annotationSpan ann
+    ExportSourceSpan ann _ -> knownSourceSpan ann
     _ -> Nothing
 
 exportSpecItem :: ExportSpec -> ExportItem
 exportSpecItem spec =
   case spec of
-    ExportAnn _ inner -> exportSpecItem inner
+    ExportSourceSpan _ inner -> exportSpecItem inner
     ExportModule _ modName -> ExportModuleItem modName
     ExportVar _ ns name -> ExportDeclItem (nameText name) (exportNamespace ns name) ExportNoSubordinates
     ExportAbs _ ns name -> ExportDeclItem (nameText name) (exportNamespace ns name) ExportNoSubordinates
@@ -352,9 +352,9 @@ mkDecl name ns kind sig doc args subs loc =
 peelDecl :: Decl -> (Maybe SourceSpan, Decl)
 peelDecl decl =
   case decl of
-    DeclAnn ann inner ->
+    DeclSourceSpan ann inner ->
       let (sp, inner') = peelDecl inner
-       in (sp <|> annotationSpan ann, inner')
+       in (sp <|> knownSourceSpan ann, inner')
     _ -> (Nothing, decl)
 
 buildTopDecl :: Decl -> Build [DeclDoc]
@@ -452,7 +452,7 @@ valueDeclName valueDecl =
   where
     patternVar pat =
       case pat of
-        PAnn _ inner -> patternVar inner
+        PSourceSpan _ inner -> patternVar inner
         PVar name -> Just name
         _ -> Nothing
 
@@ -552,7 +552,7 @@ constructorDecl declColumn resultText con = do
 constructorArgDocs :: Int -> [BangType] -> Build (Map.Map Int MetaDoc)
 constructorArgDocs col bangs = do
   docs <- forM (zip [0 ..] bangs) $ \(position, bang) -> do
-    let msp = listToMaybe (mapMaybe annotationSpan (bangAnns bang)) <|> typeSpan (bangType bang)
+    let msp = knownSourceSpan (bangSourceSpan bang) <|> typeSpan (bangType bang)
     (doc, ()) <- documented col msp (pure ())
     pure ((position,) <$> doc)
   pure (Map.fromList (catMaybes docs))
@@ -560,14 +560,14 @@ constructorArgDocs col bangs = do
 peelCon :: DataConDecl -> (Maybe SourceSpan, DataConDecl)
 peelCon con =
   case con of
-    DataConAnn ann inner ->
+    DataConSourceSpan ann inner ->
       let (sp, inner') = peelCon inner
-       in (sp <|> annotationSpan ann, inner')
+       in (sp <|> knownSourceSpan ann, inner')
     _ -> (Nothing, con)
 
 fieldDecl :: Int -> Text -> FieldDecl -> Build [DeclDoc]
 fieldDecl parentColumn resultText field = do
-  let msp = listToMaybe (mapMaybe annotationSpan (fieldAnns field))
+  let msp = knownSourceSpan (fieldSourceSpan field)
   loc <- location msp
   (doc, ()) <- documented parentColumn msp (pure ())
   let sig = resultText <> " -> " <> renderType (bangType (fieldType field))
@@ -606,9 +606,9 @@ classItem classColumn item = do
 peelClassItem :: ClassDeclItem -> (Maybe SourceSpan, ClassDeclItem)
 peelClassItem item =
   case item of
-    ClassItemAnn ann inner ->
+    ClassItemSourceSpan ann inner ->
       let (sp, inner') = peelClassItem inner
-       in (sp <|> annotationSpan ann, inner')
+       in (sp <|> knownSourceSpan ann, inner')
     _ -> (Nothing, item)
 
 typeFamilyDeclDoc :: Maybe Location -> Maybe MetaDoc -> TypeFamilyDecl -> Maybe DeclDoc

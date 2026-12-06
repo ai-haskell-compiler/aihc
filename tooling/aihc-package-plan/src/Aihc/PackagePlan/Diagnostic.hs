@@ -16,6 +16,7 @@ module Aihc.PackagePlan.Diagnostic
 where
 
 import Aihc.Cpp qualified as Cpp
+import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
 import Control.DeepSeq (NFData (..))
 import Data.Map.Strict qualified as Map

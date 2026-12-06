@@ -308,7 +308,7 @@ checkDependencies modules expected = do
     moduleDependencies modu = concat <$> mapM (declarationDependencies (fromMaybe "" (R.moduleName modu))) (TcSyntax.moduleDecls (fromResolved modu))
     declarationDependencies owner decl = do
       references <- freeVarsDecl decl
-      let binders = case TcSyntax.peelDeclAnn decl of
+      let binders = case TcSyntax.peelDeclSourceSpan decl of
             TcSyntax.DeclValue (TcSyntax.FunctionBind name _) -> [name]
             TcSyntax.DeclValue (TcSyntax.PatternBind _ pat _) -> patternBinderNames pat
             _ -> []

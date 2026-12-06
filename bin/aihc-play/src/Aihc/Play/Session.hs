@@ -32,7 +32,7 @@ where
 import Aihc.Cli.PlayBundle (BundleStats, LoadedBundle (..), loadBundle)
 import Aihc.Parser (ParseResult (..), ParserConfig (..), defaultConfig, parseExpr, parseModule)
 import Aihc.Parser.Syntax
-  ( Extension (..),
+  ( noSourceSpan, Extension (..),
     LanguageEdition (..),
     Module (..),
     ModuleHeaderPragmas (..),
@@ -161,13 +161,13 @@ parseUserExpression :: Text -> Either [Problem] (Module, [Extension])
 parseUserExpression source =
   case parseExpr config source of
     ParseErr errors -> Left [Problem "parse" (Just span') message | (span', message) <- errors]
-    ParseOk expression -> Right (Syntax.Module [] Nothing [] [] [declaration expression], extensions)
+    ParseOk expression -> Right (Syntax.Module Syntax.noSourceSpan Nothing [] [] [declaration expression], extensions)
   where
     extensions = effectiveExtensions GHC2021Edition []
     config = defaultConfig {parserSourceName = "Expression.hs", parserExtensions = extensions}
     declaration expression =
       Syntax.DeclValue
-        (Syntax.PatternBind Syntax.NoMultiplicityTag (Syntax.PVar (Syntax.mkUnqualifiedName Syntax.NameVarId expressionName)) (Syntax.UnguardedRhs [] expression Nothing))
+        (Syntax.PatternBind Syntax.NoMultiplicityTag (Syntax.PVar (Syntax.mkUnqualifiedName Syntax.NameVarId expressionName)) (Syntax.UnguardedRhs noSourceSpan expression Nothing))
 
 -- | A source identifier cannot refer to this name.
 expressionName :: Text

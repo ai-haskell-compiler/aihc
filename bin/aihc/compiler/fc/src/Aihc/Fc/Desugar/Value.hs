@@ -87,9 +87,9 @@ import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Parser.Syntax (mergeSourceSpans)
+import Aihc.Parser.Syntax ( noSourceSpan,mergeSourceSpans)
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Syntax.Traverse (annotationList)
+import Aihc.Tc.Syntax.Traverse (sourceSpanList)
 import Aihc.Tc.Types
   ( Pred (..),
     TcKinds,
@@ -496,7 +496,7 @@ desugarModuleValues checked = do
 -- | The rules of a @RULES@ pragma. Any other declaration gives none.
 desugarRulesDecl :: Syn.Decl -> ValueM [Decl]
 desugarRulesDecl declaration =
-  case Syn.peelDeclAnn declaration of
+  case Syn.peelDeclSourceSpan declaration of
     Syn.DeclRules rules -> concat <$> mapM desugarRule rules
     _ -> pure []
 
@@ -588,7 +588,7 @@ patSynDeclAnnotation = go
   where
     go declaration =
       case declaration of
-        Syn.DeclAnn _ inner -> go inner
+        Syn.DeclSourceSpan _ inner -> go inner
         Syn.DeclError _ inner -> go inner
         Syn.DeclTc _ inner -> go inner
         Syn.DeclPatSyn patSyn -> (,patSyn) <$> Syn.patSynDeclEquations patSyn
@@ -666,7 +666,7 @@ constructorPatternAnnotation :: Syn.Pattern -> Maybe TcAnnotation
 constructorPatternAnnotation pattern' =
   case pattern' of
     Syn.PTc info inner -> constructorPatternAnnotation inner <|> patternInfoType info
-    Syn.PAnn _ inner -> constructorPatternAnnotation inner
+    Syn.PSourceSpan _ inner -> constructorPatternAnnotation inner
     Syn.PParen inner -> constructorPatternAnnotation inner
     Syn.PStrict inner -> constructorPatternAnnotation inner
     Syn.PIrrefutable inner -> constructorPatternAnnotation inner
@@ -678,7 +678,7 @@ patternAnnotation :: Syn.Pattern -> Maybe TcAnnotation
 patternAnnotation pattern' =
   case pattern' of
     Syn.PTc info inner -> patternInfoType info <|> patternAnnotation inner
-    Syn.PAnn _ inner -> patternAnnotation inner
+    Syn.PSourceSpan _ inner -> patternAnnotation inner
     Syn.PParen inner -> patternAnnotation inner
     Syn.PStrict inner -> patternAnnotation inner
     Syn.PIrrefutable inner -> patternAnnotation inner
@@ -829,7 +829,7 @@ desugarEarlyDecl declaration =
                 <$> desugarClassSelectors classDecl classAnnotation
                 <*> desugarClassDefaults classDecl
         Syn.DeclTc _ inner -> desugarEarlyDecl inner
-        Syn.DeclAnn _ inner -> desugarEarlyDecl inner
+        Syn.DeclSourceSpan _ inner -> desugarEarlyDecl inner
         Syn.DeclError _ inner -> desugarEarlyDecl inner
         Syn.DeclData dataDecl -> desugarRecordSelectors (Syn.dataDeclConstructors dataDecl)
         Syn.DeclNewtype newtypeDecl -> desugarRecordSelectors (maybeToList (Syn.newtypeDeclConstructor newtypeDecl))
@@ -869,7 +869,7 @@ desugarRecordSelectors declarations = do
 recordConstructorNames :: Syn.DataConDecl -> [Text]
 recordConstructorNames declaration =
   case declaration of
-    Syn.DataConAnn _ inner -> recordConstructorNames inner
+    Syn.DataConSourceSpan _ inner -> recordConstructorNames inner
     Syn.RecordCon _ _ _ constructor _ -> [Syn.unqualifiedNameText constructor]
     Syn.GadtCon _ _ _ constructors (Syn.GadtRecordBody _ _) -> map Syn.unqualifiedNameText constructors
     _ -> []
@@ -1049,7 +1049,7 @@ annotatedForeignDecl = go Nothing
     go maybeType declaration =
       case declaration of
         Syn.DeclTc info inner -> go (Just (typeAnnotation info) <|> maybeType) inner
-        Syn.DeclAnn _ inner -> go maybeType inner
+        Syn.DeclSourceSpan _ inner -> go maybeType inner
         Syn.DeclError _ inner -> go maybeType inner
         Syn.DeclForeign foreignDecl -> (,Syn.foreignPlan foreignDecl,foreignDecl) <$> maybeType
         _ -> Nothing
@@ -1344,7 +1344,7 @@ desugarClassDefaults classDecl = do
   where
     defaultItem item =
       case item of
-        Syn.ClassItemAnn _ inner -> defaultItem inner
+        Syn.ClassItemSourceSpan _ inner -> defaultItem inner
         Syn.ClassItemError _ inner -> defaultItem inner
         Syn.ClassItemDefault tc valueDecl ->
           case tc of
@@ -1465,7 +1465,7 @@ desugarInstanceDecl :: Syn.Decl -> ValueM [Decl]
 desugarInstanceDecl declaration =
   case declaration of
     Syn.DeclTc _ inner -> desugarInstanceDecl inner
-    Syn.DeclAnn _ inner -> desugarInstanceDecl inner
+    Syn.DeclSourceSpan _ inner -> desugarInstanceDecl inner
     Syn.DeclError _ inner -> desugarInstanceDecl inner
     Syn.DeclInstance instanceDecl ->
       case Syn.instanceDeclTc instanceDecl of
@@ -1649,7 +1649,7 @@ desugarInstanceMethod annotation headSpan dictionaries methods methodName =
 -- method. The span goes from the first part of the head to its last part.
 instanceHeadSpan :: Syn.Type -> Maybe Syn.SourceSpan
 instanceHeadSpan ty =
-  case mapMaybe Syn.annotationSpan (annotationList ty) of
+  case mapMaybe Syn.knownSourceSpan (sourceSpanList ty) of
     [] -> Nothing
     spans ->
       Just
@@ -1780,7 +1780,7 @@ instanceMethods instanceDecl = concatMap itemMethods (Syn.instanceDeclItems inst
   where
     itemMethods item =
       case item of
-        Syn.InstanceItemAnn _ inner -> itemMethods inner
+        Syn.InstanceItemSourceSpan _ inner -> itemMethods inner
         Syn.InstanceItemError _ inner -> itemMethods inner
         Syn.InstanceItemBind (Just methodAnnotation) valueDecl -> methodItem methodAnnotation valueDecl
         _ -> []
@@ -1807,7 +1807,7 @@ groupValues (declaration : rest) =
         Just (Nothing, name, _, _) -> failValue ("pattern binding " <> T.unpack name <> " does not have a resolved binder")
         Just (_, name, _, Nothing) -> failValue ("pattern binding " <> T.unpack name <> " does not have a checked type annotation")
         Nothing ->
-          case Syn.peelDeclAnn declaration of
+          case Syn.peelDeclSourceSpan declaration of
             Syn.DeclValue (Syn.PatternBind _ pattern' rhs)
               | Just checkedType <- declarationType declaration ->
                   Bifunctor.second (TopPatternGroup pattern' rhs checkedType :) <$> groupValues rest
@@ -1831,7 +1831,7 @@ groupLocalValues (declaration : rest) =
         Just (Nothing, name, _, _) -> failValue ("pattern binding " <> T.unpack name <> " does not have a resolved binder")
         Just (_, name, _, Nothing) -> failValue ("pattern binding " <> T.unpack name <> " does not have a checked type annotation")
         Nothing ->
-          case Syn.peelDeclAnn declaration of
+          case Syn.peelDeclSourceSpan declaration of
             Syn.DeclValue (Syn.PatternBind _ pattern' rhs)
               | Just (name, force) <- forcedPatternBinder pattern' ->
                   case (binderTermKey name, declarationType declaration) of
@@ -1847,7 +1847,7 @@ groupLocalValues (declaration : rest) =
             Syn.DeclImplicitParam name expr whereDecls ->
               case declarationType declaration of
                 Just checkedType ->
-                  (LocalImplicitParamGroup name (Syn.UnguardedRhs [] [] expr whereDecls) checkedType :) <$> groupLocalValues rest
+                  (LocalImplicitParamGroup name (Syn.UnguardedRhs noSourceSpan [] expr whereDecls) checkedType :) <$> groupLocalValues rest
                 Nothing -> failValue ("implicit parameter binding " <> T.unpack name <> " does not have a checked type annotation")
             _ -> groupLocalValues rest
 
@@ -1864,7 +1864,7 @@ forcedPatternBinder pattern'
   where
     strictBinder current =
       case current of
-        Syn.PAnn _ inner -> strictBinder inner
+        Syn.PSourceSpan _ inner -> strictBinder inner
         Syn.PTc _ inner -> strictBinder inner
         Syn.PParen inner -> strictBinder inner
         Syn.PStrict inner -> barePatternBinder inner
@@ -1873,7 +1873,7 @@ forcedPatternBinder pattern'
 patternIsStrict :: Syn.Pattern -> Bool
 patternIsStrict pattern' =
   case pattern' of
-    Syn.PAnn _ inner -> patternIsStrict inner
+    Syn.PSourceSpan _ inner -> patternIsStrict inner
     Syn.PTc _ inner -> patternIsStrict inner
     Syn.PParen inner -> patternIsStrict inner
     Syn.PStrict _ -> True
@@ -1890,7 +1890,7 @@ patternBinderSpecs pattern' =
       key <- requiredBinderKey name
       ty <- requiredPatternType pattern'
       pure [(key, Syn.unqualifiedNameText name, ty)]
-    Syn.PAnn _ inner -> patternBinderSpecs inner
+    Syn.PSourceSpan _ inner -> patternBinderSpecs inner
     Syn.PTc _ inner -> patternBinderSpecs inner
     Syn.PParen inner -> patternBinderSpecs inner
     Syn.PAs name inner -> do
@@ -1919,7 +1919,7 @@ patternBinderSchemes pattern' = do
 
 functionBinding :: Syn.Decl -> Maybe (Maybe Entity, Text, [Syn.Match], Maybe TcType)
 functionBinding declaration =
-  case Syn.peelDeclAnn declaration of
+  case Syn.peelDeclSourceSpan declaration of
     Syn.DeclValue (Syn.FunctionBind name matches) ->
       Just (binderTermKey name, Syn.unqualifiedNameText name, matches, declarationType declaration)
     _ -> Nothing
@@ -1932,7 +1932,7 @@ functionMatches (_, _, matches, _) = matches
 
 patternBinding :: Syn.Decl -> Maybe (Maybe Entity, Text, Syn.Rhs Syn.Expr, Maybe TcType)
 patternBinding declaration =
-  case Syn.peelDeclAnn declaration of
+  case Syn.peelDeclSourceSpan declaration of
     Syn.DeclValue (Syn.PatternBind _ pattern' rhs) -> do
       name <- barePatternBinder pattern'
       Just (binderTermKey name, Syn.unqualifiedNameText name, rhs, declarationType declaration)
@@ -1942,7 +1942,7 @@ declarationType :: Syn.Decl -> Maybe TcType
 declarationType declaration =
   case declaration of
     Syn.DeclTc info _ -> Just info
-    Syn.DeclAnn _ inner -> declarationType inner
+    Syn.DeclSourceSpan _ inner -> declarationType inner
     Syn.DeclError _ inner -> declarationType inner
     _ -> Nothing
 
@@ -1953,7 +1953,7 @@ barePatternBinder :: Syn.Pattern -> Maybe Syn.UnqualifiedName
 barePatternBinder pattern' =
   case pattern' of
     Syn.PVar name -> Just name
-    Syn.PAnn _ inner -> barePatternBinder inner
+    Syn.PSourceSpan _ inner -> barePatternBinder inner
     Syn.PTc _ inner -> barePatternBinder inner
     Syn.PParen inner -> barePatternBinder inner
     _ -> Nothing
@@ -1991,7 +1991,7 @@ inlinePragmaSpecs :: [Syn.Decl] -> Map Text InlineSpec
 inlinePragmaSpecs decls = Map.fromList (mapMaybe declSpec decls)
   where
     declSpec decl =
-      case Syn.peelDeclAnn decl of
+      case Syn.peelDeclSourceSpan decl of
         Syn.DeclPragma pragma -> inlinePragmaSpec pragma
         _ -> Nothing
 
@@ -2001,7 +2001,7 @@ classInlineSpecs items = Map.fromList (mapMaybe itemSpec items)
   where
     itemSpec item =
       case item of
-        Syn.ClassItemAnn _ inner -> itemSpec inner
+        Syn.ClassItemSourceSpan _ inner -> itemSpec inner
         Syn.ClassItemError _ inner -> itemSpec inner
         Syn.ClassItemPragma pragma -> inlinePragmaSpec pragma
         _ -> Nothing
@@ -2012,7 +2012,7 @@ instanceInlineSpecs items = Map.fromList (mapMaybe itemSpec items)
   where
     itemSpec item =
       case item of
-        Syn.InstanceItemAnn _ inner -> itemSpec inner
+        Syn.InstanceItemSourceSpan _ inner -> itemSpec inner
         Syn.InstanceItemError _ inner -> itemSpec inner
         Syn.InstanceItemPragma pragma -> inlinePragmaSpec pragma
         _ -> Nothing
@@ -2215,7 +2215,7 @@ patternBinderAnnotations pattern' =
     Syn.PVar name -> binderAnnotation name
     Syn.PNPlusK _ name _ -> binderAnnotation name
     Syn.PAs name inner -> binderAnnotation name <> patternBinderAnnotations inner
-    Syn.PAnn _ inner -> patternBinderAnnotations inner
+    Syn.PSourceSpan _ inner -> patternBinderAnnotations inner
     Syn.PTc _ inner -> patternBinderAnnotations inner
     Syn.PParen inner -> patternBinderAnnotations inner
     Syn.PStrict inner -> patternBinderAnnotations inner
@@ -2237,7 +2237,7 @@ patternBinderAnnotations pattern' =
 emptyMatch :: Syn.Rhs Syn.Expr -> Syn.Match
 emptyMatch rhs =
   Syn.Match
-    { Syn.matchAnns = [],
+    { Syn.matchSourceSpan = noSourceSpan,
       Syn.matchArityCast = Nothing,
       Syn.matchHeadForm = Syn.MatchHeadPrefix,
       Syn.matchPats = [],
@@ -2681,7 +2681,7 @@ expandLazyPatterns binders types (match, locals) = do
 expandLazyPattern :: Binder -> TcType -> Syn.Pattern -> ValueM (Syn.Pattern, MatchLocals)
 expandLazyPattern binder ty pattern' =
   case pattern' of
-    Syn.PAnn annotation inner -> rebuild (Syn.PAnn annotation) inner
+    Syn.PSourceSpan annotation inner -> rebuild (Syn.PSourceSpan annotation) inner
     Syn.PTc annotation inner -> rebuild (Syn.PTc annotation) inner
     Syn.PParen inner -> rebuild Syn.PParen inner
     Syn.PStrict inner -> rebuild Syn.PStrict inner
@@ -2811,7 +2811,7 @@ desugarNPlusKPattern resultType binder ty name pattern' failure success = do
 nPlusKPatternBinder :: Syn.Pattern -> Maybe Syn.UnqualifiedName
 nPlusKPatternBinder pattern' =
   case pattern' of
-    Syn.PAnn _ inner -> nPlusKPatternBinder inner
+    Syn.PSourceSpan _ inner -> nPlusKPatternBinder inner
     Syn.PTc _ inner -> nPlusKPatternBinder inner
     Syn.PParen inner -> nPlusKPatternBinder inner
     Syn.PStrict inner -> nPlusKPatternBinder inner
@@ -2829,14 +2829,14 @@ nPlusKLiteral pattern' =
   where
     peelLiteral inner =
       case inner of
-        Syn.PAnn _ next -> peelLiteral next
+        Syn.PSourceSpan _ next -> peelLiteral next
         Syn.PTc _ next -> peelLiteral next
         Syn.PParen next -> peelLiteral next
         Syn.PStrict next -> peelLiteral next
         Syn.PAs _ next -> peelLiteral next
         Syn.PTypeSig next _ -> peelLiteral next
         Syn.PNPlusK _ _ literal
-          | Syn.LitInt value Syn.TInteger _ <- Syn.peelLiteralAnn literal -> Just value
+          | Syn.LitInt value Syn.TInteger _ <- Syn.peelLiteralSourceSpan literal -> Just value
         _ -> Nothing
 
 overloadedPatternFailure :: TcType -> [Binder] -> ValueM Expr
@@ -2927,7 +2927,7 @@ patternMatchNames :: Syn.Pattern -> [Syn.Name]
 patternMatchNames pattern' =
   case pattern' of
     Syn.PTc _ inner -> patternMatchNames inner
-    Syn.PAnn _ inner -> patternMatchNames inner
+    Syn.PSourceSpan _ inner -> patternMatchNames inner
     Syn.PParen inner -> patternMatchNames inner
     Syn.PStrict inner -> patternMatchNames inner
     Syn.PIrrefutable inner -> patternMatchNames inner
@@ -2964,7 +2964,7 @@ overloadedPatternValue pattern' = go pattern'
     overloadedString = isJust (patternOccurrence "fromString" pattern')
     go inner' =
       case inner' of
-        Syn.PAnn _ inner -> go inner
+        Syn.PSourceSpan _ inner -> go inner
         Syn.PTc _ inner -> go inner
         Syn.PParen inner -> go inner
         Syn.PStrict inner -> go inner
@@ -2977,7 +2977,7 @@ overloadedPatternValue pattern' = go pattern'
 
 overloadedLiteralValue :: Bool -> Syn.Literal -> Maybe OverloadedLiteral
 overloadedLiteralValue overloadedString literal =
-  case Syn.peelLiteralAnn literal of
+  case Syn.peelLiteralSourceSpan literal of
     Syn.LitInt value Syn.TInteger _ -> Just (OverloadedInteger value)
     Syn.LitFloat value Syn.TFractional _ -> Just (OverloadedRational value)
     Syn.LitString value _
@@ -3007,7 +3007,7 @@ patternScrutineeCast :: Syn.Pattern -> Maybe (TcType, Ev.Coercion)
 patternScrutineeCast pattern' = case pattern' of
   Syn.PTc (Syn.PatternCast (TcCastAnnotation (Just proof) target)) _ -> Just (target, proof)
   Syn.PTc _ inner -> patternScrutineeCast inner
-  Syn.PAnn _ inner -> patternScrutineeCast inner
+  Syn.PSourceSpan _ inner -> patternScrutineeCast inner
   Syn.PParen inner -> patternScrutineeCast inner
   Syn.PStrict inner -> patternScrutineeCast inner
   Syn.PAs _ inner -> patternScrutineeCast inner
@@ -3027,7 +3027,7 @@ patternBelowScrutineeCast pattern' = fromMaybe pattern' (go pattern')
     go current = case current of
       Syn.PTc (Syn.PatternCast _) inner -> Just inner
       Syn.PTc _ inner -> go inner
-      Syn.PAnn _ inner -> go inner
+      Syn.PSourceSpan _ inner -> go inner
       Syn.PParen inner -> go inner
       Syn.PStrict inner -> go inner
       Syn.PAs _ inner -> go inner
@@ -3286,7 +3286,7 @@ specializeMatchWork key arity fields fieldTypes (match, locals) =
 patternHasInstantiation :: Syn.Pattern -> Bool
 patternHasInstantiation pattern' = case pattern' of
   Syn.PTc info inner -> info == Syn.PatternInstantiation || patternHasInstantiation inner
-  Syn.PAnn _ inner -> patternHasInstantiation inner
+  Syn.PSourceSpan _ inner -> patternHasInstantiation inner
   Syn.PParen inner -> patternHasInstantiation inner
   _ -> False
 
@@ -3298,7 +3298,7 @@ patternInstantiationAnnotation :: Syn.Pattern -> Maybe TcAnnotation
 patternInstantiationAnnotation pattern' = case pattern' of
   Syn.PTc Syn.PatternInstantiation inner -> patternAnnotation inner
   Syn.PTc _ inner -> patternInstantiationAnnotation inner
-  Syn.PAnn _ inner -> patternInstantiationAnnotation inner
+  Syn.PSourceSpan _ inner -> patternInstantiationAnnotation inner
   Syn.PParen inner -> patternInstantiationAnnotation inner
   _ -> Nothing
 
@@ -3316,12 +3316,12 @@ instantiatedMatchWork (match, locals) =
     underInstantiation current = case current of
       Syn.PTc Syn.PatternInstantiation inner -> Just (skipApplication inner)
       Syn.PTc _ inner -> underInstantiation inner
-      Syn.PAnn _ inner -> underInstantiation inner
+      Syn.PSourceSpan _ inner -> underInstantiation inner
       Syn.PParen inner -> underInstantiation inner
       _ -> Nothing
     skipApplication current = case current of
       Syn.PTc (Syn.PatternType _) inner -> inner
-      Syn.PAnn annotation inner -> Syn.PAnn annotation (skipApplication inner)
+      Syn.PSourceSpan annotation inner -> Syn.PSourceSpan annotation (skipApplication inner)
       _ -> current
 
 patternGivenPredicates :: Syn.Pattern -> [Pred]
@@ -3331,7 +3331,7 @@ patternGivenPredicates = go
       case pattern' of
         Syn.PTc Syn.PatternInstantiation inner -> skipApplication inner
         Syn.PTc info inner -> infoPredicates info <> go inner
-        Syn.PAnn _ inner -> go inner
+        Syn.PSourceSpan _ inner -> go inner
         Syn.PParen inner -> go inner
         Syn.PStrict inner -> go inner
         Syn.PIrrefutable inner -> go inner
@@ -3342,7 +3342,7 @@ patternGivenPredicates = go
         _ -> []
     skipApplication (Syn.PTc (Syn.PatternType _) inner) = go inner
     skipApplication (Syn.PTc _ inner) = skipApplication inner
-    skipApplication (Syn.PAnn _ inner) = skipApplication inner
+    skipApplication (Syn.PSourceSpan _ inner) = skipApplication inner
     skipApplication inner = go inner
     infoPredicates info =
       maybe [] evidencePredicates (patternInfoType info)
@@ -3359,7 +3359,7 @@ patternTypeVariables = go
     go pattern' =
       case pattern' of
         Syn.PTc info inner -> infoTypeVariables info <> go inner
-        Syn.PAnn _ inner -> go inner
+        Syn.PSourceSpan _ inner -> go inner
         Syn.PParen inner -> go inner
         Syn.PStrict inner -> go inner
         Syn.PIrrefutable inner -> go inner
@@ -3404,7 +3404,7 @@ patternKey pattern' =
     Syn.PTuple _ fields -> "(" <> T.replicate (max 0 (length fields - 1)) "," <> ")"
     Syn.PLit _ literal
       | isBoxedCharacterLiteral literal -> "C#"
-      | otherwise -> T.pack (show (Syn.peelLiteralAnn literal))
+      | otherwise -> T.pack (show (Syn.peelLiteralSourceSpan literal))
     _ -> "_"
 
 firstPatternIsDefault :: Syn.Match -> Bool
@@ -3438,7 +3438,7 @@ specializeMatch key arity match =
 patternIsIrrefutable :: Syn.Pattern -> Bool
 patternIsIrrefutable pattern' =
   case pattern' of
-    Syn.PAnn _ inner -> patternIsIrrefutable inner
+    Syn.PSourceSpan _ inner -> patternIsIrrefutable inner
     Syn.PTc _ inner -> patternIsIrrefutable inner
     Syn.PParen inner -> patternIsIrrefutable inner
     Syn.PAs _ inner -> patternIsIrrefutable inner
@@ -3451,7 +3451,7 @@ patternIsIrrefutable pattern' =
 patternIsDefault :: Syn.Pattern -> Bool
 patternIsDefault pattern' =
   case pattern' of
-    Syn.PAnn _ inner -> patternIsDefault inner
+    Syn.PSourceSpan _ inner -> patternIsDefault inner
     Syn.PTc _ inner -> patternIsDefault inner
     Syn.PParen inner -> patternIsDefault inner
     Syn.PAs _ inner -> patternIsDefault inner
@@ -3478,7 +3478,7 @@ patternChildren pattern' =
     Syn.PUnboxedSum _ _ inner -> [inner]
     Syn.PTuple _ children -> children
     Syn.PLit _ literal
-      | Syn.LitChar value source <- Syn.peelLiteralAnn literal -> [Syn.PLit Syn.LiteralMatchFixed (Syn.LitCharHash value source)]
+      | Syn.LitChar value source <- Syn.peelLiteralSourceSpan literal -> [Syn.PLit Syn.LiteralMatchFixed (Syn.LitCharHash value source)]
     _ -> []
 
 patternConstructor :: Syn.Pattern -> ValueM AltCon
@@ -3508,7 +3508,7 @@ patternConstructor pattern' =
 patternLiteral :: Syn.Literal -> ValueM Literal
 patternLiteral literal = do
   kinds <- valueKinds
-  case Syn.peelLiteralAnn literal of
+  case Syn.peelLiteralSourceSpan literal of
     Syn.LitInt value numericType _ -> LitInt <$> convertRuntimeRep (numericRepresentation kinds numericType) <*> pure value
     Syn.LitChar value _ -> LitChar <$> convertRuntimeRep (wordRep kinds) <*> pure value
     Syn.LitCharHash value _ -> LitChar <$> convertRuntimeRep (wordRep kinds) <*> pure value
@@ -3516,7 +3516,7 @@ patternLiteral literal = do
 
 isBoxedCharacterLiteral :: Syn.Literal -> Bool
 isBoxedCharacterLiteral literal =
-  case Syn.peelLiteralAnn literal of
+  case Syn.peelLiteralSourceSpan literal of
     Syn.LitChar {} -> True
     _ -> False
 
@@ -3566,7 +3566,7 @@ freshPatternBinder pattern' = freshBinder (fromMaybe "_pat" (barePatternName pat
 patternMatchBindings :: Syn.Pattern -> Binder -> TcType -> ValueM [(Entity, (Binder, TcType))]
 patternMatchBindings pattern' binder ty =
   case pattern' of
-    Syn.PAnn _ inner -> patternMatchBindings inner binder ty
+    Syn.PSourceSpan _ inner -> patternMatchBindings inner binder ty
     Syn.PTc _ inner -> patternMatchBindings inner binder ty
     Syn.PParen inner -> patternMatchBindings inner binder ty
     Syn.PStrict inner -> patternMatchBindings inner binder ty
@@ -3590,7 +3590,7 @@ peelPattern pattern' = go pattern'
       case inner of
         _
           | Just view <- overloadedListView inner -> view
-        Syn.PAnn _ next -> go next
+        Syn.PSourceSpan _ next -> go next
         Syn.PTc _ next -> go next
         Syn.PParen next -> go next
         Syn.PStrict next -> go next
@@ -3609,7 +3609,7 @@ peelPattern pattern' = go pattern'
 overloadedListView :: Syn.Pattern -> Maybe Syn.Pattern
 overloadedListView pattern' =
   case pattern' of
-    Syn.PAnn _ inner -> overloadedListView inner
+    Syn.PSourceSpan _ inner -> overloadedListView inner
     Syn.PTc _ inner -> overloadedListView inner
     Syn.PList (Just match) items
       | toList <- Syn.listMatchToList match,
@@ -3625,7 +3625,7 @@ overloadedListView pattern' =
 -- character pattern carries the type that the match compiler needs.
 stringLiteralListPattern :: Maybe TcType -> Syn.Literal -> Maybe Syn.Pattern
 stringLiteralListPattern patternTy literal =
-  case (Syn.peelLiteralAnn literal, patternTy) of
+  case (Syn.peelLiteralSourceSpan literal, patternTy) of
     (Syn.LitString value source, Just (TcTyCon tyCon [elementType]))
       | tyConName tyCon == "[]" ->
           Just (Syn.PList Nothing [characterPattern elementType source char | char <- T.unpack value])
@@ -3651,7 +3651,7 @@ patternType pattern' =
   case pattern' of
     Syn.PVar name -> nameTcType name
     Syn.PTc info inner -> (tcAnnType <$> patternInfoType info) <|> patternType inner
-    Syn.PAnn _ inner -> patternType inner
+    Syn.PSourceSpan _ inner -> patternType inner
     Syn.PLit match literal -> literalType literal <|> (tcAnnType <$> literalMatchAnnotation match)
     Syn.PNegLit match literal -> literalType literal <|> (tcAnnType <$> literalMatchAnnotation match)
     Syn.PNPlusK _ name _ -> nameTcType name
@@ -3666,7 +3666,7 @@ literalType :: Syn.Literal -> Maybe TcType
 literalType literal =
   case literal of
     Syn.LitTc info _ -> Just info
-    Syn.LitAnn _ inner -> literalType inner
+    Syn.LitSourceSpan _ inner -> literalType inner
     _ -> Nothing
 
 -- | The kind vocabulary of the compiler that checked this module.
@@ -3746,7 +3746,7 @@ desugarGuardQualifiers :: TcType -> Type -> Maybe Expr -> [Syn.GuardQualifier] -
 desugarGuardQualifiers resultType resultType' next qualifiers success =
   case qualifiers of
     [] -> success
-    Syn.GuardAnn _ inner : rest -> desugarGuardQualifiers resultType resultType' next (inner : rest) success
+    Syn.GuardSourceSpan _ inner : rest -> desugarGuardQualifiers resultType resultType' next (inner : rest) success
     Syn.GuardExpr condition : rest -> do
       condition' <- desugarExpr condition
       conditionType <- requiredExprType condition
@@ -3808,7 +3808,7 @@ desugarExpr expression =
           case resultType of
             Just _ -> desugarRebindableIf method condition thenExpression elseExpression
             Nothing -> failValue "rebindable if expression is missing its checked result type"
-    Syn.EAnn _ inner -> desugarExpr inner
+    Syn.ESourceSpan _ inner -> desugarExpr inner
     Syn.EVar name -> desugarVariable (nameAnnotation name) name
     Syn.EApp function argument -> desugarApplication function argument
     Syn.EInfix left operator right -> do
@@ -4056,7 +4056,7 @@ negatableIntegerLiteral expression =
         resolutionIdentifier resolution == IdentifierNamed "fromInteger" ->
           Just (tcAnnotation, resolution, value)
     -- Source spans above the checked literal do not change it.
-    Syn.EAnn _ inner -> negatableIntegerLiteral inner
+    Syn.ESourceSpan _ inner -> negatableIntegerLiteral inner
     _ -> Nothing
 
 -- | The resolution of a syntax name, when the resolver found it.
@@ -4103,7 +4103,7 @@ desugarIf resultType condition thenExpression elseExpression = do
 annotatedVariable :: Syn.Expr -> Maybe Syn.Name
 annotatedVariable expression =
   case expression of
-    Syn.EAnn _ inner -> annotatedVariable inner
+    Syn.ESourceSpan _ inner -> annotatedVariable inner
     Syn.ETc _ inner -> annotatedVariable inner
     Syn.EParen inner -> annotatedVariable inner
     Syn.EPragma _ inner -> annotatedVariable inner
@@ -4990,7 +4990,7 @@ flattenField fieldType rep pattern' =
 peelUnpackPattern :: Syn.Pattern -> Maybe Syn.Pattern
 peelUnpackPattern pattern' =
   case pattern' of
-    Syn.PAnn _ inner -> peelUnpackPattern inner
+    Syn.PSourceSpan _ inner -> peelUnpackPattern inner
     Syn.PTc _ inner -> peelUnpackPattern inner
     Syn.PParen inner -> peelUnpackPattern inner
     Syn.PStrict inner -> peelUnpackPattern inner
@@ -5227,11 +5227,11 @@ desugarLambda lambdaType patterns body = do
   where
     lambdaMatch =
       Syn.Match
-        { Syn.matchAnns = [],
+        { Syn.matchSourceSpan = noSourceSpan,
           Syn.matchArityCast = Nothing,
           Syn.matchHeadForm = Syn.MatchHeadPrefix,
           Syn.matchPats = patterns,
-          Syn.matchRhs = Syn.UnguardedRhs [] [] body Nothing
+          Syn.matchRhs = Syn.UnguardedRhs noSourceSpan [] body Nothing
         }
 
 -- | Read the length of the ordinary list inside an overloaded list.
@@ -5370,7 +5370,7 @@ splitLastTransform statements =
     transformStatement :: Maybe TcAnnotation -> Syn.CompStmt -> Maybe (Maybe TcAnnotation, Syn.CompStmt)
     transformStatement annotation statement =
       case statement of
-        Syn.CompAnn _ inner -> transformStatement annotation inner
+        Syn.CompSourceSpan _ inner -> transformStatement annotation inner
         Syn.CompThen {} -> Just (own, statement)
         Syn.CompThenBy {} -> Just (own, statement)
         Syn.CompGroupUsing {} -> Just (own, statement)
@@ -5504,7 +5504,7 @@ desugarListCompPlain resultElementType cons body statements rest =
       pure (ExApp (ExApp cons body') rest)
     statement : remaining ->
       case statement of
-        Syn.CompAnn _ inner -> desugarListCompStatements resultElementType cons body (inner : remaining) rest
+        Syn.CompSourceSpan _ inner -> desugarListCompStatements resultElementType cons body (inner : remaining) rest
         Syn.CompGen _ pattern' source ->
           desugarListCompGenerator resultElementType cons body pattern' source remaining rest
         Syn.CompGuard _ guard -> do
@@ -5593,7 +5593,7 @@ desugarArithSeq arithSeq =
 arithSeqArguments :: Syn.ArithSeq -> [Syn.Expr]
 arithSeqArguments arithSeq =
   case arithSeq of
-    Syn.ArithSeqAnn _ inner -> arithSeqArguments inner
+    Syn.ArithSeqSourceSpan _ inner -> arithSeqArguments inner
     Syn.ArithSeqFrom _ from -> [from]
     Syn.ArithSeqFromThen _ from thenExpression -> [from, thenExpression]
     Syn.ArithSeqFromTo _ from to -> [from, to]
@@ -5763,7 +5763,7 @@ desugarDoStatements resultType end statements =
           action' <- desugarExpr action
           ExApp (ExApp method action') <$> continue
         Syn.DoRecStmt _ methods inner -> desugarRecStmt statement methods inner continue
-        Syn.DoAnn {} -> failValue "do statement keeps an annotation after peeling"
+        Syn.DoSourceSpan {} -> failValue "do statement keeps an annotation after peeling"
         Syn.DoRecKnot {} -> failValue "do statement keeps an annotation after peeling"
       where
         continue = desugarDoStatements resultType end rest
@@ -5806,7 +5806,7 @@ doBindFailure statement failName =
 doStmtSourceSpan :: Syn.DoStmt body -> Maybe Syn.SourceSpan
 doStmtSourceSpan statement =
   case statement of
-    Syn.DoAnn annotation inner -> Syn.annotationSpan annotation <|> doStmtSourceSpan inner
+    Syn.DoSourceSpan annotation inner -> Syn.knownSourceSpan annotation <|> doStmtSourceSpan inner
     Syn.DoRecKnot _ inner -> doStmtSourceSpan inner
     _ -> Nothing
 
@@ -5891,7 +5891,7 @@ desugarRecStmt statement methods inner rest = do
 -- each generalized group variable.
 recStmtAnnotations :: Syn.DoStmt Syn.Expr -> (Maybe TcAnnotation, [(Entity, TcAnnotation)])
 recStmtAnnotations statement =
-  case Syn.peelDoStmtAnn statement of
+  case Syn.peelDoStmtSourceSpan statement of
     Syn.DoRecStmt (Just checked) _ _ ->
       (Just (toTcAnnotation (tcRecTuple checked)), [(key, toTcAnnotation occurrence) | (key, occurrence) <- tcRecKnotOccurrences checked])
     _ -> (Nothing, [])
@@ -5902,7 +5902,7 @@ recStmtKnotVariables :: Syn.DoStmt Syn.Expr -> Maybe (Set.Set Entity)
 recStmtKnotVariables statement =
   case statement of
     Syn.DoRecKnot (RecKnotVariables variables) _ -> Just variables
-    Syn.DoAnn _ inner -> recStmtKnotVariables inner
+    Syn.DoSourceSpan _ inner -> recStmtKnotVariables inner
     _ -> Nothing
 
 -- | Bind each group variable lazily to its field of a knot value. A group
@@ -6014,7 +6014,7 @@ desugarExpandedPatternWithFailure resultType binder ty pattern' success failure 
       casted <- freshBinder "_cast_scrut" target
       body <- desugarPatternWithFailure resultType casted target inner success failure
       withCoercion proof (\coercion -> pure (ExLet (Bind casted (ExCast (ExVar (binderName binder)) coercion)) body))
-    Syn.PAnn _ inner -> desugarPatternWithFailure resultType binder ty inner success failure
+    Syn.PSourceSpan _ inner -> desugarPatternWithFailure resultType binder ty inner success failure
     Syn.PTc _ inner -> desugarPatternWithFailure resultType binder ty inner success failure
     Syn.PParen inner -> desugarPatternWithFailure resultType binder ty inner success failure
     Syn.PStrict inner -> do
@@ -6198,7 +6198,7 @@ forceDefaultPattern resultType binder pattern' body
 directPatternBindings :: Syn.Pattern -> Binder -> TcType -> ValueM (Maybe [(Entity, (Binder, TcType))])
 directPatternBindings pattern' binder ty =
   case pattern' of
-    Syn.PAnn _ inner -> directPatternBindings inner binder ty
+    Syn.PSourceSpan _ inner -> directPatternBindings inner binder ty
     Syn.PTc _ inner -> directPatternBindings inner binder ty
     Syn.PParen inner -> directPatternBindings inner binder ty
     Syn.PIrrefutable inner -> directPatternBindings inner binder ty
@@ -6232,7 +6232,7 @@ castByName name expression =
 peelDoStatement :: Syn.DoStmt body -> Syn.DoStmt body
 peelDoStatement statement =
   case statement of
-    Syn.DoAnn _ inner -> peelDoStatement inner
+    Syn.DoSourceSpan _ inner -> peelDoStatement inner
     Syn.DoRecKnot _ inner -> peelDoStatement inner
     _ -> statement
 
@@ -6279,14 +6279,14 @@ caseAlternativeMatch alternative =
   case alternative of
     Syn.CaseAlt annotations pattern' rhs ->
       (emptyMatch rhs)
-        { Syn.matchAnns = annotations,
+        { Syn.matchSourceSpan = annotations,
           Syn.matchPats = [pattern']
         }
 
 lambdaCaseAltMatch :: Syn.LambdaCaseAlt -> Syn.Match
 lambdaCaseAltMatch alternative =
   (emptyMatch (Syn.lambdaCaseAltRhs alternative))
-    { Syn.matchAnns = Syn.lambdaCaseAltAnns alternative,
+    { Syn.matchSourceSpan = Syn.lambdaCaseAltSourceSpan alternative,
       Syn.matchPats = Syn.lambdaCaseAltPats alternative
     }
 
@@ -7456,7 +7456,7 @@ requiredBinderKey name =
 isApplicationExpression :: Syn.Expr -> Bool
 isApplicationExpression expression =
   case expression of
-    Syn.EAnn _ inner -> isApplicationExpression inner
+    Syn.ESourceSpan _ inner -> isApplicationExpression inner
     Syn.ETc _ inner -> isApplicationExpression inner
     Syn.EParen inner -> isApplicationExpression inner
     Syn.EPragma _ inner -> isApplicationExpression inner
@@ -7550,7 +7550,7 @@ inferExprType expression =
   case expression of
     Syn.ETc (Syn.ExprCast (TcCastAnnotation _ target)) _ -> pure target
     Syn.ETc _ inner -> inferExprType inner
-    Syn.EAnn _ inner -> inferExprType inner
+    Syn.ESourceSpan _ inner -> inferExprType inner
     Syn.EVar name -> lookupNamedBindingType name
     Syn.EApp function _ -> do
       functionType <- inferExprType function
@@ -7586,7 +7586,7 @@ exprType :: Syn.Expr -> Maybe TcType
 exprType expression =
   case expression of
     Syn.ETc info inner -> infoExprType info <|> exprType inner
-    Syn.EAnn _ inner -> exprType inner
+    Syn.ESourceSpan _ inner -> exprType inner
     Syn.EApp function _ -> exprType function >>= applicationResultType
     Syn.EParen inner -> exprType inner
     Syn.EPragma _ inner -> exprType inner

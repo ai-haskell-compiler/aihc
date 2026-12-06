@@ -22,8 +22,8 @@
 -- "Aihc.Tc.Finalize" puts the solutions in their place. The tree that the
 -- type checker gives has only final information.
 --
--- The tree keeps the 'Annotation' wrappers of the parser tree. They carry
--- the source spans.
+-- The tree keeps the source span wrappers and the source span fields of the
+-- parser tree.
 --
 -- The tree does not use the trees-that-grow idiom. Each phase that needs a
 -- different tree has its own copy.
@@ -155,30 +155,30 @@ module Aihc.Tc.Syntax
 
     -- * Literals
     Literal (..),
-    peelLiteralAnn,
+    peelLiteralSourceSpan,
 
     -- * Wrapper peeling
-    peelDeclAnn,
-    peelExprAnn,
-    peelPatternAnn,
-    peelTypeAnn,
+    peelDeclSourceSpan,
+    peelExprSourceSpan,
+    peelPatternSourceSpan,
+    peelTypeSourceSpan,
     peelTypeHead,
-    peelDoStmtAnn,
-    peelDataConAnn,
+    peelDoStmtSourceSpan,
+    peelDataConSourceSpan,
     dataConTc,
     setDataConTc,
-    peelClassDeclItemAnn,
-    peelInstanceDeclItemAnn,
-    peelGuardQualifierAnn,
-    peelCompStmtAnn,
+    peelClassDeclItemSourceSpan,
+    peelInstanceDeclItemSourceSpan,
+    peelGuardQualifierSourceSpan,
+    peelCompStmtSourceSpan,
     compStmtTc,
     setCompStmtTc,
-    peelArithSeqAnn,
-    peelCmdAnn,
+    peelArithSeqSourceSpan,
+    peelCmdSourceSpan,
 
-    -- * Annotations of the parser tree
-    mkSpanAnnotation,
-    annotationSpan,
+    -- * Source spans of the parser tree
+    noSourceSpan,
+    knownSourceSpan,
     sourceSpanEndCol,
     sourceSpanEndLine,
     sourceSpanSourceName,
@@ -187,7 +187,7 @@ module Aihc.Tc.Syntax
     pattern SourceSpan,
 
     -- * Types of the parser tree
-    Annotation,
+    SourceSpan,
     ArrAppType (..),
     BuiltinCon (..),
     CallConv (..),
@@ -227,7 +227,7 @@ module Aihc.Tc.Syntax
 where
 
 import Aihc.Parser.Syntax
-  ( Annotation,
+  ( SourceSpan,
     ArrAppType (..),
     BuiltinCon (..),
     CallConv (..),
@@ -263,8 +263,7 @@ import Aihc.Parser.Syntax
     TypeLiteral (..),
     TypePromotion (..),
     TypeSyntaxForm (..),
-    fromAnnotation,
-    mkSpanAnnotation,
+    noSourceSpan,
     sourceSpanEndCol,
     sourceSpanEndLine,
     sourceSpanSourceName,
@@ -283,6 +282,7 @@ import Aihc.Resolve
     Resolved (..),
     resolvedOf,
   )
+import Aihc.Resolve.Types (knownSourceSpan)
 import Aihc.Tc.Annotations
   ( CastDirection (..),
     TcAbstraction,
@@ -356,8 +356,8 @@ data PatSynEquations = PatSynEquations
 
 -- | A literal.
 data Literal
-  = -- | Metadata for the whole literal.
-    LitAnn Annotation Literal
+  = -- | Source span of the whole literal.
+    LitSourceSpan SourceSpan Literal
   | -- | The type of the whole literal.
     LitTc TcType Literal
   | -- | @1@, @1#@, @1#Word8@
@@ -375,34 +375,30 @@ data Literal
   deriving (Eq, Show)
 
 -- | Remove the annotation and type checker wrappers of a literal.
-peelLiteralAnn :: Literal -> Literal
-peelLiteralAnn literal =
+peelLiteralSourceSpan :: Literal -> Literal
+peelLiteralSourceSpan literal =
   case literal of
-    LitAnn _ inner -> peelLiteralAnn inner
-    LitTc _ inner -> peelLiteralAnn inner
+    LitSourceSpan _ inner -> peelLiteralSourceSpan inner
+    LitTc _ inner -> peelLiteralSourceSpan inner
     _ -> literal
-
--- | The source span that an annotation carries, if it carries one.
-annotationSpan :: Annotation -> Maybe SourceSpan
-annotationSpan = fromAnnotation
 
 type BinderName = UnqualifiedName
 
 type OperatorName = UnqualifiedName
 
--- | A name with no annotation and no resolution.
+-- | A name with no source span and no resolution.
 mkName :: Maybe Text -> NameType -> Text -> Name
-mkName qualifier ty txt = Name qualifier ty txt [] Nothing Nothing Nothing
+mkName qualifier ty txt = Name qualifier ty txt noSourceSpan Nothing Nothing Nothing
 
--- | An unqualified name with no annotation and no resolution.
+-- | An unqualified name with no source span and no resolution.
 mkUnqualifiedName :: NameType -> Text -> UnqualifiedName
-mkUnqualifiedName ty txt = UnqualifiedName ty txt [] Nothing Nothing
+mkUnqualifiedName ty txt = UnqualifiedName ty txt noSourceSpan Nothing Nothing
 
 -- | A qualified name from an unqualified name. The name keeps its
--- annotations, its resolution, and its type checker information.
+-- source span, its resolution, and its type checker information.
 qualifyName :: Maybe Text -> UnqualifiedName -> Name
 qualifyName qualifier name =
-  Name qualifier (unqualifiedNameType name) (unqualifiedNameText name) (unqualifiedNameAnns name) (unqualifiedNameResolution name) (fromTcAnnotation . toTcAnnotation <$> unqualifiedNameTc name) Nothing
+  Name qualifier (unqualifiedNameType name) (unqualifiedNameText name) (unqualifiedNameSourceSpan name) (unqualifiedNameResolution name) (fromTcAnnotation . toTcAnnotation <$> unqualifiedNameTc name) Nothing
 
 -- | The successful resolution of a name occurrence, in any namespace.
 nameResolved :: Name -> Maybe Resolved
@@ -463,7 +459,7 @@ recordSelectorNames constructors =
     ]
   where
     recordFields constructor =
-      case peelDataConAnn constructor of
+      case peelDataConSourceSpan constructor of
         RecordCon _ _ _ _ fields -> [fields]
         GadtCon _ _ _ _ (GadtRecordBody fields _) -> [fields]
         _ -> []
@@ -501,7 +497,7 @@ binderHeadForm head' =
 instanceHeadName :: Type -> Maybe Name
 instanceHeadName ty =
   case ty of
-    TAnn _ inner -> instanceHeadName inner
+    TSourceSpan _ inner -> instanceHeadName inner
     TApp fun _ -> instanceHeadName fun
     TTypeApp fun _ -> instanceHeadName fun
     TParen inner -> instanceHeadName inner
@@ -515,7 +511,7 @@ instanceHeadTypes = go []
   where
     go acc ty =
       case ty of
-        TAnn _ inner -> go acc inner
+        TSourceSpan _ inner -> go acc inner
         TApp fun arg -> go (arg : acc) fun
         TTypeApp fun _ -> go acc fun
         TParen inner -> go acc inner
@@ -535,85 +531,85 @@ moduleExports :: Module -> Maybe [ExportSpec]
 moduleExports modu = moduleHeadExports =<< moduleHead modu
 
 -- | Remove the annotation, error and type checker wrappers of a declaration.
-peelDeclAnn :: Decl -> Decl
-peelDeclAnn decl =
+peelDeclSourceSpan :: Decl -> Decl
+peelDeclSourceSpan decl =
   case decl of
-    DeclAnn _ inner -> peelDeclAnn inner
-    DeclTc _ inner -> peelDeclAnn inner
-    DeclError _ inner -> peelDeclAnn inner
+    DeclSourceSpan _ inner -> peelDeclSourceSpan inner
+    DeclTc _ inner -> peelDeclSourceSpan inner
+    DeclError _ inner -> peelDeclSourceSpan inner
     _ -> decl
 
 -- | Remove the annotation and type checker wrappers of an expression.
-peelExprAnn :: Expr -> Expr
-peelExprAnn expr =
+peelExprSourceSpan :: Expr -> Expr
+peelExprSourceSpan expr =
   case expr of
-    EAnn _ inner -> peelExprAnn inner
-    ETc _ inner -> peelExprAnn inner
+    ESourceSpan _ inner -> peelExprSourceSpan inner
+    ETc _ inner -> peelExprSourceSpan inner
     _ -> expr
 
 -- | Remove the annotation and type checker wrappers of a pattern.
-peelPatternAnn :: Pattern -> Pattern
-peelPatternAnn pat =
+peelPatternSourceSpan :: Pattern -> Pattern
+peelPatternSourceSpan pat =
   case pat of
-    PAnn _ inner -> peelPatternAnn inner
-    PTc _ inner -> peelPatternAnn inner
+    PSourceSpan _ inner -> peelPatternSourceSpan inner
+    PTc _ inner -> peelPatternSourceSpan inner
     _ -> pat
 
 -- | Remove the annotation wrappers of a type.
-peelTypeAnn :: Type -> Type
-peelTypeAnn ty =
+peelTypeSourceSpan :: Type -> Type
+peelTypeSourceSpan ty =
   case ty of
-    TAnn _ inner -> peelTypeAnn inner
+    TSourceSpan _ inner -> peelTypeSourceSpan inner
     _ -> ty
 
 -- | Remove the wrappers of a type, and its parentheses.
 peelTypeHead :: Type -> Type
 peelTypeHead ty =
   case ty of
-    TAnn _ inner -> peelTypeHead inner
+    TSourceSpan _ inner -> peelTypeHead inner
     TParen inner -> peelTypeHead inner
     _ -> ty
 
 -- | Remove the annotation wrappers of a constructor.
-peelDataConAnn :: DataConDecl -> DataConDecl
-peelDataConAnn decl =
+peelDataConSourceSpan :: DataConDecl -> DataConDecl
+peelDataConSourceSpan decl =
   case decl of
-    DataConAnn _ inner -> peelDataConAnn inner
+    DataConSourceSpan _ inner -> peelDataConSourceSpan inner
     _ -> decl
 
 -- | Remove the annotation and error wrappers of a class item.
-peelClassDeclItemAnn :: ClassDeclItem -> ClassDeclItem
-peelClassDeclItemAnn item =
+peelClassDeclItemSourceSpan :: ClassDeclItem -> ClassDeclItem
+peelClassDeclItemSourceSpan item =
   case item of
-    ClassItemAnn _ inner -> peelClassDeclItemAnn inner
-    ClassItemError _ inner -> peelClassDeclItemAnn inner
+    ClassItemSourceSpan _ inner -> peelClassDeclItemSourceSpan inner
+    ClassItemError _ inner -> peelClassDeclItemSourceSpan inner
     _ -> item
 
 -- | Remove the annotation and error wrappers of an instance item.
-peelInstanceDeclItemAnn :: InstanceDeclItem -> InstanceDeclItem
-peelInstanceDeclItemAnn item =
+peelInstanceDeclItemSourceSpan :: InstanceDeclItem -> InstanceDeclItem
+peelInstanceDeclItemSourceSpan item =
   case item of
-    InstanceItemAnn _ inner -> peelInstanceDeclItemAnn inner
-    InstanceItemError _ inner -> peelInstanceDeclItemAnn inner
+    InstanceItemSourceSpan _ inner -> peelInstanceDeclItemSourceSpan inner
+    InstanceItemError _ inner -> peelInstanceDeclItemSourceSpan inner
     _ -> item
 
-peelGuardQualifierAnn :: GuardQualifier -> GuardQualifier
-peelGuardQualifierAnn qualifier =
+peelGuardQualifierSourceSpan :: GuardQualifier -> GuardQualifier
+peelGuardQualifierSourceSpan qualifier =
   case qualifier of
-    GuardAnn _ inner -> peelGuardQualifierAnn inner
+    GuardSourceSpan _ inner -> peelGuardQualifierSourceSpan inner
     _ -> qualifier
 
-peelCompStmtAnn :: CompStmt -> CompStmt
-peelCompStmtAnn stmt =
+peelCompStmtSourceSpan :: CompStmt -> CompStmt
+peelCompStmtSourceSpan stmt =
   case stmt of
-    CompAnn _ inner -> peelCompStmtAnn inner
+    CompSourceSpan _ inner -> peelCompStmtSourceSpan inner
     _ -> stmt
 
 -- | The checked type of the data constructor of a declaration, under its
 -- annotation wrappers.
 dataConTc :: DataConDecl -> Maybe TcType
 dataConTc decl =
-  case peelDataConAnn decl of
+  case peelDataConSourceSpan decl of
     PrefixCon tc _ _ _ _ -> tc
     InfixCon tc _ _ _ _ _ -> tc
     RecordCon tc _ _ _ _ -> tc
@@ -621,14 +617,14 @@ dataConTc decl =
     TupleCon tc _ _ _ _ -> tc
     UnboxedSumCon tc _ _ _ _ _ -> tc
     ListCon tc _ _ _ -> tc
-    DataConAnn _ _ -> Nothing
+    DataConSourceSpan _ _ -> Nothing
 
 -- | Set the checked type of the data constructor of a declaration, under
 -- its annotation wrappers.
 setDataConTc :: TcType -> DataConDecl -> DataConDecl
 setDataConTc ty decl =
   case decl of
-    DataConAnn ann inner -> DataConAnn ann (setDataConTc ty inner)
+    DataConSourceSpan ann inner -> DataConSourceSpan ann (setDataConTc ty inner)
     PrefixCon _ a b c d -> PrefixCon (Just ty) a b c d
     InfixCon _ a b c d e -> InfixCon (Just ty) a b c d e
     RecordCon _ a b c d -> RecordCon (Just ty) a b c d
@@ -641,7 +637,7 @@ setDataConTc ty decl =
 -- annotation wrappers.
 compStmtTc :: CompStmt -> Maybe TcBoundTuple
 compStmtTc stmt =
-  case peelCompStmtAnn stmt of
+  case peelCompStmtSourceSpan stmt of
     CompGen tc _ _ -> tc
     CompGuard tc _ -> tc
     CompLetDecls tc _ -> tc
@@ -649,14 +645,14 @@ compStmtTc stmt =
     CompThenBy tc _ _ -> tc
     CompGroupUsing tc _ -> tc
     CompGroupByUsing tc _ _ -> tc
-    CompAnn _ _ -> Nothing
+    CompSourceSpan _ _ -> Nothing
 
 -- | Set the annotation of a comprehension statement, under its annotation
 -- wrappers.
 setCompStmtTc :: TcBoundTuple -> CompStmt -> CompStmt
 setCompStmtTc item stmt =
   case stmt of
-    CompAnn ann inner -> CompAnn ann (setCompStmtTc item inner)
+    CompSourceSpan ann inner -> CompSourceSpan ann (setCompStmtTc item inner)
     CompGen _ pat expr -> CompGen (Just item) pat expr
     CompGuard _ expr -> CompGuard (Just item) expr
     CompLetDecls _ decls -> CompLetDecls (Just item) decls
@@ -666,24 +662,24 @@ setCompStmtTc item stmt =
     CompGroupByUsing _ key function -> CompGroupByUsing (Just item) key function
 
 -- | Remove the annotation wrappers of a sequence.
-peelArithSeqAnn :: ArithSeq -> ArithSeq
-peelArithSeqAnn arithSeq =
+peelArithSeqSourceSpan :: ArithSeq -> ArithSeq
+peelArithSeqSourceSpan arithSeq =
   case arithSeq of
-    ArithSeqAnn _ inner -> peelArithSeqAnn inner
+    ArithSeqSourceSpan _ inner -> peelArithSeqSourceSpan inner
     _ -> arithSeq
 
-peelCmdAnn :: Cmd -> Cmd
-peelCmdAnn cmd =
+peelCmdSourceSpan :: Cmd -> Cmd
+peelCmdSourceSpan cmd =
   case cmd of
-    CmdAnn _ inner -> peelCmdAnn inner
+    CmdSourceSpan _ inner -> peelCmdSourceSpan inner
     _ -> cmd
 
 -- | Remove the annotation and knot wrappers of a statement.
-peelDoStmtAnn :: DoStmt body -> DoStmt body
-peelDoStmtAnn stmt =
+peelDoStmtSourceSpan :: DoStmt body -> DoStmt body
+peelDoStmtSourceSpan stmt =
   case stmt of
-    DoAnn _ inner -> peelDoStmtAnn inner
-    DoRecKnot _ inner -> peelDoStmtAnn inner
+    DoSourceSpan _ inner -> peelDoStmtSourceSpan inner
+    DoRecKnot _ inner -> peelDoStmtSourceSpan inner
     _ -> stmt
 
 -- | A qualified or unqualified name with type information.
@@ -698,8 +694,8 @@ data Name = Name
     nameType :: NameType,
     -- | The local name (e.g., @\"map\"@, @\".+.\"@)
     nameText :: Text,
-    -- | Metadata attached to this name occurrence.
-    nameAnns :: [Annotation],
+    -- | Source span of this name occurrence.
+    nameSourceSpan :: SourceSpan,
     -- | What the resolver found for this occurrence. 'Nothing' when the
     -- resolver does not resolve a name in this position.
     nameResolution :: Maybe ResolutionResult,
@@ -718,7 +714,7 @@ data Name = Name
 data UnqualifiedName = UnqualifiedName
   { unqualifiedNameType :: NameType,
     unqualifiedNameText :: Text,
-    unqualifiedNameAnns :: [Annotation],
+    unqualifiedNameSourceSpan :: SourceSpan,
     -- | What the resolver found for this binder or occurrence. 'Nothing'
     -- when the resolver does not resolve a name in this position.
     unqualifiedNameResolution :: Maybe ResolutionResult,
@@ -731,7 +727,7 @@ data UnqualifiedName = UnqualifiedName
 -- | A whole Haskell module.
 -- Example: @module M (x) where import Data.List; x = 1@.
 data Module = Module
-  { moduleAnns :: [Annotation],
+  { moduleSourceSpan :: SourceSpan,
     -- | The package and the name of the module. The type checker sets it.
     moduleIdentity :: Maybe TcModuleIdentity,
     moduleHead :: Maybe ModuleHead,
@@ -747,7 +743,7 @@ data Module = Module
 -- | The optional @module ... where@ header.
 -- Example: @module M (x, type T) where@.
 data ModuleHead = ModuleHead
-  { moduleHeadAnns :: [Annotation],
+  { moduleHeadSourceSpan :: SourceSpan,
     moduleHeadName :: Text,
     moduleHeadWarningPragma :: Maybe Pragma,
     moduleHeadExports :: Maybe [ExportSpec]
@@ -776,14 +772,14 @@ data ExportSpec
     ExportWith (Maybe Pragma) (Maybe IEEntityNamespace) Name [IEBundledMember]
   | -- | @Maybe(Just, .., Nothing)@
     ExportWithAll (Maybe Pragma) (Maybe IEEntityNamespace) Name Int [IEBundledMember]
-  | -- | Metadata for the whole export item.
-    ExportAnn Annotation ExportSpec
+  | -- | Source span of the whole export item.
+    ExportSourceSpan SourceSpan ExportSpec
   deriving (Eq, Show)
 
 -- | A module import declaration.
 -- Example: @import qualified Data.Map as Map hiding (lookup)@.
 data ImportDecl = ImportDecl
-  { importDeclAnns :: [Annotation],
+  { importDeclSourceSpan :: SourceSpan,
     -- | The error when the imported module is not found or is ambiguous.
     importDeclError :: Maybe ResolveError,
     importDeclLevel :: Maybe ImportLevel,
@@ -801,7 +797,7 @@ data ImportDecl = ImportDecl
 -- | An optional import list or hiding list.
 -- Examples: @(map, foldr)@ and @hiding (map)@.
 data ImportSpec = ImportSpec
-  { importSpecAnns :: [Annotation],
+  { importSpecSourceSpan :: SourceSpan,
     importSpecHiding :: Bool,
     importSpecItems :: [ImportItem]
   }
@@ -819,16 +815,16 @@ data ImportItem
     ImportItemWith (Maybe IEEntityNamespace) UnqualifiedName [IEBundledMember]
   | -- | @Maybe(Just, .., Nothing)@
     ImportItemAllWith (Maybe IEEntityNamespace) UnqualifiedName Int [IEBundledMember]
-  | -- | Metadata for the whole import item.
-    ImportAnn Annotation ImportItem
+  | -- | Source span of the whole import item.
+    ImportSourceSpan SourceSpan ImportItem
   | -- | The item names something that the module does not export.
     ImportItemError ResolveError ImportItem
   deriving (Eq, Show)
 
 -- | A top-level declaration.
 data Decl
-  = -- | Metadata for the whole declaration.
-    DeclAnn Annotation Decl
+  = -- | Source span of the whole declaration.
+    DeclSourceSpan SourceSpan Decl
   | -- | The type of the whole declaration.
     DeclTc TcType Decl
   | -- | A resolve error for the whole declaration.
@@ -890,7 +886,7 @@ data Decl
 -- | One rewrite rule of a @RULES@ pragma.
 -- Example: @"map/map" [2] forall f g xs. map f (map g xs) = map (f . g) xs@.
 data RuleDecl = RuleDecl
-  { ruleAnns :: [Annotation],
+  { ruleSourceSpan :: SourceSpan,
     -- | The type that the type checker found for the rule.
     ruleTc :: Maybe TcType,
     -- | The error when the left-hand side does not apply a top-level
@@ -915,7 +911,7 @@ data RuleDecl = RuleDecl
 -- | One pattern variable of a rule, bound by @forall@.
 -- Examples: @xs@ and @(g :: forall b. (a -> b -> b) -> b -> b)@.
 data RuleBinder = RuleBinder
-  { ruleBinderAnns :: [Annotation],
+  { ruleBinderSourceSpan :: SourceSpan,
     -- | The type that the type checker found for the binder.
     ruleBinderTc :: Maybe TcType,
     ruleBinderName :: UnqualifiedName,
@@ -945,7 +941,7 @@ data ValueDecl
 -- | One equation of a function or pattern synonym.
 -- Examples: @f x = x@ and @x :+: y = z@.
 data Match = Match
-  { matchAnns :: [Annotation],
+  { matchSourceSpan :: SourceSpan,
     -- | The cast that gives the equation the arity of its type. Only the
     -- first equation of a function can have it. The type checker sets it.
     matchArityCast :: Maybe TcMatchArityCast,
@@ -982,15 +978,15 @@ data PatSynDecl = PatSynDecl
 data Rhs body
   = -- | @= body@ with an optional @where@ clause. The second list holds
     -- the casts of the right-hand side. The type checker sets them.
-    UnguardedRhs [Annotation] [TcCastAnnotation] body (Maybe [Decl])
+    UnguardedRhs SourceSpan [TcCastAnnotation] body (Maybe [Decl])
   | -- | Guarded equations such as @| x > 0 = body@.
-    GuardedRhss [Annotation] [TcCastAnnotation] [GuardedRhs body] (Maybe [Decl])
+    GuardedRhss SourceSpan [TcCastAnnotation] [GuardedRhs body] (Maybe [Decl])
   deriving (Eq, Show)
 
 -- | One guarded branch.
 -- Example: @| x > 0 = x@.
 data GuardedRhs body = GuardedRhs
-  { guardedRhsAnns :: [Annotation],
+  { guardedRhsSourceSpan :: SourceSpan,
     guardedRhsGuards :: [GuardQualifier],
     guardedRhsBody :: body
   }
@@ -998,8 +994,8 @@ data GuardedRhs body = GuardedRhs
 
 -- | A single qualifier inside a guarded right-hand side.
 data GuardQualifier
-  = -- | Metadata for the whole guard qualifier (typically a 'SourceSpan' via 'mkSpanAnnotation').
-    GuardAnn Annotation GuardQualifier
+  = -- | Source span of the whole guard qualifier.
+    GuardSourceSpan SourceSpan GuardQualifier
   | -- | @x > 0@
     GuardExpr Expr
   | -- | @Just y <- mx@
@@ -1102,8 +1098,8 @@ literalSyntaxNames syntax =
 
 -- | A pattern.
 data Pattern
-  = -- | Metadata for the whole pattern.
-    PAnn Annotation Pattern
+  = -- | Source span of the whole pattern.
+    PSourceSpan SourceSpan Pattern
   | -- | What the type checker found for the whole pattern.
     PTc PatternTc Pattern
   | -- | @x@
@@ -1175,8 +1171,8 @@ data ArrowKind
 
 -- | A type.
 data Type
-  = -- | Metadata for the whole type.
-    TAnn Annotation Type
+  = -- | Source span of the whole type.
+    TSourceSpan SourceSpan Type
   | -- | @a@
     TVar UnqualifiedName
   | -- | @Maybe@ or @'Just@
@@ -1224,7 +1220,7 @@ data Type
 -- | One type-variable binder.
 -- Examples: @a@, @(a :: Type)@, @{a}@, and @@k@.
 data TyVarBinder = TyVarBinder
-  { tyVarBinderAnns :: [Annotation],
+  { tyVarBinderSourceSpan :: SourceSpan,
     tyVarBinderName :: Text,
     -- | Optional kind annotation. Examples: @(a :: Type)@ and @{a :: Type}@.
     tyVarBinderKind :: Maybe Type,
@@ -1292,7 +1288,7 @@ data TypeFamilyResultSig
 -- | One equation in a closed type family: @[forall binders.] LhsType = RhsType@
 -- Example: @forall a. F [a] = Maybe a@.
 data TypeFamilyEq = TypeFamilyEq
-  { typeFamilyEqAnns :: [Annotation],
+  { typeFamilyEqSourceSpan :: SourceSpan,
     typeFamilyEqForall :: [TyVarBinder],
     typeFamilyEqHeadForm :: TypeHeadForm,
     typeFamilyEqLhs :: Type,
@@ -1368,8 +1364,8 @@ data NewtypeDecl = NewtypeDecl
 -- | A data constructor declaration. The first field of each constructor
 -- is the checked type of the data constructor. The type checker sets it.
 data DataConDecl
-  = -- | Metadata for the whole constructor declaration (typically a 'SourceSpan' via 'mkSpanAnnotation').
-    DataConAnn Annotation DataConDecl
+  = -- | Source span of the whole constructor declaration.
+    DataConSourceSpan SourceSpan DataConDecl
   | -- | @Just a@
     PrefixCon (Maybe TcType) [TyVarBinder] [Type] UnqualifiedName [BangType]
   | -- | @a :+: b@
@@ -1401,7 +1397,7 @@ data GadtBody
 -- | A field or constructor argument type with strictness/laziness markers.
 -- Examples: @a@, @!a@, @~a@, and @{-# UNPACK #-} !Int@.
 data BangType = BangType
-  { bangAnns :: [Annotation],
+  { bangSourceSpan :: SourceSpan,
     bangPragmas :: [Pragma],
     bangStrict :: Bool,
     bangLazy :: Bool,
@@ -1412,7 +1408,7 @@ data BangType = BangType
 -- | A record field declaration.
 -- Example: @x, y :: Int@ in @data T = MkT { x, y :: Int }@.
 data FieldDecl = FieldDecl
-  { fieldAnns :: [Annotation],
+  { fieldSourceSpan :: SourceSpan,
     fieldNames :: [UnqualifiedName],
     -- | Optional multiplicity annotation, e.g. @x %'Many :: a@.
     fieldMultiplicity :: Maybe Type,
@@ -1477,8 +1473,8 @@ data ClassDecl = ClassDecl
 
 -- | An item inside a class body.
 data ClassDeclItem
-  = -- | Metadata for the whole class item.
-    ClassItemAnn Annotation ClassDeclItem
+  = -- | Source span of the whole class item.
+    ClassItemSourceSpan SourceSpan ClassDeclItem
   | -- | A resolve error for the whole class item.
     ClassItemError ResolveError ClassDeclItem
   | -- | @f :: a -> Bool@
@@ -1522,8 +1518,8 @@ data InstanceDecl = InstanceDecl
 
 -- | An item inside an instance body.
 data InstanceDeclItem
-  = -- | Metadata for the whole instance item (typically a 'SourceSpan' via 'mkSpanAnnotation').
-    InstanceItemAnn Annotation InstanceDeclItem
+  = -- | Source span of the whole instance item.
+    InstanceItemSourceSpan SourceSpan InstanceDeclItem
   | -- | A resolve error for the whole instance item.
     InstanceItemError ResolveError InstanceDeclItem
   | -- | A method body such as @show x = ...@, with the checked type of
@@ -1558,8 +1554,8 @@ data ForeignDecl = ForeignDecl
 
 -- | An expression.
 data Expr
-  = -- | Metadata for the whole expression.
-    EAnn Annotation Expr
+  = -- | Source span of the whole expression.
+    ESourceSpan SourceSpan Expr
   | -- | What the type checker found for the whole expression.
     ETc ExprTc Expr
   | -- | @x@ or @Data.List.map@
@@ -1686,7 +1682,7 @@ data Expr
 -- | One @case@ or @\case@ alternative.
 -- Example: @Just x -> x@.
 data CaseAlt body = CaseAlt
-  { caseAltAnns :: [Annotation],
+  { caseAltSourceSpan :: SourceSpan,
     caseAltPattern :: Pattern,
     caseAltRhs :: Rhs body
   }
@@ -1695,7 +1691,7 @@ data CaseAlt body = CaseAlt
 -- | One multi-argument @\cases@ alternative.
 -- Example: @Just x y -> x + y@.
 data LambdaCaseAlt = LambdaCaseAlt
-  { lambdaCaseAltAnns :: [Annotation],
+  { lambdaCaseAltSourceSpan :: SourceSpan,
     lambdaCaseAltPats :: [Pattern],
     lambdaCaseAltRhs :: Rhs Expr
   }
@@ -1703,8 +1699,8 @@ data LambdaCaseAlt = LambdaCaseAlt
 
 -- | A statement inside a @do@ block.
 data DoStmt body
-  = -- | Metadata for the whole do-statement (typically a 'SourceSpan' via 'mkSpanAnnotation').
-    DoAnn Annotation (DoStmt body)
+  = -- | Source span of the whole do-statement.
+    DoSourceSpan SourceSpan (DoStmt body)
   | -- | The knot variables of a @rec@ segment of an @mdo@ block.
     DoRecKnot RecKnotVariables (DoStmt body)
   | -- | @pat <- expr@. The methods are 'Nothing' for the last statement of
@@ -1757,8 +1753,8 @@ doRecMethodsNames (DoRecMethods mfix return' bind) = [mfix, return', bind]
 -- Commands mirror expressions but live in a separate namespace so the
 -- pretty-printer knows not to parenthesise @do { … }@ as an infix LHS.
 data Cmd
-  = -- | Metadata for the whole command (typically a 'SourceSpan' via 'mkSpanAnnotation').
-    CmdAnn Annotation Cmd
+  = -- | Source span of the whole command.
+    CmdSourceSpan SourceSpan Cmd
   | -- | @exp -\< exp@ or @exp -\<\< exp@
     CmdArrApp Expr ArrAppType Expr
   | -- | Command-level infix: @cmd1 op cmd2@
@@ -1784,8 +1780,8 @@ data Cmd
 -- the tuple of the bound variables. The first statement of a parallel
 -- branch and each transform statement have it.
 data CompStmt
-  = -- | Metadata for the whole comprehension statement (typically a 'SourceSpan' via 'mkSpanAnnotation').
-    CompAnn Annotation CompStmt
+  = -- | Source span of the whole comprehension statement.
+    CompSourceSpan SourceSpan CompStmt
   | -- | @x <- xs@
     CompGen (Maybe TcBoundTuple) Pattern Expr
   | -- | @x > 0@
@@ -1804,8 +1800,8 @@ data CompStmt
 
 -- | An arithmetic sequence expression.
 data ArithSeq
-  = -- | Metadata for the whole arithmetic sequence (typically a 'SourceSpan' via 'mkSpanAnnotation').
-    ArithSeqAnn Annotation ArithSeq
+  = -- | Source span of the whole arithmetic sequence.
+    ArithSeqSourceSpan SourceSpan ArithSeq
   | -- | @[expr ..]@. The name is the @enumFrom@ method.
     ArithSeqFrom Name Expr
   | -- | @[start, thenExpr ..]@. The name is the @enumFromThen@ method.
@@ -1819,7 +1815,7 @@ data ArithSeq
 -- | The enumeration method of an arithmetic sequence, under its wrappers.
 arithSeqMethod :: ArithSeq -> Maybe Name
 arithSeqMethod arithSeq =
-  case peelArithSeqAnn arithSeq of
+  case peelArithSeqSourceSpan arithSeq of
     ArithSeqFrom method _ -> Just method
     ArithSeqFromThen method _ _ -> Just method
     ArithSeqFromTo method _ _ -> Just method
@@ -1835,7 +1831,7 @@ mapArithSeqMethod f arithSeq =
     ArithSeqFromThen method from then' -> ArithSeqFromThen (f method) from then'
     ArithSeqFromTo method from to -> ArithSeqFromTo (f method) from to
     ArithSeqFromThenTo method from then' to -> ArithSeqFromThenTo (f method) from then' to
-    ArithSeqAnn ann inner -> ArithSeqAnn ann (mapArithSeqMethod f inner)
+    ArithSeqSourceSpan ann inner -> ArithSeqSourceSpan ann (mapArithSeqMethod f inner)
 
 -- | Wrap a declaration with its checked type.
 annotateDecl :: TcType -> Decl -> Decl

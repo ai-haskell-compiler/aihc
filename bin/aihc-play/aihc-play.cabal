@@ -30,7 +30,7 @@ library
 
   build-depends:
     aihc,
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-tc,
     base >=4.16 && <5,

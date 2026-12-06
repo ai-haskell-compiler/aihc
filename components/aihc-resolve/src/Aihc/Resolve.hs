@@ -354,7 +354,7 @@ resolveModuleHeadMembers resolvedExportList resolvedModule =
   where
     annotateSpec resolvedExport spec =
       case spec of
-        R.ExportAnn ann inner -> R.ExportAnn ann (annotateSpec resolvedExport inner)
+        R.ExportSourceSpan ann inner -> R.ExportSourceSpan ann (annotateSpec resolvedExport inner)
         R.ExportVar pragma namespace name -> R.ExportVar pragma namespace (withError resolvedExport name)
         R.ExportAbs pragma namespace name -> R.ExportAbs pragma namespace (withError resolvedExport name)
         R.ExportAll pragma namespace name -> R.ExportAll pragma namespace (withError resolvedExport name)
@@ -379,7 +379,7 @@ resolveModuleHeadMembers resolvedExportList resolvedModule =
                 Just entity ->
                   member
                     { R.ieBundledMemberName =
-                        name {R.nameResolution = Just (ResolutionOk (Resolved (sourceSpanFromAnns (R.nameAnns name)) (IdentifierNamed (R.nameText name)) ResolutionNamespaceTerm entity))}
+                        name {R.nameResolution = Just (ResolutionOk (Resolved (knownSourceSpan (R.nameSourceSpan name)) (IdentifierNamed (R.nameText name)) ResolutionNamespaceTerm entity))}
                     }
                 Nothing -> member
 
@@ -389,7 +389,7 @@ resolveModuleHeadMembers resolvedExportList resolvedModule =
 resolvedModuleTree :: Module -> [R.ImportDecl] -> [R.Decl] -> R.Module
 resolvedModuleTree modu imports decls =
   R.Module
-    { R.moduleAnns = moduleAnns modu,
+    { R.moduleSourceSpan = moduleSourceSpan modu,
       R.moduleHead = fromParserModuleHead <$> moduleHead modu,
       R.moduleLanguagePragmas = moduleLanguagePragmas modu,
       R.moduleImports = imports,
@@ -425,11 +425,11 @@ topLevelSpliceMessage = "top-level Template Haskell splices are not supported"
 spliceHeadName :: Expr -> Text
 spliceHeadName expr =
   case expr of
-    EAnn _ inner -> spliceHeadName inner
+    ESourceSpan _ inner -> spliceHeadName inner
     EParen inner -> spliceHeadName inner
     ETHSplice inner -> spliceHeadName inner
     EApp fun _ -> spliceHeadName fun
-    EVar name -> nameText name
+    EVar name -> nameOccurrence name
     _ -> T.pack "splice"
 
 -- | What the resolver needs to know about the module it is resolving. The
@@ -503,7 +503,7 @@ annotateMissingImportItems originScope importDecl =
   case importDeclSpec importDecl of
     Just importSpec@ImportSpec {importSpecHiding = False, importSpecItems} ->
       let annotated = map annotateItem importSpecItems
-       in ( resolved {R.importDeclSpec = Just (R.ImportSpec (importSpecAnns importSpec) False (map fst annotated))},
+       in ( resolved {R.importDeclSpec = Just (R.ImportSpec (importSpecSourceSpan importSpec) False (map fst annotated))},
             mapMaybe snd annotated
           )
     _ -> (resolved, [])
@@ -517,7 +517,7 @@ annotateMissingImportItems originScope importDecl =
 annotateImportItemError :: ResolveError -> ImportItem -> R.ImportItem
 annotateImportItemError resolveError item =
   -- Keep the diagnostic span as the carrier span for annotated-source overlays.
-  R.ImportItemError resolveError (maybe id (R.ImportAnn . mkAnnotation) (resolveErrorSpan resolveError) (fromParserImportItem item))
+  R.ImportItemError resolveError (maybe id R.ImportSourceSpan (resolveErrorSpan resolveError) (fromParserImportItem item))
 
 missingImportItemAnnotation :: Scope -> ImportItem -> Maybe ResolveError
 missingImportItemAnnotation originScope item =
@@ -525,7 +525,7 @@ missingImportItemAnnotation originScope item =
   where
     go current =
       case current of
-        ImportAnn _ sub -> go sub
+        ImportSourceSpan _ sub -> go sub
         ImportItemVar _ itemName ->
           missingImportedName item ResolutionNamespaceTerm itemName (scopeTerms originScope)
         ImportItemAbs (Just namespace) itemName
@@ -546,13 +546,13 @@ missingImportMemberAnnotation :: Scope -> ImportItem -> [IEBundledMember] -> May
 missingImportMemberAnnotation originScope item members =
   missingMemberAnnotation <$> find missingMember members
   where
-    missingMember member = nameText (ieBundledMemberName member) `notElem` exportedMembers
+    missingMember member = nameOccurrence (ieBundledMemberName member) `notElem` exportedMembers
     exportedMembers =
       case importItemTypeName item of
         Nothing -> []
-        Just itemName -> allTypeMembers (renderUnqualifiedName itemName) originScope
+        Just itemName -> allTypeMembers (unqualifiedNameOccurrence itemName) originScope
     missingMemberAnnotation member =
-      let memberName = nameText (ieBundledMemberName member)
+      let memberName = nameOccurrence (ieBundledMemberName member)
        in resolveErrorAt
             (importMemberNameSpan (peelImportItemSpan item) memberName)
             (IdentifierNamed memberName)
@@ -571,7 +571,7 @@ missingImportedName item namespace itemName candidates
             "not exported"
         )
   where
-    rendered = renderUnqualifiedName itemName
+    rendered = unqualifiedNameOccurrence itemName
 
 type TermDefinition = UnqualifiedName -> Maybe Resolution
 
@@ -591,17 +591,17 @@ resolveBindingDecl termDefinition signatureScopes decl = do
 resolveDeclWithSignatureScope :: TermDefinition -> Map.Map Text Scope -> Decl -> ResolveM (Map.Map Text Scope, R.Decl)
 resolveDeclWithSignatureScope termDefinition signatureScopes decl =
   case decl of
-    DeclAnn ann inner ->
+    DeclSourceSpan ann inner ->
       withPushedSpan ann $ do
         (signatureScopes', inner') <- resolveDeclWithSignatureScope termDefinition signatureScopes inner
-        pure (signatureScopes', R.DeclAnn ann inner')
+        pure (signatureScopes', R.DeclSourceSpan ann inner')
     DeclTypeSig names ty -> do
       sp <- currentSpan
       (binderScope, ty') <- resolveTypeSignature ty
       names' <- mapM (resolveTermDefinitionAt sp termDefinition) names
       let signatureScopes' =
             List.foldl'
-              (\acc name -> Map.insert (renderUnqualifiedName name) binderScope acc)
+              (\acc name -> Map.insert (unqualifiedNameOccurrence name) binderScope acc)
               signatureScopes
               names
       pure (signatureScopes', R.DeclTypeSig names' ty')
@@ -609,12 +609,12 @@ resolveDeclWithSignatureScope termDefinition signatureScopes decl =
       decl' <- resolveDecl termDefinition decl
       let signatureScopes' =
             case declBinderCandidate decl of
-              Just (_, name) -> Map.delete (renderUnqualifiedName name) signatureScopes
+              Just (_, name) -> Map.delete (unqualifiedNameOccurrence name) signatureScopes
               Nothing -> signatureScopes
       pure (signatureScopes', decl')
 
 resolveDecl :: TermDefinition -> Decl -> ResolveM R.Decl
-resolveDecl termDefinition (DeclAnn ann inner) =
+resolveDecl termDefinition (DeclSourceSpan ann inner) =
   withPushedSpan ann (resolveDecl termDefinition inner)
 resolveDecl termDefinition decl =
   resolveDeclCore termDefinition decl
@@ -629,7 +629,7 @@ unhandledSyntax namespace constructor = do
 resolveDeclCore :: TermDefinition -> Decl -> ResolveM R.Decl
 resolveDeclCore termDefinition decl =
   case decl of
-    DeclAnn ann inner ->
+    DeclSourceSpan ann inner ->
       withPushedSpan ann (resolveDeclCore termDefinition inner)
     DeclValue valueDecl ->
       R.DeclValue <$> resolveValueDecl termDefinition valueDecl
@@ -646,7 +646,7 @@ resolveDeclCore termDefinition decl =
     DeclStandaloneKindSig name kind -> do
       scope <- currentScope
       sp <- currentSpan
-      let rendered = renderUnqualifiedName name
+      let rendered = unqualifiedNameOccurrence name
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
       R.DeclStandaloneKindSig name' <$> resolveType kind
     DeclTypeData dataDecl ->
@@ -669,7 +669,7 @@ resolveDeclCore termDefinition decl =
       scope <- currentScope
       sp <- currentSpan
       let name = roleAnnotationName roleAnnotation
-          rendered = renderUnqualifiedName name
+          rendered = unqualifiedNameOccurrence name
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
       pure (R.DeclRoleAnnotation (R.RoleAnnotation name' (roleAnnotationRoles roleAnnotation)))
     DeclPragma pragma
@@ -712,7 +712,7 @@ resolveDeclCore termDefinition decl =
 -- variable applied to arguments; anything else is an error on the rule.
 resolveRuleDecl :: RuleDecl -> ResolveM R.RuleDecl
 resolveRuleDecl rule =
-  withEffectiveSpan (sourceSpanFromAnns (ruleAnns rule)) $
+  withEffectiveSpan (knownSourceSpan (ruleSourceSpan rule)) $
     withResetLocalSupply $ do
       (typeScope, typeBinders') <- bindTyVarBinders (ruleTypeBinders rule)
       extendScope typeScope $ do
@@ -733,7 +733,7 @@ resolveRuleDecl rule =
                     "the left-hand side of a rule must be a top-level variable applied to arguments"
           pure
             R.RuleDecl
-              { R.ruleAnns = ruleAnns rule,
+              { R.ruleSourceSpan = ruleSourceSpan rule,
                 R.ruleError = ruleError',
                 R.ruleName = ruleName rule,
                 R.ruleActivation = ruleActivation rule,
@@ -751,14 +751,14 @@ bindRuleBinders =
   foldM step (emptyScope, [])
   where
     step (bound, acc) binder =
-      withEffectiveSpan (sourceSpanFromAnns (ruleBinderAnns binder)) $ do
+      withEffectiveSpan (knownSourceSpan (ruleBinderSourceSpan binder)) $ do
         ty' <- traverse resolveType (ruleBinderType binder)
         sp <- currentSpan
         let name = ruleBinderName binder
-            key = renderUnqualifiedName name
+            key = unqualifiedNameOccurrence name
         entity <- freshLocal
         name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
-        pure (insertTerm key entity bound, acc <> [R.RuleBinder (ruleBinderAnns binder) name' ty'])
+        pure (insertTerm key entity bound, acc <> [R.RuleBinder (ruleBinderSourceSpan binder) name' ty'])
 
 -- | Whether the head of a resolved rule left-hand side is a top-level
 -- variable: the function of an application chain, or the operator of an
@@ -766,7 +766,7 @@ bindRuleBinders =
 ruleLhsHeadIsTopLevel :: R.Expr -> Bool
 ruleLhsHeadIsTopLevel expr =
   case expr of
-    R.EAnn _ inner -> ruleLhsHeadIsTopLevel inner
+    R.ESourceSpan _ inner -> ruleLhsHeadIsTopLevel inner
     R.EParen inner -> ruleLhsHeadIsTopLevel inner
     R.EApp fun _ -> ruleLhsHeadIsTopLevel fun
     R.ETypeApp fun _ -> ruleLhsHeadIsTopLevel fun
@@ -925,10 +925,10 @@ patSynArgNames args =
 patSynNameSpan :: Maybe SourceSpan -> PatSynDecl -> Maybe SourceSpan
 patSynNameSpan sp patSyn =
   case patSynDeclArgs patSyn of
-    PatSynInfixArgs left _ -> declKeywordNameSpan ("pattern " <> left <> " ") sp nameText'
-    _ -> declKeywordNameSpan "pattern " sp nameText'
+    PatSynInfixArgs left _ -> declKeywordNameSpan ("pattern " <> left <> " ") sp nameOccurrence'
+    _ -> declKeywordNameSpan "pattern " sp nameOccurrence'
   where
-    nameText' = unqualifiedNameText (patSynDeclName patSyn)
+    nameOccurrence' = unqualifiedNameOccurrence (patSynDeclName patSyn)
 
 unboundPatSynArgError :: Maybe SourceSpan -> Text -> ResolveM ResolveError
 unboundPatSynArgError sp arg =
@@ -954,7 +954,7 @@ resolveClassDecl classDecl = do
   scope <- currentScope
   declSpan <- currentSpan
   let resolveHeadName name =
-        let rendered = renderUnqualifiedName name
+        let rendered = unqualifiedNameOccurrence name
             span' = declKeywordNameSpan "class " declSpan rendered
          in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (classDeclHead classDecl)
@@ -971,7 +971,7 @@ resolveClassDecl classDecl = do
 resolveClassDeclItem :: ClassDeclItem -> ResolveM R.ClassDeclItem
 resolveClassDeclItem classDeclItem =
   case classDeclItem of
-    ClassItemAnn ann inner -> R.ClassItemAnn ann <$> withPushedSpan ann (resolveClassDeclItem inner)
+    ClassItemSourceSpan ann inner -> R.ClassItemSourceSpan ann <$> withPushedSpan ann (resolveClassDeclItem inner)
     ClassItemTypeSig names ty -> do
       scope <- currentScope
       sp <- currentSpan
@@ -1029,7 +1029,7 @@ noMethodBindingErrorName = do
 instanceHeadClass :: R.Type -> Maybe (Text, Entity)
 instanceHeadClass ty =
   case ty of
-    R.TAnn _ inner -> instanceHeadClass inner
+    R.TSourceSpan _ inner -> instanceHeadClass inner
     R.TParen inner -> instanceHeadClass inner
     R.TKindSig inner _ -> instanceHeadClass inner
     R.TApp fun _ -> instanceHeadClass fun
@@ -1070,10 +1070,10 @@ instanceMethodDefinition headClass scope name =
       | not (classInScope className resolvedClass) -> Just (Found (classMethod classGlobal))
     _ -> Just (lookupTerm rendered scope)
   where
-    rendered = renderUnqualifiedName name
+    rendered = unqualifiedNameOccurrence name
     -- A class and its methods have the same defining module, so the
     -- resolved method name comes from the resolved class name.
-    classMethod classGlobal = globalTerm (globalNamePackage classGlobal) (globalNameModule classGlobal) (unqualifiedNameText name)
+    classMethod classGlobal = globalTerm (globalNamePackage classGlobal) (globalNameModule classGlobal) (unqualifiedNameOccurrence name)
     classInScope className resolvedClass =
       any (\candidate -> lookupType className candidate == Found resolvedClass) (scope : Map.elems (scopeQualifiedModules scope))
     classMethodLists className resolvedClass =
@@ -1122,18 +1122,18 @@ associatedTypeInstanceScope headClass scope lhs =
 typeHeadConstructorName :: Type -> Maybe Text
 typeHeadConstructorName ty =
   case ty of
-    TAnn _ inner -> typeHeadConstructorName inner
+    TSourceSpan _ inner -> typeHeadConstructorName inner
     TParen inner -> typeHeadConstructorName inner
     TKindSig inner _ -> typeHeadConstructorName inner
     TApp fun _ -> typeHeadConstructorName fun
-    TCon name Unpromoted -> Just (nameText name)
-    TInfix _ name Unpromoted _ -> Just (nameText name)
+    TCon name Unpromoted -> Just (nameOccurrence name)
+    TInfix _ name Unpromoted _ -> Just (nameOccurrence name)
     _ -> Nothing
 
 resolveInstanceDeclItem :: Maybe (Text, Entity) -> InstanceDeclItem -> ResolveM R.InstanceDeclItem
 resolveInstanceDeclItem headClass instanceDeclItem =
   case instanceDeclItem of
-    InstanceItemAnn ann inner -> R.InstanceItemAnn ann <$> withPushedSpan ann (resolveInstanceDeclItem headClass inner)
+    InstanceItemSourceSpan ann inner -> R.InstanceItemSourceSpan ann <$> withPushedSpan ann (resolveInstanceDeclItem headClass inner)
     InstanceItemBind valueDecl -> do
       scope <- currentScope
       -- In a quote, a method must not use the numbers of the local
@@ -1198,17 +1198,17 @@ resolveDerivingStrategy strategy =
 
 resolveMatch :: Match -> ResolveM R.Match
 resolveMatch match =
-  withEffectiveSpan (sourceSpanFromAnns (matchAnns match)) $ do
+  withEffectiveSpan (knownSourceSpan (matchSourceSpan match)) $ do
     (patScope, pats') <- bindPatterns (matchPats match)
     rhsHere <- (rhsSpan (matchRhs match) <|>) <$> currentSpan
     rhs' <- extendScope patScope (withAmbientSpan rhsHere (resolveRhs (matchRhs match)))
-    pure (R.Match (matchAnns match) (matchHeadForm match) pats' rhs')
+    pure (R.Match (matchSourceSpan match) (matchHeadForm match) pats' rhs')
 
 resolveRhs :: Rhs Expr -> ResolveM (R.Rhs R.Expr)
 resolveRhs rhs =
   case rhs of
     UnguardedRhs anns expr mDecls ->
-      withEffectiveSpan (sourceSpanFromAnns anns) $ do
+      withEffectiveSpan (knownSourceSpan anns) $ do
         -- Pre-allocate where-clause binders so the body can reference them.
         (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
         expr' <- extendScope localScope (resolveExpr expr)
@@ -1217,7 +1217,7 @@ resolveRhs rhs =
           Just decls -> Just <$> extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
         pure (R.UnguardedRhs anns expr' mDecls')
     GuardedRhss anns guardedRhss mDecls ->
-      withEffectiveSpan (sourceSpanFromAnns anns) $ do
+      withEffectiveSpan (knownSourceSpan anns) $ do
         -- Pre-allocate where-clause binders so guards can reference them.
         (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
         guardedRhss' <- extendScope localScope (mapM resolveGuardedRhs guardedRhss)
@@ -1228,10 +1228,10 @@ resolveRhs rhs =
 
 resolveGuardedRhs :: GuardedRhs Expr -> ResolveM (R.GuardedRhs R.Expr)
 resolveGuardedRhs guardedRhs =
-  withEffectiveSpan (sourceSpanFromAnns (guardedRhsAnns guardedRhs)) $ do
+  withEffectiveSpan (knownSourceSpan (guardedRhsSourceSpan guardedRhs)) $ do
     (scope', guards') <- resolveGuardQualifiers (guardedRhsGuards guardedRhs)
     body' <- withScope scope' (resolveExpr (guardedRhsBody guardedRhs))
-    pure (R.GuardedRhs (guardedRhsAnns guardedRhs) guards' body')
+    pure (R.GuardedRhs (guardedRhsSourceSpan guardedRhs) guards' body')
 
 resolveGuardQualifiers :: [GuardQualifier] -> ResolveM (Scope, [R.GuardQualifier])
 resolveGuardQualifiers qualifiers = do
@@ -1252,8 +1252,8 @@ resolveGuardQualifier qualifier =
   withEffectiveSpan (peelGuardQualifierSpan qualifier) $ do
     scope <- currentScope
     let qualifierSpan = peelGuardQualifierSpan qualifier
-        wrap = maybe id (R.GuardAnn . mkAnnotation) qualifierSpan
-    case peelGuardQualifierAnn qualifier of
+        wrap = maybe id R.GuardSourceSpan qualifierSpan
+    case peelGuardQualifierSourceSpan qualifier of
       GuardExpr expr -> do
         expr' <- resolveExpr expr
         pure (scope, wrap (R.GuardExpr expr'))
@@ -1265,13 +1265,13 @@ resolveGuardQualifier qualifier =
         (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
         decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
         pure (unionScope localScope scope, wrap (R.GuardLet decls'))
-      GuardAnn _ _ -> pure (scope, fromParserGuardQualifier qualifier)
+      GuardSourceSpan _ _ -> pure (scope, fromParserGuardQualifier qualifier)
 
 resolveExpr :: Expr -> ResolveM R.Expr
 resolveExpr expr =
   case expr of
-    EAnn ann inner ->
-      R.EAnn ann <$> withPushedSpan ann (resolveExpr inner)
+    ESourceSpan ann inner ->
+      R.ESourceSpan ann <$> withPushedSpan ann (resolveExpr inner)
     EVar name -> do
       inQuote <- inExpressionQuote
       scope <- currentScope
@@ -1354,7 +1354,7 @@ resolveExpr expr =
       name' <- resolveTermUse name
       fields' <- resolveRecordFields fields
       ambient <- currentSpan
-      let sp = sourceSpanFromAnns (R.nameAnns name') <|> ambient
+      let sp = knownSourceSpan (R.nameSourceSpan name') <|> ambient
       wildcardFields <- resolveRecordConWildcardFields sp name fields wildcard
       pure (R.ERecordCon name' (fields' <> wildcardFields) False)
     ERecordUpd record fields ->
@@ -1508,13 +1508,13 @@ allocateQuoteTypeBinders decls = do
         _ -> pure scope
     itemDataInstances item =
       case item of
-        InstanceItemAnn _ inner -> itemDataInstances inner
+        InstanceItemSourceSpan _ inner -> itemDataInstances inner
         InstanceItemDataFamilyInst familyInst -> [DeclDataFamilyInst familyInst]
         _ -> []
     binders fieldScope scope decl = do
       let declared = declExportedNames fieldScope decl
-      scope' <- foldM (\acc name -> (\entity -> insertTerm (renderUnqualifiedName name) entity acc) <$> freshLocal) scope (declaredTerms declared)
-      scope'' <- foldM (\acc name -> (\entity -> insertType (renderUnqualifiedName name) entity acc) <$> freshLocal) scope' (declaredTypes declared)
+      scope' <- foldM (\acc name -> (\entity -> insertTerm (unqualifiedNameOccurrence name) entity acc) <$> freshLocal) scope (declaredTerms declared)
+      scope'' <- foldM (\acc name -> (\entity -> insertType (unqualifiedNameOccurrence name) entity acc) <$> freshLocal) scope' (declaredTypes declared)
       pure
         scope''
           { scopeConstructors = declaredConstructors declared `Map.union` scopeConstructors scope'',
@@ -1574,7 +1574,7 @@ numDecimalsIntegralValue value = do
 numDecimalsLiteral :: Literal -> ResolveM Literal
 numDecimalsLiteral lit =
   case lit of
-    LitAnn ann inner -> LitAnn ann <$> numDecimalsLiteral inner
+    LitSourceSpan ann inner -> LitSourceSpan ann <$> numDecimalsLiteral inner
     LitFloat value TFractional text ->
       maybe lit (\integer -> LitInt integer TInteger text) <$> numDecimalsIntegralValue value
     _ -> pure lit
@@ -1671,7 +1671,7 @@ resolvePatternLiteral negated sourceLit = do
       Just typeName ->
         R.LiteralMatchPrimitive . matchName at NameConId typeName <$> primitiveLiteralTypeAnnotation sp typeName
       Nothing ->
-        case peelLiteralAnn lit of
+        case peelLiteralSourceSpan lit of
           LitInt _ TInteger _ -> do
             integerType <- integerTypeName at
             overloaded at integerType "fromInteger"
@@ -1733,13 +1733,13 @@ integerTypeName at = fmap (matchName at NameConId "Integer") <$> integerTypeAnno
 -- desugaring.
 matchName :: MatchSpan -> NameType -> Text -> ResolutionResult -> R.Name
 matchName at kind name result =
-  R.Name Nothing kind name (map mkAnnotation (maybeToList (matchNameSpan at))) (Just result)
+  R.Name Nothing kind name (fromMaybe noSourceSpan (matchNameSpan at)) Nothing (Just result)
 
 -- | The innermost source span a literal's annotations carry.
 literalSpan :: Literal -> Maybe SourceSpan
 literalSpan = go Nothing
   where
-    go ambient (LitAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
+    go ambient (LitSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
     go ambient _ = ambient
 
 syntaxTermAnnotation :: Maybe SourceSpan -> Text -> ResolveM ResolutionResult
@@ -1830,9 +1830,9 @@ resolveCompStmtsBinding stmts = do
 resolveCompStmt :: CompStmt -> ResolveM (Scope, R.CompStmt)
 resolveCompStmt stmt =
   case stmt of
-    CompAnn ann inner -> do
+    CompSourceSpan ann inner -> do
       (bound, inner') <- withPushedSpan ann (resolveCompStmt inner)
-      pure (bound, R.CompAnn ann inner')
+      pure (bound, R.CompSourceSpan ann inner')
     CompGen pat src -> do
       src' <- resolveExpr src
       (patScope, pat') <- bindPattern pat
@@ -1862,14 +1862,14 @@ resolveCompStmt stmt =
 -- | A comprehension statement in a monadic form. A TransformListComp
 -- statement has no such form.
 data MonadCompStmt
-  = MonadCompAnn Annotation MonadCompStmt
+  = MonadCompAnn SourceSpan MonadCompStmt
   | MonadCompDo (DoStmt Expr)
   | MonadCompGuard Expr
 
 monadCompStmt :: CompStmt -> Maybe MonadCompStmt
 monadCompStmt stmt =
   case stmt of
-    CompAnn ann inner -> MonadCompAnn ann <$> monadCompStmt inner
+    CompSourceSpan ann inner -> MonadCompAnn ann <$> monadCompStmt inner
     CompGen pat src -> Just (MonadCompDo (DoBind pat src))
     CompLetDecls decls -> Just (MonadCompDo (DoLetDecls decls))
     CompGuard condition -> Just (MonadCompGuard condition)
@@ -1905,7 +1905,7 @@ resolveMonadCompStmt stmt =
   case stmt of
     MonadCompAnn ann inner -> do
       (scope', inner') <- withPushedSpan ann (resolveMonadCompStmt inner)
-      pure (scope', R.DoAnn ann inner')
+      pure (scope', R.DoSourceSpan ann inner')
     MonadCompDo doStmt -> resolveDoStmt False doStmt
     MonadCompGuard condition -> do
       scope <- currentScope
@@ -1919,21 +1919,21 @@ monadCompSyntaxVar :: Text -> ResolveM R.Expr
 monadCompSyntaxVar name = do
   sp <- currentSpan
   ann <- syntaxTermAnnotation sp name
-  pure (R.EVar (R.Name Nothing NameVarId name [] (Just ann)))
+  pure (R.EVar ((R.mkName Nothing NameVarId name) {R.nameResolution = Just ann}))
 
 resolveCaseAlt :: CaseAlt Expr -> ResolveM (R.CaseAlt R.Expr)
 resolveCaseAlt alt =
-  withEffectiveSpan (sourceSpanFromAnns (caseAltAnns alt)) $ do
+  withEffectiveSpan (knownSourceSpan (caseAltSourceSpan alt)) $ do
     (patScope, pat') <- bindPattern (caseAltPattern alt)
     rhs' <- extendScope patScope (resolveRhs (caseAltRhs alt))
-    pure (R.CaseAlt (caseAltAnns alt) pat' rhs')
+    pure (R.CaseAlt (caseAltSourceSpan alt) pat' rhs')
 
 resolveLambdaCaseAlt :: LambdaCaseAlt -> ResolveM R.LambdaCaseAlt
 resolveLambdaCaseAlt alt =
-  withEffectiveSpan (sourceSpanFromAnns (lambdaCaseAltAnns alt)) $ do
+  withEffectiveSpan (knownSourceSpan (lambdaCaseAltSourceSpan alt)) $ do
     (patScope, pats') <- bindPatterns (lambdaCaseAltPats alt)
     rhs' <- extendScope patScope (resolveRhs (lambdaCaseAltRhs alt))
-    pure (R.LambdaCaseAlt (lambdaCaseAltAnns alt) pats' rhs')
+    pure (R.LambdaCaseAlt (lambdaCaseAltSourceSpan alt) pats' rhs')
 
 resolveRecordFields :: [RecordField Expr] -> ResolveM [R.RecordField R.Expr]
 resolveRecordFields =
@@ -1952,7 +1952,7 @@ recordFieldPunValue field
   where
     unqualify expr =
       case expr of
-        EAnn annotation inner -> EAnn annotation (unqualify inner)
+        ESourceSpan annotation inner -> ESourceSpan annotation (unqualify inner)
         EVar name -> EVar name {nameQualifier = Nothing}
         _ -> expr
 
@@ -2006,7 +2006,7 @@ resolveRecordConWildcardFields sp conName fields wildcard = do
   mapM fieldPun (recordWildcardFieldNames scope conName fields wildcard)
   where
     fieldPun fieldName = do
-      value <- resolveTermUse (Name Nothing NameVarId fieldName (map mkAnnotation (maybeToList sp)))
+      value <- resolveTermUse (Name Nothing NameVarId fieldName (fromMaybe noSourceSpan sp))
       pure
         R.RecordField
           { R.recordFieldName = R.mkName Nothing NameVarId fieldName,
@@ -2031,9 +2031,9 @@ resolveDoStmts stmts = do
 resolveDoStmt :: Bool -> DoStmt Expr -> ResolveM (Scope, R.DoStmt R.Expr)
 resolveDoStmt isLast stmt =
   case stmt of
-    DoAnn ann inner -> do
+    DoSourceSpan ann inner -> do
       (scope', inner') <- withPushedSpan ann (resolveDoStmt isLast inner)
-      pure (scope', R.DoAnn ann inner')
+      pure (scope', R.DoSourceSpan ann inner')
     DoExpr body -> do
       scope <- currentScope
       body' <- resolveExpr body
@@ -2093,7 +2093,7 @@ applicativeDo sourceStmts stmts = do
     || RebindableSyntax `elem` extensions
     || length binderNames /= Set.size (Set.fromList binderNames)
     then pure Nothing
-    else case List.unsnoc (map R.peelDoStmtAnn stmts) of
+    else case List.unsnoc (map R.peelDoStmtSourceSpan stmts) of
       Just (args, R.DoExpr _ final)
         | Just parts <- traverse applicativeArg args,
           (lets, actions@(_ : _)) <- partitionEithers parts,
@@ -2110,7 +2110,7 @@ applicativeDo sourceStmts stmts = do
         R.DoLetDecls decls -> Just (Left decls)
         _ -> Nothing
     lazyPattern pat =
-      case R.peelPatternAnn pat of
+      case R.peelPatternSourceSpan pat of
         R.PParen inner -> lazyPattern inner
         R.PVar {} -> True
         R.PWildcard -> True
@@ -2161,7 +2161,7 @@ returnedExpr info expr =
   where
     peelExpr e =
       case e of
-        R.EAnn _ inner -> peelExpr inner
+        R.ESourceSpan _ inner -> peelExpr inner
         R.EParen inner -> peelExpr inner
         _ -> e
     builtinTarget name =
@@ -2195,7 +2195,7 @@ applicativeExpr actions result = do
   where
     syntaxTermVar sp kind name = do
       ann <- syntaxTermAnnotation sp name
-      pure (R.EVar (R.Name Nothing kind name [] (Just ann)))
+      pure (R.EVar ((R.mkName Nothing kind name) {R.nameResolution = Just ann}))
 
 -- | Under OverloadedLists, a list pattern @[p1, ..., pn]@ matches through
 -- @toList@, as in GHC. The resolver only records the syntax terms: @toList@
@@ -2304,7 +2304,7 @@ segmentMdoStmts fieldScope targets finalUses stmts = go indexed
 -- statement can use its own variables recursively.
 doStmtUses :: R.DoStmt R.Expr -> (Set.Set Entity, Bool)
 doStmtUses stmt =
-  case R.peelDoStmtAnn stmt of
+  case R.peelDoStmtSourceSpan stmt of
     R.DoBind _ _ body -> (localEntities body, True)
     R.DoExpr _ body -> (localEntities body, False)
     _ -> (localEntities stmt, False)
@@ -2316,8 +2316,8 @@ doStmtUses stmt =
 resolveRecGroupStmt :: Map.Map Text Entity -> DoStmt Expr -> ResolveM (R.DoStmt R.Expr)
 resolveRecGroupStmt targets stmt =
   case stmt of
-    DoAnn ann inner ->
-      R.DoAnn ann <$> withPushedSpan ann (resolveRecGroupStmt targets inner)
+    DoSourceSpan ann inner ->
+      R.DoSourceSpan ann <$> withPushedSpan ann (resolveRecGroupStmt targets inner)
     DoExpr body -> do
       body' <- resolveExpr body
       method <- doMethodName False ">>"
@@ -2334,7 +2334,7 @@ resolveRecGroupStmt targets stmt =
       methods <- doRecMethods
       pure (R.DoRecStmt (Just methods) stmts')
   where
-    definition name = Found <$> Map.lookup (renderUnqualifiedName name) targets
+    definition name = Found <$> Map.lookup (unqualifiedNameOccurrence name) targets
 
 -- | The methods of the desugaring of a @rec@ statement: @mfix@ ties the
 -- knot, @return@ gives the tuple of the group variables, and @>>=@ binds
@@ -2363,9 +2363,9 @@ allocateDoStmtBinders stmts = do
 doStmtBinderKeys :: Scope -> DoStmt Expr -> [Text]
 doStmtBinderKeys fieldScope stmt =
   case stmt of
-    DoAnn _ inner -> doStmtBinderKeys fieldScope inner
-    DoBind pat _ -> map (renderUnqualifiedName . snd) (collectPatVarBinders fieldScope Nothing pat)
-    DoLetDecls decls -> map (renderUnqualifiedName . snd) (concatMap (declBinderCandidates fieldScope) decls)
+    DoSourceSpan _ inner -> doStmtBinderKeys fieldScope inner
+    DoBind pat _ -> map (unqualifiedNameOccurrence . snd) (collectPatVarBinders fieldScope Nothing pat)
+    DoLetDecls decls -> map (unqualifiedNameOccurrence . snd) (concatMap (declBinderCandidates fieldScope) decls)
     DoExpr _ -> []
     DoRecStmt stmts -> concatMap (doStmtBinderKeys fieldScope) stmts
 
@@ -2400,7 +2400,7 @@ doBindMethods isLast pat
 patternMayFail :: R.Pattern -> Bool
 patternMayFail pat =
   case pat of
-    R.PAnn _ inner -> patternMayFail inner
+    R.PSourceSpan _ inner -> patternMayFail inner
     R.PParen inner -> patternMayFail inner
     R.PAs _ inner -> patternMayFail inner
     R.PStrict inner -> patternMayFail inner
@@ -2418,8 +2418,8 @@ patternMayFail pat =
 resolveArithSeq :: ArithSeq -> ResolveM R.ArithSeq
 resolveArithSeq arithSeq =
   case arithSeq of
-    ArithSeqAnn ann inner ->
-      R.ArithSeqAnn ann <$> withPushedSpan ann (resolveArithSeq inner)
+    ArithSeqSourceSpan ann inner ->
+      R.ArithSeqSourceSpan ann <$> withPushedSpan ann (resolveArithSeq inner)
     ArithSeqFrom from -> do
       from' <- resolveExpr from
       method <- exprSyntaxTermName "enumFrom"
@@ -2442,7 +2442,7 @@ resolveArithSeq arithSeq =
 resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> ResolveM [R.Decl]
 resolveBoundDecls binderTargets signatureScopes decls = do
   mixedErrors <- mixedImplicitParamErrors decls
-  decls' <- resolveBindingGroup (\name -> Found <$> Map.lookup (renderUnqualifiedName name) binderTargets) signatureScopes decls
+  decls' <- resolveBindingGroup (\name -> Found <$> Map.lookup (unqualifiedNameOccurrence name) binderTargets) signatureScopes decls
   pure (zipWith (maybe id R.DeclError) mixedErrors decls')
 
 -- | The error of each implicit-parameter binding in a group that also has
@@ -2473,7 +2473,7 @@ mixedImplicitParamErrors decls
 declSignatureScope :: Decl -> Map.Map Text Scope -> Maybe Scope
 declSignatureScope decl signatureScopes =
   case declBinderCandidate decl of
-    Just (_, name) -> Map.lookup (renderUnqualifiedName name) signatureScopes
+    Just (_, name) -> Map.lookup (unqualifiedNameOccurrence name) signatureScopes
     Nothing -> Nothing
 
 -- | Bind a sequence of patterns left to right. A view pattern's expression
@@ -2491,14 +2491,14 @@ bindPatterns = go emptyScope
 bindPattern :: Pattern -> ResolveM (Scope, R.Pattern)
 bindPattern pat =
   case pat of
-    PAnn ann inner ->
+    PSourceSpan ann inner ->
       withPushedSpan ann $ do
         (scope, inner') <- bindPattern inner
-        pure (scope, R.PAnn ann inner')
+        pure (scope, R.PSourceSpan ann inner')
     PVar name -> do
       sp <- currentSpan
       entity <- freshLocal
-      let key = renderUnqualifiedName name
+      let key = unqualifiedNameOccurrence name
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
       pure (termScope key entity, R.PVar name')
     PTypeBinder binder -> do
@@ -2545,7 +2545,7 @@ bindPattern pat =
       pure (scope, R.PView expr' inner')
     PAs alias inner -> do
       here <- currentSpan
-      let aliasKey = renderUnqualifiedName alias
+      let aliasKey = unqualifiedNameOccurrence alias
       aliasEntity <- freshLocal
       alias' <- resolveUnqualifiedNameTo (spanStartNameSpan here aliasKey) ResolutionNamespaceTerm (Found aliasEntity) alias
       let aliasScope = termScope aliasKey aliasEntity
@@ -2571,7 +2571,7 @@ bindPattern pat =
           fields
       wildcardEntries <- bindRecordWildcardFields name fields wildcard
       ambient <- currentSpan
-      let sp = sourceSpanFromAnns (R.nameAnns name') <|> ambient
+      let sp = knownSourceSpan (R.nameSourceSpan name') <|> ambient
       -- A record wildcard binds each remaining field to a variable with the
       -- field name. The pattern lists these fields as puns, so a later phase
       -- sees an ordinary record pattern.
@@ -2579,7 +2579,7 @@ bindPattern pat =
       wildcardFields <-
         mapM
           ( \(fieldName, entity) -> do
-              let binder = (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameAnns = map mkAnnotation (maybeToList sp)}
+              let binder = (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameSourceSpan = fromMaybe noSourceSpan sp}
               binder' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) binder
               pure
                 R.RecordField
@@ -2600,7 +2600,7 @@ bindPattern pat =
     PNPlusK name lit -> do
       sp <- currentSpan
       entity <- freshLocal
-      let key = renderUnqualifiedName name
+      let key = unqualifiedNameOccurrence name
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
       pat' <- resolveNPlusKPattern name' lit
       pure (termScope key entity, pat')
@@ -2618,8 +2618,8 @@ termScope key entity =
 resolvePatternDefinition :: TermDefinition -> Pattern -> ResolveM R.Pattern
 resolvePatternDefinition termDefinition pat =
   case pat of
-    PAnn ann inner ->
-      R.PAnn ann <$> withPushedSpan ann (resolvePatternDefinition termDefinition inner)
+    PSourceSpan ann inner ->
+      R.PSourceSpan ann <$> withPushedSpan ann (resolvePatternDefinition termDefinition inner)
     PVar name -> do
       sp <- currentSpan
       R.PVar <$> resolveTermDefinitionAt sp termDefinition name
@@ -2670,14 +2670,14 @@ resolvePatternDefinition termDefinition pat =
           fields
       wildcardNames <- wildcardFieldNames name fields wildcard
       ambient <- currentSpan
-      let sp = sourceSpanFromAnns (R.nameAnns name') <|> ambient
+      let sp = knownSourceSpan (R.nameSourceSpan name') <|> ambient
       -- A record wildcard binds each remaining field to a variable with the
       -- field name. The pattern lists these fields as puns, so a later phase
       -- sees an ordinary record pattern.
       wildcardFields <-
         mapM
           ( \fieldName -> do
-              let binder = (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameAnns = map mkAnnotation (maybeToList sp)}
+              let binder = (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameSourceSpan = fromMaybe noSourceSpan sp}
               binder' <- resolveTermDefinitionAt sp termDefinition binder
               pure
                 R.RecordField
@@ -2713,7 +2713,7 @@ resolveDataDecl keyword dataDecl = do
   scope <- currentScope
   declSpan <- currentSpan
   let resolveHeadName name =
-        let rendered = renderUnqualifiedName name
+        let rendered = unqualifiedNameOccurrence name
             span' = declKeywordNameSpan keyword declSpan rendered
          in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (dataDeclHead dataDecl)
@@ -2740,8 +2740,8 @@ resolveTypeFamilyDecl familyDecl = do
   let definitionScope =
         case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
           Just name
-            | Found entity <- lookupTypeDefinition (renderUnqualifiedName name) scope ->
-                insertType (renderUnqualifiedName name) entity emptyScope
+            | Found entity <- lookupTypeDefinition (unqualifiedNameOccurrence name) scope ->
+                insertType (unqualifiedNameOccurrence name) entity emptyScope
           _ -> emptyScope
   (head', resultSig', equations') <-
     extendScope paramScope $
@@ -2794,7 +2794,7 @@ resolveTyVarBinderKind binder = do
   kind' <- traverse resolveType (tyVarBinderKind binder)
   pure
     R.TyVarBinder
-      { R.tyVarBinderAnns = tyVarBinderAnns binder,
+      { R.tyVarBinderSourceSpan = tyVarBinderSourceSpan binder,
         R.tyVarBinderName = tyVarBinderName binder,
         R.tyVarBinderKind = kind',
         R.tyVarBinderSpecificity = tyVarBinderSpecificity binder,
@@ -2811,7 +2811,7 @@ resolveTypeFamilyEq equation = do
         <*> resolveType (typeFamilyEqRhs equation)
   pure
     R.TypeFamilyEq
-      { R.typeFamilyEqAnns = typeFamilyEqAnns equation,
+      { R.typeFamilyEqSourceSpan = typeFamilyEqSourceSpan equation,
         R.typeFamilyEqForall = forallBinders',
         R.typeFamilyEqHeadForm = typeFamilyEqHeadForm equation,
         R.typeFamilyEqLhs = lhs',
@@ -2852,7 +2852,7 @@ resolveDataFamilyDecl keyword familyDecl = do
   scope <- currentScope
   declSpan <- currentSpan
   let resolveHeadName name =
-        let rendered = renderUnqualifiedName name
+        let rendered = unqualifiedNameOccurrence name
             span' = declKeywordNameSpan keyword declSpan rendered
          in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (dataFamilyDeclHead familyDecl)
@@ -2885,7 +2885,7 @@ resolveTypeSynDecl typeSynDecl = do
   scope <- currentScope
   declSpan <- currentSpan
   let resolveHeadName name =
-        let rendered = renderUnqualifiedName name
+        let rendered = unqualifiedNameOccurrence name
             span' = declKeywordNameSpan "type " declSpan rendered
          in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (typeSynHead typeSynDecl)
@@ -2897,7 +2897,7 @@ resolveNewtypeDecl newtypeDecl = do
   scope <- currentScope
   declSpan <- currentSpan
   let resolveHeadName name =
-        let rendered = renderUnqualifiedName name
+        let rendered = unqualifiedNameOccurrence name
             span' = declKeywordNameSpan "newtype " declSpan rendered
          in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (newtypeDeclHead newtypeDecl)
@@ -2920,7 +2920,7 @@ resolveNewtypeDecl newtypeDecl = do
 resolveDataConDecl :: DataConDecl -> ResolveM R.DataConDecl
 resolveDataConDecl dataConDecl =
   case dataConDecl of
-    DataConAnn ann inner -> R.DataConAnn ann <$> withPushedSpan ann (resolveDataConDecl inner)
+    DataConSourceSpan ann inner -> R.DataConSourceSpan ann <$> withPushedSpan ann (resolveDataConDecl inner)
     PrefixCon forallVars context name bangTypes -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
       extendScope forallScope $
@@ -2955,7 +2955,7 @@ resolveBangType bt = do
   ty' <- resolveType (bangType bt)
   pure
     R.BangType
-      { R.bangAnns = bangAnns bt,
+      { R.bangSourceSpan = bangSourceSpan bt,
         R.bangPragmas = bangPragmas bt,
         R.bangStrict = bangStrict bt,
         R.bangLazy = bangLazy bt,
@@ -2969,7 +2969,7 @@ resolveFieldDecl fieldDecl = do
   fieldType' <- resolveBangType (fieldType fieldDecl)
   pure
     R.FieldDecl
-      { R.fieldAnns = fieldAnns fieldDecl,
+      { R.fieldSourceSpan = fieldSourceSpan fieldDecl,
         R.fieldNames = map fromParserUnqualifiedName (fieldNames fieldDecl),
         R.fieldMultiplicity = fromParserType <$> fieldMultiplicity fieldDecl,
         R.fieldType = fieldType'
@@ -2999,7 +2999,7 @@ resolveGadtBody body =
 resolveType :: Type -> ResolveM R.Type
 resolveType ty =
   case ty of
-    TAnn ann inner -> withPushedSpan ann (resolveType inner)
+    TSourceSpan ann inner -> withPushedSpan ann (resolveType inner)
     TVar name ->
       R.TVar <$> resolveScopedTypeVariableUse name
     TCon name promoted ->
@@ -3053,9 +3053,9 @@ resolveArrowKind arrowKind =
 resolveTypeSignature :: Type -> ResolveM (Scope, R.Type)
 resolveTypeSignature ty =
   case ty of
-    -- Type signatures may carry span-only 'TAnn' wrappers (see 'typeAnnSpan'); peel
+    -- Type signatures may carry span-only 'TSourceSpan' wrappers (see 'typeAnnSpan'); peel
     -- them so we still allocate scoped type variables and advance 'nextLocal'.
-    TAnn ann sub -> withPushedSpan ann (resolveTypeSignature sub)
+    TSourceSpan ann sub -> withPushedSpan ann (resolveTypeSignature sub)
     TForall telescope inner -> do
       (binderScope, binders') <- bindTyVarBinders (forallTelescopeBinders telescope)
       inner' <- extendScope binderScope (resolveType inner)
@@ -3068,7 +3068,7 @@ resolveTypeSignature ty =
 -- wrappers of the parser, but the type checker reports errors of a tuple or
 -- a list type at this span.
 annotateTypeSpan :: Maybe SourceSpan -> R.Type -> R.Type
-annotateTypeSpan sp = maybe id (R.TAnn . mkAnnotation) sp
+annotateTypeSpan sp = maybe id R.TSourceSpan sp
 
 bindTyVarBinders :: [TyVarBinder] -> ResolveM (Scope, [R.TyVarBinder])
 bindTyVarBinders =
@@ -3093,7 +3093,7 @@ allocateLocalDeclBinders decls = do
     step fieldScope acc decl = foldM addBinder acc (declBinderCandidates fieldScope decl)
     addBinder (targets, scope) (_, name) = do
       entity <- freshLocal
-      let key = renderUnqualifiedName name
+      let key = unqualifiedNameOccurrence name
       pure (Map.insert key entity targets, insertTerm key entity scope)
 
 -- | The term operator fixities that a local declaration group declares.
@@ -3102,7 +3102,7 @@ localDeclFixities decl =
   case snd (peelDeclSpan decl) of
     DeclFixity assoc mNamespace mPrec ops
       | mNamespace /= Just IEEntityNamespaceType ->
-          Map.fromList [(renderUnqualifiedName op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
+          Map.fromList [(unqualifiedNameOccurrence op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
     _ -> Map.empty
 
 -- | Collect all term binders introduced by a declaration (handles tuple patterns etc.)
@@ -3114,12 +3114,12 @@ declBinderCandidates fieldScope decl =
           case valueDecl of
             FunctionBind name _ ->
               let loc = outerSp
-               in [(spanStartNameSpan loc (renderUnqualifiedName name), name)]
+               in [(spanStartNameSpan loc (unqualifiedNameOccurrence name), name)]
             PatternBind _ pat _ ->
               let loc = peelPatternSpan pat <|> outerSp
                in collectPatVarBinders fieldScope loc pat
         DeclTypeSig [name] _ ->
-          [(spanStartNameSpan outerSp (renderUnqualifiedName name), name)]
+          [(spanStartNameSpan outerSp (unqualifiedNameOccurrence name), name)]
         _ -> []
 
 declBinderCandidate :: Decl -> Maybe (Maybe SourceSpan, UnqualifiedName)
@@ -3130,43 +3130,43 @@ declBinderCandidate decl =
           case valueDecl of
             FunctionBind name _ ->
               let loc = outerSp
-               in Just (spanStartNameSpan loc (renderUnqualifiedName name), name)
+               in Just (spanStartNameSpan loc (unqualifiedNameOccurrence name), name)
             PatternBind _ pat _ ->
-              case peelPatternAnn pat of
+              case peelPatternSourceSpan pat of
                 PVar name ->
                   let loc =
                         peelPatternSpan pat <|> outerSp
-                   in Just (spanStartNameSpan loc (renderUnqualifiedName name), name)
+                   in Just (spanStartNameSpan loc (unqualifiedNameOccurrence name), name)
                 _ -> Nothing
         DeclTypeSig [name] _ ->
-          Just (spanStartNameSpan outerSp (renderUnqualifiedName name), name)
+          Just (spanStartNameSpan outerSp (unqualifiedNameOccurrence name), name)
         _ -> Nothing
 
 topLevelTermDefinition :: Scope -> TermDefinition
 topLevelTermDefinition scope name =
-  Just (lookupTermDefinition (renderUnqualifiedName name) scope)
+  Just (lookupTermDefinition (unqualifiedNameOccurrence name) scope)
 
 resolveTermDefinitionAt :: Maybe SourceSpan -> TermDefinition -> UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveTermDefinitionAt span' termDefinition name =
   case termDefinition name of
     Just resolved ->
-      resolveUnqualifiedNameTo (spanStartNameSpan span' (renderUnqualifiedName name)) ResolutionNamespaceTerm resolved name
+      resolveUnqualifiedNameTo (spanStartNameSpan span' (unqualifiedNameOccurrence name)) ResolutionNamespaceTerm resolved name
     Nothing -> pure (fromParserUnqualifiedName name)
 
 resolveUnqualifiedNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveUnqualifiedNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (renderUnqualifiedName name)) namespace resolved $
-    \result -> R.UnqualifiedName (unqualifiedNameType name) (unqualifiedNameText name) (unqualifiedNameAnns name) (Just result)
+  withResolution span' (IdentifierNamed (unqualifiedNameOccurrence name)) namespace resolved $
+    \result -> (fromParserUnqualifiedName name) {R.unqualifiedNameResolution = Just result}
 
 resolveNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> Name -> ResolveM R.Name
 resolveNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (nameText name)) namespace resolved $
+  withResolution span' (IdentifierNamed (nameOccurrence name)) namespace resolved $
     \result -> nameWithResult name result
 
 -- | A name occurrence with its resolution result.
 nameWithResult :: Name -> ResolutionResult -> R.Name
 nameWithResult name result =
-  R.Name (nameQualifier name) (nameType name) (nameText name) (nameAnns name) (Just result)
+  (fromParserName name) {R.nameResolution = Just result}
 
 resolveTermUse :: Name -> ResolveM R.Name
 resolveTermUse name = do
@@ -3184,7 +3184,7 @@ closedTermUse name resolved =
       outside <- isStaticOuterLocal localId
       pure $
         if outside
-          then NotFound ("the operand of a static form must be closed, but it uses the local variable " <> T.unpack (nameText name))
+          then NotFound ("the operand of a static form must be closed, but it uses the local variable " <> T.unpack (nameOccurrence name))
           else resolved
     _ -> pure resolved
 
@@ -3201,7 +3201,7 @@ resolveTermUseAtName :: Name -> ResolveM R.Name
 resolveTermUseAtName name = do
   sp <- currentSpan
   scope <- currentScope
-  let nameSpan = sourceSpanFromAnns (nameAnns name) <|> spanStartNameSpan sp (nameText name)
+  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
   resolved <- closedTermUse name (termUseResolution scope name)
   resolveNameTo nameSpan ResolutionNamespaceTerm resolved name
 
@@ -3225,7 +3225,7 @@ resolveFieldLabelAtName name = do
     [] -> do
       moduleScope' <- currentModuleScope
       if DuplicateRecordFields `elem` moduleInfoExtensions info && ambiguousTermName moduleScope' name
-        then pure (R.Name (nameQualifier name) (nameType name) (nameText name) (nameAnns name) Nothing)
+        then pure (fromParserName name)
         else withScope moduleScope' (resolveTermUseAtName name)
     (_, entity) : _ -> resolveFieldEntityAtName name entity
 
@@ -3236,21 +3236,21 @@ ambiguousTermName scope name =
     Nothing -> ambiguousIn scope
     Just qualifier -> maybe False ambiguousIn (Map.lookup qualifier (scopeQualifiedModules scope))
   where
-    ambiguousIn names = maybe False ((> 1) . Set.size) (Map.lookup (nameText name) (scopeTermConflicts names))
+    ambiguousIn names = maybe False ((> 1) . Set.size) (Map.lookup (nameOccurrence name) (scopeTermConflicts names))
 
 -- | The fields with the label of a name that modules declare with
 -- NoFieldSelectors. A qualified name looks in the scope of its qualifier.
 fieldOnlyCandidates :: Scope -> Name -> [(Text, Entity)]
 fieldOnlyCandidates scope name =
   case nameQualifier name of
-    Nothing -> lookupFieldOnlyCandidates (nameText name) scope
-    Just qualifier -> maybe [] (lookupFieldOnlyCandidates (nameText name)) (Map.lookup qualifier (scopeQualifiedModules scope))
+    Nothing -> lookupFieldOnlyCandidates (nameOccurrence name) scope
+    Just qualifier -> maybe [] (lookupFieldOnlyCandidates (nameOccurrence name)) (Map.lookup qualifier (scopeQualifiedModules scope))
 
 -- | Resolve a record field label to a field that the scope gives.
 resolveFieldEntityAtName :: Name -> Entity -> ResolveM R.Name
 resolveFieldEntityAtName name entity = do
   sp <- currentSpan
-  let nameSpan = sourceSpanFromAnns (nameAnns name) <|> spanStartNameSpan sp (nameText name)
+  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
   resolveNameTo nameSpan ResolutionNamespaceTerm (Found entity) name
 
 resolveInfixExpr :: Expr -> ResolveM R.Expr
@@ -3269,15 +3269,15 @@ resolveInfixExpr expr = do
     -- Only a parser-made negation of an application can take more operators.
     splitNegate operand =
       case operand of
-        EAnn ann inner -> do
+        ESourceSpan ann inner -> do
           (rewrap, negated) <- splitNegate inner
-          pure (EAnn ann . rewrap, negated)
+          pure (ESourceSpan ann . rewrap, negated)
         ENegate inner
           | not (isInfixOperand inner) -> Just (ENegate, inner)
         _ -> Nothing
     isInfixOperand operand =
       case operand of
-        EAnn _ inner -> isInfixOperand inner
+        ESourceSpan _ inner -> isInfixOperand inner
         EInfix {} -> True
         _ -> False
 
@@ -3306,8 +3306,8 @@ ambiguousFixityName :: Maybe SourceSpan -> Name -> ResolveM R.Name
 ambiguousFixityName ambient name = do
   result <-
     resolution
-      (sourceSpanFromAnns (nameAnns name) <|> spanStartNameSpan ambient (nameText name))
-      (IdentifierNamed (nameText name))
+      (knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan ambient (nameOccurrence name))
+      (IdentifierNamed (nameOccurrence name))
       ResolutionNamespaceTerm
       (NotFound "ambiguous fixity")
   pure (nameWithResult name result)
@@ -3340,7 +3340,7 @@ resolveInfixType ty = do
     resolveTypeVariableOperator name = do
       sp <- currentSpan
       scope <- currentScope
-      case lookupType (nameText name) scope of
+      case lookupType (nameOccurrence name) scope of
         NotFound _ -> pure (fromParserName name)
         resolved -> resolveNameTo sp ResolutionNamespaceType resolved name
     resolveAmbiguous ambient ambiguous operator
@@ -3348,8 +3348,8 @@ resolveInfixType ty = do
           let (name, promotion) = resolvedInfixName operator
           result <-
             resolution
-              (sourceSpanFromAnns (nameAnns name) <|> spanStartNameSpan ambient (nameText name))
-              (IdentifierNamed (nameText name))
+              (knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan ambient (nameOccurrence name))
+              (IdentifierNamed (nameOccurrence name))
               (typePromotionNamespace promotion)
               (NotFound "ambiguous fixity")
           pure (nameWithResult name result, promotion)
@@ -3397,14 +3397,14 @@ resolveTypeUseAtName :: Name -> ResolveM R.Name
 resolveTypeUseAtName name = do
   sp <- currentSpan
   scope <- currentScope
-  let nameSpan = sourceSpanFromAnns (nameAnns name) <|> spanStartNameSpan sp (nameText name)
+  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
   resolveNameTo nameSpan ResolutionNamespaceType (resolveTypeName scope name) name
 
 resolveScopedTypeVariableUse :: UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveScopedTypeVariableUse name = do
   sp <- currentSpan
   scope <- currentScope
-  let rendered = renderUnqualifiedName name
+  let rendered = unqualifiedNameOccurrence name
       resolved = lookupType rendered scope
   -- A type variable the scope does not know is left alone: the binder that
   -- would give it a meaning may be implicit, so this is no error.
@@ -3420,7 +3420,7 @@ resolveDataConDefinitions scope firstConstructor =
   where
     go ambient current =
       case current of
-        R.DataConAnn ann inner -> R.DataConAnn ann <$> go (pushSpanFromAnn ambient ann) inner
+        R.DataConSourceSpan ann inner -> R.DataConSourceSpan ann <$> go (pushSourceSpan ambient ann) inner
         R.PrefixCon forallVars context name bangTypes ->
           (\name' -> R.PrefixCon forallVars context name' bangTypes) <$> resolveConstructor ambient name
         R.RecordCon forallVars context name fields ->
@@ -3454,7 +3454,7 @@ resolveDataConDefinitions scope firstConstructor =
     -- gets that selector, so the type checker and the desugarer use the
     -- same name. Other field binders keep no resolution.
     resolveFieldSelectors field =
-      field {R.fieldNames = map (resolveFieldSelector (sourceSpanFromAnns (R.fieldAnns field))) (R.fieldNames field)}
+      field {R.fieldNames = map (resolveFieldSelector (knownSourceSpan (R.fieldSourceSpan field))) (R.fieldNames field)}
 
     resolveFieldSelector span' name =
       let rendered = R.renderUnqualifiedName name

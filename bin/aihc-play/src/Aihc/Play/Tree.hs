@@ -4,7 +4,7 @@
 --
 -- The tree shows the shape of a module to a reader who has never seen a
 -- parser. Thus it leaves out what the compiler keeps for itself: source
--- spans, annotations, the exact numeric type of a literal, and the other
+-- spans, the exact numeric type of a literal, and the other
 -- small tags on a node. Lists and 'Maybe' values are transparent, so a
 -- node has its real children and no cons cells.
 --
@@ -17,6 +17,7 @@ module Aihc.Play.Tree
   )
 where
 
+import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Syntax (Module, Name (..), UnqualifiedName (..))
 import Aihc.Play.Json (Json (..))
 import Data.Data (Data, cast, gmapQ, showConstr, toConstr, tyConName, typeRepTyCon)
@@ -63,7 +64,7 @@ nodes value
   | Just (leaf :: Text) <- cast value = [textLeaf leaf]
   | Set.member typeName hiddenTypes = []
   | Set.member constructor transparentConstructors = children
-  | "Ann" `isSuffixOf` constructor = children
+  | "SourceSpan" `isSuffixOf` constructor = children
   | otherwise = [absorb (Tree (T.pack constructor) text others)]
   where
     typeName = tyConName (typeRepTyCon (typeOf value))
@@ -100,8 +101,7 @@ qualifiedName name =
 hiddenTypes :: Set.Set String
 hiddenTypes =
   Set.fromList
-    [ "Annotation",
-      "SourceSpan",
+    [ "SourceSpan",
       "NameType",
       "NumericType",
       "FloatType",

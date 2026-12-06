@@ -3,8 +3,8 @@
 {-# LANGUAGE TypeApplications #-}
 
 module Aihc.Resolve.Span
-  ( pushSpanFromAnn,
-    sourceSpanFromAnns,
+  ( pushSourceSpan,
+    knownSourceSpan,
     peelDeclSpan,
     peelPatternSpan,
     peelGuardQualifierSpan,
@@ -19,8 +19,7 @@ module Aihc.Resolve.Span
 where
 
 import Aihc.Parser.Syntax
-  ( Annotation,
-    Decl (..),
+  ( Decl (..),
     ExportSpec (..),
     GuardQualifier (..),
     ImportDecl (..),
@@ -29,64 +28,55 @@ import Aihc.Parser.Syntax
     Pattern (..),
     Rhs (..),
     SourceSpan,
-    fromAnnotation,
     pattern SourceSpan,
   )
 import Control.Applicative ((<|>))
-import Data.Maybe (listToMaybe, mapMaybe)
+import Aihc.Resolve.Types (knownSourceSpan)
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | The innermost span of a chain of annotations: a 'SourceSpan' on the
--- annotation if it carries one, and otherwise the span already in hand.
---
--- Syntax the compiler synthesized carries no 'SourceSpan' annotation at all,
--- so a span the resolver looks for is a 'Maybe'. A span it has found is a
--- concrete span; @aihc-parser@ has no empty one.
-pushSpanFromAnn :: Maybe SourceSpan -> Annotation -> Maybe SourceSpan
-pushSpanFromAnn cur ann = fromAnnotation @SourceSpan ann <|> cur
+-- | The innermost span of a chain of span wrappers: the span of the
+-- wrapper if it comes from a source file, and otherwise the span already in
+-- hand.
+pushSourceSpan :: Maybe SourceSpan -> SourceSpan -> Maybe SourceSpan
+pushSourceSpan cur span' = knownSourceSpan span' <|> cur
 
--- | The first source span embedded in a list of annotations.
-sourceSpanFromAnns :: [Annotation] -> Maybe SourceSpan
-sourceSpanFromAnns = listToMaybe . mapMaybe (fromAnnotation @SourceSpan)
-
--- | Resolver-owned span tracking for nodes that now store source spans only in
--- annotations.
+-- | The innermost source span of a chain of declaration wrappers.
 peelDeclSpan :: Decl -> (Maybe SourceSpan, Decl)
 peelDeclSpan = go Nothing
   where
-    go ambient (DeclAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
+    go ambient (DeclSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
     go ambient decl = (ambient, decl)
 
 peelPatternSpan :: Pattern -> Maybe SourceSpan
 peelPatternSpan = go Nothing
   where
-    go ambient (PAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
+    go ambient (PSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
     go ambient _ = ambient
 
 peelGuardQualifierSpan :: GuardQualifier -> Maybe SourceSpan
 peelGuardQualifierSpan = go Nothing
   where
-    go ambient (GuardAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
+    go ambient (GuardSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
     go ambient _ = ambient
 
 peelImportItemSpan :: ImportItem -> Maybe SourceSpan
 peelImportItemSpan = go Nothing
   where
-    go ambient (ImportAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
+    go ambient (ImportSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
     go ambient _ = ambient
 
 peelExportSpecSpan :: ExportSpec -> Maybe SourceSpan
 peelExportSpecSpan = go Nothing
   where
-    go ambient (ExportAnn ann inner) = go (pushSpanFromAnn ambient ann) inner
+    go ambient (ExportSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
     go ambient _ = ambient
 
 rhsSpan :: Rhs body -> Maybe SourceSpan
 rhsSpan rhs =
   case rhs of
-    UnguardedRhs anns _ _ -> sourceSpanFromAnns anns
-    GuardedRhss anns _ _ -> sourceSpanFromAnns anns
+    UnguardedRhs anns _ _ -> knownSourceSpan anns
+    GuardedRhss anns _ _ -> knownSourceSpan anns
 
 -- | Narrow a span to the name that starts at it. There is nothing to narrow
 -- when the syntax had no span to begin with.
@@ -108,7 +98,7 @@ spanStartNameSpanAt (SourceSpan sourceName startLine startCol _ _ startOffset en
 importModuleNameSpan :: ImportDecl -> Maybe SourceSpan
 importModuleNameSpan importDecl =
   (\sp -> shiftSpanStartNameSpanAt sp prefixWidth (importDeclModule importDecl))
-    <$> sourceSpanFromAnns (importDeclAnns importDecl)
+    <$> knownSourceSpan (importDeclSourceSpan importDecl)
   where
     prefixWidth =
       T.length "import "

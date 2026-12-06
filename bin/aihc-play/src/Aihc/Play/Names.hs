@@ -13,7 +13,7 @@ module Aihc.Play.Names
   )
 where
 
-import Aihc.Parser.Syntax (Annotation, SourceSpan, fromAnnotation)
+import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Play.Json (Json (..))
 import Aihc.Resolve
@@ -27,8 +27,8 @@ import Aihc.Resolve
   )
 import Aihc.Resolve.Syntax (Module, Name (..), ResolutionResult (..), UnqualifiedName (..))
 import Aihc.Resolve.Syntax.Traverse (Collect, Walk (..), collected, idWalk, runCollect, walk)
+import Aihc.Resolve.Types (knownSourceSpan)
 import Data.List (sortOn)
-import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -57,10 +57,10 @@ data Occurrence = Occurrence
 occurrences :: Module -> [Occurrence]
 occurrences = sortOn (\o -> (spanStart (occurrenceSpan o), occurrenceBinder o)) . runCollect (walk occurrenceWalk)
   where
-    spanStart = fromAnnotationStart
+    spanStart = spanStartPosition
 
-fromAnnotationStart :: SourceSpan -> (Int, Int)
-fromAnnotationStart span' = (Syntax.sourceSpanStartLine span', Syntax.sourceSpanStartCol span')
+spanStartPosition :: SourceSpan -> (Int, Int)
+spanStartPosition span' = (Syntax.sourceSpanStartLine span', Syntax.sourceSpanStartCol span')
 
 occurrenceWalk :: Walk (Collect Occurrence)
 occurrenceWalk =
@@ -70,22 +70,22 @@ occurrenceWalk =
     }
 
 fromName :: Name -> Maybe Occurrence
-fromName name = resolutionOccurrence (nameAnns name) (nameText name) False =<< nameResolution name
+fromName name = resolutionOccurrence (nameSourceSpan name) (nameText name) False =<< nameResolution name
 
 fromBinder :: UnqualifiedName -> Maybe Occurrence
-fromBinder name = resolutionOccurrence (unqualifiedNameAnns name) (unqualifiedNameText name) True =<< unqualifiedNameResolution name
+fromBinder name = resolutionOccurrence (unqualifiedNameSourceSpan name) (unqualifiedNameText name) True =<< unqualifiedNameResolution name
 
-resolutionOccurrence :: [Annotation] -> Text -> Bool -> ResolutionResult -> Maybe Occurrence
-resolutionOccurrence anns text binder result =
+resolutionOccurrence :: SourceSpan -> Text -> Bool -> ResolutionResult -> Maybe Occurrence
+resolutionOccurrence nodeSpan text binder result =
   case result of
-    ResolutionOk resolution -> resolved anns text binder resolution
-    ResolutionError failure -> unresolved anns text binder failure
+    ResolutionOk resolution -> resolved nodeSpan text binder resolution
+    ResolutionError failure -> unresolved nodeSpan text binder failure
 
-resolved :: [Annotation] -> Text -> Bool -> Resolved -> Maybe Occurrence
-resolved anns text binder resolution = do
+resolved :: SourceSpan -> Text -> Bool -> Resolved -> Maybe Occurrence
+resolved nodeSpan text binder resolution = do
   span' <- case resolutionSpan resolution of
     Just span' -> Just span'
-    Nothing -> ownSpan anns
+    Nothing -> knownSourceSpan nodeSpan
   pure
     Occurrence
       { occurrenceSpan = span',
@@ -95,11 +95,11 @@ resolved anns text binder resolution = do
         occurrenceBinder = binder
       }
 
-unresolved :: [Annotation] -> Text -> Bool -> ResolveError -> Maybe Occurrence
-unresolved anns text binder failure = do
+unresolved :: SourceSpan -> Text -> Bool -> ResolveError -> Maybe Occurrence
+unresolved nodeSpan text binder failure = do
   span' <- case resolveErrorSpan failure of
     Just span' -> Just span'
-    Nothing -> ownSpan anns
+    Nothing -> knownSourceSpan nodeSpan
   pure
     Occurrence
       { occurrenceSpan = span',
@@ -108,9 +108,6 @@ unresolved anns text binder failure = do
         occurrenceTarget = TargetUnresolved (T.pack (resolveErrorMessage failure)),
         occurrenceBinder = binder
       }
-
-ownSpan :: [Annotation] -> Maybe SourceSpan
-ownSpan = listToMaybe . mapMaybe fromAnnotation
 
 target :: Entity -> Target
 target entity =

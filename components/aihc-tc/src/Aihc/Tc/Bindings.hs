@@ -43,7 +43,7 @@ moduleBindings wiring modu =
 declBindings :: TcWiring -> TcKinds -> (Text, Text) -> Decl -> [TcBindingResult]
 declBindings wiring kinds origin decl =
   case decl of
-    DeclAnn _ inner -> declBindings wiring kinds origin inner
+    DeclSourceSpan _ inner -> declBindings wiring kinds origin inner
     DeclError _ inner -> declBindings wiring kinds origin inner
     DeclTc info inner ->
       typeBindings origin info inner <> declBindings wiring kinds origin inner
@@ -166,7 +166,7 @@ recordSelectorBindings origin declaration =
 recordFieldsOf :: DataConDecl -> [FieldDecl]
 recordFieldsOf declaration =
   case declaration of
-    DataConAnn _ inner -> recordFieldsOf inner
+    DataConSourceSpan _ inner -> recordFieldsOf inner
     RecordCon _ _ _ _ fields -> fields
     GadtCon _ _ _ _ (GadtRecordBody fields _) -> fields
     _ -> []
@@ -179,7 +179,7 @@ binderCheckedType name =
 dataConIdentities :: DataConDecl -> [DataConIdentity]
 dataConIdentities dataConDecl =
   case dataConDecl of
-    DataConAnn _ inner -> dataConIdentities inner
+    DataConSourceSpan _ inner -> dataConIdentities inner
     PrefixCon _ _ _ name _ -> [DeclaredDataCon name]
     InfixCon _ _ _ _ name _ -> [DeclaredDataCon name]
     RecordCon _ _ _ name _ -> [DeclaredDataCon name]
@@ -228,7 +228,7 @@ peelForAlls ty = ([], ty)
 dataConSourceLayout :: DataConDecl -> (DataConSourceForm, [(Maybe Text, BangType)], [DataConIdentity])
 dataConSourceLayout declaration =
   case declaration of
-    DataConAnn _ inner -> dataConSourceLayout inner
+    DataConSourceSpan _ inner -> dataConSourceLayout inner
     PrefixCon _ _ _ _ fields ->
       (PrefixDataCon, map (Nothing,) fields, identities)
     InfixCon _ _ _ left _ right ->
@@ -277,7 +277,7 @@ resolvedModuleOrigin resolvedModule =
 patternBinderNames :: Pattern -> [UnqualifiedName]
 patternBinderNames pat =
   case pat of
-    PAnn _ inner -> patternBinderNames inner
+    PSourceSpan _ inner -> patternBinderNames inner
     PTc _ inner -> patternBinderNames inner
     PVar name -> [name]
     PTypeBinder _ -> []
@@ -311,14 +311,14 @@ recStmtBinderNames =
   where
     stmtBinders stmt =
       case stmt of
-        DoAnn _ inner -> stmtBinders inner
+        DoSourceSpan _ inner -> stmtBinders inner
         DoRecKnot _ inner -> stmtBinders inner
         DoBind _ pat _ -> patternBinderNames pat
         DoLetDecls decls -> concatMap declBinders decls
         DoExpr _ _ -> []
         DoRecStmt _ _ stmts -> concatMap stmtBinders stmts
     declBinders decl =
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclValue (FunctionBind name _) -> [name]
         DeclValue (PatternBind _ pat _) -> patternBinderNames pat
         _ -> []
@@ -333,12 +333,12 @@ compStmtBinderNames =
   where
     stmtBinders stmt =
       case stmt of
-        CompAnn _ inner -> stmtBinders inner
+        CompSourceSpan _ inner -> stmtBinders inner
         CompGen _ pat _ -> patternBinderNames pat
         CompLetDecls _ decls -> concatMap declBinders decls
         _ -> []
     declBinders decl =
-      case peelDeclAnn decl of
+      case peelDeclSourceSpan decl of
         DeclValue (FunctionBind name _) -> [name]
         DeclValue (PatternBind _ pat _) -> patternBinderNames pat
         _ -> []

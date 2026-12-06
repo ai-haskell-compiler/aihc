@@ -26,7 +26,7 @@ library
 
   hs-source-dirs: src
   build-depends:
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     base >=4.17 && <5,
     containers,
     deepseq,
@@ -49,7 +49,7 @@ test-suite spec
 
   build-depends:
     aeson,
-    aihc-parser,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-testing,
     base >=4.16 && <5,

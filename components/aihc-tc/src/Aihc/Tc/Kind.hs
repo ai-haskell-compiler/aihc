@@ -77,7 +77,7 @@ import Aihc.Tc.Syntax
     TypeLiteral (..),
     TypePromotion (..),
     UnqualifiedName (..),
-    annotationSpan,
+    knownSourceSpan,
     forallTelescopeBinders,
     instanceHeadName,
     nameResolved,
@@ -206,7 +206,7 @@ hasWildcardType ty =
     TApp f a -> hasWildcardType f || hasWildcardType a
     TFun _ a b -> hasWildcardType a || hasWildcardType b
     TParen inner -> hasWildcardType inner
-    TAnn _ inner -> hasWildcardType inner
+    TSourceSpan _ inner -> hasWildcardType inner
     TContext preds inner -> any hasWildcardType preds || hasWildcardType inner
     TForall _ inner -> hasWildcardType inner
     TTuple _ _ _ args -> any hasWildcardType args
@@ -226,7 +226,7 @@ isWildcardItem :: Type -> Bool
 isWildcardItem ty =
   case ty of
     TWildcard -> True
-    TAnn _ inner -> isWildcardItem inner
+    TSourceSpan _ inner -> isWildcardItem inner
     TParen inner -> isWildcardItem inner
     _ -> False
 
@@ -264,7 +264,7 @@ flattenSurfaceContext = concatMap flattenItem
   where
     flattenItem ty =
       case ty of
-        TAnn _ inner -> flattenItem inner
+        TSourceSpan _ inner -> flattenItem inner
         TParen inner -> flattenItem inner
         TTuple _ Boxed Unpromoted items -> concatMap flattenItem items
         TCon name _ | nameText name == "()" -> []
@@ -392,7 +392,7 @@ checkSurfaceType tvEnv ty expected = do
 surfaceTypeSpan :: Type -> Maybe SourceSpan
 surfaceTypeSpan ty =
   case ty of
-    TAnn ann inner -> annotationSpan ann <|> surfaceTypeSpan inner
+    TSourceSpan ann inner -> knownSourceSpan ann <|> surfaceTypeSpan inner
     TParen inner -> surfaceTypeSpan inner
     _ -> Nothing
 
@@ -462,7 +462,7 @@ convertNonSynonymTypeWithKinds :: TvKindEnv -> Type -> TcM (TcType, TcType)
 convertNonSynonymTypeWithKinds tvEnv ty = do
   kinds <- getKinds
   case ty of
-    TAnn _ inner -> convertSurfaceTypeWithKinds tvEnv inner
+    TSourceSpan _ inner -> convertSurfaceTypeWithKinds tvEnv inner
     TVar name ->
       inferTypeVariable tvEnv name
     TCon name _ ->
@@ -773,7 +773,7 @@ kindApplicationSpine = go []
   where
     go arguments ty =
       case ty of
-        TAnn _ inner -> go arguments inner
+        TSourceSpan _ inner -> go arguments inner
         TParen inner -> go arguments inner
         TTypeApp function argument -> go (argument : arguments) function
         _ -> (ty, arguments)
@@ -1095,7 +1095,7 @@ typeVariableUniques ty =
 typeApplicationSpine :: Type -> (Type, [(Bool, Type)])
 typeApplicationSpine = go []
   where
-    go arguments (TAnn _ inner) = go arguments inner
+    go arguments (TSourceSpan _ inner) = go arguments inner
     go arguments (TApp function argument) = go ((False, argument) : arguments) function
     go arguments (TTypeApp function argument) = go ((True, argument) : arguments) function
     go arguments headType = (headType, arguments)
@@ -1159,7 +1159,7 @@ typeVariableOperator name promotion
   | promotion == Unpromoted,
     isNothing (nameQualifier name),
     nameType name == NameVarId =
-      Just (UnqualifiedName NameVarId (nameText name) (nameAnns name) (nameResolution name) (fromTcAnnotation . toTcAnnotation <$> nameTc name))
+      Just (UnqualifiedName NameVarId (nameText name) (nameSourceSpan name) (nameResolution name) (fromTcAnnotation . toTcAnnotation <$> nameTc name))
   | otherwise = Nothing
 
 inferTypeVariable :: TvKindEnv -> UnqualifiedName -> TcM (TcType, TcType)
@@ -2253,7 +2253,7 @@ freeTypeVars = nub . go
     go (TUnboxedSum args) = concatMap go args
     go (TList _ _ args) = concatMap go args
     go (TParen inner) = go inner
-    go (TAnn _ inner) = go inner
+    go (TSourceSpan _ inner) = go inner
     go (TKindSig inner kindTy) = go inner ++ go kindTy
     go (TContext preds inner) = concatMap go preds ++ go inner
     -- A variable can occur only in an implicit parameter, as @m@ in
@@ -2270,7 +2270,7 @@ freeTypeVars = nub . go
     binderKindVars binder = maybe [] go (tyVarBinderKind binder)
 
 splitContext :: Type -> ([Type], Type)
-splitContext (TAnn _ inner) = splitContext inner
+splitContext (TSourceSpan _ inner) = splitContext inner
 splitContext (TContext preds inner) = (preds, inner)
 splitContext ty = ([], ty)
 
@@ -2289,7 +2289,7 @@ splitSigma ty =
 splitForalls :: Type -> ([TyVarBinder], Type)
 splitForalls ty =
   case ty of
-    TAnn _ inner -> splitForalls inner
+    TSourceSpan _ inner -> splitForalls inner
     TParen inner -> splitForalls inner
     TForall telescope inner ->
       let (binders, body) = splitForalls inner
@@ -2390,7 +2390,7 @@ surfaceClassPredToPred tvEnv ty = do
       case peelTypeHead headType of
         TApp function _ -> typeHeadOf function
         TParen inner -> typeHeadOf inner
-        TAnn _ inner -> typeHeadOf inner
+        TSourceSpan _ inner -> typeHeadOf inner
         other -> other
 
 classPredicateArgKinds :: Name -> Int -> TcM [TcType]
@@ -2424,7 +2424,7 @@ instanceHeadArguments = go []
   where
     go arguments ty =
       case ty of
-        TAnn _ inner -> go arguments inner
+        TSourceSpan _ inner -> go arguments inner
         TApp function argument -> go (argument : arguments) function
         TTypeApp function _ -> go arguments function
         TParen inner -> go arguments inner

@@ -21,7 +21,7 @@ module Aihc.Haddock.Render
     peelTypeAnnotations,
     typeHeadName,
     typeSpan,
-    annotationSpan,
+    knownSourceSpan,
     isOperatorName,
   )
 where
@@ -32,6 +32,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Prettyprinter (LayoutOptions (..), PageWidth (..), Pretty (pretty), layoutPretty)
 import Prettyprinter.Render.Text (renderStrict)
+import Aihc.Resolve.Types (knownSourceSpan)
 
 renderType :: Type -> Text
 renderType ty =
@@ -99,7 +100,7 @@ renderForall binders =
 functionTypeArms :: Type -> [Type]
 functionTypeArms ty =
   case ty of
-    TAnn _ inner
+    TSourceSpan _ inner
       | isSpine inner -> functionTypeArms inner
     TForall _ inner -> functionTypeArms inner
     TContext _ inner -> functionTypeArms inner
@@ -108,7 +109,7 @@ functionTypeArms ty =
   where
     isSpine inner =
       case inner of
-        TAnn _ _ -> True
+        TSourceSpan _ _ -> True
         TForall _ _ -> True
         TContext _ _ -> True
         TFun {} -> True
@@ -117,7 +118,7 @@ functionTypeArms ty =
 peelTypeAnnotations :: Type -> Type
 peelTypeAnnotations ty =
   case ty of
-    TAnn _ inner -> peelTypeAnnotations inner
+    TSourceSpan _ inner -> peelTypeAnnotations inner
     TParen inner -> peelTypeAnnotations inner
     _ -> ty
 
@@ -135,8 +136,6 @@ typeHeadName ty =
 typeSpan :: Type -> Maybe SourceSpan
 typeSpan ty =
   case ty of
-    TAnn ann _ -> annotationSpan ann
+    TSourceSpan ann _ -> knownSourceSpan ann
     _ -> Nothing
 
-annotationSpan :: Annotation -> Maybe SourceSpan
-annotationSpan = fromAnnotation

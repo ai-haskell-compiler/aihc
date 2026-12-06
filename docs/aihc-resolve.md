@@ -52,11 +52,13 @@ source ─────────────> [Module]
                           |
                           |  aihc-resolve
                           v
-                [Module with annotations]
+                [Module with resolutions]
 ```
 
-The output annotations are expected to include node-specific payloads such as
-`TAnn`, `EAnn`, `DeclAnn`, and related annotation types.
+The output tree is a copy of the parser tree. Each name has an explicit
+field with its resolution. The tree keeps the source spans of the parser tree
+in the `SourceSpan` wrappers, such as `TSourceSpan`, `ESourceSpan`, and
+`DeclSourceSpan`, and in the span fields of the nodes.
 
 The guiding principle is simple: the resolver should preserve the original
 source structure and source spans while enriching the tree with binding and
@@ -104,8 +106,8 @@ The annotation scheme should be rich enough to distinguish:
 - ambiguous names
 - implicit names introduced by syntax
 
-The exact shape of `TAnn`, `EAnn`, `DeclAnn`, and related types is still open,
-but they should be designed around a common identity model.
+The resolver puts this information into explicit typed fields of its own
+syntax tree. The fields use a common identity model.
 
 ### Definition identities
 
@@ -293,8 +295,6 @@ identities.
 
 ## Open Questions
 
-- What exact annotation schema should be exposed on `TAnn`, `EAnn`,
-  `DeclAnn`, and related types?
 - Should printed golden annotations prefer symbolic names, numeric uniques, or
   both?
 - How should unresolved and ambiguous names be represented in the annotated
