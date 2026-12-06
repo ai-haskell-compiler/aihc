@@ -4,8 +4,9 @@ This page gives the design of optimization remarks in AIHC.
 An optimization remark is a structured record of one decision of an optimization pass.
 It tells you which transformation a pass applied, which transformation it did not apply, and the reason.
 
-All of this page is a plan.
-The compiler does not write remarks at this time.
+Stage 1 of the [stages](#stages) is in the compiler.
+The inliner writes remarks, and `aihc-dev` has the two commands of this page.
+The other stages are a plan.
 
 ## Goals
 
@@ -60,7 +61,6 @@ A remark has these fields:
 | `step` | The position of the pass in the pass plan. The first pass has the number 0. |
 | `status` | `applied`, `missed`, or `analysis`. |
 | `subject` | The top-level value that contains the site. |
-| `local` | The local function that contains the site, if there is one. |
 | `target` | The item that the decision is about. Examples are a callee, a parameter, and a rewrite rule. |
 | `reason` | The reason code. Each pass has its own set of codes. |
 | `detail` | The values that made the decision. The reason code selects the keys. |
@@ -73,7 +73,9 @@ An `analysis` remark records a fact that an analysis found, such as the demand o
 In the compiler, the reason is a constructor of a sum type, and each pass has one such type.
 The constructor fields are the values of `detail`.
 The pass does not make text.
-Only the output function changes a reason into its code and its sentence.
+Only the functions `reasonCode` and `reasonDetail` change a reason into its code and its values.
+
+A later stage adds the key `local` for the local function that contains the site.
 
 ### Names
 
@@ -82,8 +84,8 @@ This is the format that the ticky reports use, such as `text:Data.Text:append`.
 
 A pass can make a new top-level value from a source value.
 Examples are a worker (`$w`) and a specialised copy (`$s`).
-A remark on such a value has the key `parent` with the name of the source value.
-Thus, a filter on a source function also finds the remarks on its workers and its copies.
+In stage 2, a remark on such a value gets the key `parent` with the name of the source value.
+Then, a filter on a source function also finds the remarks on its workers and its copies.
 
 ### Locations
 
@@ -98,15 +100,16 @@ A span on each expression uses memory, and each rewrite must then keep it correc
 
 ## Collection
 
-`PassEnv` gets a remark filter.
-`PassReport` gets a list of remarks.
+`PassEnv` has the switch `envRemarks`.
+`PassReport` has the list `reportRemarks` and the phase of the pass.
 
-The default filter accepts nothing.
-With this filter, a pass builds no remark.
-Thus, the remarks cannot change the program that the compiler makes, and they cannot make the compiler slower.
+The switch is off in each build.
+With the switch off, a pass builds no remark.
+The remarks never change a decision of a pass.
+Thus, the program that the compiler makes is the same with and without remarks.
 
-A filter selects remarks by subject, by pass, and by status.
-A pass asks the filter before it builds a remark.
+Only `aihc-dev` sets the switch.
+It filters the remarks when it writes them.
 
 A pass reports a miss only if these two conditions are true:
 
@@ -116,12 +119,24 @@ A pass reports a miss only if these two conditions are true:
 If a pass never considered a site, the site gets no remark.
 Without this rule, each call in the program would get a `missed` remark from each pass.
 
-The inliner examines the same site in each round.
-A pass keeps one remark for each combination of subject, local function, target, status, and reason.
-It adds to `count` when the same combination occurs again in the same pass.
+A pass keeps one remark for each combination of subject, target, and reason.
+The values of the reason are a part of the combination.
+`count` gives the number of sites with that combination.
 
 Most decision functions change from `Maybe result` to `Either reason result`.
 The caller makes a `missed` remark from the reason.
+
+### The inliner
+
+The inliner walks each value in rounds.
+The remarks of a value come from these three sources:
+
+- An `applied` remark comes from each walk that copies a callee into the value.
+- A `missed` remark for a candidate comes from the last walk of the value. A later walk decides each site again, so its remarks replace the remarks of the walk before it.
+- A `missed` remark for a callee that is not a candidate comes from the program at the end of the pass. The remark gives the first test that the callee fails.
+
+A site in a copy that the simplifier makes and then discards gets no remark.
+A value that the pass removes gets no remark.
 
 ## Output
 
@@ -136,13 +151,15 @@ The first line is a header:
 Each other line is one remark:
 
 ```json
-{"record":"remark","pass":"inline grow","phase":1,"step":14,"status":"missed","subject":"demo:Data.Foo:sumPairs","target":"demo:Data.Bar:step","reason":"growth-above-site-limit","detail":{"growth":140,"limit":60},"count":1}
-{"record":"remark","pass":"worker wrapper","step":9,"status":"missed","subject":"demo:Data.Foo:scale","target":"parameter 2 (factor)","reason":"parameter-lazy","detail":{"demand":"lazy"},"count":1}
-{"record":"remark","pass":"specialise top","step":11,"status":"applied","subject":"demo:Data.Foo:total","target":"base:Data.Foldable:sum","reason":"specialised","detail":{"copy":"demo:Data.Foo:$ssum1","dictionaries":["base:Data.Foldable:$fFoldableList","base:GHC.Num:$fNumInt"]},"count":2}
+{"record":"remark","pass":"inline grow [1]","phase":1,"step":14,"status":"missed","subject":"demo:Data.Foo:sumPairs","target":"demo:Data.Bar:step","reason":"growth-above-site-limit","detail":{"growth":140,"limit":100},"count":1}
+{"record":"remark","pass":"inline grow [1]","phase":1,"step":14,"status":"applied","subject":"demo:Data.Foo:total","target":"demo:Data.Foo:add","reason":"inlined","detail":{"charge":"exempt","growth":4},"count":2}
+{"record":"remark","pass":"inline grow [1]","phase":1,"step":14,"status":"missed","subject":"demo:Data.Foo:total","target":"demo:Data.Bar:render","reason":"pragma-forbids","detail":{"phase":1,"pragma":"NOINLINE"},"count":1}
 ```
 
+The keys of a line are in a fixed sequence.
+The keys of `detail` are in alphabetical sequence.
 The remarks are in the sequence of the passes.
-In one pass, they are in the sequence of the subject names.
+In one pass, they are in the sequence of the subject names, and then of the target names.
 Thus, two runs on the same input give the same file.
 
 The numbers in these examples are not real.
@@ -161,32 +178,43 @@ The content of the store stays the same with and without remarks.
 
 ## Commands
 
-`aihc-dev fc-passes` runs the System FC passes of a level on a core file.
-It gets two options:
+`aihc-dev fc-passes` runs the System FC passes of a level on core files.
+It has two remark options:
 
 | Option | Effect |
 | --- | --- |
 | `--remarks FILE` | Write the remarks of the passes to `FILE`. |
-| `--remarks-for NAME` | Keep only the remarks whose subject, parent, or target is `NAME`. You can use the option again to add a name. |
+| `--remarks-for NAME` | Keep only the remarks whose subject or target is `NAME`. You can use the option again to add a name. |
 
 Without `--remarks-for`, the command writes all remarks.
 
-A new command, `aihc-dev remarks`, reads a remark file and answers a question.
+A `NAME` is a full name, such as `demo:Data.Foo:go`.
+It can also be the end of a full name after a colon, such as `Data.Foo:go` or `go`.
+
+Give the command all core files of the program, as for a whole-program build.
+With one core file of a library, each call of a value of a different module gets a `no-body` remark.
+
+The command `aihc-dev remarks FILE` reads a remark file and answers a question.
 
 | Option | Effect |
 | --- | --- |
-| `--subject NAME` | Keep the remarks of this subject and of the values that have it as a parent. |
+| `--subject NAME` | Keep the remarks of this subject. |
 | `--target NAME` | Keep the remarks about this target. |
 | `--status STATUS` | Keep the remarks with this status. |
-| `--pass NAME` | Keep the remarks of this pass. |
-| `--summary` | Print the number of remarks for each pass, status, and reason. |
-| `--json` | Print the remarks as JSON Lines. The default is one sentence for each remark. |
+| `--pass NAME` | Keep the remarks of this pass. `inline grow` selects each phase of that pass. |
+| `--reason CODE` | Keep the remarks with this reason code. |
+| `--summary` | Print the number of sites for each pass, status, and reason. |
+| `--json` | Print the remarks as JSON Lines. The default is one text line for each remark. |
 
-The sentence form is for a quick answer:
+You can use each filter option again to add a value.
+
+The text line has the subject, the pass, the status, the target, the reason code, and the detail:
 
 ```text
-demo:Data.Foo:sumPairs: inline grow [1] did not inline demo:Data.Bar:step: growth 140 is above the site limit 60
+demo:Data.Foo:sumPairs: inline grow [1]: missed demo:Data.Bar:step: growth-above-site-limit (growth 140, limit 100)
 ```
+
+A remark for more than one site ends with the number of its sites.
 
 An agent starts with `--summary` to find the largest groups of misses.
 Then, it uses `--subject` for the function that it examines.
@@ -203,14 +231,23 @@ The target is the callee.
 
 | Status | Reason | Detail | Meaning |
 | --- | --- | --- | --- |
-| `applied` | `inlined` | `growth`, `charge` | The pass copied the callee at the site. |
-| `missed` | `no-body` | | The program has no body for the callee. The interface of its module did not offer one. |
-| `missed` | `pragma-forbids` | `pragma`, `phase` | The pragma of the callee permits no copy in this phase. |
-| `missed` | `loop-breaker` | | The callee breaks a recursive group, so the pass never copies it. |
-| `missed` | `not-reducing` | | The pass copies this callee only at a site that reduces it, and this site does not. |
+| `applied` | `inlined` | `charge`, `growth` | The pass copied the callee at the site. `growth` is the growth that the pass expected. `charge` is `exempt` if the copy was free of the allowance of the subject, and `allowance` if not. |
+| `missed` | `no-body` | | The program has no body for the callee. |
+| `missed` | `pragma-forbids` | `phase`, `pragma` | The pragma of the callee permits no copy in this phase. |
+| `missed` | `loop-breaker` | | The callee breaks a recursive group, so the pass does not copy it. |
+| `missed` | `dictionary-function` | | The callee builds a class dictionary. A copy would build the dictionary again at each evaluation. |
+| `missed` | `not-a-function` | | The body of the callee is not a function and not a trivial value. |
+| `missed` | `diverges-above-limit` | `limit`, `size` | The callee diverges, and its size is above the limit for such a value. |
+| `missed` | `callee-above-limit` | `limit`, `size` | The callee has no `INLINE` pragma, and its size is above the callee limit. |
+| `missed` | `not-reducing` | | The callee is in a recursive group. The pass copies it only at a site that gives a known constructor to a parameter that the callee examines, and this site does not. |
+| `missed` | `keeps-loop` | | The callee has a local loop, and the site gives it nothing known. |
+| `missed` | `boring-lazy-field` | | The site is in a lazy constructor field, and it has no known argument. |
 | `missed` | `growth-above-site-limit` | `growth`, `limit` | The expected growth of the copy is above the limit for one site. |
-| `missed` | `growth-above-allowance` | `growth`, `allowance` | The expected growth is above the growth that the value can still use. |
-| `missed` | `context-above-allowance` | `extra`, `allowance` | The copy would multiply its context, and that growth is above the allowance. |
+| `missed` | `growth-above-allowance` | `allowance`, `growth` | The expected growth is above the growth that the subject can still use. |
+| `missed` | `context-above-allowance` | `allowance`, `extra`, `growth` | The copy would multiply its context. `extra` is that growth, and it is above the allowance. |
+
+The first seven `missed` reasons are for a callee that is not a candidate.
+The other reasons are for one site of a candidate.
 
 ### Rewrite rules
 
@@ -282,15 +319,17 @@ Only a filter that names the subject gets these remarks, because each parameter 
 - The remarks are for one run of the passes on one program. A value that another module declares has remarks in that module only.
 - A `no-body` remark does not say why the interface offered no body. A later stage records that reason.
 - A pass after System FC writes no remarks in the first stages. An example is the points-to analysis of GRIN.
+- In stage 1, only the inliner passes write remarks. The `simplify` pass and the call pattern pass also copy local functions, and they write no remarks.
 
 ## Stages
 
 | Stage | Content |
 | --- | --- |
-| 1 | The remark type, the filter, the JSON Lines output, the two commands, and the remarks of the inliner. |
+| 1 | The remark type, the switch, the JSON Lines output, the two commands, and the remarks of the inliner. This stage is complete. |
 | 2 | The remarks of the specialisation passes, of the worker/wrapper pass, and of the call pattern pass. |
 | 3 | The remarks of the rewrite rules and of the demand analysis. |
 | 4 | The reason that an interface offers no body, the declaration spans, the remarks of the GRIN passes, and a remark view in `aihc-dev explore`. |
 
-Each stage has one fixture for each reason code in the System FC golden harness.
-The fixture is the smallest program that gives the remark.
+A fixture of the System FC golden harness can have the key `remarks: true`.
+Then, the fixture pins the text lines of the remarks of its passes, and not the optimized program.
+Each stage adds such fixtures for the reason codes that a small program can give.
