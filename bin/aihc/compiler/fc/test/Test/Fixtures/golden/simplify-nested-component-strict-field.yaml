@@ -1,0 +1,85 @@
+---
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (pick) where
+
+  import GHC.Prim (Int#, State#, RealWorld)
+  import GHC.Types (Int (..))
+
+  data M = N | J Int
+
+  data P = P !M
+
+  data Q = Q !M
+
+  pick :: (State# RealWorld -> (# State# RealWorld, P #)) -> Int# -> M -> State# RealWorld -> (# State# RealWorld, Q #)
+  pick k n q s = case (case n of
+      0# -> case q of J i -> (# s, P q #)
+      _ -> k s) of
+    (# s', P a #) -> (# s', Q a #)
+passes:
+- inline: shrink
+- simplify: 1
+- simplify: 1
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    2.tRealWorld :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tM :: sType {
+    1.cN :: tM;
+    1.cJ :: tInt → tM
+  }
+
+  type 1.tP :: sType {
+    pub strict [0] 1.cP :: tM → tP
+  }
+
+  type 1.tQ :: sType {
+    pub strict [0] 1.cQ :: tM → tQ
+  }
+
+  pub val 1.vpick :: (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tP)) → FUN @cIntRep @sLiftedRep tInt# (tM → FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tQ))
+    = λ(x : FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tP))
+    (y : tInt#) (z : tM) (x1 : tState# tRealWorld).
+      let! cTuple2# (s' : tState# tRealWorld) (a : tM) =
+        case y of {
+          0#cIntRep →
+            let! cJ (unused i : tInt) = z;
+            cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tM x1 z;
+          _ →
+            let! cTuple2# (s'{1} : tState# tRealWorld) (_pat : tP) = x x1;
+            let! cP (a{1} : tM) = _pat;
+            cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tM s'{1} a{1}
+        };
+      let! _ = a;
+      cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tQ s' (cQ a)
+status: pass
+reason: The match on the pair takes the P component apart at once, so the tails give the M field in place of the box. A strict field of P holds an evaluated value, but a component of the pair does not show it. Thus the match evaluates the field again before Q takes it as a strict field. Without this case, the System FC lint rejects the strict field of Q.

@@ -1,0 +1,589 @@
+# Each step doubles the tail leaves of the chain. With 64 steps, the copied
+# continuation size is more than the maximum Int. The size must saturate.
+# If it wraps to a negative value, case-of-case copies the join bodies.
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (run) where
+
+  import GHC.Prim (State#, RealWorld)
+  import GHC.Types (Bool (..), IO (..), Int)
+
+  thenIO :: IO a -> IO b -> IO b
+  thenIO (IO m) k = IO (\s -> case m s of (# s', _ #) -> unIO k s')
+
+  unIO :: IO a -> State# RealWorld -> (# State# RealWorld, a #)
+  unIO (IO f) = f
+
+  step :: (Int -> Bool) -> (Int -> IO ()) -> (Int -> IO ()) -> Int -> IO ()
+  step p a b i = case p i of
+    True -> a i
+    False -> b i
+
+  run :: (Int -> Bool) -> (Int -> IO ()) -> (Int -> IO ()) -> Int -> IO ()
+  run p a b i =
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i `thenIO`
+    step p a b i
+passes:
+- eta
+- inline: shrink
+- demand
+- inline: grow
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Tuple
+  scope 4 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [4.cFalse, 4.cTrue] 4.tBool :: sType;
+    4.tIO :: ∀(a : sType). sType;
+    constructors [4.cI#] 4.tInt :: sType;
+    constructors [4.cLifted, 4.cUnlifted] 4.tLevity :: sType;
+    4.sLiftedRep :: tRuntimeRep;
+    2.tRealWorld :: sType;
+    constructors [4.cVecRep, 4.cTupleRep, 4.cSumRep, 4.cBoxedRep, 4.cIntRep, 4.cInt8Rep, 4.cInt16Rep, 4.cInt32Rep, 4.cInt64Rep, 4.cWordRep, 4.cWord8Rep, 4.cWord16Rep, 4.cWord32Rep, 4.cWord64Rep, 4.cAddrRep, 4.cFloatRep, 4.cDoubleRep] 4.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    4.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [4.cTuple2#] 4.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    4.sType :: sType;
+    constructors [3.c()] 3.tUnit :: sType;
+    constructors [4.c[], 4.c:] 4.t[] :: ∀(a : sType). sType;
+    4.c: :: ∀(a : sType). a → t[] a → t[] a;
+    4.cBoxedRep :: tLevity → tRuntimeRep;
+    4.cFalse :: tBool;
+    4.cLifted :: tLevity;
+    4.cTrue :: tBool;
+    unboxed-tuple 4.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    4.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    4.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    4.sLiftedRep = cBoxedRep cLifted;
+    4.sType = tTYPE sLiftedRep
+
+  import axioms
+    4.$ax$IO (a : sType) : tIO a ~R FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) a)
+
+  pub val 1.vrun :: (tInt → tBool) → (tInt → tIO tUnit) → (tInt → tIO tUnit) → tInt → tIO tUnit
+    = λ(x : tInt → tBool) (y : tInt → tIO tUnit) (z : tInt → tIO tUnit) (x1 : tInt).
+      (λ(eta : tState# tRealWorld).
+        let! cTuple2# (s' : tState# tRealWorld) (unused _pat : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) eta;
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) eta
+          };
+        let! cTuple2# (s'{1} : tState# tRealWorld) (unused _pat{1} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s';
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'
+          };
+        let! cTuple2# (s'{2} : tState# tRealWorld) (unused _pat{2} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{1};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{1}
+          };
+        let! cTuple2# (s'{3} : tState# tRealWorld) (unused _pat{3} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{2};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{2}
+          };
+        let! cTuple2# (s'{4} : tState# tRealWorld) (unused _pat{4} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{3};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{3}
+          };
+        let! cTuple2# (s'{5} : tState# tRealWorld) (unused _pat{5} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{4};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{4}
+          };
+        let! cTuple2# (s'{6} : tState# tRealWorld) (unused _pat{6} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{5};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{5}
+          };
+        let! cTuple2# (s'{7} : tState# tRealWorld) (unused _pat{7} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{6};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{6}
+          };
+        let! cTuple2# (s'{8} : tState# tRealWorld) (unused _pat{8} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{7};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{7}
+          };
+        let! cTuple2# (s'{9} : tState# tRealWorld) (unused _pat{9} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{8};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{8}
+          };
+        let! cTuple2# (s'{10} : tState# tRealWorld) (unused _pat{10} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{9};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{9}
+          };
+        let! cTuple2# (s'{11} : tState# tRealWorld) (unused _pat{11} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{10};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{10}
+          };
+        let! cTuple2# (s'{12} : tState# tRealWorld) (unused _pat{12} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{11};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{11}
+          };
+        let! cTuple2# (s'{13} : tState# tRealWorld) (unused _pat{13} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{12};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{12}
+          };
+        let! cTuple2# (s'{14} : tState# tRealWorld) (unused _pat{14} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{13};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{13}
+          };
+        let! cTuple2# (s'{15} : tState# tRealWorld) (unused _pat{15} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{14};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{14}
+          };
+        let! cTuple2# (s'{16} : tState# tRealWorld) (unused _pat{16} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{15};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{15}
+          };
+        let! cTuple2# (s'{17} : tState# tRealWorld) (unused _pat{17} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{16};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{16}
+          };
+        let! cTuple2# (s'{18} : tState# tRealWorld) (unused _pat{18} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{17};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{17}
+          };
+        let! cTuple2# (s'{19} : tState# tRealWorld) (unused _pat{19} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{18};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{18}
+          };
+        let! cTuple2# (s'{20} : tState# tRealWorld) (unused _pat{20} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{19};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{19}
+          };
+        let! cTuple2# (s'{21} : tState# tRealWorld) (unused _pat{21} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{20};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{20}
+          };
+        let! cTuple2# (s'{22} : tState# tRealWorld) (unused _pat{22} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{21};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{21}
+          };
+        let! cTuple2# (s'{23} : tState# tRealWorld) (unused _pat{23} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{22};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{22}
+          };
+        let! cTuple2# (s'{24} : tState# tRealWorld) (unused _pat{24} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{23};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{23}
+          };
+        let! cTuple2# (s'{25} : tState# tRealWorld) (unused _pat{25} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{24};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{24}
+          };
+        let! cTuple2# (s'{26} : tState# tRealWorld) (unused _pat{26} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{25};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{25}
+          };
+        let! cTuple2# (s'{27} : tState# tRealWorld) (unused _pat{27} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{26};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{26}
+          };
+        let! cTuple2# (s'{28} : tState# tRealWorld) (unused _pat{28} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{27};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{27}
+          };
+        let! cTuple2# (s'{29} : tState# tRealWorld) (unused _pat{29} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{28};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{28}
+          };
+        let! cTuple2# (s'{30} : tState# tRealWorld) (unused _pat{30} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{29};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{29}
+          };
+        let! cTuple2# (s'{31} : tState# tRealWorld) (unused _pat{31} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{30};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{30}
+          };
+        let! cTuple2# (s'{32} : tState# tRealWorld) (unused _pat{32} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{31};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{31}
+          };
+        let! cTuple2# (s'{33} : tState# tRealWorld) (unused _pat{33} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{32};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{32}
+          };
+        let! cTuple2# (s'{34} : tState# tRealWorld) (unused _pat{34} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{33};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{33}
+          };
+        let! cTuple2# (s'{35} : tState# tRealWorld) (unused _pat{35} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{34};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{34}
+          };
+        let! cTuple2# (s'{36} : tState# tRealWorld) (unused _pat{36} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{35};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{35}
+          };
+        let! cTuple2# (s'{37} : tState# tRealWorld) (unused _pat{37} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{36};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{36}
+          };
+        let! cTuple2# (s'{38} : tState# tRealWorld) (unused _pat{38} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{37};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{37}
+          };
+        let! cTuple2# (s'{39} : tState# tRealWorld) (unused _pat{39} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{38};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{38}
+          };
+        let! cTuple2# (s'{40} : tState# tRealWorld) (unused _pat{40} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{39};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{39}
+          };
+        let! cTuple2# (s'{41} : tState# tRealWorld) (unused _pat{41} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{40};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{40}
+          };
+        let! cTuple2# (s'{42} : tState# tRealWorld) (unused _pat{42} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{41};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{41}
+          };
+        let! cTuple2# (s'{43} : tState# tRealWorld) (unused _pat{43} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{42};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{42}
+          };
+        let! cTuple2# (s'{44} : tState# tRealWorld) (unused _pat{44} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{43};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{43}
+          };
+        let! cTuple2# (s'{45} : tState# tRealWorld) (unused _pat{45} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{44};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{44}
+          };
+        let! cTuple2# (s'{46} : tState# tRealWorld) (unused _pat{46} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{45};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{45}
+          };
+        let! cTuple2# (s'{47} : tState# tRealWorld) (unused _pat{47} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{46};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{46}
+          };
+        let! cTuple2# (s'{48} : tState# tRealWorld) (unused _pat{48} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{47};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{47}
+          };
+        let! cTuple2# (s'{49} : tState# tRealWorld) (unused _pat{49} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{48};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{48}
+          };
+        let! cTuple2# (s'{50} : tState# tRealWorld) (unused _pat{50} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{49};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{49}
+          };
+        let! cTuple2# (s'{51} : tState# tRealWorld) (unused _pat{51} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{50};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{50}
+          };
+        let! cTuple2# (s'{52} : tState# tRealWorld) (unused _pat{52} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{51};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{51}
+          };
+        let! cTuple2# (s'{53} : tState# tRealWorld) (unused _pat{53} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{52};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{52}
+          };
+        let! cTuple2# (s'{54} : tState# tRealWorld) (unused _pat{54} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{53};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{53}
+          };
+        let! cTuple2# (s'{55} : tState# tRealWorld) (unused _pat{55} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{54};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{54}
+          };
+        let! cTuple2# (s'{56} : tState# tRealWorld) (unused _pat{56} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{55};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{55}
+          };
+        let! cTuple2# (s'{57} : tState# tRealWorld) (unused _pat{57} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{56};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{56}
+          };
+        let! cTuple2# (s'{58} : tState# tRealWorld) (unused _pat{58} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{57};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{57}
+          };
+        let! cTuple2# (s'{59} : tState# tRealWorld) (unused _pat{59} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{58};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{58}
+          };
+        let! cTuple2# (s'{60} : tState# tRealWorld) (unused _pat{60} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{59};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{59}
+          };
+        let! cTuple2# (s'{61} : tState# tRealWorld) (unused _pat{61} : tUnit) =
+          case x x1 of {
+            cTrue →
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{60};
+            cFalse →
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{60}
+          };
+        case x x1 of {
+          cTrue →
+            let! cTuple2# (s'{62} : tState# tRealWorld) (unused _pat{62} : tUnit) =
+              ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{61};
+            case x x1 of {
+              cTrue →
+                ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{62};
+              cFalse →
+                ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{62}
+            };
+          cFalse →
+            let! cTuple2# (s'{62} : tState# tRealWorld) (unused _pat{62} : tUnit) =
+              ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{61};
+            case x x1 of {
+              cTrue →
+                ((y x1) ▷ axiom-co $ax$IO @tUnit) s'{62};
+              cFalse →
+                ((z x1) ▷ axiom-co $ax$IO @tUnit) s'{62}
+            }
+        }) ▷ sym (axiom-co $ax$IO @tUnit)
+status: pass

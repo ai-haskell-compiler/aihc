@@ -2016,7 +2016,21 @@ nestedComponentCase env scrutinee binder alternatives
             body <- caseOnComponent (ExVar (binderName (binders !! position))) (map (ExVar . binderName) binders)
             pure (ExCase expr Nothing (Alt (AltData tupleCon) [] binders body NE.:| []))
       scrutinee' <- rewrite Set.empty scrutinee
-      pure (Just (scrutinee', Alt (AltData newCon) [] flat rest))
+      -- A lifted strict field of the component holds an evaluated value,
+      -- but a component of the tuple does not show it. The match thus
+      -- evaluates each such field that the rest uses, which only tests
+      -- the value. A constructor in the rest can then take the field as
+      -- a strict field again.
+      let strict = Map.findWithDefault [] con (teConStrictFields types)
+          strictFields =
+            [ binderName field
+            | (index, field) <- zip [0 :: Int ..] fields,
+              index `elem` strict,
+              isLiftedType types (binderType field),
+              not (unused (binderName field) rest)
+            ]
+          evaluate field inner' = ExCase (ExVar field) Nothing (Alt AltDefault [] [] inner' NE.:| [])
+      pure (Just (scrutinee', Alt (AltData newCon) [] flat (foldr evaluate rest strictFields)))
   | otherwise = pure Nothing
   where
     types = spEnv env

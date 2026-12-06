@@ -73,13 +73,13 @@ expected: |-
 
   type 2.tNat :: sType {
     2.cZ :: tNat;
-    2.cS :: tNat → tNat
+    pub 2.cS :: tNat → tNat
   }
 
   pub val 2.v$fCNat :: t$Dict$C tNat
     = c$Dict$C @tNat v$fCNat$cop
 
-  pub val 2.v$fCNat$cop :: tNat → tNat
+  val 2.v$fCNat$cop :: tNat → tNat
     = cS
 
   pub val 2.vuse :: tNat → tNat
