@@ -628,6 +628,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- Each unit has its own counter table and registers it with the
     -- runtime itself.
     compileTicky :: !Bool,
+    -- | Give each private function a named symbol in the objects, as
+    -- @--debug-symbols@ asks.
+    compileDebugSymbols :: !Bool,
     compileNoCode :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
@@ -941,6 +944,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfileAllocations = False,
         compileProfile = False,
         compileTicky = False,
+        compileDebugSymbols = False,
         compileNoCode = False,
         compileOptimization = level,
         compileTarget = target,
@@ -3053,6 +3057,7 @@ backendOptionsKey config =
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["ticky" | compileTicky config]
         <> ["profile" | compileProfile config]
+        <> ["debug-symbols" | compileDebugSymbols config]
     )
 
 -- | The temporary root of a store package: a directory with the name of
@@ -4893,7 +4898,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2])
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
     compileOne (grinTotal, nativeTotal) fcModule = do
       (grinNs, nativeNs) <-
         if null (Fc.programDecls (fcProgram fcModule))

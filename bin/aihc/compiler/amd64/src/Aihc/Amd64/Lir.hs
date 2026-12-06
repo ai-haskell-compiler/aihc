@@ -50,7 +50,7 @@ import Aihc.Lir.Lint (LintError)
 import Aihc.Lir.Lower (ModuleSettings, posixTarget64)
 import Aihc.Lir.RegAlloc (Registers (..))
 import Aihc.Lir.Syntax
-import Aihc.Native.Elf (writeAmd64Elf)
+import Aihc.Native.Elf (writeAmd64ElfWith)
 import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
@@ -102,7 +102,7 @@ objectBackend =
     { Emit.obNative = amd64Backend,
       Emit.obLowerTarget = posixTarget64,
       Emit.obStatement = applyStatement,
-      Emit.obImage = writeAmd64Elf,
+      Emit.obImage = writeAmd64ElfWith,
       Emit.obError = Amd64LirObjectError . T.pack . show
     }
 
