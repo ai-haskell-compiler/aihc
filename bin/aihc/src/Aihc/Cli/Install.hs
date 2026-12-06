@@ -662,6 +662,12 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- store key of its own. 'slotConfig' sets it from
     -- 'compileNativeSplicesByDefault' and 'compileNativeSplicePackages'.
     compileNativeSplices :: !Bool,
+    -- | A module of this package can run a splice. A splice has the type
+    -- @Q@ of @aihc-internal@, so the package must be @aihc-internal@ or
+    -- have it below. Only then the splice mode is a part of the keys of
+    -- the package. 'slotConfig' sets it. Thus, @aihc-base@ gets the same
+    -- store entry in each splice mode.
+    compileCanRunSplices :: !Bool,
     -- | The name of a splice package and the package id of its original
     -- package. "Aihc.Cli.Splice" sets it for the build of a splice package.
     compileSpliceOrigin :: !(Maybe (Text, Text)),
@@ -931,6 +937,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileNativeSplicesByDefault = False,
         compileHostRunsTarget = False,
         compileNativeSplices = False,
+        compileCanRunSplices = True,
         compileSpliceOrigin = Nothing,
         compileQuotePackageId = Nothing,
         compileProviderCache = Nothing,
@@ -1385,12 +1392,20 @@ installGraph config locations plans components = do
 -- | The config a package of the graph compiles with.
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
-  selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
+  selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
     if slotRoot slot
       then sharedConfig shared
       else dependencyCompileConfig (sharedConfig shared)
   where
     plan = slotPlan slot
+
+-- | Set 'compileCanRunSplices' for a package of the graph: the package or
+-- a package below it is @aihc-internal@.
+selectCanRunSplices :: PackageSlot -> ModuleCompileConfig -> ModuleCompileConfig
+selectCanRunSplices slot config =
+  config {compileCanRunSplices = any isSpliceLibrary (slot : slotClosure slot)}
+  where
+    isSpliceLibrary package = unPackageName (planName (slotPlan package)) == "aihc-internal"
 
 -- | Set 'compileNativeSplices' for the package with the name and the
 -- version. 'compileNativeSplicesByDefault' selects each package. An
@@ -2915,9 +2930,11 @@ codeModelKeyParts config = ["position-independent" | compileCodeModel config == 
 -- of its target. For a target that the host can run, the default is a
 -- native program with no sandbox. For a different target, the default is
 -- the WebAssembly sandbox. A default build and a build with no splices add
--- nothing, so they share their store entries.
+-- nothing, so they share their store entries. A package that cannot run a
+-- splice also adds nothing.
 nativeSplicesKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
 nativeSplicesKeyParts config
+  | not (compileCanRunSplices config) = []
   | compileNativeSplices config && not (compileHostRunsTarget config) = ["native-splices"]
   | isJust (compileSplices config) && not (compileNativeSplices config) && compileHostRunsTarget config = ["sandboxed-splices"]
   | otherwise = []

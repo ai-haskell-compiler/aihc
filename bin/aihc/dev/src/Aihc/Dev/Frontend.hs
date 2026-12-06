@@ -221,6 +221,7 @@ runFrontend options = do
             compileNativeSplicesByDefault = False,
             compileHostRunsTarget = False,
             compileNativeSplices = False,
+            compileCanRunSplices = True,
             compileSpliceOrigin = Nothing,
             compileQuotePackageId = Nothing,
             compileProviderCache = Nothing,
