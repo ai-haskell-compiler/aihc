@@ -10,14 +10,14 @@
 
 | Extension                 | Status | Tests Passing |
 |---------------------------|:------:|---------------|
-| DataKinds                 |   🟢    | 4/4           |
+| DataKinds                 |   🟢    | 5/5           |
 | DeriveAnyClass            |   🟢    | 1/1           |
 | DerivingStrategies        |   🟢    | 2/2           |
 | DerivingVia               |   🟢    | 2/2           |
-| DuplicateRecordFields     |   🟢    | 1/1           |
+| DuplicateRecordFields     |   🟢    | 2/2           |
 | ExistentialQuantification |   🟢    | 1/1           |
 | ExplicitForAll            |   🟢    | 1/1           |
-| ExplicitNamespaces        |   🟢    | 10/10         |
+| ExplicitNamespaces        |   🟢    | 11/11         |
 | ExtendedLiterals          |   🟢    | 1/1           |
 | GADTs                     |   🟢    | 11/11         |
 | ImplicitParams            |   🟢    | 2/2           |
@@ -25,7 +25,7 @@
 | LambdaCase                |   🟢    | 3/3           |
 | MagicHash                 |   🟢    | 11/11         |
 | MultiParamTypeClasses     |   🟢    | 10/10         |
-| NamedFieldPuns            |   🟢    | 1/1           |
+| NamedFieldPuns            |   🟢    | 2/2           |
 | OverloadedStrings         |   🟢    | 1/1           |
 | PackageImports            |   🟢    | 2/2           |
 | PatternSynonyms           |   🟢    | 11/11         |
@@ -40,7 +40,7 @@
 | TemplateHaskell           |   🟢    | 1/1           |
 | TemplateHaskellQuotes     |   🟢    | 3/3           |
 | TypeFamilies              |   🟢    | 11/11         |
-| TypeOperators             |   🟢    | 10/10         |
+| TypeOperators             |   🟢    | 11/11         |
 | UnboxedSums               |   🟢    | 1/1           |
 | UnboxedTuples             |   🟢    | 1/1           |
 | ViewPatterns              |   🟢    | 2/2           |
