@@ -8,6 +8,68 @@ Stage 1 of the [stages](#stages) is in the compiler.
 The inliner writes remarks, and `aihc-dev` has the two commands of this page.
 The other stages are a plan.
 
+## How to get the remarks of a program
+
+Do these steps from the root of the AIHC repository.
+The example program is `demo/Main.hs`.
+
+1. Build the tools.
+
+    ```bash
+    cabal build aihc:exe:aihc aihc:exe:aihc-dev
+    AIHC=$(cabal list-bin aihc:exe:aihc)
+    DEV=$(cabal list-bin aihc:exe:aihc-dev)
+    ```
+
+2. Build the program as a whole program, and keep the core files.
+   Use a new, empty store, so that the store has only the packages of this program.
+
+    ```bash
+    $AIHC build demo/Main.hs -O2 --lto --keep-core --store demo/store --build-root demo/build -o demo/main
+    ```
+
+   For a Cabal package, give the package directory in place of `demo/Main.hs`.
+
+3. Run the passes on all core files of the program, and write the remarks.
+
+    ```bash
+    STORE=demo/store/arm64-macos-apple
+    BUILD=demo/build/arm64-macos-apple
+    $DEV fc-passes --prim-package aihc-prim-0.13.0 -O 2 --remarks demo/remarks.jsonl \
+      $(find $STORE -name core.fc) $(find $BUILD -name core.fc -not -path '*/lto/*')
+    ```
+
+4. Ask a question.
+
+    ```bash
+    $DEV remarks demo/remarks.jsonl --summary
+    $DEV remarks demo/remarks.jsonl --subject Main:main --status missed
+    $DEV remarks demo/remarks.jsonl --target Main:step
+    ```
+
+Obey these rules:
+
+- The directory `arm64-macos-apple` is the name of the target. A different target has a different name.
+- The value of `--prim-package` is the name and the version of the `aihc-prim` package, without the hash that its store directory has. With a wrong value, the command prints lint errors for each pass.
+- Do not give the file `lto/program/core.fc`. That file is the program after the passes.
+- Give the same level to `-O` in step 2 and in step 3.
+- The package of the program has the name `exe` in a remark, such as `exe:Main:main`.
+
+The inliner can copy a small value into each caller and then remove the value.
+Such a value is not a subject in the file.
+Use `--target` to find the sites that got its copy, and examine the callers.
+
+For this program, the inliner copies `step` into the loop of `main`:
+
+```haskell
+step :: P -> Int -> P
+step (P a b) x = if even x then P (a + x) b else P a (b + x)
+```
+
+```text
+exe:Main:main$float$19: inline grow [1]: applied exe:Main:step: inlined (charge exempt, growth 7)
+```
+
 ## Goals
 
 A developer frequently asks these questions about a slow program:
