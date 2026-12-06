@@ -143,7 +143,11 @@ data SpliceRequest = SpliceRequest
     spliceRequestSpans :: ![Maybe SourceSpan],
     -- | The user trusts the package, so its splices run as native code with
     -- no sandbox (@--unsafe-disable-th-sandbox@).
-    spliceRequestNative :: !Bool
+    spliceRequestNative :: !Bool,
+    -- | The store packages that the build of the module finished but did
+    -- not publish yet, by the name of their store entry. The build of the
+    -- splice package uses them, and does not compile them again.
+    spliceRequestStagedPackages :: !(Map FilePath FilePath)
   }
 
 -- | The settings of the component of a source file of a package.

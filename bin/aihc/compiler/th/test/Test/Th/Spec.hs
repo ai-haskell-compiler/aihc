@@ -14,6 +14,7 @@ import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), modu
 import Aihc.Th.Wire (Tree (..), decodeTree)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Prettyprinter (Pretty, defaultLayoutOptions, layoutPretty, pretty)
@@ -642,7 +643,8 @@ spliceModuleTest = do
             spliceRequestOwnResults = [],
             spliceRequestSourceFile = "Main.hs",
             spliceRequestSpans = [],
-            spliceRequestNative = False
+            spliceRequestNative = False,
+            spliceRequestStagedPackages = Map.empty
           }
   assertEqual
     "one closure for each splice"

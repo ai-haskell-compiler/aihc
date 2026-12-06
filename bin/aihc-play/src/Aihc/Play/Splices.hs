@@ -178,7 +178,8 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestSplices = [],
       spliceRequestSourceFile = "Main.hs",
       spliceRequestSpans = [],
-      spliceRequestNative = False
+      spliceRequestNative = False,
+      spliceRequestStagedPackages = Map.empty
     }
 
 -- | Compile the splice module of a request to assembly with the

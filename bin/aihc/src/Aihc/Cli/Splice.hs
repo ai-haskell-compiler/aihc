@@ -81,11 +81,11 @@ import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (intercalate, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (createDirectoryIfMissing, doesFileExist, makeAbsolute, removePathForcibly)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removePathForcibly)
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
 
@@ -287,9 +287,11 @@ runSplicesFor settings origin given action =
                 originResults = Map.fromList (spliceRequestOwnResults absolute),
                 originEngine = engine
               }
-          withOriginalFiles = spliceConfig settings (Just nested)
+          -- The nested builds take the store packages that the build of
+          -- the module finished and did not publish yet.
+          withOriginalFiles config = (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
       installed <- installWithConfig (quietProgress stdout) (packageOptions engine request packageDirectory) withOriginalFiles
-      packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (installStorePath installed)
+      packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (spliceRequestStagedPackages request) (installStorePath installed)
       storeFacts <- newReifier (Map.map snd packages)
       storeFixity <- newFixityReader (Map.map snd packages)
       let environment =
@@ -403,15 +405,20 @@ writeChangedFile path contents = do
 -- | The name and the store directory of each package below a package, by
 -- the package id that names of the package have. The manifest of a package names the
 -- store directories of the packages that it depends on. A package that is
--- not in the store, such as a local package, is not in the result.
-packageDirectories :: FilePath -> FilePath -> IO (Map PackageId (Text, FilePath))
-packageDirectories storeRoot root = do
+-- not in the store or in the staged packages, such as a local package, is
+-- not in the result.
+packageDirectories :: FilePath -> Map FilePath FilePath -> FilePath -> IO (Map PackageId (Text, FilePath))
+packageDirectories storeRoot staged root = do
   manifest <- readManifest root
   go Map.empty (maybe [] packageManifestDependencies manifest)
   where
     go found [] = pure found
     go found (identity : rest) = do
-      let directory = storeRoot </> T.unpack identity
+      let stored = storeRoot </> T.unpack identity
+      published <- doesDirectoryExist stored
+      -- A package that the build of the module finished is in the staging
+      -- directory of that build until the build ends.
+      let directory = if published then stored else fromMaybe stored (Map.lookup (T.unpack identity) staged)
       manifest <- readManifest directory
       case manifest of
         Just dependency

@@ -222,6 +222,7 @@ runFrontend options = do
             compileHostRunsTarget = False,
             compileNativeSplices = False,
             compileCanRunSplices = True,
+            compileStagedPackages = Map.empty,
             compileSpliceOrigin = Nothing,
             compileQuotePackageId = Nothing,
             compileProviderCache = Nothing,
