@@ -42,6 +42,7 @@ aihc build INPUT [OPTIONS]
 | `--lto` | Compile each module to System FC only, and compile the merged program once. |
 | `--profile` | Give each function a cost centre. The program writes a time and allocation profile when it stops. See [Profiling](profiling.md). |
 | `--no-link` | Compile only. Write the objects and a `link.args` response file to a bundle directory. |
+| `--ticky` | Count the entries of each function. See [Ticky counters](ticky-counters.md). |
 | `--verbose` | Print each build step. |
 | `--print-timings` | Print the time of each compiler stage. |
 
