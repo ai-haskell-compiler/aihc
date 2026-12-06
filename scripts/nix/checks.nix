@@ -26,8 +26,9 @@
   # This example uses more than the temporary 100 MB heap limit.
   disabledExampleNames = ["unboxed-tail-recursion"];
   exampleNames = builtins.filter (name: !builtins.elem name disabledExampleNames) allExampleNames;
-  # No example runs in the PR gate. The daily Hackage workflow builds the
-  # examples-tests, wasip3-example-test, and hackage-checks packages.
+  # No example runs in the PR gate. The daily Nix Hackage Checks workflow
+  # builds the examples-tests, wasip3-example-test, and hackage-checks
+  # packages.
   # An example that names Hackage packages waits for the install chain of
   # those packages. These examples are in the hackage-checks package, with
   # the Hackage install matrix. The other examples are in the other two
