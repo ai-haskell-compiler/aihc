@@ -252,7 +252,9 @@ inputsFor packages =
           ( case [cabal | (known, cabal) <- Map.findWithDefault [] (candidateName candidate) packages, sameRelease known candidate] of
               cabal : _ -> (fromMaybe 0 (candidateRevision candidate), parseCabal cabal)
               [] -> error ("no cabal file for " <> show candidate)
-          )
+          ),
+      inputsPrefetch = \_ -> Identity (),
+      inputsPrefetchDescriptions = \_ -> Identity ()
     }
   where
     revisionFor preference candidate =

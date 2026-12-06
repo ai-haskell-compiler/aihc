@@ -408,6 +408,27 @@ The cost of the change is round trips. Hackage answers one of these requests
 in about 0.2 seconds, and a cold solve of a few tens of packages makes one
 version query per package and one cabal query per candidate it tries.
 
+To make the round trips overlap, the solver gives hints to its inputs. The
+inputs then ask Hackage in background threads, at most 16 at a time:
+
+- When the solver expands a version, it names all the dependencies of that
+  version. The inputs get the version list of each dependency and the cabal
+  file of its probable version. The probable version is the newest version
+  in the ranges that is not deprecated.
+- The hint follows each cabal file that it gets. It names the dependencies
+  under the default flags, so the questions go ahead of the solver.
+- When the solver tries a second version of a package, it names the next
+  eight older versions. A version walk thus gets eight cabal files at a time.
+
+`Aihc.Hackage.Query` shares a question that is in flight, so the solver
+never asks the same question two times. A hint does not change an answer,
+so the plan is the same as a plan without hints. A wrong guess costs one
+request. A cold plan of `pandoc` made 449 requests, against 424 without
+hints.
+
+After the solve, the planner downloads the chosen releases, at most eight
+at a time. Then it reads them one at a time.
+
 Every answer is cached under `~/.cache/aihc/hackage-query`, as the body
 Hackage sent:
 
@@ -447,7 +468,5 @@ What the index gave and the queries do not:
 - Matching cabal-install's plan for the same inputs. The plans usually agree,
   since both take the newest version and flip automatic flags only under
   conflict, but nothing depends on it.
-- Asking Hackage for several packages at once. A solve asks for what it needs
-  when it needs it, so the requests are sequential. Overlapping them would
-  make a cold solve several times faster and is the first thing to do if the
-  wait becomes a problem.
+- A batch endpoint on the mirror. The hints above overlap the requests with
+  the endpoints that the mirror and Hackage have now.

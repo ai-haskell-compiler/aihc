@@ -48,6 +48,7 @@
 module Aihc.PackagePlan.Solver
   ( -- * Inputs
     SolverInputs (..),
+    Prefetch (..),
     Candidate (..),
     CandidateSource (..),
     SolverConfig (..),
@@ -184,7 +185,30 @@ data SolverInputs m = SolverInputs
     -- | The cabal file of a candidate at its revision, with the revision
     -- that was read. The revision is zero for anything but a Hackage
     -- release.
-    inputsDescription :: Candidate -> m (Int, Package)
+    inputsDescription :: Candidate -> m (Int, Package),
+    -- | A hint: the solver will soon want the candidates of these packages,
+    -- and probably the cabal file of the newest version in the ranges of
+    -- each one. A source can start to get them now, all at the same time,
+    -- so that the questions that follow do not wait. The hint must not
+    -- change an answer.
+    inputsPrefetch :: [Prefetch] -> m (),
+    -- | A hint: the solver will probably want the cabal files of these
+    -- candidates soon. The hint must not change an answer.
+    inputsPrefetchDescriptions :: [Candidate] -> m ()
+  }
+
+-- | One package of a hint from the solver to its inputs.
+data Prefetch = Prefetch
+  { prefetchName :: !PackageName,
+    -- | The preference of the lock file, as the candidates get it.
+    prefetchPreference :: !(Maybe Preference),
+    -- | The ranges that the dependents demand. The newest version in all
+    -- of them is the probable choice.
+    prefetchRanges :: ![VersionRange],
+    -- | The hints that follow from the cabal file of the probable choice:
+    -- its dependencies under its default flags. A source can use them to
+    -- get answers before the solver comes to the package.
+    prefetchNext :: Package -> [Prefetch]
   }
 
 -- | The optional components of a root package that contribute
@@ -937,6 +961,7 @@ decide inputs config = do
     [] -> pure Nothing
     (_, var, allowed) : _ -> do
       version <- chooseVersion inputs config var allowed
+      prefetchOlder inputs config var version allowed
       expand inputs config var version
       ids <- gets (IntSet.toDescList . MonoidMap.get var . stIndex)
       partial' <- gets stPartial
@@ -945,6 +970,30 @@ decide inputs config = do
       unless satisfied $
         modify' (\st -> st {stPartial = decideIn var version (stPartial st)})
       pure (Just var)
+
+-- | When the solver tries a second version of a package, it often goes on
+-- to try older versions one at a time, and each try reads one cabal file.
+-- Thus a try after the first gives a hint for the next older versions, so
+-- that their cabal files arrive at the same time.
+prefetchOlder :: (Monad m) => SolverInputs m -> SolverConfig -> Var -> Version -> Set Version -> Solve m ()
+prefetchOlder inputs config var version allowed =
+  case var of
+    VarPackage name -> do
+      expanded <- gets stExpanded
+      -- The set is ordered by the variable first, so the tries of this
+      -- package are one range of it.
+      let tried = Set.takeWhileAntitone ((== var) . fst) (Set.dropWhileAntitone ((< var) . fst) expanded)
+          retry = any ((/= version) . snd) tried
+          older = take olderPrefetchCount (Set.toDescList (fst (Set.split version allowed)))
+          fresh = [candidate | candidate <- older, not (Set.member (var, candidate) expanded)]
+      when (retry && not (null fresh)) $ do
+        candidates <- mapM (candidateAt inputs config name) fresh
+        lift (inputsPrefetchDescriptions inputs candidates)
+    _ -> pure ()
+
+-- | How many older versions a hint of 'prefetchOlder' names.
+olderPrefetchCount :: Int
+olderPrefetchCount = 8
 
 -- | The version to try first: the preferred one when the lock has one,
 -- else the newest that is not deprecated, else the newest.
@@ -1003,8 +1052,10 @@ expand inputs config var version = do
     modify' (\st -> st {stExpanded = Set.insert (var, version) (stExpanded st)})
     case var of
       VarFlag _ _ -> pure ()
-      VarRoot ->
-        forM_ ([(alias config name, anyVersion) | name <- Map.keys (configRoots config)] <> [(alias config name, range) | (name, range) <- configGoals config]) $ \(name, range) -> do
+      VarRoot -> do
+        let needed = [(alias config name, anyVersion) | name <- Map.keys (configRoots config)] <> [(alias config name, range) | (name, range) <- configGoals config]
+        prefetch inputs config needed
+        forM_ needed $ \(name, range) -> do
           universe <- universeOf inputs config (VarPackage name)
           let wanted = Set.filter (`withinRange` range) universe
           addIncompat
@@ -1049,6 +1100,7 @@ expandPackage inputs config name version = do
           | flags <- assignments,
             (dependency, range) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) (completeFlags setup flags) (demandedSubLibraries config name) root gpd)
           ]
+  prefetch inputs config [(dependency, range) | ((dependency, _), (range, _)) <- Map.toAscList grouped]
   forM_ (Map.toAscList grouped) $ \((dependency, _), (range, under)) -> do
     universe <- universeOf inputs config (VarPackage dependency)
     let wanted = Set.filter (`withinRange` range) universe
@@ -1063,6 +1115,41 @@ expandPackage inputs config name version = do
         range
         wanted
         (Set.null universe)
+
+-- | Give the inputs a hint about the packages that the solver will want
+-- next. A package whose candidates the solver has already is left out.
+prefetch :: (Monad m) => SolverInputs m -> SolverConfig -> [(PackageName, VersionRange)] -> Solve m ()
+prefetch inputs config needed = do
+  known <- gets (memoCandidates . stMemo)
+  let wanted =
+        Map.fromListWith
+          (flip (<>))
+          [ (name, [range])
+          | (name, range) <- needed,
+            not (Map.member name known),
+            not (Map.member name (configUnsupported config))
+          ]
+  unless (Map.null wanted) $
+    lift (inputsPrefetch inputs [prefetchFor config name ranges | (name, ranges) <- Map.toAscList wanted])
+
+-- | The hint for one package. Its dependencies use the default flags, as
+-- 'unavailablePackages' does. The solver can choose other flags, but the
+-- hint only has to be probable.
+prefetchFor :: SolverConfig -> PackageName -> [VersionRange] -> Prefetch
+prefetchFor config name ranges =
+  Prefetch
+    { prefetchName = name,
+      prefetchPreference = Map.lookup name (configPreferences config),
+      prefetchRanges = ranges,
+      prefetchNext = \gpd ->
+        let root = Map.lookup name (configRoots config)
+            setup = flagSetup config name root gpd
+            flags = completeFlags setup [(flag, setupDefaults setup Map.! flag) | flag <- setupSearched setup]
+         in [ prefetchFor config dependency [range]
+            | (dependency, range) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd),
+              not (Map.member dependency (configUnsupported config))
+            ]
+    }
 
 -- | Add a dependency incompatibility, or widen the versions of the one
 -- that the other versions of the package added for the same dependency.

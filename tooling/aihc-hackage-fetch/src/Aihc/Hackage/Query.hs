@@ -27,12 +27,16 @@
 --
 -- The cost of this is round trips: a cold plan of forty packages makes a
 -- few hundred small requests, where the tarball made one large one. A plan
--- that a lock file pins reads only cached files and makes none.
+-- that a lock file pins reads only cached files and makes none. To make
+-- the round trips cheaper, the planner asks some questions from more than
+-- one thread at a time. A question that is already in flight is not asked
+-- again: the second asker waits for the answer of the first.
 module Aihc.Hackage.Query
   ( HackageQueries,
     QueryOptions (..),
     defaultQueryOptions,
     newHackageQueries,
+    queryShowMessage,
     QueryVersion (..),
     queryPackageVersions,
     queryCabalFile,
@@ -54,14 +58,15 @@ where
 import Aihc.Hackage.Cache (getHackageCacheDir)
 import Aihc.Hackage.Package (Version, parseVersionString, showVersion)
 import Aihc.Http (httpGet)
-import Control.Exception (SomeException, displayException, try)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
+import Control.Exception (SomeException, displayException, mask, throwIO, try)
 import Control.Monad (unless, when)
 import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (isDigit, isSpace, toLower)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List (dropWhileEnd, isPrefixOf, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -140,14 +145,24 @@ defaultQueryOptions =
 --
 -- A plan asks for the same version list once per package and the same cabal
 -- file once per candidate it tries, so the answers are kept for the rest of
--- the process and the disk is read once.
+-- the process and the disk is read once. More than one thread can use the
+-- handle at the same time.
 data HackageQueries = HackageQueries
   { queryOptions :: !QueryOptions,
     -- | The base URL of the metadata requests, from 'getHackageUrl'.
     queryBaseUrl :: !String,
-    queryVersionMemo :: !(IORef (Map String (Maybe [QueryVersion]))),
-    queryCabalMemo :: !(IORef (Map (String, Version, Maybe Int) (Either String (Int, BS.ByteString))))
+    queryVersionMemo :: !(Memo String (Maybe [QueryVersion])),
+    queryCabalMemo :: !(Memo (String, Version, Maybe Int) (Either String (Int, BS.ByteString)))
   }
+
+-- | The answers of this process. An empty variable is an answer that one
+-- thread is getting now.
+type Memo k v = IORef (Map k (MVar (Either SomeException v)))
+
+-- | Show a message the way the handle shows its own: one message at a
+-- time, whatever the thread.
+queryShowMessage :: HackageQueries -> String -> IO ()
+queryShowMessage = queryMessage . queryOptions
 
 -- | One version of a package as Hackage lists it.
 data QueryVersion = QueryVersion
@@ -158,8 +173,14 @@ data QueryVersion = QueryVersion
   deriving (Eq, Show)
 
 -- | Create a handle that asks Hackage as questions arrive.
+--
+-- Threads that ask at the same time show their messages one at a time.
+-- Otherwise the characters of two messages can mix on stderr.
 newHackageQueries :: QueryOptions -> IO HackageQueries
-newHackageQueries opts = HackageQueries opts <$> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
+newHackageQueries opts = do
+  lock <- newMVar ()
+  let message text = withMVar lock (\() -> queryMessage opts text)
+  HackageQueries opts {queryMessage = message} <$> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
 
 -- | XDG cache directory holding the answers.
 --
@@ -172,60 +193,49 @@ getQueryCacheDir = do
 -- | The versions of a package, newest first, or 'Nothing' for a package
 -- Hackage does not have.
 queryPackageVersions :: HackageQueries -> String -> IO (Maybe [QueryVersion])
-queryPackageVersions queries name = do
-  memo <- readIORef (queryVersionMemo queries)
-  case Map.lookup name memo of
-    Just answer -> pure answer
-    Nothing -> do
-      cacheDir <- getQueryCacheDir
-      let path = cacheDir </> "versions" </> (name <> ".json")
-      body <- fetchCached queries path (hackageVersionsUrl (queryBaseUrl queries) name) ("the versions of " <> name) Mutable
-      answer <- case body of
-        NotFound -> pure Nothing
-        Fetched contents ->
-          case parseVersionsJson contents of
-            Left problem -> ioError (userError ("Hackage listed the versions of " <> name <> " in a shape aihc does not read: " <> problem))
-            Right versions -> pure (Just versions)
-      remember (queryVersionMemo queries) name answer
-      pure answer
+queryPackageVersions queries name =
+  shared (queryVersionMemo queries) name $ do
+    cacheDir <- getQueryCacheDir
+    let path = cacheDir </> "versions" </> (name <> ".json")
+    body <- fetchCached queries path (hackageVersionsUrl (queryBaseUrl queries) name) ("the versions of " <> name) Mutable
+    case body of
+      NotFound -> pure Nothing
+      Fetched contents ->
+        case parseVersionsJson contents of
+          Left problem -> ioError (userError ("Hackage listed the versions of " <> name <> " in a shape aihc does not read: " <> problem))
+          Right versions -> pure (Just versions)
 
 -- | The cabal file of one version at one revision, or at the newest
 -- revision when none is given, with the revision that was read.
 queryCabalFile :: HackageQueries -> String -> Version -> Maybe Int -> IO (Either String (Int, BS.ByteString))
-queryCabalFile queries name version wantedRevision = do
-  memo <- readIORef (queryCabalMemo queries)
-  case Map.lookup key memo of
-    Just answer -> pure answer
-    Nothing -> do
-      cacheDir <- getQueryCacheDir
-      let path = cacheDir </> "cabal" </> cabalFileName name version wantedRevision
-          -- A numbered revision of a cabal file never changes, so it is
-          -- cached for good. The newest revision changes when the
-          -- maintainer revises the release.
-          freshness = maybe Mutable (const Immutable) wantedRevision
-      body <- fetchCached queries path (hackageCabalUrl (queryBaseUrl queries) name version wantedRevision) description freshness
-      answer <- case body of
-        NotFound -> pure (Left missing)
-        Fetched contents -> do
-          -- A file asked for by number is at that number, whatever it
-          -- holds: the endpoint names the revision it serves. Only the
-          -- newest revision has to be read out of the file.
-          let revision = fromMaybe (cabalFileRevision contents) wantedRevision
-          -- The newest revision turned out to be this numbered one, so the
-          -- answer is kept under that number too. A later ask for it, to
-          -- replay a lock file say, is then free.
-          case wantedRevision of
-            Just _ -> pure ()
-            Nothing -> do
-              let numbered = cacheDir </> "cabal" </> cabalFileName name version (Just revision)
-              exists <- doesFileExist numbered
-              unless exists (writeFileAtomically numbered contents)
-              remember (queryCabalMemo queries) (name, version, Just revision) (Right (revision, contents))
-          pure (Right (revision, contents))
-      remember (queryCabalMemo queries) key answer
-      pure answer
+queryCabalFile queries name version wantedRevision =
+  shared (queryCabalMemo queries) (name, version, wantedRevision) $ do
+    cacheDir <- getQueryCacheDir
+    let path = cacheDir </> "cabal" </> cabalFileName name version wantedRevision
+        -- A numbered revision of a cabal file never changes, so it is
+        -- cached for good. The newest revision changes when the
+        -- maintainer revises the release.
+        freshness = maybe Mutable (const Immutable) wantedRevision
+    body <- fetchCached queries path (hackageCabalUrl (queryBaseUrl queries) name version wantedRevision) description freshness
+    case body of
+      NotFound -> pure (Left missing)
+      Fetched contents -> do
+        -- A file asked for by number is at that number, whatever it
+        -- holds: the endpoint names the revision it serves. Only the
+        -- newest revision has to be read out of the file.
+        let revision = fromMaybe (cabalFileRevision contents) wantedRevision
+        -- The newest revision turned out to be this numbered one, so the
+        -- answer is kept under that number too. A later ask for it, to
+        -- replay a lock file say, is then free.
+        case wantedRevision of
+          Just _ -> pure ()
+          Nothing -> do
+            let numbered = cacheDir </> "cabal" </> cabalFileName name version (Just revision)
+            exists <- doesFileExist numbered
+            unless exists (writeFileAtomically numbered contents)
+            remember (queryCabalMemo queries) (name, version, Just revision) (Right (revision, contents))
+        pure (Right (revision, contents))
   where
-    key = (name, version, wantedRevision)
     release = name <> "-" <> showVersion version
     description =
       "the cabal file of " <> release <> case wantedRevision of
@@ -247,8 +257,37 @@ cabalFileName name version revision =
       Nothing -> "-latest.cabal"
       Just wanted -> "-r" <> show wanted <> ".cabal"
 
-remember :: (Ord k) => IORef (Map k v) -> k -> v -> IO ()
-remember ref key value = atomicModifyIORef' ref (\memo -> (Map.insert key value memo, ()))
+-- | Keep an answer that is known now, unless the memo has one.
+remember :: (Ord k) => Memo k v -> k -> v -> IO ()
+remember ref key value = do
+  known <- newMVar (Right value)
+  atomicModifyIORef' ref (\memo -> (Map.insertWith (\_ old -> old) key known memo, ()))
+
+-- | The answer of the memo, or get it once and keep it. When a different
+-- thread gets the answer now, wait for that thread. A failure goes to each
+-- thread that waits for it, but it is not kept: a later question asks
+-- again, as it did before the first one.
+shared :: (Ord k) => Memo k v -> k -> IO v -> IO v
+shared ref key action = do
+  fresh <- newEmptyMVar
+  existing <-
+    atomicModifyIORef' ref $ \memo ->
+      case Map.lookup key memo of
+        Just answer -> (memo, Just answer)
+        Nothing -> (Map.insert key fresh memo, Nothing)
+  case existing of
+    Just answer -> readMVar answer >>= either throwIO pure
+    Nothing -> do
+      -- The variable is filled on each path, also when the thread gets an
+      -- asynchronous exception. Otherwise a waiting thread waits forever.
+      result <- mask $ \restore -> do
+        result <- try (restore action)
+        case result of
+          Right _ -> pure ()
+          Left _ -> atomicModifyIORef' ref (\memo -> (Map.delete key memo, ()))
+        putMVar fresh result
+        pure result
+      either throwIO pure result
 
 -- | Whether a cached answer may be used without asking again.
 data Freshness
