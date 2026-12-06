@@ -52,6 +52,7 @@ module Aihc.Fc.Simplify
     isConstructorName,
     isKnownConstructor,
     isKnownValue,
+    withoutKnownLoops,
     isConstructorValue,
     isDictionaryType,
     isCheapValue,
@@ -104,6 +105,7 @@ import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
 import Data.Bifunctor (first)
 import Data.Either (isLeft, isRight, lefts, rights)
+import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
@@ -167,7 +169,7 @@ simplifyProgram primPackage phase siteLimit program =
             spLocalCandidates = Map.empty,
             spFacts = emptyFacts,
             spEscapes = True,
-            spFixed = SimplFixed {spKnown = Map.filter isKnownValue bodies, spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program)}
+            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program)}
           }
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
@@ -213,6 +215,58 @@ isKnownConstructor arities expr =
 -- See 'knownConstructor'.
 isKnownValue :: Expr -> Bool
 isKnownValue = isConstructorValue
+
+-- | Remove the known values that break a loop. A case on a known value
+-- takes apart a copy of its body. If the body refers to its own
+-- recursive group inside a lambda, the copy holds that reference, and the
+-- simplification of the copy can take the reference apart again, without
+-- an end. An example is
+-- @loop p = Fresh (\b -> if b then run (loop p) b else p)@, where @run@
+-- takes its argument apart. Thus such a value is not known.
+--
+-- A reference that is not inside a lambda stays. The copy only holds it
+-- as a field, so each case takes apart at most what the program asks
+-- for. A dictionary whose field is the dictionary is such a value.
+withoutKnownLoops :: Map Name Expr -> Map Name Expr
+withoutKnownLoops known = Map.withoutKeys known loops
+  where
+    groups =
+      stronglyConnComp
+        [ (name, name, Set.toList (Set.filter (`Map.member` known) (exprValueNames body)))
+        | (name, body) <- Map.toList known
+        ]
+    loops =
+      Set.fromList
+        [ name
+        | CyclicSCC names <- groups,
+          let group = Set.fromList names,
+          name <- names,
+          Just body <- [Map.lookup name known],
+          referenceInLambda group (parameters body)
+        ]
+    parameters body =
+      case body of
+        ExTyLam _ inner -> parameters inner
+        ExLam _ inner -> parameters inner
+        ExCast inner _ -> parameters inner
+        _ -> body
+    referenceInLambda group = go
+      where
+        go expr =
+          case expr of
+            ExLam _ inner -> exprMentionsAny group inner
+            ExVar {} -> False
+            ExLit {} -> False
+            ExCoercion {} -> False
+            ExApp function argument -> go function || go argument
+            ExTyApp function _ -> go function
+            ExTyLam _ inner -> go inner
+            ExLet bind inner -> go (bindRhs bind) || go inner
+            ExRec binds inner -> any (go . bindRhs) binds || go inner
+            ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
+            ExAbsurd scrutinee _ -> go scrutinee
+            ExCast inner _ -> go inner
+            ExForeignCall _ _ arguments -> any go arguments
 
 -- | A body that is a constructor application under lambdas and casts,
 -- with any arguments. A case on a top-level value of this form selects

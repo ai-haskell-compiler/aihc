@@ -1,0 +1,64 @@
+extensions: []
+modules:
+- |
+  module Test (run, loop, start) where
+
+  import GHC.Types (Bool (..))
+
+  data Fresh = Fresh (Bool -> Bool)
+
+  run :: Fresh -> Bool -> Bool
+  run (Fresh f) b = f b
+
+  loop :: Fresh
+  loop = Fresh (\b -> case b of { True -> run loop False; False -> True })
+
+  start :: Bool
+  start = run loop True
+passes:
+- inline: shrink
+- inline: grow
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tFresh :: sType {
+    pub 1.cFresh :: (tBool → tBool) → tFresh
+  }
+
+  pub val 1.vrun :: tFresh → tBool → tBool
+    = λ(x : tFresh) (y : tBool).
+      let! cFresh (f : tBool → tBool) = x;
+      f y
+
+  pub val 1.vloop :: tFresh
+    = cFresh (λ(b : tBool).
+      case b of {
+        cTrue →
+          let! cFresh (f : tBool → tBool) = vloop;
+          f cFalse;
+        cFalse →
+          cTrue
+      })
+
+  pub val 1.vstart :: tBool
+    = let! cFresh (f : tBool → tBool) = vloop;
+    f cTrue
+status: pass
+reason: The value 'loop' is a 'Fresh' constructor whose function calls 'run loop'. A copy of the body of 'loop' at that call holds the same call again, so the inliner does not take 'loop' apart. Each such copy made one more copy, and the heap filled. Issue 3876 found this in the parser of mlf.
