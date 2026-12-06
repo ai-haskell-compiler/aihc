@@ -73,6 +73,8 @@ dropped     = 112 samples
   A program that runs on 12 capabilities can have a total time that is 12 times its wall time.
 - `total alloc` is the sum of the allocation of all capabilities.
 - `dropped` is the number of samples that the profiler did not record.
+  A sample is dropped when the tree of its thread is full, or when its thread does not run a capability.
+  Usually the value is zero, and the profiler does not write the line.
 
 ### Table of cost centres
 
@@ -109,7 +111,7 @@ MAIN                 MAIN       <built-in>     0      0          0    0.0    0.0
 | Column | Meaning |
 | --- | --- |
 | `no.` | The number of the stack in the report. |
-| `ticks` | The time samples of this stack only. |
+| `ticks` | The intervals of CPU time of this stack only. |
 | `bytes` | The allocation of this stack only. |
 | `individual` | The costs of this stack only, as a percentage of the total. |
 | `inherited` | The costs of this stack and of all stacks below it, as a percentage of the total. |
@@ -155,78 +157,81 @@ aihc install text -O1 --reinstall +RTS -N12 -RTS
 The header and the table of cost centres:
 
 ```text
-total time  =        24.86 secs   (24862 ticks @ 1000 us, 12 capabilities)
-total alloc =     66493235160 bytes  (a sample at each 262144 bytes)
-dropped     = 680 samples
+total time  =        34.70 secs   (34695 ticks @ 1000 us, 12 capabilities)
+total alloc =     54154938648 bytes  (a sample at each 262144 bytes)
 
 COST CENTRE               MODULE             PACKAGE             %time %alloc
 
-[collection]              <runtime>          <built-in>           16.0    0.0
-$w$fOrdName$ccompare      Aihc.Fc.Name       aihc-0.3.4            9.2    0.0
-$fOrdName$ccompare$p_p$p  Aihc.Fc.Name       aihc-0.3.4            2.1    0.0
+[collection]              <runtime>          <built-in>           15.3    0.0
+$w$fOrdName$ccompare      Aihc.Fc.Name       aihc-0.3.4            8.6    0.0
+$fOrdName$ccompare$p_p$p  Aihc.Fc.Name       aihc-0.3.4            1.9    0.0
 transaction_closure_2     GHC.Conc.Sync      aihc-base-4.21.2.0    1.7    0.0
-balance$p_p_p_p$p         Data.Map.Internal  containers-0.7        0.7    4.6
+atomically_closure_5      GHC.Conc.Sync      aihc-base-4.21.2.0    1.5    0.0
+balance$p_p_p_p$p         Data.Map.Internal  containers-0.7        1.1    4.5
+balanceL$p_p_p_p$p        Data.Map.Internal  containers-0.7        0.9    2.7
+balanceL$p_p_p$p          Data.Set.Internal  containers-0.7        0.7    1.5
+balanceR$p_p_p$p          Data.Set.Internal  containers-0.7        0.7    1.9
 map$p_p$p                 GHC.Internal.Base  aihc-base-4.21.2.0    0.7    2.9
-balanceL$p_p_p_p$p        Data.Map.Internal  containers-0.7        0.6    2.8
-balanceR$p_p_p$p          Data.Set.Internal  containers-0.7        0.6    2.0
-balanceL$p_p_p$p          Data.Set.Internal  containers-0.7        0.4    1.7
-zip$p_p$p                 Prelude            aihc-base-4.21.2.0    0.4    1.9
-++$p_p$p                  GHC.Internal.Base  aihc-base-4.21.2.0    0.4    1.5
-simplifyExpr$p_p$p        Aihc.Fc.Simplify   aihc-0.3.4            0.2    1.0
+zip$p_p$p                 Prelude            aihc-base-4.21.2.0    0.4    2.0
+++$p_p$p                  GHC.Internal.Base  aihc-base-4.21.2.0    0.4    1.4
+simplifyExpr$p_p$p        Aihc.Fc.Simplify   aihc-0.3.4            0.2    1.1
 ```
 
-The tree has 338,000 lines.
+The run used 34.06 s of user CPU time and 2.52 s of system CPU time.
+The total time of the report is 95% of the sum.
+The profiler does not sample threads that do not run a capability, or child processes such as the C compiler.
+
+The tree has 281,000 lines.
 This part shows only the stacks with 15% or more of the inherited time.
 The columns are narrower than in the file.
 
 ```text
-                                                                                                                               individual     inherited
-COST CENTRE                                      MODULE                             PACKAGE               no. ticks       bytes  %time %alloc  %time %alloc
+                                                                                                                              individual     inherited
+COST CENTRE                                     MODULE                            PACKAGE              no. ticks    bytes  %time %alloc  %time %alloc
 
-MAIN                                             MAIN                               <built-in>              0     0           0    0.0    0.0  100.0  100.0
- asyncUsing_closure_7                            Control.Concurrent.Async.Internal  async-2.2.6             1     0           0    0.0    0.0   99.2   99.8
-  concurrently'_closure_2                        Control.Concurrent.Async.Internal  async-2.2.6             2     0           0    0.0    0.0   99.0   99.8
-   runTaskGraphWith_closure_3                    Aihc.Cli.TaskGraph                 aihc-0.3.4              3     0           0    0.0    0.0   99.0   99.8
-    runWorker                                    Aihc.Cli.TaskGraph                 aihc-0.3.4              4     0           0    0.0    0.0   99.0   99.8
-     runWorker_closure_7                         Aihc.Cli.TaskGraph                 aihc-0.3.4              5     0           0    0.0    0.0   98.6   99.8
-      runWorker_closure_4                        Aihc.Cli.TaskGraph                 aihc-0.3.4              6     1           0    0.0    0.0   98.6   99.8
-       addModuleBuild_closure_73                 Aihc.Cli.Install                   aihc-0.3.4              7     0           0    0.0    0.0   81.6   87.4
-        tryWithContext                           Control.Exception                  aihc-base-4.21.2.0      8     0           0    0.0    0.0   81.6   87.4
-         addModuleBuild_closure_74               Aihc.Cli.Install                   aihc-0.3.4           1289     0           0    0.0    0.0   80.1   86.0
-          addModuleBuild_loop_121                Aihc.Cli.Install                   aihc-0.3.4           1401     0           0    0.0    0.0   52.6   49.3
-           stripInterfaces$p_p_p$p               Aihc.Fc.Interface                  aihc-0.3.4           1402     0           0    0.0    0.0   51.9   48.7
-            optimizeFcProgram_argument_thunk     Aihc.Cli.Install                   aihc-0.3.4           1403     0           0    0.0    0.0   51.9   48.7
-             pruneImports$p$p                    Aihc.Fc.Imports                    aihc-0.3.4           1404     0           0    0.0    0.0   51.9   48.7
-              planSlot_packageDirectory_thunk_2  Aihc.Cli.Install                   aihc-0.3.4           1405     0           0    0.0    0.0   45.6   48.7
-               $wrunPass_rewritten_thunk         Aihc.Fc.Pass                       aihc-0.3.4           1408     1           0    0.0    0.0   45.6   48.7
-                inlineProgram_result_thunk       Aihc.Fc.Inline                     aihc-0.3.4           1422     0           0    0.0    0.0   28.9   25.9
-                 addTupleImports$p$p             Aihc.Fc.Imports                    aihc-0.3.4           1423     0           0    0.0    0.0   28.4   24.9
-                  addTupleImports_loop           Aihc.Fc.Imports                    aihc-0.3.4           3723     0           0    0.0    0.0   19.3   16.6
-                   mapMaybe$p_p$p                Data.Maybe                         aihc-base-4.21.2.0   3724    13    40284464    0.1    0.1   19.1   16.5
-                    inlineProgram_closure_31     Aihc.Fc.Inline                     aihc-0.3.4           3725     0      290816    0.0    0.0   18.3   15.5
-                     inlineProgram_final_thunk   Aihc.Fc.Inline                     aihc-0.3.4           3726     1           0    0.0    0.0   18.3   15.5
-                      $wrunRounds                Aihc.Fc.Inline                     aihc-0.3.4           3930     1           0    0.0    0.0   16.5   13.8
-                       $wrunRounds_loop_23       Aihc.Fc.Inline                     aihc-0.3.4           3940     1           0    0.0    0.0   15.9   12.8
-          compileFcModules_closure_2             Aihc.Cli.Install                   aihc-0.3.4           1680     1           0    0.0    0.0   22.0   32.4
-           compileGrinToFor                      Aihc.Cli.Backend                   aihc-0.3.4           1704     0           0    0.0    0.0   20.2   30.7
-            withObjectWriter                     Aihc.Native.ObjectWriter           aihc-0.3.4           1705     1           0    0.0    0.0   20.2   30.7
-             writeGrinObjectWith_closure_4       Aihc.Native.Emit                   aihc-0.3.4           1707     0           0    0.0    0.0   19.3   29.3
-              $fApplicativeIO$c*>                GHC.Prim.Base                      aihc-prim-0.13.0     1725     4           0    0.0    0.0   17.4   26.6
+MAIN                                            MAIN                              <built-in>             0     0        0    0.0    0.0  100.0  100.0
+ asyncUsing_closure_7                           Control.Concurrent.Async.Internal async-2.2.6            1     0        0    0.0    0.0   99.4   99.7
+  concurrently'_closure_2                       Control.Concurrent.Async.Internal async-2.2.6            2     0        0    0.0    0.0   99.4   99.7
+   runTaskGraphWith_closure_3                   Aihc.Cli.TaskGraph                aihc-0.3.4             3     0        0    0.0    0.0   99.4   99.7
+    runWorker                                   Aihc.Cli.TaskGraph                aihc-0.3.4             4     0   278128    0.0    0.0   99.4   99.7
+     runWorker_closure_7                        Aihc.Cli.TaskGraph                aihc-0.3.4             5     0        0    0.0    0.0   98.7   99.7
+      runWorker_closure_4                       Aihc.Cli.TaskGraph                aihc-0.3.4             6     0   275736    0.0    0.0   98.7   99.7
+       addModuleBuild_closure_73                Aihc.Cli.Install                  aihc-0.3.4             7     0        0    0.0    0.0   82.9   86.3
+        tryWithContext                          Control.Exception                 aihc-base-4.21.2.0     8     0        0    0.0    0.0   82.9   86.3
+         addModuleBuild_closure_74              Aihc.Cli.Install                  aihc-0.3.4          1122     0        0    0.0    0.0   81.4   84.6
+          addModuleBuild_loop_121               Aihc.Cli.Install                  aihc-0.3.4          1198     0        0    0.0    0.0   54.7   48.7
+           stripInterfaces$p_p_p$p              Aihc.Fc.Interface                 aihc-0.3.4          1199     0        0    0.0    0.0   54.0   48.1
+            optimizeFcProgram_argument_thunk    Aihc.Cli.Install                  aihc-0.3.4          1200     0        0    0.0    0.0   54.0   48.1
+             pruneImports$p$p                   Aihc.Fc.Imports                   aihc-0.3.4          1201     0        0    0.0    0.0   54.0   48.1
+              planSlot_packageDirectory_thunk_2 Aihc.Cli.Install                  aihc-0.3.4          1202     0        0    0.0    0.0   47.5   48.1
+               $wrunPass_rewritten_thunk        Aihc.Fc.Pass                      aihc-0.3.4          1205     0        0    0.0    0.0   47.5   48.1
+                inlineProgram_result_thunk      Aihc.Fc.Inline                    aihc-0.3.4          1219     0        0    0.0    0.0   29.0   25.4
+                 addTupleImports$p$p            Aihc.Fc.Imports                   aihc-0.3.4          1220     0        0    0.0    0.0   28.4   24.5
+                  addTupleImports_loop          Aihc.Fc.Imports                   aihc-0.3.4          6808     0        0    0.0    0.0   18.0   15.0
+                   mapMaybe$p_p$p               Data.Maybe                        aihc-base-4.21.2.0 11204    16 30780952    0.0    0.1   17.8   14.9
+                    inlineProgram_closure_31    Aihc.Fc.Inline                    aihc-0.3.4         11205     0        0    0.0    0.0   17.1   14.0
+                     inlineProgram_final_thunk  Aihc.Fc.Inline                    aihc-0.3.4         11206     0        0    0.0    0.0   17.1   14.0
+                      $wrunRounds               Aihc.Fc.Inline                    aihc-0.3.4         11488     0        0    0.0    0.0   15.4   12.5
+          compileFcModules_closure_2            Aihc.Cli.Install                  aihc-0.3.4          1304     0        0    0.0    0.0   21.7   31.5
+           compileGrinToFor                     Aihc.Cli.Backend                  aihc-0.3.4          1323     0        0    0.0    0.0   19.9   29.9
+            withObjectWriter                    Aihc.Native.ObjectWriter          aihc-0.3.4          1324     0        0    0.0    0.0   19.9   29.9
+             writeGrinObjectWith_closure_4      Aihc.Native.Emit                  aihc-0.3.4          1325     0        0    0.0    0.0   19.0   28.6
+              $fApplicativeIO$c*>               GHC.Prim.Base                     aihc-prim-0.13.0    1365     6        0    0.0    0.0   17.0   26.1
 ```
 
 The report shows these facts:
 
-- The garbage collector has 16.0% of the time.
-- The comparisons of `Name` values in `Aihc.Fc.Name` have 11.3% of the time, in all stacks.
-- The FC optimization passes below `$wrunPass_rewritten_thunk` have 45.6% of the time and 48.7% of the allocation.
-  The inliner (`$wrunRounds`) has 16.5% of the time.
-- The object emission below `writeGrinObjectWith_closure_4` has 19.3% of the time and 29.3% of the allocation.
+- The garbage collector has 15.3% of the time.
+- The comparisons of `Name` values in `Aihc.Fc.Name` have 10.5% of the time, in all stacks.
+- The FC optimization passes below `$wrunPass_rewritten_thunk` have 47.5% of the time and 48.1% of the allocation.
+  The inliner (`$wrunRounds`) has 15.4% of the time.
+- The object emission below `writeGrinObjectWith_closure_4` has 19.0% of the time and 28.6% of the allocation.
 - `planSlot_packageDirectory_thunk_2` is a thunk above the FC passes.
   The FC passes run when the build forces this thunk.
 
 ## Make a flame graph
 
-The `.folded` file has one stack on each line, followed by its number of samples.
+The `.folded` file has one stack on each line, followed by its number of ticks.
 Tools that read the folded format can show it as a flame graph.
 Examples are `flamegraph.pl` and the web application speedscope:
 

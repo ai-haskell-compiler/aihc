@@ -671,15 +671,21 @@ MAIN              MAIN     <built-in>  0      0        0    0.0    0.0  100.0  1
 - `[collection]` is a sample in a collection, above the stack that started
   it. `[runtime]` is a sample before the first function starts.
   `[truncated]` is the bottom of a stack of more than 65536 frames.
-- A tick is one time sample. `AIHC_PROFILE_INTERVAL_US` sets the interval in
-  microseconds of CPU time. The default is 1000. A short interval gives
-  fewer samples than it asks for. The report gives the sum of the CPU time
-  of all capabilities.
-- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. On macOS, a sampler
-  thread sends `SIGPROF` to each thread of the program that used an interval
-  of CPU time. macOS examines an `ITIMER_PROF` timer only when the thread goes
-  into the kernel. Thus that timer put too many samples in collections,
-  because a collection goes into the kernel at each page fault.
+- A tick is one interval of CPU time. `AIHC_PROFILE_INTERVAL_US` sets the
+  interval in microseconds. The default is 1000. The report gives the sum of
+  the CPU time of all threads that run a capability.
+- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. Each signal is one tick.
+  On macOS, a sampler thread sends `SIGPROF` to each thread of the program
+  that used an interval of CPU time. macOS examines an `ITIMER_PROF` timer
+  only when the thread goes into the kernel. Thus that timer put too many
+  samples in collections, because a collection goes into the kernel at each
+  page fault.
+- The sampler thread often wakes much later than the interval, and a
+  pending signal does not go to a thread a second time. Thus one signal can
+  stand for more than one interval. Before it sends the signal, the sampler
+  adds the full intervals of the thread to the pending ticks of the thread.
+  A time sample takes all the pending ticks. Before this, a signal was only
+  one tick, and a report gave approximately a third of the CPU time.
 - The allocation is sampled. A refill of the nursery takes a sample when the
   capability allocated `AIHC_PROFILE_ALLOCATION_BYTES` (default 262144) since
   its last sample, and the sample gives all those bytes to its stack. A
@@ -709,10 +715,12 @@ continuation stops the walk and does not cause a fault.
 
 Each OS thread adds its samples to its own tree of cost-centre stacks, so
 two capabilities do not write the same memory. A tree has a hash table of
-the children of each node. When a time sample interrupts an allocation
-sample of the same thread, the time sample is dropped. The report gives the
-number of dropped samples. At exit, the profiler adds the trees into one tree
-and writes the files.
+the children of each node. When a time signal interrupts an allocation
+sample of the same thread, the signal does not walk the stack. Its ticks stay
+pending, and the allocation sample gives them to the stack that it walks.
+The report gives the number of dropped samples: the samples that a full tree
+cannot hold, and the ticks of a thread that does not run a capability. At
+exit, the profiler adds the trees into one tree and writes the files.
 
 Only the POSIX hosts have the profiler. `aihc build` refuses the flag for
 `wasm32-wasip3`.
