@@ -4867,7 +4867,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   }
   uint64_t pause_ns = aihc_host_monotonic_ns() - started_ns;
   capability->machine->gc_time_ns += pause_ns;
-  capability->gc_kind_time_ns[collected] += pause_ns;
+  capability->gc_kind_time_ns[collected < 2 ? collected : 2] += pause_ns;
   if (pause_ns > capability->machine->gc_max_pause_ns) {
     capability->machine->gc_max_pause_ns = pause_ns;
   }
