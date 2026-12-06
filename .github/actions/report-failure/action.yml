@@ -1,0 +1,101 @@
+name: Report a failure
+description: >-
+  Open a GitHub issue for a failed run of a scheduled workflow. If an open
+  issue with the same title exists, add the report to it as a comment. The
+  report holds the run link, an optional report file, and the end of the log
+  of each job that did not succeed. The job that uses this action needs the
+  permissions `actions: read` and `issues: write`.
+
+inputs:
+  title:
+    description: The title of the issue.
+    required: true
+  label:
+    description: The label of the issue. The action makes the label if it does not exist.
+    required: true
+  label-description:
+    description: The description of the label.
+    required: false
+    default: Scheduled workflow failures
+  report:
+    description: The path of a Markdown file to put before the logs. Empty for no file.
+    required: false
+    default: ""
+  github-token:
+    description: The token for the GitHub API.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Write the failure report
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        WORKFLOW: ${{ github.workflow }}
+        EXTRA_REPORT: ${{ inputs.report }}
+        REPORT: ${{ runner.temp }}/failure-report.md
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        {
+          echo "The scheduled workflow **$WORKFLOW** failed on \`$GITHUB_REF_NAME\` at commit $GITHUB_SHA."
+          echo
+          echo "Run: $RUN_URL"
+          if [ -n "$EXTRA_REPORT" ] && [ -f "$EXTRA_REPORT" ]; then
+            echo
+            cat "$EXTRA_REPORT"
+          fi
+        } >"$REPORT"
+        # The job that runs this action is not complete, so its conclusion
+        # is null and it is not in the list.
+        gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --paginate \
+          --jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | "\(.id)\t\(.conclusion)\t\(.name)"' \
+          >"$RUNNER_TEMP/failed-jobs.tsv"
+        while IFS=$'\t' read -r id conclusion name; do
+          {
+            echo
+            echo "### $name ($conclusion)"
+            echo
+            echo '```text'
+            # Remove the time stamps and keep the end of the log, where the
+            # error is.
+            { gh api "repos/$GH_REPO/actions/jobs/$id/logs" || echo "The log is not available."; } |
+              sed -E 's/^[0-9T:.-]+Z //' |
+              grep -v -e '^##\[group\]' -e '^##\[endgroup\]' | tail -n 60 || true
+            echo '```'
+          } >>"$REPORT"
+        done <"$RUNNER_TEMP/failed-jobs.tsv"
+        cat "$REPORT" >>"$GITHUB_STEP_SUMMARY"
+
+    - name: Open or update the failure issue
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        TITLE: ${{ inputs.title }}
+        LABEL: ${{ inputs.label }}
+        LABEL_DESCRIPTION: ${{ inputs.label-description }}
+        REPORT: ${{ runner.temp }}/failure-report.md
+        BODY: ${{ runner.temp }}/failure-body.md
+      run: |
+        set -euo pipefail
+        # An issue body holds at most 65536 characters. The run link at the
+        # top of the report leads to the full logs.
+        if (($(wc -c <"$REPORT") > 60000)); then
+          head -c 60000 "$REPORT" >"$BODY"
+          printf '\n\n[... report truncated, see the run for the full logs ...]\n' >>"$BODY"
+        else
+          cp "$REPORT" "$BODY"
+        fi
+        gh label create "$LABEL" --description "$LABEL_DESCRIPTION" --color D93F0B --force
+        existing="$(gh issue list --state open --label "$LABEL" --limit 200 --json number,title |
+          jq -r --arg title "$TITLE" '.[] | select(.title == $title) | .number' | head -n 1)"
+        if [ -n "$existing" ]; then
+          gh issue comment "$existing" --body-file "$BODY"
+          echo "Added the report to issue #$existing." >>"$GITHUB_STEP_SUMMARY"
+        else
+          gh issue create --title "$TITLE" --label "$LABEL" --body-file "$BODY"
+        fi

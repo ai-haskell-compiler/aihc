@@ -26,6 +26,14 @@ Usage: scripts/hackage-survey.sh [OPTION]... [PACKAGE]...
   --tests-only    Do not survey new packages. Run the test suites of the
                   packages that compile with aihc and have no test result.
                   --count and PACKAGE arguments select these packages.
+  --recheck       Do not survey new packages. Compile N packages of the GHC
+                  table again at their recorded versions, where N is the
+                  --count value. The script selects the packages at random.
+                  PACKAGE arguments select the packages instead. The script
+                  runs the test suites only of the packages with a test
+                  result. A row changes only when a result changes.
+  --changes FILE  With --recheck, write a Markdown list of the changed rows
+                  to FILE
   --help          Show this message
 
 The aihc executable is taken from $AIHC, and defaults to `aihc` on PATH.
@@ -53,6 +61,8 @@ log_dir=""
 compile_timeout="1800"
 run_tests="yes"
 tests_only="no"
+recheck="no"
+changes_file=""
 requested=()
 
 while [ "$#" -gt 0 ]; do
@@ -96,6 +106,14 @@ while [ "$#" -gt 0 ]; do
 	--tests-only)
 		tests_only="yes"
 		shift
+		;;
+	--recheck)
+		recheck="yes"
+		shift
+		;;
+	--changes)
+		changes_file="${2:?--changes needs a file}"
+		shift 2
 		;;
 	--help)
 		usage
@@ -207,7 +225,31 @@ ghc_only_packages=" base ghc ghc-bignum ghc-boot ghc-boot-th ghc-experimental gh
 
 # The packages to survey, one "name" or "name-version" per line.
 packages=()
-if [ "$tests_only" = "yes" ]; then
+# With --recheck, the old rows of the selected packages, in the columns of
+# the GHC table.
+recheck_rows="$work_directory/recheck.tsv"
+: >"$recheck_rows"
+if [ "$recheck" = "yes" ]; then
+	if [ "$tests_only" = "yes" ]; then
+		echo "--recheck and --tests-only do not agree." >&2
+		exit 2
+	fi
+	if [ "${#requested[@]}" -gt 0 ]; then
+		for package in "${requested[@]}"; do
+			name="$(sed -E 's/-[0-9]+(\.[0-9]+)*$//' <<<"$package")"
+			if ! awk -F'\t' -v name="$name" '$1 == name { found = 1; print } END { exit !found }' \
+				"$ghc_rows" >>"$recheck_rows"; then
+				echo "$name is not in the GHC table of $output." >&2
+				exit 2
+			fi
+		done
+	else
+		shuf -n "$count" "$ghc_rows" >"$recheck_rows"
+	fi
+	while IFS=$'\t' read -r name version _; do
+		packages+=("$name-$version")
+	done <"$recheck_rows"
+elif [ "$tests_only" = "yes" ]; then
 	if [ "$run_tests" = "no" ]; then
 		echo "--tests-only and --no-tests do not agree." >&2
 		exit 2
@@ -610,10 +652,73 @@ write_survey() {
 	} >"$output"
 }
 
+# Print the row of the package $1 in the form "table: columns". The table
+# is "ghc" or "no-ghc". Print nothing when the package has no row.
+row_of() {
+	awk -F'\t' -v name="$1" '$1 == name { print "ghc: " $0 }' "$ghc_rows"
+	awk -F'\t' -v name="$1" '$1 == name { print "no-ghc: " $0 }' "$no_ghc_rows"
+}
+
+# Compile one package of the GHC table again. The arguments are the columns
+# of its old row. The test suites run only when the old row has a test
+# result. When the table, the aihc result and the test result do not change,
+# the old row stays, so a new error text alone does not change the file.
+recheck_package() {
+	local name="$1" version="$2" old_aihc="$3" old_tests="$4" old_error="$5"
+	local saved_run_tests="$run_tests" new_row same_prefix change new_aihc new_tests new_error
+	awk -F'\t' -v name="$name" '$1 != name' "$ghc_rows" >"$ghc_rows.new"
+	mv "$ghc_rows.new" "$ghc_rows"
+	if [ "$old_tests" = "-" ]; then
+		run_tests="no"
+	fi
+	survey_package "$name-$version"
+	run_tests="$saved_run_tests"
+
+	new_row="$(row_of "$name")"
+	same_prefix="ghc: $(printf '%s\t%s\t%s\t%s\t' "$name" "$version" "$old_aihc" "$old_tests")"
+	if [[ "$new_row" == "$same_prefix"* ]]; then
+		set_ghc_row "$name" "$version" "$old_aihc" "$old_tests" "$old_error"
+		echo "  $name-$version: no change"
+		return
+	fi
+	case "$new_row" in
+	"ghc: "*)
+		IFS=$'\t' read -r _ _ new_aihc new_tests new_error <<<"${new_row#ghc: }"
+		change="aihc \`$old_aihc\` -> \`$new_aihc\`, tests \`$old_tests\` -> \`$new_tests\`"
+		;;
+	"no-ghc: "*)
+		IFS=$'\t' read -r _ _ new_error <<<"${new_row#no-ghc: }"
+		change="GHC does not compile it now"
+		;;
+	*)
+		new_error=""
+		change="the package has no row now"
+		;;
+	esac
+	echo "  $name-$version: CHANGED: $change"
+	if [ -n "$changes_file" ]; then
+		# shellcheck disable=SC2016 # The backticks are Markdown.
+		printf -- '- `%s-%s`: %s%s\n' "$name" "$version" "$change" "${new_error:+ (\`$new_error\`)}" >>"$changes_file"
+	fi
+}
+
+if [ -n "$changes_file" ]; then
+	: >"$changes_file"
+fi
+
 # The file is written after each package, so a stopped run keeps its results.
-for package in "${packages[@]}"; do
-	survey_package "$package"
-	write_survey
-done
+if [ "$recheck" = "yes" ]; then
+	# The rows come on file descriptor 3, because cabal and aihc can read
+	# the standard input.
+	while IFS=$'\t' read -r -u 3 name version aihc_status tests error; do
+		recheck_package "$name" "$version" "$aihc_status" "$tests" "$error"
+		write_survey
+	done 3<"$recheck_rows"
+else
+	for package in "${packages[@]}"; do
+		survey_package "$package"
+		write_survey
+	done
+fi
 
 echo "Wrote $output. GHC pass: $ghc_count. aihc pass: $aihc_count. GHC fail: $no_ghc_count. Tests pass with aihc: $test_pass_count."

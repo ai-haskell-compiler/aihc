@@ -23,10 +23,6 @@ flag whose default branch requires `filepath` below 1.5, the planner handed it
 instead of a plan error. The solver flips the flag and adds `os-string`, as
 Cabal does.
 
-Not done yet: the daily Hackage install workflow still pins its versions in
-the table of `docs/hackage-install-packages.md` and a workspace of unpacked
-releases rather than in a committed lock.
-
 ## Why not cabal-install-solver or snapshots
 
 The Cabal solver is large because of the Cabal package model, not because
@@ -357,10 +353,6 @@ linux-x86_64 = [
 - Validity *as built* also requires that every locked package is still
   reached from the roots, so a dependency that was dropped leaves the lock
   stale and is removed on the rewrite.
-
-The daily install workflow in `docs/hackage-install-packages.md` gets its
-pinning from a committed lock in its workspace instead of from exact versions
-in the table and its top-to-bottom ordering.
 
 ## Integration changes
 

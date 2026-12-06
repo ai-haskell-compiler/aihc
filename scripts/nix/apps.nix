@@ -319,41 +319,6 @@ in {
     cabal test --test-show-details=direct
   '';
 
-  install-hackage-packages =
-    mkAppWithInputs "install-hackage-packages" [
-      pkgs.bash
-      pkgs.cacert
-      pkgs.coreutils
-      pkgs.curl
-      pkgs.gnutar
-      pkgs.gzip
-      pkgs.gawk
-      pkgs.gnused
-      pkgs.llvmPackages.bintools
-      pkgs.llvmPackages.clang
-      pkgs.llvmPackages.clang-unwrapped
-      pkgs.wasm-tools
-      pkgs.wasm-component-ld
-      wasmLd
-      pkgs.haskellPackages.hsc2hs
-      pkgs.haskellPackages.happy
-      pkgs.haskellPackages.alex
-      pkgs.haskellPackages.c2hs
-    ] ''
-      set -euo pipefail
-      ${repoRootGuard}
-      export GHCRTS=-N
-      export LANG=C.UTF-8
-      export LC_ALL=C.UTF-8
-      export AIHC=${aihcExe}
-      # The wasm32-wasip3 target compiles its C runtime with an unwrapped
-      # clang against the WASI sysroot, the same way the Nix checks do.
-      export AIHC_WASM_CLANG=${pkgs.llvmPackages.clang-unwrapped}/bin/clang
-      export AIHC_WASM_SYSROOT=${wasmSysroot}
-      export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
-      exec bash ./scripts/install-hackage-packages.sh "$@"
-    '';
-
   # The web kit: aihc-play compiled by aihc to wasm32-wasip3 and transpiled
   # by jco, with the browser tools and the JavaScript glue. The build reads
   # Hackage for the dependencies of aihc-play, so it is an app and not a

@@ -1,17 +1,17 @@
 name: Cross Compile apple-arm64
 
 # Compile the examples for apple-arm64 on an amd64 Linux host without linking,
-# then link and run them on an arm64 macOS host. A failure opens a GitHub
-# issue holding the report, or adds the report to the open issue.
+# then link and run them on an arm64 macOS host. The workflow runs each day.
+# A failure opens a GitHub issue holding the report, or adds the report to the
+# open issue.
 
 on:
   schedule:
-    - cron: "43 4 * * 1"
+    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  issues: write
 
 env:
   TARGET: apple-arm64
@@ -25,7 +25,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # The GitHub Actions cache holds the Nix store between weekly runs. The
+      # The GitHub Actions cache holds the Nix store between daily runs. The
       # shared R2 cache is cleared weekly, so a run there would rebuild the
       # compiler and the apple-arm64 toolchain every time.
       - name: Install Nix
@@ -109,14 +109,17 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # A failed or timed-out job opens an issue, or adds to the open issue.
   report:
-    name: Open a failure report
-    needs:
-      - compile
-      - link-and-run
-    if: always() && (needs.compile.result != 'success' || needs.link-and-run.result != 'success')
+    name: Report the failure
+    needs: [compile, link-and-run]
+    if: ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -133,33 +136,16 @@ jobs:
             tar -C cross-examples -xf "artifacts/cross-examples-$TARGET/cross-examples.tar"
           fi
           scripts/cross-compile-report.sh \
-            report.md \
+            "$RUNNER_TEMP/cross-compile-report.md" \
             "$TARGET" \
             cross-examples \
             "artifacts/results-$TARGET" \
             "artifacts/compile-log-$TARGET/compile.log"
-          cat report.md >>"$GITHUB_STEP_SUMMARY"
 
       - name: Open or update the failure issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          title="Cross-compilation failure: $TARGET"
-          # An issue body holds at most 65536 characters; the run link at the
-          # top of the report leads to the full logs.
-          if (( $(wc -c <report.md) > 60000 )); then
-            head -c 60000 report.md >body.md
-            printf '\n\n[... report truncated, see the run for the full logs ...]\n' >>body.md
-          else
-            cp report.md body.md
-          fi
-          gh label create cross-compile --description "Weekly cross-compilation failures" --color D93F0B --force
-          existing=$(gh issue list --state open --label cross-compile --search "\"$title\" in:title" --json number,title \
-            --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
-          if [[ -n "$existing" ]]; then
-            gh issue comment "$existing" --body-file body.md
-            echo "Added the report to issue #$existing" >>"$GITHUB_STEP_SUMMARY"
-          else
-            gh issue create --title "$title" --label cross-compile --body-file body.md
-          fi
+        uses: ./.github/actions/report-failure
+        with:
+          title: "Cross-compilation failure: ${{ env.TARGET }}"
+          label: cross-compile
+          label-description: Cross-compilation workflow failures
+          report: ${{ runner.temp }}/cross-compile-report.md

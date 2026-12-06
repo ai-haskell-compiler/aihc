@@ -11,8 +11,9 @@ name: Self-Compile
 # executables must also not contain these paths. Each stage is a separate
 # job, so each stage gets the full time limit of a job.
 #
-# A failure opens a GitHub issue that holds the end of the log of each failed
-# job. If an issue is already open, the workflow adds the report to it.
+# The workflow runs each day. A failure opens a GitHub issue that holds the
+# end of the log of each failed job. If an issue is already open, the workflow
+# adds the report to it.
 
 on:
   schedule:
@@ -21,8 +22,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  issues: write
 
 concurrency:
   group: self-compile
@@ -181,63 +180,24 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # A failed or timed-out job opens an issue, or adds to the open issue.
   report:
     name: Report the failure
     needs: [stage1, stage2]
-    if: failure()
+    if: ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
     steps:
-      - name: Write the failure report
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          {
-            echo "The self-compile workflow failed on \`$GITHUB_REF_NAME\` at commit $GITHUB_SHA."
-            echo
-            echo "Run: $RUN_URL"
-          } >report.md
-          gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --paginate \
-            --jq '.jobs[] | select(.conclusion == "failure") | "\(.id)\t\(.name)"' >failed-jobs.tsv
-          while IFS=$'\t' read -r id name; do
-            {
-              echo
-              echo "### $name"
-              echo
-              echo '```text'
-              # Remove the time stamps and keep the end of the log, where the
-              # error is.
-              gh api "repos/$GH_REPO/actions/jobs/$id/logs" | sed -E 's/^[0-9T:.-]+Z //' |
-                grep -v -e '^##\[group\]' -e '^##\[endgroup\]' | tail -n 60 || echo "The log is not available."
-              echo '```'
-            } >>report.md
-          done <failed-jobs.tsv
-          cat report.md >>"$GITHUB_STEP_SUMMARY"
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Open or update the failure issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          title="Self-compile failure"
-          # An issue body holds at most 65536 characters. The run link at the
-          # top of the report leads to the full logs.
-          if (( $(wc -c <report.md) > 60000 )); then
-            head -c 60000 report.md >body.md
-            printf '\n\n[... report truncated, see the run for the full logs ...]\n' >>body.md
-          else
-            cp report.md body.md
-          fi
-          gh label create self-compile --description "Self-compile workflow failures" --color D93F0B --force
-          existing=$(gh issue list --state open --label self-compile --search "\"$title\" in:title" --json number,title \
-            --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
-          if [[ -n "$existing" ]]; then
-            gh issue comment "$existing" --body-file body.md
-            echo "Added the report to issue #$existing" >>"$GITHUB_STEP_SUMMARY"
-          else
-            gh issue create --title "$title" --label self-compile --body-file body.md
-          fi
+        uses: ./.github/actions/report-failure
+        with:
+          title: "Self-compile failure"
+          label: self-compile
+          label-description: Self-compile workflow failures

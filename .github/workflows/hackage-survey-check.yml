@@ -1,0 +1,142 @@
+name: Hackage Survey Check
+
+# Make sure that docs/hackage-survey.md is still correct. Each day, the
+# workflow selects 10 packages at random from the table of packages that
+# compile with GHC. It compiles each package again at its recorded version,
+# with GHC and with aihc. It runs the test suites of the packages that have a
+# test result. A package that passed must still pass, and a package that
+# failed must still fail. If a result changed, the workflow opens a pull
+# request with the new survey file. A failure of the workflow opens a GitHub
+# issue, or adds the report to the open issue.
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: The number of packages to check.
+        required: false
+        default: "10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hackage-survey-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check packages of the Hackage survey
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      XDG_CACHE_HOME: ${{ github.workspace }}/.cache
+      COUNT: ${{ inputs.count || '10' }}
+      LOG_DIR: ${{ github.workspace }}/hackage-survey-logs
+      CHANGES: ${{ github.workspace }}/hackage-survey-changes.md
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      - name: Cache package downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            .cache/aihc/hackage
+            .cache/cabal/packages
+          key: hackage-survey-downloads-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            hackage-survey-downloads-${{ runner.os }}-
+
+      - name: Check the packages
+        run: |
+          nix run .#hackage-survey -- \
+            --recheck \
+            --count "$COUNT" \
+            --log-dir "$LOG_DIR" \
+            --changes "$CHANGES"
+
+      - name: Summarize the run
+        if: always()
+        run: |
+          {
+            echo "### Hackage survey check"
+            echo
+            if [ -s "$CHANGES" ]; then
+              echo "These results changed:"
+              echo
+              cat "$CHANGES"
+            elif [ -f "$CHANGES" ]; then
+              echo "No result changed."
+            else
+              echo "The check did not complete."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hackage-survey-logs
+          path: ${{ env.LOG_DIR }}
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Write the pull request description
+        run: |
+          {
+            echo "The daily Hackage survey check made this PR."
+            echo
+            echo "It compiled packages of \`docs/hackage-survey.md\` again at their recorded versions."
+            echo "These results changed:"
+            echo
+            cat "$CHANGES"
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } >"$RUNNER_TEMP/pr-body.md"
+
+      # Each run that finds a change opens its own pull request, because each
+      # run checks different packages.
+      - name: Open a pull request for the changed results
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ secrets.AUTOMATION_PR_TOKEN }}
+          branch-token: ${{ secrets.AUTOMATION_PR_TOKEN }}
+          commit-message: "docs(survey): update changed Hackage survey results"
+          add-paths: docs/hackage-survey.md
+          branch: automation/hackage-survey-check-${{ github.run_id }}
+          delete-branch: true
+          title: "docs(survey): update changed Hackage survey results"
+          body-path: ${{ runner.temp }}/pr-body.md
+
+  # A failed or timed-out job opens an issue, or adds to the open issue.
+  report:
+    name: Report the failure
+    needs: [check]
+    if: ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Open or update the failure issue
+        uses: ./.github/actions/report-failure
+        with:
+          title: "Hackage survey check failure"
+          label: hackage-survey
+          label-description: Hackage survey check failures
