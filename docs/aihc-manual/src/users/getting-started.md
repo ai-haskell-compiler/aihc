@@ -4,11 +4,11 @@ This page shows how to build the compiler and how to compile a first program.
 
 ## Requirements
 
-AIHC does not have a binary release.
-Build the compiler from source.
+This page builds the compiler from source.
 
 The repository has a Nix flake.
-The flake gives a development environment with GHC, Cabal, Clang, and the other tools.
+The flake gives a development environment with the released `aihc`, Clang, and the other tools.
+The released `aihc` builds the compiler from source.
 Install [Nix](https://nixos.org/download/) and enable flakes.
 
 ## Build the compiler
@@ -24,19 +24,13 @@ nix develop
 Build the `aihc` executable:
 
 ```bash
-cabal build exe:aihc
+aihc build aihc --locked -O1 --executable aihc -o .aihc-target/bin
+export aihc_datadir="$PWD/bin/aihc"
 ```
 
-Do not use `cabal build all`.
-Some packages in the repository build only with AIHC.
-
-Find the executable:
-
-```bash
-cabal list-bin exe:aihc
-```
-
-Put the directory of the executable on your `PATH`, or run the commands below with `cabal run aihc --`.
+The executable is `.aihc-target/bin/aihc`.
+Put its directory on your `PATH`.
+The executable reads its data files from `aihc_datadir`.
 
 ## Build a program
 

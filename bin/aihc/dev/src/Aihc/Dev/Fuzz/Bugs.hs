@@ -208,7 +208,7 @@ parseReplay argument =
 -- | The shell command that runs one failure again.
 replayCommand :: Failure -> String
 replayCommand Failure {failureProperty, failureReplay} =
-  "cabal run -v0 aihc-dev -- fuzz replay " <> quote failureProperty <> " " <> quote failureReplay
+  "just aihc-dev fuzz replay " <> quote failureProperty <> " " <> quote failureReplay
   where
     quote text = "\"" <> text <> "\""
 
@@ -224,7 +224,7 @@ trackingIssueBody =
       "Each comment gives the property and the seed.",
       "",
       "```bash",
-      "cabal run -v0 aihc-dev -- fuzz replay \"<property>\" \"<seed>\"",
+      "just aihc-dev fuzz replay \"<property>\" \"<seed>\"",
       "```"
     ]
 

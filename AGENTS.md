@@ -25,10 +25,13 @@ If ASD-STE100 and another writing rule disagree, use ASD-STE100.
 
 ## Development Environment
 
-- Use `gh`, `cabal`, and `nix`.
+- Use `gh`, `just`, and `nix`.
 - Use `nix` to get other tools.
-- Use the available GHC development environment.
-- For a fast local test, use `cabal test -v0 all --test-options=--hide-successes`.
+- Use the development environment of `nix develop`.
+  It has the released `aihc`, and it does not have GHC or Cabal.
+- The released `aihc` builds and tests the project.
+- For a fast local test, use `just test`.
+- To run `aihc-dev`, use `just aihc-dev ARGS`.
 - For a fast check of all items, use `just check`.
 - For a slow check in an isolated sandbox, use `nix flake check`.
 
@@ -104,8 +107,8 @@ Then, open a PR to merge the branch into `main`.
 
 ## Important Test Information
 
-- Do not run two `cabal test` commands at the same time.
-- Run each `cabal` test command separately.
+- Do not run two `aihc test` commands at the same time.
+- Run each `aihc test` command separately.
 - CI checks the PR merge commit at `pull/<n>/merge`.
 - CI does not only check the branch `HEAD`.
 - If local checks pass and CI fails, merge or rebase `origin/main` into the branch.
