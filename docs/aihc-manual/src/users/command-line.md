@@ -40,6 +40,7 @@ aihc build INPUT [OPTIONS]
 | `--target TARGET` | Select the target. See [Select a target](getting-started.md#select-a-target). |
 | `-O LEVEL` | Select the optimization level. See [Optimization levels](#optimization-levels). |
 | `--lto` | Compile each module to System FC only, and compile the merged program once. |
+| `--profile` | Give each function a cost centre. The program writes a time and allocation profile when it stops. See [Profiling](profiling.md). |
 | `--no-link` | Compile only. Write the objects and a `link.args` response file to a bundle directory. |
 | `--verbose` | Print each build step. |
 | `--print-timings` | Print the time of each compiler stage. |
