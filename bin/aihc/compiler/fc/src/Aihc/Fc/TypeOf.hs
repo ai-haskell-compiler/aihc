@@ -57,6 +57,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
@@ -550,58 +551,69 @@ reduceSynonyms = reduceTypeWith False
 -- family application with its equations. A type that has nothing to
 -- reduce is the result as it is, so the walk makes no copy of it.
 reduceTypeWith :: Bool -> TypeEnv -> Type -> Type
-reduceTypeWith families env ty
-  | reducible families env ty = reduceTypeStep families env ty
-  | otherwise = ty
+reduceTypeWith families env ty = fromMaybe ty (reduceChanged families env ty)
 
--- | Whether 'reduceTypeStep' can change a type: the type names a synonym,
--- the arrow constructor or, when the flag is set, a family, or it applies
--- a type lambda. The walk allocates nothing.
-reducible :: Bool -> TypeEnv -> Type -> Bool
-reducible families env = go
+-- | The reduction of a type, or 'Nothing' when nothing in the type can
+-- reduce: no part names a synonym, the arrow constructor or, when the flag
+-- is set, a family, and no part applies a type lambda. One walk gives the
+-- answer and the reduced parts, so no part is examined two times.
+reduceChanged :: Bool -> TypeEnv -> Type -> Maybe Type
+reduceChanged families env = go
   where
+    -- The fields of a type are strict, so a reduced part is evaluated
+    -- before it goes into its 'Just', and no thunk is made for it.
     go ty =
       case ty of
-        TyVar {} -> False
-        TyLit {} -> False
-        TyCon name ->
-          Map.member name (teSynonyms env)
-            || (families && (Map.member name (teFamilyAxioms env) || builtinFamilyName name))
-            || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name
-        TyApp TyForAll {} _ -> True
-        TyApp function argument -> go function || go argument
-        TyFun r1 r2 argument result -> go r1 || go r2 || go argument || go result
-        TyForAll binder body -> go (binderType binder) || go body
-        TyEq left right -> go left || go right
-
--- | One step of 'reduceTypeWith' on a type that can reduce. The parts of
--- the type go through 'reduceTypeWith' again.
-reduceTypeStep :: Bool -> TypeEnv -> Type -> Type
-reduceTypeStep families env ty =
-  case ty of
-    TyVar {} -> ty
-    TyLit {} -> ty
-    TyCon name
-      | Map.member name (teSynonyms env) -> reduceTypeWith families env (unfoldType env ty)
-      | otherwise -> reduceFamily ty
-    TyApp function argument ->
-      case reduceTypeWith families env function of
+        TyVar {} -> Nothing
+        TyLit {} -> Nothing
+        TyCon name
+          | Map.member name (teSynonyms env) -> Just $! reduce (unfoldType env ty)
+          | (families && (Map.member name (teFamilyAxioms env) || builtinFamilyName name))
+              || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name ->
+              Just $! reduceFamily ty
+          | otherwise -> Nothing
+        TyApp function argument ->
+          case go function of
+            Just function' -> Just $! application function' argument (reduce argument)
+            Nothing
+              | TyForAll {} <- function -> Just $! application function argument argument
+              | otherwise -> case go argument of
+                  Just argument' -> Just $! application function argument argument'
+                  Nothing -> Nothing
+        TyFun r1 r2 argument result ->
+          case go r1 of
+            Just r1' -> Just $! TyFun r1' (reduce r2) (reduce argument) (reduce result)
+            Nothing -> case go r2 of
+              Just r2' -> Just $! TyFun r1 r2' (reduce argument) (reduce result)
+              Nothing -> case go argument of
+                Just argument' -> Just $! TyFun r1 r2 argument' (reduce result)
+                Nothing -> case go result of
+                  Just result' -> Just $! TyFun r1 r2 argument result'
+                  Nothing -> Nothing
         TyForAll binder body ->
-          reduceTypeWith families env (substType (binderName binder) argument body)
-        function' ->
-          case saturatedArrow env (TyApp function' (reduceTypeWith families env argument)) of
-            -- The representations come from the kinds of the argument and
-            -- the result, so they still need reduction.
-            TyFun r1 r2 argument' result ->
-              TyFun (reduceTypeWith families env r1) (reduceTypeWith families env r2) argument' result
-            other -> reduceFamily other
-    TyFun r1 r2 argument result ->
-      TyFun (reduceTypeWith families env r1) (reduceTypeWith families env r2) (reduceTypeWith families env argument) (reduceTypeWith families env result)
-    TyForAll binder body ->
-      TyForAll binder {binderType = reduceTypeWith families env (binderType binder)} (reduceTypeWith families env body)
-    TyEq left right ->
-      TyEq (reduceTypeWith families env left) (reduceTypeWith families env right)
-  where
+          case go (binderType binder) of
+            Just kind -> Just $! TyForAll binder {binderType = kind} (reduce body)
+            Nothing -> case go body of
+              Just body' -> Just $! TyForAll binder body'
+              Nothing -> Nothing
+        TyEq left right ->
+          case go left of
+            Just left' -> Just $! TyEq left' (reduce right)
+            Nothing -> case go right of
+              Just right' -> Just $! TyEq left right'
+              Nothing -> Nothing
+    -- An application whose function is reduced. A type lambda takes the
+    -- argument as it is, before its reduction, and the result reduces
+    -- again. Other functions take the reduced argument.
+    application function argument reducedArgument =
+      case function of
+        TyForAll binder body -> reduce (substType (binderName binder) argument body)
+        _ -> case saturatedArrow env (TyApp function reducedArgument) of
+          -- The representations come from the kinds of the argument and
+          -- the result, so they still need reduction.
+          TyFun r1 r2 argument' result -> TyFun (reduce r1) (reduce r2) argument' result
+          other -> reduceFamily other
+    reduce = reduceTypeWith families env
     -- Only an application of a family can reduce. The test of the head
     -- is cheap, and most types fail it, so the reductions come after it.
     reduceFamily reduced
