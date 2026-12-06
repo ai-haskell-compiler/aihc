@@ -1,7 +1,8 @@
 -- | The @plan@ command.
 --
 -- It solves the dependency plan of a package as @build@ does, and prints
--- the plan instead of a build. It does not read or write @aihc.lock@. Each line is one package, and a package
+-- the plan instead of a build. It does not read or write @aihc.lock@, and
+-- it does not download the Hackage releases. Each line is one package, and a package
 -- comes after all of its dependencies:
 --
 -- > NAME<TAB>VERSION<TAB>SOURCE<TAB>DEPENDENCIES
@@ -19,11 +20,11 @@ module Aihc.Cli.Plan
 where
 
 import Aihc.Cli.Hackage (defaultHackageSource)
-import Aihc.Cli.Install (TargetRoot (..), cabalPlatformForTarget, installTargetRoot, planPackagesChecked, planRequestFor)
+import Aihc.Cli.Install (TargetRoot (..), cabalPlatformForTarget, installTargetRoot, planRequestFor, solvePackagesChecked)
 import Aihc.Cli.Options (PlanCommandOptions (..), PlanOptions (..), defaultPlanOptions)
 import Aihc.Hackage.Package (PackageName, showVersion, unPackageName)
 import Aihc.Cli.Progress (ProgressReporter (..), quietProgress)
-import Aihc.PackagePlan (PlanRequest (..), PlannedPackages (..))
+import Aihc.PackagePlan (PlanRequest (..))
 import Aihc.PackagePlan.Project (ProjectComponent (..))
 import Aihc.PackagePlan.Solver (Assignment (..), CandidateSource (..))
 import Control.Monad (when)
@@ -86,8 +87,10 @@ planPackageRows options = do
   -- The rows go to stdout. Thus the command asks a question only when
   -- stdout is a terminal, and a message goes to stderr.
   interactive <- hIsTerminalDevice stdout
-  planned <-
-    planPackagesChecked
+  -- The rows need only the solution. Thus the plan does not download the
+  -- Hackage releases.
+  solution <-
+    solvePackagesChecked
       (quietProgress stderr) {progressInteractive = interactive}
       request
         { requestRoots = [root],
@@ -101,7 +104,7 @@ planPackageRows options = do
           -- package, not the plan.
           requestCheckBuildTools = False
         }
-  pure (dependencyOrder (map (uncurry planRow) (Map.toList (plannedSolution planned))))
+  pure (dependencyOrder (map (uncurry planRow) (Map.toList solution)))
 
 planRow :: PackageName -> Assignment -> PlanRow
 planRow name assignment =

@@ -427,7 +427,8 @@ request. A cold plan of `pandoc` made 449 requests, against 424 without
 hints.
 
 After the solve, the planner downloads the chosen releases, at most eight
-at a time. Then it reads them one at a time.
+at a time. Then it reads them one at a time. `aihc plan` needs only the
+solution, so it does not download the releases.
 
 Every answer is cached under `~/.cache/aihc/hackage-query`, as the body
 Hackage sent:

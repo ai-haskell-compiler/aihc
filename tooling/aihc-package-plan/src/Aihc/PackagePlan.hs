@@ -25,6 +25,7 @@ module Aihc.PackagePlan
     renderCoreLibsMode,
     PlannedPackages (..),
     planPackages,
+    solvePackages,
     PackagePlan (..),
     ToolPlan (..),
     BuildTool (..),
@@ -337,11 +338,45 @@ parseConstraint input =
 planPackages :: PlanRequest -> IO PlannedPackages
 planPackages = planPackagesFor []
 
+-- | Solve the roots and goals of a request, as 'planPackages' does, but
+-- give only the solution. This does not make the plan trees, so it does
+-- not download the Hackage releases of the plan. A command that only
+-- reports the plan uses it. The lock is written as 'planPackages' writes
+-- it.
+solvePackages :: PlanRequest -> IO Solution
+solvePackages = planWith [] (\_ _ _ _ solution _ -> pure solution)
+
 -- | 'planPackages' inside the plans of the build tools in the list. The
 -- list is the path from the first plan, and it finds a tool that needs
 -- itself.
 planPackagesFor :: [BuildTool] -> PlanRequest -> IO PlannedPackages
-planPackagesFor toolPath request = do
+planPackagesFor toolPath =
+  planWith toolPath $ \request inputs dependenciesOf toolPlans solution rootNames -> do
+    plans <- buildPlans request inputs dependenciesOf toolPlans solution
+    pure
+      PlannedPackages
+        { plannedSolution = solution,
+          plannedPlans = plans,
+          plannedRoots = [plans Map.! canonicalPackageName name | name <- rootNames]
+        }
+
+-- | Solve a request, then give the solution to the function. The function
+-- gets the request, the inputs of the solver, the dependencies that the
+-- plan of a package installs, the plans of the build tools, the solution,
+-- and the names of the roots in request order.
+planWith ::
+  [BuildTool] ->
+  ( PlanRequest ->
+    SolverInputs IO ->
+    (PackageName -> Assignment -> Package -> [PackageName]) ->
+    Map PackageName [ToolPlan] ->
+    Solution ->
+    [PackageName] ->
+    IO a
+  ) ->
+  PlanRequest ->
+  IO a
+planWith toolPath finish request = do
   roots <- forM (requestRoots request) $ \case
     RootLocal path -> do
       (cabalFile, gpd) <- parseSourcePackageDescriptionAt path
@@ -385,15 +420,10 @@ planPackagesFor toolPath request = do
         checkBuildTools request inputs config solution
         solveBuildTools toolPath request inputs solution
       else pure Map.empty
-  plans <- buildPlans request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans solution
+  result <- finish request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans solution (map fst roots)
   when (any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solved solution
-  pure
-    PlannedPackages
-      { plannedSolution = solution,
-        plannedPlans = plans,
-        plannedRoots = [plans Map.! canonicalPackageName name | (name, _) <- roots]
-      }
+  pure result
   where
     usesHackage assignment = assignmentSource assignment == CandidateHackage
     prim = mkPackageName "aihc-prim"
