@@ -10,11 +10,22 @@ The other stages are a plan.
 
 ## How to get the remarks of a program
 
-Use one command from the root of the AIHC repository.
+Do these steps from the root of the AIHC repository.
+
+Build `aihc-dev` with `aihc` one time, and again after a change to the compiler:
+
+```bash
+aihc build bin/aihc --executable aihc-dev -O1 -o .aihc-target/bin
+```
+
+The build puts the executable at `.aihc-target/bin/aihc-dev`.
+A first build takes approximately 7 minutes.
+
+Then, one command gives the remarks of a program.
 The input is a main module or the directory of a Cabal package.
 
 ```bash
-cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --summary
+.aihc-target/bin/aihc-dev remarks demo/Main.hs --summary
 ```
 
 The command builds the program as `aihc build` does, in a temporary directory.
@@ -24,11 +35,11 @@ Thus, the remarks are the decisions of a real build.
 Add filter options to ask a question:
 
 ```bash
-cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --subject Main:main --status missed
+.aihc-target/bin/aihc-dev remarks demo/Main.hs --subject Main:main --status missed
 ```
 
 ```bash
-cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --target Main:step
+.aihc-target/bin/aihc-dev remarks demo/Main.hs --target Main:step
 ```
 
 For this function, the last command prints one line:
@@ -46,11 +57,11 @@ Each run builds the program again.
 To ask more than one question, save the remarks one time and then read the file:
 
 ```bash
-cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --save remarks.jsonl --summary
+.aihc-target/bin/aihc-dev remarks demo/Main.hs --save remarks.jsonl --summary
 ```
 
 ```bash
-cabal run aihc:exe:aihc-dev -- remarks remarks.jsonl --subject Main:main
+.aihc-target/bin/aihc-dev remarks remarks.jsonl --subject Main:main
 ```
 
 These rules apply:
