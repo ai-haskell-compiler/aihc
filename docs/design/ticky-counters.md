@@ -25,7 +25,7 @@ The counts must be exact, also with 12 capabilities.
 | Tool | What it counts | Limits |
 | --- | --- | --- |
 | `--profile-allocations` | Objects and words for each info table, in each unit | No allocating function. One shared counter pair for each info table: capabilities lose counts of each other, and all capabilities write the same cache lines. |
-| `--profile-time` | Folded stack samples | Needs `--lto`. Samples, not counts. |
+| `--profile` | Time and allocation samples by late cost-centre stack, and folded stacks | Samples, not counts. |
 | `AIHC_RTS_STATS` | Total allocation, GC count, GC time | Totals only |
 
 The allocation counters are in `countAllocation` in
@@ -177,7 +177,7 @@ ticky units and normal units cannot select the wrong helper.
 
 `aihc build --ticky` instruments all units of the build, also the
 dependencies. Add `ticky` to the store key in `Aihc.Cli.Install`, beside
-`profile-allocations` and `profile-time`. A ticky unit then has its own store
+`profile-allocations` and `profile`. A ticky unit then has its own store
 entry.
 
 `aihc build --ticky=local` instruments only the local packages. The
@@ -196,7 +196,7 @@ give the allocating function. After ticky lands, make `--profile-allocations`
 write its `allocations` field from the ticky counters. Then remove the old
 counters. This gives one instrumentation and one store variant less.
 
-`--ticky` and `--profile-time` can go in one build. Do not use the time
+`--ticky` and `--profile` can go in one build. Do not use the time
 profile of such a build, because the counters change the time.
 
 ## 7. Output

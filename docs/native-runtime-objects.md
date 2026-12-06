@@ -576,70 +576,6 @@ counter of the unit counts its first object, the code calls
 to its list. `aihc_runtime_statistics_report` adds up the entries of all
 tables by name and writes them.
 
-### Time profile
-
-`aihc build --profile-time` makes a whole-program build (the flag implies
-`--lto`) that samples the Haskell stack of the program. At exit, the program
-writes the samples in the folded stack format to the file that
-`AIHC_PROFILE` names. Without the variable, the file is the program name
-with `.folded` added, in the current directory. Each line is one stack and
-its sample count:
-
-```text
-exe:Main:$main_cont;exe:Main:$$wnfib_cont_2;exe:Main:$$wnfib 12
-```
-
-Give the file to `inferno-flamegraph`, `flamegraph.pl`, or speedscope to get
-a flame graph:
-
-```bash
-nix shell nixpkgs#inferno -c inferno-flamegraph < main.folded > main.svg
-```
-
-- The names go from the bottom frame to the running function. A name is the
-  package, the module, and the GRIN function. A continuation has the name of
-  its function with `_cont`. Thus a frame shows the code that a return goes
-  to, not the caller. An update frame shows the function of its thunk.
-- `[collection]` is a sample in a collection. The frames below it show the
-  code that started the collection.
-- `[runtime]` is a sample before the first function starts.
-- `[truncated]` is the bottom of a stack with more than 1024 frames. The
-  sample keeps the 1024 frames nearest the running function.
-- `AIHC_PROFILE_INTERVAL_US` sets the interval between two samples, in
-  microseconds of CPU time. The default is 1000. A short interval gives
-  fewer samples than it asks for. Use the counts as relative values.
-- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. On macOS, a sampler
-  thread sends `SIGPROF` to each thread of the program that used an interval
-  of CPU time. macOS examines an `ITIMER_PROF` timer only when the thread goes
-  into the kernel. Thus that timer put too many samples in collections,
-  because a collection goes into the kernel at each page fault.
-
-At the entry of each function, the lowering stores the continuation of the
-function in the capability field `profile_frame`. Then it stores the code of
-the function in `profile_code`. A computation gives its hidden continuation
-parameter. A continuation frame gives its parent, its first parameter. Each
-entry thus costs a load of the capability and two stores. A test program
-with deep recursion and much allocation ran in 1.19 s with the flag and in
-1.19 s without it on Apple ARM64.
-
-The entry unit calls `aihc_time_profile_register` with the tables of the
-whole-program object: the code and the name of each function, and the info
-table of each function object. The registration starts an `ITIMER_PROF`
-timer. The `SIGPROF` handler in `aihc_profile.c` finds the capability of the
-interrupted OS thread in a thread-local variable. It walks the frames from
-`profile_frame` through field zero of each frame. It reads a frame only when
-the region table gives a stack chunk for its address and the frame header is
-one of the registered info tables. Thus a stale continuation stops the walk
-and does not cause a fault. The handler appends the codes to one buffer of
-256 MiB address space, and the exit report names them.
-
-While a capability collects, `profile_collecting` is not zero. The handler
-then adds `[collection]` and does not read the thunk of an update frame,
-because the collector can move it.
-
-Only the POSIX hosts have the profiler. `aihc build` refuses the flag for
-`wasm32-wasip3`.
-
 ### Ticky counters
 
 `aihc build --ticky` makes a build that counts the entries of each function.
@@ -701,8 +637,13 @@ At exit, the program writes a report in the format of a GHC `.prof` file to
 the file that `AIHC_PROFILE` names. Without the variable, the file is the
 program name with `.prof` added, in the current directory. The program also
 writes the time samples as folded stacks to the same name with `.folded` in
-place of `.prof`. Give that file to `inferno-flamegraph` to get a flame
-graph, as for the time profile.
+place of `.prof`. Each line of that file is one stack and its sample count.
+Give the file to `inferno-flamegraph`, `flamegraph.pl`, or speedscope to get
+a flame graph:
+
+```bash
+nix shell nixpkgs#inferno -c inferno-flamegraph < main.folded > main.svg
+```
 
 ```text
 COST CENTRE       MODULE   PACKAGE   no.  ticks    bytes  %time %alloc  %time %alloc
@@ -731,8 +672,14 @@ MAIN              MAIN     <built-in>  0      0        0    0.0    0.0  100.0  1
   it. `[runtime]` is a sample before the first function starts.
   `[truncated]` is the bottom of a stack of more than 65536 frames.
 - A tick is one time sample. `AIHC_PROFILE_INTERVAL_US` sets the interval in
-  microseconds of CPU time, as for the time profile. The default is 1000.
-  The report gives the sum of the CPU time of all capabilities.
+  microseconds of CPU time. The default is 1000. A short interval gives
+  fewer samples than it asks for. The report gives the sum of the CPU time
+  of all capabilities.
+- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. On macOS, a sampler
+  thread sends `SIGPROF` to each thread of the program that used an interval
+  of CPU time. macOS examines an `ITIMER_PROF` timer only when the thread goes
+  into the kernel. Thus that timer put too many samples in collections,
+  because a collection goes into the kernel at each page fault.
 - The allocation is sampled. A refill of the nursery takes a sample when the
   capability allocated `AIHC_PROFILE_ALLOCATION_BYTES` (default 262144) since
   its last sample, and the sample gives all those bytes to its stack. A
@@ -767,8 +714,8 @@ sample of the same thread, the time sample is dropped. The report gives the
 number of dropped samples. At exit, the profiler adds the trees into one tree
 and writes the files.
 
-`--profile` and `--profile-time` cannot be used together, because both use
-the capability fields and `SIGPROF`.
+Only the POSIX hosts have the profiler. `aihc build` refuses the flag for
+`wasm32-wasip3`.
 
 The environment parser lives in `aihc_runtime_options.lir` next to the RTS
 option parser. The POSIX host flattens `environ` into one buffer of

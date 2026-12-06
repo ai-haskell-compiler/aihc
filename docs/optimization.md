@@ -1327,8 +1327,7 @@ The first function of each group in program order stays. Each reference to
 another function of the group then refers to it. A merge can make two other
 functions identical, so the merge repeats until a round merges no function.
 The pass does not merge an exported function, because another unit can call
-it by its name. A time profile keeps one entry for each function, so the
-pass does not run when the profile is on.
+it by its name.
 
 The backends make the info tables, the entry code, and the static reference
 tables of a function from its name. Thus a merged function also has only one
