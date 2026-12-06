@@ -848,7 +848,7 @@ update of the thunk must not write into its value. An indirection of an older ge
 copies that generation. Static indirections stay in place, because static
 objects do not move. The collector forwards their targets instead.
 
-Run `cabal run aihc-dev -- fuzz --filter aihc-gc` to test the collector continuously.
+Run `just aihc-dev fuzz --filter aihc-gc` to test the collector continuously.
 The command uses the same GC property as the test suite.
 Each batch has its own C driver.
 The command releases the driver when the batch stops.

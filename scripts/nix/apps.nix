@@ -201,7 +201,7 @@
     meta.description = "aihc app: ${name}";
   };
 
-  mkApp = name: text: mkAppWithInputs name [pkgs.bash pkgs.cabal-install hsPkgs.ghc] text;
+  mkApp = name: text: mkAppWithInputs name [pkgs.bash] text;
 
   mkFmtApp = name: text:
     mkAppWithInputs name [pkgs.bash pkgs.git pkgs.findutils pkgs.alejandra] text;
@@ -283,7 +283,7 @@ in {
     echo "Committed Unicode tables match Unicode ${unicode.version}."
   '';
 
-  aihc-dev = mkAppWithInputs "aihc-dev" [pkgs.bash hsPkgs.ghc] ''
+  aihc-dev = mkAppWithInputs "aihc-dev" [pkgs.bash] ''
     exec ${aihcDevExe} "$@"
   '';
 
@@ -319,10 +319,6 @@ in {
 
   tc-progress-strict = mkComponentApp "tc-progress-strict" "components/aihc-tc" ''
     ${tcProgressExe} --strict "$@"
-  '';
-
-  tc-test = mkComponentApp "tc-test" "components/aihc-tc" ''
-    cabal test --test-show-details=direct
   '';
 
   # The web kit: aihc-play compiled by aihc to wasm32-wasip3 and transpiled
