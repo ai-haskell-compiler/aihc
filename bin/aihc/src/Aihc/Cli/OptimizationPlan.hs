@@ -57,9 +57,12 @@ data OptimizationPlan = OptimizationPlan
 -- scope at the other levels without changing their passes. @-O2@ and @-Os@
 -- also run the heap points-to analysis of GRIN on the whole program. Each of
 -- its rewrites removes code or replaces a runtime dispatch with a direct
--- jump, so it serves a small executable as well as a fast one. Only @-O2@
--- adds 'superSpecialisation', which makes copies of functions for known
--- dictionaries and function arguments.
+-- jump, so it serves a small executable as well as a fast one. @-O1@ and
+-- @-O2@ add 'superSpecialisation', which makes copies of functions for
+-- known dictionaries and function arguments. At @-O1@, the copies include
+-- the values that a module copies from the interfaces of its imports. For
+-- example, the call @deleteAllBy (==)@ of MicroHs gets a copy of the list
+-- function of another module that compares the names directly.
 --
 -- A whole-program plan gives its passes the program as the desugarer
 -- made it. No module runs a pass first. Nothing states this condition,
@@ -91,7 +94,7 @@ optimizationPlan :: Bool -> OptimizationLevel -> OptimizationPlan
 optimizationPlan lto level =
   withInterfaces $ case level of
     O0 -> plan {planWholeProgram = lto, planPasses = []}
-    O1 -> plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
+    O1 -> plan {planWholeProgram = lto, planPasses = superSpecialisation (shrink <> specialise <> split <> grow)}
     O2 -> plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> specialise <> split <> grow), planGrinPointsTo = True}
     Os -> plan {planWholeProgram = True, planPasses = shrink <> specialiseSmall <> finish, planGrinPointsTo = True}
   where
@@ -150,7 +153,7 @@ optimizationPlan lto level =
     finish = [Fc.PassInline Fc.shrinkPolicy rounds 1, Fc.PassInline Fc.shrinkPolicy rounds 0, Fc.PassEtaExpand, Fc.PassDemand Fc.StrictLetsAndLoopArguments, Fc.PassSimplify 0, Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
     rounds = 4
 
--- | The super-specialisation of @-O2@. It runs after the first shrinking
+-- | The super-specialisation of @-O1@ and @-O2@. It runs after the first shrinking
 -- inliner and before the first demand analysis. The passes at the end
 -- clean up after it: the specialised copies expose new strict calls, so
 -- demand analysis runs again, and sharing is restored after it.
