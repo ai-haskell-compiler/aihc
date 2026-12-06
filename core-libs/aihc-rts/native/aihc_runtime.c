@@ -661,6 +661,10 @@ void aihc_runtime_statistics_report(void) {
   uint64_t allocated = 0;
   uint64_t escapes = 0;
   uint64_t pushes = 0;
+  uint64_t copied[3] = {0, 0, 0};
+  uint64_t kind_time[3] = {0, 0, 0};
+  uint64_t mark_time = 0;
+  uint64_t sweep_time = 0;
   for (uint64_t index = 0; index < capability->machine->capability_count;
        ++index) {
     AihcCapability *each = capability->machine->capabilities[index];
@@ -668,11 +672,17 @@ void aihc_runtime_statistics_report(void) {
     allocated += each->heap_allocated_bytes;
     escapes += each->escape_count;
     pushes += each->push_count;
+    for (unsigned generation = 0; generation < 3; ++generation) {
+      copied[generation] += each->gc_copied_bytes[generation];
+      kind_time[generation] += each->gc_kind_time_ns[generation];
+    }
+    mark_time += each->gc_mark_time_ns;
+    sweep_time += each->gc_sweep_time_ns;
   }
-  /* The fixed text is 420 bytes and the eighteen numbers take at most 360.
-     An allocation entry takes its name, which can double with escapes, and
-     at most 90 more bytes. */
-  size_t capacity = 1024;
+  /* The fixed text is less than 620 bytes and the twenty-seven numbers
+     take at most 540. An allocation entry takes its name, which can double
+     with escapes, and at most 90 more bytes. */
+  size_t capacity = 1536;
   uint64_t entry_count = 0;
   AihcAllocationEntry *entries = aihc_allocation_entries(&entry_count);
   for (uint64_t index = 0; index < entry_count; ++index) {
@@ -683,7 +693,7 @@ void aihc_runtime_statistics_report(void) {
     aihc_fail("out of memory");
   }
   char *cursor = text;
-  cursor = aihc_append_text(cursor, "{\"schema\": 4, \"peak_heap_bytes\": ");
+  cursor = aihc_append_text(cursor, "{\"schema\": 5, \"peak_heap_bytes\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->heap_peak_bytes);
   cursor = aihc_append_text(cursor, ", \"allocated_bytes\": ");
   cursor = aihc_append_decimal(cursor, allocated);
@@ -718,6 +728,25 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_text(cursor, ", \"gc_gen2_limit_count\": ");
   cursor =
       aihc_append_decimal(cursor, capability->machine->gc_gen2_limit_count);
+  cursor = aihc_append_text(cursor, ", \"gc_copied_gen1_bytes\": ");
+  cursor = aihc_append_decimal(cursor, copied[1]);
+  cursor = aihc_append_text(cursor, ", \"gc_copied_gen2_bytes\": ");
+  cursor = aihc_append_decimal(cursor, copied[2]);
+  cursor = aihc_append_text(cursor, ", \"gc_minor_time_ns\": ");
+  cursor = aihc_append_decimal(cursor, kind_time[0]);
+  cursor = aihc_append_text(cursor, ", \"gc_gen1_time_ns\": ");
+  cursor = aihc_append_decimal(cursor, kind_time[1]);
+  cursor = aihc_append_text(cursor, ", \"gc_full_time_ns\": ");
+  cursor = aihc_append_decimal(cursor, kind_time[2]);
+  cursor = aihc_append_text(cursor, ", \"gc_mark_time_ns\": ");
+  cursor = aihc_append_decimal(cursor, mark_time);
+  cursor = aihc_append_text(cursor, ", \"gc_sweep_time_ns\": ");
+  cursor = aihc_append_decimal(cursor, sweep_time);
+  cursor = aihc_append_text(cursor, ", \"gc_marked_bytes\": ");
+  cursor = aihc_append_decimal(cursor, capability->machine->gc_marked_bytes);
+  cursor = aihc_append_text(cursor, ", \"gc_swept_free_bytes\": ");
+  cursor =
+      aihc_append_decimal(cursor, capability->machine->gc_swept_free_bytes);
   if (entries != NULL) {
     cursor = aihc_append_allocations(cursor, entries, entry_count);
     free(entries);
