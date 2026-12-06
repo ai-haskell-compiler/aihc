@@ -150,11 +150,11 @@ instance Show Name where
   showsPrec depth name =
     showParen (depth >= 11) $
       showString "Name {nameText = "
-        . showsPrec 0 (nameText name)
+        . shows (nameText name)
         . showString ", nameSort = "
-        . showsPrec 0 (nameSort name)
+        . shows (nameSort name)
         . showString ", nameOrigin = "
-        . showsPrec 0 (nameOrigin name)
+        . shows (nameOrigin name)
         . showString "}"
 
 instance Read Name where
