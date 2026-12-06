@@ -163,5 +163,27 @@ bitBranches =
     wordsBytes :: [Word32] -> ByteString
     wordsBytes = BS.pack . concatMap (\word -> [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]])
 
+-- | The defect is a conditional branch outside its signed 19-bit word
+-- range, such as a branch in a function of more than 1 MiB of code. The
+-- inverse test then skips an unconditional branch.
+conditionalBranches :: TestTree
+conditionalBranches =
+  testGroup
+    "ARM64 conditional branches"
+    [ check "a forward b.eq of 1 MiB uses an inverse b.ne and a b" False (Arm64.ArmBCond Arm64.ArmEq) 1048572 [0x54000041, 0x14040000],
+      check "a backward cbnz of more than 1 MiB uses an inverse cbz and a b" True (Arm64.ArmCbnz Arm64.W3) 1048580 [0x34000043, 0x17fbfffe]
+    ]
+  where
+    check name backward instruction count expected = testCase name $ do
+      let target = Arm64.LocalName 0 "target"
+          branch = Arm64.arm64Instruction (instruction target)
+          label = Arm64.Arm64Label target
+          gap = Arm64.arm64Bytes (BS.replicate count 0xcc)
+          body = if backward then [label, gap, branch] else [branch, gap, label]
+      bytes <- assembled (Arm64.assembleMachO (Arm64.arm64Section Arm64.TextSection : body))
+      assertBool "the object has incorrect conditional branch bytes" (wordsBytes expected `BS.isInfixOf` bytes)
+    wordsBytes :: [Word32] -> ByteString
+    wordsBytes = BS.pack . concatMap (\word -> [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]])
+
 tests :: TestTree
-tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches]
+tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches]
