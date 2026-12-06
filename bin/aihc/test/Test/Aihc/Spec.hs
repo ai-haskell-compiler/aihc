@@ -692,7 +692,11 @@ withBuildModuleSandbox getStore prefix action = do
               buildPrintTimings = False,
               buildOutput = Just (sandboxRoot sandbox </> "program"),
               buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+              -- A main module reads its lock from the working directory.
+              -- The tests run in the package directory, and its lock is
+              -- the lock of aihc. That lock names packages that these
+              -- plans do not have, so the solver would ask Hackage.
+              buildPlanOptions = defaultPlanOptions {planUseLock = False}
             }
     action sandbox fixtureRoot storeRoot options
 
