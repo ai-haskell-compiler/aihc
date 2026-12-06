@@ -89,16 +89,52 @@ Show the counts of one module:
 jq -r '.functions[] | select(.name | startswith("exe:Main:")) | "\(.entries)\t\(.name)"' prog.ticky.json
 ```
 
-Compare the reports of two builds:
+## Compare two reports
+
+Use `aihc-dev ticky-diff` to compare the reports of two builds.
+For example, compare a program that two versions of the compiler built:
 
 ```bash
-jq -r '.functions[] | "\(.name)\t\(.entries)"' before.ticky.json | sort > before.txt
-jq -r '.functions[] | "\(.name)\t\(.entries)"' after.ticky.json | sort > after.txt
-diff before.txt after.txt
+aihc-dev ticky-diff before.ticky.json after.ticky.json
 ```
 
-A change of the compiler can change the names of the functions.
-Then a function can show as removed in one report and as added in the other.
+The command gives one row for each function, with these columns:
+
+| Column | Meaning |
+| --- | --- |
+| `before` | The count in the first report. |
+| `after` | The count in the second report. |
+| `change` | The count in the second report minus the count in the first report. |
+| `%` | The change as a percentage of the count in the first report. |
+| `share` | The change as a percentage of the total change. |
+| `function` | The name of the function. |
+
+The row with the largest change comes first, whether the change is an increase or a decrease.
+The last line gives the totals of the two reports.
+
+The compiler gives a number to some functions in the order that it makes them.
+Examples are `$go_cont_2`, `$f_closure_73`, `f$float$8`, and `$sinsert_0`.
+A small change of the compiler can change these numbers.
+Thus the command joins the functions of the two reports in two levels:
+
+1. The command joins two functions that have the same name.
+2. The command removes the creation numbers from each name to make a key.
+   When the names of a key are not the same in the two reports, one row gives the sum of all the names of the key.
+   This row shows the key and the number of names in each report, for example `$go_cont [3 -> 4 names]`.
+
+A function that has a key in only one report is unmatched.
+One line for each report gives the number and the sum of the unmatched functions.
+Thus the totals include each function.
+
+These options change the output:
+
+| Option | Effect |
+| --- | --- |
+| `--top N` | Show the `N` rows with the largest change. The default is 30. `--top 0` shows all rows. |
+| `--prefix TEXT` | Keep only the functions whose name starts with `TEXT`, for example `exe:Main:` or `text:Data.Text:`. Use the option again to keep more prefixes. |
+| `--markdown` | Print a Markdown table. Paste it into the description of a pull request. |
+| `--unmatched` | Show each unmatched function on its own line. |
+| `--counter NAME` | Compare the counter `NAME`. The default is `entries`, the only counter at this time. |
 
 ## Cost and limits
 

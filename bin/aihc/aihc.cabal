@@ -424,6 +424,7 @@ executable aihc-dev
     Aihc.Dev.Fuzz.Schedule
     Aihc.Dev.Fuzz.TUI
     Aihc.Dev.PipelineExamples
+    Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
     Aihc.Testing.RuntimeArchive
     GrinGolden
@@ -598,12 +599,14 @@ test-suite dev-spec
     Aihc.Dev.Fuzz.Model
     Aihc.Dev.Fuzz.Registry
     Aihc.Dev.Fuzz.Schedule
+    Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
     Aihc.Testing.RuntimeArchive
     Test.ExploreDocument
     Test.Fuzz
     Test.Grin.Arbitrary
     Test.Native.GcFuzz
+    Test.Ticky
 
   build-depends:
     aeson >=2.0 && <2.3,

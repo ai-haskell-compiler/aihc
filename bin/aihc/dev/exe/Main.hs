@@ -9,6 +9,7 @@ import Aihc.Dev.Frontend (FrontendOptions (..), runFrontend)
 import Aihc.Dev.Fuzz qualified as Fuzz
 import Aihc.Dev.Fuzz.CLI qualified as FuzzCLI
 import Aihc.Dev.PipelineExamples (PipelineExamplesOptions (..), runPipelineExamples)
+import Aihc.Dev.Ticky qualified as Ticky
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, OptimizationLevel (..), hostNativeTarget, parseNativeTarget, parseOptimizationLevel)
 import Aihc.Resolve (PackageId (..))
@@ -18,6 +19,7 @@ import Control.Exception (evaluate)
 import Control.Monad (foldM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import GHC.Clock (getMonotonicTime)
@@ -47,6 +49,16 @@ data Command
   | FcPrint FilePath
   | FcPasses PackageId [FilePath] OptimizationLevel [String]
   | Explore FilePath OptimizationLevel (Maybe NativeTarget) Bool
+  | TickyDiff TickyDiffOptions
+
+data TickyDiffOptions = TickyDiffOptions
+  { tickyBefore :: FilePath,
+    tickyAfter :: FilePath,
+    tickyOptions :: Ticky.DiffOptions,
+    tickyTop :: Int,
+    tickyMarkdown :: Bool,
+    tickyUnmatched :: Bool
+  }
 
 commandParser :: Parser Command
 commandParser =
@@ -99,7 +111,27 @@ commandParser =
               (exploreParser <**> helper)
               (progDesc "Build a program at each optimization level and show its Haskell source next to its System FC and GRIN in a terminal explorer")
           )
+        <> command
+          "ticky-diff"
+          ( info
+              (tickyDiffParser <**> helper)
+              (progDesc "Compare two ticky reports (*.ticky.json) and print the functions with the largest change of a counter")
+          )
     )
+
+tickyDiffParser :: Parser Command
+tickyDiffParser =
+  fmap TickyDiff $
+    TickyDiffOptions
+      <$> strArgument (metavar "BEFORE" <> help "The ticky report of the first build")
+      <*> strArgument (metavar "AFTER" <> help "The ticky report of the second build")
+      <*> ( Ticky.DiffOptions
+              <$> (T.pack <$> strOption (long "counter" <> metavar "NAME" <> value "entries" <> showDefault <> help "The counter to compare and to sort by"))
+              <*> many (T.pack <$> strOption (long "prefix" <> metavar "TEXT" <> help "Keep only the functions whose name starts with TEXT, such as 'exe:Main:' or 'text:'. Use the option again to keep more prefixes"))
+          )
+      <*> option auto (long "top" <> metavar "N" <> value 30 <> showDefault <> help "Show the N rows with the largest change. 0 shows all rows")
+      <*> switch (long "markdown" <> help "Print a Markdown table to paste into a pull request")
+      <*> switch (long "unmatched" <> help "Show each function that only one report has on its own line, and not only the sum of each report")
 
 fcPassesParser :: Parser Command
 fcPassesParser =
@@ -239,6 +271,18 @@ runCommand (FcPasses primPackage paths level shown) = do
         pure next
   check "before the passes" program
   foldM_ step program passes
+runCommand (TickyDiff options) = do
+  let load path = Ticky.readTickyReport path >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
+  before <- load (tickyBefore options)
+  after <- load (tickyAfter options)
+  let counter = Ticky.diffCounter (tickyOptions options)
+      counters = Set.unions [Map.keysSet (Ticky.functionCounters function) | report <- [before, after], function <- Ticky.reportFunctions report]
+  unless (Set.member counter counters || all (null . Ticky.reportFunctions) [before, after]) $ do
+    TIO.hPutStrLn stderr ("The reports have no counter " <> counter <> ". The counters are: " <> T.intercalate ", " (Set.toList counters))
+    exitFailure
+  let render = if tickyMarkdown options then Ticky.renderDiffMarkdown else Ticky.renderDiffText
+      limit = if tickyTop options <= 0 then Nothing else Just (tickyTop options)
+  TIO.putStr (render limit (tickyUnmatched options) (Ticky.tickyDiff (tickyOptions options) before after))
 runCommand (FcPrint path) = do
   loaded <- Fc.readProgramFile path
   case loaded of
