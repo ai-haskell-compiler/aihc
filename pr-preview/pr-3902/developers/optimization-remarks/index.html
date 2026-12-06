@@ -1208,6 +1208,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#aihc-build-remarks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        aihc build --remarks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#aihc-dev-remarks" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1533,6 +1544,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#aihc-build-remarks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        aihc build --remarks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#aihc-dev-remarks" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1694,26 +1716,22 @@
 An optimization remark is a structured record of one decision of an optimization pass.
 It tells you which transformation a pass applied, which transformation it did not apply, and the reason.</p>
 <p>Stage 1 of the <a href="#stages">stages</a> is in the compiler.
-The inliner writes remarks, and <code>aihc-dev</code> has the two commands of this page.
+The inliner makes remarks, <code>aihc build --remarks</code> writes them, and <code>aihc-dev remarks</code> reads them.
 The other stages are a plan.</p>
 <h2 id="how-to-get-the-remarks-of-a-program">How to get the remarks of a program<a class="headerlink" href="#how-to-get-the-remarks-of-a-program" title="Permanent link">&para;</a></h2>
-<p>Do these steps from the root of the AIHC repository.</p>
-<p>Build <code>aihc-dev</code> with <code>aihc</code> one time, and again after a change to the compiler:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>bin/aihc<span class="w"> </span>--executable<span class="w"> </span>aihc-dev<span class="w"> </span>-O1<span class="w"> </span>-o<span class="w"> </span>.aihc-target/bin
+<p>Build the program with an optimization level and the option <code>--remarks</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>demo/Main.hs<span class="w"> </span>-O2<span class="w"> </span>--remarks
 </code></pre></div>
-<p>The build puts the executable at <code>.aihc-target/bin/aihc-dev</code>.
-A first build takes approximately 7 minutes.</p>
-<p>Then, one command gives the remarks of a program.
-The input is a main module or the directory of a Cabal package.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>.aihc-target/bin/aihc-dev<span class="w"> </span>remarks<span class="w"> </span>demo/Main.hs<span class="w"> </span>--summary
+<p>The passes of this build make the remarks.
+Thus, the remarks are the decisions of the build that made the executable.
+The build writes them to <code>remarks.jsonl</code> files in the build root, which is <code>.aihc-target</code>.</p>
+<p>Then, read the remarks with <code>aihc-dev remarks</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>aihc-dev<span class="w"> </span>remarks<span class="w"> </span>--module<span class="w"> </span>Main<span class="w"> </span>--summary
 </code></pre></div>
-<p>The command builds the program as <code>aihc build</code> does, in a temporary directory.
-The passes of that build make the remarks.
-Thus, the remarks are the decisions of a real build.</p>
 <p>Add filter options to ask a question:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>.aihc-target/bin/aihc-dev<span class="w"> </span>remarks<span class="w"> </span>demo/Main.hs<span class="w"> </span>--subject<span class="w"> </span>Main:main<span class="w"> </span>--status<span class="w"> </span>missed
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>aihc-dev<span class="w"> </span>remarks<span class="w"> </span>--subject<span class="w"> </span>Main:main<span class="w"> </span>--status<span class="w"> </span>missed
 </code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>.aihc-target/bin/aihc-dev<span class="w"> </span>remarks<span class="w"> </span>demo/Main.hs<span class="w"> </span>--target<span class="w"> </span>Main:step
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>aihc-dev<span class="w"> </span>remarks<span class="w"> </span>--target<span class="w"> </span>Main:step
 </code></pre></div>
 <p>For this function, the last command prints one line:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nf">step</span><span class="w"> </span><span class="ow">::</span><span class="w"> </span><span class="kt">P</span><span class="w"> </span><span class="ow">-&gt;</span><span class="w"> </span><span class="kt">Int</span><span class="w"> </span><span class="ow">-&gt;</span><span class="w"> </span><span class="kt">P</span>
@@ -1721,20 +1739,20 @@ Thus, the remarks are the decisions of a real build.</p>
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>exe:Main:main$float$19: pass 19, inline grow [1]: applied exe:Main:step: inlined (charge exempt, growth 7)
 </code></pre></div>
-<p>Each run builds the program again.
-To ask more than one question, save the remarks one time and then read the file:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>.aihc-target/bin/aihc-dev<span class="w"> </span>remarks<span class="w"> </span>demo/Main.hs<span class="w"> </span>--save<span class="w"> </span>remarks.jsonl<span class="w"> </span>--summary
-</code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>.aihc-target/bin/aihc-dev<span class="w"> </span>remarks<span class="w"> </span>remarks.jsonl<span class="w"> </span>--subject<span class="w"> </span>Main:main
-</code></pre></div>
 <p>These rules apply:</p>
 <ul>
-<li>The command keeps the remarks of the modules in the directory of the input. <code>--all-packages</code> also keeps the remarks of the dependencies and of the generated entry module.</li>
+<li>The level of the remarks is the level of the build. The default level of <code>aihc build</code> is 0. At level 0, no pass runs, and the build makes no remarks.</li>
+<li>At level 1, each module of the program gets a file. Each remark is a decision about that module.</li>
+<li>At level 2 and at level <code>s</code>, the passes run on the merged program. One file has the remarks of each value that the program reaches, also the values of the dependencies. Use <code>--package</code> or <code>--module</code> to select your values.</li>
 <li>The package of a main module has the name <code>exe</code> in a remark, such as <code>exe:Main:main</code>.</li>
-<li><code>-O LEVEL</code> selects the optimization level. The default is 2.</li>
-<li>The build uses a new store, so it compiles each dependency. For a program with many dependencies, give a store with <code>--store DIR</code> to use it again in the next run.</li>
-<li>A dependency that the store already has is not compiled again. Thus, it gives no remarks with <code>--all-packages</code>.</li>
+<li><code>aihc test</code> and <code>aihc install</code> have the same option. <code>aihc install</code> writes the files in the store entry of the package.</li>
+<li>A build without <code>--remarks</code> removes the remark file of each unit that it compiles. Thus, a remark file is always from the last build of its unit.</li>
 </ul>
+<p><code>aihc-dev</code> is an executable of the AIHC repository.
+If you do not have it, build it from the root of the repository:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>bin/aihc<span class="w"> </span>--executable<span class="w"> </span>aihc-dev<span class="w"> </span>-O1<span class="w"> </span>-o<span class="w"> </span>.aihc-target/bin
+</code></pre></div>
+<p>You can also read a <code>remarks.jsonl</code> file with <code>grep</code> or <code>jq</code>, because each line is complete.</p>
 <p>The inliner can copy a small value into each caller and then remove the value.
 Such a value is not a subject.
 Use <code>--target</code> to find the sites that got its copy, and examine the callers.</p>
@@ -1757,8 +1775,9 @@ Thus, the design has these rules:</p>
 <li>A query command gives a small answer to a small question, so the agent does not read a full file.</li>
 </ul>
 <p>The remarks are for compiler developers.
-Only <code>aihc-dev</code> writes them.
-The <code>aihc</code> commands do not get a remark option in this design.</p>
+<code>aihc build</code> writes them, because only the real build knows its level, its flags, and its dependencies.
+A different command would build the program again, and its options could be different from those of the real build.
+<code>aihc-dev remarks</code> only reads the files.</p>
 <p>LLVM has the same feature.
 Its passes write <code>Passed</code>, <code>Missed</code>, and <code>Analysis</code> remarks to a YAML file.
 AIHC uses the same three types of remark.
@@ -1851,13 +1870,17 @@ A span on each expression uses memory, and each rewrite must then keep it correc
 <h2 id="collection">Collection<a class="headerlink" href="#collection" title="Permanent link">&para;</a></h2>
 <p><code>PassEnv</code> has the switch <code>envRemarks</code>.
 <code>PassReport</code> has the list <code>reportRemarks</code> and the phase of the pass.</p>
-<p>The switch is off in each build.
+<p>The switch is off in a build without <code>--remarks</code>.
 With the switch off, a pass builds no remark.
 The remarks never change a decision of a pass.
 Thus, the program that the compiler makes is the same with and without remarks.</p>
-<p>Only <code>aihc-dev</code> sets the switch.
-For <code>aihc-dev remarks</code>, the build gives each pass report to the compile observer of <code>aihc-dev</code>.
-<code>aihc-dev</code> filters the remarks when it prints them.</p>
+<p><code>--remarks</code> sets <code>compileRemarks</code> in the configuration of the build.
+<code>optimizeFcProgram</code> in <code>Aihc.Cli.Install</code> is the one function that runs the passes of a unit.
+It sets the switch, and it writes the remark file of the unit after the last pass.</p>
+<p><code>--remarks</code> applies to the units that the user named, as <code>--keep-core</code> does.
+A dependency in the store gets no remark file, so the build does not compile the dependencies again.
+The option is a part of the key of a unit.
+Thus, a build with the option compiles the named units again if the last build did not have it.</p>
 <p>A pass reports a miss only if these two conditions are true:</p>
 <ul>
 <li>The pass considered the transformation for this target.</li>
@@ -1881,15 +1904,18 @@ The remarks of a value come from these three sources:</p>
 <p>A site in a copy that the simplifier makes and then discards gets no remark.
 A value that the pass removes gets no remark.</p>
 <h2 id="output">Output<a class="headerlink" href="#output" title="Permanent link">&para;</a></h2>
-<p>The output is a JSON Lines file.
+<p>Each unit has one file with the name <code>remarks.jsonl</code>, beside its other artifacts.
+A unit is a module, or the merged program of an executable.
+Examples are <code>.aihc-target/&lt;target&gt;/Main/remarks.jsonl</code> and <code>.aihc-target/&lt;target&gt;/lto/program/remarks.jsonl</code>.</p>
+<p>The file is a JSON Lines file.
 Each line is one JSON object.
-The first line is a header:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;header&quot;</span><span class="p">,</span><span class="nt">&quot;schema&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;level&quot;</span><span class="p">:</span><span class="s2">&quot;O2&quot;</span><span class="p">,</span><span class="nt">&quot;inputs&quot;</span><span class="p">:[</span><span class="s2">&quot;demo/Main.hs&quot;</span><span class="p">]}</span>
+The first line is a header with the unit and the optimization level:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;header&quot;</span><span class="p">,</span><span class="nt">&quot;schema&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="s2">&quot;program&quot;</span><span class="p">,</span><span class="nt">&quot;level&quot;</span><span class="p">:</span><span class="s2">&quot;2&quot;</span><span class="p">}</span>
 </code></pre></div>
 <p>Each other line is one remark:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="s2">&quot;program&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:sumPairs&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:step&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;growth-above-site-limit&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">140</span><span class="p">,</span><span class="nt">&quot;limit&quot;</span><span class="p">:</span><span class="mi">100</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="s2">&quot;program&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;applied&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:add&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;inlined&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;charge&quot;</span><span class="p">:</span><span class="s2">&quot;exempt&quot;</span><span class="p">,</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">4</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">2</span><span class="p">}</span>
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="s2">&quot;Data.Foo&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:render&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;pragma-forbids&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;pragma&quot;</span><span class="p">:</span><span class="s2">&quot;NOINLINE&quot;</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="s2">&quot;program&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:sumPairs&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:step&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;growth-above-site-limit&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">140</span><span class="p">,</span><span class="nt">&quot;limit&quot;</span><span class="p">:</span><span class="mi">100</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="s2">&quot;program&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;applied&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:add&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;inlined&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;charge&quot;</span><span class="p">:</span><span class="s2">&quot;exempt&quot;</span><span class="p">,</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">4</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">2</span><span class="p">}</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;unit&quot;</span><span class="p">:</span><span class="s2">&quot;Data.Foo&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:render&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;pragma-forbids&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;pragma&quot;</span><span class="p">:</span><span class="s2">&quot;NOINLINE&quot;</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
 </code></pre></div>
 <p>The keys of a line are in a fixed sequence.
 The keys of <code>detail</code> are in alphabetical sequence.
@@ -1905,12 +1931,18 @@ Thus, two runs on the same input give the same file.</p>
 </ul>
 <p>Each key is a full word, and each reason code is a short English phrase.
 An agent can then read a line without this page.</p>
-<p>The remarks do not go into the store.
-The content of the store stays the same with and without remarks.</p>
+<p><code>Aihc.Fc.Remark</code> writes the lines, and it has no JSON library.
+<code>aihc-dev</code> reads them with a JSON library.</p>
 <h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
+<h3 id="aihc-build-remarks"><code>aihc build --remarks</code><a class="headerlink" href="#aihc-build-remarks" title="Permanent link">&para;</a></h3>
+<p><code>aihc build</code>, <code>aihc test</code>, and <code>aihc install</code> have the option <code>--remarks</code>.
+It writes the remark file of each unit that the user named.
+Use it together with <code>-O1</code>, <code>-O2</code>, or <code>-Os</code>.</p>
 <h3 id="aihc-dev-remarks"><code>aihc-dev remarks</code><a class="headerlink" href="#aihc-dev-remarks" title="Permanent link">&para;</a></h3>
-<p><code>aihc-dev remarks INPUT</code> prints the remarks of a program.
-<code>INPUT</code> is a main module, the directory of a Cabal package, or a remark file (<code>*.jsonl</code>) of an earlier run.</p>
+<p><code>aihc-dev remarks [PATH]</code> prints the remarks that a build wrote.
+<code>PATH</code> is a build root, a directory of a store, or one remark file.
+The default is <code>.aihc-target</code>.
+The command reads each <code>remarks.jsonl</code> file below a directory.</p>
 <p>These options select the remarks to print:</p>
 <table>
 <thead>
@@ -1920,6 +1952,14 @@ The content of the store stays the same with and without remarks.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>--package NAME</code></td>
+<td>Keep the remarks of the subjects of this package, such as <code>exe</code> or <code>containers</code>.</td>
+</tr>
+<tr>
+<td><code>--module NAME</code></td>
+<td>Keep the remarks of the subjects of this module, such as <code>Main</code>.</td>
+</tr>
 <tr>
 <td><code>--subject NAME</code></td>
 <td>Keep the remarks of this subject.</td>
@@ -1951,45 +1991,10 @@ The content of the store stays the same with and without remarks.</p>
 </tbody>
 </table>
 <p>You can use each filter option again to add a value.</p>
-<p>A <code>NAME</code> is a full name, such as <code>exe:Main:go</code>.
+<p>A <code>NAME</code> of a subject or a target is a full name, such as <code>exe:Main:go</code>.
 It can also be the end of a full name after a colon, such as <code>Main:go</code> or <code>go</code>.</p>
-<p>These options apply when <code>INPUT</code> is a program:</p>
-<table>
-<thead>
-<tr>
-<th>Option</th>
-<th>Effect</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>-O LEVEL</code></td>
-<td>The optimization level of the build. The default is 2.</td>
-</tr>
-<tr>
-<td><code>--lto</code></td>
-<td>Build a whole program, as <code>aihc build --lto</code> does.</td>
-</tr>
-<tr>
-<td><code>--target-platform TARGET</code></td>
-<td>The target of the build. The default is the host.</td>
-</tr>
-<tr>
-<td><code>--store DIR</code></td>
-<td>Use this store for the build. The default is a new store.</td>
-</tr>
-<tr>
-<td><code>--all-packages</code></td>
-<td>Keep the remarks of the dependencies and of the generated modules too.</td>
-</tr>
-<tr>
-<td><code>--save FILE</code></td>
-<td>Write all remarks of the build to <code>FILE</code>, before the filters.</td>
-</tr>
-</tbody>
-</table>
 <p>The text line has the subject, the position and the name of the pass, the status, the target, the reason code, and the detail:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>demo:Data.Foo:sumPairs: pass 14, inline grow [1]: missed demo:Data.Bar:step: growth-above-site-limit (growth 140, limit 100)
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>demo:Data.Foo:sumPairs: pass 14, inline grow [1]: missed demo:Data.Bar:step: growth-above-site-limit (growth 140, limit 100)
 </code></pre></div>
 <p>A plan can run a pass of one name more than one time.
 The position of the pass in the plan tells the runs apart.
@@ -2350,6 +2355,7 @@ These codes are for the local pass, the top-level pass, and the super specialisa
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The remarks are for one run of the passes on one program. A value that another module declares has remarks in that module only.</li>
+<li>A dependency in the store gets no remark file. At level 1, a remark about a call of a dependency is in the file of the caller only.</li>
 <li>A <code>no-body</code> remark does not say why the interface offered no body. A later stage records that reason.</li>
 <li>A pass after System FC writes no remarks in the first stages. An example is the points-to analysis of GRIN.</li>
 <li>In stage 1, only the inliner passes write remarks. The <code>simplify</code> pass and the call pattern pass also copy local functions, and they write no remarks.</li>
@@ -2365,7 +2371,7 @@ These codes are for the local pass, the top-level pass, and the super specialisa
 <tbody>
 <tr>
 <td>1</td>
-<td>The remark type, the switch, the JSON Lines output, the two commands, and the remarks of the inliner. This stage is complete.</td>
+<td>The remark type, the switch, the JSON Lines output, the build option, the two <code>aihc-dev</code> commands, and the remarks of the inliner. This stage is complete.</td>
 </tr>
 <tr>
 <td>2</td>
