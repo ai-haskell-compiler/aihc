@@ -194,9 +194,9 @@ struct AihcInfo {
   AihcObjectKind object_kind;
   /* The index of a constructor in its data declaration.
      AIHC_INFO_NOT_VALUE_INDEX for a table whose needs_eval is not zero, and
-     zero for every other kind. A case with many alternatives selects its alternative from
-     this field. The field uses padding, so the table is 40 bytes on a
-     64-bit target and 24 bytes on wasm32. */
+     zero for every other kind. A case with many alternatives selects its
+     alternative from this field. The field uses padding, so the table is 40
+     bytes on a 64-bit target and 24 bytes on wasm32. */
   uint16_t constructor_index;
 };
 
