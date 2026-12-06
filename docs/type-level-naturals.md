@@ -388,7 +388,7 @@ Tests: annotated `infix-constraint-synonym-family` and
 
 - Verify `System/Random/Seed.hs` (read-only, in `~/.cache/aihc/hackage`)
   resolves and type-checks; record what the install fails on next in
-  `docs/hackage-install-packages.md`.
+  `docs/hackage-survey.md`.
 - Depends on the parallel unlifted-expression-signature task for the
   `proxy# :: Proxy# (SeedSize g)` call site.
 
