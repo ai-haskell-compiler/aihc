@@ -28,6 +28,7 @@ module Aihc.Cli.Build
     runBuildWith,
     BuiltProgram (..),
     buildTestSuites,
+    buildExecutableToRun,
     buildPlannedExecutable,
   )
 where
@@ -153,6 +154,37 @@ buildWithConfig reporter options adjust = do
 -- builds nothing.
 buildTestSuites :: ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO [BuiltProgram]
 buildTestSuites reporter options adjust = linkPrograms reporter options adjust (packageTargets ProgramTestSuite)
+
+-- | Build the one executable that the input names, for the @run@ command.
+-- A main module is one executable. A package must have one buildable
+-- executable, or @--executable@ must select one. The check occurs before
+-- the compilation starts.
+buildExecutableToRun :: ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO BuiltProgram
+buildExecutableToRun reporter options adjust = do
+  isFile <- doesFileExist (buildInput options)
+  when (isFile && not (null (buildExecutables options))) $
+    ioError (userError "--executable selects the executables of a package, and a main module is one executable")
+  programs <- linkPrograms reporter options adjust (oneTarget (if isFile then mainModuleTarget else packageTargets ProgramExecutable))
+  case programs of
+    [program] -> pure program
+    _ -> ioError (userError ("The build of " <> buildInput options <> " did not make one executable"))
+  where
+    oneTarget targetsOf targetOptions config storeTargetRoot = do
+      (locations, targets) <- targetsOf targetOptions config storeTargetRoot
+      case targets of
+        [_] -> pure (locations, targets)
+        [] -> ioError (userError (buildInput options <> " has no buildable executable"))
+        _ ->
+          ioError
+            ( userError
+                ( buildInput options
+                    <> " has "
+                    <> show (length targets)
+                    <> " executables: "
+                    <> unwords (map executableName targets)
+                    <> ". Use --executable NAME to select one"
+                )
+            )
 
 -- | Compile the programs that the targets name in one install graph, and
 -- link each of them.

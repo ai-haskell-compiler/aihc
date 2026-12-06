@@ -3,14 +3,15 @@
 module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
-import Aihc.Cli.Build (BuiltProgram (..), build, buildWith, buildWithConfig)
+import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
 import Aihc.Cli.Install (InstallResult (..), install, installWith, parsePackageTarget)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
-import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
+import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, renderTestSummary, runTestSuites)
@@ -115,6 +116,9 @@ tests =
                 testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                 testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
                 testCase "parses the test command" test_testCommandOptions,
+                testCase "parses the run command at level 1" test_runCommandOptions,
+                testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
+                testCase "gives the exit code of the executable to run" test_runExitCode,
                 testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                 testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                 testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
@@ -1630,6 +1634,48 @@ test_testCommandOptions =
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
     other -> assertFailure ("the test command parses: " <> show other)
+
+-- | The @run@ command builds at level 1 when no -O option is given. The
+-- arguments after -- go to the executable, also when they look like
+-- options of aihc.
+test_runCommandOptions :: Assertion
+test_runCommandOptions = do
+  case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "--", "first", "--verbose", "-O2"] of
+    Right (CmdRun _ options) -> do
+      assertEqual "default level" O1 (buildOptimization (runBuildOptions options))
+      assertEqual "verbose" False (buildVerbose (runBuildOptions options))
+      assertEqual "arguments" ["first", "--verbose", "-O2"] (runArguments options)
+    other -> assertFailure ("the run command parses: " <> show other)
+  case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "-O0"] of
+    Right (CmdRun _ options) -> do
+      assertEqual "-O0" O0 (buildOptimization (runBuildOptions options))
+      assertEqual "no arguments" [] (runArguments options)
+    other -> assertFailure ("the run command parses -O0: " <> show other)
+
+-- | A package with two executables does not tell which one to run. The
+-- command names the executables and stops before it compiles them.
+test_runSelectsOneExecutable :: IO SeedStore -> Assertion
+test_runSelectsOneExecutable getStore =
+  withBuildPackageSandbox getStore "aihc-run-select" $ \sandbox _ options -> do
+    (quietPath, quietHandle) <- openTempFile (sandboxRoot sandbox) "quiet.txt"
+    refused <- try (buildExecutableToRun (quietProgress quietHandle) options withSplices) :: IO (Either IOException BuiltProgram)
+    hClose quietHandle
+    removeFile quietPath
+    case refused of
+      Left err -> do
+        let message = ioeGetErrorString err
+        assertBool ("names the executables: " <> message) ("2 executables: greet shout" `isInfixOf` message)
+        assertBool ("names --executable: " <> message) ("--executable NAME" `isInfixOf` message)
+      Right program -> assertFailure ("run built " <> show program)
+
+-- | The exit code of the executable is the exit code of @run@. A signal
+-- that stops the executable gives 128 + the signal number, as a shell
+-- gives it, and not a negative number.
+test_runExitCode :: Assertion
+test_runExitCode = do
+  assertEqual "exit 3" (ExitFailure 3) =<< runExecutable "/bin/sh" ["-c", "exit 3"]
+  assertEqual "SIGTERM" (ExitFailure 143) =<< runExecutable "/bin/sh" ["-c", "kill -TERM $$"]
+  assertEqual "exit 0" ExitSuccess =<< runExecutable "/bin/sh" ["-c", "exit 0"]
 
 -- | Two dependencies can each hold a module of one name, as @filepath@ and
 -- @os-string@ both hold @System.OsString.Internal.Types@. The facts of both
