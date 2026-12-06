@@ -50,7 +50,7 @@ where
 import Aihc.Lir.Division (lowerWideDivision)
 import Aihc.Lir.Inline (prepareCheckedModule, prepareModule)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.RegAlloc (Allocation (..), Registers, allocateRegistersFor, operationReads, readCounts, terminatorReads)
+import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), Registers, allocateRegistersFor, functionIntervals, operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Resolve (resolvedSwitchCaseValue, unresolvedConstant)
 import Aihc.Lir.Syntax
 import Aihc.Native.Move (orderMoves)
@@ -62,6 +62,7 @@ import Control.Monad.Trans.State.Strict (StateT (..), get, modify, modify', put,
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
 import Data.Int (Int64)
+import Data.List qualified as List
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -941,16 +942,17 @@ functionLayout backend signatures function = do
             Map.fromList [(var, index - registerCount) | (index, (var, _)) <- zip [0 ..] (functionParameters function), index >= registerCount]
         | otherwise = Map.empty
       incomingHomes = [(var, position) | var <- allocationSpills allocation, Just position <- [Map.lookup var overflowParameters]]
-      slots = Map.fromList (zip (filter (`Map.notMember` overflowParameters) (allocationSpills allocation)) [0, 8 ..])
+      slots = Map.map (* 8) (shareSlots function (filter (`Map.notMember` overflowParameters) (allocationSpills allocation)))
+      slotCount = Set.size (Set.fromList (Map.elems slots))
       -- The cold calls share one area of the frame. Each call puts what it
       -- saves there in order, so that the slots are next to each other. A
       -- block frame starts the area where its stack allocations would start.
       coldArea = maximum (0 : [length [() | (_, Nothing) <- saves] | saves <- IntMap.elems (allocationColdSaves allocation)])
       coldBase
         | isJust blockFrames = nbBlockFrameBase backend
-        | otherwise = 8 * Map.size slots
+        | otherwise = 8 * slotCount
       coldSaves = IntMap.map (placeColdSaves coldBase) (allocationColdSaves allocation)
-      slotsEnd = 8 * (Map.size slots + coldArea)
+      slotsEnd = 8 * (slotCount + coldArea)
       saved = zip savedRegisters [slotsEnd, slotsEnd + 8 ..]
       allocations = [(var, size, alignmentInBytes wordBytes alignment) | block <- take 1 blocks, Instruction [var] (StackAlloc size alignment) <- blockInstructions block]
       tailCallFrame = nbTailCallFrame backend signatures function
@@ -992,17 +994,67 @@ functionLayout backend signatures function = do
           && null allocations
           && coldArea == 0
           && not (Map.null slots)
-          && 8 * Map.size slots <= nbRedZone backend
+          && 8 * slotCount <= nbRedZone backend
       placed
         | redZone =
             layout
-              { layoutSlots = Map.map (subtract (8 * Map.size slots)) slots,
+              { layoutSlots = Map.map (subtract (8 * slotCount)) slots,
                 layoutSize = 0,
                 layoutFramed = False,
                 layoutBlockFrames = Nothing
               }
         | otherwise = layout
   pure placed {layoutSlots = Map.union (layoutSlots placed) (Map.fromList [(var, incomingSlot backend placed incoming position) | (var, position) <- incomingHomes])}
+
+-- | Give each spilled value the number of a frame slot.
+--
+-- Two values share a slot when their live intervals do not overlap. A jump
+-- argument and the block parameter that it reaches prefer the same slot.
+-- Then the jump moves nothing. Without this, a jump from a block with many
+-- spilled values copied each one from its slot to the slot of the
+-- parameter, with a load and a store.
+--
+-- A jump writes its parameters before the block that receives them
+-- starts, so the write is outside the interval of the parameter. The write
+-- is safe all the same: a value that is live after the jump is live at the
+-- start of the block, and its interval then overlaps the interval of the
+-- parameter. The register allocator gives its registers by the same rule.
+shareSlots :: Function -> [Var] -> Map Var Int
+shareSlots function spilled
+  | length spilled < 2 = Map.fromList (zip spilled [0 ..])
+  | otherwise = scan (List.sortOn (\(_, (start, _)) -> start) ordered) [] [] 0 Map.empty
+  where
+    spilledSet = Set.fromList spilled
+    spans = Map.fromList [(intervalVar interval, (intervalStart interval, intervalEnd interval)) | interval <- functionIntervals function, Set.member (intervalVar interval) spilledSet]
+    -- The definition order breaks ties between equal starts.
+    ordered = [(var, interval) | var <- spilled, Just interval <- [Map.lookup var spans]]
+    partners =
+      Map.fromListWith
+        (<>)
+        ( concat
+            [ [(argument, [parameter]), (parameter, [argument])]
+            | block <- functionBlocks function,
+              target <- terminatorTargets (blockTerminator block),
+              Just receiver <- [Map.lookup (targetLabel target) parametersOf],
+              (OperandVar argument, parameter) <- zip (targetArguments target) receiver,
+              Set.member argument spilledSet,
+              Set.member parameter spilledSet
+            ]
+        )
+    parametersOf = Map.fromList [(blockLabel block, map fst (blockParameters block)) | block <- functionBlocks function]
+    -- The active slots, with the end of the interval that holds each one,
+    -- the free slots, and the next new slot.
+    scan pending active free next assigned =
+      case pending of
+        [] -> assigned
+        (var, (start, end)) : rest ->
+          let (expired, still) = List.partition (\(activeEnd, _) -> activeEnd < start) active
+              free' = map snd expired <> free
+              preferred = [slot | partner <- Map.findWithDefault [] var partners, Just slot <- [Map.lookup partner assigned], slot `elem` free']
+              (slot, free'', next') = case preferred <> free' of
+                chosen : _ -> (chosen, List.delete chosen free', next)
+                [] -> (next, free', next + 1)
+           in scan rest ((end, slot) : still) free'' next' (Map.insert var slot assigned)
 
 -- | The blocks that make a call, when each of them can have a frame of its
 -- own instead of a frame for the full function.
