@@ -90,6 +90,10 @@ data FixupKind
   | -- | A long bit branch: an inverse bit test skips this unconditional
     -- branch. Relaxation replaces the pair when the bit test reaches.
     Arm64BitBranch26
+  | -- | A long conditional branch: an inverse @b.cond@, @cbz@, or @cbnz@
+    -- skips this unconditional branch. Relaxation replaces the pair when
+    -- the conditional branch reaches.
+    Arm64CondBranch26
   | Arm64Branch19
   | Arm64Adr21
   | Arm64Page21
@@ -639,7 +643,7 @@ emitItem object item = do
           row <- readPrimArray (sectionCounters section) counterFixups
           writePrimArray (sectionCounters section) counterFixups (row + 1)
           writeFixup section row (FixupRow size (fixupAddend fixup) target (fixupKind fixup))
-          when (fixupKind fixup `elem` [X86Branch32, Arm64BitBranch26]) (recordEvent section size eventBranch row)
+          when (fixupKind fixup `elem` relaxableBranches) (recordEvent section size eventBranch row)
           pure ok
 
 -- | Append a run of items to the current section.
@@ -729,9 +733,14 @@ resolveLocal object section fixup = do
           target <- readColumn (objectLocalOffsets object) identifier
           patchLocal section (localText identifier) target fixup
 
+-- | The branch fixups that 'relaxBranches' can make shorter.
+relaxableBranches :: [FixupKind]
+relaxableBranches = [X86Branch32, Arm64BitBranch26, Arm64CondBranch26]
+
 -- | Shorten branches when their private labels are in range. An x86 jump
 -- has a signed byte displacement. An ARM64 bit branch has a signed
--- 14-bit word displacement. Move the code after each shorter branch.
+-- 14-bit word displacement. An ARM64 conditional branch has a signed
+-- 19-bit word displacement. Move the code after each shorter branch.
 --
 -- Each jump that can be short starts short. A pass places the events with
 -- the jumps as they are, and each short jump that does not reach its label
@@ -755,7 +764,9 @@ relaxBranches object section = do
     lengths <- MU.replicate count 0
     targets <- MU.replicate count 0
     shorts <- MU.replicate count False
-    armBits <- MU.replicate count False
+    -- The largest forward displacement of each short ARM64 branch, and
+    -- zero for an x86 jump.
+    armLimits <- MU.replicate count 0
     -- The new start of each event, and the distance that the bytes after
     -- it move down.
     placed <- MU.new count
@@ -770,8 +781,12 @@ relaxBranches object section = do
               tag
                 | tag == eventBranch -> do
                     fixup <- readFixup section payload
-                    let armBit = fixupRowKind fixup == Arm64BitBranch26
-                    MU.unsafeWrite armBits index armBit
+                    let armLimit = case fixupRowKind fixup of
+                          Arm64BitBranch26 -> 32768
+                          Arm64CondBranch26 -> 1048576
+                          _ -> 0
+                        armBit = armLimit > 0
+                    MU.unsafeWrite armLimits index armLimit
                     opcode <- readWordAt section (offset - 1) 1
                     let long
                           | armBit = 8
@@ -804,7 +819,7 @@ relaxBranches object section = do
                 | tag == eventBranch -> do
                     short <- MU.unsafeRead shorts index
                     long <- MU.unsafeRead lengths index
-                    armBit <- MU.unsafeRead armBits index
+                    armBit <- (> 0) <$> MU.unsafeRead armLimits index
                     pure (if short then shift + long - (if armBit then 4 else 2) else shift)
                 | otherwise -> do
                     padding <- MU.unsafeRead lengths index
@@ -819,14 +834,14 @@ relaxBranches object section = do
                 then grow (index + 1) changed
                 else do
                   displacement <- branchDisplacement index
-                  armBit <- MU.unsafeRead armBits index
-                  if if armBit then displacement `mod` 4 == 0 && displacement >= -32768 && displacement < 32768 else displacement >= -128 && displacement < 128
+                  armLimit <- MU.unsafeRead armLimits index
+                  if if armLimit > 0 then displacement `mod` 4 == 0 && displacement >= negate armLimit && displacement < armLimit else displacement >= -128 && displacement < 128
                     then grow (index + 1) changed
                     else MU.unsafeWrite shorts index False >> grow (index + 1) True
         branchDisplacement index = do
           new <- MU.unsafeRead placed index
           target <- MU.unsafeRead targets index >>= readColumn (objectLocalOffsets object)
-          armBit <- MU.unsafeRead armBits index
+          armBit <- (> 0) <$> MU.unsafeRead armLimits index
           pure (target - (new + if armBit then 0 else 2))
         relax = do
           place 0 0
@@ -848,13 +863,20 @@ relaxBranches object section = do
                   | tag == eventBranch && short -> do
                       moveWithin section destination source (start - source)
                       long <- MU.unsafeRead lengths index
-                      armBit <- MU.unsafeRead armBits index
+                      armLimit <- MU.unsafeRead armLimits index
                       displacement <- branchDisplacement index
-                      if armBit
+                      if armLimit > 0
                         then do
                           opcode <- readWordAt section start 4
-                          let short' = (opcode `xor` 0x01000000) .&. 0xfff8001f
-                          writeWordAt section new 4 (short' .|. ((fromIntegral displacement `shiftR` 2) .&. 0x3fff) `shiftL` 5)
+                          let displacementWords = fromIntegral displacement `shiftR` 2
+                              short'
+                                | armLimit == 32768 = (opcode `xor` 0x01000000) .&. 0xfff8001f .|. (displacementWords .&. 0x3fff) `shiftL` 5
+                                -- A @b.cond@ inverts the low bit of its
+                                -- condition, and a @cbz@ or @cbnz@ inverts
+                                -- bit 24.
+                                | opcode `shiftR` 24 == 0x54 = ((opcode .&. 0xff00001f) `xor` 1) .|. (displacementWords .&. 0x7ffff) `shiftL` 5
+                                | otherwise = ((opcode `xor` 0x01000000) .&. 0xff00001f) .|. (displacementWords .&. 0x7ffff) `shiftL` 5
+                          writeWordAt section new 4 short'
                           compact (index + 1) (start + long) (new + 4) fills
                         else do
                           opcode <- readWordAt section (start + long - 5) 1
@@ -888,7 +910,7 @@ relaxBranches object section = do
                     | otherwise = pure (index, current)
               (event', shift') <- advance event shift
               dropped <-
-                if fixupRowKind fixup `elem` [X86Branch32, Arm64BitBranch26] && event' > 0
+                if fixupRowKind fixup `elem` relaxableBranches && event' > 0
                   then do
                     code <- MU.unsafeRead codes (event' - 1)
                     short <- MU.unsafeRead shorts (event' - 1)
@@ -930,6 +952,7 @@ canResolve kind =
   case kind of
     Arm64Branch26 -> True
     Arm64BitBranch26 -> True
+    Arm64CondBranch26 -> True
     Arm64Branch19 -> True
     Arm64Adr21 -> True
     X86Pc32 -> True
@@ -944,8 +967,8 @@ patchLocal section name target fixup = do
   let instruction = fromIntegral word :: Word32
   case fixupRowKind fixup of
     kind
-      | kind `elem` [Arm64Branch26, Arm64BitBranch26], displacement `mod` 4 /= 0 || not (fitsSigned 28 displacement) -> outOfRange
-      | kind `elem` [Arm64Branch26, Arm64BitBranch26] -> write (instruction .|. fromIntegral ((displacement `shiftR` 2) .&. 0x03ffffff))
+      | kind `elem` [Arm64Branch26, Arm64BitBranch26, Arm64CondBranch26], displacement `mod` 4 /= 0 || not (fitsSigned 28 displacement) -> outOfRange
+      | kind `elem` [Arm64Branch26, Arm64BitBranch26, Arm64CondBranch26] -> write (instruction .|. fromIntegral ((displacement `shiftR` 2) .&. 0x03ffffff))
     Arm64Branch19
       | displacement `mod` 4 /= 0 || not (fitsSigned 21 displacement) -> outOfRange
       | otherwise -> write (instruction .|. fromIntegral (((displacement `shiftR` 2) .&. 0x7ffff) `shiftL` 5))
