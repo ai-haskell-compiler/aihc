@@ -127,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [cli-build, cli-engine, cli-install, compiler, grin, other]
+        shard: [cli-build, cli-splice, cli-engine, cli-install, compiler, grin, other]
     steps:
       - name: Checkout
         uses: actions/checkout@v7

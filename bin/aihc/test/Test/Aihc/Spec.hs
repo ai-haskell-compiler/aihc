@@ -77,6 +77,7 @@ import Test.Aihc.SeedStore
     SeedStore,
     acquireCoreStore,
     acquireEngineStore,
+    acquireTemplateHaskellStore,
     acquireLlvmLtoStore,
     acquireLtoStore,
     acquirePrimStore,
@@ -125,14 +126,21 @@ tests =
                 testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                 testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                 testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
-                testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices coreStore),
-                testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile coreStore),
-                testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule coreStore),
-                testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow coreStore),
                 testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                 testCase "links each framework of a package" (test_buildFrameworks coreStore),
                 testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                 testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage primStore),
+                -- These tests use template-haskell. They share one store
+                -- that holds it, so that each test does not compile
+                -- aihc-internal and aihc-template-haskell again.
+                withResource (acquireTemplateHaskellStore coreStore) releaseSeedStore $ \templateHaskellStore ->
+                  testGroup
+                    "splices"
+                    [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                      testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
+                      testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                      testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
+                    ],
                 -- The --lto builds need core libraries built with the flag,
                 -- which the other stores do not hold.
                 withResource acquireLtoStore releaseSeedStore $ \ltoStore ->

@@ -21,6 +21,7 @@ module Test.Aihc.SeedStore
     Sandbox (..),
     acquirePrimStore,
     acquireCoreStore,
+    acquireTemplateHaskellStore,
     acquireEngineStore,
     acquireLtoStore,
     acquireLlvmLtoStore,
@@ -80,6 +81,11 @@ primStoreDirectory = "prim"
 -- | The subdirectory of the prebuilt store holding aihc-prim and aihc-base.
 coreStoreDirectory :: FilePath
 coreStoreDirectory = "core"
+
+-- | The subdirectory of the prebuilt store holding aihc-prim, aihc-base,
+-- aihc-internal, and aihc-template-haskell.
+templateHaskellStoreDirectory :: FilePath
+templateHaskellStoreDirectory = "th"
 
 -- | The subdirectory of the prebuilt store holding aihc-prim and aihc-base
 -- for @wasm32-wasip3@.
@@ -174,6 +180,18 @@ acquireCoreStore getPrimStore =
     copyWritable (seedStoreRoot primStore) root
     baseRoot <- findCoreLibraryRoot "aihc-base"
     installCoreLibrary baseRoot root buildHostTarget
+
+-- | Seed aihc-template-haskell over the core store. The install also puts
+-- aihc-internal into the store. The build tests that use Template Haskell
+-- share this store. Without it, each of these tests compiles the two
+-- packages again, and the tests run at the same time.
+acquireTemplateHaskellStore :: IO SeedStore -> IO SeedStore
+acquireTemplateHaskellStore getCoreStore =
+  withPreparedStore templateHaskellStoreDirectory $ \root -> do
+    coreStore <- getCoreStore
+    copyWritable (seedStoreRoot coreStore) root
+    templateHaskellRoot <- findCoreLibraryRoot "aihc-template-haskell"
+    installCoreLibrary templateHaskellRoot root buildHostTarget
 
 -- | Seed aihc-prim and aihc-base for @wasm32-wasip3@. An image of the
 -- WebAssembly engine contains the two packages. Only the engine test needs
