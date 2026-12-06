@@ -258,3 +258,37 @@
 .md-typeset pre > code {
   max-height: 32rem;
 }
+
+/* Side navigation. On wide screens, Material shows a section in a tab
+   as a flat list. Indent each nested list and give it a guide line, so
+   that the reader can see which pages are in the section. A bar on the
+   guide line shows the current page. */
+@media screen and (min-width: 76.25em) {
+  .md-nav--primary .md-nav[data-md-level="2"] > .md-nav__list,
+  .md-nav--primary .md-nav[data-md-level="3"] > .md-nav__list {
+    margin: 0.3rem 0 0.6rem 0.2rem;
+  }
+
+  .md-nav--primary .md-nav[data-md-level="2"] > .md-nav__list > .md-nav__item,
+  .md-nav--primary .md-nav[data-md-level="3"] > .md-nav__list > .md-nav__item {
+    border-left: 2px solid var(--aihc-rule);
+    padding-left: 0.7rem;
+  }
+
+  .md-nav--primary .md-nav[data-md-level="2"] > .md-nav__list > .md-nav__item--active,
+  .md-nav--primary .md-nav[data-md-level="3"] > .md-nav__list > .md-nav__item--active {
+    border-left-color: var(--md-typeset-a-color);
+  }
+
+  .md-nav--primary .md-nav[data-md-level="2"] > .md-nav__list > .md-nav__item > .md-nav__link,
+  .md-nav--primary .md-nav[data-md-level="3"] > .md-nav__list > .md-nav__item > .md-nav__link {
+    margin-top: 0;
+    padding: 0.3em 0;
+  }
+}
+
+/* Show the current page clearly. */
+.md-nav--primary .md-nav__link--active {
+  color: var(--md-typeset-a-color);
+  font-weight: 600;
+}
