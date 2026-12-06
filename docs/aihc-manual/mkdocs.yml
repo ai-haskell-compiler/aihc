@@ -104,6 +104,7 @@ nav:
       - Command line: users/command-line.md
       - Profiling: users/profiling.md
       - Foreign callbacks: users/callbacks.md
+      - Eventlog: users/eventlog.md
       - Libraries: users/libraries.md
   - Developer manual:
       - developers/index.md
