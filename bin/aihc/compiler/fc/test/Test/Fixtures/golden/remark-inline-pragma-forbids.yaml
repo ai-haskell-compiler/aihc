@@ -1,0 +1,17 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    data T = A | B
+    {-# NOINLINE flip' #-}
+    flip' :: T -> T
+    flip' t = case t of { A -> B; B -> A }
+    use :: T -> T
+    use t = flip' t
+passes:
+  - inline: grow
+remarks: true
+expected: |
+  :Test:use: pass 0, inline grow [1]: missed :Test:flip': pragma-forbids (phase 1, pragma NOINLINE)
+status: pass
+reason: The inliner gives a missed remark with the pragma for a call of a NOINLINE value.

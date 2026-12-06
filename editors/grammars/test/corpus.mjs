@@ -46,6 +46,8 @@ async function files(directory, extension) {
 function goldenProgram(text) {
   const fixture = YAML.parse(text);
   if ((fixture.status ?? "pass") !== "pass") return null;
+  // A fixture of optimization remarks expects remark lines, not a program.
+  if (fixture.remarks === true) return null;
   return typeof fixture.expected === "string" && fixture.expected.trim() !== "" ? fixture.expected : null;
 }
 

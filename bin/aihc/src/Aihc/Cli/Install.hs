@@ -650,6 +650,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- output of each phase, such as @aihc-dev explore@, sets it. The build
     -- gives the values only and does no other work for it.
     compileObserver :: !(Maybe (CompileObservation -> IO ())),
+    -- | Whether the System FC passes make optimization remarks. The
+    -- observer receives them. The remarks do not change the program.
+    -- See "Aihc.Fc.Remark".
+    compileRemarks :: !Bool,
     -- | Prepares the splices of a module, and gives a function that runs
     -- one splice, to the action. The action runs the splices in source
     -- order and gives the module with their results. "Aihc.Cli.Splice"
@@ -714,6 +718,11 @@ data CompileObservation
   | -- | The output of each phase for one module, or for the merged program
     -- of a whole-program build.
     ObservedPhases !PhaseOutput
+  | -- | The report of one System FC pass, with its remarks, when
+    -- 'compileRemarks' asks for them: the package of the module, the
+    -- module name or @program@ for the merged program, and the position
+    -- of the pass in the plan.
+    ObservedPass !(Maybe Package) !Text !Int !Fc.PassReport
 
 -- | The output of each phase for one module, or for the merged program of a
 -- whole-program build. The System FC is the optimized program that the
@@ -951,6 +960,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileUseColor = False,
         compileProgress = quietProgress stdout,
         compileObserver = Nothing,
+        compileRemarks = False,
         compileSplices = Nothing,
         compileNativeSplicePackages = [],
         compileNativeSplicesByDefault = False,
@@ -4407,6 +4417,7 @@ runBackendUnit context runtime = do
           observeUnit observe observation =
             observe $ case observation of
               ObservedPhases output -> ObservedPhases output {phasePackage = Just package}
+              ObservedPass _ name index report -> ObservedPass (Just package) name index report
               _ -> observation
           config = unitConfig {compileObserver = observeUnit <$> compileObserver unitConfig}
       forM_ (compileObserver unitConfig) $ \observe ->
@@ -4714,7 +4725,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
         -- so it offers nothing: its own passes have not run.
         (optimized, optimizeElapsed) <- measureTime . forM (pendingFcModules pending) $ \fcModule -> do
           let grafted = Fc.graftIndexed index (fcProgram fcModule)
-              env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted}
+              env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
           unless (null interfaces) $
             verbose ("Graft FC interfaces: " <> T.unpack (fcModuleName fcModule) <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
           program <- optimizeFcProgram env config verbose (fcModuleName fcModule) (Fc.graftedProgram grafted)
@@ -4788,12 +4799,14 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 -- call types: equal calls are equal values.
 optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> Fc.Program -> IO Fc.Program
 optimizeFcProgram env config verbose name input =
-  Fc.canonicalForeignCalls . Fc.finishPasses (compilePasses config) <$> foldM step input (compilePasses config)
+  Fc.canonicalForeignCalls . Fc.finishPasses (compilePasses config) <$> foldM step input (zip [0 ..] (compilePasses config))
   where
     primPackage = Fc.envPrimPackage env
-    step program pass = do
-      let (program', report) = Fc.runPass env pass program
+    step program (index, pass) = do
+      let (program', report) = Fc.runPass env {Fc.envRemarks = compileRemarks config} pass program
       verbose (renderPassReport name report)
+      when (compileRemarks config) $
+        forM_ (compileObserver config) (\observe -> observe (ObservedPass Nothing name index report))
       -- The passes keep the imports that the program no longer reaches,
       -- and the lint rejects such an import, so the lint sees the program
       -- that the plan would give after this pass.

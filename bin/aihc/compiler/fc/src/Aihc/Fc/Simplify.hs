@@ -91,6 +91,7 @@ import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
+import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
 import Aihc.Fc.Syntax
@@ -169,7 +170,7 @@ simplifyProgram primPackage phase siteLimit program =
             spLocalCandidates = Map.empty,
             spFacts = emptyFacts,
             spEscapes = True,
-            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program)}
+            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
           }
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
@@ -524,7 +525,10 @@ data SimplFixed = SimplFixed
     -- 'takesArgument'.
     spRuleNames :: !(Set Name),
     -- | The library 'build', if the program has it. See 'castIntoBuild'.
-    spListBuild :: !(Maybe Name)
+    spListBuild :: !(Maybe Name),
+    -- | Whether the walk records a remark for each site that it decides.
+    -- See "Aihc.Fc.Remark".
+    spRemarks :: !Bool
   }
 
 data Simpl = Simpl
@@ -668,7 +672,10 @@ data SimplState = SimplState
     -- | The specialisation of a top-level value at the constant arguments
     -- of a call, when it is no larger than a call. See
     -- 'constantCallPattern'.
-    ssCallPatterns :: !(Map (Name, [Either Type (Maybe Expr)]) (Maybe Expr))
+    ssCallPatterns :: !(Map (Name, [Either Type (Maybe Expr)]) (Maybe Expr)),
+    -- | The decisions of the sites so far, the last one first: the callee
+    -- and the reason. The list stays empty without 'spRemarks'.
+    ssRemarks :: ![(Name, InlineReason)]
   }
 
 -- | The state of one walk, with the unique supply and the growth allowance.
@@ -684,7 +691,8 @@ initialSimplState supply allowance =
       ssCopied = MonoidMap.empty,
       ssRuleFuel = ruleFuel,
       ssResidualSizes = Map.empty,
-      ssCallPatterns = Map.empty
+      ssCallPatterns = Map.empty,
+      ssRemarks = []
     }
 
 -- | How many rules may fire in one walk over one body.
@@ -2089,12 +2097,14 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
         | otherwise = siteExtra scrutineeEnv growth (leaves - 1)
   (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
   let growth = local - discount
-  verdict <- if keepsLoop env name candidate args' reduction then pure Nothing else decideSite env candidate reduction growth (scrutineeExtra growth (addedLeaves + 1))
+  verdict <- if keepsLoop env name candidate args' reduction then pure (Left KeepsLoop) else decideSite env candidate reduction growth (scrutineeExtra growth (addedLeaves + 1))
   case verdict of
-    Nothing -> do
+    Left reason -> do
+      remarkSite env name reason
       alternatives' <- mapM (simplifyAlt caseEnv original binder alternatives) remaining
       pure (mkCase (spEnv env) original binder alternatives')
-    Just charge -> do
+    Right charge -> do
+      remarkSite env name (Inlined growth (charge == ChargeExempt))
       before <- get
       inlined <- inlineCandidate scrutineeEnv {spCaseContext = Just alternatives} name candidate args'
       paid <- gets (nestedPaid before)
@@ -2420,39 +2430,50 @@ hasRecursiveGroup expr =
 -- pragma asks for the copy, and a copy of a few nodes must not starve
 -- the other sites of the value. Any other site is taken when its
 -- expected growth fits the site limit and the allowance.
-decideSite :: Simpl -> Candidate -> Reduction -> Int -> Int -> SimplM (Maybe Charge)
+decideSite :: Simpl -> Candidate -> Reduction -> Int -> Int -> SimplM (Either InlineReason Charge)
 decideSite env candidate reduction growth extra = do
   verdict <- localVerdict
   case verdict of
-    Just charge | extra > 0 -> do
+    Right charge | extra > 0 -> do
       allowance <- gets ssAllowance
       let fits = case charge of
             ChargeAllowance -> max 0 growth + extra <= allowance
             ChargeExempt -> extra <= allowance
-      pure (if fits then verdict else Nothing)
+      pure (if fits then verdict else Left (ContextAboveAllowance growth extra allowance))
     _ -> pure verdict
   where
     localVerdict
       | reduction /= NoReduction,
         candidateSites candidate /= SitesUnconditional,
         growth <= reducingLimit =
-          pure (Just ChargeExempt)
+          pure (Right ChargeExempt)
       | otherwise =
           case candidateSites candidate of
-            SitesUnconditional -> pure (Just ChargeAllowance)
+            SitesUnconditional -> pure (Right ChargeAllowance)
             SitesRequested
-              | growth <= spRequestedSiteLimit (spFixed env) -> pure (Just ChargeExempt)
+              | growth <= spRequestedSiteLimit (spFixed env) -> pure (Right ChargeExempt)
               | otherwise -> measured
             SitesMeasured -> measured
-            SitesReducing -> pure Nothing
+            SitesReducing
+              | reduction == NoReduction -> pure (Left NotReducing)
+              | otherwise -> pure (Left (GrowthAboveSiteLimit growth reducingLimit))
     reducingLimit
       | reduction == StrongReduction && candidateRequested candidate = spReducingSiteLimit (spFixed env)
       | otherwise = spSiteLimit (spFixed env)
     measured
-      | growth <= 0 = pure (Just ChargeAllowance)
+      | growth <= 0 = pure (Right ChargeAllowance)
+      | growth > spSiteLimit (spFixed env) = pure (Left (GrowthAboveSiteLimit growth (spSiteLimit (spFixed env))))
       | otherwise = do
           allowance <- gets ssAllowance
-          pure (if growth <= allowance && growth <= spSiteLimit (spFixed env) then Just ChargeAllowance else Nothing)
+          pure (if growth <= allowance then Right ChargeAllowance else Left (GrowthAboveAllowance growth allowance))
+
+-- | Record the decision of a site for the remarks of the pass. A site
+-- that the walk decides again, in a copy that it keeps, is recorded
+-- again: the remarks count the decisions.
+remarkSite :: Simpl -> Name -> InlineReason -> SimplM ()
+remarkSite env name reason
+  | spRemarks (spFixed env) = modify' (\st -> st {ssRemarks = (name, reason) : ssRemarks st})
+  | otherwise = pure ()
 
 -- | Record a taken site with the growth its copy measured, after the
 -- copy is simplified. The growth is what the result adds over the call
@@ -2540,7 +2561,7 @@ knownArgument env argument =
 -- no name of the discarded copy is handed out again.
 restoreSite :: SimplState -> SimplM ()
 restoreSite before =
-  modify' (\st -> st {ssAllowance = ssAllowance before, ssInlined = ssInlined before, ssExempt = ssExempt before})
+  modify' (\st -> st {ssAllowance = ssAllowance before, ssInlined = ssInlined before, ssExempt = ssExempt before, ssRemarks = ssRemarks before})
 
 -- | Whether every tail of an expression is a known constructor
 -- application or a literal, so that a case on the expression resolves
@@ -3414,15 +3435,20 @@ inlineSite env name candidate original args' = do
       discount = maybe 0 (resultDiscount env candidate) (spCaseContext env)
   verdict <-
     if keepsLoop env name candidate args' reduction
-      || boringLazyField env candidate reduction args'
-      then pure Nothing
-      else do
-        (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
-        let growth = local - discount
-        decideSite env candidate reduction growth (siteExtra env growth (leavesAt addedLeaves))
+      then pure (Left KeepsLoop)
+      else
+        if boringLazyField env candidate reduction args'
+          then pure (Left BoringLazyField)
+          else do
+            (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
+            let growth = local - discount
+            fmap (\charge -> (charge, growth)) <$> decideSite env candidate reduction growth (siteExtra env growth (leavesAt addedLeaves))
   case verdict of
-    Nothing -> pure original
-    Just charge -> do
+    Left reason -> do
+      remarkSite env name reason
+      pure original
+    Right (charge, expected) -> do
+      remarkSite env name (Inlined expected (charge == ChargeExempt))
       before <- get
       result <- inlineCandidate env name candidate args'
       paid <- gets (nestedPaid before)

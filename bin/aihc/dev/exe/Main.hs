@@ -9,6 +9,7 @@ import Aihc.Dev.Frontend (FrontendOptions (..), runFrontend)
 import Aihc.Dev.Fuzz qualified as Fuzz
 import Aihc.Dev.Fuzz.CLI qualified as FuzzCLI
 import Aihc.Dev.PipelineExamples (PipelineExamplesOptions (..), runPipelineExamples)
+import Aihc.Dev.Remarks qualified as Remarks
 import Aihc.Dev.Ticky qualified as Ticky
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, OptimizationLevel (..), hostNativeTarget, parseNativeTarget, parseOptimizationLevel)
@@ -18,7 +19,10 @@ import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (foldM_, unless, when)
 import Data.ByteString qualified as BS
+import Data.ByteString.Lazy.Char8 qualified as BL8
+import Data.List qualified as List
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -47,7 +51,8 @@ data Command
   | PlayBundle FilePath FilePath
   | PlayRuntime FilePath FilePath
   | FcPrint FilePath
-  | FcPasses PackageId [FilePath] OptimizationLevel [String]
+  | FcPasses PackageId [FilePath] OptimizationLevel [String] (Maybe FilePath) [String]
+  | RemarksQuery RemarksOptions
   | Explore FilePath OptimizationLevel (Maybe NativeTarget) Bool
   | TickyDiff TickyDiffOptions
 
@@ -106,6 +111,12 @@ commandParser =
               (progDesc "Run the System FC passes of a level on a core file, lint after each pass, and print the declarations that fail the lint")
           )
         <> command
+          "remarks"
+          ( info
+              (remarksParser <**> helper)
+              (progDesc "Build a program and print the optimization remarks of its System FC passes: one line for each remark, or a summary")
+          )
+        <> command
           "explore"
           ( info
               (exploreParser <**> helper)
@@ -142,6 +153,43 @@ fcPassesParser =
       (eitherReader parseOptimizationLevel)
       (short 'O' <> metavar "LEVEL" <> value O2 <> help "The optimization level whose passes run: 0, 1, 2 or s (default: 2)")
     <*> many (strOption (long "show" <> metavar "NAME" <> help "Print the declaration NAME before the passes and after each pass"))
+    <*> optional (strOption (long "remarks" <> metavar "FILE" <> help "Write the optimization remarks of the passes to FILE as JSON Lines"))
+    <*> many (strOption (long "remarks-for" <> metavar "NAME" <> help "Keep only the remarks whose subject or target is NAME: a full name such as 'pkg:Data.Foo:go', or its end, such as 'Data.Foo:go' or 'go'. Use the option again to add a name"))
+
+-- | The options of @aihc-dev remarks@.
+data RemarksOptions = RemarksOptions
+  { remarksInput :: FilePath,
+    remarksQuery :: Remarks.RemarkQuery,
+    remarksSummary :: Bool,
+    remarksJson :: Bool,
+    remarksLevel :: OptimizationLevel,
+    remarksLto :: Bool,
+    remarksTarget :: Maybe NativeTarget,
+    remarksStore :: Maybe FilePath,
+    remarksAllPackages :: Bool,
+    remarksSave :: Maybe FilePath
+  }
+
+remarksParser :: Parser Command
+remarksParser =
+  fmap RemarksQuery $
+    RemarksOptions
+      <$> strArgument (metavar "INPUT" <> help "Main Haskell module or local Cabal package directory to build, or a remark file (*.jsonl) of an earlier run")
+      <*> ( Remarks.RemarkQuery
+              <$> many (T.pack <$> strOption (long "subject" <> metavar "NAME" <> help "Keep the remarks of the value NAME: a full name such as 'exe:Main:go', or its end after a colon, such as 'Main:go' or 'go'"))
+              <*> many (T.pack <$> strOption (long "target" <> metavar "NAME" <> help "Keep the remarks about the value NAME"))
+              <*> many (T.pack <$> strOption (long "status" <> metavar "STATUS" <> help "Keep the remarks with this status: applied, missed, or analysis"))
+              <*> many (T.pack <$> strOption (long "pass" <> metavar "NAME" <> help "Keep the remarks of this pass, such as 'inline grow' or 'inline grow [1]'"))
+              <*> many (T.pack <$> strOption (long "reason" <> metavar "CODE" <> help "Keep the remarks with this reason code, such as growth-above-site-limit"))
+          )
+      <*> switch (long "summary" <> help "Print the number of sites for each pass, status, and reason")
+      <*> switch (long "json" <> help "Print the remarks as JSON Lines")
+      <*> option (eitherReader parseOptimizationLevel) (short 'O' <> metavar "LEVEL" <> value O2 <> help "The optimization level of the build: 0, 1, 2 or s (default: 2)")
+      <*> switch (long "lto" <> help "Build a whole program, as 'aihc build --lto' does")
+      <*> optional (option (eitherReader parseNativeTarget) (long "target-platform" <> metavar "TARGET" <> help "Target of the build: apple-arm64, linux-amd64, llvm, or wasm32-wasip3 (default: the host)"))
+      <*> optional (strOption (long "store" <> metavar "DIR" <> help "Use the store DIR for the build. A dependency that the store has gives no remarks. The default is a new store, and the build then compiles each dependency"))
+      <*> switch (long "all-packages" <> help "Keep the remarks of the dependencies and of the generated modules too. The default keeps the values of the modules in the directory of INPUT")
+      <*> optional (strOption (long "save" <> metavar "FILE" <> help "Write all remarks of the build to FILE as JSON Lines, before the filters. Give FILE as INPUT to a later run"))
 
 exploreParser :: Parser Command
 exploreParser =
@@ -230,7 +278,7 @@ runCommand (Explore input level target wrap) = do
       TIO.hPutStrLn stderr "This host is not a supported target; pass --target"
       exitFailure
   runExplore ExploreOptions {exploreInput = input, exploreLevel = level, exploreTarget = resolved, exploreWrap = wrap}
-runCommand (FcPasses primPackage paths level shown) = do
+runCommand (FcPasses primPackage paths level shown remarksPath remarksFor) = do
   (program, env) <- case paths of
     [path] -> do
       loaded <- Fc.readProgramFile path
@@ -238,12 +286,12 @@ runCommand (FcPasses primPackage paths level shown) = do
         Left message -> TIO.hPutStrLn stderr message >> exitFailure
         -- One module: the passes run as they run in a build that is not
         -- whole-program, so the module is the home of the new values.
-        Right program -> pure (program, Fc.PassEnv primPackage (Fc.declaredHome program) Nothing mempty)
+        Right program -> pure (program, Fc.PassEnv primPackage (Fc.declaredHome program) Nothing mempty (isJust remarksPath))
     _ -> do
       programs <- readPrograms paths
       let merged = Fc.pruneProgram [entryName] (demoteToEntry [entryName] (Fc.mergePrograms programs))
       TIO.hPutStrLn stderr ("merged " <> T.pack (show (length programs)) <> " modules, " <> T.pack (show (length (Fc.programDecls merged))) <> " reachable declarations")
-      pure (merged, Fc.programEnv primPackage [entryName])
+      pure (merged, (Fc.programEnv primPackage [entryName]) {Fc.envRemarks = isJust remarksPath})
   let passes = planPasses (optimizationPlan True level)
       showDecls label next =
         mapM_
@@ -264,13 +312,50 @@ runCommand (FcPasses primPackage paths level shown) = do
           mapM_
             (\(name, text) -> when (maybe False ((`elem` failing) . Fc.nameText) name) (TIO.putStrLn text))
             (Fc.renderProgramSections next)
-      step current pass = do
+      wanted record = null remarksFor || Remarks.recordAbout (map T.pack remarksFor) record
+      step current (index, pass) = do
         let (next, report) = Fc.runPass env pass current
+            records = filter wanted (map (Fc.remarkRecord "program" (Fc.reportPass report) (Fc.reportPhase report) index) (Fc.reportRemarks report))
         TIO.hPutStrLn stderr (Fc.reportPass report <> ": size " <> T.pack (show (Fc.reportBefore report)) <> " -> " <> T.pack (show (Fc.reportAfter report)))
         check ("after " <> Fc.reportPass report) next
+        mapM_ (\path -> BL8.appendFile path (BL8.unlines (map Remarks.encodeRecord records))) remarksPath
         pure next
   check "before the passes" program
-  foldM_ step program passes
+  mapM_
+    (\path -> BL8.writeFile path (BL8.unlines [Remarks.encodeHeader (Remarks.RemarkHeader (T.pack (show level)) (map T.pack paths))]))
+    remarksPath
+  foldM_ step program (zip [0 :: Int ..] passes)
+runCommand (RemarksQuery options) = do
+  let input = remarksInput options
+  loaded <-
+    if ".jsonl" `List.isSuffixOf` input
+      then Remarks.readRemarkFile input >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
+      else do
+        target <- case remarksTarget options <|> hostNativeTarget of
+          Just found -> pure found
+          Nothing -> TIO.hPutStrLn stderr "This host is not a supported target; pass --target-platform" >> exitFailure
+        TIO.hPutStrLn stderr ("Building " <> T.pack input <> " ...")
+        records <-
+          Remarks.buildRemarks
+            Remarks.RemarkBuild
+              { Remarks.remarkInput = input,
+                Remarks.remarkTarget = target,
+                Remarks.remarkLevel = remarksLevel options,
+                Remarks.remarkLto = remarksLto options,
+                Remarks.remarkStore = remarksStore options,
+                Remarks.remarkAllPackages = remarksAllPackages options
+              }
+        mapM_
+          (\path -> BL8.writeFile path (BL8.unlines (Remarks.encodeHeader (Remarks.RemarkHeader (T.pack (show (remarksLevel options))) [T.pack input]) : map Remarks.encodeRecord records)))
+          (remarksSave options)
+        pure records
+  let records = Remarks.queryRecords (remarksQuery options) loaded
+  if remarksSummary options
+    then TIO.putStr (Remarks.renderSummary records)
+    else
+      if remarksJson options
+        then BL8.putStr (BL8.unlines (map Remarks.encodeRecord records))
+        else mapM_ (TIO.putStrLn . Fc.renderRecord) records
 runCommand (TickyDiff options) = do
   let load path = Ticky.readTickyReport path >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
   before <- load (tickyBefore options)
