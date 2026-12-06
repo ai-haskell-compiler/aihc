@@ -4,7 +4,7 @@ module Test.Grin.Spec (tests) where
 
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.TypeOf qualified as FcType
-import Aihc.Grin (GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), analyzePointsTo, analyzePointsToWith, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, rewriteWithPointsTo, widenLimit)
+import Aihc.Grin (GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), analyzePointsTo, bundleFetchedArguments, analyzePointsToWith, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, rewriteWithPointsTo, widenLimit)
 import Aihc.Grin.Cps (toCpsGrin)
 import Aihc.Grin.Dce (sweptGrinProgram)
 import Aihc.Grin.Gc (gcGrinProgram, lowerGc)
@@ -50,6 +50,7 @@ tests :: IO TestTree
 tests = do
   lintFixtures <- loadLintFixtures
   simplifyFixtures <- loadSimplifyFixtures
+  bundleFixtures <- loadBundleFixtures
   pointsToFixtures <- loadPointsToFixtures
   gcFixtures <- loadGcFixtures
   fixtures <- GrinGolden.loadGrinCases
@@ -65,6 +66,7 @@ tests = do
           Lint.tests,
           testGroup "GRIN lint fixtures" lintFixtures,
           testGroup "GRIN simplify fixtures" simplifyFixtures,
+          testGroup "GRIN bundle fixtures" bundleFixtures,
           testGroup "GRIN points-to fixtures" pointsToFixtures,
           testGroup "GRIN GC fixtures" gcFixtures,
           Srt.tests,
@@ -148,14 +150,22 @@ checkLintFixture path = do
 -- program. The simplifier leaves copy binds behind for the normalizer, so
 -- the fixture shows the normalized result, and that result must lint.
 loadSimplifyFixtures :: IO [TestTree]
-loadSimplifyFixtures = do
-  root <- getEnv "AIHC_TEST_ROOT"
-  let directory = root </> "bin/aihc/compiler/grin/test/Test/Fixtures/grin-simplify"
-  paths <- sort . filter ((== ".yaml") . takeExtension) <$> listDirectory directory
-  pure [testCase path (checkSimplifyFixture (directory </> path)) | path <- paths]
+loadSimplifyFixtures = loadTransformFixtures "grin-simplify" simplifyGrinProgram
 
-checkSimplifyFixture :: FilePath -> IO ()
-checkSimplifyFixture path = do
+-- | The same check for the pass that gives a function the pointer of a
+-- fetched node in place of its fields.
+loadBundleFixtures :: IO [TestTree]
+loadBundleFixtures = loadTransformFixtures "grin-bundle" bundleFetchedArguments
+
+loadTransformFixtures :: FilePath -> (GrinProgram -> GrinProgram) -> IO [TestTree]
+loadTransformFixtures name transform = do
+  root <- getEnv "AIHC_TEST_ROOT"
+  let directory = root </> "bin/aihc/compiler/grin/test/Test/Fixtures" </> name
+  paths <- sort . filter ((== ".yaml") . takeExtension) <$> listDirectory directory
+  pure [testCase path (checkTransformFixture transform (directory </> path)) | path <- paths]
+
+checkTransformFixture :: (GrinProgram -> GrinProgram) -> FilePath -> IO ()
+checkTransformFixture transform path = do
   decoded <- Y.decodeFileEither path
   case decoded of
     Left problem -> assertFailure (Y.prettyPrintParseException problem)
@@ -166,7 +176,7 @@ checkSimplifyFixture path = do
           case GrinParser.parseProgram source of
             Left problem -> assertFailure (GrinParser.renderParseError problem)
             Right program -> do
-              let simplified = normalizeGrinProgram (simplifyGrinProgram program)
+              let simplified = normalizeGrinProgram (transform program)
                   actual = T.strip (T.pack (renderString (layoutPretty defaultLayoutOptions (prettyProgram simplified))))
               case lintProgram simplified of
                 [] -> pure ()

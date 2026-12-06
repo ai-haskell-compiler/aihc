@@ -47,13 +47,13 @@
     "field_count",
     "remaining_arity",
     "frame_kind",
-    "object_kind",
     "needs_eval",
+    "object_kind",
     "next",
   ];
 
   // The byte offsets after the four word fields. See struct AihcInfo.
-  const BYTE_OFFSETS = { field_count: 0, remaining_arity: 2, frame_kind: 3, object_kind: 4, needs_eval: 5, next: 8 };
+  const BYTE_OFFSETS = { field_count: 0, remaining_arity: 2, frame_kind: 3, needs_eval: 4, object_kind: 5, next: 8 };
 
   const THUNK_STATES = ["Not evaluated", "Under evaluation", "Updated"];
 

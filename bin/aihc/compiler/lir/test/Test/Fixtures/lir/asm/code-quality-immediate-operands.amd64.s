@@ -24,11 +24,11 @@ immediates:
 	.p2align 4
 chunk:
 	cmp rbx, 0x1000
-	jae .Llir_1_2
-.Llir_1_1:
-	mov eax, 0x1
-	ret
+	jb .Llir_1_1
 .Llir_1_2:
 	xor eax, eax
+	ret
+.Llir_1_1:
+	mov eax, 0x1
 	ret
 	.section .note.GNU-stack

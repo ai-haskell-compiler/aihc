@@ -364,9 +364,9 @@ or `0`. The fields are, in order:
 | `field_count` | `i16` | The number of payload words. A thunk counts its owner word, which is field zero and is not a pointer. A partial constructor is the exception: every stage of one constructor shares a single table, so this field names the saturated width and the object stores what it holds in its own first payload word. The lowering rejects an object with more than 65535 payload words. The collector computes the size of a node, a closure, or a thunk from this field. An empty thunk has two words. |
 | `remaining_arity` | `i8` | The number of arguments the object still requires. The lowering rejects a function with more than 255 arguments. |
 | `frame_kind` | `i8` | The continuation frame kind for stack unwinding. |
+| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
 | `object_kind` | `i8` | Node, closure, thunk, partial constructor, or a runtime object kind. |
-| `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`. |
-| `constructor_index` | `i16` | The index of a constructor in its data declaration, from zero, and `0` for every other object. Both tables of one constructor have the same index. A case with four constructor alternatives or more loads this field at `[%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET]` and selects its alternative with a `switch`. A case with fewer alternatives compares the table address in the header. The lowering rejects a data type with more than 65536 constructors. |
+| `constructor_index` | `i16` | The index of a constructor in its data declaration, from zero, and `0` for every other object that is a value. A table whose `needs_eval` is not zero has `@AIHC_INFO_NOT_VALUE_INDEX` (`65535`). Only a thunk header carries the two tag bits. With the bits, the unmasked check reads `object_kind` or a byte of this field, and each of them is not zero. Both tables of one constructor have the same index. A case with four constructor alternatives or more loads this field at `[%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET]` and selects its alternative with a `switch`. A case with fewer alternatives compares the table address in the header. The lowering rejects a data type with more than 65536 constructors. |
 | `next` | `ptr` | Only in the table of a partial constructor or of a closure that takes two or more argument groups. For a partial constructor, the saturated table of that constructor. For a closure, the table of the next application stage. |
 
 An ordinary object uses the `backend_entry` signature
@@ -927,7 +927,7 @@ The lowering keeps the control model of CPS-GRIN:
   helper in a cold block, which follows it and sets the limit of the entered
   chunk. The enter stub of the frame calls the code of the frame directly,
   so a return does one indirect call.
-- `GrinIfWhnf` loads the header, masks the two tag bits, loads the `needs_eval` byte, and branches on it.
+- `GrinIfWhnf` loads the header, loads the `needs_eval` byte through the header without a mask, and branches on it.
   It does no allocation or suspension.
   A zero byte sends the object to its ready branch.
   Only an object that is not a value compares the byte with `@AIHC_NEEDS_EVAL_FOLLOW`.

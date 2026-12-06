@@ -1601,7 +1601,13 @@ copiedContinuations env byName grouped group
     -- A function that another group absorbs has no symbol of its own, so
     -- a copy cannot call it.
     copyable name =
-      Set.member name (envContinuationFunctions env)
+      ( Set.member name (envContinuationFunctions env)
+          || not
+            ( Set.member name (envExportedFunctions env)
+                || Map.member name (envFrameEntries env)
+                || Map.member name (envThunkEntries env)
+            )
+      )
         && Set.notMember name (envForwardingFunctions env)
         && all (\callee -> Set.notMember callee grouped || callee `elem` group) (callees name)
     callees name = maybe [] (tailCallees . grinFunctionBody) (Map.lookup name byName)
@@ -1845,9 +1851,9 @@ lowerInfo info = do
                 DataInt I16 (toInteger (length fields)),
                 byte (infoRemainingArity info),
                 byte (continuationFrameKindCode (infoFrameKind info)),
-                byte (infoObjectKind info),
                 DataInt I8 (objectKindNeedsEval (infoObjectKind info)),
-                DataInt I16 (toInteger (infoConstructorIndex info))
+                byte (infoObjectKind info),
+                DataInt I16 (infoConstructorIndexField (infoObjectKind info) (infoConstructorIndex info))
               ]
                 <> [maybe DataNull (`DataSymbol` 0) (infoNext info) | hasNext]
                 <> [DataSymbol symbol 0 | Just symbol <- [costCentre]]
@@ -2464,8 +2470,14 @@ compileIfWhnfWith ctx env value ready slow = do
   current <- fresh "current"
   terminate (Jump (Target checkLabel [object]))
   beginBlock checkLabel [(current, Ptr)]
-  (headerWord, header) <- loadObjectHeaderDependent HeapRegion (OperandVar current)
-  needsEval <- loadInfoByte "needs_eval" (typedOperand header) infoNeedsEvalByte
+  -- The check reads the needs_eval byte through the header word without a
+  -- mask. Only a thunk header carries the two low bits, and then the load
+  -- reads a later byte of the thunk table, which is not zero. See
+  -- 'infoConstructorIndexField'. Thus a header that passes the check has
+  -- no bits, and the slow branch removes the bits itself.
+  headerWord <- loadSlotDependent HeapRegion "header_word" I64 (OperandVar current) 0
+  rawHeader <- emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
+  needsEval <- loadInfoByte "needs_eval" (typedOperand rawHeader) infoNeedsEvalByte
   notValue <- emitValue "not_value" I1 (Compare Ne I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
   -- Only a variable can take the target. Another value keeps the slow
   -- branch for an indirection.
@@ -2474,7 +2486,7 @@ compileIfWhnfWith ctx env value ready slow = do
         _ -> Nothing
       env' = maybe env (\var -> Map.insert var (Typed (OperandVar current) Ptr) env) follows
   case follows of
-    Nothing -> terminate (Branch (typedOperand notValue) (Target slowLabel []) (Target readyLabel []))
+    Nothing -> terminate (Branch (typedOperand notValue) (Target slowLabel [typedOperand headerWord]) (Target readyLabel []))
     Just _ -> do
       notValueLabel <- freshLabel "eval_not_value"
       followLabel <- freshLabel "eval_follow"
@@ -2482,12 +2494,20 @@ compileIfWhnfWith ctx env value ready slow = do
       thunkLabel <- freshLabel "eval_thunk"
       ownerLabel <- freshLabel "eval_owner"
       beginColdBlock notValueLabel []
-      isIndirection <- emitValue "indirection" I1 (Compare Eq I64 (typedOperand needsEval) (OperandLiteral (LitInt needsEvalFollow)))
+      -- The cold blocks load the header again. A value of the check that
+      -- a cold block reads stays live through the hot code after the
+      -- check, and on a wide function that pushes other values to the
+      -- stack. Another capability can only claim or update the thunk
+      -- between the two loads, so the second load is also a correct state.
+      (coldHeaderWord, coldHeader) <- loadObjectHeaderDependent HeapRegion (OperandVar current)
+      coldNeedsEval <- loadInfoByte "needs_eval" (typedOperand coldHeader) infoNeedsEvalByte
+      isIndirection <- emitValue "indirection" I1 (Compare Eq I64 (typedOperand coldNeedsEval) (OperandLiteral (LitInt needsEvalFollow)))
       terminate (Branch (typedOperand isIndirection) (Target followLabel []) (Target thunkLabel []))
       beginColdBlock thunkLabel []
-      tag <- emitValue "tag" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt 3)))
+      tag <- emitValue "tag" I64 (Binary And I64 (typedOperand coldHeaderWord) (OperandLiteral (LitInt 3)))
       claimed <- emitValue "claimed" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt 1)))
-      terminate (Branch (typedOperand claimed) (Target ownerLabel []) (Target slowLabel []))
+      let slowTarget = Target slowLabel [typedOperand coldHeaderWord]
+      terminate (Branch (typedOperand claimed) (Target ownerLabel []) slowTarget)
       beginColdBlock ownerLabel []
       -- Another capability updates a thunk with release stores of field
       -- zero and then the header. The address of field zero does not depend
@@ -2502,14 +2522,16 @@ compileIfWhnfWith ctx env value ready slow = do
       isThread <- emitValue "thread" I1 (Compare Eq I64 (typedOperand wordKind) (OperandLiteral (LitInt runtimeObjectThread)))
       isQueue <- emitValue "queue" I1 (Compare Eq I64 (typedOperand wordKind) (OperandLiteral (LitInt runtimeObjectBlackholeQueue)))
       owned <- emitValue "owned" I1 (Binary Or I1 (typedOperand isThread) (typedOperand isQueue))
-      terminate (Branch (typedOperand owned) (Target slowLabel []) (Target checkLabel [typedOperand word]))
+      terminate (Branch (typedOperand owned) slowTarget (Target checkLabel [typedOperand word]))
       beginColdBlock followLabel []
       next <- loadSlotDependent HeapRegion "next" Ptr (OperandVar current) 8
       terminate (Jump (Target checkLabel [typedOperand next]))
   beginBlock readyLabel []
   branchWith (compileExpr ctx env' ready)
-  beginBlock slowLabel []
-  branchWith (slow env' (headerWord, header))
+  slowHeaderWord <- fresh "header_word"
+  beginBlock slowLabel [(slowHeaderWord, I64)]
+  slowHeader <- headerTable (Typed (OperandVar slowHeaderWord) I64)
+  branchWith (slow env' slowHeader)
 
 -- | A WHNF test whose slow branch pushes the frame of a continuation and
 -- evaluates the value. The test and the ready branch stay in the function,
@@ -2882,9 +2904,9 @@ replayInfo shape = do
                   DataInt I16 (toInteger (replayArgumentSlot - 1 + length shape)),
                   byte (1 :: Int),
                   byte (0 :: Int),
-                  byte runtimeObjectClosure,
                   DataInt I8 (objectKindNeedsEval runtimeObjectClosure),
-                  DataInt I16 0
+                  byte runtimeObjectClosure,
+                  DataInt I16 (infoConstructorIndexField runtimeObjectClosure 0)
                 ]
             }
       )
@@ -3173,6 +3195,14 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
       terminate (Jump (Target reserved (map typedOperand relocated <> heapArguments collected)))
       beginBlock reserved ([(parameter, Ptr) | (_, parameter) <- parameters] <> [(heap, Ptr)])
       setContext context {contextHeap = OperandVar heap}
+      -- A store safepoint before the reservation must take the new names
+      -- of its roots. A collection on the cold path above moves the roots,
+      -- so the old names can point to objects that moved. The old names
+      -- also stay live to each escape collection of the store, and with
+      -- the new names they would double the values that are live there.
+      let renamed = Map.fromList (zip rootOperands [OperandVar parameter | (_, parameter) <- parameters])
+          rename safepoint = safepoint {safepointRoots = map (\root -> Map.findWithDefault root root renamed) (safepointRoots safepoint)}
+      modify' (\state -> state {stateSafepoint = rename <$> stateSafepoint state})
       pure (Map.fromList [(var, Typed (OperandVar parameter) Ptr) | (var, parameter) <- parameters] `Map.union` env)
 
 -- | Bind the result variables of a direct expression, converting each value
@@ -5936,8 +5966,8 @@ infoFieldCountOffset, infoRemainingArityByte, infoFrameKindByte, infoObjectKindB
 infoFieldCountOffset = 0
 infoRemainingArityByte = 2
 infoFrameKindByte = 3
-infoObjectKindByte = 4
-infoNeedsEvalByte = 5
+infoNeedsEvalByte = 4
+infoObjectKindByte = 5
 infoConstructorIndexOffset = 6
 
 -- | The largest field count that an info table holds.
@@ -5956,6 +5986,21 @@ objectKindNeedsEval kind
   | toInteger kind == runtimeObjectIndirection = needsEvalFollow
   | toInteger kind `elem` [toInteger runtimeObjectThunk, runtimeObjectBlackhole] = needsEvalEnter
   | otherwise = 0
+
+-- | The constructor_index field of an info table. A table that is not a
+-- value has 'infoNotValueIndex' there. A thunk header can carry the two low
+-- bits, and the inline evaluation check reads the needs_eval byte through
+-- the header without a mask. With bit zero, the check reads the object
+-- kind, and with bit one, it reads a byte of this field. Each of these
+-- bytes is not zero in a table that is not a value, so the check goes to
+-- the slow branch. Only a thunk header carries the bits.
+infoConstructorIndexField :: Int -> Int -> Integer
+infoConstructorIndexField kind index
+  | objectKindNeedsEval kind /= 0 = infoNotValueIndex
+  | otherwise = toInteger index
+
+infoNotValueIndex :: Integer
+infoNotValueIndex = 65535
 
 needsEvalEnter, needsEvalFollow :: Integer
 needsEvalEnter = 1

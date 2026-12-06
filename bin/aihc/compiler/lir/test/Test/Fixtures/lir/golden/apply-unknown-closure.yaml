@@ -9,7 +9,7 @@ expected: |
     %header_word_6 = load i64 [%f_3] align 8
     %info_word_7 = and i64 %header_word_6, -4
     %header_8 = ptr.from_int %info_word_7
-    %kind_9 = load.invariant i8 [%header_8 + 36] align 1
+    %kind_9 = load.invariant i8 [%header_8 + 37] align 1
     %closure_13 = eq i8 %kind_9, 1
     br %closure_13, entry$next0, apply_helper_17
 

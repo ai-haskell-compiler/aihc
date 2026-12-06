@@ -3,9 +3,7 @@
 _nested:
 	mov x11, #0
 	mov x10, #0
-.Llir_0_1:
-	cmp x11, x19
-	b.ge .Llir_0_4
+	b .Llir_0_1
 .Llir_0_2:
 	add x12, x10, x20
 .Llir_0_3:
@@ -24,7 +22,9 @@ _nested:
 	mul x12, x12, x9
 	add x11, x11, #1
 	mov x10, x12
-	b .Llir_0_1
+.Llir_0_1:
+	cmp x11, x19
+	b.lt .Llir_0_2
 .Llir_0_4:
 	mov x0, x10
 	ret

@@ -56,9 +56,9 @@ _Static_assert(offsetof(AihcInfo, remaining_arity) == 34,
                "info-table remaining-arity ABI");
 _Static_assert(offsetof(AihcInfo, frame_kind) == 35,
                "info-table frame-kind ABI");
-_Static_assert(offsetof(AihcInfo, object_kind) == 36,
+_Static_assert(offsetof(AihcInfo, object_kind) == 37,
                "info-table object-kind ABI");
-_Static_assert(offsetof(AihcInfo, needs_eval) == 37,
+_Static_assert(offsetof(AihcInfo, needs_eval) == 36,
                "info-table needs-eval ABI");
 _Static_assert(offsetof(AihcInfo, constructor_index) == 38,
                "info-table constructor-index ABI");
@@ -92,9 +92,9 @@ _Static_assert(offsetof(AihcInfo, remaining_arity) == 18,
                "info-table remaining-arity ABI");
 _Static_assert(offsetof(AihcInfo, frame_kind) == 19,
                "info-table frame-kind ABI");
-_Static_assert(offsetof(AihcInfo, object_kind) == 20,
+_Static_assert(offsetof(AihcInfo, object_kind) == 21,
                "info-table object-kind ABI");
-_Static_assert(offsetof(AihcInfo, needs_eval) == 21,
+_Static_assert(offsetof(AihcInfo, needs_eval) == 20,
                "info-table needs-eval ABI");
 _Static_assert(offsetof(AihcInfo, constructor_index) == 22,
                "info-table constructor-index ABI");
