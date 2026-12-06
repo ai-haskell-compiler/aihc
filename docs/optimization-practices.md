@@ -49,6 +49,7 @@ wall time then has large noise.
 | Instructions | `/usr/bin/time -l` | Low, below 1% | The main result of each change |
 | Allocated bytes | `AIHC_RTS_STATS=<file>` (JSON) | Nearly zero | Allocation work, and the GC cost that follows from it |
 | GC time and GC count | The same RTS statistics file | Medium | The GC part of the time |
+| GC work of each collection kind | The same RTS statistics file: `gc_copied_gen1_bytes`, `gc_copied_gen2_bytes`, `gc_minor_time_ns`, `gc_gen1_time_ns`, `gc_full_time_ns`, `gc_marked_bytes`, `gc_swept_free_bytes` | Low for bytes, medium for time | The cause of a high GC part: the copy into gen1, the copy into gen2, or the gen2 cycles |
 | Wall time at -N12 | `/usr/bin/time` | High under load | A final check on an idle machine |
 | Executable size | `ls -l` | Zero | Code size changes from an optimization |
 

@@ -401,6 +401,15 @@ struct AihcCapability {
   uint64_t idle;
   /* The threads that this capability pushed to an idle capability. */
   uint64_t push_count;
+  /* The work of the collections of this capability, for AIHC_RTS_STATS.
+     Only the thread of the capability changes these counts, so they need
+     no atomic operations. The report adds the counts of all capabilities.
+     gc_copied_bytes[g] is the bytes that the collector copied into
+     generation g, one or two. A promotion adds its copies to the gen2
+     count. gc_kind_time_ns[g] is the time of the collections whose oldest
+     copied generation is g. */
+  uint64_t gc_copied_bytes[3];
+  uint64_t gc_kind_time_ns[3];
   /* The inbox: the threads that other capabilities push or wake into this
      capability. inbox_lock guards the inbox, and the worker moves it into
      the run queue at each schedule. Without workers, the lock is NULL and
@@ -619,6 +628,11 @@ struct AihcMachine {
   uint64_t gc_reason_counts[AIHC_GC_REASON_COUNT];
   /* The collections that copy gen1 only because gen2 is above its limit. */
   uint64_t gc_gen2_limit_count;
+  /* The gen2 bytes that each finished cycle marked, and the gen2 slot
+     bytes that the sweep freed, as sums over the program. The end of a
+     cycle and the gen2 lock guard them. */
+  uint64_t gc_marked_bytes;
+  uint64_t gc_swept_free_bytes;
 };
 
 /* Compiled code calls the write barrier before a pointer store outside the
