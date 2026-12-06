@@ -122,10 +122,11 @@ sizeWith model = go
   where
     continuation leaves rest size =
       case model of
-        CopiedContinuations -> leaves * size
+        CopiedContinuations -> saturatingProduct leaves size
         SharedContinuations -> continuationSize leaves rest size
     leavesOf = leavesWith model
-    go env known expr =
+    go env known expr = min sizeCap (node env known expr)
+    node env known expr =
       case expr of
         ExVar {} -> 1
         ExLit {} -> 1
@@ -201,13 +202,14 @@ inlineTailLeavesWith = leavesWith SharedContinuations
 leavesWith :: Model -> TypeEnv -> Map Name Known -> Expr -> Int
 leavesWith model = go
   where
-    go env known expr =
+    go env known expr = min sizeCap (node env known expr)
+    node env known expr =
       case expr of
         ExCase scrutinee binder alternatives
           | Just (alternative, known') <- selected known scrutinee binder alternatives -> altLeaves env known' alternative
           | otherwise -> max 1 (sum [altLeaves env known alternative | alternative <- NE.toList alternatives])
         ExLet bind body
-          | isStrictBinder env (bindBinder bind) -> copies (go env known (bindRhs bind)) [body] * go env known body
+          | isStrictBinder env (bindBinder bind) -> saturatingProduct (copies (go env known (bindRhs bind)) [body]) (go env known body)
           | otherwise -> go env known body
         ExRec _ body -> go env known body
         ExCast body _ -> go env known body
@@ -270,8 +272,24 @@ continuationCopies leaves continuation
 continuationSize :: Int -> [Expr] -> Int -> Int
 continuationSize leaves continuation size =
   case sharedJoinCall leaves continuation of
-    Just call -> size + leaves * call
-    Nothing -> leaves * size
+    Just call -> min sizeCap (size + saturatingProduct leaves call)
+    Nothing -> saturatingProduct leaves size
+
+-- | The largest size and the largest number of tail leaves that the
+-- measures give. A size is a product of the leaves of nested cases, so
+-- it grows exponentially with the depth of the nesting. Without a cap,
+-- the product passes the range of 'Int' and wraps to a small or negative
+-- number. A pass then takes a huge copy as a cheap one.
+sizeCap :: Int
+sizeCap = 2 ^ (40 :: Int)
+
+-- | The product of two measures, at most 'sizeCap'. Each measure is at
+-- most 'sizeCap', so the test before the product prevents the overflow.
+saturatingProduct :: Int -> Int -> Int
+saturatingProduct left right
+  | left <= 0 || right <= 0 = left * right
+  | left > sizeCap `quot` right = sizeCap
+  | otherwise = min sizeCap (left * right)
 
 -- | The number of nodes of a continuation and the number of local
 -- values it captures: the local variables that it uses and does not
