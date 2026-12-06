@@ -10,7 +10,7 @@
 
    Two kinds of sample read the stack of the running thread:
 
-   - A time sample. The SIGPROF timer of aihc_profile.c interrupts each
+   - A time sample. A SIGPROF timer interrupts each
      thread of the program at an interval of its CPU time.
    - An allocation sample. A refill of the nursery takes one when the
      capability allocated the sample interval since its last sample. The
@@ -29,8 +29,9 @@
    report in the format of a GHC .prof file and the time samples as folded
    stacks. */
 
-/* sigaction needs a POSIX feature level under -std=c11 on glibc. See
-   aihc_profile.c. */
+/* sigaction and setitimer need a POSIX feature level under -std=c11 on
+   glibc, and SA_RESTART needs the native set as well. See
+   aihc_host_posix.c. */
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
 #define _POSIX_C_SOURCE 200809L
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
@@ -49,8 +50,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 
-/* The update frame that aihc_lir_eval pushes. See aihc_profile.c. */
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <time.h>
+#endif
+
+/* The update frame that aihc_lir_eval pushes. It is the only frame that the
+   runtime units push, so it is not in the info tables of the program. */
 extern const AihcInfo aihc_lir_cps_update_info;
 
 /* The frames that a sample reads. A deeper stack loses its bottom frames,
@@ -65,6 +73,7 @@ extern const AihcInfo aihc_lir_cps_update_info;
    two. */
 #define AIHC_COST_TABLE_SLOTS ((uint32_t)1 << 21)
 #define AIHC_COST_DEFAULT_ALLOCATION_BYTES ((uint64_t)256 << 10)
+#define AIHC_COST_DEFAULT_INTERVAL_US 1000
 /* The readable segments of the image that the profiler examines. */
 #define AIHC_COST_MAX_RANGES 32
 
@@ -344,6 +353,158 @@ static void aihc_cost_allocation(AihcCapability *capability) {
   aihc_cost_sample(tree, capability, 0, bytes);
 }
 
+/* The timer that sends SIGPROF to each thread of the program that used an
+   interval of CPU time. */
+
+#ifdef __APPLE__
+/* macOS examines the ITIMER_PROF timer of a thread only when the thread
+   goes into the kernel. Compiled code that only calculates seldom goes into
+   the kernel, but a collection does at each page fault. Thus the kernel
+   kept an expired timer until the next collection. The samples in
+   collections were more than twenty times the collection time.
+
+   Thus a sampler thread sends the signals. At each interval of wall-clock
+   time, it reads the CPU time of each thread of the program. It sends
+   SIGPROF to each thread that used an interval of CPU time since its last
+   signal. The kernel interrupts a running thread at once for a signal from
+   another thread. A thread gets a maximum of one signal at each wake of the
+   sampler. */
+
+typedef struct {
+  pthread_t thread;
+  thread_act_t port;
+  /* The CPU time of the thread at the last wake, in microseconds. */
+  uint64_t used_us;
+  /* The CPU time since the last signal, in microseconds. */
+  uint64_t credit_us;
+} AihcCostThread;
+
+static pthread_mutex_t aihc_cost_timer_threads_lock = PTHREAD_MUTEX_INITIALIZER;
+static AihcCostThread *aihc_cost_timer_threads;
+static size_t aihc_cost_timer_thread_count;
+static size_t aihc_cost_timer_thread_capacity;
+static int aihc_cost_timer_active;
+static int aihc_cost_timer_stopping;
+static uint64_t aihc_cost_timer_interval_us;
+static pthread_t aihc_cost_timer_sampler;
+
+/* The user and system CPU time of a thread, in microseconds. */
+static int aihc_cost_timer_thread_time(thread_act_t port, uint64_t *used_us) {
+  thread_basic_info_data_t info;
+  mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+  if (thread_info(port, THREAD_BASIC_INFO, (thread_info_t)&info, &count) !=
+      KERN_SUCCESS) {
+    return 0;
+  }
+  *used_us =
+      ((uint64_t)info.user_time.seconds + (uint64_t)info.system_time.seconds) *
+          UINT64_C(1000000) +
+      (uint64_t)info.user_time.microseconds +
+      (uint64_t)info.system_time.microseconds;
+  return 1;
+}
+
+/* Add the calling thread to the threads that the sampler interrupts. */
+static void aihc_cost_timer_add_thread(void) {
+  if (!aihc_cost_timer_active) {
+    return;
+  }
+  thread_act_t port = pthread_mach_thread_np(pthread_self());
+  uint64_t used_us = 0;
+  (void)aihc_cost_timer_thread_time(port, &used_us);
+  pthread_mutex_lock(&aihc_cost_timer_threads_lock);
+  if (aihc_cost_timer_thread_count == aihc_cost_timer_thread_capacity) {
+    size_t capacity = aihc_cost_timer_thread_capacity == 0
+                          ? 8
+                          : 2 * aihc_cost_timer_thread_capacity;
+    AihcCostThread *threads =
+        realloc(aihc_cost_timer_threads, capacity * sizeof(AihcCostThread));
+    if (threads == NULL) {
+      aihc_fail("out of memory");
+    }
+    aihc_cost_timer_threads = threads;
+    aihc_cost_timer_thread_capacity = capacity;
+  }
+  aihc_cost_timer_threads[aihc_cost_timer_thread_count++] =
+      (AihcCostThread){pthread_self(), port, used_us, 0};
+  pthread_mutex_unlock(&aihc_cost_timer_threads_lock);
+}
+
+static void *aihc_cost_timer_sampler_main(void *argument) {
+  (void)argument;
+  uint64_t interval = aihc_cost_timer_interval_us;
+  struct timespec pause = {.tv_sec = (time_t)(interval / 1000000),
+                           .tv_nsec = (long)(interval % 1000000) * 1000};
+  while (!__atomic_load_n(&aihc_cost_timer_stopping, __ATOMIC_ACQUIRE)) {
+    nanosleep(&pause, NULL);
+    pthread_mutex_lock(&aihc_cost_timer_threads_lock);
+    for (size_t index = 0; index < aihc_cost_timer_thread_count; ++index) {
+      AihcCostThread *each = &aihc_cost_timer_threads[index];
+      uint64_t used_us;
+      if (!aihc_cost_timer_thread_time(each->port, &used_us)) {
+        continue;
+      }
+      each->credit_us += used_us - each->used_us;
+      each->used_us = used_us;
+      if (each->credit_us >= interval) {
+        each->credit_us %= interval;
+        pthread_kill(each->thread, SIGPROF);
+      }
+    }
+    pthread_mutex_unlock(&aihc_cost_timer_threads_lock);
+  }
+  return NULL;
+}
+
+static void aihc_cost_timer_start(long interval) {
+  aihc_cost_timer_interval_us = (uint64_t)interval;
+  aihc_cost_timer_active = 1;
+  aihc_cost_timer_add_thread();
+  if (pthread_create(&aihc_cost_timer_sampler, NULL,
+                     aihc_cost_timer_sampler_main, NULL) != 0) {
+    aihc_fail("cannot start the cost-centre profile timer");
+  }
+}
+
+static void aihc_cost_timer_stop(void) {
+  __atomic_store_n(&aihc_cost_timer_stopping, 1, __ATOMIC_RELEASE);
+  pthread_join(aihc_cost_timer_sampler, NULL);
+}
+#else
+/* Elsewhere, the kernel examines the ITIMER_PROF timer at each clock tick,
+   and sends SIGPROF to a thread that runs. */
+
+static void aihc_cost_timer_add_thread(void) {}
+
+static void aihc_cost_timer_start(long interval) {
+  struct timeval period = {.tv_sec = (time_t)(interval / 1000000),
+                           .tv_usec = (suseconds_t)(interval % 1000000)};
+  struct itimerval timer = {.it_interval = period, .it_value = period};
+  if (setitimer(ITIMER_PROF, &timer, NULL) != 0) {
+    aihc_fail("cannot start the cost-centre profile timer");
+  }
+}
+
+static void aihc_cost_timer_stop(void) {
+  struct itimerval stop = {{0, 0}, {0, 0}};
+  setitimer(ITIMER_PROF, &stop, NULL);
+}
+#endif
+
+/* The sample interval of AIHC_PROFILE_INTERVAL_US, or the default. */
+static long aihc_cost_interval(void) {
+  long interval = AIHC_COST_DEFAULT_INTERVAL_US;
+  const char *requested = getenv("AIHC_PROFILE_INTERVAL_US");
+  if (requested != NULL && *requested != 0) {
+    char *end = NULL;
+    interval = strtol(requested, &end, 10);
+    if (*end != 0 || interval <= 0) {
+      aihc_fail("AIHC_PROFILE_INTERVAL_US is not a positive number");
+    }
+  }
+  return interval;
+}
+
 static void *aihc_cost_map(size_t bytes) {
   void *memory =
       mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -378,6 +539,7 @@ void aihc_cost_profile_thread(AihcCapability *capability) {
   pthread_mutex_unlock(&aihc_cost_trees_lock);
   /* The signal handler reads the tree only after this store. */
   __atomic_store_n(&aihc_cost_tree, tree, __ATOMIC_RELEASE);
+  aihc_cost_timer_add_thread();
 }
 
 /* The report. */
@@ -781,7 +943,7 @@ static void aihc_cost_paths(char *report, char *folded, size_t size) {
 }
 
 static void aihc_cost_finish(void) {
-  aihc_profile_timer_stop();
+  aihc_cost_timer_stop();
   __atomic_store_n(&aihc_cost_running, 0, __ATOMIC_RELEASE);
   signal(SIGPROF, SIG_IGN);
   /* A sample that started before the stores ends soon. */
@@ -821,7 +983,7 @@ void aihc_cost_profile_start(AihcCapability *capability) {
   aihc_cost_range_count = aihc_host_image_ranges(
       aihc_cost_range_starts, aihc_cost_range_ends, AIHC_COST_MAX_RANGES);
   aihc_cost_machine = capability->machine;
-  aihc_cost_interval_us = aihc_profile_interval_us();
+  aihc_cost_interval_us = aihc_cost_interval();
   aihc_cost_allocation_bytes = AIHC_COST_DEFAULT_ALLOCATION_BYTES;
   const char *requested = getenv("AIHC_PROFILE_ALLOCATION_BYTES");
   if (requested != NULL && *requested != 0) {
@@ -834,7 +996,7 @@ void aihc_cost_profile_start(AihcCapability *capability) {
   }
   __atomic_store_n(&aihc_cost_running, 1, __ATOMIC_RELEASE);
   aihc_cost_profile_thread(capability);
-  aihc_time_profile_finish = aihc_cost_finish;
+  aihc_cost_profile_finish = aihc_cost_finish;
   aihc_cost_profile_allocation = aihc_cost_allocation;
   struct sigaction action;
   memset(&action, 0, sizeof(action));
@@ -844,5 +1006,5 @@ void aihc_cost_profile_start(AihcCapability *capability) {
   if (sigaction(SIGPROF, &action, NULL) != 0) {
     aihc_fail("cannot install the cost-centre profile signal handler");
   }
-  aihc_profile_timer_start(aihc_cost_interval_us);
+  aihc_cost_timer_start(aihc_cost_interval_us);
 }

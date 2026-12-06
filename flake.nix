@@ -40,7 +40,7 @@
     in
       pkgs.lib.optionalAttrs (release != null) {aihc-release = release;};
     mkDevShells = import ./scripts/nix/dev-shells.nix {
-      inherit mkWasiSysroot mkEditorGrammars;
+      inherit mkWasiSysroot mkEditorGrammars mkAihcRelease;
       inherit (haskell) mkHsPkgs;
     };
   in {

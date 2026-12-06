@@ -4420,7 +4420,8 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
                                 int promote_all, int local, uint64_t root_count,
                                 AihcSlot *roots, const AihcSrt *srt);
 
-/* The time profiler gives a sample in a collection its own frame. */
+/* The cost-centre profiler gives a sample in a collection its own cost
+   centre. */
 static void aihc_collect(AihcCapability *capability, AihcGcReason reason,
                          unsigned collected, int start_cycle, int promote_all,
                          int local, uint64_t root_count, AihcSlot *roots,

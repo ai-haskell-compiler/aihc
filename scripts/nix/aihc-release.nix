@@ -7,19 +7,18 @@
 # from the SHA256SUMS file of the release. Convert each one with
 # `nix hash convert --hash-algo sha256 --to sri HASH`.
 #
-# Releases after 0.3.3 have the file aihc-VERSION-TARGET.gz, which is the
-# executable compressed with gzip, and not a tar archive. When you change
-# to such a release, change `src` and `installPhase` to agree.
+# The file aihc-VERSION-TARGET.gz of a release is the executable, compressed
+# with gzip. It is not a tar archive.
 pkgs: let
-  version = "0.3.3";
+  version = "0.3.4";
   assets = {
     aarch64-darwin = {
       target = "apple-arm64";
-      hash = "sha256-42uwwJgBDBNqh07tV3mOOKLJfhOGLNiOghtzYrjgKNw=";
+      hash = "sha256-UHf+h/JC/GrEsM+e+48I/XjbNpCwOu6meW3kRiRwDKo=";
     };
     x86_64-linux = {
       target = "linux-amd64";
-      hash = "sha256-hc8/+/YUQn+a9r4QGO1PZVmZF6yb30YLkodiOuHZD7w=";
+      hash = "sha256-lprZZK9rm03XSdEkQOUDbRsbN96JzEBjKw13WHmtkG8=";
     };
   };
   asset = assets.${pkgs.stdenv.hostPlatform.system} or null;
@@ -32,18 +31,20 @@ in
       pname = "aihc-release";
       inherit version;
       src = pkgs.fetchurl {
-        url = "https://github.com/ai-haskell-compiler/aihc/releases/download/v${version}/${name}.tar.gz";
+        url = "https://github.com/ai-haskell-compiler/aihc/releases/download/v${version}/${name}.gz";
         inherit (asset) hash;
       };
       # The Linux executable is static, and the macOS executable links only
       # system libraries. Thus the executable needs no change.
+      dontUnpack = true;
       dontConfigure = true;
       dontBuild = true;
       dontFixup = true;
       installPhase = ''
         runHook preInstall
-        install -Dm755 aihc "$out/bin/aihc"
-        install -Dm644 LICENSE "$out/share/doc/aihc/LICENSE"
+        mkdir -p "$out/bin"
+        gzip -dc "$src" > "$out/bin/aihc"
+        chmod 755 "$out/bin/aihc"
         runHook postInstall
       '';
       doInstallCheck = true;

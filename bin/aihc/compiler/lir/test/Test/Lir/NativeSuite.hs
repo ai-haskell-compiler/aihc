@@ -435,7 +435,7 @@ compileProgramUnitsWith backend settings profile program = do
   assertEqual "direct GRIN lint" [] (lintProgram linkedProgram)
   gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
   moduleLir <- either (assertFailure . show) pure (lowerModule (backendLowerTarget backend) settings gc)
-  entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False profile [])
+  entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) profile [])
   assertEqual "module Lir lint" [] (map renderLintError (lintModule moduleLir))
   assertEqual "entry Lir lint" [] (map renderLintError (lintModule entryLir))
   moduleUnit <-

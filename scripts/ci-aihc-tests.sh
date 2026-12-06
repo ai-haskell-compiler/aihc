@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
-# Build aihc with Cabal and run the checks that need the compiler that GHC
-# builds: the aihc and aihc-play test suites, the install of the other core
-# libraries, and the manual.
+# Build aihc with the released aihc and run the checks that need the
+# compiler that the release builds: the aihc and aihc-play test suites, the
+# install of the other core libraries, and the manual. GHC and Cabal are not
+# used.
 #
 # CI runs this script in the `ci` dev shell:
 #
-#   nix develop .#ci --command scripts/ci-cabal-tests.sh build [BUNDLE]
-#   nix develop .#ci --command scripts/ci-cabal-tests.sh shard NAME BUNDLE
-#   nix develop .#ci --command scripts/ci-cabal-tests.sh all
+#   nix develop .#ci --command scripts/ci-aihc-tests.sh build [BUNDLE]
+#   nix develop .#ci --command scripts/ci-aihc-tests.sh shard NAME BUNDLE
+#   nix develop .#ci --command scripts/ci-aihc-tests.sh all
 #
-# `build` builds aihc and aihc-play. With BUNDLE, it also copies the
-# executables that the shards use to the directory BUNDLE.
+# `build` builds aihc, aihc-dev, and the test suites of aihc and aihc-play.
+# With BUNDLE, it also copies the executables that the shards use to the
+# directory BUNDLE.
 # `shard` runs one part of the checks with the executables in BUNDLE.
 # The shards are the names in the list `shards` below.
 # `all` builds and then runs all shards, one after the other.
 #
-# AIHC_CI_CACHE is the directory of the Cabal store and the build directory.
-# Keep this directory between runs. Then Cabal and GHC compile only the
-# modules that a change affects.
+# AIHC_CI_CACHE is the directory of the aihc store, the build root, and the
+# aihc cache of Hackage releases. Keep this directory between runs. Then the
+# released aihc compiles only the modules that a change affects.
 set -euo pipefail
 
 shards=(cli-build cli-engine cli-install compiler grin other)
@@ -65,7 +67,8 @@ step() {
   return "$result"
 }
 
-# The executables that the shards use. A bundle names each one with dashes.
+# The executables that the shards use, as PACKAGE:KIND:NAME. A bundle names
+# each one with dashes.
 executables=(
   "aihc:exe:aihc"
   "aihc:exe:aihc-dev"
@@ -78,23 +81,66 @@ bundle_name() {
   echo "${1//:/-}"
 }
 
+# The build root of all aihc commands. aihc reuses the local packages
+# between the commands, because the locks of aihc and aihc-play have the
+# same versions. Keep the two locks the same: with other versions, each
+# command compiles the local packages again over the output of the other.
+build_root() {
+  echo "$cache/build"
+}
+
+# The file that the released aihc writes for a component. Each build root
+# has one directory for the target triple, for example amd64-linux-gnu.
+component_path() {
+  local package kind name root pattern
+  IFS=: read -r package kind name <<<"$1"
+  case "$kind" in
+  exe)
+    root="$(build_root)"
+    pattern="*/bin/$name"
+    ;;
+  test)
+    root="$(build_root)"
+    pattern="*/test-bin/$package/$name"
+    ;;
+  esac
+  find "$root" -mindepth 3 -maxdepth 4 -type f -path "$pattern" -print -quit
+}
+
+# `aihc test` builds each test suite of a package and then runs it. With
+# --list-tests, each suite writes only the names of its tests and runs none.
+# The names go to a file, because the list is long.
+build_test_suites() {
+  local package="$1"
+  shift
+  aihc test "$package" "$@" --build-root "$(build_root)" \
+    --test-option=--list-tests >"$work/$package-tests.txt"
+  wc -l "$work/$package-tests.txt"
+}
+
 build() {
   local bundle="${1:-}"
   mkdir -p "$cache"
   cache="$(cd "$cache" && pwd)"
-  export CABAL_DIR="$cache/cabal"
-  # Use the same flags for each Cabal command. A different flag configures
-  # the packages again.
-  local cabal_flags=(--builddir "$cache/dist-newstyle" --ghc-options=-Werror)
-  summary_header "Cabal build"
-  step "Update the package index" cabal update
-  # `tests: True` in cabal.project adds the test suites to the targets.
-  step "Build aihc and aihc-play" cabal build -v1 "${cabal_flags[@]}" aihc aihc-play
+  # The aihc cache keeps the Hackage releases of the lock.
+  export XDG_CACHE_HOME="$cache/xdg"
+  # Use the same options for each aihc command. Then the commands share the
+  # store and the build root.
+  # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
+  # compiler that this build makes, and at -O0 that compiler is 10 to 20
+  # times slower than at -O1.
+  local aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
+  summary_header "aihc build"
+  step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}" --build-root "$(build_root)"
+  local package
+  for package in aihc aihc-play; do
+    step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
+  done
   if [ -n "$bundle" ]; then
     mkdir -p "$bundle"
     local component
     for component in "${executables[@]}"; do
-      cp "$(cabal list-bin -v0 "${cabal_flags[@]}" "$component")" "$bundle/$(bundle_name "$component")"
+      cp "$(component_path "$component")" "$bundle/$(bundle_name "$component")"
     done
     du -sh "$bundle"
   fi
@@ -158,9 +204,11 @@ spec_pattern() {
 shard() {
   local name="$1" bundle="$2"
   bundle="$(cd "$bundle" && pwd)"
-  # The executables read the data files of aihc from the source tree.
+  # The executables read the data files of aihc and the core libraries from
+  # the source tree.
   export aihc_datadir="$root/bin/aihc"
-  summary_header "Cabal tests: $name"
+  export AIHC_CORE_LIBS_ROOT="$root"
+  summary_header "aihc tests: $name"
   local pattern status=0
   if pattern="$(spec_pattern "$name")"; then
     step "Run the aihc tests ($name)" run_suite "$bundle" aihc:test:spec bin/aihc --pattern "$pattern" || status=1
