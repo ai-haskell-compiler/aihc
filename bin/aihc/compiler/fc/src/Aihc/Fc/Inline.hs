@@ -613,9 +613,13 @@ inlineRound config st0 = List.foldl' step st0 sccs
     known = knownValues st0
     -- Known values use the round-start bodies, so their versions must match.
     knownVersions = Map.restrictKeys (inVersions st0) (Map.keysSet known)
+    -- The values that each known body names, for the dependencies of a
+    -- visit. The known bodies stay the same through the round.
+    knownNames = Map.map exprValueNames known
     diverging = divergingValues (inEnv st0) (Map.toList (inBodies st0))
-    blocked = loopBreakers config st0
-    reducing = Set.fromList [name | CyclicSCC names <- sccs, name <- names] `Set.difference` blocked
+    recursive = Set.fromList [name | CyclicSCC names <- sccs, name <- names]
+    blocked = loopBreakers config st0 recursive
+    reducing = recursive `Set.difference` blocked
     -- The uses that the copies of the templates add. A template is copied
     -- at every call in the phases its pragma names, so a use inside it is
     -- repeated once per call of the template.
@@ -629,18 +633,20 @@ inlineRound config st0 = List.foldl' step st0 sccs
         ]
     step st scc =
       case scc of
-        AcyclicSCC name -> simplifyValue config known knownVersions diverging blocked reducing inTemplates st name
-        CyclicSCC names -> List.foldl' (simplifyValue config known knownVersions diverging blocked reducing inTemplates) st names
+        AcyclicSCC name -> simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
+        CyclicSCC names -> List.foldl' (simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates) st names
 
 -- | Keep enough calls opaque to break every cycle. Prefer a value that
 -- cannot be copied, then a large body without an INLINE request.
 -- Only small record consumers can leave a recursive group at known
 -- constructor arguments. Larger copies can expose more recursive code
 -- than the term-size limits account for.
-loopBreakers :: InlineConfig -> Inliner -> Set Name
-loopBreakers config st = fixed <> foldMap choose (components remaining)
+--
+-- The given set holds the values of the cycles of the call graph of the
+-- round, so that the graph of all the values is built one time.
+loopBreakers :: InlineConfig -> Inliner -> Set Name -> Set Name
+loopBreakers config st recursive = fixed <> foldMap choose (components remaining)
   where
-    recursive = Set.fromList [name | CyclicSCC names <- components (Map.keysSet (inBodies st)), name <- names]
     fixed = Map.keysSet (Map.filterWithKey opaque (inBodies st)) <> Set.filter (not . smallRecordConsumer) recursive
     smallRecordConsumer name =
       let guidance = inGuidance st Map.! name
@@ -681,8 +687,8 @@ isTemplate st name =
     _ -> False
 
 -- | Simplify one body with the candidates it references.
-simplifyValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Inliner
-simplifyValue config known knownVersions diverging blocked reducing inTemplates st name
+simplifyValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Inliner
+simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
   | name `Set.member` inDead st = st
   | otherwise =
       case Map.lookup name (inBodies st) of
@@ -779,7 +785,7 @@ simplifyValue config known knownVersions diverging blocked reducing inTemplates 
                           close
                             (Set.insert callee visited)
                             ( Set.toList
-                                ( maybe Set.empty exprValueNames (Map.lookup callee known)
+                                ( Map.findWithDefault Set.empty callee knownNames
                                     <> MonoidMap.get callee (inRuleRefs st)
                                 )
                                 <> rest
