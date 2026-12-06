@@ -1112,7 +1112,7 @@ countTopUses expr0 = go mempty expr0
 -- case on such a value selects a field without the case, when the field
 -- is a cheap value or the alternative does not use it.
 knownValues :: Inliner -> Map Name Expr
-knownValues = inKnown
+knownValues = withoutKnownLoops . inKnown
 
 -- | The largest value that diverges and that the inliner still copies.
 divergingCopyLimit :: Int

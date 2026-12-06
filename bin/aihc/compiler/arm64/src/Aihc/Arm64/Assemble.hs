@@ -396,7 +396,12 @@ encodeInstruction instruction =
     ArmBr source -> words32 [0xd61f0000 .|. registerNumber (registerInfo source) `shiftL` 5]
     ArmB target -> branchItem 0x14000000 Arm64Branch26 target
     ArmBl target -> branchItem 0x94000000 Arm64Branch26 (SymbolName target)
-    ArmBCond condition target -> branchItem (0x54000000 .|. conditionCode condition) Arm64Branch19 target
+    -- A conditional branch starts long: the inverse condition skips an
+    -- unconditional branch. The object makes the pair one @b.cond@ when
+    -- the label is within its 1 MiB range.
+    ArmBCond condition target ->
+      words32 [0x54000000 .|. (conditionCode condition `xorWord32` 1) .|. (2 `shiftL` 5)]
+        <> branchItem 0x14000000 Arm64CondBranch26 target
     ArmTbz nonzero source bit target ->
       words32 [(if nonzero then 0x36000000 else 0x37000000) .|. (fromIntegral (bit `div` 32) `shiftL` 31) .|. (fromIntegral (bit `mod` 32) `shiftL` 19) .|. registerNumber (registerInfo source) .|. (2 `shiftL` 5)]
         <> branchItem 0x14000000 Arm64BitBranch26 target
@@ -861,11 +866,14 @@ encodePair load first second address =
       opcode = if registerWidth rt == 32 then base .&. 0x7fffffff else base
    in words32 [opcode .|. fromIntegral ((offset `div` width) .&. 0x7f) `shiftL` 15 .|. registerNumber rt2 `shiftL` 10 .|. registerNumber rn `shiftL` 5 .|. registerNumber rt]
 
+-- | A @cbz@ or a @cbnz@ starts long, as a conditional branch does: the
+-- inverse test skips an unconditional branch.
 compareBranch :: Word32 -> Arm64Register -> Name -> [Item]
 compareBranch base source target =
   let register = registerInfo source
       width = if registerWidth register == 64 then 0x80000000 else 0
-   in branchItem (base .|. width .|. registerNumber register) Arm64Branch19 target
+   in words32 [(base `xorWord32` 0x01000000) .|. width .|. registerNumber register .|. (2 `shiftL` 5)]
+        <> branchItem 0x14000000 Arm64CondBranch26 target
 
 branchItem :: Word32 -> FixupKind -> Name -> [Item]
 branchItem = fixupItem

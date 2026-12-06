@@ -1421,8 +1421,10 @@ Benchmark checks must include heap use as well as execution time.
 
 ## Super-specialization
 
-The `-O2` plan runs `PassSuperSpecialise`.
+The `-O1` and `-O2` plans run `PassSuperSpecialise`.
 The other levels do not run it.
+At `-O1`, the pass also sees the values that a module copies from the interfaces of its imports.
+Thus, a call of an imported function with a known function argument can get a local copy.
 
 The pass runs on merged System FC after the first small inliner.
 It runs before demand analysis and worker/wrapper.
@@ -1472,6 +1474,22 @@ An inlining candidate, such as a small parser combinator, can then become too la
 The pass excludes functions that rewrite rules reference.
 It also excludes functions with phase-controlled pragmas and `NOINLINE` pragmas.
 These exclusions preserve the original calls for subsequent phases.
+
+A call in the body of a copy can request a copy of the same function for a different key.
+Polymorphic recursion makes such requests, for example a fold over a finger tree that gives `node f` to its recursive call.
+The pass makes no copy for such a request, and the call keeps the general function.
+Otherwise, each copy requests a copy for a larger argument until a limit stops the chain.
+At `-O1`, the growing inliner expanded the nested functions of such a chain in `Data.Sequence.Internal.Sorting`.
+That module grew from 26,086 to 624,231 nodes in one inliner round.
+
+A local copy stays at its call site.
+In code in continuation-passing style, the argument of a call holds the next call.
+Thus, each call can get a local copy inside the argument of the call around it.
+The pass makes local copies to a nesting depth of four.
+A copy whose static arguments name a copy at that depth keeps the general function.
+The demand pass analyzes a local recursive group again for each fixpoint step of the group around it.
+Thus, its cost grows exponentially with the nesting depth.
+At `-O1`, the derived `Read` instance of a record in `GHC.Stats` gave sixteen nested copies, and the demand pass took more than a minute.
 
 The pass permits sixteen copies per original function across all call sites.
 Its total copy budget is half the input syntax size, between 256 and 100000 nodes.

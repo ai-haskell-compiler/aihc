@@ -49,6 +49,10 @@ data Supply = Supply
     nextUnique :: !Int,
     remainingNodes :: !Int,
     copyCounts :: !(MonoidMap Name (Sum Int)),
+    -- | The functions whose copies the pass walks now. See 'request'.
+    activeCopies :: !(Set Name),
+    -- | The nesting depth of each local copy. See 'localCopyDepthLimit'.
+    copyDepths :: !(Map Name Int),
     currentRegion :: !Region,
     report :: !SuperReport
   }
@@ -63,7 +67,7 @@ superSpecialiseProgram home program =
       protected = foldMap ruleNames declarations
       definitions = Map.fromList [(valName val, Bind (Binder (valName val) (valType val)) (valBody val)) | DeclVal val <- declarations, eligible protected val]
       size = sum [nodes (valBody val) | DeclVal val <- declarations]
-      initial = Supply home supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty (Region Set.empty False Map.empty []) (SuperReport 0 0 0)
+      initial = Supply home supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty (Region Set.empty False Map.empty []) (SuperReport 0 0 0)
       (rewritten, final) = runState (mapM (onDecl definitions) declarations) initial
       copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body InlineDefault) | Bind binder body <- reverse (regionCopies (currentRegion final))]
    in (tidyProgram program {programDecls = rewritten <> copies}, report final)
@@ -205,6 +209,13 @@ specializeCall definitions scope binding arguments =
     original = rebuild (ExVar name) arguments
 
 -- | Reserve the copy before its body. Recursive requests then reuse its name.
+--
+-- A request for a function whose copy the pass walks now, with a different
+-- key, makes no copy. Such a request comes from polymorphic recursion, for
+-- example a fold over a finger tree that gives @node f@ to its recursive
+-- call. Each copy then requests a copy for a larger argument, @node (node
+-- f)@, until a limit stops the chain. The copies only unroll the
+-- recursion, and the growing inliner expands their nested functions.
 request :: Definitions -> Bind -> [Maybe Arg] -> [Arg] -> SpecM Expr
 request definitions binding choices arguments = do
   state <- get
@@ -214,12 +225,17 @@ request definitions binding choices arguments = do
       cost = nodes (bindRhs binding)
       original = rebuild (ExVar name) arguments
       call copy = rebuild (ExVar copy) ([argument | (choice, argument) <- zip choices arguments, isNothing choice] <> drop (length choices) arguments)
+      depth = 1 + maximum (0 : [found | reached <- Set.toList (foldMap (either (const Set.empty) (argumentNames definitions)) arguments), Just found <- [Map.lookup reached (copyDepths state)]])
+      depths copy
+        | regionLocal region = Map.insert copy depth (copyDepths state)
+        | otherwise = copyDepths state
   case Map.lookup key (regionCache region) of
     Just copy -> do
       countCall
       pure (call copy)
     Nothing
-      | MonoidMap.get name (copyCounts state) >= 16 || cost > remainingNodes state -> do
+      | Set.member name (activeCopies state) -> pure original
+      | MonoidMap.get name (copyCounts state) >= 16 || cost > remainingNodes state || (regionLocal region && depth > localCopyDepthLimit) -> do
           modify' (\s -> s {report = (report s) {superLimits = superLimits (report s) + 1}})
           pure original
       | Just ty <- specializeType choices (binderType (bindBinder binding)) -> do
@@ -229,12 +245,51 @@ request definitions binding choices arguments = do
                 | otherwise = derivedTopName (homeModule state) name ("$ss" <> nameText name <> T.pack (show unique))
               body = specializeBody choices (bindRhs binding)
               (freshBody, supply) = freshenExprFrom (unique + 1) body
-          modify' (\s -> s {nextUnique = supply, remainingNodes = remainingNodes s - cost, copyCounts = MonoidMap.adjust (+ 1) name (copyCounts s), currentRegion = region {regionCache = Map.insert key copy (regionCache region)}, report = (report s) {superCopies = superCopies (report s) + 1}})
+          modify' (\s -> s {nextUnique = supply, remainingNodes = remainingNodes s - cost, copyCounts = MonoidMap.adjust (+ 1) name (copyCounts s), activeCopies = Set.insert name (activeCopies s), copyDepths = depths copy, currentRegion = region {regionCache = Map.insert key copy (regionCache region)}, report = (report s) {superCopies = superCopies (report s) + 1}})
           rewritten <- walk definitions (regionScope region) freshBody
+          modify' (\s -> s {activeCopies = Set.delete name (activeCopies s)})
           modify' (\s -> s {currentRegion = (currentRegion s) {regionCopies = Bind (Binder copy ty) rewritten : regionCopies (currentRegion s)}})
           countCall
           pure (call copy)
       | otherwise -> pure original
+
+-- | The deepest nesting of local copies that the pass makes.
+--
+-- A local copy stays at its call site. In code in continuation-passing
+-- style, the argument of a call holds the next call, so each call can get
+-- its own copy inside the argument of the call before it. A derived
+-- 'Read' instance of a record with sixteen fields gave sixteen nested
+-- recursive copies of @bindReadResults@. The demand pass finds the
+-- strictness of a local recursive group again for each step of the
+-- fixpoint of the group around it, so its cost grows exponentially with
+-- this depth: it took more than a minute on "GHC.Stats". A copy whose
+-- static arguments name a copy at the limit keeps the general function.
+localCopyDepthLimit :: Int
+localCopyDepthLimit = 4
+
+-- | Each name that an argument mentions, bound or free. For a named
+-- argument, see 'nameArguments', it is each name of the value it names.
+argumentNames :: Definitions -> Expr -> Set Name
+argumentNames definitions argument =
+  case argument of
+    ExVar name | Just binding <- Map.lookup name definitions -> Set.insert name (mentionedNames (bindRhs binding))
+    _ -> mentionedNames argument
+
+-- | Each value name that an expression mentions, bound or free.
+mentionedNames :: Expr -> Set Name
+mentionedNames expression = case expression of
+  ExVar name -> Set.singleton name
+  ExApp function argument -> mentionedNames function <> mentionedNames argument
+  ExTyApp function _ -> mentionedNames function
+  ExLam _ body -> mentionedNames body
+  ExTyLam _ body -> mentionedNames body
+  ExLet binding body -> mentionedNames (bindRhs binding) <> mentionedNames body
+  ExRec bindings body -> foldMap (mentionedNames . bindRhs) bindings <> mentionedNames body
+  ExCase scrutinee _ alternatives -> mentionedNames scrutinee <> foldMap (mentionedNames . altRhs) alternatives
+  ExAbsurd scrutinee _ -> mentionedNames scrutinee
+  ExCast body _ -> mentionedNames body
+  ExForeignCall _ _ arguments -> foldMap mentionedNames arguments
+  _ -> Set.empty
 
 countCall :: SpecM ()
 countCall = modify' (\s -> s {report = (report s) {superCalls = superCalls (report s) + 1}})
