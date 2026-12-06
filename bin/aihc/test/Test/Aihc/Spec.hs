@@ -133,6 +133,7 @@ tests =
                 testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                 testCase "links each framework of a package" (test_buildFrameworks coreStore),
                 testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
+                testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                 testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage primStore),
                 -- These tests use template-haskell. They share one store
                 -- that holds it, so that each test does not compile
@@ -968,6 +969,36 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A build that runs splices in the WebAssembly sandbox by default
+-- reuses the core libraries of a store that a build with no splices
+-- filled. These packages do not have @aihc-internal@ below them, so they
+-- cannot run a splice, and the splice mode does not change them. Before,
+-- the build compiled @aihc-rts@, @aihc-prim@, and @aihc-base@ again under
+-- a new store key.
+test_buildSpliceModeReusesStore :: IO SeedStore -> Assertion
+test_buildSpliceModeReusesStore getStore =
+  withBuildModuleSandbox getStore "aihc-splice-mode-store" $ \sandbox _fixtureRoot storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        output = sandboxRoot sandbox </> "program"
+        targetStore = storeRoot </> nativeTargetStoreDirectory buildHostTarget
+    createDirectoryIfMissing True sourceRoot
+    writeFile (sourceRoot </> "Main.hs") "module Main (main) where\nmain :: IO ()\nmain = putStrLn \"plain\"\n"
+    before <- sort <$> listDirectory targetStore
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = sourceRoot </> "Main.hs",
+            buildSourceDirectories = [sourceRoot],
+            buildOutput = Just output
+          }
+        withSandboxedSplices
+    after <- sort <$> listDirectory targetStore
+    assertEqual "the store entries" before after
+    (status, out, _) <- readProcessWithExitCode output [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "plain\n" out
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
 -- library, is below one of its dependencies. The package @quote-below@
