@@ -91,12 +91,12 @@ parseTickyReport bytes = do
         Right
           ( TickyFunction
               name
-              (Map.fromList [(Key.toText key, count) | (key, field) <- KeyMap.toList fields, Just count <- [integer field]])
+              (Map.fromList [(Key.toText key, amount) | (key, field) <- KeyMap.toList fields, Just amount <- [integer field]])
           )
       _ -> Left "a function has no name"
     function _ = Left "a function is not a JSON object"
     integer field = case Aeson.fromJSON field of
-      Aeson.Success (count :: Integer) -> Just count
+      Aeson.Success (amount :: Integer) -> Just amount
       Aeson.Error _ -> Nothing
 
 -- | The name without the numbers that the compiler gives in the order that
