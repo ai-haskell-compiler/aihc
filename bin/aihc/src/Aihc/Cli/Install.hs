@@ -2571,6 +2571,7 @@ partitionModules graph shared build sourceSlots = do
       -- an install compiles many packages, and the message of a lint
       -- failure names only the module.
       inItem = inProgressItem (moduleBuildItem build)
+      unitHasSplices unit = isJust (compileSplices config) && any (isJust . sourceModuleSpliceRequest) (sourceUnitSources unit)
       unitTasks runtime =
         let unit = runtimeUnit runtime
             unitOrder = order * 1000000 + sourceUnitOrder unit
@@ -2579,13 +2580,16 @@ partitionModules graph shared build sourceSlots = do
                 { taskId = runtimeResolveTask runtime,
                   taskKind = TaskResolve,
                   taskOrder = unitOrder,
-                  -- A unit waits for the types of the units below, and not
-                  -- only for their resolve. A splice can ask for those type
-                  -- facts. Also, a resolved unit waits for its type check,
-                  -- and its tree uses memory while it waits. If the resolve
-                  -- ran far before the type check, the trees of most
-                  -- modules of a large graph would be live at one time.
-                  taskDependencies = Set.fromList (map runtimeTypeTask below),
+                  -- A unit with a splice waits for the types of the units
+                  -- below, because a splice can ask for those type facts.
+                  -- A unit without a splice reads only the exports of the
+                  -- units below, so it waits only for their resolve. Then
+                  -- its resolve can run while the units below it type
+                  -- check, and its type check can start as soon as the
+                  -- last type check below it ends. A resolve task goes
+                  -- after the ready type checks and backends, so the
+                  -- resolved trees do not run far ahead of the type checks.
+                  taskDependencies = Set.fromList (map (if unitHasSplices unit then runtimeTypeTask else runtimeResolveTask) below),
                   taskAction = inItem (runResolveUnit context runtimeMap runtime)
                 },
               Task
