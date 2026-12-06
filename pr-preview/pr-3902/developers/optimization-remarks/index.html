@@ -1085,6 +1085,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#how-to-get-the-remarks-of-a-program" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How to get the remarks of a program
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#goals" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1371,6 +1382,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#how-to-get-the-remarks-of-a-program" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How to get the remarks of a program
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#goals" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1618,6 +1640,59 @@ It tells you which transformation a pass applied, which transformation it did no
 <p>Stage 1 of the <a href="#stages">stages</a> is in the compiler.
 The inliner writes remarks, and <code>aihc-dev</code> has the two commands of this page.
 The other stages are a plan.</p>
+<h2 id="how-to-get-the-remarks-of-a-program">How to get the remarks of a program<a class="headerlink" href="#how-to-get-the-remarks-of-a-program" title="Permanent link">&para;</a></h2>
+<p>Do these steps from the root of the AIHC repository.
+The example program is <code>demo/Main.hs</code>.</p>
+<ol>
+<li>
+<p>Build the tools.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>cabal<span class="w"> </span>build<span class="w"> </span>aihc:exe:aihc<span class="w"> </span>aihc:exe:aihc-dev
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nv">AIHC</span><span class="o">=</span><span class="k">$(</span>cabal<span class="w"> </span>list-bin<span class="w"> </span>aihc:exe:aihc<span class="k">)</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="nv">DEV</span><span class="o">=</span><span class="k">$(</span>cabal<span class="w"> </span>list-bin<span class="w"> </span>aihc:exe:aihc-dev<span class="k">)</span>
+</code></pre></div>
+</li>
+<li>
+<p>Build the program as a whole program, and keep the core files.
+   Use a new, empty store, so that the store has only the packages of this program.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">$AIHC</span><span class="w"> </span>build<span class="w"> </span>demo/Main.hs<span class="w"> </span>-O2<span class="w"> </span>--lto<span class="w"> </span>--keep-core<span class="w"> </span>--store<span class="w"> </span>demo/store<span class="w"> </span>--build-root<span class="w"> </span>demo/build<span class="w"> </span>-o<span class="w"> </span>demo/main
+</code></pre></div>
+</li>
+</ol>
+<p>For a Cabal package, give the package directory in place of <code>demo/Main.hs</code>.</p>
+<ol>
+<li>
+<p>Run the passes on all core files of the program, and write the remarks.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nv">STORE</span><span class="o">=</span>demo/store/arm64-macos-apple
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nv">BUILD</span><span class="o">=</span>demo/build/arm64-macos-apple
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="nv">$DEV</span><span class="w"> </span>fc-passes<span class="w"> </span>--prim-package<span class="w"> </span>aihc-prim-0.13.0<span class="w"> </span>-O<span class="w"> </span><span class="m">2</span><span class="w"> </span>--remarks<span class="w"> </span>demo/remarks.jsonl<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span><span class="k">$(</span>find<span class="w"> </span><span class="nv">$STORE</span><span class="w"> </span>-name<span class="w"> </span>core.fc<span class="k">)</span><span class="w"> </span><span class="k">$(</span>find<span class="w"> </span><span class="nv">$BUILD</span><span class="w"> </span>-name<span class="w"> </span>core.fc<span class="w"> </span>-not<span class="w"> </span>-path<span class="w"> </span><span class="s1">&#39;*/lto/*&#39;</span><span class="k">)</span>
+</code></pre></div>
+</li>
+<li>
+<p>Ask a question.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nv">$DEV</span><span class="w"> </span>remarks<span class="w"> </span>demo/remarks.jsonl<span class="w"> </span>--summary
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="nv">$DEV</span><span class="w"> </span>remarks<span class="w"> </span>demo/remarks.jsonl<span class="w"> </span>--subject<span class="w"> </span>Main:main<span class="w"> </span>--status<span class="w"> </span>missed
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="nv">$DEV</span><span class="w"> </span>remarks<span class="w"> </span>demo/remarks.jsonl<span class="w"> </span>--target<span class="w"> </span>Main:step
+</code></pre></div>
+</li>
+</ol>
+<p>Obey these rules:</p>
+<ul>
+<li>The directory <code>arm64-macos-apple</code> is the name of the target. A different target has a different name.</li>
+<li>The value of <code>--prim-package</code> is the name and the version of the <code>aihc-prim</code> package, without the hash that its store directory has. With a wrong value, the command prints lint errors for each pass.</li>
+<li>Do not give the file <code>lto/program/core.fc</code>. That file is the program after the passes.</li>
+<li>Give the same level to <code>-O</code> in step 2 and in step 3.</li>
+<li>The package of the program has the name <code>exe</code> in a remark, such as <code>exe:Main:main</code>.</li>
+</ul>
+<p>The inliner can copy a small value into each caller and then remove the value.
+Such a value is not a subject in the file.
+Use <code>--target</code> to find the sites that got its copy, and examine the callers.</p>
+<p>For this program, the inliner copies <code>step</code> into the loop of <code>main</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nf">step</span><span class="w"> </span><span class="ow">::</span><span class="w"> </span><span class="kt">P</span><span class="w"> </span><span class="ow">-&gt;</span><span class="w"> </span><span class="kt">Int</span><span class="w"> </span><span class="ow">-&gt;</span><span class="w"> </span><span class="kt">P</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="nf">step</span><span class="w"> </span><span class="p">(</span><span class="kt">P</span><span class="w"> </span><span class="n">a</span><span class="w"> </span><span class="n">b</span><span class="p">)</span><span class="w"> </span><span class="n">x</span><span class="w"> </span><span class="ow">=</span><span class="w"> </span><span class="kr">if</span><span class="w"> </span><span class="n">even</span><span class="w"> </span><span class="n">x</span><span class="w"> </span><span class="kr">then</span><span class="w"> </span><span class="kt">P</span><span class="w"> </span><span class="p">(</span><span class="n">a</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">x</span><span class="p">)</span><span class="w"> </span><span class="n">b</span><span class="w"> </span><span class="kr">else</span><span class="w"> </span><span class="kt">P</span><span class="w"> </span><span class="n">a</span><span class="w"> </span><span class="p">(</span><span class="n">b</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">x</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>exe:Main:main$float$19: inline grow [1]: applied exe:Main:step: inlined (charge exempt, growth 7)
+</code></pre></div>
 <h2 id="goals">Goals<a class="headerlink" href="#goals" title="Permanent link">&para;</a></h2>
 <p>A developer frequently asks these questions about a slow program:</p>
 <ul>
@@ -1759,12 +1834,12 @@ A value that the pass removes gets no remark.</p>
 <p>The output is a JSON Lines file.
 Each line is one JSON object.
 The first line is a header:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;header&quot;</span><span class="p">,</span><span class="nt">&quot;schema&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;level&quot;</span><span class="p">:</span><span class="s2">&quot;O2&quot;</span><span class="p">,</span><span class="nt">&quot;inputs&quot;</span><span class="p">:[</span><span class="s2">&quot;Data/Foo.core&quot;</span><span class="p">]}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;header&quot;</span><span class="p">,</span><span class="nt">&quot;schema&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;level&quot;</span><span class="p">:</span><span class="s2">&quot;O2&quot;</span><span class="p">,</span><span class="nt">&quot;inputs&quot;</span><span class="p">:[</span><span class="s2">&quot;Data/Foo.core&quot;</span><span class="p">]}</span>
 </code></pre></div>
 <p>Each other line is one remark:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:sumPairs&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:step&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;growth-above-site-limit&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">140</span><span class="p">,</span><span class="nt">&quot;limit&quot;</span><span class="p">:</span><span class="mi">100</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;applied&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:add&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;inlined&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;charge&quot;</span><span class="p">:</span><span class="s2">&quot;exempt&quot;</span><span class="p">,</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">4</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">2</span><span class="p">}</span>
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:render&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;pragma-forbids&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;pragma&quot;</span><span class="p">:</span><span class="s2">&quot;NOINLINE&quot;</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:sumPairs&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:step&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;growth-above-site-limit&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">140</span><span class="p">,</span><span class="nt">&quot;limit&quot;</span><span class="p">:</span><span class="mi">100</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;applied&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:add&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;inlined&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;charge&quot;</span><span class="p">:</span><span class="s2">&quot;exempt&quot;</span><span class="p">,</span><span class="nt">&quot;growth&quot;</span><span class="p">:</span><span class="mi">4</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">2</span><span class="p">}</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="p">{</span><span class="nt">&quot;record&quot;</span><span class="p">:</span><span class="s2">&quot;remark&quot;</span><span class="p">,</span><span class="nt">&quot;pass&quot;</span><span class="p">:</span><span class="s2">&quot;inline grow [1]&quot;</span><span class="p">,</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;step&quot;</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="s2">&quot;missed&quot;</span><span class="p">,</span><span class="nt">&quot;subject&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Foo:total&quot;</span><span class="p">,</span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="s2">&quot;demo:Data.Bar:render&quot;</span><span class="p">,</span><span class="nt">&quot;reason&quot;</span><span class="p">:</span><span class="s2">&quot;pragma-forbids&quot;</span><span class="p">,</span><span class="nt">&quot;detail&quot;</span><span class="p">:{</span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">&quot;pragma&quot;</span><span class="p">:</span><span class="s2">&quot;NOINLINE&quot;</span><span class="p">},</span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="mi">1</span><span class="p">}</span>
 </code></pre></div>
 <p>The keys of a line are in a fixed sequence.
 The keys of <code>detail</code> are in alphabetical sequence.
@@ -1849,7 +1924,7 @@ With one core file of a library, each call of a value of a different module gets
 </table>
 <p>You can use each filter option again to add a value.</p>
 <p>The text line has the subject, the pass, the status, the target, the reason code, and the detail:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>demo:Data.Foo:sumPairs: inline grow [1]: missed demo:Data.Bar:step: growth-above-site-limit (growth 140, limit 100)
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>demo:Data.Foo:sumPairs: inline grow [1]: missed demo:Data.Bar:step: growth-above-site-limit (growth 140, limit 100)
 </code></pre></div>
 <p>A remark for more than one site ends with the number of its sites.</p>
 <p>An agent starts with <code>--summary</code> to find the largest groups of misses.
