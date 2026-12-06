@@ -114,8 +114,9 @@ A cron workflow updates them.
 ### Checks and merge
 
 CI runs on the merge commit at `pull/<n>/merge`, not only on the branch head.
-This check must pass:
+These checks must pass:
 
+- `nix-checks`, which runs the format checks, the lint checks, and the flake checks.
 - A build of the components with each supported GHC version.
 
 If local checks pass and CI fails, merge `origin/main` into the branch.
