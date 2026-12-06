@@ -105,9 +105,13 @@ typedef struct AihcCostTree {
   /* The cost centres of the sample that the thread takes. */
   const AihcCostCentre **path;
   uint32_t node_count;
-  /* Nonzero while the thread adds a sample. A signal that interrupts an
-     allocation sample then drops its time sample. */
+  /* Nonzero while the thread adds a sample. A signal that interrupts a
+     sample keeps its ticks in pending_ticks, and the sample takes them. */
   volatile sig_atomic_t busy;
+  /* The intervals of CPU time that the thread used and that no sample has
+     taken yet. The timer adds to it, and a sample takes all of it. */
+  uint64_t pending_ticks;
+  /* The samples that did not go into the tree because it was full. */
   uint64_t dropped;
   struct AihcCostTree *next;
 } AihcCostTree;
@@ -298,16 +302,34 @@ static void aihc_cost_add(AihcCostTree *tree, const AihcCostCentre **path,
 }
 
 /* Walk the stack of the capability and add the costs to the tree of the
-   calling thread. */
+   calling thread. The sample also takes the pending ticks of the thread.
+   A signal that comes while busy is set does not sample. It only adds to
+   the pending ticks, and this sample or the next one takes them. These
+   ticks are in the runtime code of the stack that this sample walks. */
 static void aihc_cost_sample(AihcCostTree *tree,
-                             const AihcCapability *capability, uint64_t ticks,
-                             uint64_t bytes) {
+                             const AihcCapability *capability, uint64_t bytes) {
   tree->busy = 1;
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
   size_t length = aihc_cost_walk(capability, tree->path);
-  aihc_cost_add(tree, tree->path, length, ticks, bytes);
+  uint64_t ticks =
+      __atomic_exchange_n(&tree->pending_ticks, 0, __ATOMIC_RELAXED);
+  if (ticks != 0 || bytes != 0) {
+    aihc_cost_add(tree, tree->path, length, ticks, bytes);
+  }
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
   tree->busy = 0;
+}
+
+/* Add the ticks of one SIGPROF signal to the pending ticks of the thread.
+   On macOS the sampler thread adds the ticks before it sends the signal,
+   because one signal can stand for more than one interval. Elsewhere, the
+   kernel sends one signal for each interval. */
+static void aihc_cost_signal_ticks(AihcCostTree *tree) {
+#ifdef __APPLE__
+  (void)tree;
+#else
+  __atomic_add_fetch(&tree->pending_ticks, 1, __ATOMIC_RELAXED);
+#endif
 }
 
 static void aihc_cost_signal(int signal_number, siginfo_t *signal_info,
@@ -318,13 +340,20 @@ static void aihc_cost_signal(int signal_number, siginfo_t *signal_info,
   int saved_errno = errno;
   AihcCostTree *tree = aihc_cost_tree;
   AihcCapability *capability = aihc_cost_capability;
-  if (tree == NULL || capability == NULL ||
-      !__atomic_load_n(&aihc_cost_running, __ATOMIC_ACQUIRE)) {
+  if (tree == NULL) {
     __atomic_add_fetch(&aihc_cost_unbound, 1, __ATOMIC_RELAXED);
-  } else if (tree->busy) {
-    ++tree->dropped;
+  } else if (capability == NULL ||
+             !__atomic_load_n(&aihc_cost_running, __ATOMIC_ACQUIRE)) {
+    aihc_cost_signal_ticks(tree);
+    __atomic_add_fetch(
+        &aihc_cost_unbound,
+        __atomic_exchange_n(&tree->pending_ticks, 0, __ATOMIC_RELAXED),
+        __ATOMIC_RELAXED);
   } else {
-    aihc_cost_sample(tree, capability, 1, 0);
+    aihc_cost_signal_ticks(tree);
+    if (!tree->busy) {
+      aihc_cost_sample(tree, capability, 0);
+    }
   }
   errno = saved_errno;
 }
@@ -350,7 +379,7 @@ static void aihc_cost_allocation(AihcCapability *capability) {
     return;
   }
   capability->profile_allocated = allocated;
-  aihc_cost_sample(tree, capability, 0, bytes);
+  aihc_cost_sample(tree, capability, bytes);
 }
 
 /* The timer that sends SIGPROF to each thread of the program that used an
@@ -367,12 +396,19 @@ static void aihc_cost_allocation(AihcCapability *capability) {
    time, it reads the CPU time of each thread of the program. It sends
    SIGPROF to each thread that used an interval of CPU time since its last
    signal. The kernel interrupts a running thread at once for a signal from
-   another thread. A thread gets a maximum of one signal at each wake of the
-   sampler. */
+   another thread.
+
+   A wake of the sampler often comes much later than the interval, and a
+   signal that is pending already does not go to the thread again. Thus one
+   signal can stand for more than one interval. The sampler adds the number
+   of full intervals to the pending ticks of the thread before it sends the
+   signal, and the sample takes all of the pending ticks. Thus the ticks
+   are equal to the CPU time of the threads, also when the sampler is late. */
 
 typedef struct {
   pthread_t thread;
   thread_act_t port;
+  AihcCostTree *tree;
   /* The CPU time of the thread at the last wake, in microseconds. */
   uint64_t used_us;
   /* The CPU time since the last signal, in microseconds. */
@@ -426,7 +462,7 @@ static void aihc_cost_timer_add_thread(void) {
     aihc_cost_timer_thread_capacity = capacity;
   }
   aihc_cost_timer_threads[aihc_cost_timer_thread_count++] =
-      (AihcCostThread){pthread_self(), port, used_us, 0};
+      (AihcCostThread){pthread_self(), port, aihc_cost_tree, used_us, 0};
   pthread_mutex_unlock(&aihc_cost_timer_threads_lock);
 }
 
@@ -447,6 +483,8 @@ static void *aihc_cost_timer_sampler_main(void *argument) {
       each->credit_us += used_us - each->used_us;
       each->used_us = used_us;
       if (each->credit_us >= interval) {
+        __atomic_add_fetch(&each->tree->pending_ticks,
+                           each->credit_us / interval, __ATOMIC_RELAXED);
         each->credit_us %= interval;
         pthread_kill(each->thread, SIGPROF);
       }

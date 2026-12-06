@@ -73,6 +73,8 @@ dropped     = 112 samples
   A program that runs on 12 capabilities can have a total time that is 12 times its wall time.
 - `total alloc` is the sum of the allocation of all capabilities.
 - `dropped` is the number of samples that the profiler did not record.
+  A sample is dropped when the tree of its thread is full, or when its thread does not run a capability.
+  Usually the value is zero, and the profiler does not write the line.
 
 ### Table of cost centres
 
@@ -109,7 +111,7 @@ MAIN                 MAIN       <built-in>     0      0          0    0.0    0.0
 | Column | Meaning |
 | --- | --- |
 | `no.` | The number of the stack in the report. |
-| `ticks` | The time samples of this stack only. |
+| `ticks` | The intervals of CPU time of this stack only. |
 | `bytes` | The allocation of this stack only. |
 | `individual` | The costs of this stack only, as a percentage of the total. |
 | `inherited` | The costs of this stack and of all stacks below it, as a percentage of the total. |
@@ -226,7 +228,7 @@ The report shows these facts:
 
 ## Make a flame graph
 
-The `.folded` file has one stack on each line, followed by its number of samples.
+The `.folded` file has one stack on each line, followed by its number of ticks.
 Tools that read the folded format can show it as a flame graph.
 Examples are `flamegraph.pl` and the web application speedscope:
 
