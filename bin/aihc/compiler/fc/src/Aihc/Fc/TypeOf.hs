@@ -1,6 +1,7 @@
 -- | typeOf and unfold tables for implicit FUN representations.
 module Aihc.Fc.TypeOf
   ( TypeEnv (..),
+    ReducibleHead (..),
     emptyTypeEnv,
     typeEnvFromProgram,
     typeEnvFromPrograms,
@@ -70,6 +71,10 @@ data TypeEnv = TypeEnv
     -- | The nominal axioms of each type family, by family name, in
     -- declaration order. They reduce a family application.
     teFamilyAxioms :: Map Name [AxiomDecl],
+    -- | Each name that is a key of 'teSynonyms' or of 'teFamilyAxioms'.
+    -- A reduction tests each type constructor, and most of them have
+    -- nothing to reduce, so one lookup here replaces a lookup in each map.
+    teReducibleHeads :: Map Name ReducibleHead,
     teBinders :: Map Name Type,
     teConRepresentations :: Map Name ConRepresentation,
     -- | The strict fields of each constructor that has one.
@@ -87,6 +92,28 @@ data TypeEnv = TypeEnv
   }
   deriving (Eq, Show)
 
+-- | Why a type constructor can reduce. A synonym and a family cannot
+-- have the same name, because a synonym has the sort 'SortSynonym' and a
+-- family has the sort 'SortTypeConstructor'. If one name was in the two
+-- maps, the synonym wins, as in 'reduceChanged'.
+data ReducibleHead
+  = HeadSynonym
+  | HeadFamily
+  deriving (Eq, Show)
+
+-- | The head of the two heads of one name. See 'ReducibleHead'.
+unionHead :: ReducibleHead -> ReducibleHead -> ReducibleHead
+unionHead left right
+  | left == HeadSynonym || right == HeadSynonym = HeadSynonym
+  | otherwise = HeadFamily
+
+-- | Record the family of a nominal axiom, as 'addFamilyAxiom' does.
+addFamilyHead :: Map Name ReducibleHead -> AxiomDecl -> Map Name ReducibleHead
+addFamilyHead heads declaration
+  | axiomRole declaration /= Nominal = heads
+  | Just family <- typeHead (axiomLeft declaration) = Map.insertWith (\_ old -> old) family HeadFamily heads
+  | otherwise = heads
+
 emptyTypeEnv :: PackageId -> TypeEnv
 emptyTypeEnv primPackage =
   TypeEnv
@@ -95,6 +122,7 @@ emptyTypeEnv primPackage =
       teSynonyms = Map.empty,
       teAxioms = Map.empty,
       teFamilyAxioms = Map.empty,
+      teReducibleHeads = Map.empty,
       teBinders = Map.empty,
       teConRepresentations = Map.empty,
       teConStrictFields = Map.empty,
@@ -111,6 +139,7 @@ unionTypeEnv left right =
       teSynonyms = teSynonyms left `Map.union` teSynonyms right,
       teAxioms = teAxioms left `Map.union` teAxioms right,
       teFamilyAxioms = Map.unionWith (List.foldl' (flip insertEquation)) (teFamilyAxioms left) (teFamilyAxioms right),
+      teReducibleHeads = Map.unionWith unionHead (teReducibleHeads left) (teReducibleHeads right),
       teBinders = teBinders left `Map.union` teBinders right,
       teConRepresentations = teConRepresentations left `Map.union` teConRepresentations right,
       teConStrictFields = teConStrictFields left `Map.union` teConStrictFields right,
@@ -161,6 +190,11 @@ addImports env imports =
       teSynonyms = importSynonyms imports `Map.union` teSynonyms env,
       teAxioms = importAxioms imports `Map.union` teAxioms env,
       teFamilyAxioms = addImportedFamilyAxioms (teFamilyAxioms env) (Map.elems (importAxioms imports)),
+      teReducibleHeads =
+        List.foldl'
+          addFamilyHead
+          (Map.map (const HeadSynonym) (importSynonyms imports) `Map.union` teReducibleHeads env)
+          (Map.elems (importAxioms imports)),
       teBinders = importBinders imports `Map.union` teBinders env,
       teConRepresentations = importConRepresentations imports `Map.union` teConRepresentations env,
       teConStrictFields = importConStrictFields imports `Map.union` teConStrictFields env,
@@ -183,12 +217,14 @@ addDecl env decl =
     DeclSynonym declaration ->
       env
         { teHeaders = Map.insert (synName declaration) (headerType (synBinders declaration) (synResult declaration)) (teHeaders env),
-          teSynonyms = Map.insert (synName declaration) (foldr TyForAll (synBody declaration) (synBinders declaration)) (teSynonyms env)
+          teSynonyms = Map.insert (synName declaration) (foldr TyForAll (synBody declaration) (synBinders declaration)) (teSynonyms env),
+          teReducibleHeads = Map.insert (synName declaration) HeadSynonym (teReducibleHeads env)
         }
     DeclAxiom declaration ->
       env
         { teAxioms = Map.insert (axiomName declaration) declaration (teAxioms env),
-          teFamilyAxioms = addFamilyAxiom (teFamilyAxioms env) declaration
+          teFamilyAxioms = addFamilyAxiom (teFamilyAxioms env) declaration,
+          teReducibleHeads = addFamilyHead (teReducibleHeads env) declaration
         }
     DeclVal declaration ->
       env {teHeaders = Map.insert (valName declaration) (valType declaration) (teHeaders env)}
@@ -566,12 +602,15 @@ reduceChanged families env = go
       case ty of
         TyVar {} -> Nothing
         TyLit {} -> Nothing
-        TyCon name
-          | Map.member name (teSynonyms env) -> Just $! reduce (unfoldType env ty)
-          | (families && (Map.member name (teFamilyAxioms env) || builtinFamilyName name))
-              || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name ->
-              Just $! reduceFamily ty
-          | otherwise -> Nothing
+        TyCon name ->
+          case Map.lookup name (teReducibleHeads env) of
+            Just HeadSynonym -> Just $! reduce (unfoldType env ty)
+            Just HeadFamily | families -> Just $! reduceFamily ty
+            _
+              | (families && builtinFamilyName name)
+                  || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name ->
+                  Just $! reduceFamily ty
+              | otherwise -> Nothing
         TyApp function argument ->
           case go function of
             Just function' -> Just $! application function' argument (reduce argument)
@@ -627,7 +666,7 @@ reduceChanged families env = go
     -- types that pass it.
     familyHeaded reduced =
       case reduced of
-        TyCon name -> Map.member name (teFamilyAxioms env) || builtinFamilyName name
+        TyCon name -> Map.lookup name (teReducibleHeads env) == Just HeadFamily || builtinFamilyName name
         TyApp function _ -> familyHeaded function
         _ -> False
     reduceKnownFamily family reduced
