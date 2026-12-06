@@ -488,6 +488,19 @@ costCentreProfileTest backend = do
         report <- TIO.readFile reportPath
         folded <- doesFileExist foldedPath
         assertBool "the folded stacks exist" folded
+        when (backendTarget backend == AppleArm64) $ do
+          -- The default profile must account for the final instruction interval.
+          if "instruction counter unavailable" `T.isInfixOf` report
+            then do
+              instructionFile <- doesFileExist (directory </> "program.instructions.folded")
+              assertBool "the profiler omits unavailable instruction counts" (not instructionFile)
+            else do
+              let values = [read (T.unpack n) :: Integer | line <- T.lines report, ["instructions", "=", n] <- [T.words line]]
+              assertBool "the report includes the worker instruction count" (length values == 1 && all (> 0) values)
+              weights <- T.lines <$> TIO.readFile (directory </> "program.instructions.folded")
+              let assigned = sum [read (T.unpack n) :: Integer | line <- weights, n : _ <- [reverse (T.words line)]]
+                  unassigned = [read (T.unpack n) :: Integer | line <- T.lines report, ["unassigned", "instructions", "=", n] <- [T.words line]]
+              assertEqual "the folded stacks and the unassigned instructions give the total" values (map (+ assigned) unassigned)
         -- The tree lines: the name, the module, the package, the number,
         -- the ticks, the bytes, and four percentages.
         let treeLines = [(T.length line - T.length (T.stripStart line), fields) | line <- dropWhile (not . T.isPrefixOf "COST CENTRE") (drop 1 (dropWhile (not . T.isPrefixOf "COST CENTRE") (T.lines report))), fields@(_ : _ : _ : _ : _ : _ : _) <- [T.words line]]

@@ -53,8 +53,10 @@
 #include <sys/time.h>
 
 #ifdef __APPLE__
+#include <libproc.h>
 #include <mach/mach.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 /* The update frame that aihc_lir_eval pushes. It is the only frame that the
@@ -66,7 +68,7 @@ extern const AihcInfo aihc_lir_cps_update_info;
    A deep recursion of one function gives a deep stack, so the limit is
    large, and each tree has its own path buffer for the walk. */
 #define AIHC_COST_MAX_FRAMES ((size_t)1 << 16)
-/* The nodes of the tree of one thread: 32 MiB of address space. The host
+/* The nodes of the tree of one thread: 40 MiB of address space. The host
    gives pages only when a sample writes them. */
 #define AIHC_COST_MAX_NODES ((uint32_t)1 << 20)
 /* The slots of the child table of one tree: twice the nodes, a power of
@@ -95,6 +97,7 @@ typedef struct {
   uint32_t parent;
   uint64_t ticks;
   uint64_t bytes;
+  uint64_t instructions;
 } AihcCostNode;
 
 typedef struct AihcCostTree {
@@ -111,6 +114,7 @@ typedef struct AihcCostTree {
   /* The intervals of CPU time that the thread used and that no sample has
      taken yet. The timer adds to it, and a sample takes all of it. */
   uint64_t pending_ticks;
+  uint64_t pending_instructions;
   /* The samples that did not go into the tree because it was full. */
   uint64_t dropped;
   struct AihcCostTree *next;
@@ -131,6 +135,14 @@ static long aihc_cost_interval_us;
 static uint64_t aihc_cost_allocation_bytes;
 static AihcMachine *aihc_cost_machine;
 static uint64_t aihc_cost_unbound;
+#if defined(__APPLE__) && defined(__aarch64__)
+#define AIHC_COST_HAS_INSTRUCTION_COUNTER 1
+#else
+#define AIHC_COST_HAS_INSTRUCTION_COUNTER 0
+#endif
+/* The timer owns these values until it stops. */
+static int aihc_cost_instruction_available = AIHC_COST_HAS_INSTRUCTION_COUNTER;
+static uint64_t aihc_cost_instruction_total;
 
 /* Whether the image holds the complete range. Only an address in the image
    is safe to read when the profiler does not know what it is. */
@@ -277,7 +289,8 @@ static uint32_t aihc_cost_child(AihcCostTree *tree, uint32_t parent,
 /* Add the costs to the stack of a path. The path goes from the running
    function to the bottom frame. */
 static void aihc_cost_add(AihcCostTree *tree, const AihcCostCentre **path,
-                          size_t length, uint64_t ticks, uint64_t bytes) {
+                          size_t length, uint64_t ticks, uint64_t bytes,
+                          uint64_t instructions) {
   uint32_t node = 0;
   for (size_t index = length; index > 0; --index) {
     const AihcCostCentre *centre = path[index - 1];
@@ -299,6 +312,7 @@ static void aihc_cost_add(AihcCostTree *tree, const AihcCostCentre **path,
   }
   tree->nodes[node].ticks += ticks;
   tree->nodes[node].bytes += bytes;
+  tree->nodes[node].instructions += instructions;
 }
 
 /* Walk the stack of the capability and add the costs to the tree of the
@@ -313,8 +327,12 @@ static void aihc_cost_sample(AihcCostTree *tree,
   size_t length = aihc_cost_walk(capability, tree->path);
   uint64_t ticks =
       __atomic_exchange_n(&tree->pending_ticks, 0, __ATOMIC_RELAXED);
-  if (ticks != 0 || bytes != 0) {
-    aihc_cost_add(tree, tree->path, length, ticks, bytes);
+  uint64_t instructions = AIHC_COST_HAS_INSTRUCTION_COUNTER
+                              ? __atomic_exchange_n(&tree->pending_instructions,
+                                                    0, __ATOMIC_RELAXED)
+                              : 0;
+  if (ticks != 0 || bytes != 0 || instructions != 0) {
+    aihc_cost_add(tree, tree->path, length, ticks, bytes, instructions);
   }
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
   tree->busy = 0;
@@ -413,6 +431,8 @@ typedef struct {
   uint64_t used_us;
   /* The CPU time since the last signal, in microseconds. */
   uint64_t credit_us;
+  uint64_t thread_id;
+  uint64_t instructions;
 } AihcCostThread;
 
 static pthread_mutex_t aihc_cost_timer_threads_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -440,6 +460,55 @@ static int aihc_cost_timer_thread_time(thread_act_t port, uint64_t *used_us) {
   return 1;
 }
 
+/* XNU defines PROC_PIDTHREADCOUNTS in bsd/sys/proc_info_private.h.
+   The public SDK declares proc_pidinfo but omits this request and its result.
+   Each CPU level gives instructions, cycles, user time, system time and energy.
+ */
+static int aihc_cost_thread_instructions(uint64_t thread_id, uint64_t *value) {
+  enum { thread_counts_request = 34, max_levels = 8 };
+  struct {
+    uint16_t levels;
+    uint16_t reserved16;
+    uint32_t reserved32;
+    uint64_t counts[max_levels][5];
+  } result = {0};
+  int size = proc_pidinfo(getpid(), thread_counts_request, thread_id, &result,
+                          sizeof(result));
+  if (result.levels == 0 || result.levels > max_levels ||
+      size !=
+          (int)(sizeof(uint64_t) + result.levels * sizeof(result.counts[0]))) {
+    return 0;
+  }
+  *value = 0;
+  for (size_t i = 0; i < result.levels; ++i) {
+    *value += result.counts[i][0];
+  }
+  return *value != 0;
+}
+
+/* At shutdown, keep the final interval in the total without a stack estimate.
+ */
+static void aihc_cost_read_interval(AihcCostThread *thread, int sample) {
+  if (!aihc_cost_instruction_available) {
+    return;
+  }
+  uint64_t value = 0;
+  if (!aihc_cost_thread_instructions(thread->thread_id, &value)) {
+    aihc_cost_instruction_available = 0;
+    return;
+  }
+  /* A remote read can precede the last read on the thread itself. */
+  if (value >= thread->instructions) {
+    uint64_t delta = value - thread->instructions;
+    thread->instructions = value;
+    aihc_cost_instruction_total += delta;
+    if (sample) {
+      __atomic_add_fetch(&thread->tree->pending_instructions, delta,
+                         __ATOMIC_RELAXED);
+    }
+  }
+}
+
 /* Add the calling thread to the threads that the sampler interrupts. */
 static void aihc_cost_timer_add_thread(void) {
   if (!aihc_cost_timer_active) {
@@ -449,6 +518,10 @@ static void aihc_cost_timer_add_thread(void) {
   uint64_t used_us = 0;
   (void)aihc_cost_timer_thread_time(port, &used_us);
   pthread_mutex_lock(&aihc_cost_timer_threads_lock);
+  if (__atomic_load_n(&aihc_cost_timer_stopping, __ATOMIC_ACQUIRE)) {
+    pthread_mutex_unlock(&aihc_cost_timer_threads_lock);
+    return;
+  }
   if (aihc_cost_timer_thread_count == aihc_cost_timer_thread_capacity) {
     size_t capacity = aihc_cost_timer_thread_capacity == 0
                           ? 8
@@ -461,8 +534,18 @@ static void aihc_cost_timer_add_thread(void) {
     aihc_cost_timer_threads = threads;
     aihc_cost_timer_thread_capacity = capacity;
   }
-  aihc_cost_timer_threads[aihc_cost_timer_thread_count++] =
-      (AihcCostThread){pthread_self(), port, aihc_cost_tree, used_us, 0};
+  AihcCostThread *entry =
+      &aihc_cost_timer_threads[aihc_cost_timer_thread_count++];
+  *entry = (AihcCostThread){.thread = pthread_self(),
+                            .port = port,
+                            .tree = aihc_cost_tree,
+                            .used_us = used_us};
+  if (aihc_cost_instruction_available &&
+      (pthread_threadid_np(NULL, &entry->thread_id) != 0 ||
+       !aihc_cost_thread_instructions(entry->thread_id,
+                                      &entry->instructions))) {
+    aihc_cost_instruction_available = 0;
+  }
   pthread_mutex_unlock(&aihc_cost_timer_threads_lock);
 }
 
@@ -483,6 +566,7 @@ static void *aihc_cost_timer_sampler_main(void *argument) {
       each->credit_us += used_us - each->used_us;
       each->used_us = used_us;
       if (each->credit_us >= interval) {
+        aihc_cost_read_interval(each, 1);
         __atomic_add_fetch(&each->tree->pending_ticks,
                            each->credit_us / interval, __ATOMIC_RELAXED);
         each->credit_us %= interval;
@@ -507,6 +591,11 @@ static void aihc_cost_timer_start(long interval) {
 static void aihc_cost_timer_stop(void) {
   __atomic_store_n(&aihc_cost_timer_stopping, 1, __ATOMIC_RELEASE);
   pthread_join(aihc_cost_timer_sampler, NULL);
+  pthread_mutex_lock(&aihc_cost_timer_threads_lock);
+  for (size_t i = 0; i < aihc_cost_timer_thread_count; ++i) {
+    aihc_cost_read_interval(&aihc_cost_timer_threads[i], 0);
+  }
+  pthread_mutex_unlock(&aihc_cost_timer_threads_lock);
 }
 #else
 /* Elsewhere, the kernel examines the ITIMER_PROF timer at each clock tick,
@@ -589,8 +678,10 @@ typedef struct {
   uint32_t parent;
   uint64_t ticks;
   uint64_t bytes;
+  uint64_t instructions;
   uint64_t inherited_ticks;
   uint64_t inherited_bytes;
+  uint64_t inherited_instructions;
   uint32_t first_child;
   uint32_t child_count;
   uint32_t depth;
@@ -712,6 +803,7 @@ static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
     map[0] = 0;
     report->nodes[0].ticks += tree->nodes[0].ticks;
     report->nodes[0].bytes += tree->nodes[0].bytes;
+    report->nodes[0].instructions += tree->nodes[0].instructions;
     for (uint32_t index = 1; index < tree->node_count; ++index) {
       const AihcCostNode *node = &tree->nodes[index];
       uint32_t merged =
@@ -719,6 +811,7 @@ static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
       map[index] = merged;
       report->nodes[merged].ticks += node->ticks;
       report->nodes[merged].bytes += node->bytes;
+      report->nodes[merged].instructions += node->instructions;
     }
   }
   free(map);
@@ -728,10 +821,12 @@ static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
     AihcCostReportNode *node = &report->nodes[index - 1];
     node->inherited_ticks += node->ticks;
     node->inherited_bytes += node->bytes;
+    node->inherited_instructions += node->instructions;
     if (index > 1) {
       AihcCostReportNode *parent = &report->nodes[node->parent];
       parent->inherited_ticks += node->inherited_ticks;
       parent->inherited_bytes += node->inherited_bytes;
+      parent->inherited_instructions += node->inherited_instructions;
       ++parent->child_count;
     }
   }
@@ -768,6 +863,7 @@ typedef struct {
   const AihcCostCentre *centre;
   uint64_t ticks;
   uint64_t bytes;
+  uint64_t instructions;
 } AihcCostTotal;
 
 static int aihc_cost_compare_totals(const void *left, const void *right) {
@@ -827,16 +923,30 @@ static void aihc_cost_write_tree(FILE *file, const AihcCostReport *report,
     const AihcCostReportNode *node = &report->nodes[index];
     int indent = node->depth > AIHC_COST_MAX_INDENT ? AIHC_COST_MAX_INDENT
                                                     : (int)node->depth;
-    fprintf(
-        file, "%*s%-*s %-*s %-*s %7u %10llu %15llu %6.1f %6.1f %6.1f %6.1f\n",
-        indent, "", widths.name + report->indent - indent, node->centre->name,
-        widths.module, aihc_cost_text(node->centre->module), widths.package,
-        aihc_cost_text(node->centre->package), index,
-        (unsigned long long)node->ticks, (unsigned long long)node->bytes,
-        aihc_cost_percent(node->ticks, ticks),
-        aihc_cost_percent(node->bytes, bytes),
-        aihc_cost_percent(node->inherited_ticks, ticks),
-        aihc_cost_percent(node->inherited_bytes, bytes));
+    fprintf(file, "%*s%-*s %-*s %-*s %7u %10llu %15llu", indent, "",
+            widths.name + report->indent - indent, node->centre->name,
+            widths.module, aihc_cost_text(node->centre->module), widths.package,
+            aihc_cost_text(node->centre->package), index,
+            (unsigned long long)node->ticks, (unsigned long long)node->bytes);
+    if (aihc_cost_instruction_available) {
+      fprintf(file, " %15llu", (unsigned long long)node->instructions);
+    }
+    fprintf(file, " %6.1f %6.1f", aihc_cost_percent(node->ticks, ticks),
+            aihc_cost_percent(node->bytes, bytes));
+    if (aihc_cost_instruction_available) {
+      fprintf(
+          file, " %13.1f",
+          aihc_cost_percent(node->instructions, aihc_cost_instruction_total));
+    }
+    fprintf(file, " %6.1f %6.1f",
+            aihc_cost_percent(node->inherited_ticks, ticks),
+            aihc_cost_percent(node->inherited_bytes, bytes));
+    if (aihc_cost_instruction_available) {
+      fprintf(file, " %13.1f",
+              aihc_cost_percent(node->inherited_instructions,
+                                aihc_cost_instruction_total));
+    }
+    fputc('\n', file);
     /* Each node goes on the stack once, so the stack never holds more
        than the nodes. */
     for (uint32_t child = node->child_count; child > 0 && count < report->count;
@@ -866,6 +976,14 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
   fprintf(file, "\ttotal alloc = %15llu bytes  (a sample at each %llu bytes)\n",
           (unsigned long long)bytes,
           (unsigned long long)aihc_cost_allocation_bytes);
+  if (aihc_cost_instruction_available) {
+    fprintf(file, "\tinstructions = %llu\n\tunassigned instructions = %llu\n",
+            (unsigned long long)aihc_cost_instruction_total,
+            (unsigned long long)(aihc_cost_instruction_total -
+                                 root->inherited_instructions));
+  } else if (AIHC_COST_HAS_INSTRUCTION_COUNTER) {
+    fputs("\tinstruction counter unavailable\n", file);
+  }
   if (dropped != 0) {
     fprintf(file, "\tdropped     = %llu samples\n",
             (unsigned long long)dropped);
@@ -875,9 +993,9 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
   AihcCostTotal *totals =
       aihc_cost_allocate(report->count, sizeof(AihcCostTotal));
   for (uint32_t index = 0; index < report->count; ++index) {
-    totals[index] =
-        (AihcCostTotal){report->nodes[index].centre, report->nodes[index].ticks,
-                        report->nodes[index].bytes};
+    totals[index] = (AihcCostTotal){
+        report->nodes[index].centre, report->nodes[index].ticks,
+        report->nodes[index].bytes, report->nodes[index].instructions};
   }
   qsort(totals, report->count, sizeof(AihcCostTotal),
         aihc_cost_compare_centres);
@@ -886,6 +1004,7 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
     if (distinct > 0 && totals[distinct - 1].centre == totals[index].centre) {
       totals[distinct - 1].ticks += totals[index].ticks;
       totals[distinct - 1].bytes += totals[index].bytes;
+      totals[distinct - 1].instructions += totals[index].instructions;
     } else {
       totals[distinct++] = totals[index];
     }
@@ -900,28 +1019,41 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
     widths.package =
         aihc_cost_width(totals[index].centre->package, widths.package, 30);
   }
-  fprintf(file, "%-*s %-*s %-*s %6s %6s\n\n", widths.name, "COST CENTRE",
-          widths.module, "MODULE", widths.package, "PACKAGE", "%time",
-          "%alloc");
+  fprintf(file, "%-*s %-*s %-*s %6s %6s%s\n\n", widths.name, "COST CENTRE",
+          widths.module, "MODULE", widths.package, "PACKAGE", "%time", "%alloc",
+          aihc_cost_instruction_available ? " %instructions" : "");
   for (uint32_t index = 0; index < distinct; ++index) {
     double time = aihc_cost_percent(totals[index].ticks, ticks);
     double alloc = aihc_cost_percent(totals[index].bytes, bytes);
-    if (time < 1.0 && alloc < 1.0) {
+    double inst = aihc_cost_percent(totals[index].instructions,
+                                    aihc_cost_instruction_total);
+    if (time < 1.0 && alloc < 1.0 &&
+        (!aihc_cost_instruction_available || inst < 1.0)) {
       continue;
     }
-    fprintf(file, "%-*s %-*s %-*s %6.1f %6.1f\n", widths.name,
+    fprintf(file, "%-*s %-*s %-*s %6.1f %6.1f", widths.name,
             totals[index].centre->name, widths.module,
             aihc_cost_text(totals[index].centre->module), widths.package,
             aihc_cost_text(totals[index].centre->package), time, alloc);
+    if (aihc_cost_instruction_available) {
+      fprintf(file, " %13.1f", inst);
+    }
+    fputc('\n', file);
   }
   free(totals);
-  fprintf(file, "\n\n%*s %*s %*s %7s %10s %15s %13s %13s\n",
+  const char *inst_column =
+      aihc_cost_instruction_available ? " %instructions" : "";
+  int group = aihc_cost_instruction_available ? 27 : 13;
+  fprintf(file, "\n\n%*s %*s %*s %7s %10s %15s%s %*s %*s\n",
           widths.name + report->indent, "", widths.module, "", widths.package,
-          "", "", "", "", "individual", "inherited");
-  fprintf(file, "%-*s %-*s %-*s %7s %10s %15s %6s %6s %6s %6s\n\n",
+          "", "", "", "",
+          aihc_cost_instruction_available ? "                " : "", group,
+          "individual", group, "inherited");
+  fprintf(file, "%-*s %-*s %-*s %7s %10s %15s%s %6s %6s%s %6s %6s%s\n\n",
           widths.name + report->indent, "COST CENTRE", widths.module, "MODULE",
-          widths.package, "PACKAGE", "no.", "ticks", "bytes", "%time", "%alloc",
-          "%time", "%alloc");
+          widths.package, "PACKAGE", "no.", "ticks", "bytes",
+          aihc_cost_instruction_available ? "    instructions" : "", "%time",
+          "%alloc", inst_column, "%time", "%alloc", inst_column);
   aihc_cost_write_tree(file, report, widths, ticks, bytes);
 }
 
@@ -934,13 +1066,14 @@ static void aihc_cost_write_folded_name(FILE *file,
   fputs(centre->name, file);
 }
 
-/* Write one line for each stack with time of its own: the cost centres
-   from the bottom to the top, separated by semicolons, then the ticks. */
-static void aihc_cost_write_folded(FILE *file, const AihcCostReport *report) {
+/* Write each stack and its individual cost in ticks or instructions. */
+static void aihc_cost_write_folded(FILE *file, const AihcCostReport *report,
+                                   int instructions) {
   uint32_t *path = aihc_cost_allocate(report->count, sizeof(uint32_t));
   for (uint32_t index = 1; index < report->count; ++index) {
     const AihcCostReportNode *node = &report->nodes[index];
-    if (node->ticks == 0) {
+    uint64_t weight = instructions ? node->instructions : node->ticks;
+    if (weight == 0) {
       continue;
     }
     size_t length = 0;
@@ -952,7 +1085,7 @@ static void aihc_cost_write_folded(FILE *file, const AihcCostReport *report) {
                                   report->nodes[path[position - 1]].centre);
       fputc(position == 1 ? ' ' : ';', file);
     }
-    fprintf(file, "%llu\n", (unsigned long long)node->ticks);
+    fprintf(file, "%llu\n", (unsigned long long)weight);
   }
   free(path);
 }
@@ -960,7 +1093,7 @@ static void aihc_cost_write_folded(FILE *file, const AihcCostReport *report) {
 /* The path of the report: AIHC_PROFILE, or the name of the program with
    .prof. The folded stacks go to the same path with .folded in place of
    .prof, or after the path when it does not end with .prof. */
-static void aihc_cost_paths(char *report, char *folded, size_t size) {
+static void aihc_cost_path(char *report, size_t size) {
   const char *path = getenv("AIHC_PROFILE");
   if (path != NULL && *path != 0) {
     snprintf(report, size, "%s", path);
@@ -972,11 +1105,25 @@ static void aihc_cost_paths(char *report, char *folded, size_t size) {
     const char *base = strrchr(program, '/');
     snprintf(report, size, "%s.prof", base == NULL ? program : base + 1);
   }
-  size_t length = strlen(report);
-  if (length >= 5 && strcmp(report + length - 5, ".prof") == 0) {
-    snprintf(folded, size, "%.*s.folded", (int)(length - 5), report);
+}
+
+static void aihc_cost_folded_file(const char *path,
+                                  const AihcCostReport *report,
+                                  int instructions) {
+  char folded[4096 + sizeof(".instructions.folded")];
+  size_t length = strlen(path);
+  if (length >= 5 && strcmp(path + length - 5, ".prof") == 0) {
+    length -= 5;
+  }
+  snprintf(folded, sizeof(folded), "%.*s%s", (int)length, path,
+           instructions ? ".instructions.folded" : ".folded");
+  FILE *file = fopen(folded, "w");
+  if (file == NULL) {
+    fprintf(stderr, "aihc runtime: cannot write the folded stacks %s: %s\n",
+            folded, strerror(errno));
   } else {
-    snprintf(folded, size, "%s.folded", report);
+    aihc_cost_write_folded(file, report, instructions);
+    fclose(file);
   }
 }
 
@@ -993,8 +1140,7 @@ static void aihc_cost_finish(void) {
   uint64_t dropped = 0;
   aihc_cost_report_build(&report, &dropped);
   char path[4096];
-  char folded[4100];
-  aihc_cost_paths(path, folded, sizeof(path));
+  aihc_cost_path(path, sizeof(path));
   FILE *file = fopen(path, "w");
   if (file == NULL) {
     fprintf(stderr,
@@ -1004,13 +1150,9 @@ static void aihc_cost_finish(void) {
     aihc_cost_write_report(file, &report, dropped);
     fclose(file);
   }
-  file = fopen(folded, "w");
-  if (file == NULL) {
-    fprintf(stderr, "aihc runtime: cannot write the folded stacks %s: %s\n",
-            folded, strerror(errno));
-  } else {
-    aihc_cost_write_folded(file, &report);
-    fclose(file);
+  aihc_cost_folded_file(path, &report, 0);
+  if (aihc_cost_instruction_available) {
+    aihc_cost_folded_file(path, &report, 1);
   }
   free(report.nodes);
   free(report.table);

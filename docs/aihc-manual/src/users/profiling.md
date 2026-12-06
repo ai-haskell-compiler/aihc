@@ -30,12 +30,13 @@ Run the program as usual:
 ./count
 ```
 
-When the program stops, it writes two files in the current directory:
+When the program stops, it writes the profile files in the current directory:
 
 | File | Content |
 | --- | --- |
 | `count.prof` | The report: the time and the allocation of each cost centre and each cost-centre stack. |
 | `count.folded` | The same stacks as folded stacks, for a flame graph. |
+| `count.instructions.folded` | On Apple silicon with a hardware counter, the same stacks with instruction weights. |
 
 The name of each file comes from the name of the program.
 
@@ -56,6 +57,27 @@ AIHC_PROFILE=/tmp/run.prof ./count
 ```
 
 A smaller interval gives more samples and a larger report.
+
+## Measure retired instructions on Apple silicon
+
+On Apple silicon, `--profile` also records retired instructions when macOS supplies a hardware counter.
+Run the program as usual.
+
+The `instructions` header gives the hardware count for all registered worker threads during the profile.
+It includes runtime work and sample collection on those threads.
+It excludes the sampler thread and the report writer.
+At each CPU-time sample, the profiler assigns the increase in the instruction count to the sampled Haskell stack.
+The counter measures the instructions, but the cost for each stack is an estimate.
+
+The `unassigned instructions` header includes final intervals and samples without a recorded stack.
+A short run can have a positive instruction count without a stack sample.
+The `%instructions` columns give the individual and inherited shares of the full worker count.
+The cost-centre table also includes centres with at least 1% of the instructions.
+
+The additional file `count.instructions.folded` gives the instruction count for each sampled stack.
+The original file `count.folded` continues to use ticks.
+If macOS cannot supply thread instruction counts on Apple silicon, the report shows `instruction counter unavailable`.
+Time and allocation remain available.
 
 ## Read the report
 

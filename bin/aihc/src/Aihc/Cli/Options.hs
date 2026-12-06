@@ -442,7 +442,7 @@ buildOptionsParser defaultLevel =
       )
     <*> OA.switch
       ( OA.long "profile"
-          <> OA.help "Give each top-level function a late cost centre after optimization. The program writes its time and allocation by cost-centre stack to the AIHC_PROFILE file (default PROGRAM.prof) and folded stacks to the same name with .folded. POSIX targets only"
+          <> OA.help "Give each top-level function a late cost centre after optimization. Write time and allocation by cost-centre stack to AIHC_PROFILE (default PROGRAM.prof). Write folded stacks to PROGRAM.folded. On Apple silicon, include retired instructions when available and write PROGRAM.instructions.folded. POSIX targets only"
       )
     <*> ltoOption
     <*> optimizationOptionWith defaultLevel
