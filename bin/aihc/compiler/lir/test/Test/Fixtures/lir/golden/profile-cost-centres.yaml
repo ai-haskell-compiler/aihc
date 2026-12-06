@@ -91,7 +91,7 @@ expected: |
 
   data @aihc_lir_bitmap_0 align 1 = { bytes "\x01\x00" }
 
-  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_f_aihc_entry___sentry__ucont, ptr null, i16 1, i8 1, i8 1, i8 1, i8 0, i16 0, ptr @aihc_cost_centre_0 }
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_f_aihc_entry___sentry__ucont, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0, ptr @aihc_cost_centre_0 }
 
   data @aihc_cost_centre_text_0 align 1 = { bytes "", i8 0 }
 
@@ -109,7 +109,7 @@ expected: |
 
   data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x01" }
 
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 1, i8 0, i16 0 }
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_1, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
 
   func @aihc_lir_collect_replay_p(%hp_50: ptr, %sp_51: ptr, %base_52: ptr, %value_53: ptr, %code_54: code, %srt_55: ptr, %words_56: i64) {
   entry:

@@ -31,7 +31,7 @@ expected: |
 
   data @aihc_c_aihc_entry_Wide__h_0 align 8 = { ptr @aihc_c_aihc_entry_Wide__h_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 256, i8 0, i8 0, i8 0, i8 0, i16 0 }
 
-  data @aihc_constructor_aihc_entry_Wide__h_partial align 8 = { ptr @aihc_c_aihc_entry_Wide__h_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 256, i8 0, i8 0, i8 3, i8 0, i16 0, ptr @aihc_c_aihc_entry_Wide__h_0 }
+  data @aihc_constructor_aihc_entry_Wide__h_partial align 8 = { ptr @aihc_c_aihc_entry_Wide__h_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 256, i8 0, i8 0, i8 0, i8 3, i16 0, ptr @aihc_c_aihc_entry_Wide__h_0 }
 reason: |
   A class dictionary can have more than 255 fields. The shared info table of
   a partial constructor must not keep the width in the arity byte, because

@@ -1040,6 +1040,9 @@ The thunk is not updated, and the collector can reclaim it as soon as its entry 
 A value with bit zero or an indirection goes to `aihc_lir_eval`.
 
 The inline check that compiled code does before an evaluation tests `needs_eval` against zero first.
+It reads the byte through the header word without a mask.
+A thunk header with tag bits makes the load read `object_kind` or `constructor_index` of the thunk table.
+These bytes are not zero, because a table that is not a value has the constructor index 65535.
 Only an object that is not a value then tests for an indirection and for a thunk with bit zero alone.
 The check follows an indirection to its target.
 It also follows an evaluated thunk to its value: field zero names an object that is not a thread record and not a queue.

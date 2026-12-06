@@ -1,7 +1,7 @@
 	.text
 	.p2align 4
 return:
-	mov [rsp - 8], r13
+	mov r8, r13
 	mov r9, [r15]
 	mov r13, [r9 + 24]
 	test r13, r13
@@ -22,6 +22,6 @@ return:
 	xor ebp, ebp
 	jmp r10
 .Llir_0_4:
-	mov r13, [rsp - 8]
+	mov r13, r8
 	jmp forward
 	.section .note.GNU-stack

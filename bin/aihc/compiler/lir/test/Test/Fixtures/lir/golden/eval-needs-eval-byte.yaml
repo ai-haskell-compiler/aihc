@@ -45,43 +45,42 @@ expected: |
 
   eval_check_17(%current_20: ptr):
     %header_word_21 = load.dependent i64 [%current_20] region heap
-    %info_word_22 = and i64 %header_word_21, -4
-    %header_23 = ptr.from_int %info_word_22
-    %needs_eval_24 = load.invariant i8 [%header_23 + 37] align 1
-    %not_value_26 = ne i8 %needs_eval_24, 0
-    br %not_value_26, eval_not_value_27, eval_ready_18
+    %header_22 = ptr.from_int %header_word_21
+    %needs_eval_23 = load.invariant i8 [%header_22 + 36] align 1
+    %not_value_25 = ne i8 %needs_eval_23, 0
+    br %not_value_25, eval_not_value_26, eval_ready_18
 
-  cold eval_not_value_27:
-    %header_word_31 = load.dependent i64 [%current_20] region heap
-    %info_word_32 = and i64 %header_word_31, -4
-    %header_33 = ptr.from_int %info_word_32
-    %needs_eval_34 = load.invariant i8 [%header_33 + 37] align 1
-    %indirection_36 = eq i8 %needs_eval_34, 2
-    br %indirection_36, eval_follow_28, eval_thunk_29
+  cold eval_not_value_26:
+    %header_word_30 = load.dependent i64 [%current_20] region heap
+    %info_word_31 = and i64 %header_word_30, -4
+    %header_32 = ptr.from_int %info_word_31
+    %needs_eval_33 = load.invariant i8 [%header_32 + 36] align 1
+    %indirection_35 = eq i8 %needs_eval_33, 2
+    br %indirection_35, eval_follow_27, eval_thunk_28
 
-  cold eval_thunk_29:
-    %tag_37 = and i64 %header_word_31, 3
-    %claimed_38 = eq i64 %tag_37, 1
-    br %claimed_38, eval_owner_30, eval_slow_19(%header_word_31, %header_33)
+  cold eval_thunk_28:
+    %tag_36 = and i64 %header_word_30, 3
+    %claimed_37 = eq i64 %tag_36, 1
+    br %claimed_37, eval_owner_29, eval_slow_19(%header_word_30)
 
-  cold eval_owner_30:
+  cold eval_owner_29:
     fence acquire
-    %word_39 = load.dependent ptr [%current_20 + 8] region heap
-    %header_word_40 = load.dependent i64 [%word_39] region heap
-    %info_word_41 = and i64 %header_word_40, -4
-    %header_42 = ptr.from_int %info_word_41
-    %word_kind_43$load0 = load.invariant i8 [%header_42 + 36] align 1
-    %thread_45 = eq i8 %word_kind_43$load0, 7
-    br %thread_45, eval_slow_19(%header_word_31, %header_33), eval_owner_30$next0
+    %word_38 = load.dependent ptr [%current_20 + 8] region heap
+    %header_word_39 = load.dependent i64 [%word_38] region heap
+    %info_word_40 = and i64 %header_word_39, -4
+    %header_41 = ptr.from_int %info_word_40
+    %word_kind_42$load0 = load.invariant i8 [%header_41 + 37] align 1
+    %thread_44 = eq i8 %word_kind_42$load0, 7
+    br %thread_44, eval_slow_19(%header_word_30), eval_owner_29$next0
 
-  cold eval_owner_30$next0:
-    %word_kind_43$load1 = load.invariant i8 [%header_42 + 36] align 1
-    %queue_46 = eq i8 %word_kind_43$load1, 15
-    br %queue_46, eval_slow_19(%header_word_31, %header_33), eval_check_17(%word_39)
+  cold eval_owner_29$next0:
+    %word_kind_42$load1 = load.invariant i8 [%header_41 + 37] align 1
+    %queue_45 = eq i8 %word_kind_42$load1, 15
+    br %queue_45, eval_slow_19(%header_word_30), eval_check_17(%word_38)
 
-  cold eval_follow_28:
-    %next_48 = load.dependent ptr [%current_20 + 8] region heap
-    jump eval_check_17(%next_48)
+  cold eval_follow_27:
+    %next_47 = load.dependent ptr [%current_20 + 8] region heap
+    jump eval_check_17(%next_47)
 
   eval_ready_18:
     %inl0$payload_73 = load i64 [%current_20 + 8] align 8 region heap
@@ -92,13 +91,15 @@ expected: |
     %inl0$forward_80 = eq code %inl0$entry_77, null
     br %inl0$forward_80, inl0$continue_slow_78, inl0$continue_enter_79
 
-  eval_slow_19(%header_word_49: i64, %header_50: ptr):
-    %tag_55 = and i64 %header_word_49, 1
+  eval_slow_19(%header_word_48: i64):
+    %info_word_49 = and i64 %header_word_48, -4
+    %header_50 = ptr.from_int %info_word_49
+    %tag_55 = and i64 %header_word_48, 1
     %unclaimed_56 = eq i64 %tag_55, 0
     br %unclaimed_56, force_thunk_51, force_helper_54
 
   force_thunk_51:
-    %kind_57 = load.invariant i8 [%header_50 + 36] align 1
+    %kind_57 = load.invariant i8 [%header_50 + 37] align 1
     %thunk_59 = eq i8 %kind_57, 2
     br %thunk_59, force_stack_52, force_helper_54
 
@@ -164,11 +165,11 @@ expected: |
     tailcall @aihc_f_aihc_entry___sentry__ucont(%hp_94, %sp_95, %base_96, %stored_100, %supplied_99)
   }
 
-  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_lir_info_0_e, ptr null, i16 1, i8 1, i8 1, i8 1, i8 0, i16 0 }
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry__ucont, ptr @aihc_lir_bitmap_0, code @aihc_lir_info_0_e, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0 }
 
   data @aihc_lir_bitmap_1 align 1 = { bytes "\x00" }
 
-  data @aihc_lir_info_1 align 8 = { code @aihc_f_aihc_entry___sdelayed, ptr @aihc_lir_bitmap_1, code @aihc_f_aihc_entry___sdelayed, ptr null, i16 1, i8 0, i8 0, i8 2, i8 1, i16 0 }
+  data @aihc_lir_info_1 align 8 = { code @aihc_f_aihc_entry___sdelayed, ptr @aihc_lir_bitmap_1, code @aihc_f_aihc_entry___sdelayed, ptr null, i16 1, i8 0, i8 0, i8 1, i8 2, i16 65535 }
 
   func @aihc_lir_force_p(%hp_101: ptr, %sp_102: ptr, %base_103: ptr, %value_104: ptr, %info_105: ptr, %field_106: ptr) {
   entry:
