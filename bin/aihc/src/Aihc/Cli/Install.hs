@@ -39,6 +39,7 @@ module Aihc.Cli.Install
     planProgressItems,
     planRequestFor,
     planPackagesChecked,
+    solvePackagesChecked,
     runInstall,
     runInstallWith,
     sourceFileModuleName,
@@ -183,6 +184,7 @@ import Aihc.PackagePlan
     parseSourcePackageDescriptionAt,
     planBuildContext,
     planPackages,
+    solvePackages,
     sourceTreeDigest,
   )
 import Aihc.PackagePlan.Diagnostic (Diagnostic, DiagnosticSourceMap, isCppWarning, renderHumanDiagnostic)
@@ -206,6 +208,7 @@ import Aihc.PackagePlan.Project
     selectProject,
     withProject,
   )
+import Aihc.PackagePlan.Solver (Solution)
 import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
@@ -1105,15 +1108,25 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
 -- solved again. If not, a message gives the constraints. A locked plan
 -- cannot change, so it only gets the message.
 planPackagesChecked :: ProgressReporter -> PlanRequest -> IO PlannedPackages
-planPackagesChecked reporter request = do
-  planned <- planPackages request
-  case findIncompatibilities knownIncompatibilities (plannedSolution planned) of
+planPackagesChecked = checkedWith planPackages plannedSolution
+
+-- | 'solvePackages' with the check of 'planPackagesChecked'. It gives only
+-- the solution, and it does not download the Hackage releases.
+solvePackagesChecked :: ProgressReporter -> PlanRequest -> IO Solution
+solvePackagesChecked = checkedWith solvePackages id
+
+-- | Plan with the function, and check the solution that the second
+-- function gets from the result.
+checkedWith :: (PlanRequest -> IO a) -> (a -> Solution) -> ProgressReporter -> PlanRequest -> IO a
+checkedWith plan solutionOf reporter request = do
+  planned <- plan request
+  case findIncompatibilities knownIncompatibilities (solutionOf planned) of
     [] -> pure planned
     found
       | progressInteractive reporter && requestLockMode request /= LockLocked -> do
           accepted <- progressPause reporter (askToFixIncompatibilities found)
           if accepted
-            then planPackages request {requestConstraints = requestConstraints request <> map (incompatibilityConstraint . foundIncompatibility) found}
+            then plan request {requestConstraints = requestConstraints request <> map (incompatibilityConstraint . foundIncompatibility) found}
             else pure planned
       | otherwise -> do
           progressReport reporter (ProgressLog (incompatibilityWarning found))

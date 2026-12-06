@@ -3,7 +3,7 @@ module Main (main) where
 import Aihc.Cabal (Package, packageVersion)
 import Aihc.Hackage.Cabal (FileInfo (..))
 import Aihc.Hackage.Cache (getHackageCacheDir)
-import Aihc.Hackage.Fetch (hackageSourceFor)
+import Aihc.Hackage.Fetch (hackageSourceFor, newOfflineHackageSource)
 import Aihc.Hackage.Package
   ( Arch (..),
     OS (..),
@@ -252,7 +252,9 @@ inputsFor packages =
           ( case [cabal | (known, cabal) <- Map.findWithDefault [] (candidateName candidate) packages, sameRelease known candidate] of
               cabal : _ -> (fromMaybe 0 (candidateRevision candidate), parseCabal cabal)
               [] -> error ("no cabal file for " <> show candidate)
-          )
+          ),
+      inputsPrefetch = \_ -> Identity (),
+      inputsPrefetchDescriptions = \_ -> Identity ()
     }
   where
     revisionFor preference candidate =
@@ -1301,6 +1303,7 @@ test_packageLockFixtures =
           let message = show (err :: IOException)
           assertBool message ("dep, needed by the root" `isInfixOf` message)
       checkHackageBootLibraryVersion (directory </> "boot") queries
+      checkSolveWithoutArchives (directory </> "solve")
 
 -- The newest ghc-boot-th needs the Template Haskell AST of a newer
 -- ghc-internal, but its bounds accept the emulated one. The plan must take
@@ -1351,6 +1354,51 @@ checkHackageBootLibraryVersion directory queries = do
     "the version of ghc-boot-th"
     (Just "9.12.4")
     (showVersion . assignmentVersion <$> Map.lookup (mkPackageName "ghc-boot-th") (plannedSolution planned))
+
+-- @aihc plan@ needs only the solution. If it downloads the release
+-- archives, a cold plan waits for each download, and an offline plan fails
+-- when the cache has the Hackage answers but not the archives. Thus
+-- 'solvePackages' must not download a release. The source is offline, so
+-- a download fails at once and the check does not use the network.
+--
+-- The check uses the Hackage cache of 'test_packageLockFixtures', for the
+-- reason that 'checkHackageBootLibraryVersion' gives.
+checkSolveWithoutArchives :: FilePath -> IO ()
+checkSolveWithoutArchives directory = do
+  queryDirectory <- getQueryCacheDir
+  createDirectoryIfMissing True (queryDirectory </> "versions")
+  createDirectoryIfMissing True (queryDirectory </> "cabal")
+  writeFile (queryDirectory </> "versions" </> "solo.json") "{\"1.0\":\"normal\"}"
+  writeFile (queryDirectory </> "cabal" </> "solo-1.0-latest.cabal") (cabalFile "solo" "1.0" [] ["build-depends: base"])
+  let root = directory </> "root"
+  createDirectoryIfMissing True root
+  writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, solo"])
+  source <- newOfflineHackageSource (const (pure ()))
+  solution <-
+    solvePackages
+      PlanRequest
+        { requestRoots = [RootLocal root],
+          requestGoals = [],
+          requestExecutables = Nothing,
+          requestTestSuites = False,
+          requestCheckBuildTools = False,
+          requestProjectPackages = Map.empty,
+          requestWholePackages = Set.empty,
+          requestWorkspaces = [],
+          requestHackage = Just source,
+          requestPlatform = (Linux, X86_64),
+          requestConstraints = [],
+          requestCoreLibs = CoreLibsFlexible,
+          requestPins = Map.empty,
+          requestLockFile = Nothing,
+          requestLockMode = LockNormal,
+          requestPkgConfigModules = Nothing,
+          requestVerbose = const (pure ())
+        }
+  assertEqual
+    "the version of solo, without its archive"
+    (Just "1.0")
+    (showVersion . assignmentVersion <$> Map.lookup (mkPackageName "solo") solution)
 
 -- The fields of a project file that change a plan. The other fields, a
 -- setup constraint and a stanza constraint have no effect.

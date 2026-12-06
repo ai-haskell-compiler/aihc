@@ -9,7 +9,7 @@ module Aihc.Hackage.Fetch
 where
 
 import Aihc.Hackage.Download (DownloadOptions (..), archiveDigestWithOptions, defaultDownloadOptions, downloadPackageWithOptions)
-import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), QueryVersion (..), defaultQueryOptions, newHackageQueries, queryCabalFile, queryPackageVersions)
+import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), QueryVersion (..), defaultQueryOptions, newHackageQueries, queryCabalFile, queryPackageVersions, queryShowMessage)
 import Aihc.Hackage.Source (HackageRelease (..), HackageSource (..))
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
@@ -18,17 +18,19 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 -- planner has a question, so a plan without Hackage packages makes no
 -- request.
 newHackageSource :: (String -> IO ()) -> IO HackageSource
-newHackageSource message =
-  hackageSourceWith defaultDownloadOptions {downloadMessage = message}
-    <$> newHackageQueries defaultQueryOptions {queryMessage = message}
+newHackageSource message = do
+  queries <- newHackageQueries defaultQueryOptions {queryMessage = message}
+  -- The planner downloads releases from more than one thread. The handle
+  -- shows one message at a time, so the downloads show theirs through it.
+  pure (hackageSourceWith defaultDownloadOptions {downloadMessage = queryShowMessage queries} queries)
 
 -- | Answer from the cache only, and show the warnings with the function.
 -- A cached answer of any age is used, and a release is taken only from the
 -- download cache. A question that the cache cannot answer is an error.
 newOfflineHackageSource :: (String -> IO ()) -> IO HackageSource
-newOfflineHackageSource message =
-  hackageSourceWith defaultDownloadOptions {downloadMessage = message, downloadAllowNetwork = False}
-    <$> newHackageQueries defaultQueryOptions {queryMessage = message, queryAllowNetwork = False}
+newOfflineHackageSource message = do
+  queries <- newHackageQueries defaultQueryOptions {queryMessage = message, queryAllowNetwork = False}
+  pure (hackageSourceWith defaultDownloadOptions {downloadMessage = queryShowMessage queries, downloadAllowNetwork = False} queries)
 
 -- | Answer the questions of the planner with queries.
 hackageSourceFor :: HackageQueries -> HackageSource

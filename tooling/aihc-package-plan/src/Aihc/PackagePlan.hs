@@ -25,6 +25,7 @@ module Aihc.PackagePlan
     renderCoreLibsMode,
     PlannedPackages (..),
     planPackages,
+    solvePackages,
     PackagePlan (..),
     ToolPlan (..),
     BuildTool (..),
@@ -75,6 +76,7 @@ import Aihc.Hackage.Package
     thisVersion,
     unPackageName,
     versionFromList,
+    withinRange,
   )
 import Aihc.Hackage.Release (BootLibrary (..), GhcRelease (..), emulatedGhc, lookupBootLibraryByStandin, releaseVersionText, showVersionBranch)
 import Aihc.Hackage.Source (HackageRelease (..), HackageSource (..))
@@ -83,16 +85,20 @@ import Aihc.Hackage.Util qualified as HackageUtil
 import Aihc.PackagePlan.EmbeddedCoreLibs (embeddedCoreLibs)
 import Aihc.PackagePlan.Lock
 import Aihc.PackagePlan.Solver
-import Control.Exception (IOException, displayException, throwIO, try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
+import Control.Exception (IOException, SomeException, bracket_, displayException, throwIO, try)
+import Control.Monad (forM, forM_, unless, void, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (intercalate, isPrefixOf, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -332,17 +338,53 @@ parseConstraint input =
 planPackages :: PlanRequest -> IO PlannedPackages
 planPackages = planPackagesFor []
 
+-- | Solve the roots and goals of a request, as 'planPackages' does, but
+-- give only the solution. This does not make the plan trees, so it does
+-- not download the Hackage releases of the plan. A command that only
+-- reports the plan uses it. The lock is written as 'planPackages' writes
+-- it.
+solvePackages :: PlanRequest -> IO Solution
+solvePackages = planWith [] (\_ _ _ _ solution _ -> pure solution)
+
 -- | 'planPackages' inside the plans of the build tools in the list. The
 -- list is the path from the first plan, and it finds a tool that needs
 -- itself.
 planPackagesFor :: [BuildTool] -> PlanRequest -> IO PlannedPackages
-planPackagesFor toolPath request = do
+planPackagesFor toolPath =
+  planWith toolPath $ \request inputs dependenciesOf toolPlans solution rootNames -> do
+    plans <- buildPlans request inputs dependenciesOf toolPlans solution
+    pure
+      PlannedPackages
+        { plannedSolution = solution,
+          plannedPlans = plans,
+          plannedRoots = [plans Map.! canonicalPackageName name | name <- rootNames]
+        }
+
+-- | Solve a request, then give the solution to the function. The function
+-- gets the request, the inputs of the solver, the dependencies that the
+-- plan of a package installs, the plans of the build tools, the solution,
+-- and the names of the roots in request order.
+planWith ::
+  [BuildTool] ->
+  ( PlanRequest ->
+    SolverInputs IO ->
+    (PackageName -> Assignment -> Package -> [PackageName]) ->
+    Map PackageName [ToolPlan] ->
+    Solution ->
+    [PackageName] ->
+    IO a
+  ) ->
+  PlanRequest ->
+  IO a
+planWith toolPath finish request = do
   roots <- forM (requestRoots request) $ \case
     RootLocal path -> do
       (cabalFile, gpd) <- parseSourcePackageDescriptionAt path
       pure (packageNameOf gpd, Left (path, cabalFile, gpd))
     RootHackage name version -> pure (mkPackageName name, Right version)
   descriptions <- newIORef Map.empty
+  prefetchSlots <- newQSem prefetchLimit
+  prefetched <- newIORef Set.empty
   let localRoots = Map.fromList [(name, path) | (name, Left (path, _, _)) <- roots]
       -- The package itself and its siblings resolve before the workspace,
       -- and the workspace before Hackage.
@@ -367,7 +409,7 @@ planPackagesFor toolPath request = do
             configSubLibraries = mempty,
             configMaxConflicts = 10000
           }
-      inputs = solverInputs request descriptions localRoots localDirectories
+      inputs = solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoots localDirectories
   forM_ (Map.toList localRoots) $ \(name, path) ->
     when (Map.member name packageAliases) $
       ioError (userError ("The package " <> unPackageName name <> " at " <> path <> " has the name of a boot library"))
@@ -378,15 +420,10 @@ planPackagesFor toolPath request = do
         checkBuildTools request inputs config solution
         solveBuildTools toolPath request inputs solution
       else pure Map.empty
-  plans <- buildPlans request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans solution
+  result <- finish request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans solution (map fst roots)
   when (any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solved solution
-  pure
-    PlannedPackages
-      { plannedSolution = solution,
-        plannedPlans = plans,
-        plannedRoots = [plans Map.! canonicalPackageName name | (name, _) <- roots]
-      }
+  pure result
   where
     usesHackage assignment = assignmentSource assignment == CandidateHackage
     prim = mkPackageName "aihc-prim"
@@ -683,17 +720,89 @@ assignmentCandidate name assignment =
       candidateSource = assignmentSource assignment
     }
 
+-- | How many Hackage questions a hint of the solver asks at the same time.
+-- A cold plan waits mostly for round trips, and each question is small.
+prefetchLimit :: Int
+prefetchLimit = 16
+
+-- | The state of the background questions of one plan: the slots of
+-- 'prefetchLimit', and the packages that have had a hint.
+data Prefetcher = Prefetcher !QSem !(IORef (Set.Set PackageName))
+
 -- | The candidates and cabal files the solver reads: core standins, the
 -- roots, the project packages, the siblings of the roots and the
 -- workspace, then Hackage.
-solverInputs :: PlanRequest -> IORef (Map FilePath (FilePath, Package)) -> Map PackageName FilePath -> [FilePath] -> SolverInputs IO
-solverInputs request descriptions localRoots localDirectories =
+--
+-- A hint of the solver asks Hackage in background threads, at most
+-- 'prefetchLimit' at a time. The source keeps each answer, and it shares a
+-- question that is in flight. Thus a background question only makes a
+-- later question of the solver faster. A background failure is ignored:
+-- the solver asks again when it needs the answer, and then it sees the
+-- failure.
+solverInputs :: PlanRequest -> IORef (Map FilePath (FilePath, Package)) -> Prefetcher -> Map PackageName FilePath -> [FilePath] -> SolverInputs IO
+solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoots localDirectories =
   SolverInputs
     { inputsCandidates = candidates,
       inputsPinnedCandidates = pinnedCandidates,
-      inputsDescription = description
+      inputsDescription = description,
+      inputsPrefetch = prefetch,
+      inputsPrefetchDescriptions = prefetchDescriptions
     }
   where
+    prefetch hints =
+      case requestHackage request of
+        Nothing -> pure ()
+        Just source ->
+          forM_ hints $ \hint -> do
+            -- Each package gets one hint. A hint from the solver and a hint
+            -- that follows from a cabal file can name the same package.
+            first <- atomicModifyIORef' prefetched (\known -> (Set.insert (prefetchName hint) known, not (Set.member (prefetchName hint) known)))
+            when (first && not (knownElsewhere (prefetchName hint))) $
+              inBackground (prefetchHackage source hint)
+
+    prefetchDescriptions hinted =
+      case requestHackage request of
+        Nothing -> pure ()
+        Just source ->
+          forM_ hinted $ \candidate ->
+            case candidateSource candidate of
+              CandidateHackage ->
+                inBackground (void (hackageCabalFile source (unPackageName (candidateName candidate)) (candidateVersion candidate) (candidateRevision candidate)))
+              _ -> pure ()
+
+    inBackground action =
+      void . forkIO . bracket_ (waitQSem prefetchSlots) (signalQSem prefetchSlots) $ do
+        answer <- try action
+        case answer of
+          Left (_ :: SomeException) -> pure ()
+          Right () -> pure ()
+
+    -- A package that is not on Hackage for this plan. The check of the
+    -- local directories reads the disk, so it is in the background thread.
+    knownElsewhere name =
+      Map.member name localRoots
+        || isJust (lookupCoreProvider (unPackageName name))
+        || Map.member name (requestProjectPackages request)
+        || Map.member name (requestPins request)
+
+    -- The version list, then the cabal file of the version that the solver
+    -- probably chooses: the preferred one, else the newest one that is not
+    -- deprecated, as 'chooseVersion' does. Then the hints that follow from
+    -- that cabal file, so that the questions go ahead of the solver.
+    prefetchHackage source (Prefetch name preference ranges next) = do
+      local <- findLocal name localDirectories
+      when (isNothing local) $ do
+        listed <- hackageCandidates name preference source
+        let inRanges candidate = all (withinRange (candidateVersion candidate)) ranges
+            allowed = filter inRanges listed
+            preferred = [candidate | Just chosen <- [preference], candidate <- allowed, candidateVersion candidate == preferredVersion chosen]
+            newest = sortOn (Down . candidateVersion)
+        case preferred <> newest (filter (not . candidateDeprecated) allowed) <> newest allowed of
+          chosen : _ -> do
+            (_, gpd) <- description chosen
+            prefetch (next gpd)
+          [] -> pure ()
+
     candidates name preference = do
       local <- nonHackageCandidates name
       case (local, Map.lookup name (requestPins request)) of
@@ -807,10 +916,28 @@ solverInputs request descriptions localRoots localDirectories =
 -- plan of a package installs.
 buildPlans :: PlanRequest -> SolverInputs IO -> (PackageName -> Assignment -> Package -> [PackageName]) -> Map PackageName [ToolPlan] -> Solution -> IO (Map PackageName PackagePlan)
 buildPlans request inputs dependenciesOf toolPlans solution = do
+  downloadAll
   built <- newIORef Map.empty
   forM_ (Map.keys solution) (build built [])
   readIORef built
   where
+    -- The walk below needs the releases one at a time, and each one is a
+    -- round trip. Thus the releases are downloaded first, at the same
+    -- time. The walk waits until all of them are done, because two
+    -- downloads of the same release must not unpack into the same
+    -- directory at the same time. A failure is ignored here: the walk
+    -- downloads the release again and shows the failure.
+    downloadAll =
+      case requestHackage request of
+        Nothing -> pure ()
+        Just source ->
+          concurrentlyIgnoringFailures
+            downloadLimit
+            [ void (hackageDownload source PackageSpec {pkgName = unPackageName name, pkgVersion = showVersion (assignmentVersion assignment)})
+            | (name, assignment) <- Map.toList solution,
+              CandidateHackage <- [assignmentSource assignment]
+            ]
+
     build built stack name
       | name `elem` stack =
           ioError (userError ("Cyclic dependency: " <> intercalate " -> " (map unPackageName (reverse (name : stack)))))
@@ -853,6 +980,23 @@ buildPlans request inputs dependenciesOf toolPlans solution = do
                       }
               modifyIORef' built (Map.insert name plan)
               pure plan
+
+-- | How many releases 'buildPlans' downloads at the same time.
+downloadLimit :: Int
+downloadLimit = 8
+
+-- | Run the actions, at most the given number at a time, and wait for all
+-- of them. A failure of an action is ignored.
+concurrentlyIgnoringFailures :: Int -> [IO ()] -> IO ()
+concurrentlyIgnoringFailures limit actions = do
+  slots <- newQSem limit
+  finished <- forM actions $ \action -> do
+    done <- newEmptyMVar
+    _ <- forkIO $ do
+      _ <- try @SomeException (bracket_ (waitQSem slots) (signalQSem slots) action)
+      putMVar done ()
+    pure done
+  mapM_ takeMVar finished
 
 -- | The Hackage source of a request that chose a Hackage release. Only a
 -- request with a source has Hackage candidates, so the error is a defect.
