@@ -1,0 +1,17 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    data T = A | B
+    flip' :: T -> T
+    flip' t = case t of { A -> B; B -> A }
+    use :: T -> T
+    use t = flip' (flip' t)
+passes:
+  - inline: grow
+remarks: true
+expected: |
+  :Test:use: inline grow [1]: applied :Test:flip': inlined (charge allowance, growth 2)
+  :Test:use: inline grow [1]: applied :Test:flip': inlined (charge exempt, growth 4)
+status: pass
+reason: The inliner gives an applied remark for each call that it copies.

@@ -4714,7 +4714,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
         -- so it offers nothing: its own passes have not run.
         (optimized, optimizeElapsed) <- measureTime . forM (pendingFcModules pending) $ \fcModule -> do
           let grafted = Fc.graftIndexed index (fcProgram fcModule)
-              env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted}
+              env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = False}
           unless (null interfaces) $
             verbose ("Graft FC interfaces: " <> T.unpack (fcModuleName fcModule) <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
           program <- optimizeFcProgram env config verbose (fcModuleName fcModule) (Fc.graftedProgram grafted)

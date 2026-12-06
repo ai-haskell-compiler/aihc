@@ -12,7 +12,7 @@ module FcGolden
   )
 where
 
-import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), Program, SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, renderParseError, renderProgram, runPasses, shrinkPolicy)
+import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program, SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runPasses, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftInterfaces, moduleInterface, stripInterfaces)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax
@@ -110,7 +110,10 @@ data FcCase = FcCase
     -- | The System FC passes to run, in order. With any, the fixture pins
     -- the optimized program instead of the desugared modules.
     casePasses :: ![Pass],
-    caseScope :: !FixtureScope
+    caseScope :: !FixtureScope,
+    -- | Whether the fixture pins the optimization remarks of its passes,
+    -- one line for each remark, instead of the optimized program.
+    caseRemarks :: !Bool
   }
   deriving (Eq, Show)
 
@@ -183,7 +186,7 @@ loadFcCase path = do
 
 parseFcFixture :: FilePath -> Y.Value -> Either String FcCase
 parseFcFixture path value = do
-  (extNames, modules, expectedText, statusText, lintText, reasonText, passes, scopeText) <-
+  (extNames, modules, expectedText, statusText, lintText, reasonText, passes, scopeText, remarks) <-
     parseEither
       ( withObject "fc fixture" $ \obj -> do
           exts <- obj .: "extensions"
@@ -194,7 +197,8 @@ parseFcFixture path value = do
           reason <- obj .:? "reason" .!= ""
           passes <- obj .:? "passes" .!= [] >>= mapM parsePass
           scope <- obj .:? "scope" .!= "program"
-          pure (exts, mods, expected, status, lint, reason, passes, scope)
+          remarks <- obj .:? "remarks" .!= False
+          pure (exts, mods, expected, status, lint, reason, passes, scope, remarks)
       )
       value
   exts <- validateExtensions path extNames
@@ -206,6 +210,8 @@ parseFcFixture path value = do
       reason = trim (T.unpack reasonText)
   -- A tolerated lint failure has to name the defect it stands for.
   when (lint == LintXFail && null reason) (Left ("lint: xfail needs a reason in " <> path))
+  -- The remarks come from the passes of a whole program.
+  when (remarks && (null passes || scope /= ProgramScope)) (Left ("remarks: true needs passes and the program scope in " <> path))
   pure
     FcCase
       { caseId = relPath,
@@ -217,7 +223,8 @@ parseFcFixture path value = do
         caseLint = lint,
         caseReason = reason,
         casePasses = passes,
-        caseScope = scope
+        caseScope = scope,
+        caseRemarks = remarks
       }
 
 -- | The scope of a fixture: @program@, the default, or @module@.
@@ -356,15 +363,22 @@ renderFcCase tc =
     -- them, and the passes of the fixture run on it in order with every
     -- public value as a root.
     lintAndRenderOptimized programs =
-      let inlined = fst (runPasses (PassEnv (packageId primitivePackage) Nothing Nothing mempty) (casePasses tc) (mergePrograms programs))
+      let (inlined, reports) = runPasses (PassEnv (packageId primitivePackage) Nothing Nothing mempty (caseRemarks tc)) (casePasses tc) (mergePrograms programs)
+          remarkLines =
+            unlines
+              [ T.unpack (renderRecord (remarkRecord (reportPass report) (reportPhase report) step remark))
+              | (step, report) <- zip [0 ..] reports,
+                remark <- reportRemarks report
+              ]
        in case renderResult inlined of
             Left renderError -> Left renderError
-            Right rendered ->
-              case (caseLint tc, lintProgram (packageId primitivePackage) inlined) of
-                (LintPass, []) -> Right rendered
-                (LintPass, lintErrors) -> Left (lintReport lintErrors rendered)
-                (LintXFail, []) -> Left ("System FC lint now accepts this program; drop the lint: xfail key.\nreason was: " <> caseReason tc <> "\nSystem FC output:\n" <> rendered)
-                (LintXFail, _) -> Right rendered
+            Right program ->
+              let rendered = if caseRemarks tc then remarkLines else program
+               in case (caseLint tc, lintProgram (packageId primitivePackage) inlined) of
+                    (LintPass, []) -> Right rendered
+                    (LintPass, lintErrors) -> Left (lintReport lintErrors rendered)
+                    (LintXFail, []) -> Left ("System FC lint now accepts this program; drop the lint: xfail key.\nreason was: " <> caseReason tc <> "\nSystem FC output:\n" <> rendered)
+                    (LintXFail, _) -> Right rendered
     -- Each module is optimized on its own, in the order the fixture gives
     -- its modules, with the interface of each module before it. The
     -- interface of a module comes from its desugared program, as it does
@@ -375,7 +389,7 @@ renderFcCase tc =
           interfaces = map (moduleInterface primPackage defaultInterfacePolicy) programs
           optimize index program =
             let grafted = graftInterfaces primPackage (take index interfaces) program
-                env = PassEnv primPackage (declaredHome program) Nothing (graftedExported grafted)
+                env = PassEnv primPackage (declaredHome program) Nothing (graftedExported grafted) False
                 optimized = fst (runPasses env (casePasses tc) (graftedProgram grafted))
              in stripInterfaces primPackage grafted optimized
           results = zipWith optimize [0 ..] programs

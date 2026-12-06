@@ -1,0 +1,16 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    data N = Z | S N
+    count :: N -> N -> N
+    count n acc = case n of { Z -> acc; S m -> count m (S acc) }
+    use :: N -> N
+    use n = count n Z
+passes:
+  - inline: grow
+remarks: true
+expected: |
+  :Test:use: inline grow [1]: missed :Test:count: loop-breaker
+status: pass
+reason: The inliner gives a missed remark for a call of a value that breaks a recursive group.

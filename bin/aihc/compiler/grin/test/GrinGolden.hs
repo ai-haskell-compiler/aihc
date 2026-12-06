@@ -113,8 +113,8 @@ renderCase fixture = do
 optimizeFcPrograms :: OptimizationLevel -> [Fc.Program] -> [Fc.Program]
 optimizeFcPrograms level programs
   | null passes = programs
-  | planWholeProgram plan = [fst (Fc.runPasses (Fc.PassEnv primPackage Nothing Nothing mempty) passes (Fc.mergePrograms programs))]
-  | otherwise = [fst (Fc.runPasses (Fc.PassEnv primPackage (Fc.declaredHome program) Nothing mempty) passes program) | program <- programs]
+  | planWholeProgram plan = [fst (Fc.runPasses (Fc.PassEnv primPackage Nothing Nothing mempty False) passes (Fc.mergePrograms programs))]
+  | otherwise = [fst (Fc.runPasses (Fc.PassEnv primPackage (Fc.declaredHome program) Nothing mempty False) passes program) | program <- programs]
   where
     plan = optimizationPlan False level
     passes = planPasses plan

@@ -1,0 +1,21 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    data T = A | B | C
+    step :: T -> T -> T
+    step x y = case x of
+      A -> case y of { A -> B; B -> C; C -> A }
+      B -> case y of { A -> C; B -> A; C -> B }
+      C -> case y of { A -> A; B -> B; C -> C }
+    use :: T -> T -> T -> T
+    use x y z = step (step x y) (step y z)
+passes:
+  - inline:
+      policy: grow
+      callee-limit: 10
+remarks: true
+expected: |
+  :Test:use: inline grow [1]: missed :Test:step: callee-above-limit (limit 10, size 27), 3 sites
+status: pass
+reason: The inliner gives a missed remark with the size and the limit for a call of a value above the callee limit.

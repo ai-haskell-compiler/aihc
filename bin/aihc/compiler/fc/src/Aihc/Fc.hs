@@ -2,6 +2,7 @@
 module Aihc.Fc
   ( module Aihc.Fc.Syntax,
     module Aihc.Fc.Name,
+    module Aihc.Fc.Remark,
     renderProgram,
     renderProgramSections,
     encodeProgram,
@@ -87,6 +88,7 @@ import Aihc.Fc.Origins (declaredHome)
 import Aihc.Fc.Parser (FcParseError, parseProgram, renderParseError)
 import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), finishPasses, moduleEnv, passName, programEnv, runPass, runPasses)
 import Aihc.Fc.Pretty (renderProgram, renderProgramSections)
+import Aihc.Fc.Remark
 import Aihc.Fc.Prune (dropRules, foreignExportNames, pruneProgram)
 import Aihc.Fc.Share (shareProgram)
 import Aihc.Fc.Simplify (SimplifyReport (..), simplifyProgram)

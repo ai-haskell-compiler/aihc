@@ -1,0 +1,22 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    data T = A | B | C
+    step :: T -> T -> T
+    step x y = case x of
+      A -> case y of { A -> B; B -> C; C -> A }
+      B -> case y of { A -> C; B -> A; C -> B }
+      C -> case y of { A -> A; B -> B; C -> C }
+    use :: T -> T -> T -> T
+    use x y z = step (step x y) (step y z)
+passes:
+  - inline:
+      policy: grow
+      site-limit: 2
+remarks: true
+expected: |
+  :Test:use: inline grow [1]: missed :Test:step: growth-above-site-limit (growth 20, limit 2), 2 sites
+  :Test:use: inline grow [1]: missed :Test:step: growth-above-site-limit (growth 24, limit 2)
+status: pass
+reason: The inliner gives a missed remark with the growth and the limit for a call above the site limit.
