@@ -41,7 +41,6 @@
       pkgs.lib.optionalAttrs (release != null) {aihc-release = release;};
     mkDevShells = import ./scripts/nix/dev-shells.nix {
       inherit mkWasiSysroot mkEditorGrammars mkAihcRelease;
-      inherit (haskell) mkHsPkgs;
     };
   in {
     packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs);

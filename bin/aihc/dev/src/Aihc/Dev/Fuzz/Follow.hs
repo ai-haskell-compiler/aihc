@@ -141,27 +141,28 @@ buildCommit Follower {followerRepository, followerSlot} commit = do
   case checkout of
     Left reason -> pure (Left ("cannot check out the commit: " <> reason))
     Right _ -> do
+      -- The aihc on the path builds the new executable. The output goes
+      -- into the build root of the worktree.
+      let directory = root </> ".aihc-target" </> "bin"
+          executable = directory </> "aihc-dev"
+          arguments = ["build", "aihc", "--locked", "-O1", "--executable", "aihc-dev", "-o", directory]
       built <- withFile logFile WriteMode $ \logHandle ->
         tryIO $
           withCreateProcess
-            (proc "cabal" ["build", "exe:aihc-dev"]) {cwd = Just root, std_in = NoStream, std_out = UseHandle logHandle, std_err = UseHandle logHandle}
+            (proc "aihc" arguments) {cwd = Just root, std_in = NoStream, std_out = UseHandle logHandle, std_err = UseHandle logHandle}
             (\_ _ _ process -> waitForProcess process)
-      case built of
-        Right ExitSuccess -> do
-          executable <- run root "cabal" ["list-bin", "-v0", "exe:aihc-dev"]
-          pure $ case executable of
-            Left reason -> Left ("cannot find the new executable: " <> reason)
-            Right path ->
-              Right
-                Relaunch
-                  { relaunchExecutable = path,
-                    relaunchRoot = root,
-                    relaunchRepository = followerRepository,
-                    relaunchCommit = commit,
-                    relaunchSlot = slot
-                  }
-        Right (ExitFailure _) -> pure (Left ("the build failed, see " <> logFile))
-        Left reason -> pure (Left ("cannot start cabal: " <> reason))
+      pure $ case built of
+        Right ExitSuccess ->
+          Right
+            Relaunch
+              { relaunchExecutable = executable,
+                relaunchRoot = root,
+                relaunchRepository = followerRepository,
+                relaunchCommit = commit,
+                relaunchSlot = slot
+              }
+        Right (ExitFailure _) -> Left ("the build failed, see " <> logFile)
+        Left reason -> Left ("cannot start aihc: " <> reason)
 
 -- | Replace this process with the new executable. It gets the same
 -- arguments, and it reads its sources from its worktree.
@@ -177,7 +178,9 @@ relaunch Relaunch {relaunchExecutable, relaunchRoot, relaunchRepository, relaunc
                 [ (repositoryVariable, relaunchRepository),
                   (commitVariable, relaunchCommit),
                   (slotVariable, relaunchSlot),
-                  ("AIHC_TEST_ROOT", relaunchRoot)
+                  ("AIHC_TEST_ROOT", relaunchRoot),
+                  -- The new executable reads its data files from its worktree.
+                  ("aihc_datadir", relaunchRoot </> "bin" </> "aihc")
                 ]
             )
             (Map.fromList environment)

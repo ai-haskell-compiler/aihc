@@ -122,7 +122,7 @@ fuzzTests =
       testCase "a comment gives only the property and the seed" $ do
         let (bug, _, _) = recordFailure (time 1) sampleFailure []
         assertEqual "comment" "`aihc-tc.zonking idempotent`: `3:b2 Seed 1 3`\n" (commentBody bug)
-        assertEqual "replay command" "cabal run -v0 aihc-dev -- fuzz replay \"aihc-tc.zonking idempotent\" \"3:b2 Seed 1 3\"" (replayCommand sampleFailure),
+        assertEqual "replay command" "just aihc-dev fuzz replay \"aihc-tc.zonking idempotent\" \"3:b2 Seed 1 3\"" (replayCommand sampleFailure),
       testCase "finds the tracking issue only by its exact title" $ do
         let listed =
               "[{\"number\":5,\"title\":\"fuzz: property failures in the GC\",\"url\":\"u5\"},"

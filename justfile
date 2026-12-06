@@ -1,27 +1,37 @@
 # Test runner for aihc project
 # See https://just.systems for Just documentation
 
+# The released aihc of the dev shell builds and tests the project. At -O0,
+# the compiler under test is 10 to 20 times slower, so the tests use -O1.
+# Each command uses the same flags, so the commands share the build root.
+# The core libraries with test suites have no aihc.lock, so the test
+# commands do not give --locked.
+# aihc test does not give the data directory of the aihc package to its
+# test suites as cabal test does. The suites read the data from the source.
+export aihc_datadir := justfile_directory() / "bin/aihc"
+aihc_test := "nix develop --quiet --command aihc test all -O1 --test-option=--hide-successes"
+
 # Run all tests with hidden successes (1000 Hedgehog tests per property)
 test:
-  TASTY_HEDGEHOG_TESTS=1000 TASTY_HEDGEHOG_SHRINKS=10000 cabal test -v0 all --test-options='--hide-successes'
+  TASTY_HEDGEHOG_TESTS=1000 TASTY_HEDGEHOG_SHRINKS=10000 {{aihc_test}}
 
 # Replay a specific Hedgehog test case
 # Usage: just replay "<replay-string>"
 replay ARGUMENT:
-  cabal test all --jobs=1 -v0 --test-options='--pattern properties --hedgehog-replay="{{ARGUMENT}}" --hide-successes'
+  {{aihc_test}} --test-option=--pattern --test-option=properties --test-option='--hedgehog-replay={{ARGUMENT}}'
 
 # Run Hedgehog with 10000 tests in a loop until failure
 hedgehog:
   while true; do just hedgehog1 || break; done
 
 hedgehog1:
-  TASTY_HEDGEHOG_TESTS=10000 TASTY_HEDGEHOG_SHRINKS=1000000 cabal test all -v0 --jobs=1 --test-options="--hide-successes"
+  TASTY_HEDGEHOG_TESTS=10000 TASTY_HEDGEHOG_SHRINKS=1000000 {{aihc_test}}
 
 # Auto-format Nix, Cabal, and C files (Nix and Cabal files come from scripts/repository-files.sh, so other worktrees and the benchmarks submodule are excluded)
 fmt:
   nix develop --quiet --command bash -c 'set -o pipefail; scripts/repository-files.sh "*.nix" | xargs -0 -r alejandra || exit 1; scripts/repository-files.sh "*.cabal" | xargs -0 -r -n 1 cabal-gild --mode format --io || exit 1; find components tooling bin core-libs scripts test -type f \( -name "*.c" -o -name "*.h" \) -not -path "*/dist-newstyle/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 | xargs -0 -r clang-format -i'
 
-# Run full CI check: format, C lint, then tests (warnings are errors only here, not in plain `cabal` / `just test`)
+# Run full CI check: format, C lint, then tests
 # The manual is not part of this check, because it builds the compiler a second time in Nix. CI builds it in scripts/ci-aihc-tests.sh.
 check:
   nix build .#aihc-grammars --no-link
@@ -30,7 +40,7 @@ check:
   nix develop --quiet --command bash -c 'find components tooling bin core-libs scripts test -type f \( -name "*.c" -o -name "*.h" \) -not -path "*/dist-newstyle/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 | xargs -0 -r clang-format --dry-run --Werror'
   nix develop --quiet --command scripts/clang-tidy-all.sh
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
-  TASTY_HEDGEHOG_TESTS=1000 cabal test -v0 all --ghc-options=-Werror --test-options='--hide-successes'
+  TASTY_HEDGEHOG_TESTS=1000 {{aihc_test}}
 
 # Preview the manual at http://127.0.0.1:8000/.
 docs: docs-examples
@@ -38,7 +48,13 @@ docs: docs-examples
 
 # Compile the pipeline examples of the manual with the local compiler.
 docs-examples:
-  cabal run -v0 aihc-dev -- pipeline-examples docs/aihc-manual/pipeline-examples --output docs/aihc-manual/generated
+  just aihc-dev pipeline-examples docs/aihc-manual/pipeline-examples --output docs/aihc-manual/generated
+
+# Build aihc-dev with the aihc of the dev shell, then run it with ARGS.
+# Usage: just aihc-dev fuzz replay "<property>" "<seed>"
+[positional-arguments]
+aihc-dev *ARGS:
+  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc --locked -O1 --executable aihc-dev -o .aihc-target/bin >&2; exec .aihc-target/bin/aihc-dev "$@"' aihc-dev "$@"
 
 # Regenerate the committed Unicode tables from pinned UCD inputs.
 generate-unicode:
