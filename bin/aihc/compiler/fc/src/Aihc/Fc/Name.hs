@@ -9,7 +9,7 @@ module Aihc.Fc.Name
     NameClass (..),
     nameClass,
     Origin (..),
-    Name (..),
+    Name (Name, nameText, nameSort, nameOrigin),
     lexicalNameKey,
     Vis (..),
     Home,
@@ -23,15 +23,18 @@ where
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
 import Control.DeepSeq (NFData (..))
-import Data.Bits (xor)
+import Data.Bits (shiftL, xor, (.|.))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Array (pattern ByteArray)
+import Data.Text.Array qualified as TA
 import Data.Text.Internal qualified as TI
 import Data.Word (Word64)
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics (Generic)
+import GHC.Read (expectP, readField)
 import Numeric (showHex)
+import Text.Read (Lexeme (..), Read (..), parens, prec, reset)
 
 -- | The sort of one name in the single namespace.
 data Sort
@@ -82,42 +85,135 @@ instance NFData Origin where
 -- | A name. Equality is structural: two names are equal only when their
 -- text, sort, and origin all agree, so a type constructor never equals a
 -- synonym and a value never equals a data constructor of the same name.
-data Name = Name
-  { nameText :: {-# UNPACK #-} !Text,
-    nameSort :: !Sort,
-    nameOrigin :: !Origin
-  }
-  deriving stock (Show, Read, Generic)
+--
+-- The constructor also keeps an order key ('nameKey'). The pattern
+-- 'Name' computes the key each time it makes a name, so the key always
+-- agrees with the other fields.
+data Name
+  = MkName
+      {-# UNPACK #-} !Word64
+      {-# UNPACK #-} !Text
+      !Sort
+      !Origin
+
+-- | A name from its text, sort, and origin. A record update of a name
+-- goes through this pattern and thus computes a new key.
+pattern Name :: Text -> Sort -> Origin -> Name
+pattern Name {nameText, nameSort, nameOrigin} <- MkName _ nameText nameSort nameOrigin
+  where
+    Name text sort origin = MkName (orderKey text origin) text sort origin
+
+{-# COMPLETE Name #-}
+
+-- | The order key of a name. If the keys of two names are different, the
+-- keys alone give the order of the two names. See 'orderKey'.
+nameKey :: Name -> Word64
+nameKey (MkName key _ _ _) = key
+{-# INLINE nameKey #-}
+
+-- | A key that agrees with the order of 'Name': if the key of one name is
+-- less than the key of a second name, then the first name is less than
+-- the second name. Equal keys give no order, and a full comparison is
+-- then necessary.
+--
+-- A local name has the top bit clear and keeps the order of its unique in
+-- the other bits. A unique outside the range of these bits gets the
+-- nearest value in the range. A top-level name has the top bit set and
+-- keeps its first seven text bytes in the other bits, the first byte in
+-- the most significant position. A text that has fewer bytes gets zero
+-- bytes. Thus the key keeps the byte order of the texts.
+orderKey :: Text -> Origin -> Word64
+orderKey text origin =
+  case origin of
+    OriginLocal (Unique unique)
+      | unique < negate localBias -> 0
+      | unique >= localBias -> 2 * fromIntegral localBias - 1
+      | otherwise -> fromIntegral (unique + localBias)
+    OriginTop {} -> topBit .|. textPrefix text
+  where
+    localBias = 4611686018427387904 :: Int
+    topBit = 9223372036854775808
+
+-- | The first seven bytes of a text, as a big-endian number.
+textPrefix :: Text -> Word64
+textPrefix (TI.Text array offset len) = go 0 0
+  where
+    go :: Int -> Word64 -> Word64
+    go index acc
+      | index == 7 = acc
+      | index < len = go (index + 1) ((acc `shiftL` 8) .|. fromIntegral (TA.unsafeIndex array (offset + index)))
+      | otherwise = go (index + 1) (acc `shiftL` 8)
+
+-- The show and read forms are the forms of a record with the three fields
+-- of the pattern. The key is not in these forms.
+instance Show Name where
+  showsPrec depth name =
+    showParen (depth >= 11) $
+      showString "Name {nameText = "
+        . shows (nameText name)
+        . showString ", nameSort = "
+        . shows (nameSort name)
+        . showString ", nameOrigin = "
+        . shows (nameOrigin name)
+        . showString "}"
+
+instance Read Name where
+  readPrec =
+    parens $
+      prec 11 $ do
+        expectP (Ident "Name")
+        expectP (Punc "{")
+        text <- readField "nameText" (reset readPrec)
+        expectP (Punc ",")
+        sort <- readField "nameSort" (reset readPrec)
+        expectP (Punc ",")
+        origin <- readField "nameOrigin" (reset readPrec)
+        expectP (Punc "}")
+        pure (Name text sort origin)
 
 -- Each field is strict, and weak head normal form is normal form for each
 -- field, so weak head normal form is normal form for a name.
 instance NFData Name where
   rnf name = name `seq` ()
 
--- Compare origins before text. Different local uniques need no text comparison.
+-- Different keys give different names. Then compare origins before text.
+-- Different local uniques need no text comparison.
 instance Eq Name where
-  left == right =
-    sameOrigin (nameOrigin left) (nameOrigin right)
-      && nameSort left == nameSort right
-      && sameText (nameText left) (nameText right)
+  {-# INLINE (==) #-}
+  left == right = nameKey left == nameKey right && sameName left right
 
--- Local uniques distinguish most local names without a text comparison.
--- Top-level names keep their lexical order.
+-- | The equality of two names that have the same key.
+sameName :: Name -> Name -> Bool
+sameName left right =
+  sameOrigin (nameOrigin left) (nameOrigin right)
+    && nameSort left == nameSort right
+    && sameText (nameText left) (nameText right)
+{-# NOINLINE sameName #-}
+
+-- The key gives the order of most pairs of names. Local uniques
+-- distinguish most local names without a text comparison. Top-level names
+-- keep their lexical order.
 instance Ord Name where
-  -- The containers specialise their functions at 'Name', and the
-  -- comparison then runs inside them without a call.
   {-# INLINE compare #-}
   compare left right =
-    case (nameOrigin left, nameOrigin right) of
-      (OriginLocal unique, OriginLocal other) ->
-        compare unique other <> compareText (nameText left) (nameText right) <> compare (nameSort left) (nameSort right)
-      (OriginLocal {}, OriginTop {}) -> LT
-      (OriginTop {}, OriginLocal {}) -> GT
-      (OriginTop (PackageId leftPackage) leftModule, OriginTop (PackageId rightPackage) rightModule) ->
-        compareText (nameText left) (nameText right)
-          <> compare (nameSort left) (nameSort right)
-          <> compareText leftPackage rightPackage
-          <> compareText leftModule rightModule
+    case compare (nameKey left) (nameKey right) of
+      EQ -> compareName left right
+      order -> order
+
+-- | The order of two names that have the same key.
+compareName :: Name -> Name -> Ordering
+compareName left right =
+  case (nameOrigin left, nameOrigin right) of
+    (OriginLocal unique, OriginLocal other) ->
+      compare unique other <> compareText (nameText left) (nameText right) <> compare (nameSort left) (nameSort right)
+    (OriginLocal {}, OriginTop {}) -> LT
+    (OriginTop {}, OriginLocal {}) -> GT
+    (OriginTop (PackageId leftPackage) leftModule, OriginTop (PackageId rightPackage) rightModule) ->
+      compareText (nameText left) (nameText right)
+        <> compare (nameSort left) (nameSort right)
+        <> compareText leftPackage rightPackage
+        <> compareText leftModule rightModule
+{-# NOINLINE compareName #-}
 
 -- | Whether two texts share their bytes: the same array, offset and
 -- length. Names that come from one interface share the texts of their
