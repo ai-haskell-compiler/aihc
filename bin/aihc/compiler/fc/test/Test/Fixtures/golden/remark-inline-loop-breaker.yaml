@@ -11,6 +11,6 @@ passes:
   - inline: grow
 remarks: true
 expected: |
-  :Test:use: inline grow [1]: missed :Test:count: loop-breaker
+  :Test:use: pass 0, inline grow [1]: missed :Test:count: loop-breaker
 status: pass
 reason: The inliner gives a missed remark for a call of a value that breaks a recursive group.

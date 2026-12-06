@@ -11,7 +11,7 @@ passes:
   - inline: grow
 remarks: true
 expected: |
-  :Test:use: inline grow [1]: applied :Test:flip': inlined (charge allowance, growth 2)
-  :Test:use: inline grow [1]: applied :Test:flip': inlined (charge exempt, growth 4)
+  :Test:use: pass 0, inline grow [1]: applied :Test:flip': inlined (charge allowance, growth 2)
+  :Test:use: pass 0, inline grow [1]: applied :Test:flip': inlined (charge exempt, growth 4)
 status: pass
 reason: The inliner gives an applied remark for each call that it copies.

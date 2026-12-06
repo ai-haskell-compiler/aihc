@@ -183,7 +183,9 @@ reasonDetail (ReasonInline reason) =
 -- | A remark of a pass in a pass plan, with each part as text. This is
 -- the form that a tool writes to a file and reads back.
 data RemarkRecord = RemarkRecord
-  { recordPass :: !Text,
+  { -- | The module that the pass ran on, or @program@ for a whole program.
+    recordUnit :: !Text,
+    recordPass :: !Text,
     recordPhase :: !(Maybe Int),
     -- | The position of the pass in the plan. The first pass has 0.
     recordStep :: !Int,
@@ -196,12 +198,13 @@ data RemarkRecord = RemarkRecord
   }
   deriving (Eq, Show)
 
--- | The record of a remark of the pass with the given name, phase, and
--- position in the plan.
-remarkRecord :: Text -> Maybe Int -> Int -> Remark -> RemarkRecord
-remarkRecord pass phase step remark =
+-- | The record of a remark of a pass on the given unit, with the name,
+-- the phase, and the position in the plan of the pass.
+remarkRecord :: Text -> Text -> Maybe Int -> Int -> Remark -> RemarkRecord
+remarkRecord unit pass phase step remark =
   RemarkRecord
-    { recordPass = pass,
+    { recordUnit = unit,
+      recordPass = pass,
       recordPhase = phase,
       recordStep = step,
       recordStatus = statusText (reasonStatus (remarkReason remark)),
@@ -214,13 +217,18 @@ remarkRecord pass phase step remark =
 
 -- | One line for a record:
 --
--- > pkg:Mod:f: inline grow [1]: missed pkg:Mod:g: growth-above-site-limit (growth 140, limit 60)
+-- > pkg:Mod:f: pass 14, inline grow [1]: missed pkg:Mod:g: growth-above-site-limit (growth 140, limit 60)
+--
+-- The number of the pass is its position in the plan. A plan can run a
+-- pass of one name more than one time.
 --
 -- A record of more than one site ends with the number of its sites.
 renderRecord :: RemarkRecord -> Text
 renderRecord record =
   recordSubject record
-    <> ": "
+    <> ": pass "
+    <> T.pack (show (recordStep record))
+    <> ", "
     <> recordPass record
     <> ": "
     <> recordStatus record

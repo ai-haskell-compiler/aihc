@@ -215,7 +215,7 @@ runFrontend options = do
             compilePrintTimings = const (pure ()),
             compileUseColor = False,
             compileProgress = quietProgress stderr,
-            compileObserver = Nothing,
+            compileObserver = Nothing, compileRemarks = False,
             compileSplices = Nothing,
             compileNativeSplicePackages = [],
             compileNativeSplicesByDefault = False,

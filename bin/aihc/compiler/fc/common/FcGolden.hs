@@ -366,7 +366,7 @@ renderFcCase tc =
       let (inlined, reports) = runPasses (PassEnv (packageId primitivePackage) Nothing Nothing mempty (caseRemarks tc)) (casePasses tc) (mergePrograms programs)
           remarkLines =
             unlines
-              [ T.unpack (renderRecord (remarkRecord (reportPass report) (reportPhase report) step remark))
+              [ T.unpack (renderRecord (remarkRecord "program" (reportPass report) (reportPhase report) step remark))
               | (step, report) <- zip [0 ..] reports,
                 remark <- reportRemarks report
               ]

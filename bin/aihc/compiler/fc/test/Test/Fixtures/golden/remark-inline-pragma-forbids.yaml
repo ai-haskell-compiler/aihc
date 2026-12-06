@@ -12,6 +12,6 @@ passes:
   - inline: grow
 remarks: true
 expected: |
-  :Test:use: inline grow [1]: missed :Test:flip': pragma-forbids (phase 1, pragma NOINLINE)
+  :Test:use: pass 0, inline grow [1]: missed :Test:flip': pragma-forbids (phase 1, pragma NOINLINE)
 status: pass
 reason: The inliner gives a missed remark with the pragma for a call of a NOINLINE value.

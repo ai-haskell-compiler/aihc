@@ -72,6 +72,7 @@ runExplorerBuild input target directory level send = do
             documents <- evaluate (phaseDocuments target output)
             mapM_ forceDocument documents
             atomicModifyIORef' units (\known -> (Map.insert (phaseModule output) documents known, ()))
+          ObservedPass {} -> pure ()
       reporter =
         ProgressReporter
           { progressReport = \event -> do

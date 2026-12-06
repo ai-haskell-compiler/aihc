@@ -10,56 +10,28 @@ The other stages are a plan.
 
 ## How to get the remarks of a program
 
-Do these steps from the root of the AIHC repository.
-The example program is `demo/Main.hs`.
+Use one command from the root of the AIHC repository.
+The input is a main module or the directory of a Cabal package.
 
-1. Build the tools.
+```bash
+cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --summary
+```
 
-    ```bash
-    cabal build aihc:exe:aihc aihc:exe:aihc-dev
-    AIHC=$(cabal list-bin aihc:exe:aihc)
-    DEV=$(cabal list-bin aihc:exe:aihc-dev)
-    ```
+The command builds the program as `aihc build` does, in a temporary directory.
+The passes of that build make the remarks.
+Thus, the remarks are the decisions of a real build.
 
-2. Build the program as a whole program, and keep the core files.
-   Use a new, empty store, so that the store has only the packages of this program.
+Add filter options to ask a question:
 
-    ```bash
-    $AIHC build demo/Main.hs -O2 --lto --keep-core --store demo/store --build-root demo/build -o demo/main
-    ```
+```bash
+cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --subject Main:main --status missed
+```
 
-   For a Cabal package, give the package directory in place of `demo/Main.hs`.
+```bash
+cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --target Main:step
+```
 
-3. Run the passes on all core files of the program, and write the remarks.
-
-    ```bash
-    STORE=demo/store/arm64-macos-apple
-    BUILD=demo/build/arm64-macos-apple
-    $DEV fc-passes --prim-package aihc-prim-0.13.0 -O 2 --remarks demo/remarks.jsonl \
-      $(find $STORE -name core.fc) $(find $BUILD -name core.fc -not -path '*/lto/*')
-    ```
-
-4. Ask a question.
-
-    ```bash
-    $DEV remarks demo/remarks.jsonl --summary
-    $DEV remarks demo/remarks.jsonl --subject Main:main --status missed
-    $DEV remarks demo/remarks.jsonl --target Main:step
-    ```
-
-Obey these rules:
-
-- The directory `arm64-macos-apple` is the name of the target. A different target has a different name.
-- The value of `--prim-package` is the name and the version of the `aihc-prim` package, without the hash that its store directory has. With a wrong value, the command prints lint errors for each pass.
-- Do not give the file `lto/program/core.fc`. That file is the program after the passes.
-- Give the same level to `-O` in step 2 and in step 3.
-- The package of the program has the name `exe` in a remark, such as `exe:Main:main`.
-
-The inliner can copy a small value into each caller and then remove the value.
-Such a value is not a subject in the file.
-Use `--target` to find the sites that got its copy, and examine the callers.
-
-For this program, the inliner copies `step` into the loop of `main`:
+For this function, the last command prints one line:
 
 ```haskell
 step :: P -> Int -> P
@@ -67,8 +39,31 @@ step (P a b) x = if even x then P (a + x) b else P a (b + x)
 ```
 
 ```text
-exe:Main:main$float$19: inline grow [1]: applied exe:Main:step: inlined (charge exempt, growth 7)
+exe:Main:main$float$19: pass 19, inline grow [1]: applied exe:Main:step: inlined (charge exempt, growth 7)
 ```
+
+Each run builds the program again.
+To ask more than one question, save the remarks one time and then read the file:
+
+```bash
+cabal run aihc:exe:aihc-dev -- remarks demo/Main.hs --save remarks.jsonl --summary
+```
+
+```bash
+cabal run aihc:exe:aihc-dev -- remarks remarks.jsonl --subject Main:main
+```
+
+These rules apply:
+
+- The command keeps the remarks of the modules in the directory of the input. `--all-packages` also keeps the remarks of the dependencies and of the generated entry module.
+- The package of a main module has the name `exe` in a remark, such as `exe:Main:main`.
+- `-O LEVEL` selects the optimization level. The default is 2.
+- The build uses a new store, so it compiles each dependency. For a program with many dependencies, give a store with `--store DIR` to use it again in the next run.
+- A dependency that the store already has is not compiled again. Thus, it gives no remarks with `--all-packages`.
+
+The inliner can copy a small value into each caller and then remove the value.
+Such a value is not a subject.
+Use `--target` to find the sites that got its copy, and examine the callers.
 
 ## Goals
 
@@ -118,7 +113,8 @@ A remark has these fields:
 
 | Field | Content |
 | --- | --- |
-| `pass` | The name of the pass, as `passName` gives it. An example is `inline grow`. |
+| `unit` | The module that the pass ran on, or `program` for a whole program. |
+| `pass` | The name of the pass, as `passName` gives it. An example is `inline grow [1]`. |
 | `phase` | The phase of the pass, if the pass has a phase. |
 | `step` | The position of the pass in the pass plan. The first pass has the number 0. |
 | `status` | `applied`, `missed`, or `analysis`. |
@@ -171,7 +167,8 @@ The remarks never change a decision of a pass.
 Thus, the program that the compiler makes is the same with and without remarks.
 
 Only `aihc-dev` sets the switch.
-It filters the remarks when it writes them.
+For `aihc-dev remarks`, the build gives each pass report to the compile observer of `aihc-dev`.
+`aihc-dev` filters the remarks when it prints them.
 
 A pass reports a miss only if these two conditions are true:
 
@@ -207,15 +204,15 @@ Each line is one JSON object.
 The first line is a header:
 
 ```json
-{"record":"header","schema":1,"level":"O2","inputs":["Data/Foo.core"]}
+{"record":"header","schema":1,"level":"O2","inputs":["demo/Main.hs"]}
 ```
 
 Each other line is one remark:
 
 ```json
-{"record":"remark","pass":"inline grow [1]","phase":1,"step":14,"status":"missed","subject":"demo:Data.Foo:sumPairs","target":"demo:Data.Bar:step","reason":"growth-above-site-limit","detail":{"growth":140,"limit":100},"count":1}
-{"record":"remark","pass":"inline grow [1]","phase":1,"step":14,"status":"applied","subject":"demo:Data.Foo:total","target":"demo:Data.Foo:add","reason":"inlined","detail":{"charge":"exempt","growth":4},"count":2}
-{"record":"remark","pass":"inline grow [1]","phase":1,"step":14,"status":"missed","subject":"demo:Data.Foo:total","target":"demo:Data.Bar:render","reason":"pragma-forbids","detail":{"phase":1,"pragma":"NOINLINE"},"count":1}
+{"record":"remark","unit":"program","pass":"inline grow [1]","phase":1,"step":14,"status":"missed","subject":"demo:Data.Foo:sumPairs","target":"demo:Data.Bar:step","reason":"growth-above-site-limit","detail":{"growth":140,"limit":100},"count":1}
+{"record":"remark","unit":"program","pass":"inline grow [1]","phase":1,"step":14,"status":"applied","subject":"demo:Data.Foo:total","target":"demo:Data.Foo:add","reason":"inlined","detail":{"charge":"exempt","growth":4},"count":2}
+{"record":"remark","unit":"Data.Foo","pass":"inline grow [1]","phase":1,"step":14,"status":"missed","subject":"demo:Data.Foo:total","target":"demo:Data.Bar:render","reason":"pragma-forbids","detail":{"phase":1,"pragma":"NOINLINE"},"count":1}
 ```
 
 The keys of a line are in a fixed sequence.
@@ -240,23 +237,12 @@ The content of the store stays the same with and without remarks.
 
 ## Commands
 
-`aihc-dev fc-passes` runs the System FC passes of a level on core files.
-It has two remark options:
+### `aihc-dev remarks`
 
-| Option | Effect |
-| --- | --- |
-| `--remarks FILE` | Write the remarks of the passes to `FILE`. |
-| `--remarks-for NAME` | Keep only the remarks whose subject or target is `NAME`. You can use the option again to add a name. |
+`aihc-dev remarks INPUT` prints the remarks of a program.
+`INPUT` is a main module, the directory of a Cabal package, or a remark file (`*.jsonl`) of an earlier run.
 
-Without `--remarks-for`, the command writes all remarks.
-
-A `NAME` is a full name, such as `demo:Data.Foo:go`.
-It can also be the end of a full name after a colon, such as `Data.Foo:go` or `go`.
-
-Give the command all core files of the program, as for a whole-program build.
-With one core file of a library, each call of a value of a different module gets a `no-body` remark.
-
-The command `aihc-dev remarks FILE` reads a remark file and answers a question.
+These options select the remarks to print:
 
 | Option | Effect |
 | --- | --- |
@@ -270,16 +256,46 @@ The command `aihc-dev remarks FILE` reads a remark file and answers a question.
 
 You can use each filter option again to add a value.
 
-The text line has the subject, the pass, the status, the target, the reason code, and the detail:
+A `NAME` is a full name, such as `exe:Main:go`.
+It can also be the end of a full name after a colon, such as `Main:go` or `go`.
+
+These options apply when `INPUT` is a program:
+
+| Option | Effect |
+| --- | --- |
+| `-O LEVEL` | The optimization level of the build. The default is 2. |
+| `--lto` | Build a whole program, as `aihc build --lto` does. |
+| `--target-platform TARGET` | The target of the build. The default is the host. |
+| `--store DIR` | Use this store for the build. The default is a new store. |
+| `--all-packages` | Keep the remarks of the dependencies and of the generated modules too. |
+| `--save FILE` | Write all remarks of the build to `FILE`, before the filters. |
+
+The text line has the subject, the position and the name of the pass, the status, the target, the reason code, and the detail:
 
 ```text
-demo:Data.Foo:sumPairs: inline grow [1]: missed demo:Data.Bar:step: growth-above-site-limit (growth 140, limit 100)
+demo:Data.Foo:sumPairs: pass 14, inline grow [1]: missed demo:Data.Bar:step: growth-above-site-limit (growth 140, limit 100)
 ```
 
+A plan can run a pass of one name more than one time.
+The position of the pass in the plan tells the runs apart.
 A remark for more than one site ends with the number of its sites.
 
 An agent starts with `--summary` to find the largest groups of misses.
 Then, it uses `--subject` for the function that it examines.
+
+### `aihc-dev fc-passes`
+
+`aihc-dev fc-passes` runs the System FC passes of a level on core files that a build kept.
+It is for work on one pass with a fixed input.
+It has two remark options:
+
+| Option | Effect |
+| --- | --- |
+| `--remarks FILE` | Write the remarks of the passes to `FILE`. |
+| `--remarks-for NAME` | Keep only the remarks whose subject or target is `NAME`. You can use the option again to add a name. |
+
+With one core file of a library, each call of a value of a different module gets a `no-body` remark.
+Give the command all core files of the program.
 
 ## Reason codes
 
