@@ -1,0 +1,109 @@
+---
+extensions: []
+modules:
+- |
+  {-# LANGUAGE NoImplicitPrelude #-}
+  module Test (run) where
+
+  data L = N | C L
+  walk :: (L -> L) -> L -> L
+  walk k N = k N
+  walk k (C xs) = walk k xs
+  run :: L -> L
+  run a =
+    walk (\x1 ->
+      walk (\x2 ->
+        walk (\x3 ->
+          walk (\x4 ->
+            walk (\x5 -> C x5) x4) x3) x2) x1) a
+passes:
+- super-specialise
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tL :: sType {
+    1.cN :: tL;
+    1.cC :: tL → tL
+  }
+
+  val 1.vwalk :: (tL → tL) → tL → tL
+    = λ(x : tL → tL) (y : tL).
+      case y of {
+        cN →
+          x cN;
+        cC (xs : tL) →
+          vwalk x xs
+      }
+
+  pub val 1.vrun :: tL → tL
+    = λ(x : tL).
+      vwalk (λ(x1 : tL).
+        let $sf : tL → tL =
+          λ(x2 : tL).
+            let $sf{1} : tL → tL =
+              λ(x3 : tL).
+                let $sf{2} : tL → tL =
+                  λ(x4 : tL).
+                    let $sf{3} : tL → tL =
+                      λ(x5 : tL).
+                        cC x5;
+                    rec {
+                      $sswalk19 : tL → tL =
+                        λ(y : tL).
+                          case y of {
+                            cN →
+                              $sf{3} cN;
+                            cC (xs : tL) →
+                              $sswalk19 xs
+                          }
+                    } in
+                    $sswalk19 x4;
+                rec {
+                  $sswalk33 : tL → tL =
+                    λ(y : tL).
+                      case y of {
+                        cN →
+                          $sf{2} cN;
+                        cC (xs : tL) →
+                          $sswalk33 xs
+                      }
+                } in
+                $sswalk33 x3;
+            rec {
+              $sswalk52 : tL → tL =
+                λ(y : tL).
+                  case y of {
+                    cN →
+                      $sf{1} cN;
+                    cC (xs : tL) →
+                      $sswalk52 xs
+                  }
+            } in
+            $sswalk52 x2;
+        rec {
+          $sswalk76 : tL → tL =
+            λ(y : tL).
+              case y of {
+                cN →
+                  $sf cN;
+                cC (xs : tL) →
+                  $sswalk76 xs
+              }
+        } in
+        $sswalk76 x1) x
+status: pass
+reason: Each call gets a local copy inside the argument of the call around it. The four inner calls get nested copies. The outermost call names a copy at the depth limit, so it keeps the general function. Without the limit, the demand pass took more than a minute on the nested copies of a derived Read instance.

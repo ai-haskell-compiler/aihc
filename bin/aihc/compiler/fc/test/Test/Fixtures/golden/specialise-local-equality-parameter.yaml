@@ -53,14 +53,14 @@ expected: |-
   }
 
   type 1.t$Dict$Mon (m : sType → sType) :: sType {
-    1.c$Dict$Mon :: ∀(m : sType → sType). (∀(a : sType). a → m a) → t$Dict$Mon m
+    pub 1.c$Dict$Mon :: ∀(m : sType → sType). (∀(a : sType). a → m a) → t$Dict$Mon m
   }
 
   type 1.tSt (m : sType → sType) :: sType @N {}
 
   axiom 1.$ax$St$M$s (s : sType) : tSt (tM s) ~N s
 
-  pub val 1.vpureM :: ∀(m : sType → sType) (a : sType). t$Dict$Mon m → a → m a
+  val 1.vpureM :: ∀(m : sType → sType) (a : sType). t$Dict$Mon m → a → m a
     = Λ(m : sType → sType) (a : sType). λ($dMon : t$Dict$Mon m).
       let! c$Dict$Mon ($cpureM : ∀(a{1} : sType). a{1} → m a{1}) = $dMon;
       $cpureM @a

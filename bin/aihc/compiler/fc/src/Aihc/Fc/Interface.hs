@@ -245,7 +245,10 @@ exposeInterfaceHelpers primPackage policy program =
     values = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- programDecls program]
     privateConstructors = Set.fromList [conName constructor | DeclType declaration <- programDecls program, constructor <- typeCons declaration, conVis constructor == Private]
     bodySize declaration = exprSize env (valBody declaration)
-    copies = copiesValue privateConstructors
+    -- A private constructor does not refuse a copy here: the step makes
+    -- public each private constructor that a copied body names. See
+    -- 'exposedConstructors'.
+    copies = copiesValue Set.empty
     -- A private value that each consumer copies.
     copied declaration = copies declaration && bodySize declaration <= policyBodyLimit policy
     -- A value that the interface offers when it is public.
@@ -261,10 +264,11 @@ exposeInterfaceHelpers primPackage policy program =
           Set.disjoint privateConstructors (exprReferences (ruleLhs rule) <> exprReferences (ruleRhs rule)),
           let names = Set.filter (`Map.member` values) (exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule))
         ]
-    exposed = walk Set.empty ruleValues roots
+    (visited, exposed) = walk Set.empty ruleValues roots
     -- A copied value and an exposed value that is offered bring the
-    -- private values that their bodies reach.
-    walk _ found [] = found
+    -- private values that their bodies reach. The walk also gives the
+    -- private values that it visited.
+    walk seen found [] = (seen, found)
     walk seen found (name : rest)
       | Set.member name seen = walk seen found rest
       | otherwise =
@@ -279,10 +283,28 @@ exposeInterfaceHelpers primPackage policy program =
                             then walk seen' (Set.insert name found) (reaches declaration <> rest)
                             else walk seen' (Set.insert name found) rest
             _ -> walk seen found rest
+    -- The bodies that a consumer can copy: each value that the interface
+    -- offers when it is public, and each private value that such a body
+    -- brings.
+    copiedBodies =
+      [ valBody declaration
+      | declaration <- Map.elems values,
+        if valVis declaration == Pub || Set.member (valName declaration) exposed
+          then offered declaration
+          else Set.member (valName declaration) visited
+      ]
+    exposedConstructors =
+      Set.intersection privateConstructors (foldMap exprReferences copiedBodies)
     expose decl =
       case decl of
         DeclVal declaration | Set.member (valName declaration) exposed -> DeclVal declaration {valVis = Pub}
+        DeclType declaration
+          | any ((`Set.member` exposedConstructors) . conName) (typeCons declaration) ->
+              DeclType declaration {typeCons = map exposeConstructor (typeCons declaration)}
         _ -> decl
+    exposeConstructor constructor
+      | Set.member (conName constructor) exposedConstructors = constructor {conVis = Pub}
+      | otherwise = constructor
 
 -- | Whether a value is a dictionary constructor application.
 --
