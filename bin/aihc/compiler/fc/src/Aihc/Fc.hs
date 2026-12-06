@@ -52,6 +52,9 @@ module Aihc.Fc
     PassReport (..),
     SplitScope (..),
     passName,
+    PassState (..),
+    Unfoldings,
+    startPasses,
     runPass,
     runPasses,
     programSize,
@@ -85,7 +88,7 @@ import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Origins (declaredHome)
 import Aihc.Fc.Parser (FcParseError, parseProgram, renderParseError)
-import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), finishPasses, moduleEnv, passName, programEnv, runPass, runPasses)
+import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), PassState (..), Unfoldings, finishPasses, moduleEnv, passName, programEnv, runPass, runPasses, startPasses)
 import Aihc.Fc.Pretty (renderProgram, renderProgramSections)
 import Aihc.Fc.Prune (dropRules, foreignExportNames, pruneProgram)
 import Aihc.Fc.Share (shareProgram)

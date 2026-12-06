@@ -128,6 +128,19 @@ expected: |-
           v$wwrite (prim -# x lit (1#cIntRep) :: tInt#) y z
       }
 
+  val 1.v$wsay :: FUN @cIntRep @sLiftedRep tInt# (FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt))
+    = λ(x : tInt#) (s : tInt).
+      let x{1} : tInt =
+        cI# x;
+      case v$wpick x of {
+        cFileHandle (h : tInt) →
+          let! cI# (x{2} : tInt#) = h;
+          v$wwrite x{2} x{1} s;
+        cDuplexHandle (unused _pat : tInt) (h : tInt) →
+          let! cI# (x{2} : tInt#) = h;
+          v$wwrite x{2} x{1} s
+      }
+
   pub val 1.vrun :: tInt → tInt
     = λ(eta : tInt).
       let x : tInt =
@@ -287,70 +300,21 @@ expected: |-
       let x{14} : tInt =
         cI# lit (15#cIntRep) :: tInt#;
       let! cTuple2# (s'{14} : tInt) (unused _pat{14} : tInt) =
+        let _join : FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt) =
+          λ(h : tInt).
+            let! cI# (x{15} : tInt#) = h;
+            let! cTuple2# (s'{15} : tInt) (unused _pat{15} : tInt) = v$wwrite x{15} x{14} s'{13};
+            let! cTuple2# (s'{16} : tInt) (unused _pat{16} : tInt) = v$wsay lit (16#cIntRep) :: tInt# s'{15};
+            v$wsay lit (17#cIntRep) :: tInt# s'{16};
         case v$wpick lit (15#cIntRep) :: tInt# of {
           cFileHandle (h : tInt) →
-            let! cI# (x{15} : tInt#) = h;
-            v$wwrite x{15} x{14} s'{13};
+            _join h;
           cDuplexHandle (unused _pat{15} : tInt) (h : tInt) →
-            let! cI# (x{15} : tInt#) = h;
-            v$wwrite x{15} x{14} s'{13}
+            _join h
         };
-      let x{15} : tInt =
-        cI# lit (16#cIntRep) :: tInt#;
-      let! cTuple2# (s'{15} : tInt) (unused _pat{15} : tInt) =
-        case v$wpick lit (16#cIntRep) :: tInt# of {
-          cFileHandle (h : tInt) →
-            let! cI# (x{16} : tInt#) = h;
-            v$wwrite x{16} x{15} s'{14};
-          cDuplexHandle (unused _pat{16} : tInt) (h : tInt) →
-            let! cI# (x{16} : tInt#) = h;
-            v$wwrite x{16} x{15} s'{14}
-        };
-      let x{16} : tInt =
-        cI# lit (17#cIntRep) :: tInt#;
-      let! cTuple2# (s'{16} : tInt) (unused _pat{16} : tInt) =
-        case v$wpick lit (17#cIntRep) :: tInt# of {
-          cFileHandle (h : tInt) →
-            let! cI# (x{17} : tInt#) = h;
-            v$wwrite x{17} x{16} s'{15};
-          cDuplexHandle (unused _pat{17} : tInt) (h : tInt) →
-            let! cI# (x{17} : tInt#) = h;
-            v$wwrite x{17} x{16} s'{15}
-        };
-      let x{17} : tInt =
-        cI# lit (18#cIntRep) :: tInt#;
-      let! cTuple2# (s'{17} : tInt) (unused _pat{17} : tInt) =
-        case v$wpick lit (18#cIntRep) :: tInt# of {
-          cFileHandle (h : tInt) →
-            let! cI# (x{18} : tInt#) = h;
-            v$wwrite x{18} x{17} s'{16};
-          cDuplexHandle (unused _pat{18} : tInt) (h : tInt) →
-            let! cI# (x{18} : tInt#) = h;
-            v$wwrite x{18} x{17} s'{16}
-        };
-      let x{18} : tInt =
-        cI# lit (19#cIntRep) :: tInt#;
-      let! cTuple2# (s'{18} : tInt) (unused _pat{18} : tInt) =
-        case v$wpick lit (19#cIntRep) :: tInt# of {
-          cFileHandle (h : tInt) →
-            let! cI# (x{19} : tInt#) = h;
-            v$wwrite x{19} x{18} s'{17};
-          cDuplexHandle (unused _pat{19} : tInt) (h : tInt) →
-            let! cI# (x{19} : tInt#) = h;
-            v$wwrite x{19} x{18} s'{17}
-        };
-      let x{19} : tInt =
-        cI# lit (20#cIntRep) :: tInt#;
-      let _join : tInt → tInt =
-        λ(h : tInt).
-          let! cI# (x{20} : tInt#) = h;
-          let! cTuple2# (s'{19} : tInt) (unused _pat{19} : tInt) = v$wwrite x{20} x{19} s'{18};
-          s'{19};
-      case v$wpick lit (20#cIntRep) :: tInt# of {
-        cFileHandle (h : tInt) →
-          _join h;
-        cDuplexHandle (unused _pat{19} : tInt) (h : tInt) →
-          _join h
-      }
+      let! cTuple2# (s'{15} : tInt) (unused _pat{15} : tInt) = v$wsay lit (18#cIntRep) :: tInt# s'{14};
+      let! cTuple2# (s'{16} : tInt) (unused _pat{16} : tInt) = v$wsay lit (19#cIntRep) :: tInt# s'{15};
+      let! cTuple2# (s'{17} : tInt) (unused _pat{17} : tInt) = v$wsay lit (20#cIntRep) :: tInt# s'{16};
+      s'{17}
 status: pass
-reason: The inliner binds each argument of an inlined andThen to a let, and the tidied program gives the lets of sibling copies the same name. The move of such a let counts only the copies of its own walk, so the count of a sibling does not make it look copied twice, and the let moves to its use.
+reason: The inliner binds each argument of an inlined andThen to a let, and the tidied program gives the lets of sibling copies the same name. The move of such a let counts only the copies of its own walk, so the count of a sibling does not make it look copied twice, and the let moves to its use. The growing inliner runs after the split here, so the wrapper of say has a stable unfolding. Each site gets a copy of the wrapper, and the worker is copied only while the allowance of run lasts, so the last calls stay calls of the worker.

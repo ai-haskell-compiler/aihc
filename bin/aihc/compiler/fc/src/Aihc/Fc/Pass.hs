@@ -16,6 +16,9 @@ module Aihc.Fc.Pass
     PassReport (..),
     passName,
     passPhase,
+    PassState (..),
+    Unfoldings,
+    startPasses,
     runPass,
     runPasses,
     finishPasses,
@@ -30,19 +33,23 @@ import Aihc.Fc.Cse (CseReport (..), cseProgram)
 import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.FullLaziness (floatRootLetsProgram, fullLazinessProgram)
 import Aihc.Fc.Imports (pruneImports)
-import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), inlineProgram)
+import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), inlineProgramWith)
 import Aihc.Fc.ListFusion (listFusionProgram)
 import Aihc.Fc.Name (Home, Name, Origin)
 import Aihc.Fc.Simplify (SimplifyReport (..), simplifyProgram)
-import Aihc.Fc.Size (programSize)
+import Aihc.Fc.Size (inlineSize, programSize)
+import Aihc.Fc.TypeOf (typeEnvFromProgram)
 import Aihc.Fc.Specialise (SpecialiseReport (..), specialiseProgram, specialiseTopProgram)
 import Aihc.Fc.StateToken (StateTokenReport (..), stateTokenProgram)
 import Aihc.Fc.SuperSpecialise (SuperReport (..), superSpecialiseProgram)
-import Aihc.Fc.Syntax (Program)
+import Aihc.Fc.Syntax (Decl (..), Expr, InlineSpec (..), Program (..), ValDecl (..))
+import Aihc.Fc.Views (exprValueNames)
 import Aihc.Fc.Unroll (UnrollReport (..), unrollProgram)
 import Aihc.Fc.WorkerWrapper (SplitScope (..), WorkerWrapperReport (..), workerWrapperProgram)
 import Aihc.Resolve (PackageId)
 import Data.List qualified as List
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -189,9 +196,126 @@ passName pass =
     PassInline policy _ phase -> "inline " <> policyName policy <> " [" <> T.pack (show phase) <> "]"
     PassSimplify phase -> "simplify [" <> T.pack (show phase) <> "]"
 
+-- | The stable unfolding of each @INLINE@ value. Only the inliner reads
+-- them. A site of such a value gets a copy of the unfolding, while the
+-- passes optimize the body as the code of the calls that stay, as in GHC.
+-- See 'Aihc.Fc.Inline.inlineProgramWith'.
+--
+-- An unfolding is the body of the value before the first inliner pass
+-- that can make the program larger. GHC simplifies a stable unfolding
+-- gently: it fires the rules, selects the methods of known dictionaries,
+-- and puts small values in. The passes before that first pass do this
+-- work, but copy no value that makes a body larger.
+--
+-- The unfoldings are not part of the program, so no other pass sees or
+-- changes them. A pass can remove a value that an unfolding names, and
+-- then the unfolding goes too: the value keeps its body as its copy.
+data Unfoldings
+  = -- | No pass that makes the program larger ran yet.
+    UnfoldingsLater
+  | Unfoldings !(Map Name Expr)
+  deriving (Eq, Show)
+
+-- | A program in the passes, with its unfoldings.
+data PassState = PassState
+  { passProgram :: !Program,
+    passUnfoldings :: !Unfoldings
+  }
+  deriving (Eq, Show)
+
+-- | The state before the first pass.
+startPasses :: Program -> PassState
+startPasses program = PassState {passProgram = program, passUnfoldings = UnfoldingsLater}
+
+-- | The unfolding of each @INLINE@ value: its body now.
+captureUnfoldings :: Program -> Map Name Expr
+captureUnfoldings program =
+  Map.fromList
+    [ (valName declaration, valBody declaration)
+    | DeclVal declaration <- programDecls program,
+      InlineAlways _ <- [valInline declaration]
+    ]
+
 -- | Run one pass in an environment.
-runPass :: PassEnv -> Pass -> Program -> (Program, PassReport)
-runPass env pass program =
+runPass :: PassEnv -> Pass -> PassState -> (PassState, PassReport)
+runPass env pass (PassState program UnfoldingsLater) =
+  case pass of
+    PassInline policy _ _
+      | policySiteLimit policy > 0 ->
+          runPass env pass (PassState program (Unfoldings (captureUnfoldings program)))
+    _ ->
+      let (program', report) = runProgramPass env pass program
+       in (PassState program' UnfoldingsLater, report)
+runPass env pass (PassState program (Unfoldings unfoldings)) =
+  case pass of
+    PassInline policy rounds phase ->
+      let config = InlineConfig {inlinePolicy = policy, inlineRoots = envRoots env, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase}
+          (inlined, unfoldings', report) = inlineProgramWith (envPrimPackage env) config unfoldings program
+       in ( PassState inlined (refreshUnfoldings (envPrimPackage env) inlined (keepUnfoldings program inlined unfoldings')),
+            inlineReport pass report
+          )
+    PassWorkerWrapper scope ->
+      let (split, report) = workerWrapperProgram (envPrimPackage env) (envHome env) scope (Map.keysSet unfoldings) program
+       in ( PassState split (keepUnfoldings program split unfoldings),
+            PassReport
+              { reportPass = passName pass,
+                reportBefore = programSize (envPrimPackage env) program,
+                reportAfter = programSize (envPrimPackage env) split,
+                reportDetail = T.pack (show (reportWorkers report)) <> " workers, " <> T.pack (show (reportUnboxedParameters report)) <> " unboxed parameters, " <> T.pack (show (reportConstructedResults report)) <> " constructed results"
+              }
+          )
+    _ ->
+      let (program', report) = runProgramPass env pass program
+       in (PassState program' (refreshUnfoldings (envPrimPackage env) program' (keepUnfoldings program program' unfoldings)), report)
+
+-- | The report of an inliner pass.
+inlineReport :: Pass -> InlineReport -> PassReport
+inlineReport pass report =
+  PassReport
+    { reportPass = passName pass,
+      reportBefore = reportSizeBefore report,
+      reportAfter = reportSizeAfter report,
+      reportDetail = T.pack (show (reportInlinedSites report)) <> " sites, " <> T.pack (show (reportDroppedValues report)) <> " values dropped, " <> T.pack (show (reportRulesFired report)) <> " rules fired"
+    }
+
+-- | The unfoldings that stay valid after a pass: those of the values that
+-- stay, when they name no value that the pass removed.
+keepUnfoldings :: Program -> Program -> Map Name Expr -> Unfoldings
+keepUnfoldings before after unfoldings =
+  Unfoldings (Map.filterWithKey keep unfoldings)
+  where
+    values program = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
+    remaining = values after
+    removed = values before `Set.difference` remaining
+    keep name unfolding =
+      Set.member name remaining
+        && (Set.null removed || Set.disjoint removed (exprValueNames unfolding))
+
+-- | Take the body of a value as its unfolding when the body is not larger
+-- than the unfolding. GHC simplifies a stable unfolding gently: it puts
+-- the other @INLINE@ values in, fires the rules, and simplifies, but makes
+-- no copy that grows it. A pass that makes a body smaller does such work,
+-- and a pass that makes it larger copies values that the unfolding must
+-- not get: those copies would go to each site of the value.
+refreshUnfoldings :: PackageId -> Program -> Unfoldings -> Unfoldings
+refreshUnfoldings primPackage program unfoldings0 =
+  case unfoldings0 of
+    UnfoldingsLater -> UnfoldingsLater
+    Unfoldings unfoldings -> Unfoldings (Map.mapWithKey refresh unfoldings)
+  where
+    env = typeEnvFromProgram primPackage program
+    bodies = Map.fromList [(valName declaration, valBody declaration) | DeclVal declaration <- programDecls program]
+    refresh name unfolding =
+      case Map.lookup name bodies of
+        Just body
+          | body /= unfolding,
+            inlineSize env body <= inlineSize env unfolding ->
+              body
+        _ -> unfolding
+
+-- | Run one pass that does not read the unfoldings.
+runProgramPass :: PassEnv -> Pass -> Program -> (Program, PassReport)
+runProgramPass env pass program =
   case pass of
     PassListFusion ->
       let (rewritten, sites) = listFusionProgram primPackage program
@@ -253,7 +377,7 @@ runPass env pass program =
               }
           )
     PassWorkerWrapper scope ->
-      let (split, report) = workerWrapperProgram primPackage home scope program
+      let (split, report) = workerWrapperProgram primPackage home scope Set.empty program
        in ( split,
             PassReport
               { reportPass = passName pass,
@@ -313,15 +437,8 @@ runPass env pass program =
           )
     PassInline policy rounds phase ->
       let config = InlineConfig {inlinePolicy = policy, inlineRoots = roots, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase}
-          (inlined, report) = inlineProgram primPackage config program
-       in ( inlined,
-            PassReport
-              { reportPass = passName pass,
-                reportBefore = reportSizeBefore report,
-                reportAfter = reportSizeAfter report,
-                reportDetail = count (reportInlinedSites report) "sites" <> ", " <> count (reportDroppedValues report) "values dropped" <> ", " <> count (reportRulesFired report) "rules fired"
-              }
-          )
+          (inlined, _, report) = inlineProgramWith primPackage config Map.empty program
+       in (inlined, inlineReport pass report)
     PassSimplify phase ->
       let (simplified, report) = simplifyProgram primPackage phase 0 program
        in ( simplified,
@@ -350,9 +467,9 @@ finishPasses passes program
 -- | Run the passes in order, and collect the report of each.
 runPasses :: PassEnv -> [Pass] -> Program -> (Program, [PassReport])
 runPasses env passes program0 =
-  let (final, reports) = List.foldl' step (program0, []) passes
-   in (canonicalForeignCalls (finishPasses passes final), reverse reports)
+  let (final, reports) = List.foldl' step (startPasses program0, []) passes
+   in (canonicalForeignCalls (finishPasses passes (passProgram final)), reverse reports)
   where
-    step (program, reports) pass =
-      let (program', report) = runPass env pass program
-       in (program', report : reports)
+    step (state, reports) pass =
+      let (state', report) = runPass env pass state
+       in (state', report : reports)
