@@ -406,9 +406,8 @@ data Inliner = Inliner
     inSupply :: !Int,
     inSites :: !Int,
     -- | Whether a body changed in the current round. A round that
-    -- changes nothing ends the walk: a change that is not a site, such
-    -- as the method a known dictionary selects, can still make a site
-    -- for the next round.
+    -- changes nothing ends the walk. A round that copies no value and
+    -- fires no rule also ends the walk, see 'runRounds'.
     inChanged :: !Bool,
     inRoots :: !(Set Name),
     -- | The values the pass must keep: the roots without the imported
@@ -437,7 +436,10 @@ data Inliner = Inliner
     inDictionaryFunctions :: !(Set Name),
     -- | The template that each alias calls. See 'templateAliases'.
     inAliases :: !(Map Name Name),
-    inRulesFired :: !Int
+    inRulesFired :: !Int,
+    -- | The number of cases that a top-level known value reduced. See
+    -- 'runRounds'.
+    inKnownUsed :: !Int
   }
 
 initialInliner :: InlineConfig -> TypeEnv -> [Decl] -> Int -> Inliner
@@ -477,7 +479,8 @@ initialInliner config env decls supply =
       inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
       inDictionaryFunctions = Map.keysSet (Map.filter dictionaryFunction declarations),
       inAliases = Map.map fst aliases,
-      inRulesFired = 0
+      inRulesFired = 0,
+      inKnownUsed = 0
     }
   where
     rules = ruleTable (inlinePhase config) decls
@@ -594,12 +597,24 @@ rebuildDecls decls final = mapMaybe rebuild decls
             Just body -> Just (DeclVal declaration {valBody = body})
         _ -> Just decl
 
+-- | Walk the program in rounds, until a round makes no progress or the
+-- rounds are done.
+--
+-- A round makes progress when it copies a value, fires a rule, or
+-- reduces a case on a top-level known value. The last can select a
+-- method of a known dictionary, and the method can be a site for the
+-- next round, because the known values of a round are the bodies at its
+-- start. A round that only changes bodies in other ways does not start
+-- another round. In the module Data.Text of the text package, the
+-- rounds after such a round copied nothing. They only moved the same
+-- lets of a few bodies back and forth.
 runRounds :: InlineConfig -> Int -> Inliner -> Inliner
 runRounds config rounds st
   | rounds <= 0 = st
   | otherwise =
       let st' = dropUnused (inlineRound config st {inChanged = False})
-       in if inChanged st' then runRounds config (rounds - 1) st' else st'
+          progress = inSites st' /= inSites st || inRulesFired st' /= inRulesFired st || inKnownUsed st' /= inKnownUsed st
+       in if inChanged st' && progress then runRounds config (rounds - 1) st' else st'
 
 -- | Walk the values from the leaves of the call graph to its roots, and
 -- inline into each body the candidates that it references.
@@ -866,6 +881,7 @@ simplifyValue config known knownVersions diverging blocked reducing inTemplates 
                                 inSupply = ssSupply simplState,
                                 inSites = inSites st + ssInlined simplState,
                                 inRulesFired = inRulesFired st + ssRulesFired simplState,
+                                inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
                                 inChanged = inChanged st || changed
                               }
                             (Set.toList (MonoidMap.nonNullKeys oldUses))

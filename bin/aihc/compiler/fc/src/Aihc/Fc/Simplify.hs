@@ -100,7 +100,7 @@ import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, guard, mapAndUnzipM, zipWithM)
+import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
 import Data.Bifunctor (first)
 import Data.Either (isLeft, isRight, lefts, rights)
@@ -595,6 +595,10 @@ data SimplState = SimplState
     -- charge it either.
     ssExempt :: !Int,
     ssRulesFired :: !Int,
+    -- | The number of times that a top-level known value gave its
+    -- constructor to a case. The case can then select a method or a
+    -- field, and the result can be a new site for the next round.
+    ssKnownUsed :: !Int,
     -- | How many copies of its right-hand side each moved binder has
     -- taken so far, over every walk of the body. See 'mkLet'.
     ssCopied :: !(MonoidMap Name (Sum Int)),
@@ -622,6 +626,7 @@ initialSimplState supply allowance =
       ssInlined = 0,
       ssExempt = 0,
       ssRulesFired = 0,
+      ssKnownUsed = 0,
       ssCopied = MonoidMap.empty,
       ssRuleFuel = ruleFuel,
       ssResidualSizes = Map.empty,
@@ -5719,18 +5724,21 @@ knownConstructor env expr = do
       (ExVar name, args)
         | isConstructorName name -> pure (Just ([], name, lefts args, rights args, []))
         | Just body <- Map.lookup name (spLocals env) -> unfold body args
-        | Just body <- Map.lookup name (spKnown (spFixed env)) -> unfoldShared body args
+        | Just body <- Map.lookup name (spKnown (spFixed env)) -> unfoldShared body args >>= countKnown
         | null args,
           Just rhs <- Map.lookup name (spLocalDictionaries env),
           (ExVar function, callArgs) <- collectSpine rhs,
           Just body <- Map.lookup function (spKnown (spFixed env)) ->
-            unfoldShared body callArgs
+            unfoldShared body callArgs >>= countKnown
       _ -> pure Nothing
   pure $ do
     (binds, con, types, fields, innerCasts) <- known
     foldM (flip (pushCast (spEnv env))) (binds, con, types, fields) (reduceCasts (spEnv env) (innerCasts <> casts))
   where
     (core, casts) = peelCasts expr
+    countKnown found = do
+      when (isJust found) (modify' (\st -> st {ssKnownUsed = ssKnownUsed st + 1}))
+      pure found
     unfold body args = do
       copy <- freshenExpr body
       pure (peel [] copy args)
