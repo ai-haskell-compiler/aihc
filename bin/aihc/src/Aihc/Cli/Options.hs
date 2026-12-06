@@ -6,6 +6,7 @@ module Aihc.Cli.Options
     PlanCommandOptions (..),
     PlanOptions (..),
     ReplOptions (..),
+    RunOptions (..),
     NativeSplicePackage,
     SpliceOptions (..),
     ThSandboxing (..),
@@ -18,7 +19,7 @@ module Aihc.Cli.Options
 where
 
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
-import Aihc.Native (NativeTarget, OptimizationLevel, defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
+import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
 import Aihc.PackagePlan (CoreLibsMode (..), parseCoreLibsMode, renderCoreLibsMode)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Data.Map.Strict (Map)
@@ -31,6 +32,7 @@ data Command
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
   | CmdRepl !ReplOptions
+  | CmdRun !SpliceOptions !RunOptions
   | CmdTest !SpliceOptions !TestOptions
   deriving (Eq, Show)
 
@@ -58,6 +60,15 @@ data ThSandboxing
 -- sandbox (@--unsafe-disable-th-sandbox=PACKAGE@). A package without a
 -- version names each version.
 type NativeSplicePackage = (PackageName, Maybe Version)
+
+-- | Build one executable, and then run it with the arguments.
+data RunOptions = RunOptions
+  { -- | The build of the executable. The default optimization level is 1.
+    runBuildOptions :: !BuildOptions,
+    -- | The arguments of the executable. Put them after @--@.
+    runArguments :: ![String]
+  }
+  deriving (Eq, Show)
 
 -- | Build an executable, or every executable of a Cabal package.
 --
@@ -286,7 +297,7 @@ commandParser =
     ( OA.command
         "build"
         ( OA.info
-            (CmdBuild <$> spliceOptionsParser <*> buildOptionsParser OA.<**> OA.helper)
+            (CmdBuild <$> spliceOptionsParser <*> buildOptionsParser defaultOptimizationLevel OA.<**> OA.helper)
             (OA.progDesc "Build one Haskell executable from a main module, or every executable of a Cabal package from a local directory or Hackage")
         )
         <> OA.command
@@ -312,6 +323,13 @@ commandParser =
           ( OA.info
               (CmdRepl <$> replOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Read Haskell declarations, statements, and expressions, and evaluate each of them in one WebAssembly instance")
+          )
+        <> OA.command
+          "run"
+          ( OA.info
+              (CmdRun <$> spliceOptionsParser <*> runOptionsParser OA.<**> OA.helper)
+              ( OA.progDesc "Build one Haskell executable at optimization level 1 by default, and then run it. Put the arguments of the executable after --. The exit code of aihc is the exit code of the executable"
+              )
           )
         <> OA.command
           "test"
@@ -375,8 +393,21 @@ testOptionsParser =
       )
     <*> planOptionsParser
 
-buildOptionsParser :: OA.Parser BuildOptions
-buildOptionsParser =
+runOptionsParser :: OA.Parser RunOptions
+runOptionsParser =
+  RunOptions
+    <$> buildOptionsParser O1
+    <*> OA.many
+      ( OA.strArgument
+          ( OA.metavar "-- ARGS..."
+              <> OA.help "The arguments of the executable"
+          )
+      )
+
+-- | The options of a build. The parameter is the default optimization
+-- level.
+buildOptionsParser :: OptimizationLevel -> OA.Parser BuildOptions
+buildOptionsParser defaultLevel =
   BuildOptions
     <$> OA.strArgument
       ( OA.metavar "INPUT"
@@ -414,7 +445,7 @@ buildOptionsParser =
           <> OA.help "Give each top-level function a late cost centre after optimization. The program writes its time and allocation by cost-centre stack to the AIHC_PROFILE file (default PROGRAM.prof) and folded stacks to the same name with .folded. POSIX targets only"
       )
     <*> ltoOption
-    <*> optimizationOption
+    <*> optimizationOptionWith defaultLevel
     <*> OA.switch
       ( OA.long "no-link"
           <> OA.help "Compile only: write the objects, archives, and a link.args response file to a bundle directory instead of linking"
@@ -709,12 +740,16 @@ ltoOption =
 
 -- | Select the optimization level for the compiler and native tools.
 optimizationOption :: OA.Parser OptimizationLevel
-optimizationOption =
+optimizationOption = optimizationOptionWith defaultOptimizationLevel
+
+-- | The @-O@ option with a default level.
+optimizationOptionWith :: OptimizationLevel -> OA.Parser OptimizationLevel
+optimizationOptionWith defaultLevel =
   OA.option
     (OA.eitherReader parseOptimizationLevel)
     ( OA.short 'O'
         <> OA.metavar "LEVEL"
-        <> OA.value defaultOptimizationLevel
+        <> OA.value defaultLevel
         <> OA.showDefaultWith renderOptimizationLevel
         <> OA.help "Optimization level: 0, 1, 2 or s. Level 0 runs no System FC pass, s runs the shrinking inliner, 1 and 2 also run the growing one. Levels 2 and s compile the whole program at once, and every level is the level Clang receives for C sources and LLVM output"
     )

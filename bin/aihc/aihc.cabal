@@ -204,6 +204,7 @@ library
     Aihc.Cli.Progress
     Aihc.Cli.Repl
     Aihc.Cli.ResolveArtifact
+    Aihc.Cli.Run
     Aihc.Cli.Splice
     Aihc.Cli.Store
     Aihc.Cli.TaskGraph
