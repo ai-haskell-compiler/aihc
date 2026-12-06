@@ -252,19 +252,26 @@ renderDiffText limit listUnmatched diff =
   T.unlines
     ( summaryLines diff
         <> [""]
-        <> [line "before" "after" "change" "%" "share" "function"]
-        <> map rowLine shown
+        <> map line ((header, "function") : map rowCellList shown)
         <> moreLines limit diff
-        <> map rowLine unmatchedRows
-        <> [rowLine (DiffRow "total" MatchSum (diffTotalBefore diff) (diffTotalAfter diff))]
+        <> map (line . rowCellList) (unmatchedRows <> [totalRow])
     )
   where
     shown = limited limit (diffMatched diff)
     unmatchedRows = unmatched listUnmatched diff
-    rowLine row =
+    totalRow = DiffRow "total" MatchSum (diffTotalBefore diff) (diffTotalAfter diff)
+    header = ["before", "after", "change", "%", "share"]
+    rowCellList row =
       let (beforeText, afterText, changeText, percentText, shareText) = rowCells diff row
-       in line beforeText afterText changeText percentText shareText (rowLabel row)
-    line a b c d e f = T.justifyRight 14 ' ' a <> T.justifyRight 14 ' ' b <> T.justifyRight 14 ' ' c <> T.justifyRight 12 ' ' d <> T.justifyRight 10 ' ' e <> "  " <> f
+       in ([beforeText, afterText, changeText, percentText, shareText], rowLabel row)
+    -- Each number column is as wide as its widest cell, with two spaces
+    -- in front. Thus a large count does not touch the next column.
+    widths =
+      foldr
+        (zipWith max . map T.length . fst . rowCellList)
+        (map T.length header)
+        (shown <> unmatchedRows <> [totalRow])
+    line (cells, label) = T.concat (zipWith (\width cell -> T.justifyRight (width + 2) ' ' cell) widths cells) <> "  " <> label
 
 -- | The diff as a Markdown table, to paste into a pull request.
 renderDiffMarkdown :: Maybe Int -> Bool -> TickyDiff -> Text

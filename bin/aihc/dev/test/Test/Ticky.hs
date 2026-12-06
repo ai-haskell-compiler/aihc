@@ -3,6 +3,7 @@ module Test.Ticky (tickyTests) where
 import Aihc.Dev.Ticky
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
+import Data.Text qualified as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertEqual, testCase)
 
@@ -32,7 +33,20 @@ tickyTests =
         assertEqual
           "keys"
           ["p:M:$sf$x1234_cont", "p:M:$sf$x5678_cont", "p:M:$f$i32_i8$p"]
-          (map stableKey ["p:M:$sf$x1234_cont_2", "p:M:$sf$x5678_cont_2", "p:M:$f$i32_i8$p"])
+          (map stableKey ["p:M:$sf$x1234_cont_2", "p:M:$sf$x5678_cont_2", "p:M:$f$i32_i8$p"]),
+      -- Defect: in the text output, a count wider than its column touches
+      -- the count of the next column.
+      testCase "the text columns keep wide counts apart" $
+        assertEqual
+          "total line"
+          ["10,904,568,503", "10,638,217,602", "-266,350,901", "-2.4%", "100.0%", "total"]
+          ( T.words
+              ( last
+                  ( T.lines
+                      (renderDiffText Nothing False (tickyDiff defaultDiffOptions (report [("p:M:$f", 10904568503)]) (report [("p:M:$f", 10638217602)])))
+                  )
+              )
+          )
     ]
 
 report :: [(Text, Integer)] -> TickyReport
