@@ -253,9 +253,26 @@ Add `aihc-dev ticky`:
   change between two files. `just bench-compare` can call it, so that each
   optimization PR can name the functions that it changed.
 
-A diff needs the same name for the same function in the two builds. If a
-GRIN name holds a unique that changes between two compilers, `ticky-diff`
-must use `origin` and the site info tables as the key. See section 10.
+`aihc-dev ticky-diff` is in AIHC (module `Aihc.Dev.Ticky`). It reads each
+integer field of a function as a counter, and `--counter` selects the
+column to compare and to sort by. It has `--top`, `--prefix`, `--markdown`,
+and `--unmatched`.
+
+A diff needs the same name for the same function in the two builds. The
+GRIN names hold creation numbers: the `_N` of `claimFunctionName`, the
+`$N` of floated values, constants and dictionaries, the `_unboxedN` of
+unboxed copies, and the unique of a super-specialised copy. A small change
+of the optimizer changes these numbers. Thus `ticky-diff` joins the rows in
+two levels. First, it joins the exact names. Then it removes the creation
+numbers to make a key, and it groups the names of each report by key. When
+the names of a key are not the same in the two reports, one row gives the
+sum of the key, because the numbers do not tell which function is which.
+The origin digest `$x<hex>` stays in the key. A key in only one report is
+unmatched, and one line for each report gives the sum of the unmatched rows.
+
+The key is a name that the tool makes from text. When the compiler records
+`origin`, `ticky-diff` must use `origin` and the site info tables as the
+key. See section 10.
 
 ## 8. Cost
 
@@ -282,7 +299,10 @@ counters are in AIHC.
    counters of the helpers. The ticky helper symbols.
 3. Runtime counters: `apply_slow`, `rts_alloc`, `updates`,
    `heap_checks_failed`.
-4. `aihc-dev ticky` and `aihc-dev ticky-diff`.
+4. `aihc-dev ticky`. `aihc-dev ticky-diff` is in AIHC with the `entries`
+   column and the key without creation numbers (section 7.3). These parts
+   stay: the `origin` key when the compiler records `origin`, the columns of
+   steps 1 to 3 in the diff, and a call from `just bench-compare`.
 5. `--ticky=local`.
 6. `--profile-allocations` from the ticky counters, and removal of the old
    counters.
