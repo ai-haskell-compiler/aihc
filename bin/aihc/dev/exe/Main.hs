@@ -267,10 +267,10 @@ runCommand (FcPasses primPackage paths level shown) = do
       step current pass = do
         let (next, report) = Fc.runPass env pass current
         TIO.hPutStrLn stderr (Fc.reportPass report <> ": size " <> T.pack (show (Fc.reportBefore report)) <> " -> " <> T.pack (show (Fc.reportAfter report)))
-        check ("after " <> Fc.reportPass report) next
+        check ("after " <> Fc.reportPass report) (Fc.passProgram next)
         pure next
   check "before the passes" program
-  foldM_ step program passes
+  foldM_ step (Fc.startPasses program) passes
 runCommand (TickyDiff options) = do
   let load path = Ticky.readTickyReport path >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
   before <- load (tickyBefore options)
