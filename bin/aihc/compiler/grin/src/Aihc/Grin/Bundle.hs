@@ -56,10 +56,7 @@ isFetched value =
 -- | A call of a function, or a store of a thunk node that names the
 -- function: the function that the site is in, and the origin of each
 -- argument.
-data Site = Site
-  { siteCaller :: !FunctionName,
-    siteOrigins :: ![Origin]
-  }
+data Site = Site !FunctionName ![Origin]
 
 -- | The fields of one node that a function takes in place of the pointer:
 -- the tag, the variables that a fetch of such a node binds, and the pairs

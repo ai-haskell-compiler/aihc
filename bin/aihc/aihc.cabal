@@ -240,6 +240,7 @@ library
     Aihc.Fc.Pass
     Aihc.Fc.Pretty
     Aihc.Fc.Prune
+    Aihc.Fc.Remark
     Aihc.Fc.Rules
     Aihc.Fc.Share
     Aihc.Fc.Simplify
@@ -427,6 +428,7 @@ executable aihc-dev
     Aihc.Dev.Fuzz.Schedule
     Aihc.Dev.Fuzz.TUI
     Aihc.Dev.PipelineExamples
+    Aihc.Dev.Remarks
     Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
     Aihc.Testing.RuntimeArchive

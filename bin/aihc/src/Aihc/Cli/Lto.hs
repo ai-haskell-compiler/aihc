@@ -56,7 +56,9 @@ compileLtoProgram primPackage config buildRoot corePaths = do
   -- A @--keep-core@ build also needs the merged System FC beside the
   -- object, so a reused object whose core file is gone is built again.
   coreKept <- if keepCore then doesFileExist corePath else pure True
-  if objectExists && coreKept && previous == Just current
+  -- A @--remarks@ build needs the remarks of the program in the same way.
+  remarksKept <- if compileRemarks config then doesFileExist (outputRemarksPath paths) else pure True
+  if objectExists && coreKept && remarksKept && previous == Just current
     then verbose ("Reuse program object: " <> object)
     else do
       programs <- readPrograms corePaths
@@ -73,7 +75,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       verbose ("Merge System FC: " <> show (length programs) <> " modules, " <> show (length (Fc.programDecls merged)) <> " reachable declarations")
       -- The whole program is known here, so the inliner keeps only the
       -- entry and what it reaches.
-      optimized <- optimizeFcProgram (Fc.programEnv primPackage roots) config verbose "program" merged
+      optimized <- optimizeFcProgram (Fc.programEnv primPackage roots) config verbose "program" (outputRemarksPath paths) merged
       -- Inlining drops the values that its copies made dead, and with them
       -- the last reference to a type or a constructor. Prune again, so that
       -- those constructors emit no info table. No pass comes after this
