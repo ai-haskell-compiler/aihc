@@ -91,30 +91,17 @@ extra-source-files:
   test/Test/Fixtures/install/c-sources/cbits/helper.c
   test/Test/Fixtures/install/c-sources/demo.cabal
   test/Test/Fixtures/install/c-sources/src/Demo.hs
-  test/Test/Fixtures/install/code-quality/*/*.cabal
-  test/Test/Fixtures/install/code-quality/*/fixture.yaml
-  test/Test/Fixtures/install/code-quality/*/src/*.hs
-  test/Test/Fixtures/install/code-quality/*/src/*.hsc
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/demo/demo.cabal
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/demo/src/Demo.hs
+  test/Test/Fixtures/install/code-quality/**/*.cabal
+  test/Test/Fixtures/install/code-quality/**/*.hs
+  test/Test/Fixtures/install/code-quality/**/*.hsc
+  test/Test/Fixtures/install/code-quality/**/fixture.yaml
   test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/system/include/sysdep_answer.h
   test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/workspace/sysdep/configure
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/workspace/sysdep/src/Sysdep.hs
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/workspace/sysdep/sysdep.cabal
   test/Test/Fixtures/install/code-quality/dependency-headers/consumer/cbits/check.c
-  test/Test/Fixtures/install/code-quality/dependency-headers/consumer/demo.cabal
-  test/Test/Fixtures/install/code-quality/dependency-headers/consumer/src/Demo.hs
-  test/Test/Fixtures/install/code-quality/dependency-headers/consumer/src/Generated.hsc
   test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/configure
-  test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/header-provider.cabal
   test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/include/Provider.h
   test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/include/ProviderConfig.h
-  test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/src/Provider.hs
-  test/Test/Fixtures/install/code-quality/dependency-private-header/consumer/demo.cabal
-  test/Test/Fixtures/install/code-quality/dependency-private-header/consumer/src/Demo.hs
-  test/Test/Fixtures/install/code-quality/dependency-private-header/header-provider/header-provider.cabal
   test/Test/Fixtures/install/code-quality/dependency-private-header/header-provider/include/Private.h
-  test/Test/Fixtures/install/code-quality/dependency-private-header/header-provider/src/Provider.hs
   test/Test/Fixtures/install/incremental/Extra.hs
   test/Test/Fixtures/install/incremental/demo.cabal
   test/Test/Fixtures/install/incremental/dep/dep.cabal
@@ -156,12 +143,13 @@ data-files:
 
 flag embed-core-libs
   description:
-    Put the core-libs sources into the package-plan library, for a release
-    executable that needs no checkout. The build must have the repository
-    checkout. Run scripts/embed-core-libs.sh before each build with this
-    flag.
+    Put the core-libs sources into the package-plan library. Then the
+    executable needs no checkout. The source archive of a release contains
+    the C file with these sources. In the repository, the file is not
+    present until scripts/embed-core-libs.sh writes it. Thus, cabal.project
+    sets this flag to false.
 
-  default: False
+  default: True
   manual: True
 
 flag hackage

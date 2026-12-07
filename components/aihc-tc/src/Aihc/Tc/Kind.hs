@@ -2001,7 +2001,7 @@ lookupKindSynonym tyCon = do
 kindSynonymIn :: TcState -> TyCon -> Maybe TypeSynonymInfo
 kindSynonymIn state tyCon
   | tyConNamespace tyCon == ResolutionNamespaceTerm = Nothing
-  | otherwise = tciTypeSynonym =<< stateTyCon (tyConKey tyCon) state
+  | otherwise = stateTypeSynonym (tyConKey tyCon) state
 
 defaultKindMetas :: TcType -> TcM TcType
 defaultKindMetas = settleKindMetas Nothing
@@ -2211,6 +2211,16 @@ tcTypeKind ty =
     applyArgument functionKind argument = do
       functionKind' <- zonkKind functionKind >>= refineGivenKind
       case functionKind' of
+        -- An argument without a meta variable has a kind without one. If
+        -- the parameter kind also has no meta variable, the unification of
+        -- the two kinds can solve nothing. The result kind does not depend
+        -- on the argument, so the kind of the argument is not necessary.
+        -- Without this case, each bind of a meta variable to a large type
+        -- calculates the kind of each node of the type again.
+        TcFunTy argumentKind resultKind
+          | not (kindMentionsMeta argumentKind),
+            not (kindMentionsMeta argument) ->
+              pure resultKind
         TcFunTy argumentKind resultKind -> do
           actualKind <- tcTypeKind argument
           unifyKinds argumentKind actualKind

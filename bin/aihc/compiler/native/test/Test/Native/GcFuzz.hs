@@ -82,6 +82,7 @@ tests =
           testCase "forwards the target of an evaluated static thunk" (checkScript getDriver evaluatedStaticScript),
           testCase "scans the frames below a pop across chunks" (checkScript getDriver deepPopScript),
           testCase "keeps a thunk a waiter of another thread names" (checkScript getDriver waiterScript),
+          testCase "keeps a thread that a thunk update wakes in a cycle" (checkScript getDriver wokenWaiterScript),
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
@@ -309,6 +310,36 @@ waiterScript =
     CYield,
     CCollect
   ]
+
+-- | A thread waits for a thunk that the initial thread evaluates. A gen2
+-- cycle takes its snapshot, and only the waiter of the thunk names the
+-- thread. Then the update of the thunk wakes the thread before the marker
+-- scans the waiter. The wake deletes the thread from the waiter and puts
+-- it on the run queue, which the cycle does not scan again. Thus the wake
+-- must shade the thread. If it does not, the end of the cycle frees a
+-- thread record that the run queue names.
+--
+-- A slice of one word keeps the waiter unscanned until the update. The
+-- last collections give the cycle the slices that it needs to end.
+wokenWaiterScript :: [Command]
+wokenWaiterScript =
+  [ CMachine 1 0 128 8,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 43,
+    CNew 2 KThunk [] Nothing,
+    CNew 3 KNode [] Nothing,
+    CGlobal 0 (VHeap 3),
+    CPush 2 (FSUpdate 2),
+    CPush 3 (FSNormal [] Nothing []),
+    CFork 4 4 (VHeap 2),
+    CYield,
+    CBlock 2,
+    CCollect,
+    CCycle,
+    CEnter 2 (Just (VHeap 3))
+  ]
+    <> replicate 8 CCollect
 
 -- | The initial thread blocks on an MVar, and a frame of its stack names a
 -- gen1 object. A gen1 collection copies the thread record into gen2. Then
