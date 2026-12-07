@@ -443,7 +443,7 @@ Those are the next PR.
   entry — the fingerprint ignores Haskell source content. Delete the entry, or
   use `install --store <scratch>` plus `rm -rf`.
 - New exports in modules shared with `ghc-prim`/`base` trip the core-libs API
-  divergence ratchet in dev-spec. `Symbol` in `GHC.Types` and the
+  divergence ratchet in the aihc-dev test suite. `Symbol` in `GHC.Types` and the
   `GHC.TypeNats`/`GHC.TypeLits` names all exist in GHC 9.12, so they should
   *close* divergences; check with `--divergences`.
 - `cabal build all` fails on `aihc-prim` (GHC.Prim). Build `exe:aihc`, test

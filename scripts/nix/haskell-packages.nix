@@ -4,6 +4,7 @@
 }: let
   checkedPackageNames = [
     "aihc"
+    "aihc-dev"
     "aihc-haddock"
     "aihc-play"
     "aihc-resolve"
@@ -105,6 +106,17 @@
       src = sources.aihcSrc;
       cabal2nixOptions = {
         extraCabal2nixOptions = "--subpath bin/aihc";
+        srcModifier = src: src;
+      };
+      disableProfiling = true;
+      optimizeForChecks = true;
+      supportsDocs = false;
+      supportsCoverage = false;
+    };
+    aihc-dev = {
+      src = sources.aihcDevSrc;
+      cabal2nixOptions = {
+        extraCabal2nixOptions = "--subpath bin/aihc-dev";
         srcModifier = src: src;
       };
       disableProfiling = true;

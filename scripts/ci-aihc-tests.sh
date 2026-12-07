@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build aihc with the released aihc and run the checks that need the
-# compiler that the release builds: the aihc and aihc-play test suites, the
-# install of the other core libraries, and the manual. GHC and Cabal are not
-# used.
+# compiler that the release builds: the aihc, aihc-dev, and aihc-play test
+# suites, the install of the other core libraries, and the manual. GHC and
+# Cabal are not used.
 #
 # CI runs this script in the `ci` dev shell:
 #
@@ -10,7 +10,8 @@
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh shard NAME BUNDLE
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh all
 #
-# `build` builds aihc, aihc-dev, and the test suites of aihc and aihc-play.
+# `build` builds aihc, aihc-dev, and the test suites of aihc, aihc-dev, and
+# aihc-play.
 # With BUNDLE, it also copies the executables that the shards use to the
 # directory BUNDLE.
 # `shard` runs one part of the checks with the executables in BUNDLE.
@@ -71,9 +72,9 @@ step() {
 # each one with dashes.
 executables=(
   "aihc:exe:aihc"
-  "aihc:exe:aihc-dev"
+  "aihc-dev:exe:aihc-dev"
   "aihc:test:spec"
-  "aihc:test:dev-spec"
+  "aihc-dev:test:spec"
   "aihc:test:hackage-spec"
   "aihc:test:hackage-fetch-spec"
   "aihc:test:package-plan-spec"
@@ -85,9 +86,10 @@ bundle_name() {
 }
 
 # The build root of all aihc commands. aihc reuses the local packages
-# between the commands, because the locks of aihc and aihc-play have the
-# same versions. Keep the two locks the same: with other versions, each
-# command compiles the local packages again over the output of the other.
+# between the commands, because the locks of aihc, aihc-dev, and aihc-play
+# have the same versions. Keep the three locks the same: with other
+# versions, each command compiles the local packages again over the output
+# of the other.
 build_root() {
   echo "$cache/build"
 }
@@ -134,9 +136,11 @@ build() {
   # times slower than at -O1.
   local aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
   summary_header "aihc build"
-  step "Build aihc and aihc-dev" aihc build aihc "${aihc_flags[@]}" --build-root "$(build_root)"
   local package
-  for package in aihc aihc-play; do
+  for package in aihc aihc-dev; do
+    step "Build $package" aihc build "$package" "${aihc_flags[@]}" --build-root "$(build_root)"
+  done
+  for package in aihc aihc-dev aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
   done
   if [ -n "$bundle" ]; then
@@ -223,9 +227,9 @@ shard() {
     return 2
   fi
   # The manual does not need the other steps, so it runs at the same time.
-  build_manual "$bundle/aihc-exe-aihc-dev" >"$work/manual.log" 2>&1 &
+  build_manual "$bundle/aihc-dev-exe-aihc-dev" >"$work/manual.log" 2>&1 &
   local manual_pid=$!
-  step "Run the aihc dev tests" run_suite "$bundle" aihc:test:dev-spec bin/aihc || status=1
+  step "Run the aihc dev tests" run_suite "$bundle" aihc-dev:test:spec bin/aihc-dev || status=1
   # The test suites of the hackage, hackage-fetch, and package-plan libraries.
   local library
   for library in hackage hackage-fetch package-plan; do

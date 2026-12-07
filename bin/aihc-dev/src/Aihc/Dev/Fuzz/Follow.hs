@@ -145,7 +145,7 @@ buildCommit Follower {followerRepository, followerSlot} commit = do
       -- into the build root of the worktree.
       let directory = root </> ".aihc-target" </> "bin"
           executable = directory </> "aihc-dev"
-          arguments = ["build", "aihc", "--locked", "-O1", "--executable", "aihc-dev", "-o", directory]
+          arguments = ["build", "aihc-dev", "--locked", "-O1", "--executable", "aihc-dev", "-o", directory]
       built <- withFile logFile WriteMode $ \logHandle ->
         tryIO $
           withCreateProcess
