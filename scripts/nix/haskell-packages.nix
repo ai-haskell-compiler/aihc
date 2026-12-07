@@ -8,7 +8,7 @@
     "aihc-haddock"
     "aihc-play"
     "aihc-resolve"
-    "aihc-tc"
+    "aihc-tc-tooling-common"
     "aihc-testing"
   ];
 
@@ -22,10 +22,6 @@
     };
     aihc-tc = {
       src = sources.tcSrc;
-      cabal2nixOptions = {
-        extraCabal2nixOptions = "--flag fuzz --subpath components/aihc-tc";
-        srcModifier = src: src;
-      };
       disableProfiling = true;
       optimizeForChecks = true;
       supportsDocs = false;

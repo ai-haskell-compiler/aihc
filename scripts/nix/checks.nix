@@ -455,9 +455,9 @@
     src = sources.resolveSrc pkgs;
   };
   tcTests = mkTestRunner {
-    drv = hsPkgs.aihc-tc-tests;
-    src = sources.tcSrc pkgs;
-    directory = "components/aihc-tc";
+    drv = hsPkgs.aihc-tc-tooling-common-tests;
+    src = sources.tcToolingCommonSrc pkgs;
+    directory = "tooling/aihc-tc-tooling-common";
   };
   testingTests = mkTestRunner {
     drv = hsPkgs.aihc-testing-tests;

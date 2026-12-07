@@ -60,6 +60,7 @@
   projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
 
   # The type checker tests compile the wiring and read the primitive modules.
+  # The tests are in tooling/aihc-tc-tooling-common.
   tcSharedSources = [
     "bin/aihc/prim-wiring/"
     "core-libs/aihc-prim/src/Aihc/Prim/IO.hs"
@@ -89,12 +90,10 @@ in rec {
     ".yml"
   ];
 
-  tcSrc = mkRootSubsetSrc (["components/aihc-tc/"] ++ tcSharedSources) [
+  tcSrc = mkComponentSrc "/components/aihc-tc" [
     ".hs"
     ".hs-boot"
     ".cabal"
-    ".yaml"
-    ".yml"
   ];
 
   baseSrc = mkComponentSrc "/core-libs/aihc-base" [
@@ -173,24 +172,13 @@ in rec {
         else inSubset && matchesSourceSuffix;
     };
 
-  tcToolingCommonSrc = pkgs:
-    pkgs.lib.cleanSourceWith {
-      src = root;
-      filter = path: type: let
-        relPath = pkgs.lib.removePrefix ((toString root) + "/") (toString path);
-        prefixes = [
-          "tooling/aihc-tc-tooling-common/"
-          "components/aihc-tc/common/"
-          "bin/aihc/prim-wiring/"
-          "components/aihc-tc/test/"
-        ];
-        inSubset = builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) prefixes;
-        matchesSourceSuffix = matchesSuffix pkgs [".hs" ".hs-boot" ".cabal"] path;
-      in
-        if type == "directory"
-        then keepsDirectory pkgs prefixes relPath
-        else inSubset && matchesSourceSuffix;
-    };
+  tcToolingCommonSrc = mkRootSubsetSrc (["tooling/aihc-tc-tooling-common/"] ++ tcSharedSources) [
+    ".hs"
+    ".hs-boot"
+    ".cabal"
+    ".yaml"
+    ".yml"
+  ];
 
   aihcSrc =
     mkRootSubsetSrc [

@@ -635,7 +635,7 @@ Build in this order, each stage adding to the previous:
 
 ### 12.1 Annotated golden tests
 
-Place fixtures in `components/aihc-tc/test/Test/Fixtures/annotated/`.
+Place fixtures in `tooling/aihc-tc-tooling-common/test/Test/Fixtures/annotated/`.
 
 Each fixture is a YAML file containing one or more Haskell modules. The
 expected output is the source overlaid with annotated type information for each
