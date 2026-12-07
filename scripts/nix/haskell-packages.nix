@@ -314,11 +314,14 @@ in rec {
             ver = "2.0.0.2";
             sha256 = "0z69c3x37ad761x784zqq7i8sgmpngdi52mmjk5zq9px2z3wczas";
           } {});
+          # The test suite of aihc-parser uses the aihc-hackage package of the
+          # aihc-parser repository. The test suite does not run here, and
+          # this package set does not have that package.
           aihc-parser = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-parser";
             ver = "8.0.0.1";
             sha256 = "1iqc3ajczvkv8r930wf7d1n17z47jj71s18rbfc400c4ccd85j88";
-          } {});
+          } {aihc-hackage = null;});
           aihc-cabal-syntax = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-cabal-syntax";
             ver = "2.0.0.0";
