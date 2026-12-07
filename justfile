@@ -54,7 +54,7 @@ docs-examples:
 # Usage: just aihc-dev fuzz replay "<property>" "<seed>"
 [positional-arguments]
 aihc-dev *ARGS:
-  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc --locked -O1 --executable aihc-dev -o .aihc-target/bin >&2; exec .aihc-target/bin/aihc-dev "$@"' aihc-dev "$@"
+  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc-dev --locked -O1 --executable aihc-dev -o .aihc-target/bin >&2; exec .aihc-target/bin/aihc-dev "$@"' aihc-dev "$@"
 
 # Regenerate the committed Unicode tables from pinned UCD inputs.
 generate-unicode:
