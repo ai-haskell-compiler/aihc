@@ -731,6 +731,20 @@ simplifyExpr env0 expr =
               hasForcedField (spEnv env') rhs',
               forcedFirst (spEnv env') (binderName binder) body =
                 bindForcedFields env' rhs' >>= fields env'
+            -- A body that takes the binder apart reads a field through
+            -- the known constructor only when the right-hand side is a
+            -- constructor and each field is cheap. Thus the lazy lets in
+            -- front of the constructor move out, and the fields that do
+            -- work get lazy lets. See 'floatConstructorLets' and
+            -- 'bindLazyFields'.
+            | isLiftedBinder (spEnv env') binder,
+              Just floated <- floatConstructorLets env' rhs',
+              takenApart (binderName binder) =
+                fields env' floated
+            | isLiftedBinder (spEnv env') binder,
+              hasLazyWorkField env' rhs',
+              takenApart (binderName binder) =
+                bindLazyFields env' rhs' >>= fields env'
             -- Only a binder whose every use is a call gets this form. Each
             -- call then becomes a call of the function, and the let goes
             -- away. A let that stays moves its one-use argument back into
@@ -742,6 +756,10 @@ simplifyExpr env0 expr =
                 bound <- bindPartialArguments env' rhs'
                 maybe (keep env' rhs') (fields env') bound
             | otherwise = keep env' rhs'
+          -- The body decides, because a case that already selected its
+          -- field is gone, and the fields would otherwise get lets again
+          -- in each round. See 'takesApart'.
+          takenApart name = takesApart name body
           keep env' rhs' = do
             let bodyContext
                   | strict = continuationEnv env' (inlineTailLeaves (spEnv env') rhs') [body]
@@ -2321,6 +2339,63 @@ scrutinises name = go
       case fst (peelCasts expr) of
         ExVar var -> var == name
         _ -> False
+
+-- | Whether a body has a case on the given name, or gives the name to a
+-- top-level function. A field selector such as @actionTable tables@ is a
+-- call until the inliner copies it, and the case that it becomes can
+-- appear in the last walk of the simplifier.
+takesApart :: Name -> Expr -> Bool
+takesApart name body = scrutinises name body || go body
+  where
+    go expr =
+      case expr of
+        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
+        ExLam _ inner -> go inner
+        ExTyLam _ inner -> go inner
+        ExLet bind inner -> go (bindRhs bind) || go inner
+        ExRec binds inner -> any (go . bindRhs) binds || go inner
+        ExApp {}
+          | (ExVar function, args) <- collectSpine expr,
+            isTopLevelName function,
+            any (either (const False) isName) args ->
+              True
+        ExApp function argument -> go function || go argument
+        ExTyApp function _ -> go function
+        ExCast inner _ -> go inner
+        ExForeignCall _ _ arguments -> any go arguments
+        _ -> False
+    isName arg =
+      case fst (peelCasts arg) of
+        ExVar var -> var == name
+        _ -> False
+    isTopLevelName function =
+      case nameOrigin function of
+        OriginTop {} -> True
+        _ -> False
+
+-- | Whether a name is a field of a constructor application that a let
+-- binds.
+letConstructorField :: Name -> Expr -> Bool
+letConstructorField name = go
+  where
+    go expr =
+      case expr of
+        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
+        ExLam _ inner -> go inner
+        ExTyLam _ inner -> go inner
+        ExLet bind inner -> isField (bindRhs bind) || go (bindRhs bind) || go inner
+        ExRec binds inner -> any (\bind -> isField (bindRhs bind) || go (bindRhs bind)) binds || go inner
+        ExApp function argument -> go function || go argument
+        ExTyApp function _ -> go function
+        ExCast inner _ -> go inner
+        ExForeignCall _ _ arguments -> any go arguments
+        _ -> False
+    isField rhs =
+      case collectSpine rhs of
+        (ExVar con, args) -> isConstructorName con && any (either (const False) isName) args
+        _ -> False
+    isName (ExVar var) = var == name
+    isName _ = False
 
 -- | The constructor and the size of each tail of a body, when every tail
 -- is a known constructor or a literal.
@@ -4570,6 +4645,14 @@ mkLet env bind body
       if exprSize (spEnv env) result < exprSize (spEnv env) (ExLet bind body)
         then pure result
         else modify' (const before) >> pure (ExLet bind body)
+  -- A thunk whose one use is a field of a let-bound constructor stays
+  -- where it is. The thunk is allocated in both forms. A variable field
+  -- lets a case of the constructor read the field, and 'bindLazyFields'
+  -- would only bind the field again in the next round.
+  | lifted,
+    Occurrences 1 False <- uses,
+    letConstructorField name body =
+      ExLet bind <$> simplifyExpr env body
   | lifted,
     Occurrences 1 False <- uses = do
       before <- get
@@ -6874,6 +6957,79 @@ bindForcedFields env expr =
       case arg of
         Right value
           | Just ty <- forcedField (spEnv env) value -> do
+              name <- freshLocal (Name "field" SortValue (OriginLocal (Unique 0)))
+              pure ([Bind (Binder name ty) value], Right (ExVar name))
+        _ -> pure ([], arg)
+
+-- | The lazy lets in front of a constructor application in the
+-- right-hand side of a lazy let, and the constructor application:
+--
+-- > let tables = let items = genItems g in Tables items (genGoto g items)
+--
+-- The lets can move in front of the binding. Lowering allocates the
+-- constructor of a lazy let as a value, after the thunks of these lets,
+-- so the move changes no allocation. A strict let evaluates its
+-- right-hand side, so it does not move, and the chain stops at it.
+floatConstructorLets :: Simpl -> Expr -> Maybe ([Bind], Expr)
+floatConstructorLets env = go []
+  where
+    go binds expr =
+      case expr of
+        ExLet bind inner
+          | isLiftedBinder (spEnv env) (bindBinder bind) -> go (bind : binds) inner
+        _
+          | not (null binds),
+            (ExVar con, _) <- collectSpine expr,
+            isConstructorName con ->
+              Just (reverse binds, expr)
+          | otherwise -> Nothing
+
+-- | Whether a constructor application has a lifted field that does work
+-- when it is evaluated. See 'bindLazyFields'.
+hasLazyWorkField :: Simpl -> Expr -> Bool
+hasLazyWorkField env expr =
+  case collectSpine expr of
+    (ExVar con, args) | isConstructorName con -> any (lazyWorkField env) (rights args)
+    _ -> False
+
+-- | A field that is a lifted expression and not cheap: an application, a
+-- case, a let, or a value with fields that are not trivial. A known
+-- constructor must have cheap fields. A let around a constructor is a
+-- value, but it is not cheap. A strict field always holds a value, so
+-- such a field is lazy.
+lazyWorkField :: Simpl -> Expr -> Bool
+lazyWorkField env field =
+  not (isCheapValue (spArity (spFixed env)) field)
+    && maybe False (isLiftedType (spEnv env)) (exprType (spEnv env) field)
+
+-- | Bind the lifted fields of a lazy constructor application that do work
+-- to lazy lets in front of it:
+--
+-- > let tables = Tables items (genGotoTable g items) actions
+--
+-- becomes
+--
+-- > let field = genGotoTable g items
+-- > let tables = Tables items field actions
+--
+-- The constructor allocated a thunk for each such field, and each let
+-- allocates the same thunk. With trivial fields, the binding is a known
+-- constructor, and a case on the binder selects the field variable. A
+-- thunk that selects one field thus holds that field and not the whole
+-- value. In the example, a thunk of @lr0items tables@ would otherwise
+-- keep every table alive.
+bindLazyFields :: Simpl -> Expr -> SimplM ([Bind], Expr)
+bindLazyFields env expr =
+  case collectSpine expr of
+    (headExpr, args) -> do
+      bound <- mapM field args
+      pure (concatMap fst bound, rebuildSpine headExpr (map snd bound))
+  where
+    field arg =
+      case arg of
+        Right value
+          | lazyWorkField env value,
+            Just ty <- exprType (spEnv env) value -> do
               name <- freshLocal (Name "field" SortValue (OriginLocal (Unique 0)))
               pure ([Bind (Binder name ty) value], Right (ExVar name))
         _ -> pure ([], arg)
