@@ -2406,7 +2406,7 @@ test_installStoredWarnings getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/type-warning"
   withSandbox getStore "aihc-install-stored-warnings" $ \sandbox -> do
     storeRoot <- sandboxStore sandbox "store"
-    let options = InstallOptions fixtureRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False O0 False True False False False buildHostTarget Nothing defaultPlanOptions
+    let options = InstallOptions fixtureRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False buildHostTarget Nothing defaultPlanOptions
         run settings = do
           (path, handle) <- openTempFile (sandboxRoot sandbox) "progress.txt"
           outcome <- try (withProgress handle (\reporter -> installWithConfig reporter options (\config -> config {compileWarningOptions = WarningOptions settings})))
