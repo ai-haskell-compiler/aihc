@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Write the C source that puts the core-libs sources into the aihc
-# executable. The `embed-core-libs` flag of aihc-package-plan compiles this
+# executable. The `embed-core-libs` flag of the aihc package compiles this
 # file. Run this script before each build with that flag.
 #
 # The script puts each file under core-libs into one archive. A name that
@@ -17,12 +17,12 @@ usage() {
 Usage: scripts/embed-core-libs.sh [--output FILE]
 
   --output FILE  Write the C source to FILE (default:
-                 tooling/aihc-package-plan/cbits/generated/core_libs.c)
+                 bin/aihc/libs/package-plan/cbits/generated/core_libs.c)
 USAGE
 }
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-output="$repo_root/tooling/aihc-package-plan/cbits/generated/core_libs.c"
+output="$repo_root/bin/aihc/libs/package-plan/cbits/generated/core_libs.c"
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in

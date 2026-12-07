@@ -148,10 +148,10 @@ aihc_build=(
 )
 
 # The embedded sources are a C file that the embed-core-libs flag of
-# aihc-package-plan compiles. Each stage generates the same file.
+# the aihc package compiles. Each stage generates the same file.
 if [ "$embed_core_libs" -eq 1 ]; then
 	scripts/embed-core-libs.sh
-	aihc_build+=(--constraint "aihc-package-plan +embed-core-libs")
+	aihc_build+=(--constraint "aihc +embed-core-libs")
 fi
 
 run_with_timeout() {

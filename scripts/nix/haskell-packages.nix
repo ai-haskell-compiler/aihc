@@ -208,7 +208,7 @@ in rec {
     warningsAsErrors ? false,
   }: let
     hsLib = pkgs.haskell.lib;
-    localPackageNames = (builtins.attrNames componentSpecs) ++ ["aihc-hackage" "aihc-hackage-fetch" "aihc-http" "aihc-package-plan"];
+    localPackageNames = builtins.attrNames componentSpecs;
     enableWarningsAsErrors = drv:
       if warningsAsErrors
       then
@@ -343,7 +343,7 @@ in rec {
             ver = "0.4.0";
             sha256 = "1qgwh3zip36pbjn7c5pn1l6zv044d6l77mnariz66bdhwy9hrx1s";
           } {});
-          # aihc-http needs crypton-x509-system >= 1.10.2. The pinned package
+          # The http library of aihc needs crypton-x509-system >= 1.10.2. The pinned package
           # set has 1.6.8, and that version trusts no certificate when
           # SSL_CERT_FILE is empty. These versions agree with the macOS
           # section of bin/aihc/aihc.lock.
@@ -397,26 +397,6 @@ in rec {
             ver = "2.5.5";
             sha256 = "1j6cjv77g54vj2l1qvmvbrqx8hnzwyqlm1v51vcsi2rcjymp5q7y";
           } {});
-          aihc-hackage = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-hackage" (sources.hackageSrc pkgs) {}
-            ))
-          ));
-          aihc-hackage-fetch = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-hackage-fetch" (sources.hackageFetchSrc pkgs) {}
-            ))
-          ));
-          aihc-http = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-http" (sources.httpSrc pkgs) {}
-            ))
-          ));
-          aihc-package-plan = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-package-plan" (sources.packagePlanSrc pkgs) {}
-            ))
-          ));
         }
         // builtins.mapAttrs (mkComponent final false) componentSpecs
         // pkgs.lib.optionalAttrs enableSeparateIntermediates (

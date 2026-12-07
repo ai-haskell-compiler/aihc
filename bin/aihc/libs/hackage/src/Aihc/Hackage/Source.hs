@@ -3,9 +3,9 @@
 -- Description : The Hackage releases that a plan can use
 --
 -- The planner reads Hackage through this record and does not use the
--- network itself. The @aihc-hackage-fetch@ package supplies a record that
+-- network itself. The @hackage-fetch@ library supplies a record that
 -- queries Hackage for one package at a time and downloads releases. A build
--- without that package has no record, and then the plan uses only local
+-- without that library has no record, and then the plan uses only local
 -- packages.
 module Aihc.Hackage.Source
   ( HackageSource (..),

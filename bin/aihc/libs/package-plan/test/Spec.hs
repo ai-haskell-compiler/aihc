@@ -1177,7 +1177,7 @@ test_packageLockFixtures =
   withTempDir "aihc-package-lock" $ \directory ->
     bracket (lookupEnv "XDG_CACHE_HOME") (maybe (unsetEnv "XDG_CACHE_HOME") (setEnv "XDG_CACHE_HOME")) $ \_ -> do
       setEnv "XDG_CACHE_HOME" directory
-      let fixtures = "test/fixtures/locks"
+      let fixtures = "libs/package-plan/test/fixtures/locks"
       cache <- getHackageCacheDir
       -- The answers Hackage would give for dep, cached so that the plan
       -- resolves it without a request.

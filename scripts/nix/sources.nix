@@ -104,30 +104,6 @@ in rec {
     ".h"
   ];
 
-  hackageSrc = mkComponentSrc "/tooling/aihc-hackage" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-  ];
-
-  hackageFetchSrc = mkComponentSrc "/tooling/aihc-hackage-fetch" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-  ];
-
-  httpSrc = mkComponentSrc "/tooling/aihc-http" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-  ];
-
-  packagePlanSrc = mkComponentSrc "/tooling/aihc-package-plan" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-  ];
-
   testingSrc = pkgs:
     pkgs.lib.cleanSourceWith {
       src = root;
