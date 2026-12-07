@@ -1263,7 +1263,7 @@ inlineRemarkSet config st =
     opaque =
       [ (subject, callee, reason, count)
       | (subject, body) <- Map.toList live,
-        let decided = Set.fromList [target | (target, _) <- Set.toList (MonoidMap.nonNullKeys (MonoidMap.get subject (inMissed st)))],
+        let decided = Set.map fst (MonoidMap.nonNullKeys (MonoidMap.get subject (inMissed st))),
         (callee, Sum count) <- MonoidMap.toList (countTopApplications body),
         callee /= subject,
         callee `Set.notMember` decided,
