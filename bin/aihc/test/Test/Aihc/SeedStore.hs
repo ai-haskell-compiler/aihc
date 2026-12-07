@@ -19,6 +19,7 @@
 module Test.Aihc.SeedStore
   ( SeedStore,
     Sandbox (..),
+    acquireHostPrimStore,
     acquirePrimStore,
     acquireCoreStore,
     acquireTemplateHaskellStore,
@@ -26,6 +27,9 @@ module Test.Aihc.SeedStore
     acquireLtoStore,
     acquireLlvmLtoStore,
     releaseSeedStore,
+    lazySeedStore,
+    forceSeedStore,
+    releaseLazySeedStore,
     seedStoreRoot,
     withSandbox,
     copyWritable,
@@ -40,6 +44,7 @@ where
 import Aihc.Cli.Install (install)
 import Aihc.Cli.Options (InstallOptions (..), defaultPlanOptions)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, wasmSysroot)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
 import Control.Exception (IOException, bracket, bracketOnError, try)
 import Control.Monad (forM_, unless, void)
 import Data.List (intercalate, isPrefixOf, nub)
@@ -160,23 +165,64 @@ primSeedTargets = nub . (buildHostTarget :) <$> installTestTargets
 buildHostTarget :: NativeTarget
 buildHostTarget = fromMaybe Llvm hostNativeTarget
 
--- | Seed aihc-prim for every target the install tests use.
-acquirePrimStore :: IO SeedStore
-acquirePrimStore =
+-- | Seed aihc-prim for the target of @build@ only. The core store and the
+-- stores above it start from this store. A group of tests that uses only
+-- those stores then does not install aihc-prim for the other targets. One
+-- install of aihc-prim runs its modules on one worker, and it takes as much
+-- time as the install of aihc-base.
+--
+-- The prebuilt store has no directory for this store. The prebuilt prim
+-- store has all targets, so it serves.
+acquireHostPrimStore :: IO SeedStore
+acquireHostPrimStore =
   withPreparedStore primStoreDirectory $ \root -> do
     primRoot <- findCoreLibraryRoot "aihc-prim"
+    installCoreLibrary primRoot root buildHostTarget
+
+-- | A seed store that is populated when the first test asks for it. tasty
+-- acquires a resource when a selected test is below it, also when the test
+-- does not use it. The prim store is around all tests, so as a usual
+-- resource it is populated for each selection of tests.
+newtype LazySeedStore = LazySeedStore (MVar (Either (IO SeedStore) SeedStore))
+
+-- | Make a store that the action populates on the first 'forceSeedStore'.
+lazySeedStore :: IO SeedStore -> IO LazySeedStore
+lazySeedStore populate = LazySeedStore <$> newMVar (Left populate)
+
+-- | The store, populated one time. Tests that ask at the same time wait
+-- for the one that populates it.
+forceSeedStore :: IO LazySeedStore -> IO SeedStore
+forceSeedStore getLazy = do
+  LazySeedStore state <- getLazy
+  modifyMVar state $ \current -> do
+    store <- either id pure current
+    pure (Right store, store)
+
+-- | Release the store if a test populated it.
+releaseLazySeedStore :: LazySeedStore -> IO ()
+releaseLazySeedStore (LazySeedStore state) =
+  readMVar state >>= either (const (pure ())) releaseSeedStore
+
+-- | Seed aihc-prim for every target the install tests use.
+acquirePrimStore :: IO SeedStore -> IO SeedStore
+acquirePrimStore getHostPrimStore =
+  withPreparedStore primStoreDirectory $ \root -> do
+    -- Reuse the aihc-prim of the target of @build@.
+    hostPrimStore <- getHostPrimStore
+    copyWritable (seedStoreRoot hostPrimStore) root
+    primRoot <- findCoreLibraryRoot "aihc-prim"
     targets <- primSeedTargets
-    forM_ targets (installCoreLibrary primRoot root)
+    forM_ (filter (/= buildHostTarget) targets) (installCoreLibrary primRoot root)
 
 -- | Seed aihc-prim and aihc-base. Only @build@ and the @install@ tests of
 -- packages that depend on base need aihc-base, so this is a separate
 -- resource: tasty initialises it only when one of those tests runs.
 acquireCoreStore :: IO SeedStore -> IO SeedStore
-acquireCoreStore getPrimStore =
+acquireCoreStore getHostPrimStore =
   withPreparedStore coreStoreDirectory $ \root -> do
     -- Reuse the aihc-prim the sibling resource already installed rather than
     -- compiling it a second time.
-    primStore <- getPrimStore
+    primStore <- getHostPrimStore
     copyWritable (seedStoreRoot primStore) root
     baseRoot <- findCoreLibraryRoot "aihc-base"
     installCoreLibrary baseRoot root buildHostTarget
@@ -278,9 +324,13 @@ installCoreLibrary = installCoreLibraryWith O0
 
 -- | Install a core library into the store at a level.
 installCoreLibraryWith :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> IO ()
-installCoreLibraryWith level source storeRoot target = do
-  _ <- install (InstallOptions source (Just storeRoot) Nothing True False False False False False False False level False False False False False target Nothing defaultPlanOptions)
-  pure ()
+installCoreLibraryWith level source storeRoot target =
+  void (install (coreLibraryOptions level source storeRoot target))
+
+-- | The options of the install of a core library into the store.
+coreLibraryOptions :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> InstallOptions
+coreLibraryOptions level source storeRoot target =
+  InstallOptions source (Just storeRoot) Nothing True False False False False False False False level False False False False False target Nothing defaultPlanOptions
 
 -- | Give a test a scratch directory and copies of the seeded store.
 withSandbox :: IO SeedStore -> String -> (Sandbox -> IO a) -> IO a
