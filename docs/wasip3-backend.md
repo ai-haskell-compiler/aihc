@@ -163,7 +163,7 @@ the open with the error number 10000 plus the status. A transport error
 fails the open with the nearest errno, such as `ETIMEDOUT` or
 `ECONNREFUSED`. Each read continues the body stream, and the last read also
 resolves the trailers future of the response. At most 16 responses can be
-open at one time. The `Aihc.Http` module of the `aihc-http` package uses this
+open at one time. The `Aihc.Http` module of the `http` library of `aihc` uses this
 path on the `wasi` operating system.
 
 ## Incremental compilation

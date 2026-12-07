@@ -10,10 +10,6 @@ packages:
   components/aihc-tc
   bin/aihc-haddock
   bin/aihc-play
-  tooling/aihc-hackage
-  tooling/aihc-hackage-fetch
-  tooling/aihc-http
-  tooling/aihc-package-plan
   tooling/aihc-testing
   tooling/aihc-resolve-tooling-common
   tooling/aihc-tc-tooling-common

@@ -12,9 +12,9 @@ synopsis: Documentation tool for aihc packages with a Haddock comparison harness
 flag hackage
   description:
     Read the Hackage index and download the Hackage releases that a plan
-    needs. Without this flag, aihc-haddock does not depend on
-    aihc-hackage-fetch and its network, tar, and zlib packages, and a plan
-    uses only local packages and the core libraries.
+    needs. Without this flag, aihc-haddock does not depend on the
+    hackage-fetch library of aihc and its network, tar, and zlib packages,
+    and a plan uses only local packages and the core libraries.
 
   default: True
   manual: True
@@ -43,9 +43,9 @@ library
   build-depends:
     aeson >=2.0 && <2.3,
     aeson-pretty,
+    aihc:hackage,
+    aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-hackage,
-    aihc-package-plan,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     base >=4.16 && <5,
@@ -61,7 +61,7 @@ library
 
   if flag(hackage)
     hs-source-dirs: hackage/enabled
-    build-depends: aihc-hackage-fetch
+    build-depends: aihc:hackage-fetch
   else
     hs-source-dirs: hackage/disabled
 
@@ -87,7 +87,7 @@ test-suite spec
     Test.Haddock.Units
 
   build-depends:
-    aihc-hackage,
+    aihc:hackage,
     aihc-haddock,
     base >=4.16 && <5,
     bytestring,

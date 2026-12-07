@@ -58,18 +58,6 @@
       directory = "tooling/aihc-testing";
     }
     {
-      name = "aihc-hackage";
-      directory = "tooling/aihc-hackage";
-    }
-    {
-      name = "aihc-hackage-fetch";
-      directory = "tooling/aihc-hackage-fetch";
-    }
-    {
-      name = "aihc-package-plan";
-      directory = "tooling/aihc-package-plan";
-    }
-    {
       name = "aihc-haddock";
       directory = "bin/aihc-haddock";
     }

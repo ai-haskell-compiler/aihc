@@ -4,7 +4,7 @@
 --
 -- The Cabal flag @hackage@ selects this module or the one under
 -- @hackage/enabled@. Both have the same interface. This build does not
--- depend on @aihc-hackage-fetch@, so it has no network code.
+-- depend on the @hackage-fetch@ library, so it has no network code.
 module Aihc.Haddock.Hackage
   ( defaultHackageSource,
   )
