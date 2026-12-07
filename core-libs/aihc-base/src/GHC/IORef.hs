@@ -87,19 +87,51 @@ retryModify2Expected reference transform old state =
             0# -> (# nextState, (old, pair) #)
             _ -> retryModify2Expected reference transform current nextState
 
+-- | As 'retryModify2', but the pair of the function is forced to weak head
+-- normal form after the new value is visible. Its components stay lazy.
+--
+-- The installed value is a thunk that selects the first component of the
+-- pair. That thunk refers to the pair, and thus to the second component.
+-- GHC removes such a thunk in its collector. This collector does not, so
+-- the reference would keep the second component until a reader forces the
+-- thunk. A function that takes the old value out of the reference gives it
+-- as the second component, so the reference would keep the value that the
+-- caller took out. When the pair is known, a second compare-and-swap
+-- replaces the thunk with the first component. If a different thread
+-- changed the reference in between, the swap does nothing.
+retryModify2Forced ::
+  MutVar# RealWorld a ->
+  (a -> (a, b)) ->
+  State# RealWorld ->
+  (# State# RealWorld, (a, (a, b)) #)
+retryModify2Forced reference transform state =
+  case readMutVar# reference state of
+    (# readState, old #) -> retryModify2ForcedExpected reference transform old readState
+
+retryModify2ForcedExpected ::
+  MutVar# RealWorld a ->
+  (a -> (a, b)) ->
+  a ->
+  State# RealWorld ->
+  (# State# RealWorld, (a, (a, b)) #)
+retryModify2ForcedExpected reference transform old state =
+  let pair = transform old
+      new = case pair of (next, _) -> next
+   in case casMutVar# reference old new state of
+        (# nextState, failed, current #) ->
+          case failed of
+            0# ->
+              case pair of
+                (next, _) ->
+                  case casMutVar# reference new next nextState of
+                    (# finalState, _, _ #) -> (# finalState, (old, pair) #)
+            _ -> retryModify2ForcedExpected reference transform current nextState
+
 -- | As 'atomicModifyIORef2Lazy', but the two pairs are forced to weak head
 -- normal form before the result is returned. Their components stay lazy.
 atomicModifyIORef2 :: IORef a -> (a -> (a, b)) -> IO (a, (a, b))
 atomicModifyIORef2 (IORef (STRef reference)) transform =
-  IO
-    ( \state ->
-        case retryModify2 reference transform state of
-          (# nextState, result #) ->
-            case result of
-              (_old, inner) ->
-                case inner of
-                  (_new, _extra) -> (# nextState, result #)
-    )
+  IO (retryModify2Forced reference transform)
 
 -- | Atomically apply a function to the contents of an 'IORef' without
 -- forcing anything, returning the old and the new value.
@@ -119,7 +151,7 @@ atomicModifyIORef'_ :: IORef a -> (a -> a) -> IO (a, a)
 atomicModifyIORef'_ reference transform =
   IO
     ( \state ->
-        case retryModify2 (unwrapIORef reference) strictTransform state of
+        case retryModify2Forced (unwrapIORef reference) strictTransform state of
           (# nextState, result #) ->
             case result of
               (old, inner) ->
@@ -155,7 +187,7 @@ atomicModifyIORef' :: IORef a -> (a -> (a, b)) -> IO b
 atomicModifyIORef' reference transform =
   IO
     ( \state ->
-        case retryModify2 (unwrapIORef reference) strictTransform state of
+        case retryModify2Forced (unwrapIORef reference) strictTransform state of
           (# nextState, result #) ->
             case result of
               (_old, inner) ->
