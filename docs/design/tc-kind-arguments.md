@@ -181,7 +181,7 @@ These fixtures exist and must pass at each step:
   `type-error-reduced-argument.yaml`, `type-instance-polymorphic-result-kind.yaml`,
   `closed-family-inferred-result-kind-variable.yaml`, `higher-kind-meta-default.yaml`,
   `data-family-instance-result-kind.yaml`, `instance-head-promoted-nil-kind.yaml`.
-- tc annotated (`components/aihc-tc/test/Test/Fixtures/annotated/`):
+- tc annotated (`tooling/aihc-tc-tooling-common/test/Test/Fixtures/annotated/`):
   `promoted-list-kind.yaml`, `class-promoted-parameter-kind.yaml`,
   and the Quick Look fixture of #3171 (`rank-n-argument-poly-kinded-family-constraint`).
 - `promoted-constructor-kind-arguments.yaml` from #3254, when it merges.
