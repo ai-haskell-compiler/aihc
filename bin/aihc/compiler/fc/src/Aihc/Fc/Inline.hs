@@ -43,7 +43,7 @@ import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks, addRemark, noRemarks)
+import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks, noRemarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Size (programSize)
@@ -1248,10 +1248,11 @@ divergingCopyLimit = 40
 -- the callee fails, as the program is at the end of the pass.
 inlineRemarkSet :: InlineConfig -> Inliner -> Remarks
 inlineRemarkSet config st =
-  List.foldl'
-    (\remarks (subject, target, reason, count) -> addRemark subject target (ReasonInline reason) count remarks)
-    noRemarks
-    (sites (inApplied st) <> sites (inMissed st) <> opaque)
+  MonoidMap.fromList
+    [ ((subject, target, ReasonInline reason), Sum count)
+    | (subject, target, reason, count) <-
+        sites (inApplied st) <> sites (inMissed st) <> opaque
+    ]
   where
     live = inBodies st
     sites decisions =
