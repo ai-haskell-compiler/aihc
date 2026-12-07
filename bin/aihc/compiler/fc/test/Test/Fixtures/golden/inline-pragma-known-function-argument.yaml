@@ -91,42 +91,24 @@ expected: |-
 
   pub val 1.vrun :: tBool → tBool → tBool → tBool
     = λ(x : tBool) (y : tBool) (z : tBool).
-      let x{1} : tBool → tBool =
-        λ(x{2} : tBool).
-          case x{2} of {
+      case x of {
+        cTrue →
+          case z of {
             cTrue →
               cFalse;
             cFalse →
-              cTrue
-          };
-      case x{1} x of {
-        cTrue →
-          case x{1} y of {
-            cTrue →
-              x{1} z;
-            cFalse →
-              case x{1} z of {
-                cTrue →
-                  x{1} y;
-                cFalse →
-                  x{1} x
-              }
+              y
           };
         cFalse →
-          case x{1} z of {
+          case y of {
             cTrue →
-              case x{1} y of {
-                cTrue →
-                  x{1} x;
-                cFalse →
-                  x{1} z
-              };
+              z;
             cFalse →
-              case x{1} x of {
+              case z of {
                 cTrue →
-                  x{1} y;
+                  cFalse;
                 cFalse →
-                  x{1} z
+                  cTrue
               }
           }
       }

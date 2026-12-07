@@ -12,6 +12,7 @@ module Aihc.PackagePlan.Source
     moduleDepsDigest,
     parseInterfaceFile,
     parseInterfaceBytes,
+    parseInterfaceSource,
     bootFileInfo,
   )
 where
@@ -27,6 +28,7 @@ import Aihc.Parser.Syntax
     ImportDecl (..),
     LanguageEdition (..),
     Module (..),
+    SourceSpan,
     effectiveExtensions,
     headerExtensionSettings,
     headerLanguageEdition,
@@ -50,6 +52,21 @@ import Numeric (showHex)
 import System.Directory (doesFileExist)
 import System.Environment (lookupEnv)
 import System.FilePath (addTrailingPathSeparator, isRelative, makeRelative, normalise, replaceExtension, splitDirectories, splitSearchPath, takeDirectory, takeExtension, (</>))
+
+-- | Parse the source text of a module that 'parseInterfaceBytes' read. The
+-- arguments are the file name in spans, 'parsedFileExtensions', and
+-- 'parsedFileSource'. The result is equal to 'parsedFileModule'. A caller
+-- that dropped the first tree can thus get it again without a second run
+-- of the preprocessor.
+parseInterfaceSource :: FilePath -> [Extension] -> Text -> Module
+parseInterfaceSource path extensions source =
+  snd (parseInterfaceSourceWithErrors path extensions source)
+
+parseInterfaceSourceWithErrors :: FilePath -> [Extension] -> Text -> ([(SourceSpan, Text)], Module)
+parseInterfaceSourceWithErrors path extensions source =
+  let cfg = defaultConfig {parserSourceName = path, parserExtensions = extensions}
+      (parseErrs, parsedModu) = parseModule cfg source
+   in (parseErrs, standinImportPackages parsedModu)
 
 -- | One loaded source file. 'parsedFileSource' is what the parser saw, so
 -- offsets in the module's spans index into it directly.
@@ -159,9 +176,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
   -- computed once more from its output. Without it the source is unchanged
   -- and so is the set.
   let extensions = if cppEnabled then extensionsOf source else normalizedExtensions
-      cfg = defaultConfig {parserSourceName = path, parserExtensions = extensions}
-      (parseErrs, parsedModu) = parseModule cfg source
-      modu = standinImportPackages parsedModu
+      (parseErrs, modu) = parseInterfaceSourceWithErrors path extensions source
       parseDiagnostics = map (uncurry (ParseDiagnostic path)) parseErrs
       sourceLines = diagnosticSourceMap path source
       dependencies = HackageCabal.fileInfoDependencies fileInfo

@@ -19,7 +19,7 @@
   fixtureExtensionProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-extension-progress";
   fixtureProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-progress";
   tcProgressExe = pkgs.lib.getExe' hsPkgs.aihc-tc-tooling-common "tc-progress";
-  aihcDevExe = pkgs.lib.getExe' hsPkgs.aihc "aihc-dev";
+  aihcDevExe = pkgs.lib.getExe' hsPkgs.aihc-dev "aihc-dev";
   aihcExe = pkgs.lib.getExe' hsPkgs.aihc "aihc";
   unicode = import ./unicode.nix {inherit pkgs;};
   # The C libraries that packages of docs/self-hosting-packages.md bind to:
@@ -313,11 +313,11 @@ in {
     exec ${fixtureProgressExe} "$@"
   '';
 
-  tc-progress = mkComponentApp "tc-progress" "components/aihc-tc" ''
+  tc-progress = mkComponentApp "tc-progress" "tooling/aihc-tc-tooling-common" ''
     ${tcProgressExe} "$@"
   '';
 
-  tc-progress-strict = mkComponentApp "tc-progress-strict" "components/aihc-tc" ''
+  tc-progress-strict = mkComponentApp "tc-progress-strict" "tooling/aihc-tc-tooling-common" ''
     ${tcProgressExe} --strict "$@"
   '';
 

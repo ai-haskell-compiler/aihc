@@ -2104,6 +2104,21 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
   args' <- mapM (either (pure . Left) (fmap Right . simplifyExpr env)) args
   let original = rebuildSpine (ExVar name) args'
       reduction = siteReduction env candidate args'
+      -- A local candidate whose every tail is a known constructor
+      -- resolves the case, also when no argument is known: each tail
+      -- selects its alternative, and the copy does not allocate the
+      -- constructor. Such a candidate must reduce at a site when it also
+      -- scrutinises a parameter, and an unknown argument gives no
+      -- reduction. Thus the site kept its call. The site is now taken
+      -- when the copy is not larger than the call. The combining function
+      -- of @Data.IntMap.differenceWith@ is such a candidate after a
+      -- specialisation: it always gives @Just@, and the case on its
+      -- result selects on @Just@.
+      resolvesCase =
+        reduction == NoReduction
+          && candidateSites candidate == SitesReducing
+          && guidanceTailsKnown (candidateGuidanceOf candidate)
+          && isJust (tailConstructors env (candidateBody candidate))
       discount = resultDiscount env candidate alternatives
       -- When every tail of the copy is a known constructor, each tail
       -- selects one alternative: the case of the case puts it there, or
@@ -2115,7 +2130,13 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
         | otherwise = siteExtra scrutineeEnv growth (leaves - 1)
   (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
   let growth = local - discount
-  verdict <- if keepsLoop env name candidate args' reduction then pure (Left KeepsLoop) else decideSite env candidate reduction growth (scrutineeExtra growth (addedLeaves + 1))
+  verdict <-
+    if keepsLoop env name candidate args' reduction
+      then pure (Left KeepsLoop)
+      else
+        if resolvesCase && growth <= 0
+          then pure (Right ChargeExempt)
+          else decideSite env candidate reduction growth (scrutineeExtra growth (addedLeaves + 1))
   case verdict of
     Left reason -> do
       remarkSite env name reason

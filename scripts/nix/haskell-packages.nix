@@ -4,10 +4,11 @@
 }: let
   checkedPackageNames = [
     "aihc"
+    "aihc-dev"
     "aihc-haddock"
     "aihc-play"
     "aihc-resolve"
-    "aihc-tc"
+    "aihc-tc-tooling-common"
     "aihc-testing"
   ];
 
@@ -21,10 +22,6 @@
     };
     aihc-tc = {
       src = sources.tcSrc;
-      cabal2nixOptions = {
-        extraCabal2nixOptions = "--flag fuzz --subpath components/aihc-tc";
-        srcModifier = src: src;
-      };
       disableProfiling = true;
       optimizeForChecks = true;
       supportsDocs = false;
@@ -104,7 +101,19 @@
     aihc = {
       src = sources.aihcSrc;
       cabal2nixOptions = {
-        extraCabal2nixOptions = "--subpath bin/aihc";
+        # The C file of the embed-core-libs flag is not in the repository.
+        extraCabal2nixOptions = "--flag=-embed-core-libs --subpath bin/aihc";
+        srcModifier = src: src;
+      };
+      disableProfiling = true;
+      optimizeForChecks = true;
+      supportsDocs = false;
+      supportsCoverage = false;
+    };
+    aihc-dev = {
+      src = sources.aihcDevSrc;
+      cabal2nixOptions = {
+        extraCabal2nixOptions = "--subpath bin/aihc-dev";
         srcModifier = src: src;
       };
       disableProfiling = true;
