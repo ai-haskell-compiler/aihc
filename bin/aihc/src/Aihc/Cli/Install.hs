@@ -212,7 +212,7 @@ import Aihc.PackagePlan.Project
     withProject,
   )
 import Aihc.PackagePlan.Solver (Solution)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes, parseInterfaceSource)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     ImportDecl (..),
@@ -3242,6 +3242,7 @@ parseSource headerDir root versions fileInfo = do
       parsedFileParseDiagnostics = parseDiagnostics,
       parsedFileCppDiagnostics = cppDiagnostics,
       parsedFileExtensions = extensions,
+      parsedFileSource = sourceText,
       parsedFileDeps = deps
     } <-
     parseInterfaceBytes headerDir root versions fileInfo bytes
@@ -3254,7 +3255,10 @@ parseSource headerDir root versions fileInfo = do
   -- Name resolution and the type checker take that set as data, so neither
   -- reads the pragmas again.
   let name = fromMaybe "Main" (moduleName modu)
-      parseAgain = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
+      -- The second parse starts from the text that the first parse read.
+      -- The suspended parse keeps that text, so the source does not also
+      -- keep the bytes of the file.
+      parseAgain = evaluate (parseInterfaceSource (HackageCabal.fileInfoName fileInfo) extensions sourceText)
       -- The parse task of a module with one of these extensions examines
       -- the declarations for quotes and splices. That forces the tree long
       -- before the resolve of the unit, so the source does not keep it.
