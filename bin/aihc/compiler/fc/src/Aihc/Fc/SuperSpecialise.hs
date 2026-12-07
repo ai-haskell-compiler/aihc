@@ -57,6 +57,9 @@ data Supply = Supply
     activeCopies :: !(Set Name),
     -- | The nesting depth of each local copy. See 'localCopyDepthLimit'.
     copyDepths :: !(Map Name Int),
+    -- | The @INLINE@ pragma of each top-level value that has one, and of
+    -- each top-level copy of such a value. See 'copyPragma'.
+    inlinePragmas :: !(Map Name InlineSpec),
     currentRegion :: !Region,
     report :: !SuperReport
   }
@@ -71,9 +74,10 @@ superSpecialiseProgram home program =
       protected = foldMap ruleNames declarations
       definitions = Map.fromList [(valName val, Bind (Binder (valName val) (valType val)) (valBody val)) | DeclVal val <- declarations, eligible protected val]
       size = sum [nodes (valBody val) | DeclVal val <- declarations]
-      initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty (Region Set.empty False Map.empty []) (SuperReport 0 0 0)
+      pragmas = Map.fromList [(valName val, valInline val) | DeclVal val <- declarations, InlineAlways _ <- [valInline val]]
+      initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty pragmas (Region Set.empty False Map.empty []) (SuperReport 0 0 0)
       (rewritten, final) = runState (mapM (onDecl definitions) declarations) initial
-      copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body InlineDefault) | Bind binder body <- reverse (regionCopies (currentRegion final))]
+      copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body (copyPragma (inlinePragmas final) (binderName binder))) | Bind binder body <- reverse (regionCopies (currentRegion final))]
    in (tidyProgram program {programDecls = rewritten <> copies}, report final)
   where
     -- Distinct lexical functions need distinct cache identities during this pass.
@@ -98,6 +102,15 @@ superSpecialiseProgram home program =
           InlineAlways AlwaysActive -> True
           InlineWhenUseful AlwaysActive -> True
           _ -> False
+
+-- | The pragma of a top-level copy. A copy of an @INLINE@ value is an
+-- @INLINE@ value, as a specialisation is in GHC. The pragma asks for a
+-- copy of the body at each call, and a known dictionary does not change
+-- that. Without the pragma, the worker/wrapper pass splits the copy, and
+-- a worker above the callee limit stays a call. @GHC.Arr.!@ at @Int@ was
+-- such a copy: each index of an array was a call with a return frame.
+copyPragma :: Map Name InlineSpec -> Name -> InlineSpec
+copyPragma = flip (Map.findWithDefault InlineDefault)
 
 walk :: Definitions -> Set Name -> Expr -> SpecM Expr
 walk definitions scope expression = case expression of
@@ -233,6 +246,9 @@ request definitions binding choices arguments = do
       depths copy
         | regionLocal region = Map.insert copy depth (copyDepths state)
         | otherwise = copyDepths state
+      pragmas copy
+        | not (regionLocal region), Just pragma <- Map.lookup name (inlinePragmas state) = Map.insert copy pragma (inlinePragmas state)
+        | otherwise = inlinePragmas state
   case Map.lookup key (regionCache region) of
     Just copy -> do
       countCall
@@ -256,7 +272,7 @@ request definitions binding choices arguments = do
                 | otherwise = topCopy unique
               body = specializeBody choices (bindRhs binding)
               (freshBody, supply) = freshenExprFrom (unique + 1) body
-          modify' (\s -> s {nextUnique = supply, remainingNodes = remainingNodes s - cost, copyCounts = MonoidMap.adjust (+ 1) name (copyCounts s), activeCopies = Set.insert name (activeCopies s), copyDepths = depths copy, currentRegion = region {regionCache = Map.insert key copy (regionCache region)}, report = (report s) {superCopies = superCopies (report s) + 1}})
+          modify' (\s -> s {nextUnique = supply, remainingNodes = remainingNodes s - cost, copyCounts = MonoidMap.adjust (+ 1) name (copyCounts s), activeCopies = Set.insert name (activeCopies s), copyDepths = depths copy, inlinePragmas = pragmas copy, currentRegion = region {regionCache = Map.insert key copy (regionCache region)}, report = (report s) {superCopies = superCopies (report s) + 1}})
           rewritten <- walk definitions (regionScope region) freshBody
           modify' (\s -> s {activeCopies = Set.delete name (activeCopies s)})
           modify' (\s -> s {currentRegion = (currentRegion s) {regionCopies = Bind (Binder copy ty) rewritten : regionCopies (currentRegion s)}})
