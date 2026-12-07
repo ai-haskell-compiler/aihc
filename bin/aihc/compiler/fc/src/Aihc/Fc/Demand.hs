@@ -265,6 +265,10 @@ extendTypes env binders =
 --
 -- The signatures start with those of the imported values that the
 -- environment knows. See 'importStrictParameters'.
+--
+-- The map is lazy in the signatures. A pass that reads the signatures of
+-- only some values, as the inliner does, then analyses only these values
+-- and the values that their signatures depend on.
 topLevelSignatures :: TypeEnv -> [Decl] -> Signatures
 topLevelSignatures types decls = List.foldl' addComponent imported (stronglyConnComp graph)
   where
@@ -278,9 +282,10 @@ topLevelSignatures types decls = List.foldl' addComponent imported (stronglyConn
     addComponent current component =
       case component of
         AcyclicSCC declaration ->
-          Map.insert (valName declaration) (lambdaSignature (analysisEnv types current) (valBody declaration)) current
+          LazyMap.insert (valName declaration) (lambdaSignature (analysisEnv types current) (valBody declaration)) current
         CyclicSCC members ->
-          fixSignatures (analysisEnv types current) [(valName declaration, valBody declaration) | declaration <- members]
+          let fixed = fixSignatures (analysisEnv types current) [(valName declaration, valBody declaration) | declaration <- members]
+           in List.foldl' (\signatures declaration -> LazyMap.insert (valName declaration) (LazyMap.findWithDefault (Signature []) (valName declaration) fixed) signatures) current members
 
 -- | The signature of a local function, with the signatures in scope.
 functionSignature :: TypeEnv -> Signatures -> Expr -> Signature

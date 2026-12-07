@@ -91,6 +91,7 @@ import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad.Trans.State.Strict (State, get, put, runState)
 import Data.Either (rights)
+import Data.Foldable (fold)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -498,6 +499,15 @@ data OneShotKey
   | BodyResult !Body
   deriving (Eq, Ord, Show)
 
+-- | The body that a key is about.
+keyBody :: OneShotKey -> Body
+keyBody key =
+  case key of
+    UsesOnce body _ -> body
+    LocalValue body _ -> body
+    Parameter body _ _ -> body
+    BodyResult body -> body
+
 -- | Where an expression stands. In the tail of a value of the set, a
 -- lambda is a lambda of the result of that value.
 data Position = Tail !OneShotKey | Applied | Inner
@@ -579,7 +589,7 @@ data Position = Tail !OneShotKey | Applied | Inner
 -- lambdas are one-shot, the local functions with one-shot results, with
 -- the name of their top-level value, and the name of each copy.
 oneShotResults :: Env -> Set Name -> [Decl] -> ([Decl], Set Name, Set (Name, Name), [(Name, Name)])
-oneShotResults env roots decls = finish (fixpoint Set.empty)
+oneShotResults env roots decls = finish fixpoint
   where
     values = [declaration | DeclVal declaration <- decls]
     bodies = Map.fromList [(valName declaration, valBody declaration) | declaration <- values]
@@ -596,24 +606,51 @@ oneShotResults env roots decls = finish (fixpoint Set.empty)
         ]
     versions name = if Set.member name candidates then [OnceVersion, SharedVersion] else [SharedVersion]
     allBodies = [((valName declaration, version), valBody declaration) | declaration <- values, version <- versions (valName declaration)]
-    -- Each round walks every version of every body, then each parameter
+    -- Each round walks the versions of the bodies, then each parameter
     -- that a walk asks about, and drops each key with an occurrence that
     -- it does not accept. A key that is not dropped is assumed to hold.
-    fixpoint rejected =
-      let (violations, asked) = foldMap (\(body, expr) -> occurrenceViolations env arities candidates rejected body Nothing expr) allBodies
-          (parameterViolations, _) = parameters rejected Set.empty asked
-          dropped = violations <> parameterViolations
-          rejected' = rejected <> dropped
-       in if Set.isSubsetOf dropped rejected then rejected else fixpoint rejected'
-    parameters rejected walked pending =
+    --
+    -- A walk reads only the keys of its own body, and the parameter keys
+    -- of the top-level values that its body names. Thus a round walks a
+    -- body again only when the round before dropped such a key. The other
+    -- bodies keep the result of their last walk.
+    fixpoint = rounds Set.empty Map.empty Map.empty
+    rounds rejected bodyWalks parameterWalks =
+      let bodyWalks' = Map.fromList [(body, walkBody rejected bodyWalks body expr) | (body, expr) <- allBodies]
+          (violations, asked) = fold bodyWalks'
+          (parameterViolations, parameterWalks') = parameters rejected parameterWalks Set.empty Map.empty asked
+          dropped = Set.difference (violations <> parameterViolations) rejected
+          stale = staleNames dropped
+          fresh = Map.filterWithKey (\(name, _) _ -> Set.notMember name stale)
+       in if Set.null dropped
+            then rejected
+            else rounds (rejected <> dropped) (fresh bodyWalks') (Map.filterWithKey (\key _ -> Set.notMember (fst (keyBody key)) stale) parameterWalks')
+    walkBody rejected walks body expr =
+      case Map.lookup body walks of
+        Just result -> result
+        Nothing -> occurrenceViolations env arities candidates rejected body Nothing expr
+    -- The walks of the parameters that the bodies ask about, and of the
+    -- parameters that these walks ask about. A parameter keeps the result
+    -- of its last walk as a body does.
+    parameters rejected walks walked done pending =
       case Set.minView (Set.difference (Set.filter (`Set.notMember` rejected) pending) walked) of
-        Nothing -> (Set.empty, walked)
+        Nothing -> (Set.empty, done)
         Just (key@(Parameter body@(function, _) position needed), _) ->
           let walked' = Set.insert key walked
-              (violations, asked) = maybe (Set.empty, Set.empty) (occurrenceViolations env arities candidates rejected body (Just (position, needed))) (Map.lookup function bodies)
-              (more, walked'') = parameters rejected walked' (Set.union (Set.delete key pending) asked)
-           in (violations <> more, walked'')
-        Just (key, _) -> parameters rejected (Set.insert key walked) (Set.delete key pending)
+              result@(violations, asked) =
+                case Map.lookup key walks of
+                  Just found -> found
+                  Nothing -> maybe (Set.empty, Set.empty) (occurrenceViolations env arities candidates rejected body (Just (position, needed))) (Map.lookup function bodies)
+              (more, done') = parameters rejected walks walked' (Map.insert key result done) (Set.union (Set.delete key pending) asked)
+           in (violations <> more, done')
+        Just (key, _) -> parameters rejected walks (Set.insert key walked) done (Set.delete key pending)
+    -- The values whose walks can read one of the given keys: the value of
+    -- the key, and for a parameter key also each value that names the
+    -- function of the parameter.
+    staleNames keys =
+      Set.map (fst . keyBody) keys
+        <> Set.unions [Map.findWithDefault Set.empty function users | Parameter (function, _) _ _ <- Set.toList keys]
+    users = Map.fromListWith Set.union [(callee, Set.singleton name) | (name, body) <- Map.toList bodies, callee <- Set.toList (valueReferences body), Map.member callee bodies]
     -- A large value that would need a copy is shared at each call
     -- instead. The shared version is right for every caller.
     copyable name = maybe False (withinNodes maxCopySize) (Map.lookup name bodies)
