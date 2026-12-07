@@ -319,8 +319,8 @@ in rec {
           # this package set does not have that package.
           aihc-parser = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-parser";
-            ver = "8.0.0.1";
-            sha256 = "1iqc3ajczvkv8r930wf7d1n17z47jj71s18rbfc400c4ccd85j88";
+            ver = "8.0.1.0";
+            sha256 = "1bm53izqz35plgpnfal9zawsw0qjjc5bph26z5lr8p4958mw6mrq";
           } {aihc-hackage = null;});
           aihc-cabal-syntax = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-cabal-syntax";

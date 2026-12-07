@@ -81,6 +81,7 @@ module Aihc.Cli.Install
   )
 where
 
+import Aihc.Parser (ParserWarning (..))
 import Aihc.Parser.Instances.Data ()
 import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
@@ -390,6 +391,8 @@ data SourceModule = SourceModule
     sourceModuleExtensions :: ![Extension],
     -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
+    -- | The warnings of the parser for the module, in source order.
+    sourceModuleParserWarnings :: [ParserWarning],
     -- | The request that runs the splices of the module, with no imports,
     -- pragmas, or splices yet. The resolve task of the unit adds them and
     -- runs the splices. A module with no splice to run has 'Nothing'.
@@ -2441,6 +2444,9 @@ addModuleBuild graph shared build = do
                 -- kept: see 'sourceModuleLoad'.
                 source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest}
                 _ <- evaluate (force (sourceModuleParseDiagnostics source))
+                -- The fields of a warning are strict. Thus the list does not
+                -- keep the state of the parser.
+                evaluate (foldr seq () (sourceModuleParserWarnings source))
                 atomically (putTMVar slot source)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
@@ -3238,6 +3244,7 @@ parseSource headerDir root versions fileInfo = do
     { parsedFilePath = path,
       parsedFileModule = modu,
       parsedFileParseDiagnostics = parseDiagnostics,
+      parsedFileParserWarnings = parserWarnings,
       parsedFileCppDiagnostics = cppDiagnostics,
       parsedFileExtensions = extensions,
       parsedFileDeps = deps
@@ -3276,6 +3283,7 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
           sourceModuleParseDiagnostics = parseDiagnostics <> foldMap snd boot,
+          sourceModuleParserWarnings = parserWarnings,
           sourceModuleSpliceRequest = Nothing
         }
   pure (source, modu)
@@ -4343,10 +4351,15 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
           warnings =
-            [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
+            [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
             | taskWarnings context,
-              diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
+              source <- sources,
+              warning <- sourceModuleParserWarnings source
             ]
+              <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
+                 | taskWarnings context,
+                   diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
+                 ]
           success = resolveSuccess && dependencySuccess && typeSuccess
       (ownTypeHashes, factsDigest) <-
         if success

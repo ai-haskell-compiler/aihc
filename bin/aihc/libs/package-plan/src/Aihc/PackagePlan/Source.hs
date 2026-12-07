@@ -21,7 +21,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (DependencyVersions, cppMacrosFromOptions, injectSyntheticCppMacros)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.PackagePlan.Diagnostic (Diagnostic (..), DiagnosticSourceMap, diagnosticSourceMap)
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParserConfig (..), ParserWarning, defaultConfig, parseModuleWithWarnings)
 import Aihc.Parser.Syntax
   ( Extension (..),
     ImportDecl (..),
@@ -60,6 +60,8 @@ data ParsedInterfaceFile = ParsedInterfaceFile
     -- consumer that renders no excerpt never builds it.
     parsedFileSourceLines :: DiagnosticSourceMap,
     parsedFileParseDiagnostics :: [Diagnostic],
+    -- | The warnings of the parser, in source order.
+    parsedFileParserWarnings :: [ParserWarning],
     parsedFileCppDiagnostics :: [Diagnostic],
     parsedFileExtensions :: [Extension],
     parsedFileSource :: !Text,
@@ -160,7 +162,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
   -- and so is the set.
   let extensions = if cppEnabled then extensionsOf source else normalizedExtensions
       cfg = defaultConfig {parserSourceName = path, parserExtensions = extensions}
-      (parseErrs, parsedModu) = parseModule cfg source
+      (parseErrs, parserWarnings, parsedModu) = parseModuleWithWarnings cfg source
       modu = standinImportPackages parsedModu
       parseDiagnostics = map (uncurry (ParseDiagnostic path)) parseErrs
       sourceLines = diagnosticSourceMap path source
@@ -186,6 +188,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
         parsedFileModule = modu,
         parsedFileSourceLines = sourceLines,
         parsedFileParseDiagnostics = parseDiagnostics,
+        parsedFileParserWarnings = parserWarnings,
         parsedFileCppDiagnostics = cppDiagnostics,
         parsedFileExtensions = extensions,
         parsedFileSource = source,
