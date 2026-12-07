@@ -417,11 +417,9 @@ void aihc_program_environment_initialize(void) {
    they keep the region alignment. */
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
 #define AIHC_HOST_HUGE_PAGE_BYTES ((size_t)2 << 20)
-#else
-#define AIHC_HOST_HUGE_PAGE_BYTES AIHC_REGION_BYTES
-#endif
 _Static_assert(AIHC_HOST_HUGE_PAGE_BYTES % AIHC_REGION_BYTES == 0,
                "a huge page holds a whole number of regions");
+#endif
 
 /* Each run of regions is one private anonymous mapping. The mapping takes
    the bytes of one alignment more, so an aligned address falls inside it,
@@ -435,9 +433,12 @@ uint8_t *aihc_host_map_regions(size_t count) {
     return NULL;
   }
   size_t bytes = count << AIHC_REGION_SHIFT;
-  size_t alignment = bytes >= AIHC_HOST_HUGE_PAGE_BYTES
-                         ? AIHC_HOST_HUGE_PAGE_BYTES
-                         : AIHC_REGION_BYTES;
+  size_t alignment = AIHC_REGION_BYTES;
+#if defined(AIHC_HOST_HUGE_PAGE_BYTES)
+  if (bytes >= AIHC_HOST_HUGE_PAGE_BYTES) {
+    alignment = AIHC_HOST_HUGE_PAGE_BYTES;
+  }
+#endif
   if (bytes > SIZE_MAX - alignment) {
     return NULL;
   }
@@ -456,7 +457,7 @@ uint8_t *aihc_host_map_regions(size_t count) {
   if (tail != 0 && munmap((uint8_t *)aligned + bytes, tail) != 0) {
     aihc_fail("cannot trim a heap mapping");
   }
-#if defined(__linux__) && defined(MADV_HUGEPAGE)
+#if defined(AIHC_HOST_HUGE_PAGE_BYTES)
   if (alignment == AIHC_HOST_HUGE_PAGE_BYTES) {
     (void)madvise((void *)aligned, bytes, MADV_HUGEPAGE);
   }
