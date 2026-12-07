@@ -118,8 +118,12 @@ component_path() {
 build_test_suites() {
   local package="$1"
   shift
+  # `step` runs this function in a condition, where `set -e` has no effect.
+  # Thus, the command returns on a failure. Without the return, a test suite
+  # that does not compile leaves the executable of an earlier build in the
+  # build root, and the shards run that executable.
   aihc test "$package" "$@" --build-root "$(build_root)" \
-    --test-option=--list-tests >"$work/$package-tests.txt"
+    --test-option=--list-tests >"$work/$package-tests.txt" || return 1
   wc -l "$work/$package-tests.txt"
 }
 
