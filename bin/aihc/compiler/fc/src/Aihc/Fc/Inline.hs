@@ -972,7 +972,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                           (body', simplState) =
                             runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
                           changed = body' /= body
-                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (MonoidMap.fromListWith (+) [(site, 1) | site <- ssRemarks simplState])
+                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (MonoidMap.fromList [(site, 1) | site <- ssRemarks simplState])
                           isInlined reason = case reason of
                             Inlined {} -> True
                             _ -> False
@@ -996,7 +996,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 inRulesFired = inRulesFired st + ssRulesFired simplState,
                                 inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
                                 inChanged = inChanged st || changed,
-                                inApplied = if inlineRemarks config then Map.insertWith (MonoidMap.unionWith (+)) name applied (inApplied st) else inApplied st,
+                                inApplied = if inlineRemarks config then Map.insertWith (<>) name applied (inApplied st) else inApplied st,
                                 inMissed = if inlineRemarks config then Map.insert name missed (inMissed st) else inMissed st
                               }
                             (Set.toList (MonoidMap.nonNullKeys oldUses))
