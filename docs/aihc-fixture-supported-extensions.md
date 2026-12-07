@@ -6,7 +6,7 @@
 - Supported: 64
 - In Progress: 27
 - Fixtures (eval): 763
-- Fixtures (fc): 685
+- Fixtures (fc): 701
 
 ## Extension Status
 
@@ -53,7 +53,7 @@
 | InterruptibleFFI           |   🟢    | 1/1           |
 | KindSignatures             |   🟢    | 104/104       |
 | LambdaCase                 |   🟢    | 6/6           |
-| MagicHash                  |   🟡    | 379/381       |
+| MagicHash                  |   🟡    | 385/387       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
@@ -96,7 +96,7 @@
 | TypeFamilyDependencies     |   🟢    | 2/2           |
 | TypeOperators              |   🟢    | 136/136       |
 | UnboxedSums                |   🟢    | 12/12         |
-| UnboxedTuples              |   🟡    | 113/114       |
+| UnboxedTuples              |   🟡    | 116/117       |
 | UndecidableInstances       |   🟢    | 34/34         |
 | UndecidableSuperClasses    |   🟢    | 6/6           |
 | UnliftedDatatypes          |   🟢    | 1/1           |
