@@ -43,7 +43,7 @@ import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks, noRemarks)
+import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Size (programSize)
@@ -235,7 +235,7 @@ inlineProgramWith primPackage config unfoldings program =
             reportInlinedSites = inSites final,
             reportDroppedValues = length lifted - length decls,
             reportRulesFired = inRulesFired final,
-            reportInlineRemarks = if inlineRemarks config then inlineRemarkSet config final else noRemarks
+            reportInlineRemarks = if inlineRemarks config then inlineRemarkSet config final else mempty
           }
    in (result, Map.restrictKeys (inUnfoldings final) (Map.keysSet (inBodies final)), report)
   where

@@ -18,8 +18,6 @@ module Aihc.Fc.Remark
     InlineReason (..),
     Detail (..),
     Remarks,
-    noRemarks,
-    addRemark,
     remarkList,
     reasonStatus,
     reasonCode,
@@ -124,14 +122,6 @@ data Detail
 -- | The remarks of one pass, by subject, target, and reason, each with
 -- the number of its sites.
 type Remarks = MonoidMap (Name, Name, Reason) (Sum Int)
-
-noRemarks :: Remarks
-noRemarks = mempty
-
--- | Add the sites of one remark.
-addRemark :: Name -> Name -> Reason -> Int -> Remarks -> Remarks
-addRemark subject target reason count =
-  MonoidMap.adjust (Sum count +) (subject, target, reason)
 
 -- | The remarks in the order of the names of their subjects and targets,
 -- and then of their reasons. The order of two names is the order of
