@@ -213,7 +213,7 @@ import Aihc.PackagePlan.Project
     withProject,
   )
 import Aihc.PackagePlan.Solver (Solution)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes, parseInterfaceSource)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     ImportDecl (..),
@@ -303,7 +303,7 @@ import Aihc.Th.Walk (gmapQ)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
-import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, tryTakeMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (NFData (..), force)
@@ -367,12 +367,14 @@ data SourceModule = SourceModule
     -- CPP, the headers it included and the dependency versions its
     -- @MIN_VERSION_*@ macros reported.
     sourceModuleHash :: !Text,
-    -- | Parse the module again. The parse task keeps only the header
-    -- fields below and drops the tree: a graph parses all of its modules
-    -- long before it resolves most of them, and the trees of all the
-    -- modules of a large graph do not fit in a small heap. The resolve
-    -- task of the unit calls this once, so the tree lives only from the
-    -- resolve of the unit to its type check.
+    -- | Take the tree of the module. The parser suspends the declarations
+    -- of a module, and the parse task reads only the header fields below.
+    -- Thus, the first call of this action does the parse of the
+    -- declarations. A graph parses all of its modules long before it
+    -- resolves most of them, and the trees of all the modules of a large
+    -- graph do not fit in a small heap. The resolve task of the unit calls
+    -- this once, so the tree lives only from the resolve of the unit to
+    -- its type check. A second call parses the source again.
     sourceModuleLoad :: !(IO Module),
     sourceModuleName :: !Text,
     -- | The directory of the module's artifacts, relative to the package.
@@ -2440,13 +2442,9 @@ addModuleBuild graph shared build = do
                 let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
                 spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
                 -- The header fields of the module are strict, so the import
-                -- list is known once the source exists. The tree is not
-                -- kept: see 'sourceModuleLoad'.
+                -- list is known once the source exists. The declarations
+                -- stay suspended: see 'sourceModuleLoad'.
                 source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest}
-                _ <- evaluate (force (sourceModuleParseDiagnostics source))
-                -- The fields of a warning are strict. Thus the list does not
-                -- keep the state of the parser.
-                evaluate (foldr seq () (sourceModuleParserWarnings source))
                 atomically (putTMVar slot source)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
@@ -3236,7 +3234,8 @@ externalTypedFacts provider own unitNames dependencies =
     (,) key <$> providerTyped provider key
 
 -- | Parse a module: its header fields, and the tree of this parse. The
--- source can parse the same bytes again, see 'sourceModuleLoad'.
+-- declarations of the tree and their diagnostics are suspended until a
+-- caller demands them, see 'sourceModuleLoad'.
 parseSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module)
 parseSource headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
@@ -3247,6 +3246,7 @@ parseSource headerDir root versions fileInfo = do
       parsedFileParserWarnings = parserWarnings,
       parsedFileCppDiagnostics = cppDiagnostics,
       parsedFileExtensions = extensions,
+      parsedFileSource = sourceText,
       parsedFileDeps = deps
     } <-
     parseInterfaceBytes headerDir root versions fileInfo bytes
@@ -3259,9 +3259,44 @@ parseSource headerDir root versions fileInfo = do
   -- Name resolution and the type checker take that set as data, so neither
   -- reads the pragmas again.
   let name = fromMaybe "Main" (moduleName modu)
-      imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]
-  let load = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
+      -- The second parse starts from the text that the first parse read.
+      -- The suspended parse keeps that text, so the source does not also
+      -- keep the bytes of the file.
+      parseAgain = evaluate (parseInterfaceSource (HackageCabal.fileInfoName fileInfo) extensions sourceText)
+      -- The parse task of a module with one of these extensions examines
+      -- the declarations for quotes and splices. That forces the tree long
+      -- before the resolve of the unit, so the source does not keep it.
+      examinedEarly = any (`elem` extensions) [Syntax.TemplateHaskell, Syntax.TemplateHaskellQuotes, Syntax.QuasiQuotes]
+      -- The warnings share the suspended parse with the tree, as the
+      -- diagnostics do. The fields of a warning are strict, so the spine
+      -- is sufficient.
+      forceParserWarnings = evaluate (foldr seq () parserWarnings)
+  -- The header fields are forced in full. A lazy tail would keep the tree
+  -- after the resolve task took it.
+  imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu])
+  sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)])
   boot <- bootFileInfo fileInfo >>= traverse (parseBoot headerDir root versions name)
+  bootDiagnostics <- evaluate (force (foldMap snd boot))
+  load <-
+    if examinedEarly
+      then do
+        -- The diagnostics share the suspended parse with the tree. Forced
+        -- now, they do not keep the tree.
+        _ <- evaluate (force parseDiagnostics)
+        forceParserWarnings
+        pure parseAgain
+      else do
+        kept <- newMVar modu
+        pure $ do
+          taken <- tryTakeMVar kept
+          case taken of
+            Just tree -> do
+              -- The diagnostics share the suspended parse with the tree.
+              -- Forced now, they do not keep the tree after its last use.
+              _ <- evaluate (force parseDiagnostics)
+              forceParserWarnings
+              pure tree
+            Nothing -> parseAgain
   -- Built here rather than returned as a thunk: the strict fields below
   -- are what the phases after this one read instead of the parse tree,
   -- and they only run when the record is built. Left to 'pure', the
@@ -3278,11 +3313,11 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleName = name,
           sourceModuleDirectory = moduleNameDirectory name,
           sourceModuleImports = imports,
-          sourceModuleSourceImports = [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)],
+          sourceModuleSourceImports = sourceImports,
           sourceModuleBoot = fst <$> boot,
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
-          sourceModuleParseDiagnostics = parseDiagnostics <> foldMap snd boot,
+          sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleParserWarnings = parserWarnings,
           sourceModuleSpliceRequest = Nothing
         }
