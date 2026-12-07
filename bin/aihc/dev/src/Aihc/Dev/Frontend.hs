@@ -57,6 +57,7 @@ import Aihc.Cli.Install
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.Store (defaultStoreRoot)
 import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), renderDuration, runTaskGraph)
+import Aihc.Cli.Warning (defaultWarningOptions)
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (mkFlagAssignment, packageNameOf, packageNameText, showVersion)
 import Aihc.Hackage.Source (HackageSource (..))
@@ -215,6 +216,7 @@ runFrontend options = do
             compileVerbose = when (frontendVerbose options) . hPutStrLn stderr,
             compilePrintTimings = const (pure ()),
             compileUseColor = False,
+            compileWarningOptions = defaultWarningOptions,
             compileProgress = quietProgress stderr,
             compileObserver = Nothing, compileRemarks = False,
             compileSplices = Nothing,

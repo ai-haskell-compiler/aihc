@@ -26,7 +26,10 @@ data TcDiagnostic = TcDiagnostic
 -- | Severity of a diagnostic.
 data TcSeverity
   = TcError
-  | TcWarning
+  | -- | A warning. The text is the name of the GHC warning flag that
+    -- controls the warning, without @-W@, for example @missing-methods@.
+    -- A warning with no flag has no GHC equivalent.
+    TcWarning !(Maybe Text)
   deriving (Eq, Show)
 
 -- | Kinds of type checking errors.

@@ -1509,7 +1509,7 @@ annotateDeclDerivingTc extensions origin = go Nothing
                   clauses <- annotateDataFamilyInstDerivingTc extensions info (dataFamilyInstDeriving familyInst)
                   pure (DeclDataFamilyInst familyInst {dataFamilyInstDeriving = clauses})
                 Nothing -> do
-                  emitWarning declSpan (OtherError "the data family instance has no checked metadata; no instance is derived")
+                  emitWarning Nothing declSpan (OtherError "the data family instance has no checked metadata; no instance is derived")
                   pure decl
         _ -> pure decl
 
@@ -2451,6 +2451,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       mapM_
         ( \methodName ->
             emitWarning
+              (Just "missing-methods")
               (knownSourceSpan (nameSourceSpan className))
               (OtherError ("no implementation of " <> T.unpack methodName <> ", and class " <> T.unpack classNameText <> " gives no default; calling it raises at run time"))
         )

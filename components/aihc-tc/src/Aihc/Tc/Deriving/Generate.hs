@@ -124,7 +124,7 @@ generatePlan :: TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldTyp
 generatePlan kinds references primPackage unlifted origin sourceDecl plan =
   case supportedStrategy of
     Left message -> do
-      emitWarning (tcDerivingSourceSpan plan) (OtherError message)
+      emitWarning Nothing (tcDerivingSourceSpan plan) (OtherError message)
       pure Nothing
     Right () ->
       case tcDerivingContext plan of

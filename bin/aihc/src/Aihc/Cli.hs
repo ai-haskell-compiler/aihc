@@ -6,7 +6,7 @@ where
 
 import Aihc.Cli.Build (runBuildWith)
 import Aihc.Cli.BuildTool (withBuildTools)
-import Aihc.Cli.Install (runInstallWith)
+import Aihc.Cli.Install (ModuleCompileConfig (..), runInstallWith)
 import Aihc.Cli.Link (runLinkExe)
 import Aihc.Cli.Options (Command (..), NativeSplicePackage, SpliceOptions (..), parseCommandIO)
 import Aihc.Cli.Plan (runPlan)
@@ -14,6 +14,7 @@ import Aihc.Cli.Repl (runReplWith)
 import Aihc.Cli.Run (runRun)
 import Aihc.Cli.Splice (withSandboxedSplices, withSpliceOptions)
 import Aihc.Cli.Test (runTest)
+import Aihc.Cli.Warning (WarningOptions)
 import Aihc.Hackage.Package (showVersion, unPackageName)
 import Control.Concurrent (myThreadId, throwTo)
 import Control.Exception (IOException, displayException, try)
@@ -43,13 +44,17 @@ stopOnTerminate = do
   void (installHandler sigTERM (Catch (throwTo mainThread (ExitFailure 143))) Nothing)
 
 runCommand :: Command -> IO ()
-runCommand (CmdBuild splices opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withBuildTools (withSpliceOptions splices)) opts
-runCommand (CmdInstall splices opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withBuildTools (withSpliceOptions splices)) opts
+runCommand (CmdBuild splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdInstall splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
 runCommand (CmdRepl opts) = runReplWith (withBuildTools withSandboxedSplices) opts
-runCommand (CmdRun splices opts) = warnNativeSplices (spliceNativePackages splices) >> runRun (withBuildTools (withSpliceOptions splices)) opts
-runCommand (CmdTest splices opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withBuildTools (withSpliceOptions splices)) opts
+runCommand (CmdRun splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runRun (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdTest splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+
+-- | Give the warning flags of the command line to the build.
+withWarningOptions :: WarningOptions -> ModuleCompileConfig -> ModuleCompileConfig
+withWarningOptions warnings config = config {compileWarningOptions = warnings}
 
 -- | Tell the user that the splices of the packages have no sandbox.
 warnNativeSplices :: [NativeSplicePackage] -> IO ()

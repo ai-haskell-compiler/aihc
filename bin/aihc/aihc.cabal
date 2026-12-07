@@ -224,6 +224,7 @@ library
     Aihc.Cli.Terminal
     Aihc.Cli.Test
     Aihc.Cli.TypeArtifact
+    Aihc.Cli.Warning
     Aihc.Fc
     Aihc.Fc.Arity
     Aihc.Fc.Binary
