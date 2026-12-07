@@ -1251,7 +1251,7 @@ inlineRemarkSet config st =
   MonoidMap.fromList
     [ ((subject, target, ReasonInline reason), Sum count)
     | (subject, target, reason, count) <-
-        sites (inApplied st) <> sites (inMissed st) <> opaque
+        sites (inApplied st <> inMissed st) <> opaque
     ]
   where
     live = inBodies st
