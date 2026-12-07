@@ -493,12 +493,12 @@ data Inliner = Inliner
     inKnownUsed :: !Int,
     -- | The sites that the pass took in each value, with their number.
     -- The map stays empty without 'inlineRemarks'.
-    inApplied :: !(Map Name (Map (Name, InlineReason) Int)),
+    inApplied :: !(Map Name (MonoidMap (Name, InlineReason) (Sum Int))),
     -- | The sites that the last walk of each value did not take. A later
     -- walk of the value decides its sites again, so its remarks replace
     -- these. A walk that the pass skips keeps them, because the body and
     -- its candidates are the same.
-    inMissed :: !(Map Name (Map (Name, InlineReason) Int)),
+    inMissed :: !(Map Name (MonoidMap (Name, InlineReason) (Sum Int))),
     -- | The stable unfolding of each @INLINE@ value that has one. A site
     -- of the value gets a copy of the unfolding. See 'inlineProgramWith'.
     inUnfoldings :: !(Map Name Expr),
@@ -972,7 +972,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                           (body', simplState) =
                             runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
                           changed = body' /= body
-                          (applied, missed) = Map.partitionWithKey (\(_, reason) _ -> isInlined reason) (Map.fromListWith (+) [(site, 1 :: Int) | site <- ssRemarks simplState])
+                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (MonoidMap.fromListWith (+) [(site, 1) | site <- ssRemarks simplState])
                           isInlined reason = case reason of
                             Inlined {} -> True
                             _ -> False
@@ -996,7 +996,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 inRulesFired = inRulesFired st + ssRulesFired simplState,
                                 inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
                                 inChanged = inChanged st || changed,
-                                inApplied = if inlineRemarks config then Map.insertWith (Map.unionWith (+)) name applied (inApplied st) else inApplied st,
+                                inApplied = if inlineRemarks config then Map.insertWith (MonoidMap.unionWith (+)) name applied (inApplied st) else inApplied st,
                                 inMissed = if inlineRemarks config then Map.insert name missed (inMissed st) else inMissed st
                               }
                             (Set.toList (MonoidMap.nonNullKeys oldUses))
@@ -1258,12 +1258,12 @@ inlineRemarkSet config st =
     sites decisions =
       [ (subject, target, reason, count)
       | (subject, bySite) <- Map.toList (Map.restrictKeys decisions (Map.keysSet live)),
-        ((target, reason), count) <- Map.toList bySite
+        ((target, reason), Sum count) <- MonoidMap.toList bySite
       ]
     opaque =
       [ (subject, callee, reason, count)
       | (subject, body) <- Map.toList live,
-        let decided = Set.fromList [target | (target, _) <- maybe [] Map.keys (Map.lookup subject (inMissed st))],
+        let decided = Set.fromList [target | (target, _) <- maybe [] (Set.toList . MonoidMap.nonNullKeys) (Map.lookup subject (inMissed st))],
         (callee, Sum count) <- MonoidMap.toList (countTopApplications body),
         callee /= subject,
         callee `Set.notMember` decided,
