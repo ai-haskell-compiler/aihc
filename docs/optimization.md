@@ -1421,10 +1421,12 @@ Benchmark checks must include heap use as well as execution time.
 
 ## Super-specialization
 
-The `-O1` and `-O2` plans run `PassSuperSpecialise`.
+The `-O2` plan runs `PassSuperSpecialise`.
 The other levels do not run it.
-At `-O1`, the pass also sees the values that a module copies from the interfaces of its imports.
-Thus, a call of an imported function with a known function argument can get a local copy.
+At `-O1`, each module must make its own copies.
+On the compile of the local packages of aihc at `-O1`, the copies made 40% more code.
+That compile then used 31% more instructions, and the compiler that the copies gave was only 4% faster.
+Thus, the `-O1` plan does not run the pass.
 
 The pass runs on merged System FC after the first small inliner.
 It runs before demand analysis and worker/wrapper.
@@ -1479,7 +1481,7 @@ A call in the body of a copy can request a copy of the same function for a diffe
 Polymorphic recursion makes such requests, for example a fold over a finger tree that gives `node f` to its recursive call.
 The pass makes no copy for such a request, and the call keeps the general function.
 Otherwise, each copy requests a copy for a larger argument until a limit stops the chain.
-At `-O1`, the growing inliner expanded the nested functions of such a chain in `Data.Sequence.Internal.Sorting`.
+In a test at `-O1`, the growing inliner expanded the nested functions of such a chain in `Data.Sequence.Internal.Sorting`.
 That module grew from 26,086 to 624,231 nodes in one inliner round.
 
 A local copy stays at its call site.
@@ -1489,7 +1491,7 @@ The pass makes local copies to a nesting depth of four.
 A copy whose static arguments name a copy at that depth keeps the general function.
 The demand pass analyzes a local recursive group again for each fixpoint step of the group around it.
 Thus, its cost grows exponentially with the nesting depth.
-At `-O1`, the derived `Read` instance of a record in `GHC.Stats` gave sixteen nested copies, and the demand pass took more than a minute.
+In a test at `-O1`, the derived `Read` instance of a record in `GHC.Stats` gave sixteen nested copies, and the demand pass took more than a minute.
 
 The pass permits sixteen copies per original function across all call sites.
 Its total copy budget is half the input syntax size, between 256 and 100000 nodes.

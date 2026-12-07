@@ -46,6 +46,10 @@ data Region = Region
 data Supply = Supply
   { -- | The module that the top-level copies belong to.
     homeModule :: !Home,
+    -- | The names of the top-level values of the input. An earlier run of
+    -- the pass can leave a copy whose name has the number that this run
+    -- gives next. See 'request'.
+    topNames :: !(Set Name),
     nextUnique :: !Int,
     remainingNodes :: !Int,
     copyCounts :: !(MonoidMap Name (Sum Int)),
@@ -67,7 +71,7 @@ superSpecialiseProgram home program =
       protected = foldMap ruleNames declarations
       definitions = Map.fromList [(valName val, Bind (Binder (valName val) (valType val)) (valBody val)) | DeclVal val <- declarations, eligible protected val]
       size = sum [nodes (valBody val) | DeclVal val <- declarations]
-      initial = Supply home supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty (Region Set.empty False Map.empty []) (SuperReport 0 0 0)
+      initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty (Region Set.empty False Map.empty []) (SuperReport 0 0 0)
       (rewritten, final) = runState (mapM (onDecl definitions) declarations) initial
       copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body InlineDefault) | Bind binder body <- reverse (regionCopies (currentRegion final))]
    in (tidyProgram program {programDecls = rewritten <> copies}, report final)
@@ -239,10 +243,17 @@ request definitions binding choices arguments = do
           modify' (\s -> s {report = (report s) {superLimits = superLimits (report s) + 1}})
           pure original
       | Just ty <- specializeType choices (binderType (bindBinder binding)) -> do
-          let unique = nextUnique state
+          let topCopy number = derivedTopName (homeModule state) name ("$ss" <> nameText name <> T.pack (show number))
+              -- The name of a top-level copy holds its number. The pass can
+              -- run two times, and the numbers of the second run can start
+              -- below the numbers of the first run. Thus, a number whose
+              -- name a top-level value has is not free.
+              unique
+                | regionLocal region = nextUnique state
+                | otherwise = until (\number -> Set.notMember (topCopy number) (topNames state)) (+ 1) (nextUnique state)
               copy
                 | regionLocal region = name {nameText = "$ss" <> nameText name <> T.pack (show unique), nameOrigin = OriginLocal (Unique unique)}
-                | otherwise = derivedTopName (homeModule state) name ("$ss" <> nameText name <> T.pack (show unique))
+                | otherwise = topCopy unique
               body = specializeBody choices (bindRhs binding)
               (freshBody, supply) = freshenExprFrom (unique + 1) body
           modify' (\s -> s {nextUnique = supply, remainingNodes = remainingNodes s - cost, copyCounts = MonoidMap.adjust (+ 1) name (copyCounts s), activeCopies = Set.insert name (activeCopies s), copyDepths = depths copy, currentRegion = region {regionCache = Map.insert key copy (regionCache region)}, report = (report s) {superCopies = superCopies (report s) + 1}})
