@@ -1,0 +1,50 @@
+program: |
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+  constructor Cons [BoxedRep Lifted, BoxedRep Lifted]
+
+  $element (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (first :: BoxedRep Lifted)
+
+  $tail (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (index :: BoxedRep Lifted)
+
+  $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    element :: BoxedRep Lifted <-
+      store (F$element (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (index :: BoxedRep Lifted))
+    rest :: BoxedRep Lifted <-
+      store (F$tail (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (index :: BoxedRep Lifted))
+    store (CCons (element :: BoxedRep Lifted) (rest :: BoxedRep Lifted))
+
+  pub $entry (pair :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    (left :: BoxedRep Lifted), (right :: BoxedRep Lifted) <- fetch (CPair) (pair :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (left :: BoxedRep Lifted) (right :: BoxedRep Lifted) (index :: BoxedRep Lifted)
+expected: |-
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  constructor Cons [BoxedRep Lifted, BoxedRep Lifted]
+
+  $element (bundle%1 :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted <-
+      fetch (CPair) (bundle%1 :: BoxedRep Lifted)
+    eval @(BoxedRep Lifted) (first :: BoxedRep Lifted)
+
+  $tail (bundle%9 :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted <-
+      fetch (CPair) (bundle%9 :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (bundle%9 :: BoxedRep Lifted) (index :: BoxedRep Lifted)
+
+  $loop (bundle%5 :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted <-
+      fetch (CPair) (bundle%5 :: BoxedRep Lifted)
+    element :: BoxedRep Lifted <-
+      store (F$element (bundle%5 :: BoxedRep Lifted) (index :: BoxedRep Lifted))
+    rest :: BoxedRep Lifted <-
+      store (F$tail (bundle%5 :: BoxedRep Lifted) (index :: BoxedRep Lifted))
+    store (CCons (element :: BoxedRep Lifted) (rest :: BoxedRep Lifted))
+
+  pub $entry (pair :: BoxedRep Lifted) (index :: BoxedRep Lifted) -> BoxedRep Lifted =
+    left :: BoxedRep Lifted, right :: BoxedRep Lifted <-
+      fetch (CPair) (pair :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (pair :: BoxedRep Lifted) (index :: BoxedRep Lifted)
+status: pass
+reason: the loop gets both fields of one fetched pair, and it gives them to two thunks, one of which calls the loop again. Each thunk holds each pointer field of the pair, so the loop and both thunks take the pointer of the pair, and each thunk is one field smaller
