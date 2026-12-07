@@ -24,6 +24,10 @@
   systemLibraries ? [],
   # The aihc options for each build, as the optimization level.
   buildFlags ? ["-O0"],
+  # More tools for each build, as the wasm tools of Template Haskell splices.
+  extraInputs ? [],
+  # More shell commands that set the environment of each build.
+  extraEnvironment ? "",
 }: let
   inherit (pkgs) lib;
 
@@ -96,13 +100,21 @@
 
   # Shell commands that add links to the entries of each store to the store
   # at "$TMPDIR/store".
+  #
+  # Two stores can have the same entry. For example, at -O1 each package
+  # with Template Haskell splices also builds its splice dependencies at
+  # -O0. The name of an entry identifies its contents, so the first link
+  # stays.
   linkCommands = stores: ''
     mkdir -p "$TMPDIR/store"
     for store in ${lib.concatStringsSep " " stores}; do
       for directory in "$store"/*; do
         mkdir -p "$TMPDIR/store/$(basename "$directory")"
         for entry in "$directory"/*; do
-          ln -s "$entry" "$TMPDIR/store/$(basename "$directory")/$(basename "$entry")"
+          link="$TMPDIR/store/$(basename "$directory")/$(basename "$entry")"
+          if [ ! -e "$link" ]; then
+            ln -s "$entry" "$link"
+          fi
         done
       done
     done
@@ -122,7 +134,8 @@
         pkgs.llvmPackages.clang
         pkgs.haskellPackages.happy
         pkgs.haskellPackages.alex
-      ];
+      ]
+      ++ extraInputs;
       buildInputs = systemLibraries;
     } ''
       export LANG=C.UTF-8
@@ -136,6 +149,7 @@
       unset AIHC_CORE_LIBS_ROOT
       export CPATH="${lib.makeSearchPathOutput "dev" "include" systemLibraries}''${CPATH:+:$CPATH}"
       export LIBRARY_PATH="${lib.makeLibraryPath systemLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+      ${extraEnvironment}
       ${script}'';
 
   # Build the packages of the entries into a store that has the entries of

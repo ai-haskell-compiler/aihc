@@ -25,7 +25,7 @@
     };
     mkApps = import ./scripts/nix/apps.nix {
       inherit (haskell) mkHsPkgs;
-      inherit mkWasiSysroot;
+      inherit mkWasiSysroot mkAihcCompiler;
     };
     mkChecks = import ./scripts/nix/checks.nix {
       inherit (core) projectHsPackages;
@@ -39,11 +39,25 @@
       release = mkAihcRelease pkgs;
     in
       pkgs.lib.optionalAttrs (release != null) {aihc-release = release;};
+    # The aihc of this repository, built by the released aihc. It is null on
+    # a system without a release.
+    mkAihcCompiler = pkgs:
+      import ./scripts/nix/aihc-compiler.nix {
+        inherit pkgs;
+        aihc = mkAihcRelease pkgs;
+        wasmSysroot = mkWasiSysroot pkgs;
+        planSource = sources.projectPlanSrc pkgs;
+        packageSource = directories: sources.projectTestSrc directories pkgs;
+      };
+    aihcCompilerFor = pkgs: let
+      compiler = mkAihcCompiler pkgs;
+    in
+      pkgs.lib.optionalAttrs (compiler != null) {aihc = compiler;};
     mkDevShells = import ./scripts/nix/dev-shells.nix {
       inherit mkWasiSysroot mkEditorGrammars mkAihcRelease;
     };
   in {
-    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs);
+    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs // aihcCompilerFor pkgs);
 
     formatter = core.forAllSystems (pkgs: pkgs.alejandra);
 
