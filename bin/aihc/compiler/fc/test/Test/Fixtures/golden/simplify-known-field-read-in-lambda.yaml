@@ -1,0 +1,58 @@
+---
+extensions: []
+modules:
+- |
+  module Test where
+  import GHC.Types (Bool)
+
+  data Var = Var !Bool
+
+  make :: Var -> Bool -> Bool -> ((Bool, Bool), Var, Bool)
+  make (Var name) other =
+    let key = (name, other)
+     in \last -> (key, Var name, last)
+passes:
+- inline: shrink
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [2.c(,)] 2.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
+    constructors [2.c(,,)] 2.tTuple3 :: ∀(a1 : sType) (a2 : sType) (a3 : sType). sType;
+    3.sType :: sType;
+    2.c(,) :: ∀(a1 : sType) (a2 : sType). a1 → a2 → tTuple2 a1 a2;
+    2.c(,,) :: ∀(a1 : sType) (a2 : sType) (a3 : sType). a1 → a2 → a3 → tTuple3 a1 a2 a3;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tVar :: sType {
+    pub strict [0] 1.cVar :: tBool → tVar
+  }
+
+  pub val 1.v$WVar :: tBool → tVar
+    = λ(_strict_field : tBool).
+      let! _ = _strict_field;
+      cVar _strict_field
+
+  pub val 1.vmake :: tVar → tBool → tBool → tTuple3 (tTuple2 tBool tBool) tVar tBool
+    = λ(x : tVar) (y : tBool).
+      let! cVar (name : tBool) = x;
+      let key : tTuple2 tBool tBool =
+        c(,) @tBool @tBool name y;
+      λ(last : tBool).
+        let! c(,) (name{1} : tBool) (unused y{1} : tBool) = key;
+        c(,,) @(tTuple2 tBool tBool) @tVar @tBool key (cVar name{1}) last
+status: pass
+reason: A field that a lambda reads again from a known constructor keeps the value of its argument.

@@ -5,7 +5,7 @@ module Aihc.Fc.FullLaziness (fullLazinessProgram, floatRootLetsProgram, sharedAt
 
 import Aihc.Fc.Imports (exprReferences, typeReferences)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, isConstructorName, isTrivial, maxLocalUnique, substExpr)
+import Aihc.Fc.Simplify (collectSpine, evaluateStrictFieldNames, isConstructorName, isTrivial, maxLocalUnique, substExpr)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
@@ -124,7 +124,7 @@ walk env owner inside expr
         Just name -> pure (ExVar name)
         Nothing -> do
           name <- freshTop owner
-          let decl = DeclVal (ValDecl Private name ty expr (InlineNever NeverActive))
+          let decl = DeclVal (ValDecl Private name ty (evaluateStrictFieldValues env expr) (InlineNever NeverActive))
           modify' (\current -> current {floatKnown = Map.insert expr name (floatKnown current), floatDecls = decl : floatDecls current})
           pure (ExVar name)
   | otherwise = case expr of
@@ -164,10 +164,30 @@ walk env owner inside expr
             Just name -> pure (ExVar name)
             Nothing -> do
               name <- freshTop owner
-              let decl = DeclVal (ValDecl Private name ty current (InlineNever NeverActive))
+              let decl = DeclVal (ValDecl Private name ty (evaluateStrictFieldValues env current) (InlineNever NeverActive))
               modify' (\st -> st {floatKnown = Map.insert current name (floatKnown st), floatDecls = decl : floatDecls st, floatCount = floatCount st + 1})
               pure (ExVar name)
       | otherwise = child current
+
+-- | Evaluate, in front of a closed expression, each top-level value that
+-- the expression gives to a strict field and does not evaluate first.
+--
+-- A strict field must get a value. A strict let around the expression
+-- can evaluate a top-level value for a field inside it:
+--
+-- > λx. let! _ = limit; f (Box limit)
+--
+-- The call is closed, and it moves to a shared thunk. The strict let
+-- stays in the function. Thus the thunk evaluates the value again. The
+-- function evaluated the value before the expression in each run, so
+-- the thunk evaluates nothing new. A closed function that moves gets
+-- the evaluation in its body.
+evaluateStrictFieldValues :: TypeEnv -> Expr -> Expr
+evaluateStrictFieldValues env = evaluateStrictFieldNames env topValue
+  where
+    topValue name = case nameOrigin name of
+      OriginTop {} -> nameSort name == SortValue
+      OriginLocal {} -> False
 
 -- | The type of a lambda with no free local name.
 closedFunctionType :: TypeEnv -> Expr -> Maybe Type

@@ -1,0 +1,154 @@
+---
+extensions: [MagicHash]
+modules:
+- |
+  module Test where
+  import GHC.Types (Bool(..), Int(..))
+  import GHC.Prim (Int#, (+#))
+
+  data Key = Parameter !Int !Int | Other
+
+  data Position = Tail !Key | Inner
+
+  count :: [a] -> Int# -> Int#
+  count xs n = case xs of
+    [] -> n
+    _ : rest -> count rest (n +# 1#)
+
+  measure :: [a] -> Int
+  measure xs = I# (count xs 0#)
+
+  accepted :: Key -> Bool
+  {-# NOINLINE accepted #-}
+  accepted key = case key of
+    Other -> False
+    _ -> True
+
+  walk :: Position -> Key -> Int
+  {-# NOINLINE walk #-}
+  walk position key = case position of
+    Inner -> 0
+    Tail _ -> case key of
+      Other -> 1
+      _ -> 2
+
+  make :: Int -> [a] -> Int
+  make index xs =
+    let asked = Parameter index (measure xs)
+     in case accepted asked of
+          True -> walk (Tail asked) asked
+          False -> walk Inner Other
+passes:
+- inline: shrink
+- demand
+- inline: grow
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Prim.Integer
+  scope 4 = "aihc-prim" GHC.Prim.Num
+  scope 5 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [4.c$Dict$Num] 4.t$Dict$Num :: ∀(a : sType). sType;
+    constructors [5.cFalse, 5.cTrue] 5.tBool :: sType;
+    constructors [5.cI#] 5.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cIS, 3.cIP, 3.cIN] 3.tInteger :: sType;
+    constructors [5.cLifted, 5.cUnlifted] 5.tLevity :: sType;
+    5.sLiftedRep :: tRuntimeRep;
+    constructors [5.cVecRep, 5.cTupleRep, 5.cSumRep, 5.cBoxedRep, 5.cIntRep, 5.cInt8Rep, 5.cInt16Rep, 5.cInt32Rep, 5.cInt64Rep, 5.cWordRep, 5.cWord8Rep, 5.cWord16Rep, 5.cWord32Rep, 5.cWord64Rep, 5.cAddrRep, 5.cFloatRep, 5.cDoubleRep] 5.tRuntimeRep :: sType;
+    5.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    5.sType :: sType;
+    constructors [5.c[], 5.c:] 5.t[] :: ∀(a : sType). sType;
+    4.v$fNumInt :: t$Dict$Num tInt;
+    5.c: :: ∀(a : sType). a → t[] a → t[] a;
+    5.cBoxedRep :: tLevity → tRuntimeRep;
+    5.cFalse :: tBool;
+    5.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIS :: FUN @cIntRep @sLiftedRep tInt# tInteger;
+    5.cIntRep :: tRuntimeRep;
+    5.cLifted :: tLevity;
+    5.cTrue :: tBool;
+    5.c[] :: ∀(a : sType). t[] a;
+    4.vfromInteger :: ∀(a : sType). t$Dict$Num a → tInteger → a
+
+  import synonyms
+    5.sLiftedRep = cBoxedRep cLifted;
+    5.sType = tTYPE sLiftedRep
+
+  pub type 1.tKey :: sType {
+    pub 1.cParameter :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# tKey);
+    pub 1.cOther :: tKey
+  }
+
+  pub type 1.tPosition :: sType {
+    pub strict [0] 1.cTail :: tKey → tPosition;
+    pub 1.cInner :: tPosition
+  }
+
+  pub val 1.v$WParameter :: tInt → tInt → tKey
+    = λ(_strict_field : tInt) (_strict_field{1} : tInt).
+      let! cI# (_unpack_leaf0 : tInt#) = _strict_field;
+      let! cI# (_unpack_leaf1 : tInt#) = _strict_field{1};
+      cParameter _unpack_leaf0 _unpack_leaf1
+
+  pub val 1.v$WTail :: tKey → tPosition
+    = λ(_strict_field : tKey).
+      let! _ = _strict_field;
+      cTail _strict_field
+
+  pub val 1.vcount :: ∀(a : sType). t[] a → FUN @cIntRep @cIntRep tInt# tInt#
+    = Λ(a : sType). λ(x : t[] a) (y : tInt#).
+      case x of {
+        c[] →
+          y;
+        c: (unused _pat : a) (rest : t[] a) →
+          vcount @a rest (prim +# y lit (1#cIntRep) :: tInt#)
+      }
+
+  pub val 1.vmeasure :: ∀(a : sType). t[] a → tInt
+    = Λ(a : sType). λ(x : t[] a).
+      cI# (vcount @a x lit (0#cIntRep) :: tInt#)
+
+  pub val 1.vaccepted noinline :: tKey → tBool
+    = λ(x : tKey).
+      case x of {
+        cOther →
+          cFalse;
+        _ →
+          cTrue
+      }
+
+  pub val 1.vwalk noinline :: tPosition → tKey → tInt
+    = λ(x : tPosition) (y : tKey).
+      case x of {
+        cInner →
+          vfromInteger @tInt v$fNumInt (cIS lit (0#cIntRep) :: tInt#);
+        cTail (unused _pat : tKey) →
+          case y of {
+            cOther →
+              vfromInteger @tInt v$fNumInt (cIS lit (1#cIntRep) :: tInt#);
+            _ →
+              vfromInteger @tInt v$fNumInt (cIS lit (2#cIntRep) :: tInt#)
+          }
+      }
+
+  pub val 1.vmake :: ∀(a : sType). tInt → t[] a → tInt
+    = Λ(a : sType). λ(x : tInt) (y : t[] a).
+      let! cI# (_unpack_leaf0 : tInt#) = x;
+      let field : tInt# =
+        vcount @a y lit (0#cIntRep) :: tInt#;
+      let asked : tKey =
+        cParameter _unpack_leaf0 field;
+      case vaccepted asked of {
+        cTrue →
+          vwalk (cTail asked) asked;
+        cFalse →
+          vwalk cInner cOther
+      }
+status: pass
+reason: A constructor with an unlifted field that does work is no value in a lazy let.
