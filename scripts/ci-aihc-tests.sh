@@ -139,6 +139,13 @@ build() {
   # compiler that this build makes, and at -O0 that compiler is 10 to 20
   # times slower than at -O1.
   local aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
+  # The link of the five executables with GNU ld takes about 45 s of each
+  # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
+  # to each link command. Only the build uses lld: the shards link the
+  # programs of the tests with the default linker, as a user does.
+  if [ "$target" = linux-amd64 ]; then
+    export NIX_CFLAGS_LINK="${NIX_CFLAGS_LINK:-} -fuse-ld=lld"
+  fi
   summary_header "aihc build"
   local package
   for package in aihc aihc-dev; do
@@ -147,6 +154,7 @@ build() {
   for package in aihc aihc-dev aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
   done
+  readelf -p .comment "$(component_path aihc:exe:aihc)" || true
   if [ -n "$bundle" ]; then
     mkdir -p "$bundle"
     local component

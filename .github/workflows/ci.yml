@@ -96,12 +96,37 @@ jobs:
 
       # On main, the tests do not run. They already passed in the merge
       # queue.
-      - name: Upload the executables
+      # The executables are 0.9 GB. zstd with all processors is faster than
+      # the gzip of the upload action, and tar keeps the file modes. The
+      # spec suite has its own archive, because six of the seven shards use
+      # only that executable.
+      - name: Pack the executables
+        if: github.event_name != 'push'
+        run: |
+          mkdir -p "$RUNNER_TEMP/aihc-bundle-spec" "$RUNNER_TEMP/aihc-bundle-other"
+          cd "$RUNNER_TEMP/aihc-bundle"
+          tar -cf - aihc-test-spec |
+            zstd -T0 -3 -q -o "$RUNNER_TEMP/aihc-bundle-spec/bundle.tar.zst"
+          tar -cf - aihc-exe-aihc aihc-exe-aihc-dev aihc-test-dev-spec aihc-play-test-spec |
+            zstd -T0 -3 -q -o "$RUNNER_TEMP/aihc-bundle-other/bundle.tar.zst"
+          ls -l "$RUNNER_TEMP"/aihc-bundle-*/bundle.tar.zst
+
+      - name: Upload the spec executable
         if: github.event_name != 'push'
         uses: actions/upload-artifact@v7
         with:
-          name: aihc-bundle
-          path: ${{ runner.temp }}/aihc-bundle
+          name: aihc-bundle-spec
+          path: ${{ runner.temp }}/aihc-bundle-spec/bundle.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+      - name: Upload the other executables
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: aihc-bundle-other
+          path: ${{ runner.temp }}/aihc-bundle-other/bundle.tar.zst
+          compression-level: 0
           retention-days: 1
 
       - name: Save the aihc build
@@ -132,26 +157,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # A shard builds no Nix store path: the build job already put the dev
+      # shell in the cache. Thus the shard only reads the cache.
       - name: Setup Nix CI
         uses: ./.github/actions/setup-nix-ci
         with:
           r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
           r2-access-key: ${{ vars.R2_ACCESS_KEY }}
-          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+          read-only: "true"
 
+      # The dev shell downloads while the next step downloads the
+      # executables. The output goes to a file, so the step does not wait
+      # for the command.
+      - name: Start the download of the dev shell
+        run: nohup nix develop .#ci --command true >"$RUNNER_TEMP/dev-shell.log" 2>&1 &
+
+      # Only the shard `other` uses executables other than the spec suite.
       - name: Download the executables
         uses: actions/download-artifact@v8
         with:
-          name: aihc-bundle
-          path: ${{ runner.temp }}/aihc-bundle
+          name: ${{ matrix.shard == 'other' && 'aihc-bundle-other' || 'aihc-bundle-spec' }}
+          path: ${{ runner.temp }}/aihc-artifact
 
-      # An artifact does not keep the file modes.
       - name: Run the tests
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          chmod +x "$RUNNER_TEMP"/aihc-bundle/*
+          mkdir "$RUNNER_TEMP/aihc-bundle"
+          tar --zstd -xf "$RUNNER_TEMP/aihc-artifact/bundle.tar.zst" -C "$RUNNER_TEMP/aihc-bundle"
           nix develop .#ci --command scripts/ci-aihc-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
 
   # One check for all of the aihc build and test jobs. The names of the
