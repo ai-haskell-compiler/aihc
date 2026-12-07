@@ -99,15 +99,16 @@ jobs:
       # The executables are 0.9 GB. zstd with all processors is faster than
       # the gzip of the upload action, and tar keeps the file modes. The
       # spec suite has its own archive, because six of the seven shards use
-      # only that executable.
+      # only that executable. The other archive has all other executables.
       - name: Pack the executables
         if: github.event_name != 'push'
         run: |
+          set -o pipefail
           mkdir -p "$RUNNER_TEMP/aihc-bundle-spec" "$RUNNER_TEMP/aihc-bundle-other"
           cd "$RUNNER_TEMP/aihc-bundle"
-          tar -cf - aihc-test-spec |
+          tar -cf - ./aihc-test-spec |
             zstd -T0 -3 -q -o "$RUNNER_TEMP/aihc-bundle-spec/bundle.tar.zst"
-          tar -cf - aihc-exe-aihc aihc-exe-aihc-dev aihc-test-dev-spec aihc-play-test-spec |
+          tar -cf - --exclude=./aihc-test-spec . |
             zstd -T0 -3 -q -o "$RUNNER_TEMP/aihc-bundle-other/bundle.tar.zst"
           ls -l "$RUNNER_TEMP"/aihc-bundle-*/bundle.tar.zst
 

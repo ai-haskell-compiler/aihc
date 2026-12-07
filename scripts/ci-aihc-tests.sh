@@ -154,7 +154,6 @@ build() {
   for package in aihc aihc-dev aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
   done
-  readelf -p .comment "$(component_path aihc:exe:aihc)" || true
   if [ -n "$bundle" ]; then
     mkdir -p "$bundle"
     local component
