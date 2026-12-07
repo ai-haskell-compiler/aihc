@@ -409,30 +409,59 @@ void aihc_program_environment_initialize(void) {
   aihc_environment_initialize(environ);
 }
 
+/* The alignment of a large heap mapping. Linux gives a transparent huge
+   page only to a range that has the alignment and the size of a huge page:
+   2 MiB on AMD64 and on ARM64 with 4 KiB pages. Then one page fault
+   supplies 2 MiB of a new mapping, and not 4 KiB, so a heap that grows
+   takes much less time in the kernel. Other hosts have no such pages, so
+   they keep the region alignment. */
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+#define AIHC_HOST_HUGE_PAGE_BYTES ((size_t)2 << 20)
+_Static_assert(AIHC_HOST_HUGE_PAGE_BYTES % AIHC_REGION_BYTES == 0,
+               "a huge page holds a whole number of regions");
+#endif
+
 /* Each run of regions is one private anonymous mapping. The mapping takes
-   one extra region, so a region boundary falls inside it, and the slack on
-   both sides goes back at once. */
+   the bytes of one alignment more, so an aligned address falls inside it,
+   and the slack on both sides goes back at once. A run of the size of a
+   huge page or more has the alignment of a huge page, and the runtime asks
+   the kernel for huge pages there. The usual system policy gives huge
+   pages only on request. A refusal changes nothing: the mapping then has
+   small pages. */
 uint8_t *aihc_host_map_regions(size_t count) {
   if (count > (SIZE_MAX >> AIHC_REGION_SHIFT) - 1) {
     return NULL;
   }
   size_t bytes = count << AIHC_REGION_SHIFT;
-  void *mapping = mmap(NULL, bytes + AIHC_REGION_BYTES, PROT_READ | PROT_WRITE,
+  size_t alignment = AIHC_REGION_BYTES;
+#if defined(AIHC_HOST_HUGE_PAGE_BYTES)
+  if (bytes >= AIHC_HOST_HUGE_PAGE_BYTES) {
+    alignment = AIHC_HOST_HUGE_PAGE_BYTES;
+  }
+#endif
+  if (bytes > SIZE_MAX - alignment) {
+    return NULL;
+  }
+  void *mapping = mmap(NULL, bytes + alignment, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (mapping == MAP_FAILED) {
     return NULL;
   }
   uintptr_t start = (uintptr_t)mapping;
-  uintptr_t aligned =
-      (start + AIHC_REGION_BYTES - 1) & ~(uintptr_t)(AIHC_REGION_BYTES - 1);
+  uintptr_t aligned = (start + alignment - 1) & ~(uintptr_t)(alignment - 1);
   size_t head = (size_t)(aligned - start);
   if (head != 0 && munmap(mapping, head) != 0) {
     aihc_fail("cannot trim a heap mapping");
   }
-  size_t tail = AIHC_REGION_BYTES - head;
+  size_t tail = alignment - head;
   if (tail != 0 && munmap((uint8_t *)aligned + bytes, tail) != 0) {
     aihc_fail("cannot trim a heap mapping");
   }
+#if defined(AIHC_HOST_HUGE_PAGE_BYTES)
+  if (alignment == AIHC_HOST_HUGE_PAGE_BYTES) {
+    (void)madvise((void *)aligned, bytes, MADV_HUGEPAGE);
+  }
+#endif
   return (uint8_t *)aligned;
 }
 
