@@ -20,6 +20,11 @@ constraints:
   aihc-cabal-syntax ==2.0.0.0,
   aihc-cpp ==2.0.0.2
 
+-- A build in the repository reads the core libraries from the checkout.
+-- scripts/embed-core-libs.sh writes the C file that this flag compiles.
+package aihc
+  flags: -embed-core-libs
+
 package aihc-tc
   flags: +fuzz
 
