@@ -51,7 +51,7 @@ Scan every Haskell module in these trees:
 - `components/aihc-tc/`
 - `bin/aihc/compiler/`
 - `bin/aihc/src/`
-- `bin/aihc/dev/`
+- `bin/aihc-dev/`
 - `tooling/`
 
 Do not scan `core-libs/`.

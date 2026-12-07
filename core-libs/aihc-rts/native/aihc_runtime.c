@@ -3565,6 +3565,12 @@ static void aihc_wake_queue(AihcCapability *capability,
     AihcBlackholeWaiter *next = waiter->next;
     AihcValue *continuation = waiter->continuation;
     AihcThread *thread = waiter->thread;
+    /* The thread and the frame are deleted from an old record, as in
+       aihc_mvar_pop_waiter. The barrier shades them, so a gen2 cycle that
+       took its snapshot with the thread on this queue still marks the
+       thread. The run queue is a root, and the cycle does not scan it
+       again. */
+    aihc_write_barrier(capability, (AihcValue *)waiter);
     /* As for an MVar waiter: the frame is popped later. */
     waiter->continuation = NULL;
     waiter->thread = NULL;
