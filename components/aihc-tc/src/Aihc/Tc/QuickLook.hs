@@ -18,7 +18,7 @@ module Aihc.Tc.QuickLook
   )
 where
 
-import Aihc.Tc.Kind (kindedPartialTyCon, refineGivenTyVarKinds, tcTypeKind, zonkKind)
+import Aihc.Tc.Kind (kindMentionsMeta, kindedPartialTyCon, refineGivenTyVarKinds, tcTypeKind, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
@@ -54,11 +54,38 @@ quickLookUnify instantiationVariables expectedType actualType = do
   allRewrites <- getGivenPredicates >>= givenRewrites
   let rewrites = [(from, to) | (from@(TcTyVar _), to@(TcTyCon _ (_ : _))) <- allRewrites]
       rewrite = if null rewrites then id else applyGivenSubst rewrites
-  go rewrite expectedType actualType
+  go (null rewrites) rewrite False expectedType False actualType
   where
-    go rewrite expected actual = do
-      expected' <- rewrite <$> (zonkType expected >>= reduceTypeFamilies)
-      actual' <- zonkType actual >>= reduceTypeFamilies
+    -- A side is settled when it is a part of a type that this function
+    -- zonked and reduced, and that type has no meta variable. A bind
+    -- cannot change such a part, so a zonk and a reduction of the part
+    -- give the part back. Without this, each level of a decomposition
+    -- walks all of each part again: the work for a balanced type of
+    -- size n is n log n, with a lookup at each type constructor.
+    --
+    -- A given rewrite can change a part that has no meta variable. Thus,
+    -- with a given rewrite, no side is settled.
+    go noRewrites rewrite expectedSettled expected actualSettled actual = do
+      expected' <-
+        if expectedSettled
+          then pure expected
+          else rewrite <$> (zonkType expected >>= reduceTypeFamilies)
+      actual' <-
+        if actualSettled
+          then pure actual
+          else zonkType actual >>= reduceTypeFamilies
+      let below = go noRewrites rewrite
+          -- The decomposition of these shapes gives the parts of the two
+          -- types as they are. For other shapes, it makes new types.
+          sameParts =
+            case (expected', actual') of
+              (TcTyConApp {}, TcTyConApp {}) -> True
+              (TcFunTy {}, TcFunTy {}) -> True
+              (TcAppTy {}, TcAppTy {}) -> True
+              _ -> False
+          settledBelow settled ty = sameParts && (settled || (noRewrites && not (kindMentionsMeta ty)))
+          expectedBelow = settledBelow expectedSettled expected'
+          actualBelow = settledBelow actualSettled actual'
       case (expected', actual') of
         (TcMetaTv left, TcMetaTv right)
           | left == right -> pure ()
@@ -69,12 +96,12 @@ quickLookUnify instantiationVariables expectedType actualType = do
         (TcMetaTv _, _) -> pure ()
         (_, TcMetaTv _) -> pure ()
         (TcForAllTy leftVar leftBody, TcForAllTy rightVar rightBody) ->
-          go rewrite leftBody (applySubst (Map.singleton (tvUnique rightVar) (TcTyVar leftVar)) rightBody)
+          below False leftBody False (applySubst (Map.singleton (tvUnique rightVar) (TcTyVar leftVar)) rightBody)
         (TcQualTy leftPredicates leftBody, TcQualTy rightPredicates rightBody)
-          | length leftPredicates == length rightPredicates -> go rewrite leftBody rightBody
+          | length leftPredicates == length rightPredicates -> below False leftBody False rightBody
         _ -> do
           children <- decomposeNominalEquality expected' actual'
-          mapM_ (mapM_ (uncurry (go rewrite))) children
+          mapM_ (mapM_ (\(left, right) -> below expectedBelow left actualBelow right)) children
 
     isInstantiationVariable (Unique key) = IntSet.member key instantiationVariables
 

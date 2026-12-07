@@ -36,6 +36,7 @@ module Aihc.Tc.Interface
     factEnvTerm,
     factEnvTyCon,
     factEnvTypeFamily,
+    factEnvTypeSynonym,
     factEnvDataType,
     factEnvClass,
     factEnvPatSyn,
@@ -55,6 +56,7 @@ import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import GHC.Generics (Generic)
@@ -297,7 +299,13 @@ data FactEnv = FactEnv
     -- is. A key that is not in this set is not a type family, and the
     -- question needs no lookup in the interfaces. The field is lazy: an
     -- environment that the solver does not use does not compute it.
-    factEnvFamilies :: Set.Set GlobalName
+    factEnvFamilies :: Set.Set GlobalName,
+    -- | The key of each type synonym in the facts. Most type constructors
+    -- are not type synonyms, and each zonk of a kind asks for each type
+    -- constructor of the kind whether it is. A key that is not in this
+    -- set is not a type synonym, and the question needs no lookup in the
+    -- interfaces. The field is lazy, as 'factEnvFamilies' is.
+    factEnvSynonyms :: Set.Set GlobalName
   }
   deriving (Show)
 
@@ -308,9 +316,12 @@ mkFactEnv modules extra bound =
     { factEnvModules = modules,
       factEnvExtra = extra,
       factEnvUniqueBound = bound,
-      factEnvFamilies = Set.unions (map families (extra : Map.elems modules))
+      factEnvFamilies = Set.unions (map families (extra : Map.elems modules)),
+      factEnvSynonyms = Set.unions (map synonyms (extra : Map.elems modules))
     }
   where
+    synonyms interface =
+      Map.keysSet (Map.filter (isJust . tciTypeSynonym) (tcInterfaceTyConMap interface))
     families interface =
       Map.keysSet (Map.filter ((== TypeFamilyTyCon) . tciFlavor) (tcInterfaceTyConMap interface))
 
@@ -364,6 +375,15 @@ factEnvTyCon key = lookupFact tcInterfaceTyConMap (Just (globalNameOrigin key)) 
 factEnvTypeFamily :: GlobalName -> FactEnv -> Maybe TyConInfo
 factEnvTypeFamily key env
   | Set.member key (factEnvFamilies env) = factEnvTyCon key env
+  | otherwise = Nothing
+
+-- | The type constructor with the given key, when a fact declares the key
+-- as a type synonym. Then the result is the result of 'factEnvTyCon'. For
+-- each other key, the result is 'Nothing', and the interfaces get no
+-- lookup.
+factEnvTypeSynonym :: GlobalName -> FactEnv -> Maybe TyConInfo
+factEnvTypeSynonym key env
+  | Set.member key (factEnvSynonyms env) = factEnvTyCon key env
   | otherwise = Nothing
 
 factEnvDataType :: GlobalName -> FactEnv -> Maybe DataTypeInfo

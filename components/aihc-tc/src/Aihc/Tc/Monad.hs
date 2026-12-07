@@ -108,6 +108,7 @@ module Aihc.Tc.Monad
     getModuleDataTypes,
     stateTyCon,
     stateTypeFamily,
+    stateTypeSynonym,
     stateKindLookup,
     getKindLookup,
     lookupDataType,
@@ -208,10 +209,10 @@ import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), Resolved (..), di
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct)
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvList, instanceInfoKey, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvList, instanceInfoKey, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, emptyFactEnv, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTyCon, factEnvTyCons, factEnvTypeFamily)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, emptyFactEnv, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -1245,6 +1246,16 @@ stateTypeFamily key state =
   case Map.lookup key (tcsGlobalTyCons state) of
     Just info -> Just info
     Nothing -> factEnvTypeFamily key (tcsFacts state)
+
+-- | The synonym declaration of the type constructor with the given
+-- identity. For most type constructors that are not synonyms, the result
+-- is 'Nothing' without a lookup in the imported facts.
+stateTypeSynonym :: GlobalName -> TcState -> Maybe TypeSynonymInfo
+stateTypeSynonym key state =
+  tciTypeSynonym
+    =<< case Map.lookup key (tcsGlobalTyCons state) of
+      Just info -> Just info
+      Nothing -> factEnvTypeSynonym key (tcsFacts state)
 
 -- | The type constructor, when it can be a type family. See
 -- 'stateTypeFamily'.
