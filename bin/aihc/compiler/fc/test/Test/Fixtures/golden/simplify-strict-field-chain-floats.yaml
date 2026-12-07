@@ -1,0 +1,101 @@
+---
+extensions: [MagicHash]
+modules:
+- |
+  module Test where
+  import GHC.Types (Int(..))
+  import GHC.Prim (Int#)
+
+  data Size = Between !Int !Int
+
+  data Stream = Stream !Size
+
+  step :: Int -> Int
+  {-# NOINLINE step #-}
+  step x = x
+
+  raw :: Int -> Int#
+  {-# INLINE [0] raw #-}
+  raw x = case step x of
+    I# y -> y
+
+  maxSize :: Int -> Size
+  {-# INLINE maxSize #-}
+  maxSize n = Between (I# 0#) n
+
+  seed :: Int
+  {-# NOINLINE seed #-}
+  seed = I# 3#
+
+  make :: Int -> Stream
+  make _ = Stream (maxSize (I# (raw seed)))
+passes:
+- inline: shrink
+- demand
+- inline: grow
+- simplify: 1
+- inline: {policy: grow, phase: 0}
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tSize :: sType {
+    pub 1.cBetween :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# tSize)
+  }
+
+  pub type 1.tStream :: sType {
+    pub strict [0] 1.cStream :: tSize → tStream
+  }
+
+  pub val 1.v$WBetween :: tInt → tInt → tSize
+    = λ(_strict_field : tInt) (_strict_field{1} : tInt).
+      let! cI# (_unpack_leaf0 : tInt#) = _strict_field;
+      let! cI# (_unpack_leaf1 : tInt#) = _strict_field{1};
+      cBetween _unpack_leaf0 _unpack_leaf1
+
+  pub val 1.v$WStream :: tSize → tStream
+    = λ(_strict_field : tSize).
+      let! _ = _strict_field;
+      cStream _strict_field
+
+  pub val 1.vstep noinline :: tInt → tInt
+    = λ(x : tInt).
+      x
+
+  pub val 1.vraw inline [0] :: FUN @sLiftedRep @cIntRep tInt tInt#
+    = λ(x : tInt).
+      let! cI# (y : tInt#) = vstep x;
+      y
+
+  pub val 1.vmaxSize inline :: tInt → tSize
+    = λ(x : tInt).
+      let! cI# (_unpack_leaf1 : tInt#) = x;
+      cBetween lit (0#cIntRep) :: tInt# _unpack_leaf1
+
+  pub val 1.vseed noinline :: tInt
+    = cI# lit (3#cIntRep) :: tInt#
+
+  pub val 1.vmake :: tInt → tStream
+    = λ(unused x : tInt).
+      let! cI# (y : tInt#) = vstep vseed;
+      cStream (cBetween lit (0#cIntRep) :: tInt# y)
+status: pass
+reason: A strict let chain moves out of the argument of a strict field.

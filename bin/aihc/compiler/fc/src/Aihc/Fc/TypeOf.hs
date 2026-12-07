@@ -88,7 +88,18 @@ data TypeEnv = TypeEnv
     teDataCons :: Map Name [Name],
     -- | The term binders in scope that hold a value in weak-head normal
     -- form. Only the lint fills this set.
-    teEvaluated :: Set.Set Name
+    teEvaluated :: Set.Set Name,
+    -- | The local binders that are known constructor applications: the
+    -- constructor, and each value argument. A let of an application and
+    -- a constructor alternative of a case on a variable give an entry.
+    -- An argument is a variable, or it is another expression, with
+    -- whether that expression is a value in weak-head normal form. A
+    -- later case on such a binder gives each field binder the value of
+    -- its argument. Only the lint fills this map.
+    teKnownFields :: Map Name (Name, [Either Bool Name]),
+    -- | The variable scrutinee and the case binder of the case whose
+    -- alternatives the lint checks. Only the lint fills this field.
+    teScrutineeNames :: [Name]
   }
   deriving (Eq, Show)
 
@@ -128,7 +139,9 @@ emptyTypeEnv primPackage =
       teConStrictFields = Map.empty,
       teStrictParameters = Map.empty,
       teDataCons = Map.empty,
-      teEvaluated = Set.empty
+      teEvaluated = Set.empty,
+      teKnownFields = Map.empty,
+      teScrutineeNames = []
     }
 
 unionTypeEnv :: TypeEnv -> TypeEnv -> TypeEnv
@@ -145,7 +158,9 @@ unionTypeEnv left right =
       teConStrictFields = teConStrictFields left `Map.union` teConStrictFields right,
       teStrictParameters = teStrictParameters left `Map.union` teStrictParameters right,
       teDataCons = teDataCons left `Map.union` teDataCons right,
-      teEvaluated = teEvaluated left `Set.union` teEvaluated right
+      teEvaluated = teEvaluated left `Set.union` teEvaluated right,
+      teKnownFields = teKnownFields left `Map.union` teKnownFields right,
+      teScrutineeNames = []
     }
 
 typeEnvFromProgram :: PackageId -> Program -> TypeEnv

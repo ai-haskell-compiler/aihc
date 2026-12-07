@@ -489,9 +489,16 @@ strictFieldUses env names = go
               taken = case function of
                 ExVar con
                   | Just strict <- Map.lookup con (teConStrictFields env) ->
-                      Set.fromList [name | (position, ExVar name) <- zip [0 ..] values, position `elem` strict, Set.member name names]
+                      Set.fromList [name | (position, value) <- zip [0 ..] values, position `elem` strict, ExVar name <- [uncast value], Set.member name names]
                 _ -> Set.empty
            in taken <> go function <> foldMap go values
+
+    -- A cast of a variable is the same value, so it needs the evaluation
+    -- too.
+    uncast expr =
+      case expr of
+        ExCast inner _ -> uncast inner
+        _ -> expr
 
 -- | The number of fields of a binder of a one-constructor type, or one.
 productWidth :: TypeEnv -> Binder -> Int
