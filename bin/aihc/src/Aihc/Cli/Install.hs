@@ -2960,8 +2960,28 @@ buildEnvironmentIdentity target = do
   compilerHash <- executableIdentity compiler
   archiverHash <- executableIdentity archiver
   compilerIdentity <- compilerBuildIdentity
+  sdkSettings <- sdkEnvironment
   let headerHash = compilerHeaderIdentity target
-  pure (stableHash (map BS8.pack [compilerIdentity, compilerHash, archiverHash, headerHash, show arguments]))
+  pure (stableHash (map BS8.pack ([compilerIdentity, compilerHash, archiverHash, headerHash, show arguments] <> sdkSettings)))
+
+-- | The environment variables that select the SDK of the C compiler and
+-- the linker, with their values, when they are set.
+--
+-- On macOS, Clang and the linker take the SDK from @SDKROOT@, or from the
+-- developer directory in @DEVELOPER_DIR@. The compiler path and the
+-- arguments stay the same. But the headers and the libraries change, and
+-- thus the results of a configure script change. For example, the SDK of
+-- macOS 27 has @pipe2@, and the SDK 14.4 of the Nix development shell does
+-- not. Without these values in the identity, a store package that was
+-- configured outside the shell was used inside the shell, and its link
+-- failed.
+--
+-- A variable that is not set adds nothing. Thus the keys of a build without
+-- these variables, such as a Linux build, do not change.
+sdkEnvironment :: IO [String]
+sdkEnvironment = do
+  values <- mapM (\name -> fmap (name,) <$> lookupEnv name) ["SDKROOT", "DEVELOPER_DIR"]
+  pure [name <> "=" <> value | Just (name, value) <- values, not (null value)]
 
 -- | The part of the configuration that changes what a package is: the
 -- compiler, the target, the optimization level, whether the package stops
