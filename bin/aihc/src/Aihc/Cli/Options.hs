@@ -93,6 +93,8 @@ data BuildOptions = BuildOptions
     -- the module it belongs to. Only the modules of the executable keep
     -- them: an installed dependency is built as @install@ builds it.
     buildKeepCore :: !Bool,
+    -- | Write the optimization remarks of each unit beside its artifacts.
+    buildRemarks :: !Bool,
     buildKeepGrin :: !Bool,
     buildKeepLir :: !Bool,
     buildKeepNative :: !Bool,
@@ -147,6 +149,8 @@ data TestOptions = TestOptions
     testBuildRoot :: !(Maybe FilePath),
     testWorkspace :: !(Maybe FilePath),
     testKeepCore :: !Bool,
+    -- | Write the optimization remarks of each unit beside its artifacts.
+    testRemarks :: !Bool,
     testKeepGrin :: !Bool,
     testKeepLir :: !Bool,
     testKeepNative :: !Bool,
@@ -254,6 +258,8 @@ data InstallOptions = InstallOptions
     installBuildRoot :: !(Maybe FilePath),
     installImmutable :: !Bool,
     installKeepCore :: !Bool,
+    -- | Write the optimization remarks of each unit beside its artifacts.
+    installRemarks :: !Bool,
     installKeepGrin :: !Bool,
     installKeepNative :: !Bool,
     installLint :: !Bool,
@@ -368,6 +374,7 @@ testOptionsParser =
     <*> buildRootOption "Write the module artifacts under DIR instead of .aihc-target"
     <*> workspaceOption
     <*> keepCoreOption
+    <*> remarksOption
     <*> keepGrinOption
     <*> keepLirOption
     <*> keepNativeOption
@@ -430,6 +437,7 @@ buildOptionsParser defaultLevel =
     <*> buildRootOption "Write the module artifacts under DIR instead of .aihc-target"
     <*> workspaceOption
     <*> keepCoreOption
+    <*> remarksOption
     <*> keepGrinOption
     <*> keepLirOption
     <*> keepNativeOption
@@ -695,6 +703,14 @@ keepCoreOption =
         <> OA.help "Retain Core (System FC) files"
     )
 
+-- | See "Aihc.Fc.Remark".
+remarksOption :: OA.Parser Bool
+remarksOption =
+  OA.switch
+    ( OA.long "remarks"
+        <> OA.help "Write the optimization remarks of each unit to a remarks.jsonl file beside its artifacts. A remark records a decision of an optimization pass and its reason. Read the files with 'aihc-dev remarks'"
+    )
+
 keepGrinOption :: OA.Parser Bool
 keepGrinOption =
   OA.switch
@@ -812,6 +828,7 @@ installOptionsParser =
           <> OA.help "Install a local package into the store, as if it were a Hackage release"
       )
     <*> keepCoreOption
+    <*> remarksOption
     <*> keepGrinOption
     <*> keepNativeOption
     <*> lintOption

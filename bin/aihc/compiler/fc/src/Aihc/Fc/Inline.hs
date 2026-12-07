@@ -43,6 +43,7 @@ import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks, addRemark, noRemarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Size (programSize)
@@ -64,6 +65,7 @@ import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
 
 -- | How the inliner decides at a use site. Every knob is a local limit:
 -- on the callee, on the site, or on the value the site sits in.
@@ -176,7 +178,10 @@ data InlineConfig = InlineConfig
     -- | The largest number of walks over the program.
     inlineRounds :: !Int,
     -- | The phase the pass runs in, which decides the rules that fire.
-    inlinePhase :: !Int
+    inlinePhase :: !Int,
+    -- | Whether the pass records a remark for each site that it decides.
+    -- The remarks do not change the program that the pass makes.
+    inlineRemarks :: !Bool
   }
   deriving (Eq, Show)
 
@@ -186,7 +191,9 @@ data InlineReport = InlineReport
     reportSizeAfter :: !Int,
     reportInlinedSites :: !Int,
     reportDroppedValues :: !Int,
-    reportRulesFired :: !Int
+    reportRulesFired :: !Int,
+    -- | The remarks of the pass, when the configuration asks for them.
+    reportInlineRemarks :: Remarks
   }
   deriving (Eq, Show)
 
@@ -227,7 +234,8 @@ inlineProgramWith primPackage config unfoldings program =
             reportSizeAfter = programSize primPackage result,
             reportInlinedSites = inSites final,
             reportDroppedValues = length lifted - length decls,
-            reportRulesFired = inRulesFired final
+            reportRulesFired = inRulesFired final,
+            reportInlineRemarks = if inlineRemarks config then inlineRemarkSet config final else noRemarks
           }
    in (result, Map.restrictKeys (inUnfoldings final) (Map.keysSet (inBodies final)), report)
   where
@@ -483,6 +491,14 @@ data Inliner = Inliner
     -- | The number of cases that a top-level known value reduced. See
     -- 'runRounds'.
     inKnownUsed :: !Int,
+    -- | The sites that the pass took in each value, with their number.
+    -- The map stays empty without 'inlineRemarks'.
+    inApplied :: !(Map Name (Map (Name, InlineReason) Int)),
+    -- | The sites that the last walk of each value did not take. A later
+    -- walk of the value decides its sites again, so its remarks replace
+    -- these. A walk that the pass skips keeps them, because the body and
+    -- its candidates are the same.
+    inMissed :: !(Map Name (Map (Name, InlineReason) Int)),
     -- | The stable unfolding of each @INLINE@ value that has one. A site
     -- of the value gets a copy of the unfolding. See 'inlineProgramWith'.
     inUnfoldings :: !(Map Name Expr),
@@ -535,6 +551,8 @@ initialInliner config env decls givenUnfoldings supply =
       inAliases = Map.map fst aliases,
       inRulesFired = 0,
       inKnownUsed = 0,
+      inApplied = Map.empty,
+      inMissed = Map.empty,
       inUnfoldings = unfoldings,
       inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
       inUnfoldingRefs = unfoldingRefs,
@@ -949,11 +967,15 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 spLocalCandidates = Map.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
-                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st}
+                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
                               }
                           (body', simplState) =
                             runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
                           changed = body' /= body
+                          (applied, missed) = Map.partitionWithKey (\(_, reason) _ -> isInlined reason) (Map.fromListWith (+) [(site, 1 :: Int) | site <- ssRemarks simplState])
+                          isInlined reason = case reason of
+                            Inlined {} -> True
+                            _ -> False
                           visits
                             | inlineRounds config <= 1 = inVisits st
                             | changed = Map.delete name (inVisits st)
@@ -973,7 +995,9 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 inSites = inSites st + ssInlined simplState,
                                 inRulesFired = inRulesFired st + ssRulesFired simplState,
                                 inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
-                                inChanged = inChanged st || changed
+                                inChanged = inChanged st || changed,
+                                inApplied = if inlineRemarks config then Map.insertWith (Map.unionWith (+)) name applied (inApplied st) else inApplied st,
+                                inMissed = if inlineRemarks config then Map.insert name missed (inMissed st) else inMissed st
                               }
                             (Set.toList (MonoidMap.nonNullKeys oldUses))
   where
@@ -1215,3 +1239,93 @@ knownValues = withoutKnownLoops . inKnown
 -- | The largest value that diverges and that the inliner still copies.
 divergingCopyLimit :: Int
 divergingCopyLimit = 40
+
+-- | The remarks of a pass, from its last state.
+--
+-- A remark of a site comes from the walk that decided the site. A call
+-- whose callee was not a candidate has no such walk. For each such call
+-- that the program still has, this function gives the first test that
+-- the callee fails, as the program is at the end of the pass.
+inlineRemarkSet :: InlineConfig -> Inliner -> Remarks
+inlineRemarkSet config st =
+  List.foldl'
+    (\remarks (subject, target, reason, count) -> addRemark subject target (ReasonInline reason) count remarks)
+    noRemarks
+    (sites (inApplied st) <> sites (inMissed st) <> opaque)
+  where
+    live = inBodies st
+    sites decisions =
+      [ (subject, target, reason, count)
+      | (subject, bySite) <- Map.toList (Map.restrictKeys decisions (Map.keysSet live)),
+        ((target, reason), count) <- Map.toList bySite
+      ]
+    opaque =
+      [ (subject, callee, reason, count)
+      | (subject, body) <- Map.toList live,
+        let decided = Set.fromList [target | (target, _) <- maybe [] Map.keys (Map.lookup subject (inMissed st))],
+        (callee, Sum count) <- MonoidMap.toList (countTopApplications body),
+        callee /= subject,
+        callee `Set.notMember` decided,
+        Just reason <- [whyOpaque callee]
+      ]
+    policy = inlinePolicy config
+    phase = inlinePhase config
+    recursive = Set.fromList [name | CyclicSCC names <- stronglyConnComp [(name, name, Set.toList (MonoidMap.get name (inRefs st))) | name <- Map.keys live], name <- names]
+    blocked = loopBreakers config st recursive
+    diverging = divergingValues (inEnv st) (Map.toList live)
+    whyOpaque callee =
+      case Map.lookup callee live of
+        Nothing -> Just NoBody
+        Just body
+          | callee `Set.member` inDictionaryFunctions st -> Just DictionaryFunction
+          | not (inliningAllowed phase spec) -> Just (PragmaForbids (pragmaText spec) phase)
+          | not (isInlinable body) -> Just NotAFunction
+          | callee `Set.member` blocked -> Just LoopBreaker
+          | callee `Map.member` diverging, size > divergingCopyLimit -> Just (DivergesAboveLimit size divergingCopyLimit)
+          | not (inliningRequested phase spec), size > policyCalleeLimit policy -> Just (CalleeAboveLimit size (policyCalleeLimit policy))
+          -- The callee was a candidate, and no walk decided this call.
+          | otherwise -> Nothing
+          where
+            spec = Map.findWithDefault InlineDefault callee (inSpecs st)
+            size = guidanceSize (inGuidance st Map.! callee)
+
+-- | The pragma of a value as the source has it.
+pragmaText :: InlineSpec -> Text
+pragmaText spec =
+  case spec of
+    InlineDefault -> "none"
+    InlineAlways activation -> "INLINE" <> activationText activation
+    InlineWhenUseful activation -> "INLINABLE" <> activationText activation
+    InlineNever NeverActive -> "NOINLINE"
+    InlineNever activation -> "NOINLINE" <> activationText activation
+  where
+    activationText activation =
+      case activation of
+        AlwaysActive -> ""
+        ActiveAfter n -> " [" <> T.pack (show n) <> "]"
+        ActiveBefore n -> " [~" <> T.pack (show n) <> "]"
+        NeverActive -> " [~]"
+
+-- | How often each top-level value that is not a constructor occurs in
+-- the head of an application with a value argument.
+countTopApplications :: Expr -> MonoidMap Name (Sum Int)
+countTopApplications expr0 = go mempty expr0
+  where
+    go :: MonoidMap Name (Sum Int) -> Expr -> MonoidMap Name (Sum Int)
+    go counts expr = spine counts (0 :: Int) expr
+    spine counts !values expr =
+      case expr of
+        ExApp function argument -> spine (go counts argument) (values + 1) function
+        ExTyApp function _ -> spine counts values function
+        ExCast body _ -> spine counts values body
+        ExVar name
+          | values > 0, OriginTop {} <- nameOrigin name, not (isConstructorName name) -> MonoidMap.adjust (+ 1) name counts
+          | otherwise -> counts
+        ExAbsurd scrutinee _ -> go counts scrutinee
+        ExLam _ body -> go counts body
+        ExTyLam _ body -> go counts body
+        ExLet bind body -> go (go counts (bindRhs bind)) body
+        ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
+        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
+        ExForeignCall _ _ args -> List.foldl' go counts args
+        _ -> counts
