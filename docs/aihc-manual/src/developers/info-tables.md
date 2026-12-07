@@ -25,15 +25,18 @@ Each info table contains these fields:
 | `field_count` | Gives the number of payload fields in the object. One byte: an object has at most 255 fields. |
 | `remaining_arity` | Gives the number of arguments that the object still requires. One byte: a function takes at most 255 arguments. |
 | `frame_kind` | Identifies a continuation frame for stack unwind operations. |
-| `object_kind` | Identifies a node, closure, thunk, partial constructor, or special run-time object. |
 | `needs_eval` | Is `1` for a thunk, `2` for an indirection, and `0` for a value. A thunk under evaluation keeps the value `1`. |
-| `constructor_index` | Gives the index of a constructor in its data declaration, from zero. It is `0` for other objects. Two bytes: a data type has at most 65536 constructors. |
+| `object_kind` | Identifies a node, closure, thunk, partial constructor, or special run-time object. |
+| `constructor_index` | Gives the index of a constructor in its data declaration, from zero. It is `0` for other values and `65535` for an object that is not a value. Two bytes: a data type has at most 65536 constructors. |
 | `next` | Points to the table for the next application stage. Only the table of a partial constructor, or of a closure that requires two or more argument groups, has this field. |
 
 The garbage collector uses `field_count` and `field_is_pointer` to find managed pointers.
 It reads only the first `field_count` bytes of the map.
 The application code uses `remaining_arity` and `next` to apply one source argument.
 The inline evaluation check uses only `needs_eval` to find a value or an indirection.
+It reads this byte through the header word without a mask.
+Only a thunk header has tag bits, and then the load reads `object_kind` or `constructor_index`.
+These bytes are not zero in a thunk table, thus the check goes to its slow branch.
 The run-time evaluation code uses `object_kind` and `backend_entry` to enter an object.
 Exception code uses `frame_kind` to identify continuation frames.
 A case with four constructor alternatives or more uses `constructor_index` to select an alternative.

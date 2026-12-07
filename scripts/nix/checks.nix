@@ -114,8 +114,6 @@
     # check phase this replaces, and the native-backend suites link their
     # programs through it (clang runs dsymutil for a -g link on Darwin).
       pkgs.runCommandCC name {
-        # GHC was on that path as well.
-        nativeBuildInputs = [hsPkgs.ghc];
         # The binaries bake in the path of the data output of the package.
         packageOutputs = map (output: drv.${output}) drv.outputs;
       } ''

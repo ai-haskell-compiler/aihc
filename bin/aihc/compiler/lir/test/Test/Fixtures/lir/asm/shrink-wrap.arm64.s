@@ -2,7 +2,9 @@
 	.p2align 2
 _reserve:
 	ldr x8, [x19]
-	cbnz x8, .Llir_0_2
+	cbz x8, .Llir_0_1
+.Llir_0_2:
+	b _next
 .Llir_0_1:
 	stp x29, x30, [sp, #-32]!
 	add x21, sp, #16
@@ -12,5 +14,4 @@ _reserve:
 	bl _collect
 	ldr x20, [x21]
 	ldp x29, x30, [sp], #32
-.Llir_0_2:
-	b _next
+	b .Llir_0_2

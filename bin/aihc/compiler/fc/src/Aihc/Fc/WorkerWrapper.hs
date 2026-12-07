@@ -90,6 +90,10 @@
 -- the pragma of the function, so the inliner decides each copy of the
 -- worker as it decided each copy of the function. The late run leaves
 -- the other top-level functions as they are.
+--
+-- An @INLINE@ value with a stable unfolding does not split in any run,
+-- as in GHC. A site of the value gets a copy of the unfolding, so the
+-- inliner does not need a wrapper to copy. See 'Aihc.Fc.Pass.Unfoldings'.
 module Aihc.Fc.WorkerWrapper
   ( SplitScope (..),
     WorkerWrapperReport (..),
@@ -157,13 +161,15 @@ data SplitScope
 
 -- | Split every function in the scope that has a parameter with a
 -- 'StrictProduct' demand, or a constructed product result, into a worker
--- and a wrapper.
-workerWrapperProgram :: PackageId -> Home -> SplitScope -> Program -> (Program, WorkerWrapperReport)
-workerWrapperProgram primPackage home scope program =
+-- and a wrapper. The given values stay whole: a value with a stable
+-- unfolding keeps its body, as in GHC, because a site of the value gets a
+-- copy of the unfolding and not of a wrapper.
+workerWrapperProgram :: PackageId -> Home -> SplitScope -> Set Name -> Program -> (Program, WorkerWrapperReport)
+workerWrapperProgram primPackage home scope whole program =
   let types = withUnboxedTuples (typeEnvFromProgram primPackage program)
       decls = programDecls program
       signatures = topLevelSignatures types decls
-      excluded = ruleNames decls
+      excluded = ruleNames decls <> whole
       groups = recursiveGroups decls
       taken = Set.fromList [valName declaration | DeclVal declaration <- decls]
       called = calledValues decls

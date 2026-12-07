@@ -1,0 +1,50 @@
+; The value %v is live in the entry block and in the narrow block, and it
+; is dead in the wide block between them. Its interval spans the wide
+; block, where more values are live than there are registers, so the scan
+; puts it in a frame slot. The live ranges of %v do not meet a value of the
+; wide block, so %v takes a register that the wide block uses, and the
+; narrow path does no store and no load of %v.
+func @pick(%p: ptr, %tag: i64) -> i64 cc c {
+entry:
+  %v = mul i64 %tag, 3
+  %zero = eq i64 %tag, 0
+  br %zero, wide, narrow
+
+wide:
+  %x0 = load i64 [%p + 0] align 8
+  %x1 = load i64 [%p + 8] align 8
+  %x2 = load i64 [%p + 16] align 8
+  %x3 = load i64 [%p + 24] align 8
+  %x4 = load i64 [%p + 32] align 8
+  %x5 = load i64 [%p + 40] align 8
+  %x6 = load i64 [%p + 48] align 8
+  %x7 = load i64 [%p + 56] align 8
+  %x8 = load i64 [%p + 64] align 8
+  %x9 = load i64 [%p + 72] align 8
+  %x10 = load i64 [%p + 80] align 8
+  %x11 = load i64 [%p + 88] align 8
+  %x12 = load i64 [%p + 96] align 8
+  %x13 = load i64 [%p + 104] align 8
+  %x14 = load i64 [%p + 112] align 8
+  %x15 = load i64 [%p + 120] align 8
+  %s14 = add i64 %x14, %x15
+  %s13 = add i64 %x13, %s14
+  %s12 = add i64 %x12, %s13
+  %s11 = add i64 %x11, %s12
+  %s10 = add i64 %x10, %s11
+  %s9 = add i64 %x9, %s10
+  %s8 = add i64 %x8, %s9
+  %s7 = add i64 %x7, %s8
+  %s6 = add i64 %x6, %s7
+  %s5 = add i64 %x5, %s6
+  %s4 = add i64 %x4, %s5
+  %s3 = add i64 %x3, %s4
+  %s2 = add i64 %x2, %s3
+  %s1 = add i64 %x1, %s2
+  %s0 = add i64 %x0, %s1
+  return %s0
+
+narrow:
+  %r = add i64 %v, %tag
+  return %r
+}

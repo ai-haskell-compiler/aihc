@@ -305,14 +305,14 @@ runCommand (FcPasses primPackage paths level shown remarksPath remarksFor) = do
         let (next, report) = Fc.runPass env pass current
             records = filter wanted (map (Fc.remarkRecord "program" (Fc.reportPass report) (Fc.reportPhase report) index) (Fc.reportRemarks report))
         TIO.hPutStrLn stderr (Fc.reportPass report <> ": size " <> T.pack (show (Fc.reportBefore report)) <> " -> " <> T.pack (show (Fc.reportAfter report)))
-        check ("after " <> Fc.reportPass report) next
+        check ("after " <> Fc.reportPass report) (Fc.passProgram next)
         mapM_ (\path -> TIO.appendFile path (T.unlines (map Fc.encodeRecord records))) remarksPath
         pure next
   check "before the passes" program
   mapM_
     (\path -> TIO.writeFile path (Fc.renderRemarkFile (T.pack (renderOptimizationLevel level)) "program" []))
     remarksPath
-  foldM_ step program (zip [0 :: Int ..] passes)
+  foldM_ step (Fc.startPasses program) (zip [0 :: Int ..] passes)
 runCommand (RemarksQuery options) = do
   loaded <- Remarks.readRemarks (remarksInput options) >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
   when (null loaded) $

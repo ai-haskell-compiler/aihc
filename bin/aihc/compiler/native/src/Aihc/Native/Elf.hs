@@ -3,6 +3,7 @@
 -- | Write AMD64 ELF relocatable objects.
 module Aihc.Native.Elf
   ( writeAmd64Elf,
+    writeAmd64ElfWith,
   )
 where
 
@@ -19,14 +20,21 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (mapAccumL)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text.Encoding qualified as Text
 import Data.Word (Word32, Word64)
 
+-- | Write an object without the debug symbols.
 writeAmd64Elf :: Image -> Either ObjectError BL.ByteString
-writeAmd64Elf image = writeImage (imageMetadata image) (map imageSectionBytes (imageSections image))
+writeAmd64Elf = writeAmd64ElfWith False
+
+-- | Write an object. With the flag, the object also holds a named local
+-- function symbol for each private function. See 'writeImage'.
+writeAmd64ElfWith :: Bool -> Image -> Either ObjectError BL.ByteString
+writeAmd64ElfWith debugSymbols image = writeImage debugSymbols (imageMetadata image) (map imageSectionBytes (imageSections image))
 
 -- | Each atom of the image, a defined symbol up to the next symbol of its
 -- section, becomes one ELF section. A linker keeps or discards an object
@@ -43,8 +51,13 @@ writeAmd64Elf image = writeImage (imageMetadata image) (map imageSectionBytes (i
 -- to the address of the table entry, not to the symbol. When neighbouring
 -- atoms share one piece, such a relocation to a symbol inside the piece
 -- names a nameless local symbol at that point instead.
-writeImage :: Image -> [BL.ByteString] -> Either ObjectError BL.ByteString
-writeImage image payloads = do
+--
+-- With the debug flag, the symbol table also holds a named local function
+-- symbol, with its size, for each private function. A profiler such as
+-- @perf@ then gives the names of these functions. No relocation names these
+-- symbols. Without the flag, the objects and the executables are smaller.
+writeImage :: Bool -> Image -> [BL.ByteString] -> Either ObjectError BL.ByteString
+writeImage debugSymbols image payloads = do
   mapM_ validateRelocations (imageSections image)
   let symbols = listArray (0, length (imageSymbols image) - 1) (imageSymbols image) :: Array Int Symbol
       pieces = splitSections image payloads
@@ -74,9 +87,12 @@ writeImage image payloads = do
       sectionSymbols = Set.toAscList (Set.fromList [index | PieceTarget index _ <- relocationTargets])
       pointSymbols = Set.toAscList (Set.fromList [(index, distance) | PointTarget index distance <- relocationTargets])
       namedSymbols = [(index, symbol) | (index, symbol) <- zip [0 ..] (imageSymbols image), symbolGlobal symbol]
+      debugFunctions
+        | debugSymbols = privateFunctions image
+        | otherwise = []
       -- Index zero is the null symbol, so the table starts at one. ELF puts
       -- the local symbols before the global ones.
-      localSymbolCount = 1 + length sectionSymbols + length pointSymbols
+      localSymbolCount = 1 + length sectionSymbols + length pointSymbols + length debugFunctions
       sectionSymbolIndexes = Map.fromList (zip sectionSymbols [1 :: Word32 ..])
       pointSymbolIndexes = Map.fromList (zip pointSymbols [fromIntegral (1 + length sectionSymbols) :: Word32 ..])
       namedIndexes = IntMap.fromList (zip (map fst namedSymbols) [fromIntegral localSymbolCount ..])
@@ -85,7 +101,7 @@ writeImage image payloads = do
           PieceTarget index distance -> (sectionSymbolIndexes Map.! index, relocationAddend relocation + distance)
           PointTarget index distance -> (pointSymbolIndexes Map.! (index, distance), relocationAddend relocation)
           NamedTarget index -> (namedIndexes IntMap.! index, relocationAddend relocation)
-      symbolStrings = buildStringTable (map (symbolName . snd) namedSymbols)
+      symbolStrings = buildStringTable (map (symbolName . fst) debugFunctions <> map (symbolName . snd) namedSymbols)
       relocationSections =
         [ RelocationDescription
             { relocationName = ".rela" <> pieceName piece,
@@ -124,6 +140,7 @@ writeImage image payloads = do
     putNullSymbol
     mapM_ putSectionSymbol sectionSymbols
     mapM_ putPointSymbol pointSymbols
+    mapM_ (putFunctionSymbol pieceOf (fst symbolStrings)) debugFunctions
     mapM_ (putNamedSymbol pieceOf (fst symbolStrings) . snd) namedSymbols
     putByteString (snd symbolStrings)
     putByteString (snd sectionStrings)
@@ -134,6 +151,20 @@ writeImage image payloads = do
     putTableSectionHeader (fst sectionStrings Map.! ".symtab") 2 symbolOffset' symbolSize stringTableIndex (fromIntegral localSymbolCount) 8 24
     putTableSectionHeader (fst sectionStrings Map.! ".strtab") 3 stringOffset (fromIntegral (BS.length (snd symbolStrings))) 0 0 1 0
     putTableSectionHeader (fst sectionStrings Map.! ".shstrtab") 3 sectionStringOffset (fromIntegral (BS.length (snd sectionStrings))) 0 0 1 0
+
+-- | Each private function of the text section, with its size: the distance
+-- to the next defined symbol of the section, or to the end of the section.
+privateFunctions :: Image -> [(Symbol, Word64)]
+privateFunctions image =
+  [ (symbol, end - symbolOffset symbol)
+  | symbol <- imageSymbols image,
+    not (symbolGlobal symbol),
+    symbolSection symbol == Just TextSection,
+    let end = fromMaybe sectionEnd (Set.lookupGT (symbolOffset symbol) starts)
+  ]
+  where
+    starts = Set.fromList [symbolOffset symbol | symbol <- imageSymbols image, symbolSection symbol == Just TextSection]
+    sectionEnd = sum [imageSectionSize section | section <- imageSections image, imageSectionRole section == TextSection]
 
 -- | What a relocation names in the symbol table.
 data RelocationTarget
@@ -357,6 +388,18 @@ putPointSymbol (index, distance) = do
   putWord16le (fromIntegral index)
   putWord64le distance
   putWord64le 0
+
+-- | A named local function symbol at its offset in its piece.
+putFunctionSymbol :: (SectionRole -> Word64 -> (Word32, Word64)) -> Map Text Word32 -> (Symbol, Word64) -> Put
+putFunctionSymbol pieceOf stringIndexes (symbol, size) = do
+  let (index, offset) = pieceOf TextSection (symbolOffset symbol)
+  putWord32le (stringIndexes Map.! symbolName symbol)
+  -- STB_LOCAL and STT_FUNC.
+  putWord8 2
+  putWord8 0
+  putWord16le (fromIntegral index)
+  putWord64le offset
+  putWord64le size
 
 -- | A global symbol: defined in a piece, at its offset in the piece, or
 -- undefined.

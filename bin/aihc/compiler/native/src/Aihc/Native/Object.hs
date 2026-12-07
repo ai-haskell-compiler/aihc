@@ -32,6 +32,7 @@ module Aihc.Native.Object
     emitAlign,
     sealFunction,
     layoutObject,
+    layoutObjectWith,
     FixupKind (..),
     Image (..),
     ImageSection (..),
@@ -1019,7 +1020,12 @@ fitsSigned bits value = value >= negate (1 `shiftL` (bits - 1)) && value < (1 `s
 -- writer writes no such names. An exported or undefined name keeps its
 -- text, because that is what another object matches against.
 layoutObject :: Object s -> ST s (Either ObjectError Image)
-layoutObject object = do
+layoutObject = layoutObjectWith False
+
+-- | 'layoutObject'. With the flag, each private name keeps its text, so that
+-- a profiler such as @perf@ can name the private functions.
+layoutObjectWith :: Bool -> Object s -> ST s (Either ObjectError Image)
+layoutObjectWith keepNames object = do
   order <- reverse <$> readMutVar (objectOrder object)
   sections <- readMutVar (objectSections object)
   symbolCount <- readPrimArray (objectSymbolCount object) 0
@@ -1036,11 +1042,14 @@ layoutObject object = do
       let defined row = symbolRowSection row /= undefinedSection
       needed <- filterM (\((_, identifier), row) -> if symbolRowGlobal row || defined row then pure True else MU.unsafeRead relocated identifier) candidates
       let privateLabels =
-            IntMap.fromList
-              ( zip
-                  [identifier | ((_, identifier), row) <- needed, not (symbolRowGlobal row), defined row]
-                  ["l" <> T.pack (show index) | index <- [0 :: Int ..]]
-              )
+            if keepNames
+              then IntMap.empty
+              else
+                IntMap.fromList
+                  ( zip
+                      [identifier | ((_, identifier), row) <- needed, not (symbolRowGlobal row), defined row]
+                      ["l" <> T.pack (show index) | index <- [0 :: Int ..]]
+                  )
           emitted (name, identifier) = IntMap.findWithDefault name identifier privateLabels
           ordered = sortOn fst [(emitted named, (named, row)) | (named, row) <- needed]
           symbols =

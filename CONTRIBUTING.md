@@ -38,13 +38,16 @@ Obey these rules:
 
 ## Development environment
 
-The project uses `nix`, `cabal`, `gh`, and `just`.
+The project uses `nix`, `gh`, and `just`.
 Enter the development environment with `nix develop`.
-The environment gives you GHC, Cabal, and the other tools.
+The environment gives you the released `aihc` and the other tools.
+It does not have GHC or Cabal.
+The released `aihc` builds and tests the project.
 
 | Command | Effect |
 | --- | --- |
-| `cabal build exe:aihc` | Build the compiler. |
+| `aihc build aihc --locked -O1` | Build the compiler. |
+| `just aihc-dev ARGS` | Build `aihc-dev` and run it with `ARGS`. |
 | `just fmt` | Format all Nix, Cabal, and C files. |
 | `just test` | Run all tests and hide successful results. |
 | `just check` | Run the format check and the full test suite. |
@@ -52,7 +55,7 @@ The environment gives you GHC, Cabal, and the other tools.
 | `just hedgehog` | Run 10,000 Hedgehog tests in a continuous cycle until a test fails. |
 | `nix flake check` | Run the slow check in an isolated sandbox. |
 
-Do not run two `cabal test` commands at the same time.
+Do not run two `aihc test` commands at the same time.
 
 ## Make a change
 

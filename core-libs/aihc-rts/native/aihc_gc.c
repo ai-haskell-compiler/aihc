@@ -899,6 +899,16 @@ static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
       live += (uint32_t)__builtin_popcountll(segment->bitmap[index]);
     }
   }
+  /* The occupied slots before the sweep, for the statistics. The caller
+     holds the gen2 lock. */
+  uint32_t occupied = 0;
+  for (size_t index = 0; index < AIHC_SEGMENT_BITMAP_WORDS; ++index) {
+    occupied += (uint32_t)__builtin_popcountll(segment->occupied[index]);
+  }
+  if (occupied > live) {
+    capability->machine->gc_swept_free_bytes +=
+        (uint64_t)(occupied - live) * aihc_segment_slot_bytes(segment);
+  }
   if (live == 0) {
     aihc_regions_release(segment);
     return;
@@ -918,6 +928,7 @@ static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
    slice, so the sweep is paced by collections and no pause depends on the
    size of gen2. */
 static void aihc_sweep_slice(AihcCapability *capability) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
   unsigned budget = AIHC_SWEEP_SLICE;
   unsigned idle = 0;
   aihc_gen2_lock_acquire();
@@ -935,6 +946,7 @@ static void aihc_sweep_slice(AihcCapability *capability) {
     --budget;
   }
   aihc_gen2_lock_release();
+  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
 }
 
 /* The segment the allocator fills next for a size class. */
@@ -2218,6 +2230,7 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
                         : aihc_gen2_allocate(context->capability, bytes,
                                              &context->gen2_slot_bytes));
   context->copied_bytes += bytes;
+  context->capability->gc_copied_bytes[generation == 1 ? 1 : 2] += bytes;
   /* Most objects have a few words, and a call of memcpy costs more than
      the copy. */
   if (words <= 8) {
@@ -4213,6 +4226,8 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   aihc_clear_srt_stamps();
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2.bytes = capability->machine->gen2_marked_bytes;
+  capability->machine->gc_marked_bytes +=
+      capability->machine->gen2_marked_bytes;
   /* The factor is at most AIHC_GEN2_FACTOR_MAX, so the product fits when
      the bytes leave the top bits clear. A check against a quotient would
      become a wide multiply that the wasm32 link does not provide. The
@@ -4235,7 +4250,7 @@ static void aihc_cycle_finish(AihcCapability *capability) {
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
    nothing is left: the mark stack, the static reference tables, and the
    deferred frames of every stack. */
-static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
+static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
   uint64_t done = 0;
   while (done < budget) {
     if (aihc_srt_worklist.count != 0) {
@@ -4286,6 +4301,13 @@ static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
     aihc_cycle_finish(capability);
     return;
   }
+}
+
+/* Do a mark slice, and add its time to the statistics of the capability. */
+static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  aihc_mark_slice_work(capability, budget);
+  capability->gc_mark_time_ns += aihc_host_monotonic_ns() - started_ns;
 }
 
 /* The budget of the slice at the end of a collection: the work the
@@ -4854,6 +4876,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   }
   uint64_t pause_ns = aihc_host_monotonic_ns() - started_ns;
   capability->machine->gc_time_ns += pause_ns;
+  capability->gc_kind_time_ns[collected < 2 ? collected : 2] += pause_ns;
   if (pause_ns > capability->machine->gc_max_pause_ns) {
     capability->machine->gc_max_pause_ns = pause_ns;
   }
@@ -5233,6 +5256,7 @@ static AihcValue *aihc_promote_object(AihcPromoteCopy *state,
                                            &state->gen2_slot_bytes);
     memcpy(copy, original, bytes);
   }
+  state->capability->gc_copied_bytes[2] += bytes;
   original->header = (AihcSlot)(uintptr_t)copy | AIHC_HEADER_FORWARD |
                      AIHC_HEADER_FORWARD_GEN2;
   aihc_value_worklist_push(state->originals, original);

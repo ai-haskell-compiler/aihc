@@ -1,0 +1,30 @@
+program: |
+  constructor Triple [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  $element (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (first :: BoxedRep Lifted)
+
+  $loop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (F$element (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+
+  pub $entry (triple :: BoxedRep Lifted) -> BoxedRep Lifted =
+    left :: BoxedRep Lifted, middle :: BoxedRep Lifted, right :: BoxedRep Lifted <-
+      fetch (CTriple) (triple :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (left :: BoxedRep Lifted) (middle :: BoxedRep Lifted)
+expected: |-
+  constructor Triple [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  $element (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (first :: BoxedRep Lifted)
+
+  $loop (bundle%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    first :: BoxedRep Lifted, second :: BoxedRep Lifted, right%4 :: BoxedRep Lifted <-
+      fetch (CTriple) (bundle%1 :: BoxedRep Lifted)
+    store (F$element (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+
+  pub $entry (triple :: BoxedRep Lifted) -> BoxedRep Lifted =
+    left :: BoxedRep Lifted, middle :: BoxedRep Lifted, right :: BoxedRep Lifted <-
+      fetch (CTriple) (triple :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (triple :: BoxedRep Lifted)
+status: pass
+reason: the thunk holds two of the three pointer fields of the triple. The pointer of the triple would also keep the third field alive, so the thunk keeps its fields. Only calls give the loop its parameters, so the loop takes the pointer

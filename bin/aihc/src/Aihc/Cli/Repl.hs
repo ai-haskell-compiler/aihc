@@ -762,6 +762,7 @@ buildImage reporter adjust options root = do
           buildProfileAllocations = False,
           buildTicky = False,
           buildProfile = False,
+          buildDebugSymbols = False,
           buildLto = False,
           buildOptimization = O0,
           buildNoLink = False,

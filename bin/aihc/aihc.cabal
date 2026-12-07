@@ -17,6 +17,7 @@ extra-source-files:
   compiler/fc/test/Test/Fixtures/fc-lint/pass/*.fc
   compiler/fc/test/Test/Fixtures/fc/*.fc
   compiler/fc/test/Test/Fixtures/golden/*.yaml
+  compiler/grin/test/Test/Fixtures/grin-bundle/*.yaml
   compiler/grin/test/Test/Fixtures/grin-gc/*.yaml
   compiler/grin/test/Test/Fixtures/grin-lint/*.yaml
   compiler/grin/test/Test/Fixtures/grin-simplify/*.yaml
@@ -258,6 +259,7 @@ library
     Aihc.Grin.Allocation
     Aihc.Grin.Anf
     Aihc.Grin.ArrayLoops
+    Aihc.Grin.Bundle
     Aihc.Grin.Cps
     Aihc.Grin.Dce
     Aihc.Grin.Gc

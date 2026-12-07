@@ -1,0 +1,42 @@
+program: |
+  constructor Pair [IntRep, IntRep]
+
+  primitive +# :: IntRep/2
+  primitive -# :: IntRep/2
+
+  $loop (first :: IntRep) (second :: IntRep) (count :: IntRep) -> IntRep =
+    case (count :: IntRep) as checked :: IntRep of
+      (0 :: IntRep) ->
+        primitive-call @IntRep +# (first :: IntRep) (second :: IntRep)
+      _ ->
+        next :: IntRep <-
+          primitive-call @IntRep -# (count :: IntRep) (1 :: IntRep)
+        call @IntRep $loop (first :: IntRep) (second :: IntRep) (next :: IntRep)
+
+  pub $entry (pair :: BoxedRep Lifted) -> IntRep =
+    (left :: IntRep), (right :: IntRep) <- fetch (CPair) (pair :: BoxedRep Lifted)
+    call @IntRep $loop (left :: IntRep) (right :: IntRep) (10 :: IntRep)
+expected: |-
+  constructor Pair [IntRep, IntRep]
+
+  primitive +# :: IntRep/2
+
+  primitive -# :: IntRep/2
+
+  $loop (bundle%1 :: BoxedRep Lifted) (count :: IntRep) -> IntRep =
+    first :: IntRep, second :: IntRep <-
+      fetch (CPair) (bundle%1 :: BoxedRep Lifted)
+    case (count :: IntRep) as checked :: IntRep of
+      (0 :: IntRep) ->
+        primitive-call @IntRep +# (first :: IntRep) (second :: IntRep)
+      _ ->
+        next :: IntRep <-
+          primitive-call @IntRep -# (count :: IntRep) (1 :: IntRep)
+        call @IntRep $loop (bundle%1 :: BoxedRep Lifted) (next :: IntRep)
+
+  pub $entry (pair :: BoxedRep Lifted) -> IntRep =
+    left :: IntRep, right :: IntRep <-
+      fetch (CPair) (pair :: BoxedRep Lifted)
+    call @IntRep $loop (pair :: BoxedRep Lifted) (10 :: IntRep)
+status: pass
+reason: the one outside call of a function gives the two fields of one fetched pair, and the function only passes them on at the same positions, so it takes the pointer of the pair and fetches the fields at its entry

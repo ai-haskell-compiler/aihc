@@ -1,0 +1,61 @@
+---
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (bit) where
+
+  import GHC.Prim (Int#, State#, (>#), (-#))
+  import GHC.Types (Bool (..))
+
+  bit :: Int# -> State# s -> (# State# s, Bool, Int# #)
+  bit i s = (# s, case i ># 0# of { 1# -> True; _ -> False }, i -# 1# #)
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    ># = 2.v># :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple3#] 3.tTuple3# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (r3 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2) (a3 : tTYPE r3). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c: tRuntimeRep r3 (c[] tRuntimeRep)))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool;
+    unboxed-tuple 3.cTuple3# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (r3 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2) (a3 : tTYPE r3). FUN @r1 @sLiftedRep a1 (FUN @r2 @sLiftedRep a2 (FUN @r3 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c: tRuntimeRep r3 (c[] tRuntimeRep))))) a3 (tTuple3# r1 r2 r3 a1 a2 a3)));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vbit :: ∀(s : sType). FUN @cIntRep @sLiftedRep tInt# (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep cIntRep (c[] tRuntimeRep))))) (tState# s) (tTuple3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep cIntRep (tState# s) tBool tInt#))
+    = Λ(s : sType). λ(x : tInt#) (y : tState# s).
+      let! _ as (speculated : tBool) =
+        case prim ># x lit (0#cIntRep) :: tInt# of {
+          1#cIntRep →
+            cTrue;
+          _ →
+            cFalse
+        };
+      cTuple3# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @cIntRep @(tState# s) @tBool @tInt# y speculated (prim -# x lit (1#cIntRep) :: tInt#)
+status: pass
+reason: The Bool field of the unboxed tuple is a cheap comparison that allocates nothing. It must run before the tuple, because the tuple is not a lazy value and its lazy field is a thunk.

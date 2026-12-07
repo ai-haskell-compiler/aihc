@@ -1,15 +1,14 @@
 	.text
 	.p2align 2
 _pick:
-	cbnz x23, .Llir_0_2
+	cbz x23, .Llir_0_1
+.Llir_0_2:
+	add x23, x0, x23
+	b _next
 .Llir_0_1:
 	stp x29, x30, [sp, #-16]!
 	bl _report
 	ldp x29, x30, [sp], #16
-	b .Llir_trap_0_0
-.Llir_0_2:
-	add x23, x0, x23
-	b _next
 .Llir_trap_0_0:
 	b .Llir_trap_0
 	.text

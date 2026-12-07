@@ -12,7 +12,7 @@ data @next align 8 = {
 }
 data @info align 8 = {
   ptr @next, ptr @bitmap, code @entry, ptr @bitmap,
-  i16 300, i8 254, i8 253, i8 252, i8 251, i16 0,
+  i16 300, i8 254, i8 253, i8 251, i8 252, i16 0,
   ptr @next
 }
 data @empty align 8 = {

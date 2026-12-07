@@ -876,7 +876,7 @@ staticReferenceSource =
         "static const uint8_t cell_is_pointer[] = {1};",
         "static const AihcInfo cell_info = {.identity = 1, .field_is_pointer = cell_is_pointer, .field_count = 1, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_NODE};",
         "static const AihcInfo leaf_info = {.identity = 2, .field_count = 0, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_NODE};",
-        "static const AihcInfo thunk_info = {.identity = 3, .field_count = 0, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_THUNK, .needs_eval = AIHC_NEEDS_EVAL_ENTER};",
+        "static const AihcInfo thunk_info = {.identity = 3, .field_count = 0, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_THUNK, .needs_eval = AIHC_NEEDS_EVAL_ENTER, .constructor_index = AIHC_INFO_NOT_VALUE_INDEX};",
         "typedef struct { AihcSlot header; AihcSlot target; } StaticThunk;",
         "static StaticThunk named_caf = {(AihcSlot)(uintptr_t)&thunk_info, 0};",
         "static StaticThunk unnamed_caf = {(AihcSlot)(uintptr_t)&thunk_info, 0};",
@@ -1010,8 +1010,8 @@ runtimeStatisticsTest name requested ending =
           assertBool "the statistics file exists" present
           decoded <- eitherDecodeFileStrict (statisticsFile directory)
           statistics <- either (assertFailure . ("statistics JSON: " <>)) pure decoded :: IO (Map String Integer)
-          assertEqual "field names" ["allocated_bytes", "escape_count", "gc_barrier_count", "gc_count", "gc_escape_count", "gc_full_count", "gc_gen1_count", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_max_pause_ns", "gc_minor_count", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_time_ns", "live_bytes", "peak_heap_bytes", "push_count", "schema"] (Map.keys statistics)
-          assertEqual "schema" (Just 4) (Map.lookup "schema" statistics)
+          assertEqual "field names" ["allocated_bytes", "escape_count", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "live_bytes", "peak_heap_bytes", "push_count", "schema"] (Map.keys statistics)
+          assertEqual "schema" (Just 5) (Map.lookup "schema" statistics)
           -- After the counter reset, one leaf and 1000 cells use 8 + 1000 * 16 bytes.
           assertEqual "allocated_bytes" (Just 16008) (Map.lookup "allocated_bytes" statistics)
           assertBool "peak_heap_bytes holds the live list" (Map.lookup "peak_heap_bytes" statistics >= Just 16008)
@@ -1020,6 +1020,10 @@ runtimeStatisticsTest name requested ending =
           assertBool "live_bytes holds part of the list" (Map.lookup "live_bytes" statistics > Just 0)
           assertBool "live_bytes stays below the peak" (Map.lookup "live_bytes" statistics <= Map.lookup "peak_heap_bytes" statistics)
           assertBool "gc_max_pause_ns is one of the collections" (Map.lookup "gc_max_pause_ns" statistics <= Map.lookup "gc_time_ns" statistics)
+          let field key = Map.findWithDefault 0 key statistics
+          assertEqual "the time of each collection kind adds up to gc_time_ns" (field "gc_time_ns") (field "gc_minor_time_ns" + field "gc_gen1_time_ns" + field "gc_full_time_ns")
+          -- The list stays live, so each collection copies its young cells.
+          assertBool "the collector copied the live list" (field "gc_copied_gen1_bytes" + field "gc_copied_gen2_bytes" > 0)
         else assertBool "no statistics file exists" (not present)
 
 -- | The allocation profile in the statistics file.

@@ -15,13 +15,14 @@ import System.FilePath (takeDirectory)
 import System.IO (hClose, openBinaryTempFile)
 
 -- | Publish the object only after all compiler and object checks succeed.
--- An existing file at the destination stays untouched until then.
-withObjectWriter :: FilePath -> (Image -> Either ObjectError BL.ByteString) -> (Object RealWorld -> IO value) -> IO value
-withObjectWriter destination encode action = do
+-- An existing file at the destination stays untouched until then. With the
+-- flag, each private name keeps its text. See 'layoutObjectWith'.
+withObjectWriter :: Bool -> FilePath -> (Image -> Either ObjectError BL.ByteString) -> (Object RealWorld -> IO value) -> IO value
+withObjectWriter keepNames destination encode action = do
   createDirectoryIfMissing True directory
   object <- stToIO newObject
   value <- action object
-  image <- stToIO (layoutObject object) >>= checked
+  image <- stToIO (layoutObjectWith keepNames object) >>= checked
   bytes <- checked (encode image)
   bracket (openBinaryTempFile directory ".aihc-object") (\(path, handle) -> hClose handle >> removeIfPresent path) $ \(path, handle) -> do
     BL.hPut handle bytes

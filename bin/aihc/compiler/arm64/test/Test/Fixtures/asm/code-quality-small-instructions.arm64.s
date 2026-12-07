@@ -55,12 +55,11 @@ _clear:
 	.p2align 2
 _zero:
 	cbz x19, .Llir_9_1
-	b .Llir_9_2
-.Llir_9_1:
-	mov x0, #1
-	ret
 .Llir_9_2:
 	mov x0, #0
+	ret
+.Llir_9_1:
+	mov x0, #1
 	ret
 	.text
 	.p2align 2

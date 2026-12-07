@@ -142,13 +142,19 @@
   # aihc runs `clang` with --target=x86_64-unknown-linux-gnu, and with -pie
   # or -no-pie. This clang replaces the target with musl and links
   # statically. Static linking with libc++ needs the unwinder of LLVM.
+  #
+  # Without a sysroot, clang searches /lib, /usr/lib and the multiarch
+  # directories of the host before the directories of LIBRARY_PATH. Then
+  # the linker can use a host library, for example the libz.a of the runner.
+  # An empty sysroot stops this search. The wrapper of Nix gives the paths
+  # of musl and of the compiler, so the build needs no other directory.
   muslStatic = pkgs.pkgsStatic;
   muslClang = muslStatic.buildPackages.llvmPackages.clang;
   releaseMuslClang = pkgs.writeShellApplication {
     name = "clang";
     text = ''
       link=1
-      arguments=()
+      arguments=("--sysroot=${pkgs.emptyDirectory}")
       for argument in "$@"; do
         case "$argument" in
         -c | -S | -E | -M | -MM | -fsyntax-only | --version | -### | -print-* | --print-*) link=0 ;;
@@ -195,7 +201,7 @@
     meta.description = "aihc app: ${name}";
   };
 
-  mkApp = name: text: mkAppWithInputs name [pkgs.bash pkgs.cabal-install hsPkgs.ghc] text;
+  mkApp = name: text: mkAppWithInputs name [pkgs.bash] text;
 
   mkFmtApp = name: text:
     mkAppWithInputs name [pkgs.bash pkgs.git pkgs.findutils pkgs.alejandra] text;
@@ -277,7 +283,7 @@ in {
     echo "Committed Unicode tables match Unicode ${unicode.version}."
   '';
 
-  aihc-dev = mkAppWithInputs "aihc-dev" [pkgs.bash hsPkgs.ghc] ''
+  aihc-dev = mkAppWithInputs "aihc-dev" [pkgs.bash] ''
     exec ${aihcDevExe} "$@"
   '';
 
@@ -313,10 +319,6 @@ in {
 
   tc-progress-strict = mkComponentApp "tc-progress-strict" "components/aihc-tc" ''
     ${tcProgressExe} --strict "$@"
-  '';
-
-  tc-test = mkComponentApp "tc-test" "components/aihc-tc" ''
-    cabal test --test-show-details=direct
   '';
 
   # The web kit: aihc-play compiled by aihc to wasm32-wasip3 and transpiled

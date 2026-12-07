@@ -631,6 +631,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- Each unit has its own counter table and registers it with the
     -- runtime itself.
     compileTicky :: !Bool,
+    -- | Give each private function a named symbol in the objects, as
+    -- @--debug-symbols@ asks.
+    compileDebugSymbols :: !Bool,
     compileNoCode :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
@@ -949,6 +952,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfileAllocations = False,
         compileProfile = False,
         compileTicky = False,
+        compileDebugSymbols = False,
         compileNoCode = False,
         compileOptimization = level,
         compileTarget = target,
@@ -3067,6 +3071,7 @@ backendOptionsKey config =
         <> ["ticky" | compileTicky config]
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]
+        <> ["debug-symbols" | compileDebugSymbols config]
     )
 
 -- | The temporary root of a store package: a directory with the name of
@@ -4803,22 +4808,22 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 -- call types: equal calls are equal values.
 optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO Fc.Program
 optimizeFcProgram env config verbose name remarksPath input = do
-  (output, reports) <- foldM step (input, []) (compilePasses config)
+  (output, reports) <- foldM step (Fc.startPasses input, []) (compilePasses config)
   writeRemarks (reverse reports)
-  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) output))
+  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)))
   where
     primPackage = Fc.envPrimPackage env
-    step (program, reports) pass = do
-      let (program', report) = Fc.runPass env {Fc.envRemarks = compileRemarks config} pass program
+    step (state, reports) pass = do
+      let (state', report) = Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state
       verbose (renderPassReport name report)
       -- The passes keep the imports that the program no longer reaches,
       -- and the lint rejects such an import, so the lint sees the program
       -- that the plan would give after this pass.
-      lintOptimized primPackage config (T.unpack (Fc.reportPass report)) name (Fc.finishPasses [pass] program')
+      lintOptimized primPackage config (T.unpack (Fc.reportPass report)) name (Fc.finishPasses [pass] (Fc.passProgram state'))
       -- The records are evaluated here, so that the list does not keep
       -- the state of each pass.
       let records = [Fc.remarkRecord name (Fc.reportPass report) (Fc.reportPhase report) (length reports) remark | compileRemarks config, remark <- Fc.reportRemarks report]
-      pure (program', length records `seq` records : reports)
+      pure (state', length records `seq` records : reports)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.
@@ -4865,7 +4870,8 @@ optimizeGrinPointsTo verbose name program = do
         let (rewritten, counts) = Grin.rewriteWithPointsTo result program
         finished <- either (ioError . userError . ("GRIN points-to rewrite failed: " <>)) pure (Grin.finishGrinProgram rewritten)
         arrays <- either (ioError . userError . ("GRIN array loop rewrite failed: " <>)) pure (Grin.finishGrinProgram (Grin.optimizeArrayLoops finished))
-        (,) arrays <$> evaluate counts
+        bundled <- either (ioError . userError . ("GRIN argument bundle rewrite failed: " <>)) pure (Grin.finishGrinProgram (Grin.bundleFetchedArguments arrays))
+        (,) bundled <$> evaluate counts
       verbose (renderPointsToReport name (Grin.pointsToStats result) rewrites analysisNs rewriteNs)
       pure optimized
 
@@ -4923,7 +4929,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2])
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
     compileOne (grinTotal, nativeTotal) fcModule = do
       (grinNs, nativeNs) <-
         if null (Fc.programDecls (fcProgram fcModule))

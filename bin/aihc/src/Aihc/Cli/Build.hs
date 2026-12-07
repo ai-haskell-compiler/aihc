@@ -221,6 +221,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileProfileAllocations = buildProfileAllocations options,
               compileTicky = buildTicky options,
               compileProfile = buildProfile options,
+              compileDebugSymbols = buildDebugSymbols options,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
               compileUseColor = progressColor reporter,

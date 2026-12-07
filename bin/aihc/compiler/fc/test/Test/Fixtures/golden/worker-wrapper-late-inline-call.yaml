@@ -69,31 +69,51 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  val 1.v$wmix inline :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#))
-    = λ(x : tInt#) (y : tInt#) (z : tInt#).
-      case prim <# x y of {
-        1#cIntRep →
-          case prim ==# y z of {
-            1#cIntRep →
-              prim +# (prim *# x lit (3#cIntRep) :: tInt#) (prim *# y lit (5#cIntRep) :: tInt#);
-            _ →
-              prim -# (prim *# x lit (7#cIntRep) :: tInt#) (prim *# z lit (11#cIntRep) :: tInt#)
-          };
-        _ →
-          case prim ==# x z of {
-            1#cIntRep →
-              prim +# (prim *# y lit (13#cIntRep) :: tInt#) (prim *# z lit (17#cIntRep) :: tInt#);
-            _ →
-              prim -# (prim *# x lit (19#cIntRep) :: tInt#) (prim +# (prim *# y lit (23#cIntRep) :: tInt#) (prim *# z lit (29#cIntRep) :: tInt#))
-          }
-      }
-
   pub val 1.vstep :: tInt → tInt → tInt
     = λ(x : tInt) (y : tInt).
       let! cI# (i : tInt#) = x;
       let! cI# (j : tInt#) = y;
-      let r : tInt# =
-        v$wmix (prim +# i lit (1#cIntRep) :: tInt#) (prim +# j lit (2#cIntRep) :: tInt#) (prim -# i j);
-      cI# (prim +# r (v$wmix r i j))
+      let a : tInt# =
+        prim +# i lit (1#cIntRep) :: tInt#;
+      let b : tInt# =
+        prim +# j lit (2#cIntRep) :: tInt#;
+      let c : tInt# =
+        prim -# i j;
+      let _join : FUN @cIntRep @sLiftedRep tInt# tInt =
+        λ(r : tInt#).
+          let! cI# (s : tInt#) =
+            case prim <# r i of {
+              1#cIntRep →
+                case prim ==# i j of {
+                  1#cIntRep →
+                    cI# (prim +# (prim *# r lit (3#cIntRep) :: tInt#) (prim *# i lit (5#cIntRep) :: tInt#));
+                  _ →
+                    cI# (prim -# (prim *# r lit (7#cIntRep) :: tInt#) (prim *# j lit (11#cIntRep) :: tInt#))
+                };
+              _ →
+                case prim ==# r j of {
+                  1#cIntRep →
+                    cI# (prim +# (prim *# i lit (13#cIntRep) :: tInt#) (prim *# j lit (17#cIntRep) :: tInt#));
+                  _ →
+                    cI# (prim -# (prim *# r lit (19#cIntRep) :: tInt#) (prim +# (prim *# i lit (23#cIntRep) :: tInt#) (prim *# j lit (29#cIntRep) :: tInt#)))
+                }
+            };
+          cI# (prim +# r s);
+      case prim <# a b of {
+        1#cIntRep →
+          case prim ==# b c of {
+            1#cIntRep →
+              _join (prim +# (prim *# a lit (3#cIntRep) :: tInt#) (prim *# b lit (5#cIntRep) :: tInt#));
+            _ →
+              _join (prim -# (prim *# a lit (7#cIntRep) :: tInt#) (prim *# c lit (11#cIntRep) :: tInt#))
+          };
+        _ →
+          case prim ==# a c of {
+            1#cIntRep →
+              _join (prim +# (prim *# b lit (13#cIntRep) :: tInt#) (prim *# c lit (17#cIntRep) :: tInt#));
+            _ →
+              _join (prim -# (prim *# a lit (19#cIntRep) :: tInt#) (prim +# (prim *# b lit (23#cIntRep) :: tInt#) (prim *# c lit (29#cIntRep) :: tInt#)))
+          }
+      }
 status: pass
-reason: The site limits are zero, so the growing inliner does not copy the INLINE function at its calls, and each call builds three boxes. This is the result for a large INLINE function under the usual limits. The late split splits the function, and the round of the inliner in phase 0 copies the wrapper at each call. The calls then give the fields to the worker, and the worker returns an Int#.
+reason: The site limits are zero, so the growing inliner of phase 1 does not copy the INLINE function at its calls. The function has a stable unfolding after that pass, so the late split keeps it whole, as GHC does. The round of the inliner in phase 0 then copies the unfolding at each call, and the boxes of the arguments go away.

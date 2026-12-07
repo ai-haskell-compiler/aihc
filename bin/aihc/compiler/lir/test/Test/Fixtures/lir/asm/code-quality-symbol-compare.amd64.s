@@ -5,16 +5,15 @@ which:
 	je .Llir_0_2
 .Llir_0_1:
 	cmp rbx, [rip + second@GOTPCREL]
-	jne .Llir_0_4
-	jmp .Llir_0_3
+	je .Llir_0_3
+.Llir_0_4:
+	xor eax, eax
+	ret
 .Llir_0_2:
 	mov eax, 0x1
 	ret
 .Llir_0_3:
 	mov eax, 0x2
-	ret
-.Llir_0_4:
-	xor eax, eax
 	ret
 	.section .rodata
 	.p2align 3

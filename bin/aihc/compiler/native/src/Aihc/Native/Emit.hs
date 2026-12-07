@@ -33,7 +33,10 @@ data ObjectBackend statement register error = ObjectBackend
   { obNative :: !(NativeBackend statement register error),
     obLowerTarget :: !Lower.LowerTarget,
     obStatement :: !(forall s. Object s -> statement -> ST s (Either ObjectError ())),
-    obImage :: !(Image -> Either ObjectError BL.ByteString),
+    -- | Encode the image. The flag asks for a named symbol for each private
+    -- function. An object format that writes each defined symbol can ignore
+    -- it.
+    obImage :: !(Bool -> Image -> Either ObjectError BL.ByteString),
     obError :: !(ObjectError -> error)
   }
 
@@ -46,7 +49,7 @@ compileLirObjectWith backend lint lirModule = runST $ do
   case result of
     Left err -> pure (Left (obError backend err))
     Right (Left err) -> pure (Left err)
-    Right (Right ()) -> objectResult . (>>= obImage backend) <$> layoutObject object
+    Right (Right ()) -> objectResult . (>>= obImage backend False) <$> layoutObject object
   where
     objectResult = either (Left . obError backend) Right
 
@@ -54,7 +57,7 @@ compileLirObjectWith backend lint lirModule = runST $ do
 writeLirObjectWith :: (Ord register, Show error) => ObjectBackend statement register error -> Bool -> Module -> FilePath -> IO ()
 {-# INLINEABLE writeLirObjectWith #-}
 writeLirObjectWith backend lint lirModule path =
-  withObjectWriter path (obImage backend) $ \object ->
+  withObjectWriter False path (obImage backend False) $ \object ->
     compileNativeTo lint (obNative backend) (writeStatement backend object) (seal object) lirModule >>= checked
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
@@ -64,7 +67,7 @@ writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
   -- The optional declaration pass repeats conversion without retention of bodies.
   symbols <- if lint then declarations else pure Map.empty
   withDump $ \dump ->
-    withObjectWriter path (obImage backend) $ \object -> do
+    withObjectWriter debugSymbols path (obImage backend debugSymbols) $ \object -> do
       state <- newIORef (initialObjectState native)
       let output signatures item = do
             when lint (checkLint (Lint.lintItem symbols item))
@@ -81,6 +84,7 @@ writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
       mapM_ (writeStatement backend object) (nbAfterObject native)
   where
     native = obNative backend
+    debugSymbols = Lower.moduleDebugSymbols settings
     -- The modules of a build compile in parallel, so each module lowers
     -- and emits its items on one thread. A producer thread and a consumer
     -- thread for each module moved each item between capabilities, and

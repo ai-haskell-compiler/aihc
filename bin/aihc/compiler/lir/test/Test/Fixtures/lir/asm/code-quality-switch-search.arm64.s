@@ -16,7 +16,9 @@ _pick:
 	b.eq .Llir_0_2
 	cmp x19, #5
 	b.eq .Llir_0_3
-	b .Llir_0_7
+.Llir_0_7:
+	mov x0, #0
+	ret
 .Llir_0_1:
 	mov x0, #10
 	ret
@@ -34,7 +36,4 @@ _pick:
 	ret
 .Llir_0_6:
 	mov x0, #100
-	ret
-.Llir_0_7:
-	mov x0, #0
 	ret

@@ -16,10 +16,10 @@ _immediates:
 	.p2align 2
 _chunk:
 	cmp x19, #4096
-	b.cs .Llir_1_2
-.Llir_1_1:
-	mov x0, #1
-	ret
+	b.cc .Llir_1_1
 .Llir_1_2:
 	mov x0, #0
+	ret
+.Llir_1_1:
+	mov x0, #1
 	ret

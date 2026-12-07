@@ -66,7 +66,7 @@ import Aihc.Lir.Flat
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative (Const (..))
-import Control.Monad (unless, when, (>=>))
+import Control.Monad (filterM, unless, when, (>=>))
 import Control.Monad.ST (ST, runST)
 import Data.Array.ST (STUArray)
 import Data.Array.Unboxed (Array, UArray, elems, listArray)
@@ -75,6 +75,7 @@ import Data.Foldable (for_, traverse_)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (elemIndex)
+import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -242,7 +243,9 @@ data Encoded = Encoded
     -- | The result and the operand of each conversion between a pointer and
     -- an integer, as pairs. A conversion does not change the bits, so the
     -- two values are partners like a jump argument and its block parameter.
-    encCopyPairs :: !(UArray Int Int)
+    encCopyPairs :: !(UArray Int Int),
+    -- | One for a cold block and zero for another block.
+    encBlockCold :: !(UArray Int Int)
   }
 
 -- | A cold call is a call in a cold block.
@@ -458,6 +461,7 @@ encodeFunction argumentCarrier resultCarrier signatures function = runST $ do
     <*> pure callHintPairs
     <*> pure exitHintPairs
     <*> pure copyPairs
+    <*> pure (listArray (0, blockCount - 1) [if blockCold block then 1 else 0 | block <- blocks])
   where
     conventionOf callee =
       case callee of
@@ -754,8 +758,94 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
     expire (starts ! value)
     register <- preferred value
     if register >= 0 then activate value register else spill value
+  -- The scan sees each value as one interval, but a value is often dead
+  -- in parts of it. A spilled value can then still share a register with
+  -- the values that hold it, when no two of them are ever live at the same
+  -- position. The most used spilled values look for such a register first.
+  spilledValues <- filterM (\value -> (< 0) <$> readInt assigned value) [value | value <- [0 .. valueCount - 1], costs ! value > 0]
+  unless (null spilledValues) $ do
+    ranges <- liveRanges encoded live
+    held <- newSTRef (IntMap.empty :: IntMap [(Int, Int)])
+    forUpTo valueCount $ \value -> do
+      register <- readInt assigned value
+      when (register >= 0) (modifySTRef' held (IntMap.insertWith (<>) register (boxedAt ranges value)))
+    modifySTRef' held (IntMap.map List.sort)
+    let candidates value =
+          [rowAt hints at | at <- [rowFrom hints value .. rowTo hints value - 1]]
+            <> [0 .. poolSize - 1]
+        place value = do
+          occupied <- readSTRef held
+          let own = boxedAt ranges value
+              try [] = pure ()
+              try (register : rest)
+                | register < 0 = try rest
+                | otherwise = do
+                    ok <- accepts value register
+                    if ok && not (rangesConflict own (IntMap.findWithDefault [] register occupied))
+                      then do
+                        writeInt assigned value register
+                        writeFlag used register True
+                        writeSTRef held (IntMap.insert register (List.sort (own <> IntMap.findWithDefault [] register occupied)) occupied)
+                      else try rest
+          try (candidates value)
+    mapM_ place (List.sortOn (\value -> negate (costs ! value)) spilledValues)
   saves <- coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends order live assigned used
   (,,) <$> freezeInts assigned <*> freezeInts used <*> pure saves
+
+-- | The positions where each value is live, as sorted ranges from a
+-- definition or a block start to a use or a block end. A value that is
+-- never used has one range of one position at its definition.
+liveRanges :: Encoded -> Maybe (Bits s, Bits s) -> ST s (Array Int [(Int, Int)])
+liveRanges encoded live = do
+  let valueCount = encValues encoded
+  open <- newInts valueCount (-1)
+  found <- newSTRef (IntMap.empty :: IntMap [(Int, Int)])
+  let emit value from to = modifySTRef' found (IntMap.insertWith (<>) value [(from, to)])
+  forUpTo (lengthOf (encParameters encoded)) (\at -> emit (encParameters encoded ! at) 0 0)
+  forBlocks encoded $ \index -> do
+    let start = encBlockStart encoded ! index
+        terminator = encBlockTerminator encoded ! index
+    members <- newSTRef []
+    instructions <- newSTRef []
+    let enter value end = do
+          current <- readInt open value
+          when (current < 0) (writeInt open value end >> modifySTRef' members (value :))
+        close value from = do
+          current <- readInt open value
+          if current >= 0
+            then emit value from current >> writeInt open value (-1)
+            else emit value from from
+    traverse_ (\(_, liveOut) -> forBits liveOut index (\value -> enter value (terminator + 1))) live
+    forRow (encTerminatorReads encoded) index (\value -> enter value terminator)
+    forBlockInstructions encoded index (\number position -> modifySTRef' instructions ((number, position) :))
+    readSTRef instructions
+      >>= traverse_
+        ( \(number, position) -> do
+            forRow (encResults encoded) number (\value -> close value position)
+            forRow (encReads encoded) number (\value -> enter value position)
+        )
+    forRow (encBlockParameters encoded) index (\value -> close value start)
+    readSTRef members
+      >>= traverse_
+        ( \value -> do
+            current <- readInt open value
+            when (current >= 0) (emit value start current >> writeInt open value (-1))
+        )
+  table <- readSTRef found
+  pure (listArray (0, valueCount - 1) [List.sort (IntMap.findWithDefault [] value table) | value <- [0 .. valueCount - 1]])
+
+-- | Whether two sorted lists of live ranges share a position. A range that
+-- ends where the other starts shares nothing when it started earlier: the
+-- instruction there reads the first value and defines the second.
+rangesConflict :: [(Int, Int)] -> [(Int, Int)] -> Bool
+rangesConflict left right = case (left, right) of
+  ((from, to) : leftRest, (from', to') : rightRest)
+    | to < from' -> rangesConflict leftRest right
+    | to' < from -> rangesConflict left rightRest
+    | to == from' && from < to -> rangesConflict leftRest right
+    | to' == from && from' < to' -> rangesConflict left rightRest
+    | otherwise -> True
+  _ -> False
 
 -- | The saves of every cold call, by the number of the call: the pool index
 -- of each value that lives across the call in a register the call clobbers,
@@ -935,7 +1025,14 @@ accessCounts encoded = do
     -- counts for more. The weight is a power of ten per loop that encloses
     -- the block, which is the usual guess in the absence of a profile, and
     -- it is capped so that a deep nest cannot overflow the count.
-    let add value = addTo counts value (10 ^ min 3 depth)
+    -- A cold block is a slow path, so its touches count for nothing. Then
+    -- a value that only a slow path touches cannot take the register of a
+    -- value that the fast path touches, and a value that the fast path
+    -- touches only a little is the first that the fast path keeps.
+    let weight
+          | encBlockCold encoded ! index == 1 = 0
+          | otherwise = 10 ^ min 3 depth
+        add value = addTo counts value weight
     forRow (encBlockParameters encoded) index add
     forBlockInstructions encoded index $ \number _ -> do
       forRow (encResults encoded) number add

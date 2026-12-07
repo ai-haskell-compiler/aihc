@@ -65,7 +65,7 @@ expected: |
 
   data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01" }
 
-  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 1, i8 0, i16 0 }
+  data @aihc_lir_replay_info_p align 8 = { code @aihc_lir_replay_entry_p, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_entry_p, ptr @aihc_replay_srt, i16 4, i8 1, i8 0, i8 0, i8 1, i16 0 }
 
   func @aihc_lir_collect_replay_p(%hp_27: ptr, %sp_28: ptr, %base_29: ptr, %value_30: ptr, %code_31: code, %srt_32: ptr, %words_33: i64) {
   entry:

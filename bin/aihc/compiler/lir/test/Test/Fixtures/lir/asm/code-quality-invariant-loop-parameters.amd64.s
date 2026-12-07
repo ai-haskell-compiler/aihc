@@ -6,9 +6,7 @@ nested:
 	mov [rsp - 8], r13
 	xor r12d, r12d
 	xor ebx, ebx
-.Llir_0_1:
-	cmp r12, [rsp - 24]
-	jge .Llir_0_4
+	jmp .Llir_0_1
 .Llir_0_2:
 	mov r13, rbx
 	add r13, [rsp - 16]
@@ -31,7 +29,9 @@ nested:
 	imul r13, r10
 	add r12, 0x1
 	mov rbx, r13
-	jmp .Llir_0_1
+.Llir_0_1:
+	cmp r12, [rsp - 24]
+	jl .Llir_0_2
 .Llir_0_4:
 	mov rax, rbx
 	ret 16

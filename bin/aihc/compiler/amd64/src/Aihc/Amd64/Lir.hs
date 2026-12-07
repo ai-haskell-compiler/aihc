@@ -50,7 +50,7 @@ import Aihc.Lir.Lint (LintError)
 import Aihc.Lir.Lower (ModuleSettings, posixTarget64)
 import Aihc.Lir.RegAlloc (Registers (..))
 import Aihc.Lir.Syntax
-import Aihc.Native.Elf (writeAmd64Elf)
+import Aihc.Native.Elf (writeAmd64ElfWith)
 import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
@@ -102,7 +102,7 @@ objectBackend =
     { Emit.obNative = amd64Backend,
       Emit.obLowerTarget = posixTarget64,
       Emit.obStatement = applyStatement,
-      Emit.obImage = writeAmd64Elf,
+      Emit.obImage = writeAmd64ElfWith,
       Emit.obError = Amd64LirObjectError . T.pack . show
     }
 
@@ -110,6 +110,19 @@ compileLirStatements :: Module -> Either Amd64LirError [Amd64Statement]
 compileLirStatements = compileNativeStatements amd64Backend
 
 type M = NativeM Amd64LirError
+
+amd64BranchTargets :: Amd64Statement -> Maybe ([Name], Bool)
+amd64BranchTargets statement =
+  case statement of
+    Amd64Code (AmdJmp (Amd64JumpLabel name)) -> Just ([name], False)
+    Amd64Code (AmdJmp (Amd64JumpRegister _)) -> Just ([], False)
+    Amd64Code (AmdJe name) -> Just ([name], True)
+    Amd64Code (AmdJne name) -> Just ([name], True)
+    Amd64Code (AmdJcc _ name) -> Just ([name], True)
+    Amd64Code AmdRet -> Just ([], False)
+    Amd64Code (AmdRetImm _) -> Just ([], False)
+    Amd64Code AmdUd2 -> Just ([], False)
+    _ -> Nothing
 
 amd64AsCode :: Amd64Statement -> Maybe SlotEffect
 amd64AsCode statement =
@@ -170,6 +183,8 @@ amd64Backend =
       nbQuadSymbol = amd64QuadSymbol,
       nbQuadSymbolAddend = amd64QuadSymbolAddend,
       nbAsCode = amd64AsCode,
+      nbLabelName = \statement -> case statement of Amd64Label name -> Just name; _ -> Nothing,
+      nbBranchTargets = Just amd64BranchTargets,
       nbCombine = \_ _ -> Nothing,
       nbRenderTraps = renderTraps,
       -- A conditional jump to a trap stub keeps its 32-bit displacement,
@@ -185,6 +200,7 @@ amd64Backend =
       nbBlockFrameBase = 0,
       nbBlockFrameEnter = adjustStack AmdSub . (+ 8),
       nbBlockFrameLeave = adjustStack AmdAdd . (+ 8),
+      nbBlockFrameDrop = (+ 8),
       nbSaveReg = storeSlot,
       nbReturn = returnInstruction,
       nbLoadSlot = loadSlot,

@@ -9,16 +9,15 @@ _which:
 	adrp x17, _second@GOTPAGE
 	ldr x17, [x17, _second@GOTPAGEOFF]
 	cmp x19, x17
-	b.ne .Llir_0_4
-	b .Llir_0_3
+	b.eq .Llir_0_3
+.Llir_0_4:
+	mov x0, #0
+	ret
 .Llir_0_2:
 	mov x0, #1
 	ret
 .Llir_0_3:
 	mov x0, #2
-	ret
-.Llir_0_4:
-	mov x0, #0
 	ret
 	.section __TEXT,__const
 	.p2align 3

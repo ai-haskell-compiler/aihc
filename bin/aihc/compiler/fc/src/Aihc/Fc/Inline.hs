@@ -33,6 +33,7 @@ module Aihc.Fc.Inline
     InlineConfig (..),
     InlineReport (..),
     inlineProgram,
+    inlineProgramWith,
   )
 where
 
@@ -50,14 +51,14 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
-import Control.Monad.Trans.State.Strict (runState, state)
+import Control.Monad.Trans.State.Strict (State, runState, state)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Monoid (Sum (..))
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -161,7 +162,7 @@ growPolicy =
       policyFunctionArgumentDiscount = 6,
       policyValueGrowth = 100,
       policyValueSlack = 20,
-      policyRequestedSiteLimit = 10,
+      policyRequestedSiteLimit = 150,
       policyReducingSiteLimit = 256
     }
 
@@ -199,9 +200,27 @@ data InlineReport = InlineReport
 -- | Inline the values of a program under the given configuration.
 inlineProgram :: PackageId -> InlineConfig -> Program -> (Program, InlineReport)
 inlineProgram primPackage config program =
+  let (result, _, report) = inlineProgramWith primPackage config Map.empty program
+   in (result, report)
+
+-- | Inline the values of a program, with the stable unfoldings of the
+-- @INLINE@ values. A site of a value with a stable unfolding gets a copy
+-- of the unfolding, and not of the current body. The body is the code of
+-- the calls that stay, and the passes optimize it as any other body. The
+-- unfolding is the body before the first pass that can make the program
+-- larger (see 'Aihc.Fc.Pass.Unfoldings'). A copy of the small unfolding
+-- is thus the copy that the source asked for, and the copies that went
+-- into the body do not make each site larger.
+--
+-- The result has the unfoldings of the values that stay, with the same
+-- expansions as the bodies.
+inlineProgramWith :: PackageId -> InlineConfig -> Map Name Expr -> Program -> (Program, Map Name Expr, InlineReport)
+inlineProgramWith primPackage config unfoldings program =
   let env = typeEnvFromProgram primPackage program
-      (lifted, supply0) = expandConstructorWrappers (maxLocalUnique program + 1) (expandDictionaries (programDecls program))
-      state0 = initialInliner config env lifted supply0
+      dictionaryExpanded = expandDictionaries (programDecls program)
+      (lifted, supply1) = expandConstructorWrappers (maxLocalUnique program + 1) dictionaryExpanded
+      (expandedUnfoldings, supply0) = runState (traverse (expandWrappersIn lifted . expandDictionariesIn (programDecls program)) unfoldings) supply1
+      state0 = initialInliner config env lifted expandedUnfoldings supply0
       final = runRounds config (inlineRounds config) state0
       decls = rebuildDecls lifted final
       result =
@@ -218,7 +237,7 @@ inlineProgram primPackage config program =
             reportRulesFired = inRulesFired final,
             reportInlineRemarks = if inlineRemarks config then inlineRemarkSet config final else noRemarks
           }
-   in (result, report)
+   in (result, Map.restrictKeys (inUnfoldings final) (Map.keysSet (inBodies final)), report)
   where
     size0 = programSize primPackage program
 
@@ -233,15 +252,33 @@ inlineProgram primPackage config program =
 -- A wrapper body names no other wrapper, so one step expands all uses.
 expandConstructorWrappers :: Int -> [Decl] -> ([Decl], Int)
 expandConstructorWrappers supply0 decls
-  | Map.null wrappers = (decls, supply0)
+  | Map.null (constructorWrappers decls) = (decls, supply0)
   | otherwise = runState (mapM expand decls) supply0
   where
-    wrappers =
-      Map.fromList
-        [ (valName declaration, valBody declaration)
-        | DeclVal declaration <- decls,
-          isConstructorWrapperName (valName declaration)
-        ]
+    substitute = expandWrappersIn decls
+    expand decl =
+      case decl of
+        DeclVal declaration
+          | isConstructorWrapperName (valName declaration) -> pure decl
+          | otherwise -> (\body -> DeclVal declaration {valBody = body}) <$> substitute (valBody declaration)
+        DeclRule rule -> (\lhs rhs -> DeclRule rule {ruleLhs = lhs, ruleRhs = rhs}) <$> substitute (ruleLhs rule) <*> substitute (ruleRhs rule)
+        _ -> pure decl
+
+-- | The bodies of the constructor wrappers of the declarations.
+constructorWrappers :: [Decl] -> Map Name Expr
+constructorWrappers decls =
+  Map.fromList
+    [ (valName declaration, valBody declaration)
+    | DeclVal declaration <- decls,
+      isConstructorWrapperName (valName declaration)
+    ]
+
+-- | Put a fresh copy of the body of each constructor wrapper of the
+-- declarations at its uses in an expression.
+expandWrappersIn :: [Decl] -> Expr -> State Int Expr
+expandWrappersIn decls = substitute
+  where
+    wrappers = constructorWrappers decls
     substitute expression =
       case expression of
         ExVar name
@@ -261,13 +298,6 @@ expandConstructorWrappers supply0 decls
         ExCoercion {} -> pure expression
     substituteBind binding = (\rhs -> binding {bindRhs = rhs}) <$> substitute (bindRhs binding)
     substituteAlt alternative = (\rhs -> alternative {altRhs = rhs}) <$> substitute (altRhs alternative)
-    expand decl =
-      case decl of
-        DeclVal declaration
-          | isConstructorWrapperName (valName declaration) -> pure decl
-          | otherwise -> (\body -> DeclVal declaration {valBody = body}) <$> substitute (valBody declaration)
-        DeclRule rule -> (\lhs rhs -> DeclRule rule {ruleLhs = lhs, ruleRhs = rhs}) <$> substitute (ruleLhs rule) <*> substitute (ruleRhs rule)
-        _ -> pure decl
 
 -- | Put the body of each @INLINE@ dictionary application value at its uses.
 --
@@ -285,7 +315,20 @@ expandDictionaries decls
   | Map.null dictionaries = decls
   | otherwise = mapMaybe expand decls
   where
-    dictionaries =
+    dictionaries = dictionaryValues decls
+    substitute = expandDictionariesIn decls
+    expand decl =
+      case decl of
+        DeclVal declaration
+          | Map.member (valName declaration) dictionaries -> Nothing
+          | otherwise -> Just (DeclVal declaration {valBody = substitute (valBody declaration)})
+        DeclRule rule -> Just (DeclRule rule {ruleLhs = substitute (ruleLhs rule), ruleRhs = substitute (ruleRhs rule)})
+        _ -> Just decl
+
+-- | The @INLINE@ dictionary application values of the declarations, see
+-- 'expandDictionaries'.
+dictionaryValues :: [Decl] -> Map Name Expr
+dictionaryValues decls =
       Map.fromList
         [ (valName declaration, valBody declaration)
         | DeclVal declaration <- decls,
@@ -295,6 +338,13 @@ expandDictionaries decls
           not (isConstructorName function),
           closedApplication (valBody declaration)
         ]
+
+-- | Put the application of each @INLINE@ dictionary application value of
+-- the declarations at its uses in an expression.
+expandDictionariesIn :: [Decl] -> Expr -> Expr
+expandDictionariesIn decls = substitute
+  where
+    dictionaries = dictionaryValues decls
     -- A body names the values of its sub-dictionaries. The application is
     -- closed, so the chain ends at globals, and each body expands once.
     expanded = Map.map substitute dictionaries
@@ -315,13 +365,6 @@ expandDictionaries decls
         ExCoercion {} -> expression
     substituteBind binding = binding {bindRhs = substitute (bindRhs binding)}
     substituteAlt alternative = alternative {altRhs = substitute (altRhs alternative)}
-    expand decl =
-      case decl of
-        DeclVal declaration
-          | Map.member (valName declaration) dictionaries -> Nothing
-          | otherwise -> Just (DeclVal declaration {valBody = substitute (valBody declaration)})
-        DeclRule rule -> Just (DeclRule rule {ruleLhs = substitute (ruleLhs rule), ruleRhs = substitute (ruleRhs rule)})
-        _ -> Just decl
 
 -- | Whether an expression applies top-level values to types and to other
 -- top-level values only.
@@ -455,11 +498,22 @@ data Inliner = Inliner
     -- walk of the value decides its sites again, so its remarks replace
     -- these. A walk that the pass skips keeps them, because the body and
     -- its candidates are the same.
-    inMissed :: !(Map Name (Map (Name, InlineReason) Int))
+    inMissed :: !(Map Name (Map (Name, InlineReason) Int)),
+    -- | The stable unfolding of each @INLINE@ value that has one. A site
+    -- of the value gets a copy of the unfolding. See 'inlineProgramWith'.
+    inUnfoldings :: !(Map Name Expr),
+    -- | The size and guidance of each unfolding.
+    inUnfoldingGuidance :: !(Map Name Guidance),
+    -- | The values each unfolding references.
+    inUnfoldingRefs :: !(Map Name (Set Name)),
+    -- | The values that some unfolding references. A copy of the
+    -- unfolding can put a use of such a value back, so no value of the
+    -- set is dead while its count is zero.
+    inUnfoldingNames :: !(Set Name)
   }
 
-initialInliner :: InlineConfig -> TypeEnv -> [Decl] -> Int -> Inliner
-initialInliner config env decls supply =
+initialInliner :: InlineConfig -> TypeEnv -> [Decl] -> Map Name Expr -> Int -> Inliner
+initialInliner config env decls givenUnfoldings supply =
   Inliner
     { inEnv = env,
       inDecls = declarations,
@@ -498,9 +552,20 @@ initialInliner config env decls supply =
       inRulesFired = 0,
       inKnownUsed = 0,
       inApplied = Map.empty,
-      inMissed = Map.empty
+      inMissed = Map.empty,
+      inUnfoldings = unfoldings,
+      inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
+      inUnfoldingRefs = unfoldingRefs,
+      inUnfoldingNames = Set.unions (Map.elems unfoldingRefs)
     }
   where
+    -- An unfolding that names its own value would copy a call of the
+    -- value at each copy. Such a value keeps its body as the copy.
+    unfoldings =
+      Map.filterWithKey
+        (\name unfolding -> Map.member name declarations && Set.notMember name (exprValueNames unfolding))
+        givenUnfoldings
+    unfoldingRefs = Map.map (valueReferences declarations) unfoldings
     rules = ruleTable (inlinePhase config) decls
     lhsNames = Set.unions [exprValueNames (ruleLhs rule) | entries <- Map.elems rules, rule <- entries]
     declarations = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- decls]
@@ -641,7 +706,9 @@ inlineRound config st0 = List.foldl' step st0 sccs
   where
     -- Here we want to include all bodies as nodes, even those that don't
     -- reference any other values.
-    graph = [(name, name, Set.toList (MonoidMap.get name (inRefs st0))) | name <- Map.keys (inBodies st0)]
+    -- A value calls the values its unfolding names too, at each copy of
+    -- the unfolding. Thus a cycle through an unfolding is a cycle.
+    graph = [(name, name, Set.toList (copyReferences st0 name)) | name <- Map.keys (inBodies st0)]
     sccs = stronglyConnComp graph
     known = knownValues st0
     -- Known values use the round-start bodies, so their versions must match.
@@ -659,8 +726,9 @@ inlineRound config st0 = List.foldl' step st0 sccs
     inTemplates =
       mconcat
         [ MonoidMap.fromSet (const calls) references
-        | (name, references) <- MonoidMap.toList (inRefs st0),
+        | name <- Map.keys (inSpecs st0),
           isTemplate st0 name,
+          let references = copiedReferences st0 name,
           let calls = MonoidMap.get name (inCalls st0),
           calls > 0
         ]
@@ -719,6 +787,21 @@ isTemplate st name =
     Just (InlineAlways _) -> True
     _ -> False
 
+-- | The values that a body references, with the values that the
+-- unfolding of the value references. A copy of the unfolding puts its
+-- references at the site, so a value that the unfolding of a live value
+-- names stays live.
+copyReferences :: Inliner -> Name -> Set Name
+copyReferences st name = MonoidMap.get name (inRefs st) <> Map.findWithDefault Set.empty name (inUnfoldingRefs st)
+
+-- | The values that a copy of a value references: those of its unfolding,
+-- or else those of its body.
+copiedReferences :: Inliner -> Name -> Set Name
+copiedReferences st name =
+  case Map.lookup name (inUnfoldingRefs st) of
+    Just references -> references
+    Nothing -> MonoidMap.get name (inRefs st)
+
 -- | Simplify one body with the candidates it references.
 simplifyValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Inliner
 simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
@@ -741,26 +824,28 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                 List.foldl'
                   (\found callee -> maybe found (\candidate -> Map.insert callee candidate found) (candidateOf callee))
                   Map.empty
-                  (Set.toList references <> concatMap (Set.toList . (`MonoidMap.get` inRefs st)) (Set.toList references))
+                  (Set.toList references <> concatMap (Set.toList . copiedReferences st) (Set.toList references))
               candidateOf callee =
                 listToMaybe
-                  [ Candidate calleeBody sites requested (inGuidance st Map.! callee)
+                  [ Candidate calleeBody sites requested calleeGuidance
                   | callee /= name,
                     callee `Set.notMember` blocked,
                     callee `Set.notMember` inDictionaryFunctions st,
                     Map.lookup name (inAliases st) /= Just callee,
                     let spec = Map.findWithDefault InlineDefault callee (inSpecs st),
                     inliningAllowed (inlinePhase config) spec,
-                    Just calleeBody <- [Map.lookup callee (inBodies st)],
+                    Just currentBody <- [Map.lookup callee (inBodies st)],
+                    let calleeBody = Map.findWithDefault currentBody callee (inUnfoldings st)
+                        calleeGuidance = fromMaybe (inGuidance st Map.! callee) (Map.lookup callee (inUnfoldingGuidance st)),
                     isInlinable calleeBody,
-                    let size = guidanceSize (inGuidance st Map.! callee)
+                    let size = guidanceSize calleeGuidance
                         every = unconditional callee (Sum size)
                         requested = inliningRequested (inlinePhase config) spec
                         withinLimit = size <= policyCalleeLimit policy
                         sites
                           | callee `Set.member` reducing = SitesReducing
                           | every = SitesUnconditional
-                          | requested && withinLimit = SitesRequested
+                          | requested = SitesRequested
                           | otherwise = SitesMeasured,
                     -- A copy of a large value that diverges only brings the
                     -- code of its error into the caller. A small one, such as
@@ -882,7 +967,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 spLocalCandidates = Map.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
-                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name, spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
+                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
                               }
                           (body', simplState) =
                             runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
@@ -997,6 +1082,7 @@ killDead st names =
     name : rest
       | name `Set.member` inDead st
           || name `Set.member` inKept st
+          || name `Set.member` inUnfoldingNames st
           || MonoidMap.get name (inCounts st) > 0 ->
           killDead st rest
       | Map.member name (inBodies st) ->
@@ -1044,10 +1130,15 @@ dropUnused st
           inArities = arities,
           inCallArities = topCallAritiesFrom (inEscaping st) (Map.elems liveUses),
           inTopUses = liveUses,
-          inDead = Set.empty
+          inDead = Set.empty,
+          inUnfoldings = Map.restrictKeys (inUnfoldings st) called,
+          inUnfoldingGuidance = Map.restrictKeys (inUnfoldingGuidance st) called,
+          inUnfoldingRefs = liveUnfoldingRefs,
+          inUnfoldingNames = Set.unions (Map.elems liveUnfoldingRefs)
         }
   where
-    allReachable = Set.size reachable == Map.size (inBodies st)
+    liveUnfoldingRefs = Map.restrictKeys (inUnfoldingRefs st) called
+    allReachable = Set.size reachable == Map.size (inBodies st) && Map.keysSet (inUnfoldings st) `Set.isSubsetOf` called
     keep restrict current = if allReachable then current else restrict current
     live = keep (`Map.restrictKeys` reachable) (inBodies st)
     liveUses = keep (`Map.restrictKeys` reachable) (inTopUses st)
@@ -1066,14 +1157,21 @@ dropUnused st
         (\cached caller -> MonoidMap.set caller (countTopCalls arities (live Map.! caller)) cached)
         (keep (MonoidMap.nullifyKeysNotIn reachable) (inBodyCalls st))
         (Set.toList affected)
-    reachable = close Set.empty (Set.toList (Set.filter (`Map.member` inBodies st) (inKept st)))
-    close visited pending =
+    -- An unfolding is copied only at a call, and the unfoldings do not
+    -- leave the passes. Thus the unfolding of a value that no other live
+    -- value references keeps nothing live, and it goes.
+    (reachable, called) = close Set.empty Set.empty [(name, False) | name <- Set.toList (Set.filter (`Map.member` inBodies st) (inKept st))]
+    close visited referenced pending =
       case pending of
-        [] -> visited
-        name : rest
-          | Set.member name visited -> close visited rest
+        [] -> (visited, referenced)
+        (name, isReference) : rest
+          | Set.member name visited && (not isReference || Set.member name referenced) -> close visited referenced rest
           | otherwise ->
-              close (Set.insert name visited) (Set.toList (MonoidMap.get name (inRefs st)) <> rest)
+              let visited' = Set.insert name visited
+                  referenced' = if isReference then Set.insert name referenced else referenced
+                  body = if Set.member name visited then [] else Set.toList (MonoidMap.get name (inRefs st))
+                  unfolding = if isReference then Set.toList (Map.findWithDefault Set.empty name (inUnfoldingRefs st)) else []
+               in close visited' referenced' ([(callee, callee /= name) | callee <- body <> unfolding] <> rest)
 
 -- | How often each top-level value of the arity map occurs in the head
 -- of an application that gives it every parameter. A value of arity zero

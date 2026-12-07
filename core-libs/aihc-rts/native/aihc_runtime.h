@@ -181,18 +181,22 @@ struct AihcInfo {
   /* Continuation closures have their parent in field zero. This kind is
      backend-independent so the runtime can unwind them uniformly. */
   AihcFrameKind frame_kind;
-  AihcObjectKind object_kind;
   /* Nonzero for an object that is not a value: AIHC_NEEDS_EVAL_FOLLOW for
      an indirection, and AIHC_NEEDS_EVAL_ENTER for a thunk or a blackhole.
      AIHC_NEEDS_EVAL_NONE for every other kind. The inline evaluation check
      of compiled code reads only this byte. A thunk under evaluation keeps
      its thunk table, and an update changes the header to the indirection
-     table. Thus the table always gives the correct value. */
+     table. Thus the table always gives the correct value. Compiled code
+     reads this byte through the header word without a mask. Only a thunk
+     header carries the two low bits, and then the load reads object_kind
+     or a byte of constructor_index, which are not zero in such a table. */
   uint8_t needs_eval;
-  /* The index of a constructor in its data declaration, and zero for every
-     other kind. A case with many alternatives selects its alternative from
-     this field. The field uses padding, so the table is 40 bytes on a
-     64-bit target and 24 bytes on wasm32. */
+  AihcObjectKind object_kind;
+  /* The index of a constructor in its data declaration.
+     AIHC_INFO_NOT_VALUE_INDEX for a table whose needs_eval is not zero, and
+     zero for every other kind. A case with many alternatives selects its
+     alternative from this field. The field uses padding, so the table is 40
+     bytes on a 64-bit target and 24 bytes on wasm32. */
   uint16_t constructor_index;
 };
 
@@ -401,6 +405,19 @@ struct AihcCapability {
   uint64_t idle;
   /* The threads that this capability pushed to an idle capability. */
   uint64_t push_count;
+  /* The work of the collections of this capability, for AIHC_RTS_STATS.
+     Only the thread of the capability changes these counts, so they need
+     no atomic operations. The report adds the counts of all capabilities.
+     gc_copied_bytes[g] is the bytes that the collector copied into
+     generation g, one or two. A promotion adds its copies to the gen2
+     count. gc_kind_time_ns[g] is the time of the collections whose oldest
+     copied generation is g. */
+  uint64_t gc_copied_bytes[3];
+  uint64_t gc_kind_time_ns[3];
+  /* The time of the gen2 mark slices and of the gen2 sweep slices. The
+     time of a slice is also in the kind time of its collection. */
+  uint64_t gc_mark_time_ns;
+  uint64_t gc_sweep_time_ns;
   /* The inbox: the threads that other capabilities push or wake into this
      capability. inbox_lock guards the inbox, and the worker moves it into
      the run queue at each schedule. Without workers, the lock is NULL and
@@ -619,6 +636,11 @@ struct AihcMachine {
   uint64_t gc_reason_counts[AIHC_GC_REASON_COUNT];
   /* The collections that copy gen1 only because gen2 is above its limit. */
   uint64_t gc_gen2_limit_count;
+  /* The gen2 bytes that each finished cycle marked, and the gen2 slot
+     bytes that the sweep freed, as sums over the program. The end of a
+     cycle and the gen2 lock guard them. */
+  uint64_t gc_marked_bytes;
+  uint64_t gc_swept_free_bytes;
 };
 
 /* Compiled code calls the write barrier before a pointer store outside the
@@ -694,6 +716,9 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
 #define AIHC_HEADER_CLAIMING UINT64_C(2)
 #define AIHC_FRAME_PROCESSED UINT64_C(2)
 #define AIHC_HEADER_TAG_MASK UINT64_C(3)
+/* The constructor_index of a table whose needs_eval is not zero. See
+   AihcInfo.needs_eval. */
+#define AIHC_INFO_NOT_VALUE_INDEX UINT16_C(0xffff)
 
 static inline const AihcInfo *aihc_value_info_table(const AihcValue *value) {
   return (const AihcInfo *)(uintptr_t)(value->header & ~AIHC_HEADER_TAG_MASK);

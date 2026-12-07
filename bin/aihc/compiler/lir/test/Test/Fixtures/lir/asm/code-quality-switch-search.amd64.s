@@ -16,7 +16,9 @@ pick:
 	je .Llir_0_2
 	cmp rbx, 0x5
 	je .Llir_0_3
-	jmp .Llir_0_7
+.Llir_0_7:
+	xor eax, eax
+	ret
 .Llir_0_1:
 	mov eax, 0xa
 	ret
@@ -34,8 +36,5 @@ pick:
 	ret
 .Llir_0_6:
 	mov eax, 0x64
-	ret
-.Llir_0_7:
-	xor eax, eax
 	ret
 	.section .note.GNU-stack

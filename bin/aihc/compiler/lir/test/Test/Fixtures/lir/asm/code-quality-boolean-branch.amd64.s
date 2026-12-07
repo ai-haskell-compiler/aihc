@@ -2,22 +2,22 @@
 	.p2align 4
 one:
 	cmp rbx, r12
-	jge .Llir_0_2
-.Llir_0_1:
-	mov eax, 0xb
-	ret
+	jl .Llir_0_1
 .Llir_0_2:
 	mov eax, 0x16
+	ret
+.Llir_0_1:
+	mov eax, 0xb
 	ret
 	.text
 	.p2align 4
 zero:
 	test rbx, rbx
-	je .Llir_1_2
-.Llir_1_1:
-	mov eax, 0xb
-	ret
+	jne .Llir_1_1
 .Llir_1_2:
 	mov eax, 0x16
+	ret
+.Llir_1_1:
+	mov eax, 0xb
 	ret
 	.section .note.GNU-stack
