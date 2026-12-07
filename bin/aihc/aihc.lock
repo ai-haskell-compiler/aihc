@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-12-07T13:42:49Z"
+index-state = "2026-12-07T18:28:40Z"
 
 [platforms]
 linux-x86_64 = [
@@ -14,7 +14,7 @@ linux-x86_64 = [
   {name = "aihc-cabal-syntax", version = "2.0.0.0", source = "hackage", revision = 0, sha256 = "e4b4ab8054ee542913b271f724d8b64ffa5685bd6a8c897876c1d9878550157d", cabal-sha256 = "025357cfda4dbfa9e35b3813304b3fa95f791ab8c83e7552aaf89872baebed7f", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "megaparsec", "parser-combinators", "text"]},
   {name = "aihc-cpp", version = "2.0.0.2", source = "hackage", revision = 0, sha256 = "a75952bb735723a57c8dd5096bc67f439e8bbe58118c5390ccf967027c265ad5", cabal-sha256 = "e413d7f1711949630ef47a91000609d45392fa5f5edb7df028ffe80323859b3a", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "filepath", "text"]},
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
-  {name = "aihc-parser", version = "8.0.0.1", source = "hackage", revision = 0, sha256 = "ff091865e212b7238c1e8807ca8fe345aa018dbe25f02453b02d32b01ef62c45", cabal-sha256 = "e1522abd1f44588dc2a057002d308c9724034e2f7a4d027bfcd2a42913322c6b", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
+  {name = "aihc-parser", version = "8.0.1.0", source = "hackage", revision = 0, sha256 = "81cc7acd1749dc2e80204afdab1522edebe66ee7a35ffd06c1515f7b4307663f", cabal-sha256 = "c57f2eb32eb6aadea9cb0f0a330ff9778b08142e8cd578917576a09bdeb3424d", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "monoidmap", "text"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
@@ -181,7 +181,7 @@ osx-aarch64 = [
   {name = "aihc-cabal-syntax", version = "2.0.0.0", source = "hackage", revision = 0, sha256 = "e4b4ab8054ee542913b271f724d8b64ffa5685bd6a8c897876c1d9878550157d", cabal-sha256 = "025357cfda4dbfa9e35b3813304b3fa95f791ab8c83e7552aaf89872baebed7f", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "megaparsec", "parser-combinators", "text"]},
   {name = "aihc-cpp", version = "2.0.0.2", source = "hackage", revision = 0, sha256 = "a75952bb735723a57c8dd5096bc67f439e8bbe58118c5390ccf967027c265ad5", cabal-sha256 = "e413d7f1711949630ef47a91000609d45392fa5f5edb7df028ffe80323859b3a", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "filepath", "text"]},
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
-  {name = "aihc-parser", version = "8.0.0.1", source = "hackage", revision = 0, sha256 = "ff091865e212b7238c1e8807ca8fe345aa018dbe25f02453b02d32b01ef62c45", cabal-sha256 = "e1522abd1f44588dc2a057002d308c9724034e2f7a4d027bfcd2a42913322c6b", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
+  {name = "aihc-parser", version = "8.0.1.0", source = "hackage", revision = 0, sha256 = "81cc7acd1749dc2e80204afdab1522edebe66ee7a35ffd06c1515f7b4307663f", cabal-sha256 = "c57f2eb32eb6aadea9cb0f0a330ff9778b08142e8cd578917576a09bdeb3424d", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "monoidmap", "text"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},

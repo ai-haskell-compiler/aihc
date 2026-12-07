@@ -102,6 +102,7 @@ nav:
       - users/index.md
       - Getting started: users/getting-started.md
       - Command line: users/command-line.md
+      - Warnings: users/warnings.md
       - Foreign callbacks: users/callbacks.md
       - Performance:
           - Profiling: users/profiling.md

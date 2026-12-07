@@ -81,6 +81,7 @@ module Aihc.Cli.Install
   )
 where
 
+import Aihc.Parser (ParserWarning (..))
 import Aihc.Parser.Instances.Data ()
 import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
@@ -392,6 +393,8 @@ data SourceModule = SourceModule
     sourceModuleExtensions :: ![Extension],
     -- | The parse diagnostics of the module and of its boot file.
     sourceModuleParseDiagnostics :: [Diagnostic],
+    -- | The warnings of the parser for the module, in source order.
+    sourceModuleParserWarnings :: [ParserWarning],
     -- | The request that runs the splices of the module, with no imports,
     -- pragmas, or splices yet. The resolve task of the unit adds them and
     -- runs the splices. A module with no splice to run has 'Nothing'.
@@ -3240,6 +3243,7 @@ parseSource headerDir root versions fileInfo = do
     { parsedFilePath = path,
       parsedFileModule = modu,
       parsedFileParseDiagnostics = parseDiagnostics,
+      parsedFileParserWarnings = parserWarnings,
       parsedFileCppDiagnostics = cppDiagnostics,
       parsedFileExtensions = extensions,
       parsedFileSource = sourceText,
@@ -3263,6 +3267,10 @@ parseSource headerDir root versions fileInfo = do
       -- the declarations for quotes and splices. That forces the tree long
       -- before the resolve of the unit, so the source does not keep it.
       examinedEarly = any (`elem` extensions) [Syntax.TemplateHaskell, Syntax.TemplateHaskellQuotes, Syntax.QuasiQuotes]
+      -- The warnings share the suspended parse with the tree, as the
+      -- diagnostics do. The fields of a warning are strict, so the spine
+      -- is sufficient.
+      forceParserWarnings = evaluate (foldr seq () parserWarnings)
   -- The header fields are forced in full. A lazy tail would keep the tree
   -- after the resolve task took it.
   imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu])
@@ -3275,6 +3283,7 @@ parseSource headerDir root versions fileInfo = do
         -- The diagnostics share the suspended parse with the tree. Forced
         -- now, they do not keep the tree.
         _ <- evaluate (force parseDiagnostics)
+        forceParserWarnings
         pure parseAgain
       else do
         kept <- newMVar modu
@@ -3285,6 +3294,7 @@ parseSource headerDir root versions fileInfo = do
               -- The diagnostics share the suspended parse with the tree.
               -- Forced now, they do not keep the tree after its last use.
               _ <- evaluate (force parseDiagnostics)
+              forceParserWarnings
               pure tree
             Nothing -> parseAgain
   -- Built here rather than returned as a thunk: the strict fields below
@@ -3308,6 +3318,7 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
           sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
+          sourceModuleParserWarnings = parserWarnings,
           sourceModuleSpliceRequest = Nothing
         }
   pure (source, modu)
@@ -4375,10 +4386,15 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
           warnings =
-            [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
+            [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
             | taskWarnings context,
-              diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
+              source <- sources,
+              warning <- sourceModuleParserWarnings source
             ]
+              <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
+                 | taskWarnings context,
+                   diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
+                 ]
           success = resolveSuccess && dependencySuccess && typeSuccess
       (ownTypeHashes, factsDigest) <-
         if success
