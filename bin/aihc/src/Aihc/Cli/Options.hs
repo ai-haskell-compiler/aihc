@@ -18,6 +18,7 @@ module Aihc.Cli.Options
   )
 where
 
+import Aihc.Cli.Warning (WarningOptions (..), parseWarningSetting)
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
 import Aihc.PackagePlan (CoreLibsMode (..), parseCoreLibsMode, renderCoreLibsMode)
@@ -27,13 +28,13 @@ import Data.Map.Strict qualified as Map
 import Options.Applicative qualified as OA
 
 data Command
-  = CmdBuild !SpliceOptions !BuildOptions
-  | CmdInstall !SpliceOptions !InstallOptions
+  = CmdBuild !SpliceOptions !WarningOptions !BuildOptions
+  | CmdInstall !SpliceOptions !WarningOptions !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
   | CmdRepl !ReplOptions
-  | CmdRun !SpliceOptions !RunOptions
-  | CmdTest !SpliceOptions !TestOptions
+  | CmdRun !SpliceOptions !WarningOptions !RunOptions
+  | CmdTest !SpliceOptions !WarningOptions !TestOptions
   deriving (Eq, Show)
 
 -- | Where the Template Haskell splices of a build run.
@@ -300,13 +301,13 @@ commandParser =
     ( OA.command
         "build"
         ( OA.info
-            (CmdBuild <$> spliceOptionsParser <*> buildOptionsParser defaultOptimizationLevel OA.<**> OA.helper)
+            (CmdBuild <$> spliceOptionsParser <*> warningOptionsParser <*> buildOptionsParser defaultOptimizationLevel OA.<**> OA.helper)
             (OA.progDesc "Build one Haskell executable from a main module, or every executable of a Cabal package from a local directory or Hackage")
         )
         <> OA.command
           "install"
           ( OA.info
-              (CmdInstall <$> spliceOptionsParser <*> installOptionsParser OA.<**> OA.helper)
+              (CmdInstall <$> spliceOptionsParser <*> warningOptionsParser <*> installOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Build and install one Cabal library from a local directory or Hackage")
           )
         <> OA.command
@@ -330,14 +331,14 @@ commandParser =
         <> OA.command
           "run"
           ( OA.info
-              (CmdRun <$> spliceOptionsParser <*> runOptionsParser OA.<**> OA.helper)
+              (CmdRun <$> spliceOptionsParser <*> warningOptionsParser <*> runOptionsParser OA.<**> OA.helper)
               ( OA.progDesc "Build one Haskell executable at optimization level 1 by default, and then run it. Put the arguments of the executable after --. The exit code of aihc is the exit code of the executable"
               )
           )
         <> OA.command
           "test"
           ( OA.info
-              (CmdTest <$> spliceOptionsParser <*> testOptionsParser OA.<**> OA.helper)
+              (CmdTest <$> spliceOptionsParser <*> warningOptionsParser <*> testOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, and run each of them")
           )
     )
@@ -549,6 +550,27 @@ executableOptions description =
             <> OA.help description
         )
     )
+
+-- | The warning flags, in the order of the command line. The flags select
+-- the stored warnings that the build shows. They are not an input of a
+-- compile step, so a change of the flags compiles no module again.
+warningOptionsParser :: OA.Parser WarningOptions
+warningOptionsParser =
+  WarningOptions
+    <$> OA.many
+      ( ( parseWarningSetting
+            <$> OA.strOption
+              ( OA.short 'W'
+                  <> OA.metavar "FLAG"
+                  <> OA.help "Select the warnings of the local packages, as the -W options of GHC do. -WNAME shows the warnings of a flag or of a group (default, extra, all, everything). -Wno-NAME hides them. -Werror makes each shown warning an error, and -Werror=NAME does that for one flag or group. -Wwarn and -Wwarn=NAME cancel -Werror. A later option overrides an earlier one. A change of these options does not compile a module again"
+              )
+        )
+          OA.<|> OA.flag'
+            (parseWarningSetting "no-everything")
+            ( OA.short 'w'
+                <> OA.help "Hide all warnings. This is the same as -Wno-everything"
+            )
+      )
 
 spliceOptionsParser :: OA.Parser SpliceOptions
 spliceOptionsParser = SpliceOptions <$> thSandboxingOption <*> nativeSplicePackagesOption

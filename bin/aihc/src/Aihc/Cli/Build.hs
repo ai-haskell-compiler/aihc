@@ -375,6 +375,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
               componentSourceRoot = root,
               componentOutputRoot = outputRoot,
               componentDependencies = rootedPlans,
+              componentWarnings = origin == PlanLocal,
               componentItem = item (T.pack name),
               componentRuntimeOptions = map T.pack (executableInfoRuntimeOptions executable),
               componentInputs = \packages -> do
