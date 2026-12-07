@@ -313,11 +313,11 @@ in {
     exec ${fixtureProgressExe} "$@"
   '';
 
-  tc-progress = mkComponentApp "tc-progress" "components/aihc-tc" ''
+  tc-progress = mkComponentApp "tc-progress" "tooling/aihc-tc-tooling-common" ''
     ${tcProgressExe} "$@"
   '';
 
-  tc-progress-strict = mkComponentApp "tc-progress-strict" "components/aihc-tc" ''
+  tc-progress-strict = mkComponentApp "tc-progress-strict" "tooling/aihc-tc-tooling-common" ''
     ${tcProgressExe} --strict "$@"
   '';
 

@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-12-07T17:50:20Z"
+index-state = "2026-12-07T18:28:45Z"
 
 [platforms]
 linux-x86_64 = [
@@ -20,7 +20,7 @@ linux-x86_64 = [
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "monoidmap", "text"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
-  {name = "aihc-tc", version = "0.1.0.0", source = "local", flags = {fuzz = true}, depends = ["aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "containers", "deepseq", "monoidmap", "text", "transformers"]},
+  {name = "aihc-tc", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "containers", "deepseq", "monoidmap", "text", "transformers"]},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
   {name = "ansi-terminal", version = "1.1.5", source = "hackage", revision = 0, sha256 = "9cf083cef2e2ba88a425f132c8a82bfa931eb4b0c38232b2017f8fcea2e23073", cabal-sha256 = "408d9232e5304efead718f96138d6d7eb2da608c6121c5c0dc6a71a833b14320", depends = ["aihc-base", "aihc-prim", "ansi-terminal-types", "colour"]},
   {name = "ansi-terminal-types", version = "1.1.3", source = "hackage", revision = 0, sha256 = "9fc9ce2157f1889bd99a4d22c9f1c64589590be0f797c3efe71c8fa17a11a689", cabal-sha256 = "1d6061eceaf35a9ed269b81177dd4c8c60403a499526f7f68fdffa4ec7842e7f", depends = ["aihc-base", "aihc-prim", "colour"]},
@@ -179,7 +179,7 @@ osx-aarch64 = [
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "monoidmap", "text"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
-  {name = "aihc-tc", version = "0.1.0.0", source = "local", flags = {fuzz = true}, depends = ["aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "containers", "deepseq", "monoidmap", "text", "transformers"]},
+  {name = "aihc-tc", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "containers", "deepseq", "monoidmap", "text", "transformers"]},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
   {name = "ansi-terminal", version = "1.1.5", source = "hackage", revision = 0, sha256 = "9cf083cef2e2ba88a425f132c8a82bfa931eb4b0c38232b2017f8fcea2e23073", cabal-sha256 = "408d9232e5304efead718f96138d6d7eb2da608c6121c5c0dc6a71a833b14320", depends = ["aihc-base", "aihc-prim", "ansi-terminal-types", "colour"]},
   {name = "ansi-terminal-types", version = "1.1.3", source = "hackage", revision = 0, sha256 = "9fc9ce2157f1889bd99a4d22c9f1c64589590be0f797c3efe71c8fa17a11a689", cabal-sha256 = "1d6061eceaf35a9ed269b81177dd4c8c60403a499526f7f68fdffa4ec7842e7f", depends = ["aihc-base", "aihc-prim", "colour"]},
