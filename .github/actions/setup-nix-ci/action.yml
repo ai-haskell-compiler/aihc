@@ -19,6 +19,12 @@ inputs:
     description: Private signing key for the Nix cache. Empty for a read-only cache.
     required: false
     default: ""
+  read-only:
+    description: >-
+      Give "true" for a job that builds no new Nix store path. The job then
+      reads the cache through its public URL, which is faster to configure.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -27,7 +33,7 @@ runs:
       uses: DeterminateSystems/nix-installer-action@c5a866b6ab867e88becbed4467b93592bce69f8a # v21
 
     - name: Configure Cloudflare R2 cache
-      if: inputs.r2-secret-access-key != ''
+      if: inputs.r2-secret-access-key != '' && inputs.read-only != 'true'
       uses: lemmih/nix-s3-cache-action@22f88358e2469d46847772dc4ec5787be21eb3b4 # fix/macos-support, v1.0.4
       with:
         s3-endpoint: ${{ inputs.r2-account-id }}.r2.cloudflarestorage.com
@@ -38,7 +44,7 @@ runs:
         private-key: ${{ inputs.nix-cache-private-key }}
 
     - name: Configure the public read-only cache
-      if: inputs.r2-secret-access-key == ''
+      if: inputs.r2-secret-access-key == '' || inputs.read-only == 'true'
       shell: bash
       run: |
         config=/etc/nix/nix.conf
