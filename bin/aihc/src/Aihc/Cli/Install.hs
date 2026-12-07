@@ -4302,7 +4302,11 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           else pure (Map.empty, "")
       -- The desugar task takes the checked AST, and the AST ends there:
       -- the backend takes the FC and nothing else.
-      let desugarUnit =
+      --
+      -- The bang selects the action now. A build without code has no
+      -- desugar task, so nothing takes the action. A lazy selection would
+      -- then keep the checked AST of each unit until the install ends.
+      let !desugarUnit =
             if compileNoCode config || not success
               then pure Nothing
               else do
