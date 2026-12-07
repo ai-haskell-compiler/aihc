@@ -1,0 +1,153 @@
+---
+extensions: []
+modules:
+- |
+  module Test (Pair (..), Record (..), Tag (..), run) where
+
+  data Pair a b = Pair a b
+
+  data Tag = T1 | T2 | T3 | T4 | T5 | T6 | T7 | T8 | T9 | T10 | T11 | T12 | T13 | T14 | T15 | T16 | T17 | T18 | T19 | T20 | T21 | T22 | T23 | T24 | T25 | T26 | T27 | T28 | T29 | T30
+
+  data Record a = Record a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a
+
+  first :: Record a -> a
+  first (Record a _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) = a
+
+  run :: (Tag -> a -> a) -> a -> Pair a (Record a)
+  run f x =
+    let record = Record (f T1 x) (f T2 x) (f T3 x) (f T4 x) (f T5 x) (f T6 x) (f T7 x) (f T8 x) (f T9 x) (f T10 x) (f T11 x) (f T12 x) (f T13 x) (f T14 x) (f T15 x) (f T16 x) (f T17 x) (f T18 x) (f T19 x) (f T20 x) (f T21 x) (f T22 x) (f T23 x) (f T24 x) (f T25 x) (f T26 x) (f T27 x) (f T28 x) (f T29 x) (f T30 x)
+     in Pair (first record) record
+passes:
+- simplify
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tPair (a : sType) (b : sType) :: sType {
+    pub 1.cPair :: ∀(a : sType) (b : sType). a → b → tPair a b
+  }
+
+  pub type 1.tTag :: sType {
+    pub 1.cT1 :: tTag;
+    pub 1.cT2 :: tTag;
+    pub 1.cT3 :: tTag;
+    pub 1.cT4 :: tTag;
+    pub 1.cT5 :: tTag;
+    pub 1.cT6 :: tTag;
+    pub 1.cT7 :: tTag;
+    pub 1.cT8 :: tTag;
+    pub 1.cT9 :: tTag;
+    pub 1.cT10 :: tTag;
+    pub 1.cT11 :: tTag;
+    pub 1.cT12 :: tTag;
+    pub 1.cT13 :: tTag;
+    pub 1.cT14 :: tTag;
+    pub 1.cT15 :: tTag;
+    pub 1.cT16 :: tTag;
+    pub 1.cT17 :: tTag;
+    pub 1.cT18 :: tTag;
+    pub 1.cT19 :: tTag;
+    pub 1.cT20 :: tTag;
+    pub 1.cT21 :: tTag;
+    pub 1.cT22 :: tTag;
+    pub 1.cT23 :: tTag;
+    pub 1.cT24 :: tTag;
+    pub 1.cT25 :: tTag;
+    pub 1.cT26 :: tTag;
+    pub 1.cT27 :: tTag;
+    pub 1.cT28 :: tTag;
+    pub 1.cT29 :: tTag;
+    pub 1.cT30 :: tTag
+  }
+
+  pub type 1.tRecord (a : sType) :: sType {
+    pub 1.cRecord :: ∀(a : sType). a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → a → tRecord a
+  }
+
+  val 1.vfirst :: ∀(a : sType). tRecord a → a
+    = Λ(a : sType). λ(x : tRecord a).
+      let! cRecord (a{1} : a) (unused _pat : a) (unused _pat{1} : a) (unused _pat{2} : a) (unused _pat{3} : a) (unused _pat{4} : a) (unused _pat{5} : a) (unused _pat{6} : a) (unused _pat{7} : a) (unused _pat{8} : a) (unused _pat{9} : a) (unused _pat{10} : a) (unused _pat{11} : a) (unused _pat{12} : a) (unused _pat{13} : a) (unused _pat{14} : a) (unused _pat{15} : a) (unused _pat{16} : a) (unused _pat{17} : a) (unused _pat{18} : a) (unused _pat{19} : a) (unused _pat{20} : a) (unused _pat{21} : a) (unused _pat{22} : a) (unused _pat{23} : a) (unused _pat{24} : a) (unused _pat{25} : a) (unused _pat{26} : a) (unused _pat{27} : a) (unused _pat{28} : a) =
+        x;
+      a{1}
+
+  pub val 1.vrun :: ∀(a : sType). (tTag → a → a) → a → tPair a (tRecord a)
+    = Λ(a : sType). λ(x : tTag → a → a) (y : a).
+      let field : a =
+        x cT1 y;
+      let field{1} : a =
+        x cT2 y;
+      let field{2} : a =
+        x cT3 y;
+      let field{3} : a =
+        x cT4 y;
+      let field{4} : a =
+        x cT5 y;
+      let field{5} : a =
+        x cT6 y;
+      let field{6} : a =
+        x cT7 y;
+      let field{7} : a =
+        x cT8 y;
+      let field{8} : a =
+        x cT9 y;
+      let field{9} : a =
+        x cT10 y;
+      let field{10} : a =
+        x cT11 y;
+      let field{11} : a =
+        x cT12 y;
+      let field{12} : a =
+        x cT13 y;
+      let field{13} : a =
+        x cT14 y;
+      let field{14} : a =
+        x cT15 y;
+      let field{15} : a =
+        x cT16 y;
+      let field{16} : a =
+        x cT17 y;
+      let field{17} : a =
+        x cT18 y;
+      let field{18} : a =
+        x cT19 y;
+      let field{19} : a =
+        x cT20 y;
+      let field{20} : a =
+        x cT21 y;
+      let field{21} : a =
+        x cT22 y;
+      let field{22} : a =
+        x cT23 y;
+      let field{23} : a =
+        x cT24 y;
+      let field{24} : a =
+        x cT25 y;
+      let field{25} : a =
+        x cT26 y;
+      let field{26} : a =
+        x cT27 y;
+      let field{27} : a =
+        x cT28 y;
+      let field{28} : a =
+        x cT29 y;
+      let field{29} : a =
+        x cT30 y;
+      let record : tRecord a =
+        cRecord @a field field{1} field{2} field{3} field{4} field{5} field{6} field{7} field{8} field{9} field{10} field{11} field{12} field{13} field{14} field{15} field{16} field{17} field{18} field{19} field{20} field{21} field{22} field{23} field{24} field{25} field{26} field{27} field{28} field{29};
+      cPair @a @(tRecord a) (vfirst @a record) record
+status: pass
+reason: the first walk gives each of the thirty lazy fields of the record its own let, and the second walk keeps each let and does not walk the body again for it. A walk for each let made 2^30 walks of the innermost body, so the pass did not stop

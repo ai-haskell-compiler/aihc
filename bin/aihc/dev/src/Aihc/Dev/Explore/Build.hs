@@ -92,6 +92,7 @@ runExplorerBuild input target directory level send = do
             buildBuildRoot = Just (directory </> "build"),
             buildWorkspace = Nothing,
             buildKeepCore = False,
+            buildRemarks = False,
             buildKeepGrin = False,
             buildKeepLir = False,
             buildKeepNative = False,

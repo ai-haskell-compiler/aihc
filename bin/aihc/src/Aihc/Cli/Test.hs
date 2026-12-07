@@ -124,6 +124,7 @@ testBuildOptions options =
       buildBuildRoot = testBuildRoot options,
       buildWorkspace = testWorkspace options,
       buildKeepCore = testKeepCore options,
+      buildRemarks = testRemarks options,
       buildKeepGrin = testKeepGrin options,
       buildKeepLir = testKeepLir options,
       buildKeepNative = testKeepNative options,

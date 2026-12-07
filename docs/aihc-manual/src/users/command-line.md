@@ -183,5 +183,6 @@ These options keep intermediate files or add run-time checks.
 | `--keep-grin` | Keep the GRIN files. |
 | `--keep-lir` | Keep the Lir files. |
 | `--keep-native` | Keep the native output files. |
+| `--remarks` | Write the optimization remarks of the System FC passes to `remarks.jsonl` files. Refer to [Optimization remarks](../developers/optimization-remarks.md). |
 | `--lint` | Run the lint checks of each intermediate language. |
 | `--check-prim-bounds` | Check the index of each array primitive and abort on an out-of-bounds access. |
