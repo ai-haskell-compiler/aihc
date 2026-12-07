@@ -4649,10 +4649,14 @@ mkLet env bind body
   -- where it is. The thunk is allocated in both forms. A variable field
   -- lets a case of the constructor read the field, and 'bindLazyFields'
   -- would only bind the field again in the next round.
+  --
+  -- The body is simplified already, and nothing moves into it, so no
+  -- walk follows. A constructor with n such fields has n lets in a row.
+  -- A walk for each let made 2^n walks of the innermost body.
   | lifted,
     Occurrences 1 False <- uses,
     letConstructorField name body =
-      ExLet bind <$> simplifyExpr env body
+      pure (ExLet bind body)
   | lifted,
     Occurrences 1 False <- uses = do
       before <- get
