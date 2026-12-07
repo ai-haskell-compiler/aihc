@@ -88,7 +88,7 @@ selectDefaultDerivingStrategy extensions targetFlavor className isStock sourceSp
       _
         | DeriveAnyClass `elem` extensions -> do
             when (targetFlavor == NewtypeTyCon && GeneralizedNewtypeDeriving `elem` extensions) $
-              emitWarning sourceSpan (OtherError (derivingDefaultsWarning className))
+              emitWarning (Just "deriving-defaults") sourceSpan (OtherError (derivingDefaultsWarning className))
             pure TcDerivingAnyclass
         | targetFlavor == NewtypeTyCon,
           GeneralizedNewtypeDeriving `elem` extensions ->

@@ -4,12 +4,13 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), install, installWith, parsePackageTarget)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (quietProgress, withProgress)
+import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
@@ -186,6 +187,7 @@ tests =
                 testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
                 testCase "core-libs versions match the emulated GHC release" test_coreLibsMatchRelease,
                 testCase "selects Cabal source dirs by target architecture" (test_installArchSourceDirs primStore),
+                testCase "applies the warning flags to stored warnings and compiles no module again" (test_installStoredWarnings coreStore),
                 -- This one installs aihc-prim into an empty store on purpose: it is
                 -- the test that covers the install the seed store performs.
                 testCase "parses Hackage package targets" test_parsePackageTarget
@@ -1178,7 +1180,7 @@ test_buildModuleOptimizationOption = do
   let arguments extra = ["build", "Main.hs", "--target", "apple-arm64"] <> extra
       levelOf parsed =
         case parsed of
-          Right (CmdBuild _ options) -> pure (buildOptimization options)
+          Right (CmdBuild _ _ options) -> pure (buildOptimization options)
           Right other -> assertFailure ("unexpected command: " <> show other)
           Left err -> assertFailure ("parse error: " <> err)
   assertEqual "default level" O0 =<< levelOf (parseCommandPure (arguments []))
@@ -1192,7 +1194,7 @@ test_buildModuleOptimizationOption = do
     Right command -> assertFailure ("accepted -O3: " <> show command)
   installLevel <-
     case parseCommandPure ["install", "demo", "--target", "apple-arm64", "-O0"] of
-      Right (CmdInstall _ options) -> pure (installOptimization options)
+      Right (CmdInstall _ _ options) -> pure (installOptimization options)
       other -> assertFailure ("install parse: " <> show other)
   assertEqual "install -O0" O0 installLevel
   help <- either pure (assertFailure . ("help is not a failure: " <>) . show) (parseCommandPure ["build", "--help"])
@@ -1204,11 +1206,11 @@ test_checkPrimBoundsOption :: Assertion
 test_checkPrimBoundsOption = do
   let buildFlag extra =
         case parseCommandPure (["build", "Main.hs", "--target", "apple-arm64"] <> extra) of
-          Right (CmdBuild _ options) -> pure (buildCheckPrimBounds options)
+          Right (CmdBuild _ _ options) -> pure (buildCheckPrimBounds options)
           other -> assertFailure ("build parse: " <> show other)
       installFlag extra =
         case parseCommandPure (["install", "demo", "--target", "apple-arm64"] <> extra) of
-          Right (CmdInstall _ options) -> pure (installCheckPrimBounds options)
+          Right (CmdInstall _ _ options) -> pure (installCheckPrimBounds options)
           other -> assertFailure ("install parse: " <> show other)
   assertEqual "build default" False =<< buildFlag []
   assertEqual "build flag" True =<< buildFlag ["--check-prim-bounds"]
@@ -1259,12 +1261,12 @@ test_lto getStore =
   withBuildPackageSandbox getStore "aihc-lto" $ \sandbox buildRoot options -> do
     ltoFlag <-
       case parseCommandPure ["build", "Main.hs", "--target", "apple-arm64", "--lto"] of
-        Right (CmdBuild _ parsed) -> pure (buildLto parsed)
+        Right (CmdBuild _ _ parsed) -> pure (buildLto parsed)
         other -> assertFailure ("build parse: " <> show other)
     assertBool "build parses --lto" ltoFlag
     installFlag <-
       case parseCommandPure ["install", "demo", "--target", "apple-arm64", "--lto"] of
-        Right (CmdInstall _ parsed) -> pure (installLto parsed)
+        Right (CmdInstall _ _ parsed) -> pure (installLto parsed)
         other -> assertFailure ("install parse: " <> show other)
     assertBool "install parses --lto" installFlag
     let root = sandboxRoot sandbox
@@ -1681,7 +1683,7 @@ test_testSuites getStore =
 test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
-    Right (CmdTest _ options) -> do
+    Right (CmdTest _ _ options) -> do
       assertEqual "input" "all" (testInput options)
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
@@ -1693,13 +1695,13 @@ test_testCommandOptions =
 test_runCommandOptions :: Assertion
 test_runCommandOptions = do
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "--", "first", "--verbose", "-O2"] of
-    Right (CmdRun _ options) -> do
+    Right (CmdRun _ _ options) -> do
       assertEqual "default level" O1 (buildOptimization (runBuildOptions options))
       assertEqual "verbose" False (buildVerbose (runBuildOptions options))
       assertEqual "arguments" ["first", "--verbose", "-O2"] (runArguments options)
     other -> assertFailure ("the run command parses: " <> show other)
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "-O0"] of
-    Right (CmdRun _ options) -> do
+    Right (CmdRun _ _ options) -> do
       assertEqual "-O0" O0 (buildOptimization (runBuildOptions options))
       assertEqual "no arguments" [] (runArguments options)
     other -> assertFailure ("the run command parses -O0: " <> show other)
@@ -2395,6 +2397,45 @@ readCoreFile path = do
   case loaded of
     Left message -> assertFailure ("invalid Core file " <> T.unpack message)
     Right program -> pure program
+
+-- The first install writes the warning of the unit to its warning file.
+-- Each subsequent install changes only the warning flags. It must reuse the
+-- module, and the report must apply the new flags to the stored warning.
+test_installStoredWarnings :: IO SeedStore -> Assertion
+test_installStoredWarnings getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/type-warning"
+  withSandbox getStore "aihc-install-stored-warnings" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let options = InstallOptions fixtureRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False buildHostTarget Nothing defaultPlanOptions
+        run settings = do
+          (path, handle) <- openTempFile (sandboxRoot sandbox) "progress.txt"
+          outcome <- try (withProgress handle (\reporter -> installWithConfig reporter options (\config -> config {compileWarningOptions = WarningOptions settings})))
+          hClose handle
+          output <- readFile path
+          pure (outcome :: Either IOException InstallResult, output)
+        shown = "src/Demo.hs:10:"
+        warning = ": warning: [-Wderiving-defaults] "
+        reused label outcome =
+          case outcome of
+            Right result -> do
+              assertEqual (label <> ": written modules") [] (installWrittenModules result)
+              assertEqual (label <> ": reused modules") ["Demo"] (installReusedModules result)
+            Left err -> assertFailure (label <> ": unexpected error: " <> show err)
+    (first, firstOutput) <- run []
+    case first of
+      Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
+      Left err -> assertFailure ("first install: unexpected error: " <> show err)
+    assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
+    (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
+    reused "hidden warning" hidden
+    assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
+    (fatal, _) <- run [WarningErrorAll]
+    case fatal of
+      Left err -> assertBool ("-Werror names the flag: " <> show err) (": error: [-Wderiving-defaults, -Werror=deriving-defaults] " `isInfixOf` show err)
+      Right _ -> assertFailure "-Werror accepted a package with a warning"
+    (again, againOutput) <- run []
+    reused "stored warning" again
+    assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
 
 test_installArchSourceDirs :: IO SeedStore -> Assertion
 test_installArchSourceDirs getStore = do

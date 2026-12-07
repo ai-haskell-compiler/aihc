@@ -632,7 +632,7 @@ renderDiagnostic diagnostic =
 
 severityPrefix :: TcSeverity -> String
 severityPrefix TcError = "error"
-severityPrefix TcWarning = "warning"
+severityPrefix (TcWarning _) = "warning"
 
 renderDiagnosticKind :: TcErrorKind -> String
 renderDiagnosticKind kind =

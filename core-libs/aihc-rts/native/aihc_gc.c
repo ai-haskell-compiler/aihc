@@ -84,6 +84,9 @@ typedef struct AihcSegment {
   uint32_t slot_count;
   /* The slot below which every slot is occupied. */
   uint32_t cursor;
+  /* The multiplier that divides a byte offset by the slot bytes. See
+     aihc_segment_slot_of. */
+  uint64_t slot_reciprocal;
   /* The marks of the cycle of the epoch. */
   uint64_t bitmap[AIHC_SEGMENT_BITMAP_WORDS];
   /* The occupied slots: the live slots after the last sweep and the slots
@@ -824,9 +827,27 @@ static AihcSegment *aihc_segment_of(const void *object) {
   return segment;
 }
 
+/* The slot of an object. A multiply and a shift replace the division by
+   the slot bytes, which is one of the largest costs of a mark. With the
+   multiplier m = ceil(2^40 / d), the quotient of n by d is (n * m) >> 40
+   when n * (m * d - 2^40) is below 2^40. An offset n is below the segment
+   bytes, and m * d - 2^40 is below d, so the bounds below are sufficient. */
+#define AIHC_SLOT_RECIPROCAL_SHIFT 40
+_Static_assert(AIHC_SEGMENT_BYTES <= (UINT64_C(1) << 20) &&
+                   AIHC_SLOT_MAX_WORDS * sizeof(AihcSlot) <=
+                       (UINT64_C(1) << 16),
+               "the slot reciprocal is exact");
+
+static uint64_t aihc_slot_reciprocal(size_t slot_bytes) {
+  return ((UINT64_C(1) << AIHC_SLOT_RECIPROCAL_SHIFT) + slot_bytes - 1) /
+         slot_bytes;
+}
+
 static uint32_t aihc_segment_slot_of(AihcSegment *segment, const void *object) {
-  return (uint32_t)(((const uint8_t *)object - aihc_segment_slots(segment)) /
-                    aihc_segment_slot_bytes(segment));
+  uint64_t offset =
+      (uint64_t)((const uint8_t *)object - aihc_segment_slots(segment));
+  return (uint32_t)((offset * segment->slot_reciprocal) >>
+                    AIHC_SLOT_RECIPROCAL_SHIFT);
 }
 
 static int aihc_segment_test(const AihcSegment *segment, uint32_t slot) {
@@ -834,10 +855,16 @@ static int aihc_segment_test(const AihcSegment *segment, uint32_t slot) {
 }
 
 /* A mutator can shade an object of a segment in which another capability
-   allocates black, so a mark is an atomic OR. */
-static void aihc_segment_set(AihcSegment *segment, uint32_t slot) {
-  __atomic_fetch_or(&segment->bitmap[slot >> 6], UINT64_C(1) << (slot & 63U),
-                    __ATOMIC_RELAXED);
+   allocates black, so a mark is an atomic OR. A machine with one capability
+   has no other writer, and a plain OR costs much less than a locked one. */
+static inline void aihc_segment_set(const AihcMachine *machine,
+                                    AihcSegment *segment, uint32_t slot) {
+  uint64_t bit = UINT64_C(1) << (slot & 63U);
+  if (machine->capability_count == 1) {
+    segment->bitmap[slot >> 6] |= bit;
+  } else {
+    __atomic_fetch_or(&segment->bitmap[slot >> 6], bit, __ATOMIC_RELAXED);
+  }
 }
 
 static int aihc_segment_occupied(const AihcSegment *segment, uint32_t slot) {
@@ -854,6 +881,8 @@ static AihcSegment *aihc_segment_new(AihcCapability *capability,
   segment->slot_words = aihc_size_class_words(size_class);
   segment->slot_count = (uint32_t)((AIHC_SEGMENT_BYTES - sizeof(AihcSegment)) /
                                    aihc_segment_slot_bytes(segment));
+  segment->slot_reciprocal =
+      aihc_slot_reciprocal(aihc_segment_slot_bytes(segment));
   segment->cursor = 0;
   memset(segment->bitmap, 0, sizeof(segment->bitmap));
   memset(segment->occupied, 0, sizeof(segment->occupied));
@@ -863,7 +892,8 @@ static AihcSegment *aihc_segment_new(AihcCapability *capability,
 /* Take the first free slot at or above the cursor, or UINT32_MAX when the
    segment is full. Every slot below the cursor is occupied. While a cycle
    marks, the slot is marked as well: the object is live by construction. */
-static uint32_t aihc_segment_take(AihcSegment *segment, int marking) {
+static uint32_t aihc_segment_take(const AihcMachine *machine,
+                                  AihcSegment *segment, int marking) {
   uint32_t word = segment->cursor >> 6;
   uint32_t words = (segment->slot_count + 63U) >> 6;
   while (word < words) {
@@ -875,7 +905,7 @@ static uint32_t aihc_segment_take(AihcSegment *segment, int marking) {
       }
       segment->occupied[word] |= UINT64_C(1) << (slot & 63U);
       if (marking) {
-        aihc_segment_set(segment, slot);
+        aihc_segment_set(machine, segment, slot);
       }
       segment->cursor = slot + 1U;
       return slot;
@@ -1009,7 +1039,8 @@ static uint8_t *aihc_gen2_allocate(AihcCapability *capability, size_t bytes,
       *current = segment;
     }
     uint32_t slot =
-        aihc_segment_take(segment, capability->machine->gen2_cycle_active != 0);
+        aihc_segment_take(capability->machine, segment,
+                          capability->machine->gen2_cycle_active != 0);
     if (slot != UINT32_MAX) {
       size_t slot_bytes = aihc_segment_slot_bytes(segment);
       *pending += slot_bytes;
@@ -1042,7 +1073,7 @@ aihc_gen2_allocate_small(AihcCapability *capability, uint64_t words,
       AihcMachine *machine = capability->machine;
       segment->occupied[slot >> 6] |= bit;
       if (machine->gen2_cycle_active) {
-        aihc_segment_set(segment, slot);
+        aihc_segment_set(machine, segment, slot);
       }
       segment->cursor = slot + 1U;
       size_t slot_bytes = aihc_segment_slot_bytes(segment);
@@ -1065,10 +1096,16 @@ static int aihc_gen2_set_mark(AihcCapability *capability, AihcValue *object,
   if (aihc_segment_test(segment, slot)) {
     return 0;
   }
-  aihc_segment_set(segment, slot);
-  __atomic_fetch_add(&capability->machine->gen2_marked_bytes,
-                     (uint64_t)aihc_segment_slot_bytes(segment),
-                     __ATOMIC_RELAXED);
+  AihcMachine *machine = capability->machine;
+  aihc_segment_set(machine, segment, slot);
+  /* As for the mark, one capability needs no locked add. */
+  if (machine->capability_count == 1) {
+    machine->gen2_marked_bytes += (uint64_t)aihc_segment_slot_bytes(segment);
+  } else {
+    __atomic_fetch_add(&machine->gen2_marked_bytes,
+                       (uint64_t)aihc_segment_slot_bytes(segment),
+                       __ATOMIC_RELAXED);
+  }
   return 1;
 }
 
@@ -2449,14 +2486,16 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
    nursery object that is forwarded or that is copied. A forwarded object
    gives its generation in its header. A thunk that a thread claimed, an
    indirection, and every object outside the nurseries take the general
-   path. The result keeps the pointer tag of the slot. The null test and
-   the nursery test read the slot with its tag, so they do not wait for
-   the mask: an object has a header word, so a tagged pointer into a
-   nursery window stays inside the window, and a tagged pointer outside
-   stays outside. */
+   path, but an evaluated thunk or an indirection in a nursery gives its
+   value here, and the evacuation continues with the value. The result
+   keeps the pointer tag of the slot, or of the field that the evacuation
+   followed. The null test and the nursery test read the slot with its
+   tag, so they do not wait for the mask: an object has a header word, so
+   a tagged pointer into a nursery window stays inside the window, and a
+   tagged pointer outside stays outside. */
 static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
     AihcGcContext *context, AihcSlot slot, unsigned target, unsigned *where) {
-  if (slot != 0) {
+  while (slot != 0) {
     AihcValue *value = aihc_untag(slot);
     unsigned tag = aihc_tag_of(slot);
     AihcCapability *owner =
@@ -2482,6 +2521,13 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         *where = generation;
         return aihc_tag_pointer(aihc_copy(context, value, generation, owner),
                                 tag);
+      }
+      if (!context->keep_thunk && aihc_follows_to_field_zero(value)) {
+        /* An evaluated thunk or an indirection in the nursery: the slot
+           takes the value. Each cell of a lazy list names its tail through
+           an evaluated thunk, so this case is as frequent as the copy. */
+        slot = value->fields[0];
+        continue;
       }
     } else if (owner == NULL && context->collected < 2) {
       /* A collection of the young generations leaves an old object where
@@ -2518,6 +2564,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         }
       }
     }
+    break;
   }
   return aihc_evacuate_slow(context, slot, target, where);
 }

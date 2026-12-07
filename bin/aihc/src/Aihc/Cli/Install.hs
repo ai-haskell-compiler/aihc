@@ -84,6 +84,7 @@ where
 import Aihc.Parser.Instances.Data ()
 import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
+import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, executableIdentity, hashChunks, sourceFilesHash)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
@@ -151,6 +152,7 @@ import Aihc.Cli.TaskGraph
     renderTaskTimeline,
     runTaskGraphWith,
   )
+import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
@@ -210,7 +212,7 @@ import Aihc.PackagePlan.Project
     withProject,
   )
 import Aihc.PackagePlan.Solver (Solution)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, parseInterfaceBytes, parseInterfaceSource)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     ImportDecl (..),
@@ -300,7 +302,7 @@ import Aihc.Th.Walk (gmapQ)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
-import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, tryTakeMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (NFData (..), force)
@@ -313,10 +315,10 @@ import Data.Char (isDigit, isSpace, toLower)
 import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn)
+import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Ord (Down (..))
@@ -364,12 +366,14 @@ data SourceModule = SourceModule
     -- CPP, the headers it included and the dependency versions its
     -- @MIN_VERSION_*@ macros reported.
     sourceModuleHash :: !Text,
-    -- | Parse the module again. The parse task keeps only the header
-    -- fields below and drops the tree: a graph parses all of its modules
-    -- long before it resolves most of them, and the trees of all the
-    -- modules of a large graph do not fit in a small heap. The resolve
-    -- task of the unit calls this once, so the tree lives only from the
-    -- resolve of the unit to its type check.
+    -- | Take the tree of the module. The parser suspends the declarations
+    -- of a module, and the parse task reads only the header fields below.
+    -- Thus, the first call of this action does the parse of the
+    -- declarations. A graph parses all of its modules long before it
+    -- resolves most of them, and the trees of all the modules of a large
+    -- graph do not fit in a small heap. The resolve task of the unit calls
+    -- this once, so the tree lives only from the resolve of the unit to
+    -- its type check. A second call parses the source again.
     sourceModuleLoad :: !(IO Module),
     sourceModuleName :: !Text,
     -- | The directory of the module's artifacts, relative to the package.
@@ -558,6 +562,9 @@ data TypeUnitResult = TypeUnitResult
     -- same graph takes them.
     typeUnitInstanceProviders :: !(Set.Set InstanceProvider),
     typeUnitDiagnostics :: ![TcDiagnostic],
+    -- | The warnings of the unit, for a unit of a local package. A unit
+    -- that is reused gives the warnings of its warning file.
+    typeUnitWarnings :: ![Warning],
     typeUnitWritten :: !(Set.Set Text),
     typeUnitReused :: !(Set.Set Text),
     -- | The stamp the backend writes once the objects of the unit exist.
@@ -649,6 +656,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileVerbose :: String -> IO (),
     compilePrintTimings :: String -> IO (),
     compileUseColor :: !Bool,
+    -- | The warning flags of the command line. The report of a package
+    -- applies them to the stored warnings. They are not a part of a key
+    -- or of a stamp, so a change of the flags compiles no module again.
+    compileWarningOptions :: !WarningOptions,
     -- | Where the progress of the build goes.
     compileProgress :: !ProgressReporter,
     -- | Receives the source file of each module that the build compiles,
@@ -754,6 +765,9 @@ data ExecutableComponent = ExecutableComponent
     componentDependencies :: ![PackagePlan],
     -- | What the progress names the executable.
     componentItem :: !ProgressItem,
+    -- | Keep and report the warnings of the modules. This is set for an
+    -- executable of a local package.
+    componentWarnings :: !Bool,
     -- | The default RTS options of the executable, one option in each
     -- element. The runtime applies them before the options of the command line.
     componentRuntimeOptions :: ![Text],
@@ -816,6 +830,8 @@ data PackageTaskContext = PackageTaskContext
     taskResolvePackage :: !Package,
     taskPrimIdentity :: !PackageId,
     taskLocalReexports :: !(Map.Map Text Text),
+    -- | Keep the warnings of each unit. This is set for a local package.
+    taskWarnings :: !Bool,
     taskPackageRoot :: !FilePath,
     -- | The modules of the dependency packages. A unit reads the ones it
     -- imports from here.
@@ -961,6 +977,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileVerbose = const (pure ()),
         compilePrintTimings = const (pure ()),
         compileUseColor = False,
+        compileWarningOptions = defaultWarningOptions,
         compileProgress = quietProgress stdout,
         compileObserver = Nothing,
         compileRemarks = False,
@@ -1646,6 +1663,7 @@ prepareExecutable shared graph slot = do
         moduleBuildVersions = versions,
         moduleBuildCapiOptions = capiStubOptions files cCompileInfo,
         moduleBuildPrimIdentity = dependencyPrimIdentity package dependencies,
+        moduleBuildWarnings = componentWarnings component,
         moduleBuildOrder = executableSlotOrder slot,
         moduleBuildPartitionTask = executableSlotPartitionTask slot,
         moduleBuildFinishTask = executableSlotFinishTask slot,
@@ -1742,6 +1760,7 @@ packageModuleBuild shared slot installed build =
       moduleBuildVersions = dependencyVersionsFromManifests [(installedName dependency, installedVersion dependency) | dependency <- dependencies],
       moduleBuildCapiOptions = capiStubOptions (buildFiles build) (buildCCompileInfo build),
       moduleBuildPrimIdentity = dependencyPrimIdentity package dependencies,
+      moduleBuildWarnings = planOrigin (slotPlan slot) == PlanLocal,
       moduleBuildOrder = slotOrder slot,
       moduleBuildPartitionTask = slotPartitionTask slot,
       moduleBuildFinishTask = slotFinishTask slot,
@@ -2360,6 +2379,9 @@ data ModuleBuild = ModuleBuild
     moduleBuildVersions :: !DependencyVersions,
     moduleBuildCapiOptions :: !CapiStubOptions,
     moduleBuildPrimIdentity :: !PackageId,
+    -- | Keep and report the warnings of the modules. This is set for a
+    -- local package. A Hackage release and a core library give no warnings.
+    moduleBuildWarnings :: !Bool,
     -- | The place of the package among the packages of the graph, which
     -- orders its tasks against theirs.
     moduleBuildOrder :: !Int,
@@ -2417,10 +2439,9 @@ addModuleBuild graph shared build = do
                 let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
                 spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
                 -- The header fields of the module are strict, so the import
-                -- list is known once the source exists. The tree is not
-                -- kept: see 'sourceModuleLoad'.
+                -- list is known once the source exists. The declarations
+                -- stay suspended: see 'sourceModuleLoad'.
                 source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest}
-                _ <- evaluate (force (sourceModuleParseDiagnostics source))
                 atomically (putTMVar slot source)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
@@ -2631,6 +2652,9 @@ partitionModules graph shared build sourceSlots = do
             taskResolvePackage = resolvePackage,
             taskPrimIdentity = moduleBuildPrimIdentity build,
             taskLocalReexports = localReexports,
+            -- A splice package holds copies of the modules of its original
+            -- package. The original package gives their warnings.
+            taskWarnings = moduleBuildWarnings build && isNothing (compileSpliceOrigin config),
             taskPackageRoot = moduleBuildPackageRoot build,
             taskModuleProvider = provider,
             taskCapiStubOptions = moduleBuildCapiOptions build,
@@ -2777,8 +2801,23 @@ finishModules build runtimes parsed = do
           [ [(unitLabel (runtimeUnit runtime), diagnostic) | diagnostic <- typeUnitDiagnostics result, diagSeverity diagnostic == TcError]
           | (runtime, result) <- zip runtimes typeResults
           ]
-  frontendFailure <- renderFrontendFailure (excerptSourceLoader (compileHeaderDirectory config) packageRoot (moduleBuildVersions build) (moduleBuildFiles build)) parseDiagnostics resolveDiagnostics typeDiagnostics
-  unless (null frontendFailure) (ioError (userError frontendFailure))
+  let loadSource = excerptSourceLoader (compileHeaderDirectory config) packageRoot (moduleBuildVersions build) (moduleBuildFiles build)
+      -- The flags select the warnings here, after each unit has its
+      -- artifacts and its stamp. Thus a change of the flags, also
+      -- @-Werror@, compiles no unit again.
+      selected =
+        [ (action, warning)
+        | warning <- concatMap typeUnitWarnings typeResults,
+          let action = warningAction (compileWarningOptions config) (warningFlag warning),
+          action /= WarningHidden
+        ]
+  frontendFailure <- renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnostics
+  warningLines <- loadExcerptSources loadSource [sourceSpan | (_, Warning {warningSpan = Just sourceSpan}) <- selected]
+  let shownWarnings = renderWarnings warningLines [selection | selection@(WarningShown, _) <- selected]
+      fatalWarnings = renderWarnings warningLines [selection | selection@(WarningFatal, _) <- selected]
+      failure = intercalate "\n\n" (filter (not . null) [dropWhileEnd (== '\n') frontendFailure, fatalWarnings])
+  unless (null shownWarnings) (progressReport (compileProgress config) (ProgressLog shownWarnings))
+  unless (null failure) (ioError (userError (failure <> "\n")))
   let localScopeHashes = byModuleUnions (map resolveUnitScopeHashes resolveResults)
       localTypeHashes = byModuleUnions (map typeUnitHashes typeResults)
       localFactsDigests =
@@ -3192,7 +3231,8 @@ externalTypedFacts provider own unitNames dependencies =
     (,) key <$> providerTyped provider key
 
 -- | Parse a module: its header fields, and the tree of this parse. The
--- source can parse the same bytes again, see 'sourceModuleLoad'.
+-- declarations of the tree and their diagnostics are suspended until a
+-- caller demands them, see 'sourceModuleLoad'.
 parseSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module)
 parseSource headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
@@ -3202,6 +3242,7 @@ parseSource headerDir root versions fileInfo = do
       parsedFileParseDiagnostics = parseDiagnostics,
       parsedFileCppDiagnostics = cppDiagnostics,
       parsedFileExtensions = extensions,
+      parsedFileSource = sourceText,
       parsedFileDeps = deps
     } <-
     parseInterfaceBytes headerDir root versions fileInfo bytes
@@ -3214,9 +3255,38 @@ parseSource headerDir root versions fileInfo = do
   -- Name resolution and the type checker take that set as data, so neither
   -- reads the pragmas again.
   let name = fromMaybe "Main" (moduleName modu)
-      imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]
-  let load = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
+      -- The second parse starts from the text that the first parse read.
+      -- The suspended parse keeps that text, so the source does not also
+      -- keep the bytes of the file.
+      parseAgain = evaluate (parseInterfaceSource (HackageCabal.fileInfoName fileInfo) extensions sourceText)
+      -- The parse task of a module with one of these extensions examines
+      -- the declarations for quotes and splices. That forces the tree long
+      -- before the resolve of the unit, so the source does not keep it.
+      examinedEarly = any (`elem` extensions) [Syntax.TemplateHaskell, Syntax.TemplateHaskellQuotes, Syntax.QuasiQuotes]
+  -- The header fields are forced in full. A lazy tail would keep the tree
+  -- after the resolve task took it.
+  imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu])
+  sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)])
   boot <- bootFileInfo fileInfo >>= traverse (parseBoot headerDir root versions name)
+  bootDiagnostics <- evaluate (force (foldMap snd boot))
+  load <-
+    if examinedEarly
+      then do
+        -- The diagnostics share the suspended parse with the tree. Forced
+        -- now, they do not keep the tree.
+        _ <- evaluate (force parseDiagnostics)
+        pure parseAgain
+      else do
+        kept <- newMVar modu
+        pure $ do
+          taken <- tryTakeMVar kept
+          case taken of
+            Just tree -> do
+              -- The diagnostics share the suspended parse with the tree.
+              -- Forced now, they do not keep the tree after its last use.
+              _ <- evaluate (force parseDiagnostics)
+              pure tree
+            Nothing -> parseAgain
   -- Built here rather than returned as a thunk: the strict fields below
   -- are what the phases after this one read instead of the parse tree,
   -- and they only run when the record is built. Left to 'pure', the
@@ -3233,11 +3303,11 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleName = name,
           sourceModuleDirectory = moduleNameDirectory name,
           sourceModuleImports = imports,
-          sourceModuleSourceImports = [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)],
+          sourceModuleSourceImports = sourceImports,
           sourceModuleBoot = fst <$> boot,
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
-          sourceModuleParseDiagnostics = parseDiagnostics <> foldMap snd boot,
+          sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
           sourceModuleSpliceRequest = Nothing
         }
   pure (source, modu)
@@ -3500,6 +3570,27 @@ renderTypeErrors sourceLines diagnostics =
             <> ": error: "
             <> renderTypeErrorKind (diagKind diagnostic)
             <> renderResolveExcerpt sourceLines sourceSpan
+
+-- | The warnings of a package, one after the other. A warning that the
+-- flags make an error names the flag that does so.
+renderWarnings :: DiagnosticSourceMap -> [(WarningAction, Warning)] -> String
+renderWarnings sourceLines = intercalate "\n\n" . map render
+  where
+    render (action, warning) =
+      location warning
+        <> severity action (warningFlag warning)
+        <> T.unpack (warningMessage warning)
+        <> maybe "" (renderResolveExcerpt sourceLines) (warningSpan warning)
+    location warning =
+      case warningSpan warning of
+        Nothing -> "<unknown location in " <> T.unpack (warningUnit warning) <> ">"
+        Just sourceSpan -> renderResolveLocation sourceSpan
+    severity action flag =
+      case (action, flag) of
+        (WarningFatal, Just name) -> ": error: [-W" <> T.unpack name <> ", -Werror=" <> T.unpack name <> "] "
+        (WarningFatal, Nothing) -> ": error: [-Werror] "
+        (_, Just name) -> ": warning: [-W" <> T.unpack name <> "] "
+        (_, Nothing) -> ": warning: "
 
 renderTypeErrorKind :: TcErrorKind -> String
 renderTypeErrorKind kind =
@@ -4137,7 +4228,8 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           not (compileNoCode config),
           source <- sources
         ]
-      frontendFiles = factsPath : map typePath sources <> interfacePaths
+      warningsPath = unitWarningsPath unit
+      frontendFiles = factsPath : map typePath sources <> interfacePaths <> [warningsPath | taskWarnings context]
       -- Each dependency carries the instance closure of its own dependencies,
       -- so the closures agree wherever they overlap.
       importedInstanceInterface =
@@ -4227,6 +4319,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                   typeUnitInstanceInterface = importedInstanceInterface,
                   typeUnitInstanceProviders = importedInstanceProviders,
                   typeUnitDiagnostics = [],
+                  typeUnitWarnings = [],
                   typeUnitWritten = Set.empty,
                   typeUnitReused = Set.empty,
                   typeUnitPendingStamp = Nothing,
@@ -4236,6 +4329,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
     Just recorded -> do
       artifacts <- mapM (readTypeArtifactFile . (storePath </>) . typePath) sources
       factsArtifact <- readTypeArtifactFile (storePath </> factsPath)
+      storedWarnings <- if taskWarnings context then readWarningFile (storePath </> warningsPath) else pure []
       let ownFacts = typeArtifactInterface factsArtifact
           providers = Set.fromList (concat (Map.elems (typeArtifactInstanceProviders factsArtifact)))
           interfaces = map typeArtifactInterface artifacts
@@ -4252,6 +4346,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownFacts],
               typeUnitInstanceProviders = providers,
               typeUnitDiagnostics = [],
+              typeUnitWarnings = storedWarnings,
               typeUnitWritten = Set.empty,
               typeUnitReused = Set.fromList unitNames,
               typeUnitPendingStamp = Nothing,
@@ -4279,6 +4374,11 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+          warnings =
+            [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
+            | taskWarnings context,
+              diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
+            ]
           success = resolveSuccess && dependencySuccess && typeSuccess
       (ownTypeHashes, factsDigest) <-
         if success
@@ -4296,13 +4396,21 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             let factsBytes = encodeTypeArtifact (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] ownInstanceInterface)
             createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
             BL.writeFile (storePath </> factsPath) factsBytes
+            -- The file holds each warning, and it does not depend on the
+            -- warning flags. The report applies the flags.
+            when (taskWarnings context) $
+              writeRecord (storePath </> warningsPath) (WarningFile warnings)
             -- The facts digest covers the facts digests of the units below
             -- this one, so it changes with any of them.
             pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
           else pure (Map.empty, "")
       -- The desugar task takes the checked AST, and the AST ends there:
       -- the backend takes the FC and nothing else.
-      let desugarUnit =
+      --
+      -- The bang selects the action now. A build without code has no
+      -- desugar task, so nothing takes the action. A lazy selection would
+      -- then keep the checked AST of each unit until the install ends.
+      let !desugarUnit =
             if compileNoCode config || not success
               then pure Nothing
               else do
@@ -4370,6 +4478,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitInstanceInterface = completeInstanceInterface,
               typeUnitInstanceProviders = instanceProviders,
               typeUnitDiagnostics = diagnostics,
+              typeUnitWarnings = warnings,
               typeUnitWritten = unitSet,
               typeUnitReused = Set.empty,
               typeUnitPendingStamp = pendingStamp,
@@ -4550,6 +4659,23 @@ unitStampBase unit = unitStampDirectory </> stableHash [TE.encodeUtf8 (unitLabel
 
 unitFactsPath :: SourceUnit -> FilePath
 unitFactsPath unit = unitStampBase unit <.> "cbor"
+
+-- | The warnings of a unit of a local package.
+unitWarningsPath :: SourceUnit -> FilePath
+unitWarningsPath unit = unitStampBase unit <.> "warnings.cbor"
+
+-- | Read the warnings of a unit. A file that is not there or that this
+-- compiler cannot read gives no warnings.
+readWarningFile :: FilePath -> IO [Warning]
+readWarningFile path = do
+  bytes <- try (BS.readFile path)
+  pure $
+    case bytes of
+      Left (_ :: IOException) -> []
+      Right contents ->
+        case decodeCbor (BL.fromStrict contents) of
+          Right (WarningFile warnings) -> warnings
+          Left _ -> []
 
 unitResolveStampPath :: SourceUnit -> FilePath
 unitResolveStampPath unit = unitStampBase unit <.> "resolve.cbor"

@@ -7,8 +7,8 @@ license-file: LICENSE
 author: David Himmelstrup
 maintainer: lemmih@gmail.com
 category: Development
-synopsis: The AIHC compiler and its command-line tools
-description: The AIHC package contains the compiler and its production and development command-line tools.
+synopsis: The AIHC compiler and its command-line tool
+description: The AIHC package contains the compiler and its command-line tool.
 extra-source-files:
   compiler/arm64/test/Test/Fixtures/asm/*.lir
   compiler/arm64/test/Test/Fixtures/asm/*.s
@@ -91,30 +91,17 @@ extra-source-files:
   test/Test/Fixtures/install/c-sources/cbits/helper.c
   test/Test/Fixtures/install/c-sources/demo.cabal
   test/Test/Fixtures/install/c-sources/src/Demo.hs
-  test/Test/Fixtures/install/code-quality/*/*.cabal
-  test/Test/Fixtures/install/code-quality/*/fixture.yaml
-  test/Test/Fixtures/install/code-quality/*/src/*.hs
-  test/Test/Fixtures/install/code-quality/*/src/*.hsc
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/demo/demo.cabal
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/demo/src/Demo.hs
+  test/Test/Fixtures/install/code-quality/**/*.cabal
+  test/Test/Fixtures/install/code-quality/**/*.hs
+  test/Test/Fixtures/install/code-quality/**/*.hsc
+  test/Test/Fixtures/install/code-quality/**/fixture.yaml
   test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/system/include/sysdep_answer.h
   test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/workspace/sysdep/configure
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/workspace/sysdep/src/Sysdep.hs
-  test/Test/Fixtures/install/code-quality/dependency-external-include-dirs/workspace/sysdep/sysdep.cabal
   test/Test/Fixtures/install/code-quality/dependency-headers/consumer/cbits/check.c
-  test/Test/Fixtures/install/code-quality/dependency-headers/consumer/demo.cabal
-  test/Test/Fixtures/install/code-quality/dependency-headers/consumer/src/Demo.hs
-  test/Test/Fixtures/install/code-quality/dependency-headers/consumer/src/Generated.hsc
   test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/configure
-  test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/header-provider.cabal
   test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/include/Provider.h
   test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/include/ProviderConfig.h
-  test/Test/Fixtures/install/code-quality/dependency-headers/header-provider/src/Provider.hs
-  test/Test/Fixtures/install/code-quality/dependency-private-header/consumer/demo.cabal
-  test/Test/Fixtures/install/code-quality/dependency-private-header/consumer/src/Demo.hs
-  test/Test/Fixtures/install/code-quality/dependency-private-header/header-provider/header-provider.cabal
   test/Test/Fixtures/install/code-quality/dependency-private-header/header-provider/include/Private.h
-  test/Test/Fixtures/install/code-quality/dependency-private-header/header-provider/src/Provider.hs
   test/Test/Fixtures/install/incremental/Extra.hs
   test/Test/Fixtures/install/incremental/demo.cabal
   test/Test/Fixtures/install/incremental/dep/dep.cabal
@@ -156,12 +143,13 @@ data-files:
 
 flag embed-core-libs
   description:
-    Put the core-libs sources into the package-plan library, for a release
-    executable that needs no checkout. The build must have the repository
-    checkout. Run scripts/embed-core-libs.sh before each build with this
-    flag.
+    Put the core-libs sources into the package-plan library. Then the
+    executable needs no checkout. The source archive of a release contains
+    the C file with these sources. In the repository, the file is not
+    present until scripts/embed-core-libs.sh writes it. Thus, cabal.project
+    sets this flag to false.
 
-  default: False
+  default: True
   manual: True
 
 flag hackage
@@ -224,6 +212,7 @@ library
     Aihc.Cli.Terminal
     Aihc.Cli.Test
     Aihc.Cli.TypeArtifact
+    Aihc.Cli.Warning
     Aihc.Fc
     Aihc.Fc.Arity
     Aihc.Fc.Binary
@@ -549,90 +538,6 @@ executable aihc
 
   default-language: GHC2021
 
-executable aihc-dev
-  main-is: Main.hs
-  hs-source-dirs:
-    dev/exe
-    dev/src
-    compiler/native/test
-    test-support
-    compiler/grin/fuzz
-    compiler/grin/test
-
-  other-modules:
-    Aihc.Dev.Explore
-    Aihc.Dev.Explore.Backend
-    Aihc.Dev.Explore.Build
-    Aihc.Dev.Explore.Document
-    Aihc.Dev.Explore.Haskell
-    Aihc.Dev.Explore.TextMate
-    Aihc.Dev.Frontend
-    Aihc.Dev.Fuzz
-    Aihc.Dev.Fuzz.Bugs
-    Aihc.Dev.Fuzz.CLI
-    Aihc.Dev.Fuzz.Follow
-    Aihc.Dev.Fuzz.Model
-    Aihc.Dev.Fuzz.Registry
-    Aihc.Dev.Fuzz.Report
-    Aihc.Dev.Fuzz.Schedule
-    Aihc.Dev.Fuzz.TUI
-    Aihc.Dev.PipelineExamples
-    Aihc.Dev.Remarks
-    Aihc.Dev.Ticky
-    Aihc.Grin.Fuzz
-    Aihc.Testing.RuntimeArchive
-    GrinGolden
-    Test.Grin.Arbitrary
-    Test.Native.GcFuzz
-
-  build-depends:
-    aeson >=2.0 && <2.3,
-    aeson-pretty >=0.8 && <0.9,
-    aihc,
-    aihc:hackage,
-    aihc:package-plan,
-    aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, generic, nfdata},
-    aihc-resolve,
-    aihc-tc,
-    aihc-tc:fuzz,
-    aihc-testing,
-    async,
-    base >=4.16 && <5,
-    brick >=2.9 && <2.14,
-    bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
-    deepseq,
-    directory >=1.2.3 && <1.5,
-    file-embed >=0.0.15 && <0.1,
-    filepath >=1.3.0.1 && <1.6,
-    hedgehog >=1.4 && <1.6,
-    optparse-applicative >=0.16 && <0.19,
-    prettyprinter,
-    process >=1.6 && <1.8,
-    regex-pcre-builtin >=0.95.2 && <0.96,
-    stm >=2.5 && <2.6,
-    tasty,
-    tasty-hedgehog,
-    tasty-hunit,
-    temporary,
-    terminal-size >=0.3.2 && <0.4,
-    text >=1.2.3 && <2.2,
-    time,
-    unix >=2.7 && <2.9,
-    vector,
-    vty >=6.4 && <6.7,
-    yaml >=0.11 && <0.12,
-
-  default-extensions: OverloadedStrings
-  ghc-options:
-    -Wall
-    -threaded
-    -rtsopts
-    -with-rtsopts=-N
-
-  default-language: GHC2021
-
 common test-options
   ghc-options:
     -Wall
@@ -731,73 +636,6 @@ test-suite spec
     transformers,
     unix,
     yaml,
-
-test-suite dev-spec
-  import: test-options
-  type: exitcode-stdio-1.0
-  default-extensions: OverloadedStrings
-  hs-source-dirs:
-    dev/test
-    dev/src
-    compiler/native/test
-    test-support
-    compiler/grin/fuzz
-    compiler/grin/test
-
-  main-is: Spec.hs
-  other-modules:
-    Aihc.Dev.Explore.Document
-    Aihc.Dev.Frontend
-    Aihc.Dev.Fuzz.Bugs
-    Aihc.Dev.Fuzz.CLI
-    Aihc.Dev.Fuzz.Model
-    Aihc.Dev.Fuzz.Registry
-    Aihc.Dev.Fuzz.Schedule
-    Aihc.Dev.Ticky
-    Aihc.Grin.Fuzz
-    Aihc.Testing.RuntimeArchive
-    Test.ExploreDocument
-    Test.Fuzz
-    Test.Grin.Arbitrary
-    Test.Native.GcFuzz
-    Test.Ticky
-
-  build-depends:
-    aeson >=2.0 && <2.3,
-    aeson-pretty >=0.8 && <0.9,
-    aihc,
-    aihc:hackage,
-    aihc:package-plan,
-    aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-heap,
-    aihc-internal,
-    aihc-parser:{aihc-parser, data, generic, nfdata},
-    aihc-resolve,
-    aihc-tc,
-    aihc-tc:fuzz,
-    aihc-template-haskell,
-    async,
-    base >=4.16 && <5,
-    bytestring,
-    containers,
-    deepseq,
-    directory,
-    filepath,
-    hedgehog,
-    optparse-applicative >=0.16 && <0.19,
-    prettyprinter,
-    process >=1.6 && <1.8,
-    stm >=2.5 && <2.6,
-    tasty,
-    tasty-hedgehog,
-    tasty-hunit,
-    temporary,
-    terminal-size >=0.3.2 && <0.4,
-    text >=1.2.3 && <2.2,
-    time,
-    unix >=2.7 && <2.9,
-    vector,
-    yaml >=0.11 && <0.12,
 
 test-suite hackage-spec
   import: test-options

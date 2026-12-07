@@ -13,7 +13,7 @@ on:
       - editors/grammars/**
       - flake.lock
       - flake.nix
-      - bin/aihc/dev/src/Aihc/Dev/PipelineExamples.hs
+      - bin/aihc-dev/src/Aihc/Dev/PipelineExamples.hs
       - scripts/nix/apps.nix
       - scripts/nix/checks.nix
       - scripts/nix/docs.nix

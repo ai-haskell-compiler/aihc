@@ -1,0 +1,73 @@
+---
+extensions: []
+modules:
+- |
+  {-# LANGUAGE NoImplicitPrelude #-}
+  module Test (pick) where
+
+  data Flag = Off | On
+  data Pair = Pair Flag Flag
+  data Maybe a = Nothing | Just a
+  data Choice = First | Second
+
+  pick :: Flag -> Choice -> Pair -> Pair -> Flag
+  pick extra choice left right =
+    let keep pair = case pair of
+          Pair a _ -> Just (Pair a extra)
+     in case choice of
+          First -> case keep left of
+            Nothing -> Off
+            Just (Pair a _) -> a
+          Second -> case keep right of
+            Nothing -> On
+            Just (Pair _ b) -> b
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tFlag :: sType {
+    1.cOff :: tFlag;
+    1.cOn :: tFlag
+  }
+
+  type 1.tPair :: sType {
+    pub 1.cPair :: tFlag → tFlag → tPair
+  }
+
+  type 1.tMaybe (a : sType) :: sType {
+    1.cNothing :: ∀(a : sType). tMaybe a;
+    1.cJust :: ∀(a : sType). a → tMaybe a
+  }
+
+  type 1.tChoice :: sType {
+    1.cFirst :: tChoice;
+    1.cSecond :: tChoice
+  }
+
+  pub val 1.vpick :: tFlag → tChoice → tPair → tPair → tFlag
+    = λ(x : tFlag) (y : tChoice) (z : tPair) (x1 : tPair).
+      case y of {
+        cFirst →
+          let! cPair (a : tFlag) (unused _pat : tFlag) = z;
+          a;
+        cSecond →
+          let! cPair (unused a : tFlag) (unused _pat : tFlag) = x1;
+          x
+      }
+status: pass
+reason: A local function whose every tail is a known constructor must be copied into the scrutinee of a case on its result, so that the case selects its alternative and the constructor is not allocated.
