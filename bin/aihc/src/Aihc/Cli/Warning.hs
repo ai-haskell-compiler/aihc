@@ -1,0 +1,196 @@
+{-# LANGUAGE PatternSynonyms #-}
+
+-- |
+-- Module      : Aihc.Cli.Warning
+-- Description : Stored warnings and the warning flags
+--
+-- A unit of a local package writes each warning that the compiler finds to
+-- a file in the build directory. The file does not depend on the warning
+-- flags. Thus a change of the flags does not compile a unit again: the
+-- report reads the file and applies the flags.
+module Aihc.Cli.Warning
+  ( Warning (..),
+    WarningFile (..),
+    WarningSetting (..),
+    WarningOptions (..),
+    WarningAction (..),
+    defaultWarningOptions,
+    parseWarningSetting,
+    warningAction,
+  )
+where
+
+import Aihc.Cbor (Cbor (..), cborArray, cborText, expectArray, getText, (<*!>))
+import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
+import Control.Monad ((<$!>))
+import Data.List (stripPrefix)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+
+-- | A warning of one unit, as the build directory keeps it.
+data Warning = Warning
+  { -- | The name of the GHC warning flag that controls the warning,
+    -- without @-W@. A warning with no flag is not in a warning group.
+    warningFlag :: !(Maybe Text),
+    warningSpan :: !(Maybe SourceSpan),
+    -- | The label of the unit, for a warning without a span.
+    warningUnit :: !Text,
+    warningMessage :: !Text
+  }
+  deriving (Eq, Show)
+
+-- | The warnings of one unit.
+newtype WarningFile = WarningFile [Warning]
+  deriving (Eq, Show)
+
+instance Cbor WarningFile where
+  toCbor (WarningFile warnings) =
+    cborArray 2 <> cborText "aihc-warnings-1" <> toCbor warnings
+  fromCbor = do
+    expectArray 2
+    "aihc-warnings-1" <- getText
+    WarningFile <$!> fromCbor
+
+instance Cbor Warning where
+  toCbor warning =
+    cborArray 4
+      <> toCbor (warningFlag warning)
+      <> toCbor (StoredSpan <$> warningSpan warning)
+      <> toCbor (warningUnit warning)
+      <> toCbor (warningMessage warning)
+  fromCbor = do
+    expectArray 4
+    Warning
+      <$!> fromCbor
+        <*!> (fmap storedSpan <$!> fromCbor)
+        <*!> fromCbor
+        <*!> fromCbor
+
+newtype StoredSpan = StoredSpan {storedSpan :: SourceSpan}
+
+instance Cbor StoredSpan where
+  toCbor (StoredSpan (SourceSpan name startLine startCol endLine endCol startOffset endOffset)) =
+    cborArray 7
+      <> toCbor name
+      <> toCbor startLine
+      <> toCbor startCol
+      <> toCbor endLine
+      <> toCbor endCol
+      <> toCbor startOffset
+      <> toCbor endOffset
+  fromCbor = do
+    expectArray 7
+    fmap StoredSpan $
+      SourceSpan
+        <$!> fromCbor
+          <*!> fromCbor
+          <*!> fromCbor
+          <*!> fromCbor
+          <*!> fromCbor
+          <*!> fromCbor
+          <*!> fromCbor
+
+-- | One warning flag of the command line, with its @-W@ removed.
+data WarningSetting
+  = -- | @-Wname@: show the warnings of a flag or of a group.
+    WarningEnable !Text
+  | -- | @-Wno-name@: hide the warnings of a flag or of a group.
+    WarningDisable !Text
+  | -- | @-Werror@: each warning that the report shows is an error.
+    WarningErrorAll
+  | -- | @-Wwarn@ and @-Wno-error@: no warning is an error.
+    WarningNoErrorAll
+  | -- | @-Werror=name@: show the warnings of a flag or of a group, as errors.
+    WarningError !Text
+  | -- | @-Wwarn=name@ and @-Wno-error=name@: the warnings of a flag or of a
+    -- group are not errors.
+    WarningNoError !Text
+  deriving (Eq, Show)
+
+-- | The warning flags of a build, in the order of the command line. A later
+-- flag overrides an earlier one.
+newtype WarningOptions = WarningOptions [WarningSetting]
+  deriving (Eq, Show)
+
+-- | No flags: the report shows the warnings that GHC shows by default.
+defaultWarningOptions :: WarningOptions
+defaultWarningOptions = WarningOptions []
+
+-- | Read the text that follows @-W@ on the command line.
+parseWarningSetting :: String -> WarningSetting
+parseWarningSetting text
+  | text == "error" = WarningErrorAll
+  | text == "warn" || text == "no-error" = WarningNoErrorAll
+  | Just name <- stripPrefix "error=" text = WarningError (T.pack name)
+  | Just name <- stripPrefix "warn=" text = WarningNoError (T.pack name)
+  | Just name <- stripPrefix "no-error=" text = WarningNoError (T.pack name)
+  | Just name <- stripPrefix "no-" text = WarningDisable (T.pack name)
+  | otherwise = WarningEnable (T.pack text)
+
+-- | What the report does with a warning.
+data WarningAction
+  = WarningHidden
+  | WarningShown
+  | -- | The report shows the warning as an error, and the build fails.
+    WarningFatal
+  deriving (Eq, Show)
+
+-- | The warning groups of GHC. Each group contains the groups before it.
+data WarningGroup
+  = GroupDefault
+  | GroupExtra
+  | GroupAll
+  | GroupEverything
+  deriving (Eq, Ord, Show)
+
+-- | The smallest group of each flag that the compiler gives to a warning.
+-- A flag that is not in the table is in the default group.
+flagGroup :: Text -> WarningGroup
+flagGroup flag = fromMaybe GroupDefault (lookup flag groups)
+  where
+    groups =
+      [ ("deriving-defaults", GroupDefault),
+        ("missing-methods", GroupDefault),
+        ("operator-whitespace-ext-conflict", GroupDefault)
+      ]
+
+groupOfName :: Text -> Maybe WarningGroup
+groupOfName name =
+  lookup
+    name
+    [ ("default", GroupDefault),
+      ("extra", GroupExtra),
+      ("all", GroupAll),
+      ("everything", GroupEverything)
+    ]
+
+-- | Whether a flag name or a group name of the command line applies to a
+-- warning. Only the group @everything@ applies to a warning with no flag.
+covers :: Text -> Maybe Text -> Bool
+covers name flag =
+  case (groupOfName name, flag) of
+    (Just GroupEverything, _) -> True
+    (Just group, Just flag') -> flagGroup flag' <= group
+    (Nothing, Just flag') -> name == flag'
+    (_, Nothing) -> False
+
+-- | Apply the warning flags to a warning with the given flag.
+warningAction :: WarningOptions -> Maybe Text -> WarningAction
+warningAction (WarningOptions settings) flag =
+  case foldl' step (maybe True ((== GroupDefault) . flagGroup) flag, False) settings of
+    (False, _) -> WarningHidden
+    (True, False) -> WarningShown
+    (True, True) -> WarningFatal
+  where
+    -- With no flags, the report shows the warnings of the default group
+    -- and the warnings with no flag.
+    step (shown, fatal) setting =
+      case setting of
+        WarningEnable name | covers name flag -> (True, fatal)
+        WarningDisable name | covers name flag -> (False, fatal)
+        WarningErrorAll -> (shown, True)
+        WarningNoErrorAll -> (shown, False)
+        WarningError name | covers name flag -> (True, True)
+        WarningNoError name | covers name flag -> (shown, False)
+        _ -> (shown, fatal)

@@ -181,7 +181,7 @@ decideField known item field =
         else maybe (Left "the field type is not one product") Right <$> representationOf known (dcfiType field)
     keep reason = do
       let constructorName = T.unpack (dciName (knownInfo item))
-      lift (emitWarning Nothing (OtherError ("The UNPACK pragma on " <> constructorName <> " has no effect because " <> reason <> ".")))
+      lift (emitWarning Nothing Nothing (OtherError ("The UNPACK pragma on " <> constructorName <> " has no effect because " <> reason <> ".")))
       pure (storedField field)
 
 -- | Whether the unpack walk from one type meets no constructor twice.

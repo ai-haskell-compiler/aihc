@@ -1742,15 +1742,16 @@ emitError loc kind = do
         diagKind = kind
       }
 
--- | Emit a warning diagnostic. Without a span it reports at the
--- declaration being checked, when one is known.
-emitWarning :: Maybe SourceSpan -> TcErrorKind -> TcM ()
-emitWarning loc kind = do
+-- | Emit a warning diagnostic. The first argument is the name of the GHC
+-- warning flag that controls the warning, without @-W@. Without a span it
+-- reports at the declaration being checked, when one is known.
+emitWarning :: Maybe Text -> Maybe SourceSpan -> TcErrorKind -> TcM ()
+emitWarning flag loc kind = do
   location <- diagnosticLoc loc
   emitDiagnostic
     TcDiagnostic
       { diagLoc = location,
-        diagSeverity = TcWarning,
+        diagSeverity = TcWarning flag,
         diagKind = kind
       }
 
