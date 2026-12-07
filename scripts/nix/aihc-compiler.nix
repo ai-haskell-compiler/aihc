@@ -1,9 +1,11 @@
 # The aihc and aihc-dev executables of this repository, built by the pinned
 # release of aihc (aihc-release.nix). GHC does not build them.
 #
-# aihc-lock.nix builds the core and Hackage packages of bin/aihc/aihc.lock,
-# one derivation for each package. Thus a change to the Haskell sources of
-# the repository builds only the local packages of the lock.
+# One derivation builds the core and Hackage packages of bin/aihc/aihc.lock.
+# One aihc process builds them in parallel. One derivation for each package
+# is much slower, because each aihc process uses all processors. A second
+# derivation builds the local packages. Thus a change to the Haskell sources
+# of the repository builds only the local packages of the lock.
 #
 # The value is null on a system without a release.
 {
@@ -71,4 +73,5 @@ in
       input = "aihc";
       inherit lockFile;
       executables = ["aihc" "aihc-dev"];
+      oneDependencyBuild = true;
     }
