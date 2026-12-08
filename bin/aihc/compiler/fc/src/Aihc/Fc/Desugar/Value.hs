@@ -1433,6 +1433,7 @@ desugarSelector classTyCon classTyVars fieldTypes superClassCount method = do
     typeBinders <- convertTypeBinders typeVariables
     methodType' <- convertCheckedType (tcClassMethodType method)
     moduleOrigin <- gets vsModuleOrigin
+    vis <- termVisibility (tcClassMethodName method)
     kinds <- valueKinds
     -- The dictionary of the class @IP@ is the value of the implicit
     -- parameter, so its method @ip@ gives the dictionary itself.
@@ -1442,11 +1443,7 @@ desugarSelector classTyCon classTyVars fieldTypes superClassCount method = do
     pure
       ( DeclVal
           ValDecl
-            { -- A newtype-derived instance in another module can put the
-              -- selector in a dictionary field. The export list of the class
-              -- does not limit the instances. Thus a selector is always
-              -- public.
-              valVis = Pub,
+            { valVis = vis,
               valInline = InlineDefault,
               valName = topName moduleOrigin (tcClassMethodName method),
               valType = methodType',
@@ -1619,18 +1616,24 @@ instanceWorkerType dictType fieldType =
 -- | The method fields of an instance that coerces the methods of another
 -- instance, and the workers that some of them call.
 --
--- A method without a context of its own needs no worker. Its field is the
--- class method selector, applied to the reused dictionary. A cast changes
--- it to the method type of the derived instance. All such fields share one
--- binding of the reused dictionary. The binding is lazy. Thus the derived
--- dictionary does not evaluate the reused dictionary before a method does.
+-- When the class is in this module, a method without a context of its own
+-- needs no worker. Its field is the class method selector, applied to the
+-- reused dictionary. A cast changes it to the method type of the derived
+-- instance. All such fields share one binding of the reused dictionary.
+-- The binding is lazy. Thus the derived dictionary does not evaluate the
+-- reused dictionary before a method does.
 --
--- A method with a context of its own gets a worker. Its selector takes
--- the dictionaries of that context after all its type arguments.
+-- Each other method gets a worker. A selector of another module can be
+-- private, because its module does not export the method. A selector
+-- takes the dictionaries of the context of its method after all its type
+-- arguments.
 desugarCoercedFields :: TcInstanceAnnotation -> [Dictionary] -> Map Text InlineSpec -> TcCoercedInstance -> ValueM (Expr -> Expr, [Expr], [Decl])
 desugarCoercedFields annotation contextDictionaries specs derived = do
-  let selectorOrigin = (\(package, moduleName') -> OriginTop (PackageId package) moduleName') <$> tcInstanceClassOrigin annotation
-      selectorOf method = (,) <$> selectorOrigin <*> tcCoercedMethodSelectorTypes method
+  (modulePackage, moduleName') <- gets vsModuleOrigin
+  let localClass = tcInstanceClassOrigin annotation == Just (packageIdText modulePackage, moduleName')
+      selectorOf method
+        | localClass = tcCoercedMethodSelectorTypes method
+        | otherwise = Nothing
       methods = tcCoercedMethods derived
   (bindShared, shared) <-
     if any (isJust . selectorOf) methods
@@ -1645,8 +1648,8 @@ desugarCoercedFields annotation contextDictionaries specs derived = do
   results <-
     forM methods $ \method ->
       case (,) <$> selectorOf method <*> shared of
-        Just ((origin, selectorTypes), shared') -> do
-          field <- selectorField (Name (tcCoercedMethodName method) SortValue origin) selectorTypes shared' method
+        Just (selectorTypes, shared') -> do
+          field <- selectorField (topName (modulePackage, moduleName') (tcCoercedMethodName method)) selectorTypes shared' method
           pure (field, Nothing)
         Nothing -> do
           body <- desugarCoercedMethod annotation derived method

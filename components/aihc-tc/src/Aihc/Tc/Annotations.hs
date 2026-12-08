@@ -545,9 +545,9 @@ data TcCoercedMethod = TcCoercedMethod
     -- | For a method without a context of its own, the type arguments of
     -- the class method selector at the reused instance. There is one
     -- argument for each quantifier of the selector type, in order. A
-    -- method variable stays a variable of this method. The desugarer
-    -- applies the selector to the reused dictionary in the field. Thus
-    -- the method gets no worker.
+    -- method variable stays a variable of this method. For a class of
+    -- the same module, the desugarer applies the selector to the reused
+    -- dictionary in the field. Then the method gets no worker.
     tcCoercedMethodSelectorTypes :: !(Maybe [TcType])
   }
   deriving (Eq, Show)
