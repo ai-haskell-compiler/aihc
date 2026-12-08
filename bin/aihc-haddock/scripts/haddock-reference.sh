@@ -6,7 +6,11 @@
 # Writes FIXTURE_DIR/reference/haddock.json (the --show-interface JSON),
 # FIXTURE_DIR/reference/hoogle.txt (the --hoogle database) and
 # FIXTURE_DIR/reference/environment.txt (tool versions and the commands).
-# Run inside `nix develop` so that the pinned GHC and Haddock are used.
+# The script needs GHC 9.12.4, its Haddock, and cabal-install on the PATH.
+# The shell of `nix develop` does not have them. Use this command in the
+# repository root to get them:
+#
+#   nix shell --inputs-from . nixpkgs#haskell.compiler.ghc9124 nixpkgs#cabal-install
 #
 # Haddock 2.32.0 writes the --show-interface JSON to standard error, so both
 # streams are captured separately and the JSON stream is checked before it is

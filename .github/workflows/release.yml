@@ -1,8 +1,8 @@
 name: Release
 
-# Build the release executables of aihc with aihc. GHC compiles stage 0,
-# stage 0 compiles stage 1, and stage 1 compiles stage 2, each at -O2 with
-# the core-libs sources in the executable. The job fails when stage 1 and
+# Build the release executables of aihc with aihc. The released aihc
+# compiles stage 0, stage 0 compiles stage 1, and stage 1 compiles stage 2.
+# Stages 1 and 2 build at -O2 with the core-libs sources in the executable. The job fails when stage 1 and
 # stage 2 are not byte-for-byte identical, and ships stage 2.
 #
 # The Linux build job also builds the web kit with its stage 2 executable.
@@ -130,7 +130,7 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
-      # Without AIHC, the app uses the GHC-built aihc, which is stage 0.
+      # Without AIHC, the app uses stage 0, which the released aihc builds.
       - name: Compile stage 1
         run: |
           nix run .#release-compile-stage -- \
