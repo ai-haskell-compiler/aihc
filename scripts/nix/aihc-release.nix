@@ -1,6 +1,4 @@
-# The precompiled aihc executable of a GitHub release. This file is the one
-# place that gives the version of the released aihc. The flake gives it to
-# the other Nix files as mkAihcRelease.
+# The precompiled aihc executable of a GitHub release.
 #
 # The release has executables for two systems only. For each other system,
 # the value is null.

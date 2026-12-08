@@ -33,6 +33,10 @@
       inherit (haskell) mkHsPkgsForChecks;
       inherit (docs) mkManual;
     };
+    # aihc-release.nix is the one place that gives the version of the
+    # released aihc. The other Nix files get the release from here. CI keys
+    # its aihc build cache on the hash of that file, so change the file only
+    # for a new release.
     mkAihcRelease = import ./scripts/nix/aihc-release.nix;
     # The release executable exists only for some systems.
     aihcReleaseFor = pkgs: let
