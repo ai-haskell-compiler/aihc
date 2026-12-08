@@ -1,0 +1,26 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module M (f, f, T (..), T, g, module M) where
+  data T = MkT
+  f = ()
+  g = ()
+annotated:
+- |-
+  module M (f, f, T (..), T, g, module M) where
+               │          │     └─ warning: [-Wduplicate-exports] `f` is exported by `f` and `module M`.
+               │          │     └─ warning: [-Wduplicate-exports] `g` is exported by `g` and `module M`.
+               │          └─ warning: [-Wduplicate-exports] `T` is exported by `T(..)` and `T`.
+               └─ warning: [-Wduplicate-exports] `f` is exported by `f` and `f`.
+  data T = MkT
+       │   └─ v M
+       └─ t M
+  f = ()
+  │   └─ v Builtin ()
+  └─ v M
+  g = ()
+  │   └─ v Builtin ()
+  └─ v M
+status: pass
+reason: The resolver gives -Wduplicate-exports when two export items name one entity, as GHC does. A module item and an item that does not name the entity alone give no warning.

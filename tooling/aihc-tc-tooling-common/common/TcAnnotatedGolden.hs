@@ -54,6 +54,7 @@ import Aihc.Tc
     typecheckModuleSccWithFacts,
     typecheckModuleSccWithInterface,
   )
+import Aihc.Tc.Error (TcDiagnostic (..), TcSeverity (..))
 import Aihc.Tc.Generate.Bind (freeVarsDecl)
 import Aihc.Tc.Generate.Pattern (patternBinderNames)
 import Aihc.Tc.Monad (TcConfig (tcConfigWiring), emptyTcEnv, initTcState, runTcM, tcAbortMessage)
@@ -107,6 +108,8 @@ data TcAnnotatedCase = TcAnnotatedCase
     casePrimitiveTerms :: !(Map Text (Text, Text, Text)),
     caseRestrictedPrimitiveTerms :: !(Maybe [(Text, Text, Text)]),
     caseDependencies :: !(Maybe (Map Text [Text])),
+    -- | The flags of the opt-in warnings that the annotated output shows.
+    caseWarnings :: ![Text],
     caseStatus :: !ExpectedStatus,
     caseReason :: !String
   }
@@ -201,7 +204,7 @@ loadTcAnnotatedCase path = do
 
 parseTcAnnotatedFixture :: FilePath -> Y.Value -> Either String TcAnnotatedCase
 parseTcAnnotatedFixture path value = do
-  (extNames, modules, boots, annotatedTexts, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, statusText, reasonText) <-
+  (extNames, modules, boots, annotatedTexts, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, warnings, statusText, reasonText) <-
     parseEither
       ( withObject "tc annotated fixture" $ \obj -> do
           exts <- obj .: "extensions"
@@ -217,9 +220,10 @@ parseTcAnnotatedFixture path value = do
           dependencies <- obj .:? "dependencies"
           primitiveTerms <- obj .:? "primitive-terms" .!= Map.empty
           restrictedPrimitiveTerms <- obj .:? "restricted-primitive-terms"
+          warnings <- obj .:? "warnings" .!= []
           status <- obj .: "status"
           reason <- obj .:? "reason" .!= ""
-          pure (exts, mods, boots, annotated, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, status, reason)
+          pure (exts, mods, boots, annotated, typechecks, dependencies, primitiveTerms, restrictedPrimitiveTerms, warnings, status, reason)
       )
       value
   exts <- validateExtensions path extNames
@@ -241,6 +245,7 @@ parseTcAnnotatedFixture path value = do
         caseDependencies = dependencies,
         casePrimitiveTerms = primitiveTerms,
         caseRestrictedPrimitiveTerms = restrictedPrimitiveTerms,
+        caseWarnings = warnings,
         caseStatus = status,
         caseReason = reason
       }
@@ -285,10 +290,26 @@ evaluateTcAnnotatedCasePure tc =
            in if actual == expected
                 then classifySuccess tc []
                 else classifyFailure tc ("Expected type check results " <> show expected <> ", got " <> show actual <> ".\n" <> diagnostics checked)
-      | Just _ <- caseAnnotated tc = classifySuccess tc (renderAnnotatedTcResults (caseModules tc) checked)
+      | Just _ <- caseAnnotated tc = classifySuccess tc (renderAnnotatedTcResults (caseModules tc) (map (hideOptInWarnings (caseWarnings tc)) checked))
       | all tcModuleSuccess checked = classifySuccess tc []
       | otherwise = classifyFailure tc ("Expected successful type checks.\n" <> diagnostics checked)
     diagnostics checked = unlines [show diagnostic | modu <- checked, diagnostic <- tcModuleDiagnostics modu]
+
+-- | The warnings of the @-Wall@ group that most fixtures give, such as a
+-- top-level binding with no signature. A fixture shows them only when its
+-- @warnings@ field names their flag.
+optInWarningFlags :: [Text]
+optInWarningFlags = ["missing-signatures"]
+
+-- | Remove the opt-in warnings that a fixture does not name.
+hideOptInWarnings :: [Text] -> TcSyntax.Module -> TcSyntax.Module
+hideOptInWarnings shown modu =
+  modu {TcSyntax.moduleTcDiagnostics = map (filter keep) (TcSyntax.moduleTcDiagnostics modu)}
+  where
+    keep diagnostic =
+      case diagSeverity diagnostic of
+        TcWarning (Just flag) -> flag `notElem` optInWarningFlags || flag `elem` shown
+        _ -> True
 
 classifyPipelineFailure :: TcAnnotatedCase -> String -> (Outcome, String)
 classifyPipelineFailure tc err

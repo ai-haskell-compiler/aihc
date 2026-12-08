@@ -15,11 +15,12 @@ module Aihc.Tc.Generalize
     collectMetaVars,
     predMetaVars,
     quantifiableEquality,
+    nubOrd,
   )
 where
 
 import Aihc.Tc.Kind (defaultKindMetas, deferKindMetas)
-import Aihc.Tc.Monad (TcBinder (..), TcM, deferKindMeta, freshSkolemTv, getKinds, getMetaTermEnv, getPolyKinds, readMetaTv, readMetaTvKind, writeMetaTv)
+import Aihc.Tc.Monad (TcBinder (..), TcM, deferKindMeta, forgetSettledMetaTerms, freshSkolemTv, getKinds, getMetaTermEnv, getPolyKinds, readMetaTv, readMetaTvKind, writeMetaTv)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (filterM, forM, forM_, void, when)
@@ -91,7 +92,8 @@ generalizeGroupAndCommitIgnoring quantification ignoredKeys monoMetaVars binding
   forM_ zonked (uncurry (defaultRuntimeRepMetas envMetaVars))
   zonked' <- mapM zonkBinding zonked
   let ownMetaVars = [nubOrd (collectMetaVars ty ++ concatMap predMetaVars preds) | (ty, preds) <- zonked']
-      uniqueMetaVars = filter (`notElem` envMetaVars) (nubOrd (concat ownMetaVars))
+      envMetaSet = Set.fromList envMetaVars
+      uniqueMetaVars = filter (`Set.notMember` envMetaSet) (nubOrd (concat ownMetaVars))
       bindingMetaVars =
         case quantification of
           QuantifyOwnVariables -> ownMetaVars
@@ -140,7 +142,8 @@ generalizeIgnoringWithSubst ignoredKeys interior ty preds = do
   interior'' <- mapM zonkType interior'
   let freeMetaVars = collectMetaVars ty'' ++ concatMap predMetaVars preds'' ++ concatMap collectMetaVars interior''
       uniqueFreeMetaVars = nubOrd freeMetaVars
-      uniqueMetaVars = filter (`notElem` envMetaVars) uniqueFreeMetaVars
+      envMetaSet = Set.fromList envMetaVars
+      uniqueMetaVars = filter (`Set.notMember` envMetaSet) uniqueFreeMetaVars
   -- Only a quantified meta-variable needs a fixed kind now. A meta-variable
   -- of the environment, such as the type of a lambda-bound variable, keeps
   -- its open kind until a use fixes it; an unlifted use is still possible.
@@ -195,9 +198,10 @@ openKindVariables settleKinds envMetaVars quantified bindingTypes predicates
       if predicated
         then pure []
         else do
-          environmentReachable <- reachableMetaVars envMetaVars
+          environmentReachable <- Set.fromList <$> reachableMetaVars envMetaVars
           reachable <- reachableMetaVars quantified
-          quantifyKindMetas [meta | meta <- reachable, meta `notElem` quantified, meta `notElem` environmentReachable]
+          let quantifiedSet = Set.fromList quantified
+          quantifyKindMetas [meta | meta <- reachable, meta `Set.notMember` quantifiedSet, meta `Set.notMember` environmentReachable]
 
 -- | The metas that stand for the type of a value: the type itself, and
 -- the arguments and results of its function arrows. An arrow in an
@@ -259,7 +263,8 @@ quantifyKindMetas metas = do
 defaultRuntimeRepMetas :: [Unique] -> TcType -> [Pred] -> TcM ()
 defaultRuntimeRepMetas envMetaVars ty preds = do
   reachable <- reachableMetaVars (collectMetaVars ty ++ concatMap predMetaVars preds)
-  mapM_ defaultOne (filter (`notElem` envMetaVars) reachable)
+  let envMetaSet = Set.fromList envMetaVars
+  mapM_ defaultOne (filter (`Set.notMember` envMetaSet) reachable)
   where
     defaultOne unique = do
       solution <- readMetaTv unique
@@ -276,24 +281,23 @@ defaultRuntimeRepMetas envMetaVars ty preds = do
 -- each meta-variable. A type such as @a -> b -> b@ does not mention the
 -- RuntimeRep variable of @b@ anywhere except in @b@'s kind.
 reachableMetaVars :: [Unique] -> TcM [Unique]
-reachableMetaVars = go []
+reachableMetaVars = go Set.empty []
   where
-    go seen [] = pure (reverse seen)
-    go seen (unique : rest)
-      | unique `elem` seen = go seen rest
+    go _ found [] = pure (reverse found)
+    go seen found (unique : rest)
+      | unique `Set.member` seen = go seen found rest
       | otherwise = do
           kind <- zonkType =<< readMetaTvKind unique
-          go (unique : seen) (collectMetaVars kind ++ rest)
+          go (Set.insert unique seen) (unique : found) (collectMetaVars kind ++ rest)
 
 -- | Meta-variables that the environment mentions. Generalization does not
 -- quantify over them. The ignored binders are not part of the environment.
 environmentMetaVars :: Set.Set Entity -> TcM [Unique]
 environmentMetaVars ignoredKeys = do
   env <- getMetaTermEnv
-  nubOrd . concat
-    <$> mapM
-      binderMetaVars
-      [binder | (key, binder) <- Map.toList env, key `Set.notMember` ignoredKeys]
+  found <- mapM (\(key, binder) -> (key,) <$> binderMetaVars binder) [entry | entry@(key, _) <- Map.toList env, key `Set.notMember` ignoredKeys]
+  forgetSettledMetaTerms [key | (key, []) <- found]
+  pure (nubOrd (concatMap snd found))
 
 -- | Collect free meta-variable uniques from a type.
 collectMetaVars :: TcType -> [Unique]
@@ -428,11 +432,11 @@ binderMetaVars (TcMonoIdBinder ty)
   | not (typeMentionsMeta ty) = pure []
   | otherwise = collectMetaVars <$> zonkType ty
 
--- | Remove duplicates from an ordered list.
+-- | Remove duplicates from a list, and keep the first occurrence of each value.
 nubOrd :: (Ord a) => [a] -> [a]
-nubOrd = go []
+nubOrd = go Set.empty
   where
     go _ [] = []
     go seen (x : xs)
-      | x `elem` seen = go seen xs
-      | otherwise = x : go (x : seen) xs
+      | x `Set.member` seen = go seen xs
+      | otherwise = x : go (Set.insert x seen) xs

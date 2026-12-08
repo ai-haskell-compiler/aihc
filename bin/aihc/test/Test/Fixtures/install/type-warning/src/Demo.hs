@@ -14,3 +14,8 @@ f $ x = f x
 
 apply :: (a -> b) -> a -> b
 apply f x = f $x
+
+unusedLocal :: ()
+unusedLocal = ()
+  where
+    spare = ()

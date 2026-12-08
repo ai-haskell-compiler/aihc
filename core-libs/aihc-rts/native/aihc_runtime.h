@@ -544,7 +544,8 @@ struct AihcMachine {
   AihcTransactionTimer *transaction_timers;
   /* The transactions that wait in retry for a commit, and the count of
      those among them without a timer. stm_wait_lock guards both and takes
-     no other lock. Each commit increments stm_commit_count. */
+     no other lock. Each commit and each timer expiry increment
+     stm_commit_count. */
   struct AihcStmWaiter *stm_waiters;
   uint64_t stm_forever_count;
   uint64_t stm_commit_count;

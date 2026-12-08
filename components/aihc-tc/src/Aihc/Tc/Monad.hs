@@ -83,6 +83,7 @@ module Aihc.Tc.Monad
     extendTyConTermEnvPermanent,
     extendResolvedTermEnvPermanent,
     getMetaTermEnv,
+    forgetSettledMetaTerms,
     withVisibleTerms,
     isTermVisible,
     lookupTyCon,
@@ -129,6 +130,11 @@ module Aihc.Tc.Monad
     lookupGivenReductions,
     lookupHeadReduction,
     recordHeadReduction,
+    isLargeType,
+    lookupSettledType,
+    recordSettledType,
+    lookupKindArgumentsRecord,
+    recordKindArgumentsRecord,
     recordGivenReductions,
     recordSolvedDict,
     isFailedDict,
@@ -611,6 +617,14 @@ data TcState = TcState
     -- application keeps them: @TypeError \@Constraint msg@ and
     -- @TypeError \@Type msg@ are two types. See 'lookupHeadReduction'.
     tcsHeadReductions :: !(Map (Exact TcType) TcType),
+    -- | Large types with no meta variable that a zonk gives back as they
+    -- are. A zonk cannot change such a type later: no meta variable in it
+    -- can get a solution. The value is the first object of the type that
+    -- the table got. See 'lookupSettledType'.
+    tcsSettledTypes :: !(Map (Exact TcType) TcType),
+    -- | The results of 'Aihc.Tc.Finalize.recordKindArguments' with no
+    -- expected kind for large types with no meta variable.
+    tcsKindArgumentsRecords :: !(Map (Exact TcType) TcType),
     -- | The failed class wanteds of the current top-level solve, by their
     -- givens and their predicate. See 'isFailedDict'.
     tcsFailedDicts :: !(Set ([Pred], Pred)),
@@ -743,6 +757,8 @@ initTcState =
       tcsRecursiveGroup = Nothing,
       tcsGivenReductions = Map.empty,
       tcsHeadReductions = Map.empty,
+      tcsSettledTypes = Map.empty,
+      tcsKindArgumentsRecords = Map.empty,
       tcsFailedDicts = Set.empty,
       tcsMetaSolutions = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
@@ -894,6 +910,59 @@ recordHeadReduction :: TcType -> TcType -> TcM ()
 recordHeadReduction ty reduced =
   lift $ modify' (\s -> s {tcsHeadReductions = Map.insert (Exact ty) reduced (tcsHeadReductions s)})
 
+-- | Whether a type has at least 'largeTypeSize' nodes. Only such a type
+-- goes into the tables of settled types. A walk of a smaller type costs
+-- less than a lookup in a table.
+--
+-- A large type is often a part of many types. The representation of a
+-- derived 'Generic' instance of a sum with 400 constructors has some
+-- thousand nodes, and each part of @from@ and @to@ has it in its type.
+-- Without the tables, each zonk and each finalization of such a part walks
+-- the representation again, and the check of the instance is quadratic in
+-- the number of constructors.
+isLargeType :: TcType -> Bool
+isLargeType ty = go largeTypeSize [ty] <= 0
+  where
+    go budget pending
+      | budget <= 0 = budget
+      | otherwise =
+          case pending of
+            [] -> budget
+            current : rest ->
+              case current of
+                TcTyConApp _ kindArguments arguments -> go (budget - 1) (kindArguments <> arguments <> rest)
+                TcFunTy argument result -> go (budget - 1) (argument : result : rest)
+                TcAppTy function argument -> go (budget - 1) (function : argument : rest)
+                TcForAllTy _ body -> go (budget - 1) (body : rest)
+                TcQualTy _ body -> go (budget - 1) (body : rest)
+                _ -> go (budget - 1) rest
+
+largeTypeSize :: Int
+largeTypeSize = 64
+
+-- | The object of the type that 'recordSettledType' recorded, if it
+-- recorded the type. A caller gives back this object and not its own
+-- copy. Thus the types that the checker builds later share the object,
+-- and the next lookup compares two pointers and not two large types.
+lookupSettledType :: TcState -> TcType -> Maybe TcType
+lookupSettledType state ty = Map.lookup (Exact ty) (tcsSettledTypes state)
+
+-- | Record a large type with no meta variable that a zonk gives back as
+-- it is.
+recordSettledType :: TcType -> TcM ()
+recordSettledType ty =
+  lift $ modify' (\s -> s {tcsSettledTypes = Map.insert (Exact ty) ty (tcsSettledTypes s)})
+
+-- | The result that 'recordKindArgumentsRecord' recorded for the type.
+lookupKindArgumentsRecord :: TcType -> TcM (Maybe TcType)
+lookupKindArgumentsRecord ty = lift $ gets (Map.lookup (Exact ty) . tcsKindArgumentsRecords)
+
+-- | Record the result of 'Aihc.Tc.Finalize.recordKindArguments' with no
+-- expected kind for a large type with no meta variable.
+recordKindArgumentsRecord :: TcType -> TcType -> TcM ()
+recordKindArgumentsRecord ty result =
+  lift $ modify' (\s -> s {tcsKindArgumentsRecords = Map.insert (Exact ty) result (tcsKindArgumentsRecords s)})
+
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
 recordGivenReductions equalities reductions =
@@ -1025,6 +1094,20 @@ getMetaTermEnv = do
   globals <- lift $ gets tcsGlobalTerms
   metaKeys <- lift $ gets tcsMetaTerms
   pure (locals <> Map.restrictKeys globals metaKeys)
+
+-- | Forget the global placeholders of 'tcsMetaTerms' that no longer
+-- mention a meta-variable. A solved meta-variable stays solved, so such a
+-- binder cannot mention one again. Without this, each generalization
+-- zonks each global binder that ever had a meta-variable. A module with
+-- many bindings under the monomorphism restriction then takes quadratic
+-- time. A local binding shadows a global one, so a key that a local
+-- binding has stays.
+forgetSettledMetaTerms :: [Entity] -> TcM ()
+forgetSettledMetaTerms [] = pure ()
+forgetSettledMetaTerms keys = do
+  locals <- asks tcEnvTerms
+  let settled = Set.fromList [key | key <- keys, Map.notMember key locals]
+  lift $ modify' $ \state -> state {tcsMetaTerms = tcsMetaTerms state `Set.difference` settled}
 
 -- | Note a global term that a generalization has to look at, when its
 -- binder still mentions a meta-variable.

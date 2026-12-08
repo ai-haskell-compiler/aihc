@@ -5638,6 +5638,11 @@ AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
   return variable;
 }
 
+/* An expired timer writes its variable, as a commit does. Thus an expiry
+   also increments the commit count and wakes the transactions in retry. A
+   thread can read the variable, abort, and then start its wait after the
+   expiry. The changed count then ends that wait at once. Without the
+   change, the thread waits for a commit that possibly does not occur. */
 static void aihc_stm_expire_timers(AihcCapability *capability) {
   if (__atomic_load_n(&capability->machine->transaction_timers,
                       __ATOMIC_ACQUIRE) == NULL) {
@@ -5645,6 +5650,7 @@ static void aihc_stm_expire_timers(AihcCapability *capability) {
   }
   aihc_object_lock(capability->machine);
   uint64_t now = aihc_host_monotonic_ns();
+  int expired = 0;
   AihcTransactionTimer **link = &capability->machine->transaction_timers;
   while (*link != NULL) {
     AihcTransactionTimer *timer = *link;
@@ -5653,9 +5659,14 @@ static void aihc_stm_expire_timers(AihcCapability *capability) {
       __atomic_store_n(&timer->variable->fields[1], timer->final,
                        __ATOMIC_RELEASE);
       *link = timer->next;
+      expired = 1;
     } else {
       link = &timer->next;
     }
+  }
+  if (expired) {
+    ++capability->machine->stm_commit_count;
+    aihc_stm_wake_waiters(capability->machine, AIHC_STM_WAIT_WOKEN);
   }
   aihc_object_unlock(capability->machine);
 }

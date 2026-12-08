@@ -73,6 +73,8 @@ extra-source-files:
   test/Test/Fixtures/build/source-directories/PrimitiveChecks.hs
   test/Test/Fixtures/build/source-directories/SumChecks.hs
   test/Test/Fixtures/build/source-directories/SumProducer.hs
+  test/Test/Fixtures/build/stm-timer-wake/app/Main.hs
+  test/Test/Fixtures/build/stm-timer-wake/stm-timer-wake.cabal
   test/Test/Fixtures/build/test-suites/cabal.project
   test/Test/Fixtures/build/test-suites/checks/checks.cabal
   test/Test/Fixtures/build/test-suites/checks/data/expected.txt

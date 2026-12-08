@@ -21,10 +21,10 @@ where
 import Aihc.Tc.Constraint (EqProvenance (..), TypeTrace (..))
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..))
 import Aihc.Tc.Kind (defaultKindMetas, kindMentionsMeta, kindNeedsZonkIn, zonkKind)
-import Aihc.Tc.Monad (TcM, TcState (..), getKinds, readMetaTv, readMetaTvKind, writeMetaTv)
+import Aihc.Tc.Monad (TcM, TcState (..), getKinds, isLargeType, lookupSettledType, readMetaTv, readMetaTvKind, recordSettledType, writeMetaTv)
 import Aihc.Tc.Tidy (tidyDiagnostic)
 import Aihc.Tc.Types
-import Control.Monad ((>=>))
+import Control.Monad (when, (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, gets, modify')
 import Data.IntMap.Strict qualified as IntMap
@@ -50,10 +50,21 @@ zonkImplicitParamPred predicate = do
 -- generalization and every annotation -- and a rebuilt copy of a settled
 -- type is only heap for the collector to move. The question is decided by
 -- a pure walk that allocates nothing.
+--
+-- A large type with no meta variable is settled after its first zonk. A
+-- table keeps it, and the next zonk of an equal type does not walk it.
+-- The zonk then gives the object of the table.
 zonkType :: TcType -> TcM TcType
 zonkType ty = do
   state <- lift get
-  if typeNeedsZonkIn state ty then rebuildZonkedType ty else pure ty
+  let large = isLargeType ty
+  case if large then lookupSettledType state ty else Nothing of
+    Just settled -> pure settled
+    Nothing
+      | typeNeedsZonkIn state ty -> rebuildZonkedType ty
+      | otherwise -> do
+          when (large && not (typeMentionsMeta ty)) (recordSettledType ty)
+          pure ty
 
 -- | Whether 'rebuildZonkedType' would change anything in a type: a solved
 -- meta-variable, a kind that 'zonkKind' rewrites, or an application that
@@ -265,6 +276,8 @@ zonkErrorKind kind =
       UnsolvedWanted <$> zonkPred predicate <*> pure origin
     TopLevelUnliftedBinding name ty ->
       TopLevelUnliftedBinding name <$> zonkType ty
+    MissingTopLevelSignature name ty ->
+      MissingTopLevelSignature name <$> zonkType ty
     RepresentationPolymorphicFunctionArgument name ty ->
       RepresentationPolymorphicFunctionArgument name <$> zonkType ty
     InstanceFunDepCoverage predicate determiners determined ->

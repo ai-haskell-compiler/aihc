@@ -50,7 +50,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps)
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, nubOrd, predMetaVars, quantifiableEquality)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
@@ -751,6 +751,7 @@ tcModuleBodyWithDefaults schemes m = do
   -- unlifted. Generated declarations without source spans are permitted so
   -- downstream passes can introduce internal unlifted bindings.
   checkTopLevelUnliftedBindings sourceGroups groupResults
+  checkMissingSignatures schemes sourceGroups groupResults
   pure (PendingModule pendingModule valueResults')
 
 annotatePendingModule :: PendingModule -> TcM Module
@@ -1492,6 +1493,31 @@ checkTopLevelUnliftedBindings sourceGroups results =
         Right (BoxedRep Lifted) -> False
         Right _ -> True
         Left _ -> False
+
+-- | Warn about each source top-level value that has no type signature, as
+-- @-Wmissing-signatures@ of GHC does. The warning gives the inferred type.
+-- A pattern synonym has its own flag in GHC, and a declaration that the
+-- compiler made has no span. Neither gets a warning.
+checkMissingSignatures :: Map Entity CheckedSig -> [(Int, DeclGroup)] -> [TcDeclGroupResult] -> TcM ()
+checkMissingSignatures sigs sourceGroups results =
+  forM_ results $ \result ->
+    case Map.lookup (tcGroupId result) groupsById of
+      Just group
+        | not (isPatSynGroup group),
+          Just sourceSpan <- declGroupSourceSpan group ->
+            forM_ (tcGroupBindingResults result) $ \binding ->
+              -- A pattern binding also gives a result for its full
+              -- pattern. That result is not a binder.
+              unless (Map.member (tbKey binding) sigs || tbDisplayName binding == "<pattern>") $ do
+                ty <- zonkType (tbType binding)
+                emitWarning (Just "missing-signatures") (Just sourceSpan) (MissingTopLevelSignature (tbDisplayName binding) ty)
+      _ -> pure ()
+  where
+    groupsById = Map.fromList sourceGroups
+    isPatSynGroup group =
+      case group of
+        SingleDecl decl | DeclPatSyn {} <- peelDeclSourceSpan decl -> True
+        _ -> False
 
 declGroupSourceSpan :: DeclGroup -> Maybe SourceSpan
 declGroupSourceSpan group =
@@ -2921,7 +2947,7 @@ solveBodyConstraintsWithGivens givens cts impls = withGivenPredicates givens $ d
   -- type variable of a restricted top-level binding is not ambiguous: a
   -- later use can fix it, so its constraints wait for the end of the
   -- module.
-  monoMetas <- topLevelMonoMetas
+  monoMetas <- if null stuck then pure Set.empty else topLevelMonoMetas
   defaulted <- defaultAmbiguousMetas (Set.toList monoMetas) stuck
   remaining <-
     if defaulted
@@ -3349,7 +3375,9 @@ sortDeclGroups signatures groups = do
 declGraphNode :: Map Entity DeclGraphKey -> ((Int, DeclGroup), DeclGraphKey, [Entity]) -> TcM ((Int, DeclGroup), DeclGraphKey, [DeclGraphKey])
 declGraphNode owners (numberedGroup, nodeKey, _) = do
   freeVars <- freeVarsGroup (snd numberedGroup)
-  let deps = nub (mapMaybe (`Map.lookup` owners) (Set.toList freeVars))
+  -- A group can use many groups, as the action table of a parser that
+  -- Happy makes uses each reduction. Thus, remove the duplicates with a set.
+  let deps = nubOrd (mapMaybe (`Map.lookup` owners) (Set.toList freeVars))
   pure (numberedGroup, nodeKey, deps)
 
 groupKey :: Int -> DeclGroup -> TcM DeclGraphKey
@@ -4520,7 +4548,9 @@ generalizableResidualPreds inferredType solveResult = do
   -- A constraint on the type variables of a restricted top-level binding
   -- waits for the end of the module, as in GHC. A later use can still fix
   -- these type variables.
-  monoMetas <- topLevelMonoMetas
+  -- A binding without an open constraint does not need the metas. A walk
+  -- of all deferred constraints for each binding takes quadratic time.
+  monoMetas <- if null openCts then pure Set.empty else topLevelMonoMetas
   let (deferredCts, polymorphicCts) = partition (waitsForTopLevel monoMetas . ctPred) openCts
   deferTopLevelCts deferredCts
   -- Every occurrence still needs evidence, even when equal predicates share

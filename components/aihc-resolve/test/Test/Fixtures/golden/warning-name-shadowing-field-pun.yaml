@@ -1,0 +1,21 @@
+extensions: [NamedFieldPuns]
+warnings: true
+modules:
+- |
+  {-# LANGUAGE NamedFieldPuns #-}
+  module Main (main, R (..)) where
+  data R = R {field :: ()}
+  main = \R {field} -> field
+annotated:
+- |-
+  {-# LANGUAGE NamedFieldPuns #-}
+  module Main (main, R (..)) where
+  data R = R {field :: ()}
+       │   └─ v Main   └─ t Builtin ()
+       └─ t Main
+  main = \R {field} -> field
+  │       │  └─ v 0    └─ v 0
+  │       └─ v Main
+  └─ v Main
+status: pass
+reason: With NamedFieldPuns, a pun binder can hide its record field and get no -Wname-shadowing warning, as in GHC.

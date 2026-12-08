@@ -151,8 +151,26 @@ flagGroup flag = fromMaybe GroupDefault (lookup flag groups)
   where
     groups =
       [ ("deriving-defaults", GroupDefault),
+        ("duplicate-exports", GroupDefault),
         ("missing-methods", GroupDefault),
-        ("operator-whitespace-ext-conflict", GroupDefault)
+        ("operator-whitespace-ext-conflict", GroupDefault),
+        ("missing-signatures", GroupAll),
+        ("name-shadowing", GroupAll),
+        ("unused-imports", GroupAll),
+        ("unused-local-binds", GroupAll),
+        ("unused-pattern-binds", GroupAll),
+        ("unused-top-binds", GroupAll)
+      ]
+
+-- | The flags that a flag name of the command line also controls, as in
+-- GHC. For example, @-Wunused-binds@ controls @-Wunused-top-binds@.
+flagParent :: Text -> Maybe Text
+flagParent flag = lookup flag parents
+  where
+    parents =
+      [ ("unused-local-binds", "unused-binds"),
+        ("unused-pattern-binds", "unused-binds"),
+        ("unused-top-binds", "unused-binds")
       ]
 
 groupOfName :: Text -> Maybe WarningGroup
@@ -172,7 +190,7 @@ covers name flag =
   case (groupOfName name, flag) of
     (Just GroupEverything, _) -> True
     (Just group, Just flag') -> flagGroup flag' <= group
-    (Nothing, Just flag') -> name == flag'
+    (Nothing, Just flag') -> name == flag' || flagParent flag' == Just name
     (_, Nothing) -> False
 
 -- | Apply the warning flags to a warning with the given flag.

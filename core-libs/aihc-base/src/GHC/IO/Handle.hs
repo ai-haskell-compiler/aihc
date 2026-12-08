@@ -69,7 +69,7 @@ import Data.Maybe (Maybe (..))
 import Data.Typeable.Internal (Typeable, cast)
 import GHC.Exception.Type (SomeException)
 import GHC.IO (FilePath, IO, catchException, throwIO)
-import GHC.IO.Buffer (Buffer (..), BufferState (..), isEmptyBuffer, newCharBuffer)
+import GHC.IO.Buffer (Buffer (..), BufferState (..), newCharBuffer)
 import GHC.IO.Encoding.Types (TextEncoding)
 import GHC.IO.Encoding.UTF8 (utf8)
 import GHC.IO.Handle.Internals
@@ -81,8 +81,8 @@ import GHC.Int (Int)
 import GHC.Integer (Integer)
 import GHC.Internal.Base (Monad (..), String, ($), (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.IO.Handle.Read (fillIfEmpty)
 import GHC.Internal.IO.Types (BufferedIO, IODevice (..), IOErrorType (..), IOException (..), RawIO, SeekMode (..), ioException)
-import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer)
 import GHC.Internal.Num (Num (..))
 import GHC.MVar (MVar, putMVar, takeMVar)
 import GHC.Real (fromIntegral)
@@ -136,15 +136,13 @@ hSetFileSize handle size =
 
 hIsEOF :: Handle -> IO Bool
 hIsEOF handle =
-  wantReadableHandle_ "hIsEOF" handle $ \handle_@Handle__ {haByteBuffer, haDevice} -> do
+  wantReadableHandle_ "hIsEOF" handle $ \handle_ -> do
     flushCharReadBuffer handle_
-    buffer <- readIORef haByteBuffer
-    case isEmptyBuffer buffer of
-      False -> return False
-      True -> do
-        (count, buffer') <- Buffered.fillReadBuffer haDevice buffer
-        writeIORef haByteBuffer buffer'
-        return (count == 0)
+    -- fillIfEmpty starts the fill at the start of the buffer. A fill at
+    -- the end of a full buffer reads zero bytes, and zero is not the end
+    -- of the input.
+    filled <- fillIfEmpty handle_
+    return (not filled)
 
 isEOF :: IO Bool
 isEOF = hIsEOF stdin

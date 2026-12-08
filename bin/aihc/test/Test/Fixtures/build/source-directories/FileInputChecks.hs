@@ -39,7 +39,28 @@ fileInputChecks = do
   textOk <- pure $! (lazy == text && strict == text && line == replicate 8191 'x' ++ "λ界🙂" && characters)
   binary <- binaryChecks path
   errors <- openErrorChecks path
-  pure (textOk && binary && errors)
+  lineLoop <- lineLoopChecks path
+  pure (textOk && binary && errors && lineLoop)
+
+-- | A loop of hIsEOF and hGetLine reads all the lines. Each line has 8
+-- bytes, so a line ends at the end of the 8192-byte buffer. Before, hIsEOF
+-- filled that full buffer at its end, read zero bytes, and gave True after
+-- 1024 lines.
+lineLoopChecks :: FilePath -> IO Bool
+lineLoopChecks path = do
+  let lines' = replicate 3000 "1234567"
+  writeFile path (concatMap (++ "\n") lines')
+  found <- withFile path ReadMode readLines
+  pure (found == lines')
+  where
+    readLines handle = do
+      end <- hIsEOF handle
+      if end
+        then pure []
+        else do
+          line <- hGetLine handle
+          rest <- readLines handle
+          pure (line : rest)
 
 -- | As in GHC, a binary or Latin-1 handle has one character for each byte.
 -- Before, each handle used UTF-8, and a byte that was not UTF-8 became

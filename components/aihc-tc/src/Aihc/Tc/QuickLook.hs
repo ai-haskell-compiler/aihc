@@ -87,6 +87,11 @@ quickLookUnify instantiationVariables expectedType actualType = do
           expectedBelow = settledBelow expectedSettled expected'
           actualBelow = settledBelow actualSettled actual'
       case (expected', actual') of
+        -- One object has no part to bind. A bind shares its solution
+        -- with each type that has the variable, so after a bind the two
+        -- sides often have the same large part, as the representation of a
+        -- large sum.
+        _ | sameObject expected' actual' -> pure ()
         (TcMetaTv left, TcMetaTv right)
           | left == right -> pure ()
         (TcMetaTv unique, _)

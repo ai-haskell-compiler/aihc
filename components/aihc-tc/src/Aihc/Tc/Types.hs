@@ -1,3 +1,4 @@
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ViewPatterns #-}
@@ -24,6 +25,7 @@ module Aihc.Tc.Types
     setTyVarKind,
     TcType (.., TcTyCon, TcKindedTyCon),
     isPolyType,
+    sameObject,
     GlobalName (..),
     LocalId (..),
     TcAxiomKey (..),
@@ -154,6 +156,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics (Generic)
 import Text.Read qualified as Read
 
@@ -431,6 +434,11 @@ data TcType
 instance Eq TcType where
   left == right =
     case (left, right) of
+      -- The checker shares the parts of types: a solved meta variable
+      -- gives its solution object to each type that it zonks. One object
+      -- is equal to itself, and the walk of a large shared type, as the
+      -- representation of a large sum, then costs nothing.
+      _ | sameObject left right -> True
       (TcTyVar leftVariable, TcTyVar rightVariable) -> leftVariable == rightVariable
       (TcMetaTv leftUnique, TcMetaTv rightUnique) -> leftUnique == rightUnique
       (TcTyConApp leftTyCon leftKinds leftArguments, TcTyConApp rightTyCon rightKinds rightArguments) ->
@@ -449,11 +457,19 @@ instance Eq TcType where
       (TcTyLit leftLiteral, TcTyLit rightLiteral) -> leftLiteral == rightLiteral
       _ -> False
 
+-- | Whether two values are the same heap object. Two different objects
+-- can be equal, so a 'False' only means that the values are two objects.
+sameObject :: a -> a -> Bool
+sameObject left right = isTrue# (reallyUnsafePtrEquality# left right)
+{-# INLINE sameObject #-}
+
 -- | The order agrees with the 'Eq' instance. The forms are in the order
 -- of the declaration, and a 'TcKindedTyCon' is last.
 instance Ord TcType where
   compare left right =
     case (left, right) of
+      -- One object is equal to itself. See the 'Eq' instance.
+      _ | sameObject left right -> EQ
       _
         | tcTypeFormIndex left /= tcTypeFormIndex right ->
             compare (tcTypeFormIndex left) (tcTypeFormIndex right)
@@ -530,6 +546,8 @@ instance (ExactOrd a) => ExactOrd [a] where
 instance ExactOrd TcType where
   compareExactly left right =
     case (left, right) of
+      -- One object is equal to itself. See the 'Eq' instance.
+      _ | sameObject left right -> EQ
       -- The forms are in the order of 'Ord', thus the two orders agree on
       -- types of different forms.
       _
@@ -1103,6 +1121,14 @@ typeKindWith kinds lookupKind = go
 
     applyKind = applyKindWith []
 
+    -- When no variable of the formal kind is open, the kind of the
+    -- argument binds nothing, and the argument of a checked type has the
+    -- formal kind. Thus the walk of the argument is not necessary. The
+    -- walk would find the kind of each argument of the argument, and a
+    -- large type, as the representation of a large sum, would then cost a
+    -- walk of the whole type at each node.
+    applyKindWith quantified (TcFunTy formal result) _
+      | not (any (`elem` quantified) (tyVarUniquesOf formal)) = Right result
     applyKindWith quantified (TcFunTy formal result) argument = do
       actual <- go argument
       substitution <- matchKinds quantified (argumentKindVariablesWith lookupKind argument) formal actual
@@ -1186,21 +1212,69 @@ isUnliftedTypeWith kinds lookupKind ty =
 
 -- | Apply a type-variable substitution to a type.
 applySubst :: Map Unique TcType -> TcType -> TcType
-applySubst substitution = go
+applySubst substitution ty0
+  | Map.null substitution = ty0
+  | otherwise = go ty0
   where
+    -- A part that the substitution does not change stays the same object.
+    -- Thus the result shares each such part with the input, and a later
+    -- comparison of the two parts compares two pointers. The checker
+    -- substitutes into types that hold large settled parts, as the
+    -- representation of a large sum. Each part is evaluated before the
+    -- comparison: a suspended part is never the same object as the input.
     go ty =
       case ty of
-        TcTyVar tyVar -> Map.findWithDefault (TcTyVar (setTyVarKind (go (tvKind tyVar)) tyVar)) (tvUnique tyVar) substitution
+        TcTyVar tyVar ->
+          case Map.lookup (tvUnique tyVar) substitution of
+            Just replacement -> replacement
+            Nothing ->
+              let kind = tvKind tyVar
+                  !kind' = go kind
+               in if sameObject kind kind' then ty else TcTyVar (setTyVarKind kind' tyVar)
         TcMetaTv {} -> ty
         TcArrowTy -> ty
         TcTyLit {} -> ty
-        TcKindedTyCon tyCon kindArguments -> TcKindedTyCon tyCon (map go kindArguments)
-        TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon (map go kindArguments) (map go arguments)
-        TcFunTy argument result -> TcFunTy (go argument) (go result)
+        TcTyConApp tyCon kindArguments arguments ->
+          let !kindArguments' = mapSame go kindArguments
+              !arguments' = mapSame go arguments
+           in if sameObject kindArguments kindArguments' && sameObject arguments arguments'
+                then ty
+                else TcTyConApp tyCon kindArguments' arguments'
+        TcFunTy argument result ->
+          let !argument' = go argument
+              !result' = go result
+           in if sameObject argument argument' && sameObject result result' then ty else TcFunTy argument' result'
         TcForAllTy tyVar body ->
-          TcForAllTy (setTyVarKind (go (tvKind tyVar)) tyVar) (applySubst (Map.delete (tvUnique tyVar) substitution) body)
+          let kind = tvKind tyVar
+              !kind' = go kind
+              !body' = applySubst (Map.delete (tvUnique tyVar) substitution) body
+           in if sameObject kind kind' && sameObject body body'
+                then ty
+                else TcForAllTy (if sameObject kind kind' then tyVar else setTyVarKind kind' tyVar) body'
         TcQualTy predicates body -> TcQualTy (map (applySubstPred substitution) predicates) (go body)
-        TcAppTy function argument -> mkAppTy (go function) (go argument)
+        TcAppTy function argument ->
+          let !function' = go function
+              !argument' = go argument
+           in if sameObject function function' && sameObject argument argument' && not (normalises function)
+                then ty
+                else mkAppTy function' argument'
+    -- The shapes that 'mkAppTy' rewrites rather than rebuilds.
+    normalises function =
+      case function of
+        TcTyCon {} -> True
+        TcAppTy TcArrowTy _ -> True
+        _ -> False
+
+-- | Map a function over a list, and keep the list when the function gives
+-- each element back as the same object.
+mapSame :: (a -> a) -> [a] -> [a]
+mapSame f list =
+  case list of
+    [] -> list
+    x : rest ->
+      let !x' = f x
+          !rest' = mapSame f rest
+       in if sameObject x x' && sameObject rest rest' then list else x' : rest'
 
 -- | Apply a type-variable substitution to a predicate.
 applySubstPred :: Map Unique TcType -> Pred -> Pred
@@ -1281,6 +1355,21 @@ typeMentionsTyVar target ty =
     TcForAllTy tyVar body -> not (sameTyVar tyVar target) && typeMentionsTyVar target body
     TcQualTy predicates body -> any (predicateMentionsTyVar target) predicates || typeMentionsTyVar target body
     TcAppTy function argument -> typeMentionsTyVar target function || typeMentionsTyVar target argument
+
+-- | The uniques of the type variables that occur in a type, not in the
+-- kinds of the variables. A variable can occur more than one time.
+tyVarUniquesOf :: TcType -> [Unique]
+tyVarUniquesOf ty =
+  case ty of
+    TcTyVar tyVar -> [tvUnique tyVar]
+    TcMetaTv {} -> []
+    TcArrowTy -> []
+    TcTyLit {} -> []
+    TcTyConApp _ kindArguments arguments -> concatMap tyVarUniquesOf kindArguments <> concatMap tyVarUniquesOf arguments
+    TcFunTy argument result -> tyVarUniquesOf argument <> tyVarUniquesOf result
+    TcForAllTy tyVar body -> filter (/= tvUnique tyVar) (tyVarUniquesOf body)
+    TcQualTy _ body -> tyVarUniquesOf body
+    TcAppTy function argument -> tyVarUniquesOf function <> tyVarUniquesOf argument
 
 -- | Whether a predicate mentions one type variable.
 predicateMentionsTyVar :: TyVarId -> Pred -> Bool
@@ -1680,15 +1769,22 @@ typeApplicationKindsWith kinds lookupKind tyCon arguments expectedKind = do
     -- kind of the argument is not known.
     go scheme quantifiedUniques open position substitution (KFun formal result) (argument : rest) =
       let dependent = visibleDependentSubst scheme position argument
-       in case typeKindWith kinds lookupKind argument of
-            Right argumentKind ->
-              let found = dependent <> matchKind (quantifiedUniques <> open) (applySubst substitution formal) argumentKind
-                  substitution' = Map.map (applySubst found) substitution <> found
-               in go scheme quantifiedUniques (open <> argumentKindVariablesWith lookupKind argument) (position + 1) substitution' (applySubst found result) rest
-            Left reason ->
-              let dependentSubstitution = Map.map (applySubst dependent) substitution <> dependent
-                  (substitution', kind, skipped, leftover, open') = go scheme quantifiedUniques open (position + 1) dependentSubstitution (applySubst dependent result) rest
-               in (substitution', kind, skippedArgument position reason : skipped, leftover, open')
+          formal' = applySubst substitution formal
+          -- No variable of the formal kind is open: the kind of the
+          -- argument binds nothing, and its walk is not necessary. See
+          -- 'typeKindWith'.
+          closedFormal = not (any (`elem` (quantifiedUniques <> open)) (tyVarUniquesOf formal'))
+          dependentSubstitution = Map.map (applySubst dependent) substitution <> dependent
+       in if closedFormal
+            then go scheme quantifiedUniques (open <> argumentKindVariablesWith lookupKind argument) (position + 1) dependentSubstitution (applySubst dependent result) rest
+            else case typeKindWith kinds lookupKind argument of
+              Right argumentKind ->
+                let found = dependent <> matchKind (quantifiedUniques <> open) formal' argumentKind
+                    substitution' = Map.map (applySubst found) substitution <> found
+                 in go scheme quantifiedUniques (open <> argumentKindVariablesWith lookupKind argument) (position + 1) substitution' (applySubst found result) rest
+              Left reason ->
+                let (substitution', kind, skipped, leftover, open') = go scheme quantifiedUniques open (position + 1) dependentSubstitution (applySubst dependent result) rest
+                 in (substitution', kind, skippedArgument position reason : skipped, leftover, open')
     go _ _ open _ substitution kind leftover = (substitution, applySubst substitution kind, [], leftover, open)
 
     -- The caller prints the arguments themselves, so name the one that

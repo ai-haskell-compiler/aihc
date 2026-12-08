@@ -23,6 +23,7 @@ library
     Aihc.Resolve.Result
     Aihc.Resolve.Scope
     Aihc.Resolve.Span
+    Aihc.Resolve.Warning
 
   hs-source-dirs: src
   build-depends:

@@ -10,7 +10,7 @@ where
 
 import Aihc.Parser.Syntax (Extension)
 import Aihc.Resolve.Syntax qualified as R
-import Aihc.Resolve.Types (GlobalName, Package, ResolveError)
+import Aihc.Resolve.Types (GlobalName, Package, ResolveError, ResolveWarning)
 
 -- | One module after name resolution: its syntax with every name resolved,
 -- and the top-level terms it can see, including through qualified imports.
@@ -19,7 +19,10 @@ data ResolvedModule = ResolvedModule
     resolvedModuleExtensions :: ![Extension],
     -- | The resolved syntax tree, with each resolution in an explicit field.
     resolvedModuleSyntax :: !R.Module,
-    resolvedVisibleTerms :: ![GlobalName]
+    resolvedVisibleTerms :: ![GlobalName],
+    -- | The warnings of the module. The list is lazy: a build that shows
+    -- no warnings does not compute them.
+    resolvedModuleWarnings :: [ResolveWarning]
   }
   deriving (Show)
 

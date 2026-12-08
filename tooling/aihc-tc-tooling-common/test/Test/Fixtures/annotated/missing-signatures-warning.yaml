@@ -1,0 +1,34 @@
+extensions: []
+warnings: [missing-signatures]
+modules:
+- |-
+  module Main where
+  data Thing = Thing
+  identity x = x
+  signed :: Thing
+  signed = identity Thing
+  (left, right) = (Thing, signed)
+annotated:
+- |-
+  module Main where
+  data Thing = Thing
+       │       └─ type: Thing
+       └─ type: Type
+  identity x = x
+  ││        └─ type: a
+  └─ warning: top-level binding with no type signature: identity :: ∀ a. a → a
+  └─ type: ∀ a. a → a
+  signed :: Thing
+  signed = identity Thing
+  │        └─ type: Thing → Thing; type-args: Thing
+  └─ type: Thing
+  (left, right) = (Thing, signed)
+  │││││     │        └─ type: (Thing, Thing); type-args: Thing, Thing
+  │││││     └─ type: Thing
+  │└─ type: Thing
+  └─ warning: top-level binding with no type signature: right :: Thing
+  └─ type: (Thing, Thing)
+  └─ warning: top-level binding with no type signature: left :: Thing
+  └─ type: (Thing, Thing)
+reason: a top-level binding with no signature gives -Wmissing-signatures with its inferred type, as GHC does
+status: pass
