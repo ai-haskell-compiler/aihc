@@ -32,16 +32,6 @@ library
   ghc-options: -Wall
   default-language: GHC2021
 
-executable resolve-progress
-  main-is: Main.hs
-  hs-source-dirs: app/resolve-progress
-  build-depends:
-    aihc-resolve-tooling-common,
-    base >=4.16 && <5,
-
-  ghc-options: -Wall
-  default-language: GHC2021
-
 executable resolve-extension-progress
   main-is: Main.hs
   hs-source-dirs: app/resolve-extension-progress

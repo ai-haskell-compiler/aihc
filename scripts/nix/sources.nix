@@ -155,23 +155,6 @@ in rec {
     "LICENSE.filepath"
   ];
 
-  resolveToolingCommonSrc = pkgs:
-    pkgs.lib.cleanSourceWith {
-      src = root;
-      filter = path: type: let
-        relPath = pkgs.lib.removePrefix ((toString root) + "/") (toString path);
-        prefixes = [
-          "tooling/aihc-resolve-tooling-common/"
-          "components/aihc-resolve/common/"
-        ];
-        inSubset = builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) prefixes;
-        matchesSourceSuffix = matchesSuffix pkgs [".hs" ".hs-boot" ".cabal"] path;
-      in
-        if type == "directory"
-        then keepsDirectory pkgs prefixes relPath
-        else inSubset && matchesSourceSuffix;
-    };
-
   tcToolingCommonSrc = mkRootSubsetSrc (["tooling/aihc-tc-tooling-common/"] ++ tcSharedSources) [
     ".hs"
     ".hs-boot"

@@ -1,5 +1,6 @@
-# The aihc and aihc-dev executables of this repository, built by the pinned
-# release of aihc (aihc-release.nix). GHC does not build them.
+# The aihc and aihc-dev executables and the report tools of this repository,
+# built by the pinned release of aihc (aihc-release.nix). GHC does not build
+# them.
 #
 # Each executable builds with the plan of the aihc.lock of its package. One
 # derivation builds the core and Hackage packages of a lock. One aihc
@@ -8,8 +9,9 @@
 # derivation builds the local packages. Thus a change to the Haskell sources
 # of the repository builds only the local packages of the lock.
 #
-# The value is null on a system without a release. Otherwise, it has the
-# attributes aihc and aihc-dev.
+# The value is null on a system without a release. Otherwise, it has one
+# attribute for each executable: aihc, aihc-dev, resolve-extension-progress,
+# and fixture-extension-progress.
 {
   pkgs,
   # The released aihc that builds the executables, or null.
@@ -89,5 +91,14 @@ in
       executable = "aihc-dev";
       # `aihc-dev explore` embeds the TextMate grammars.
       extraDirectories = ["editors/grammars/syntaxes"];
+    };
+    # The report tools of scripts/update-generated-content.sh.
+    resolve-extension-progress = buildExecutable {
+      directory = "tooling/aihc-resolve-tooling-common";
+      executable = "resolve-extension-progress";
+    };
+    fixture-extension-progress = buildExecutable {
+      directory = "tooling/aihc-testing";
+      executable = "fixture-extension-progress";
     };
   }

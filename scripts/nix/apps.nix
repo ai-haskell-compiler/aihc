@@ -4,9 +4,9 @@
   mkAihcCompiler,
 }: pkgs: let
   hsPkgs = mkHsPkgs pkgs;
-  # The released aihc builds the aihc and aihc-dev of this repository.
-  # GHC does not build them. On a system without a release, each app that
-  # uses them stops with an error.
+  # The released aihc builds the aihc, the aihc-dev, and the report tools of
+  # this repository. GHC does not build them. On a system without a release,
+  # each app that uses them stops with an error.
   aihcCompiler = mkAihcCompiler pkgs;
   aihcBuild = name:
     if aihcCompiler != null
@@ -25,11 +25,8 @@
   wasmLd = pkgs.writeShellScriptBin "wasm-ld" ''
     exec ${pkgs.lld}/bin/wasm-ld "$@"
   '';
-  resolveProgressExe = pkgs.lib.getExe' hsPkgs.aihc-resolve-tooling-common "resolve-progress";
-  resolveExtensionProgressExe = pkgs.lib.getExe' hsPkgs.aihc-resolve-tooling-common "resolve-extension-progress";
-  fixtureExtensionProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-extension-progress";
-  fixtureProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-progress";
-  tcProgressExe = pkgs.lib.getExe' hsPkgs.aihc-tc-tooling-common "tc-progress";
+  resolveExtensionProgressExe = pkgs.lib.getExe' (aihcBuild "resolve-extension-progress") "resolve-extension-progress";
+  fixtureExtensionProgressExe = pkgs.lib.getExe' (aihcBuild "fixture-extension-progress") "fixture-extension-progress";
   aihcDevExe = pkgs.lib.getExe' aihcDevPackage "aihc-dev";
   aihcExe = pkgs.lib.getExe' aihcPackage "aihc";
   unicode = import ./unicode.nix {inherit pkgs;};
@@ -300,14 +297,6 @@ in {
 
   aihc = aihcApp;
 
-  resolve-progress = mkComponentApp "resolve-progress" "components/aihc-resolve" ''
-    ${resolveProgressExe} "$@"
-  '';
-
-  resolve-progress-strict = mkComponentApp "resolve-progress-strict" "components/aihc-resolve" ''
-    ${resolveProgressExe} --strict "$@"
-  '';
-
   resolve-extension-progress = mkComponentApp "resolve-extension-progress" "components/aihc-resolve" ''
     ${resolveExtensionProgressExe} "$@"
   '';
@@ -316,20 +305,6 @@ in {
     set -euo pipefail
     ${repoRootGuard}
     exec ${fixtureExtensionProgressExe} "$@"
-  '';
-
-  fixture-progress = mkAppWithInputs "fixture-progress" [pkgs.bash] ''
-    set -euo pipefail
-    ${repoRootGuard}
-    exec ${fixtureProgressExe} "$@"
-  '';
-
-  tc-progress = mkComponentApp "tc-progress" "tooling/aihc-tc-tooling-common" ''
-    ${tcProgressExe} "$@"
-  '';
-
-  tc-progress-strict = mkComponentApp "tc-progress-strict" "tooling/aihc-tc-tooling-common" ''
-    ${tcProgressExe} --strict "$@"
   '';
 
   # The web kit: aihc-play compiled by aihc to wasm32-wasip3 and transpiled

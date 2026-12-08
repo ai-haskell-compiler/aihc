@@ -55,24 +55,6 @@ library
   ghc-options: -Wall
   default-language: GHC2021
 
-executable tc-progress
-  main-is: Main.hs
-  hs-source-dirs: app/tc-progress
-  build-depends:
-    aihc-tc-tooling-common,
-    base >=4.16 && <5,
-    containers,
-    stm,
-    tasty,
-
-  ghc-options:
-    -Wall
-    -threaded
-    -rtsopts
-    "-with-rtsopts=-N -M10G"
-
-  default-language: GHC2021
-
 test-suite spec
   type: exitcode-stdio-1.0
   hs-source-dirs: spec
