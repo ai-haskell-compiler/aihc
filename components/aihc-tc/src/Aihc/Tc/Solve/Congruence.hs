@@ -650,7 +650,7 @@ stuckGivenConstraints visited (predicate, evidence) = case predicate of
             | otherwise -> pure []
           Just info -> do
             kinds <- getKinds
-            plain <- onlyPlainSuperClasses kinds [tyCon] info
+            plain <- plainSuperClasses kinds tyCon info
             if plain then pure [] else stuckSuperClasses kinds tyCon arguments info
   _ -> pure []
   where
@@ -713,7 +713,7 @@ givenEqualities visited (predicate, evidence) = case predicate of
           Nothing -> pure []
           Just info -> do
             kinds <- getKinds
-            plain <- onlyPlainSuperClasses kinds [tyCon] info
+            plain <- plainSuperClasses kinds tyCon info
             if plain then pure [] else superClassEqualities kinds tyCon arguments info
   _ -> pure []
   where
@@ -739,6 +739,21 @@ givenEqualities visited (predicate, evidence) = case predicate of
 -- the form of such a superclass. The substitution does not change the form
 -- of a class with a known type constructor, a quantified constraint, or an
 -- implicit parameter.
+--
+-- The table of the current declaration keeps the answer for each class.
+plainSuperClasses :: TcKinds -> TyCon -> ClassInfo -> TcM Bool
+plainSuperClasses kinds tyCon info = do
+  cached <- lookupPlainSuperClasses tyCon
+  case cached of
+    Just plain -> pure plain
+    Nothing -> do
+      plain <- onlyPlainSuperClasses kinds [tyCon] info
+      recordPlainSuperClasses tyCon plain
+      pure plain
+
+-- | 'plainSuperClasses' without the table. The list has the classes that
+-- the search already visited, because a superclass can refer back to its
+-- class.
 onlyPlainSuperClasses :: TcKinds -> [TyCon] -> ClassInfo -> TcM Bool
 onlyPlainSuperClasses kinds visited info = allM plainSuperClass (ciSuperClassTypes info)
   where

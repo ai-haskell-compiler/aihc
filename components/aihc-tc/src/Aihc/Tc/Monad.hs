@@ -130,6 +130,8 @@ module Aihc.Tc.Monad
     lookupGivenReductions,
     lookupHeadReduction,
     recordHeadReduction,
+    lookupPlainSuperClasses,
+    recordPlainSuperClasses,
     isLargeType,
     lookupSettledType,
     recordSettledType,
@@ -616,6 +618,9 @@ data TcState = TcState
     -- application keeps them: @TypeError \@Constraint msg@ and
     -- @TypeError \@Type msg@ are two types. See 'lookupHeadReduction'.
     tcsHeadReductions :: !(Map (Exact TcType) TcType),
+    -- | The classes of the current declaration whose superclasses are all
+    -- plain, at each depth. See 'lookupPlainSuperClasses'.
+    tcsPlainSuperClasses :: !(Map TyCon Bool),
     -- | Large types with no meta variable that a zonk gives back as they
     -- are. A zonk cannot change such a type later: no meta variable in it
     -- can get a solution. The value is the first object of the type that
@@ -752,6 +757,7 @@ initTcState =
       tcsRecursiveGroup = Nothing,
       tcsGivenReductions = Map.empty,
       tcsHeadReductions = Map.empty,
+      tcsPlainSuperClasses = Map.empty,
       tcsSettledTypes = Map.empty,
       tcsKindArgumentsRecords = Map.empty,
       tcsFailedDicts = Set.empty,
@@ -882,7 +888,7 @@ reductionOverflowed predicate = lift $ gets ((predicate `elem`) . tcsReductionOv
 -- improvements, and forget a reduction overflow, the solved
 -- dictionaries, and the given reductions of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = Map.empty, tcsHeadReductions = Map.empty})
+resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -903,6 +909,20 @@ lookupHeadReduction ty = lift $ gets (Map.lookup (Exact ty) . tcsHeadReductions)
 recordHeadReduction :: TcType -> TcType -> TcM ()
 recordHeadReduction ty reduced =
   lift $ modify' (\s -> s {tcsHeadReductions = Map.insert (Exact ty) reduced (tcsHeadReductions s)})
+
+-- | Whether the superclasses of the class are all plain, when an earlier
+-- solve in the current declaration found it. The congruence solver asks
+-- this for each class given, each time it collects the given equalities.
+-- The answer depends only on the class. The table is for one declaration
+-- only, because a class of the module group can come into scope during
+-- the check of the group.
+lookupPlainSuperClasses :: TyCon -> TcM (Maybe Bool)
+lookupPlainSuperClasses tyCon = lift $ gets (Map.lookup tyCon . tcsPlainSuperClasses)
+
+-- | Record a result for 'lookupPlainSuperClasses'.
+recordPlainSuperClasses :: TyCon -> Bool -> TcM ()
+recordPlainSuperClasses tyCon plain =
+  lift $ modify' (\s -> s {tcsPlainSuperClasses = Map.insert tyCon plain (tcsPlainSuperClasses s)})
 
 -- | Whether a type has at least 'largeTypeSize' nodes. Only such a type
 -- goes into the tables of settled types. A walk of a smaller type costs
