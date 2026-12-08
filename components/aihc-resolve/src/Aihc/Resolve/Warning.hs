@@ -39,6 +39,9 @@ import Data.Char (isAlpha)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing, mapMaybe)
+import Data.Monoid (Sum)
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -73,7 +76,7 @@ moduleWarnings input =
     )
   where
     modu = warningInputModule input
-    total = Map.unionWith (+) (occurrences (R.moduleDecls modu)) (occurrences (R.moduleHead modu))
+    total = MonoidMap.unionWith (+) (occurrences (R.moduleDecls modu)) (occurrences (R.moduleHead modu))
     exported =
       Set.fromList
         [ entity
@@ -81,7 +84,7 @@ moduleWarnings input =
           let scope = resolvedExportScope resolvedExport,
           entity <- Map.elems (exportedTerms scope) <> Map.elems (exportedTypes scope)
         ]
-    used = Map.keysSet total `Set.union` exported
+    used = MonoidMap.nonNullKeys total `Set.union` exported
     topLevelDecls = filter isTopLevelGroupDecl (R.moduleDecls modu)
     topLevelWarnings
       -- A module head without an export list exports each top-level
@@ -100,9 +103,9 @@ spanKey (SourceSpan name startLine startCol _ _ _ _) = (T.pack (show name), star
 
 -- | The number of uses of each entity in a piece of syntax. The binder of
 -- a declaration is one of them.
-occurrences :: (Walkable a) => a -> Map.Map Entity Int
+occurrences :: (Walkable a) => a -> MonoidMap Entity (Sum Int)
 occurrences =
-  Map.fromListWith (+) . map (\entity -> (entity, 1)) . collectResolutions target
+  MonoidMap.fromListWith (+) . map (\entity -> (entity, 1)) . collectResolutions target
   where
     target result =
       case result of
@@ -204,7 +207,7 @@ isBangPattern pat =
 -- it is a root. A binder is also used when a declaration of a used binder
 -- uses it. Thus two bindings that only use each other are both unused, as
 -- in GHC.
-unusedBindingWarnings :: Text -> Map.Map Entity Int -> Set.Set Entity -> [R.Decl] -> [ResolveWarning]
+unusedBindingWarnings :: Text -> MonoidMap Entity (Sum Int) -> Set.Set Entity -> [R.Decl] -> [ResolveWarning]
 unusedBindingWarnings flag total roots decls =
   [ ResolveWarning flag sourceSpan ("Defined but not used: `" <> name <> "`")
   | Binder entity name sourceSpan <- binders,
@@ -215,18 +218,18 @@ unusedBindingWarnings flag total roots decls =
   where
     infos = Map.fromList (zip [0 :: Int ..] [(declBinders decl, occurrences decl) | decl <- decls])
     binders = concatMap fst (Map.elems infos)
-    groupUses = Map.unionsWith (+) (map snd (Map.elems infos))
+    groupUses = mconcat (map snd (Map.elems infos))
     owners = Map.fromList [(entity, index) | (index, (declared, _)) <- Map.toList infos, Binder entity _ _ <- declared]
     external entity =
       Set.member entity roots
-        || Map.findWithDefault 0 entity total > Map.findWithDefault 0 entity groupUses
+        || MonoidMap.get entity total > MonoidMap.get entity groupUses
     live = grow Set.empty [entity | Binder entity _ _ <- binders, external entity]
     grow seen [] = seen
     grow seen (entity : rest)
       | Set.member entity seen = grow seen rest
       | otherwise =
           case Map.lookup entity owners >>= (`Map.lookup` infos) of
-            Just (_, uses) -> grow (Set.insert entity seen) ([used | used <- Map.keys uses, Map.member used owners] <> rest)
+            Just (_, uses) -> grow (Set.insert entity seen) ([used | used <- fst <$> MonoidMap.toList uses, Map.member used owners] <> rest)
             Nothing -> grow seen rest
 
 -- | A @-Wunused-pattern-binds@ warning for a pattern binding that binds no
