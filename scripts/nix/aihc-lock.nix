@@ -120,15 +120,16 @@
       # aihc compiles C with clang and archives with the LLVM tools. Some
       # Hackage packages have Happy or Alex sources, as the grammar of
       # pretty-show, or hsc2hs sources.
-      nativeBuildInputs = [
-        aihc
-        pkgs.coreutils
-        pkgs.llvmPackages.bintools
-        pkgs.llvmPackages.clang
-        pkgs.haskellPackages.happy
-        pkgs.haskellPackages.alex
-      ]
-      ++ extraInputs;
+      nativeBuildInputs =
+        [
+          aihc
+          pkgs.coreutils
+          pkgs.llvmPackages.bintools
+          pkgs.llvmPackages.clang
+          pkgs.haskellPackages.happy
+          pkgs.haskellPackages.alex
+        ]
+        ++ extraInputs;
       buildInputs = systemLibraries;
     } ''
       export LANG=C.UTF-8
