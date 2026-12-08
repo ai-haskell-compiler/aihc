@@ -588,12 +588,13 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
   let valueCount = encValues encoded
   (starts, ends, live) <- functionSpans encoded
   (crossed, coldCrossings) <- callCrossings encoded live
-  earns <- earnedRegisters encoded preservedCost
+  -- The counts are read here before the parameters below change them.
+  counted <- accessCounts encoded
+  earns <- earnedRegisters encoded preservedCost counted
   hints <- buildRows valueCount (forHints encoded)
   -- A parameter without an argument register arrives in a stack slot. In
   -- that slot it costs no load at the entry, and a tail call that passes it
   -- on in the same slot costs no store, so it is the cheaper value to spill.
-  counted <- accessCounts encoded
   forUpTo (lengthOf (encParameters encoded)) $ \at -> do
     let parameter = encParameters encoded ! at
     when (rowTo hints parameter == rowFrom hints parameter) $
@@ -703,7 +704,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
             pure (2 * (own + placed + partnerHints) >= 3 * (if pairedSaves then 1 else 2) * crossings)
       countPlaced value register = go (rowFrom partners value) 0
         where
-          go at total
+          go !at !total
             | at >= rowTo partners value = pure total
             | otherwise = readInt assigned (rowAt partners at) >>= \other -> go (at + 1) (if other == register then total + 1 else total)
       firstFree value register
@@ -934,7 +935,7 @@ coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends o
 countRow :: Rows -> Int -> Int -> Int
 countRow rows index number = go (rowFrom rows index) 0
   where
-    go at total
+    go !at !total
       | at >= rowTo rows index = total
       | otherwise = go (at + 1) (if rowAt rows at == number then total + 1 else total)
 
@@ -943,7 +944,7 @@ countRow rows index number = go (rowFrom rows index) 0
 sumRow :: Rows -> Int -> (Int -> Int) -> Int
 sumRow rows index count = go (rowFrom rows index) 0
   where
-    go at total
+    go !at !total
       | at >= rowTo rows index = total
       | otherwise = go (at + 1) (total + count (rowAt rows at))
 
@@ -1001,11 +1002,11 @@ orElse first second = first >>= \register -> if register >= 0 then pure register
 -- Several values that share a register pay the save and the restores once
 -- between them, so a value that clears the bar alone is never a loss and a
 -- register that several values share is a gain beyond what the bar counts.
-earnedRegisters :: Encoded -> Bool -> ST s (STUArray s Int Int)
-earnedRegisters encoded preservedCost = do
+-- The counts come from 'accessCounts'.
+earnedRegisters :: Encoded -> Bool -> STUArray s Int Int -> ST s (STUArray s Int Int)
+earnedRegisters encoded preservedCost counts = do
   earns <- newFlags (encValues encoded) True
-  when preservedCost $ do
-    counts <- accessCounts encoded
+  when preservedCost $
     forUpTo (encValues encoded) $ \value -> do
       count <- readInt counts value
       writeFlag earns value (count > 1 + encExits encoded)
