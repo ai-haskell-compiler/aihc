@@ -32,9 +32,13 @@ module Aihc.Grin.Bundle (bundleFetchedArguments) where
 
 import Aihc.Grin.Analysis (maximumProgramVarUnique)
 import Aihc.Grin.Syntax
+import Aihc.Util.Occurrences qualified as Occurrences
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Monoid (Sum)
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -88,12 +92,14 @@ bundleFetchedArguments program
     functions = grinFunctions program
     parameterCounts = Map.fromList [(grinFunctionName f, length (grinFunctionParameters f)) | f <- functions]
     -- The number of times that the nodes of the program name each function.
+    named :: MonoidMap FunctionName (Sum Int)
     named =
-      Map.fromListWith (+) [(name, 1 :: Int) | f <- functions, name <- nodeNames (grinFunctionBody f)]
+      Occurrences.count [name | f <- functions, name <- nodeNames (grinFunctionBody f)]
     -- The stores of thunk nodes that name each function with one field for
     -- each parameter.
+    thunkStores :: MonoidMap FunctionName (Sum Int)
     thunkStores =
-      Map.fromListWith (+) [(name, 1 :: Int) | f <- functions, name <- thunkStoreNames parameterCounts (grinFunctionBody f)]
+      Occurrences.count [name | f <- functions, name <- thunkStoreNames parameterCounts (grinFunctionBody f)]
     -- A function that another unit calls, or that a global node names,
     -- keeps its parameters. So does a function that a node names, unless
     -- each such node is a thunk node that a site can change.
@@ -101,14 +107,14 @@ bundleFetchedArguments program
       Set.fromList (grinExportedFunctions program)
         <> Set.fromList (concatMap (grinNodeFunctionNames . grinGlobalNode) (grinGlobals program))
     thunkFunctions =
-      Set.fromList [name | (name, count) <- Map.toList named, Map.lookup name thunkStores == Just count]
+      Set.fromList [name | (name, count) <- MonoidMap.toList named, MonoidMap.get name thunkStores == count]
     candidates =
       Set.fromList
         [ name
         | f <- functions,
           let name = grinFunctionName f,
           length (grinFunctionParameters f) >= 2,
-          Map.notMember name named || Set.member name thunkFunctions
+          MonoidMap.nullKey name named || Set.member name thunkFunctions
         ]
         `Set.difference` excluded
     sites = Map.fromListWith (flip (<>)) [(callee, [site]) | f <- functions, (callee, site) <- functionSites candidates thunkFunctions f]
