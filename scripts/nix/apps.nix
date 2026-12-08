@@ -4,17 +4,16 @@
   mkAihcCompiler,
 }: pkgs: let
   hsPkgs = mkHsPkgs pkgs;
-  # The released aihc builds the aihc and aihc-dev of this repository. GHC
-  # builds them only on a system without a release.
+  # The released aihc builds the aihc and aihc-dev of this repository.
+  # GHC does not build them. On a system without a release, each app that
+  # uses them stops with an error.
   aihcCompiler = mkAihcCompiler pkgs;
-  aihcPackage =
+  aihcBuild = name:
     if aihcCompiler != null
-    then aihcCompiler.aihc
-    else hsPkgs.aihc;
-  aihcDevPackage =
-    if aihcCompiler != null
-    then aihcCompiler.aihc-dev
-    else hsPkgs.aihc-dev;
+    then aihcCompiler.${name}
+    else throw "${name}: aihc has no release for ${pkgs.stdenv.hostPlatform.system}. See scripts/nix/aihc-release.nix for the supported systems.";
+  aihcPackage = aihcBuild "aihc";
+  aihcDevPackage = aihcBuild "aihc-dev";
   playTools = import ./play-tools.nix {inherit pkgs;};
   wasmSysroot = mkWasiSysroot pkgs;
   smokeBrowsers = pkgs.playwright-driver.browsers.override {
