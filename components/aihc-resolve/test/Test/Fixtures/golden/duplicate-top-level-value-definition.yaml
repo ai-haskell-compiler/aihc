@@ -1,0 +1,27 @@
+---
+extensions: []
+modules:
+- |
+  module Main (main) where
+  data Unit = Unit
+  main = Unit
+  x = Unit
+  main = Unit
+annotated:
+- |
+  module Main (main) where
+  data Unit = Unit
+       │      └─ v Main
+       └─ t Main
+  main = Unit
+  │      └─ v Main
+  └─ v Main
+  x = Unit
+  │   └─ v Main
+  └─ v Main
+  main = Unit
+  ││      └─ v Main
+  └─ v Main
+  └─ v Error duplicate definition of a value
+status: pass
+reason: Two non-adjacent definitions of one top-level value are a duplicate definition, as in GHC.
