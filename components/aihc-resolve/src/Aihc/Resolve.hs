@@ -15,6 +15,7 @@ module Aihc.Resolve
     resolvePreparedUnit,
     ResolvedUnit,
     resolvedModules,
+    resolvedBoots,
     selectResolvedModules,
     resolvedModuleKey,
     ResolvedModule (..),
@@ -115,6 +116,9 @@ import Data.Text qualified as T
 -- above this one.
 data PreparedUnit = PreparedUnit
   { preparedModules :: [ModuleUnit],
+    -- | The boot files that the unit sees: of the modules that the unit
+    -- imports with a SOURCE pragma, and of its own modules.
+    preparedBoots :: [ModuleUnit],
     -- | The exports of the modules of the unit only. The units that import
     -- this unit see these exports.
     preparedOwnExports :: ModuleExports,
@@ -136,7 +140,7 @@ prepareUnit dependencyExports = prepareUnitWithBoots dependencyExports []
 -- module. The real module can be in this unit or in a dependency.
 prepareUnitWithBoots :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareUnitWithBoots dependencyExports boots modules =
-  preparedWith id dependencyExports modules (collectUnitExports dependencyExports modules boots)
+  preparedWith id dependencyExports boots modules (collectUnitExports dependencyExports modules boots)
 
 -- | Prepare a unit whose package also gives other names to some of its
 -- modules. The function adds these aliases to a map of exports. The
@@ -145,16 +149,17 @@ prepareUnitWithBoots dependencyExports boots modules =
 -- include the aliases. The boot files are as in 'prepareUnitWithBoots'.
 prepareUnitWithAliases :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareUnitWithAliases aliases dependencyExports boots modules =
-  preparedWith aliases dependencyExports modules (close (mempty, Map.empty))
+  preparedWith aliases dependencyExports boots modules (close (mempty, Map.empty))
   where
     close previous@(previousOwn, _) =
       let next = collectUnitExports (aliases (previousOwn <> dependencyExports)) modules boots
        in if next == previous then next else close next
 
-preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> (ModuleExports, Map.Map ModuleKey Scope) -> PreparedUnit
-preparedWith aliases dependencyExports modules (ownExports, bootScopes) =
+preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> (ModuleExports, Map.Map ModuleKey Scope) -> PreparedUnit
+preparedWith aliases dependencyExports boots modules (ownExports, bootScopes) =
   PreparedUnit
     { preparedModules = modules,
+      preparedBoots = boots,
       preparedOwnExports = ownExports,
       preparedVisibleExports = bootScopesOnly bootScopes <> aliases (ownExports <> dependencyExports)
     }
@@ -189,7 +194,7 @@ mapPreparedModules change prepared = prepared {preparedModules = map change (pre
 -- an "unbound" error that hides the cause.
 resolvePreparedUnit :: Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
 resolvePreparedUnit builtinScope prepared =
-  resolveUnit builtinScope (preparedVisibleExports prepared) (preparedModules prepared)
+  resolveUnit builtinScope (preparedVisibleExports prepared) (preparedBoots prepared) (preparedModules prepared)
 
 -- | The key of a resolved module: its package and its name.
 resolvedModuleKey :: ResolvedModule -> ModuleKey
@@ -201,16 +206,20 @@ resolvedModuleKey modu =
 -- also resolved, thus a type check can take one component of a unit.
 selectResolvedModules :: [ModuleKey] -> ResolvedUnit -> ResolvedUnit
 selectResolvedModules keys unit =
-  ResolvedUnit (mapMaybe (`Map.lookup` byKey) keys)
+  ResolvedUnit (mapMaybe (`Map.lookup` byKey) keys) (resolvedBoots unit)
   where
     byKey = Map.fromList [(resolvedModuleKey modu, modu) | modu <- resolvedModules unit]
 
--- | The resolution of 'resolvePreparedUnit', with the exports given
--- separately.
-resolveUnit :: Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
-resolveUnit (Builtins builtinScope) exports packageModules
+-- | The resolution of 'resolvePreparedUnit', with the exports and the boot
+-- files given separately.
+--
+-- The boot files resolve as modules with the names of their real modules.
+-- Thus their declarations name the entities of the real modules. A module
+-- of the unit with a boot file must export each name of the boot file.
+resolveUnit :: Builtins -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
+resolveUnit (Builtins builtinScope) exports bootUnits packageModules
   | not (null spliceErrors) = Left (ResolveFailure spliceErrors spliceModules)
-  | null errors = Right (ResolvedUnit modules)
+  | null errors = Right (ResolvedUnit modules boots)
   | otherwise = Left (ResolveFailure errors modules)
   where
     spliceChecks = map (topLevelSpliceErrors . moduleUnitAst) packageModules
@@ -222,13 +231,66 @@ resolveUnit (Builtins builtinScope) exports packageModules
         spliceChecks
     step currentNextLocal unit =
       resolveModule builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) currentNextLocal (moduleUnitAst unit)
-    (_, resolved) = mapAccumL step 0 packageModules
-    errors = concatMap (\(moduleErrors, _, _) -> moduleErrors) resolved
-    modules =
-      zipWith
-        (\unit (_, visibleTerms, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms)
-        packageModules
-        resolved
+    (nextLocal, resolved) = mapAccumL step 0 packageModules
+    (_, resolvedBootUnits) = mapAccumL step nextLocal (map withoutBootBodies bootUnits)
+    errors =
+      concatMap (\(moduleErrors, _, _) -> moduleErrors) resolved
+        <> concatMap (\(moduleErrors, _, _) -> moduleErrors) resolvedBootUnits
+        <> concatMap ownBootErrors packageModules
+    -- A module of the unit must export each name of its boot file.
+    ownBootErrors ModuleUnit {moduleUnitPackage = package, moduleUnitAst = modu} =
+      let key = ModuleKey package (moduleKey modu)
+       in case (lookupBootScope key exports, lookupExportScope key exports) of
+            (Just bootScope, Just moduleScope') -> bootExportErrors modu moduleScope' bootScope
+            _ -> []
+    toResolved unit (_, visibleTerms, modu) = ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms
+    modules = zipWith withBootErrors packageModules (zipWith toResolved packageModules resolved)
+    withBootErrors unit resolvedModule =
+      case (ownBootErrors unit, R.moduleHead (resolvedModuleSyntax resolvedModule)) of
+        ([], _) -> resolvedModule
+        (_, Nothing) -> resolvedModule
+        (moduleErrors, Just head') ->
+          let syntax = resolvedModuleSyntax resolvedModule
+           in resolvedModule {resolvedModuleSyntax = syntax {R.moduleHead = Just head' {R.moduleHeadErrors = moduleErrors}}}
+    boots = zipWith toResolved bootUnits resolvedBootUnits
+
+-- | A boot file without the bodies of its class defaults. A boot file only
+-- declares that a default exists, and GHC does not use the body. The body
+-- can use names that only the real module sees, for example a CPP macro of
+-- an include of the real module. Each default becomes @m = m@, thus the
+-- class still has a default for @m@.
+withoutBootBodies :: ModuleUnit -> ModuleUnit
+withoutBootBodies unit =
+  unit {moduleUnitAst = modu {moduleDecls = map declaration (moduleDecls modu)}}
+  where
+    modu = moduleUnitAst unit
+    declaration decl =
+      case decl of
+        DeclSourceSpan span' inner -> DeclSourceSpan span' (declaration inner)
+        DeclClass classDecl -> DeclClass classDecl {classDeclItems = map item (classDeclItems classDecl)}
+        _ -> decl
+    item classItem =
+      case classItem of
+        ClassItemSourceSpan span' inner -> ClassItemSourceSpan span' (item inner)
+        ClassItemDefault (FunctionBind name (match : _)) ->
+          ClassItemDefault
+            ( FunctionBind
+                name
+                [ match
+                    { matchHeadForm = MatchHeadPrefix,
+                      matchPats = [],
+                      matchRhs = UnguardedRhs (matchSourceSpan match) (EVar (qualifyName Nothing name)) Nothing
+                    }
+                ]
+            )
+        ClassItemDefault (PatternBind multiplicity pat rhs)
+          | PVar name <- peelPatternSourceSpan pat ->
+              ClassItemDefault (PatternBind multiplicity pat (UnguardedRhs (rhsSourceSpan rhs) (EVar (qualifyName Nothing name)) Nothing))
+        _ -> classItem
+    rhsSourceSpan rhs =
+      case rhs of
+        UnguardedRhs span' _ _ -> span'
+        GuardedRhss span' _ _ -> span'
 
 -- | The top-level entity of a name in the scope of a module: a declaration
 -- of the module or a name that the module imports. A Template Haskell name
@@ -313,7 +375,9 @@ ownPackageImport :: ModuleExports -> ModuleUnit -> ImportDecl -> Bool
 ownPackageImport exports unit importDecl =
   any
     ((== moduleUnitPackage unit) . moduleKeyPackage . fst)
-    (matchingModuleEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports)
+    ( matchingModuleEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports
+        <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
+    )
 
 resolveModule :: Scope -> Package -> ModuleExports -> [Extension] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module))
 resolveModule builtinScope package exports extensions nextLocal modu =
@@ -456,12 +520,7 @@ resolveModuleImports package exports imports =
 
     resolveModuleImport importDecl =
       case importMatches package exports importDecl of
-        [ImportMatch {importMatchModuleScope = moduleScope', importMatchScope = Just originScope}] ->
-          case bootExportErrors importDecl moduleScope' originScope of
-            [] -> annotateMissingImportItems originScope importDecl
-            errors@(firstError : _) ->
-              let (annotated, itemErrors) = annotateMissingImportItems originScope importDecl
-               in (annotated {R.importDeclError = Just firstError}, errors <> itemErrors)
+        [ImportMatch {importMatchScope = Just originScope}] -> annotateMissingImportItems originScope importDecl
         [ImportMatch {importMatchScope = Nothing}] -> missingModule "has no boot file for a SOURCE import" importDecl
         [] -> missingModule "not found" importDecl
         _ -> missingModule "ambiguous" importDecl
@@ -471,21 +530,22 @@ resolveModuleImports package exports imports =
        in ((fromParserImportDecl importDecl) {R.importDeclError = Just resolveError}, [resolveError])
 
 -- | The names that a boot file exports and that its real module does not
--- export with the same entity, as errors at a SOURCE import. A boot file
--- only repeats what its real module has. The first scope is the scope of
--- the real module and the second scope is the boot scope.
-bootExportErrors :: ImportDecl -> Scope -> Scope -> [ResolveError]
-bootExportErrors importDecl moduleScope' bootScope
-  | not (isSourceImport importDecl) = []
-  | otherwise =
-      missing ResolutionNamespaceTerm scopeTerms <> missing ResolutionNamespaceType scopeTypes
+-- export with the same entity. A boot file only repeats what its real
+-- module has. The unit of the real module makes this check, because the
+-- units of the importers can come before it. The first scope is the scope
+-- of the real module and the second scope is the boot scope. The errors
+-- are at the name of the real module.
+bootExportErrors :: Module -> Scope -> Scope -> [ResolveError]
+bootExportErrors modu moduleScope' bootScope =
+  missing ResolutionNamespaceTerm scopeTerms <> missing ResolutionNamespaceType scopeTypes
   where
+    span' = spanStartNameSpan (knownSourceSpan (moduleSourceSpan modu)) (moduleKey modu)
     missing namespace select =
       [ resolveErrorAt
-          (importModuleNameSpan importDecl)
+          span'
           (IdentifierNamed name)
           namespace
-          (T.unpack name <> " is exported by the boot file of " <> T.unpack (importDeclModule importDecl) <> ", but not by the module")
+          (T.unpack name <> " is exported by the boot file of " <> T.unpack (moduleKey modu) <> ", but not by the module")
       | (name, entity) <- Map.toAscList (select bootScope),
         Map.lookup name (select moduleScope') /= Just entity
       ]

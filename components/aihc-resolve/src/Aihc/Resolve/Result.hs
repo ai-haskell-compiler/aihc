@@ -3,6 +3,7 @@ module Aihc.Resolve.Result
   ( ResolvedModule (..),
     ResolvedUnit (..),
     resolvedModules,
+    resolvedBoots,
     ResolveFailure (..),
   )
 where
@@ -28,12 +29,21 @@ data ResolvedModule = ResolvedModule
 -- Only the resolver makes a 'ResolvedUnit'. The public API does not export
 -- its constructor. Thus, a type check that takes a 'ResolvedUnit' gets only
 -- modules that resolved.
-newtype ResolvedUnit = ResolvedUnit [ResolvedModule]
+--
+-- The second list holds the resolved @.hs-boot@ files that the unit sees.
+-- Each boot file has the name of its real module. A boot file of a module
+-- of the unit lets the type checker compare the module with the boot
+-- file. A different boot file gives the facts of a SOURCE import.
+data ResolvedUnit = ResolvedUnit [ResolvedModule] [ResolvedModule]
   deriving (Show)
 
 -- | The modules of a resolved unit, in dependency order.
 resolvedModules :: ResolvedUnit -> [ResolvedModule]
-resolvedModules (ResolvedUnit modules) = modules
+resolvedModules (ResolvedUnit modules _) = modules
+
+-- | The resolved boot files of a unit.
+resolvedBoots :: ResolvedUnit -> [ResolvedModule]
+resolvedBoots (ResolvedUnit _ boots) = boots
 
 -- | A compilation unit that did not resolve. The modules carry the
 -- resolutions that succeeded and each 'ResolveError'. Tools render them.
