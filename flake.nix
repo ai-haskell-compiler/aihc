@@ -28,7 +28,6 @@
       inherit mkWasiSysroot mkAihcCompiler;
     };
     mkChecks = import ./scripts/nix/checks.nix {
-      inherit (core) projectHsPackages;
       inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease;
       inherit (haskell) mkHsPkgsForChecks;
       inherit (docs) mkManual;

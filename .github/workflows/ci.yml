@@ -150,7 +150,7 @@ jobs:
     needs: aihc-build
     runs-on: ubuntu-24.04
     # The tests run the compiler that aihc builds at -O0. That compiler is
-    # 10 to 20 times slower than the compiler that GHC builds.
+    # 10 to 20 times slower than the compiler that aihc builds at -O1.
     timeout-minutes: 120
     strategy:
       fail-fast: false

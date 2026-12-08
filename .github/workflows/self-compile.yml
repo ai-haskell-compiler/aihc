@@ -1,7 +1,7 @@
 name: Self-Compile
 
-# Make sure that aihc can compile itself to a fixed point. GHC compiles stage
-# 0, stage 0 compiles stage 1, and stage 1 compiles stage 2. Each stage after
+# Make sure that aihc can compile itself to a fixed point. The released aihc
+# compiles stage 0, stage 0 compiles stage 1, and stage 1 compiles stage 2. Each stage after
 # stage 0 uses the native backend at -O2, and the default flags of aihc. The
 # workflow fails when stage 1 and stage 2 are not byte-for-byte identical.
 #
@@ -54,7 +54,7 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
-      # Without AIHC, the app uses the GHC-built aihc, which is stage 0.
+      # Without AIHC, the app uses stage 0, which the released aihc builds.
       - name: Compile stage 1
         run: |
           nix run .#self-compile-stage -- \
