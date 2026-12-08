@@ -249,7 +249,7 @@ collectLibraryFilesIn :: BuildContext -> Package -> FilePath -> IO [FileInfo]
 collectLibraryFilesIn context package packageRoot = do
   let evalCond = conditionEvaluatorIn context package
       libraryTrees = installedLibraryTrees evalCond (contextSubLibraries context) package
-  libraryFiles <- fmap concat (mapM (uncurry (libraryFilesFor package evalCond packageRoot)) libraryTrees)
+  libraryFiles <- fmap concat (mapM (uncurry (libraryFilesFor (contextPlatform context) package evalCond packageRoot)) libraryTrees)
   pure (map (withPlatformCppOptions context package) (dedupeFiles libraryFiles))
 
 -- | Collect C compile inputs from buildable library components for the host.
@@ -515,7 +515,7 @@ collectExecutableFiles package packageRoot = do
   executableFiles <-
     fmap
       concat
-      (sequence [executableFilesFor package evalCond packageRoot "-exe-" name tree | Component (Executable name) tree <- packageComponents package])
+      (sequence [executableFilesFor (buildOS, buildArch) package evalCond packageRoot "-exe-" name tree | Component (Executable name) tree <- packageComponents package])
   pure (dedupeFiles executableFiles)
 
 -- | One buildable executable of a package, as the active conditions of one
@@ -570,7 +570,7 @@ programInfo :: BuildContext -> Package -> FilePath -> String -> Text -> Conditio
 programInfo context package packageRoot suffix exeName tree = do
   let evalCond = conditionEvaluatorIn context package
       build = collectMergedBuildInfo evalCond tree
-  files <- executableFilesFor package evalCond packageRoot suffix exeName tree
+  files <- executableFilesFor (contextPlatform context) package evalCond packageRoot suffix exeName tree
   mainFiles <- executableMainFiles packageRoot build
   cInfo <- either (ioError . userError) pure (cCompileInfoFromBuild (cabalVersion package) packageRoot build)
   pure
@@ -628,21 +628,21 @@ dedupeFiles = go Set.empty
       | Set.member (fileInfoPath f) seen = go seen fs
       | otherwise = f : go (Set.insert (fileInfoPath f) seen) fs
 
-libraryFilesFor :: Package -> (Condition -> Bool) -> FilePath -> Maybe Text -> Conditional BuildInfo -> IO [FileInfo]
-libraryFilesFor package evalCond packageRoot libName tree = do
+libraryFilesFor :: (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> Maybe Text -> Conditional BuildInfo -> IO [FileInfo]
+libraryFilesFor platform package evalCond packageRoot libName tree = do
   let build = collectMergedBuildInfo evalCond tree
       moduleNames = nub (exposedModules build <> otherModules build <> autogenModules build)
   if not (isBuildable build)
     then pure []
     else do
       paths <- moduleFilesForBuildInfo packageRoot build moduleNames
-      generatedPaths <- generatedPathsFiles packageRoot package (maybe "" (("-lib-" <>) . T.unpack) libName) moduleNames
+      generatedPaths <- generatedPathsFiles platform packageRoot package (maybe "" (("-lib-" <>) . T.unpack) libName) moduleNames
       pure $
         [sourceFileInfo packageRoot build path | path <- paths]
           <> [generatedPathsFileInfo packageRoot path | path <- generatedPaths]
 
-executableFilesFor :: Package -> (Condition -> Bool) -> FilePath -> String -> Text -> Conditional BuildInfo -> IO [FileInfo]
-executableFilesFor package evalCond packageRoot suffix exeName tree = do
+executableFilesFor :: (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> String -> Text -> Conditional BuildInfo -> IO [FileInfo]
+executableFilesFor platform package evalCond packageRoot suffix exeName tree = do
   let build = collectMergedBuildInfo evalCond tree
       moduleNames = nub (otherModules build <> autogenModules build)
   if not (isBuildable build)
@@ -650,7 +650,7 @@ executableFilesFor package evalCond packageRoot suffix exeName tree = do
     else do
       moduleFiles <- moduleFilesForBuildInfo packageRoot build moduleNames
       mainFiles <- executableMainFiles packageRoot build
-      generatedPaths <- generatedPathsFiles packageRoot package (suffix <> T.unpack exeName) moduleNames
+      generatedPaths <- generatedPathsFiles platform packageRoot package (suffix <> T.unpack exeName) moduleNames
       pure $
         [sourceFileInfo packageRoot build path | path <- moduleFiles]
           <> mainFiles
@@ -773,9 +773,11 @@ generatedPathsFileInfo packageRoot path =
     }
 
 -- | Write the @Paths_@ module of a component when the component lists it.
--- The suffix names the component in the unit name, as Cabal does.
-generatedPathsFiles :: FilePath -> Package -> String -> [Text] -> IO [FilePath]
-generatedPathsFiles packageRoot package componentSuffix moduleNames
+-- The suffix names the component in the unit name, as Cabal does. The
+-- platform is the target platform. Its names appear in the directories of
+-- the module, so a cross build must not use the platform of the compiler.
+generatedPathsFiles :: (OS, Arch) -> FilePath -> Package -> String -> [Text] -> IO [FilePath]
+generatedPathsFiles platform packageRoot package componentSuffix moduleNames
   | T.pack moduleName `notElem` moduleNames = pure []
   | otherwise = do
       let path = packageRoot </> ".aihc-autogen" </> moduleNameFilePath (T.pack moduleName) <.> "hs"
@@ -786,7 +788,7 @@ generatedPathsFiles packageRoot package componentSuffix moduleNames
       writeGeneratedFile
         path
         ( generatePathsModule
-            (buildOS, buildArch)
+            platform
             compilerMajorMinor
             (unPackageName (packageNameOf package))
             version
@@ -836,6 +838,10 @@ data BuildContext = BuildContext
     contextSubLibraries :: !(Set.Set Text)
   }
   deriving (Eq, Show)
+
+-- | The target platform of a build context.
+contextPlatform :: BuildContext -> (OS, Arch)
+contextPlatform context = (contextOs context, contextArch context)
 
 -- | The host platform with every flag at its default.
 hostBuildContext :: BuildContext

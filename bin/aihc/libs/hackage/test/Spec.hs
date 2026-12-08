@@ -5,7 +5,7 @@ import Aihc.Cpp qualified as Cpp
 import Aihc.Hackage.Cabal qualified as HC
 import Aihc.Hackage.Cpp (builtinCppMacros, cabalMacrosHeader, cppMacrosFromOptions, injectSyntheticCppMacros)
 import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts)
-import Aihc.Hackage.Package (Arch (..), OS (..), buildArch, buildOS, mkFlagName, mkPackageName, parsePackageDescription)
+import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, mkFlagName, mkPackageName, osName, parsePackageDescription)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
 import Control.Exception (bracket)
 import Data.ByteString qualified as BS
@@ -26,6 +26,7 @@ main :: IO ()
 main =
   defaultMain . testGroup "aihc-hackage" $
     [ testCase "generates Cabal Paths module as a normal source file" test_generatesPathsModule,
+      testCase "names the target platform in the directories of a Paths module" test_pathsModuleTargetPlatform,
       testCase "collects exposed modules from active conditional library branches" test_collectsConditionalExposedModules,
       testCase "evaluates impl(ghc) conditions against the emulated compiler" test_evaluatesImplConditions,
       testCase "defines MIN_VERSION macros from resolved dependency versions" test_minVersionMacros,
@@ -83,6 +84,24 @@ test_generatesPathsModule =
     case filter ((== generated) . HC.fileInfoPath) files of
       [info] -> assertEqual "expected generated module to depend on base" [T.pack "base"] (HC.fileInfoDependencies info)
       _ -> assertFailure "expected exactly one FileInfo for generated Paths module"
+
+-- | A cross build must write the directories of the target into the
+-- Paths module, not those of the platform that runs the compiler.
+test_pathsModuleTargetPlatform :: Assertion
+test_pathsModuleTargetPlatform =
+  withTempDir "aihc-hackage-paths-target" $ \root -> do
+    let srcDir = root </> "src"
+        (targetOs, targetArch) =
+          if buildOS == Linux then (OSX, AArch64) else (Linux, X86_64)
+        targetPlatform = archName targetArch <> "-" <> osName targetOs <> "-ghc-"
+        hostPlatform = archName buildArch <> "-" <> osName buildOS <> "-ghc-"
+    createDirectoryIfMissing True srcDir
+    writeFile (srcDir </> "PathsUser.hs") pathsUserSource
+    gpd <- parseTestCabal pathsDemoCabal
+    _ <- HC.collectLibraryFilesFor targetOs targetArch gpd root
+    generatedSource <- readFile (root </> ".aihc-autogen" </> "Paths_paths_demo.hs")
+    assertBool "expected the target platform in the data directory" (("/usr/local/share/" <> targetPlatform) `isInfixOf` generatedSource)
+    assertBool "expected no host platform in the module" (not (hostPlatform `isInfixOf` generatedSource))
 
 test_collectsConditionalExposedModules :: Assertion
 test_collectsConditionalExposedModules =

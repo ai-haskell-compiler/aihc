@@ -267,11 +267,15 @@ jobs:
 
       # The release file is the executable, compressed with gzip. It is not
       # a tar archive. Thus a user can uncompress it with one command.
+      # The GNU gzip of the pinned nixpkgs compresses the file on each
+      # runner. The gzip of macOS gives different bytes for the same
+      # executable. Then the hash of a release depends on the runner.
       - name: Compress the executable
         run: |
           set -euo pipefail
           name="aihc-$VERSION-$TARGET"
-          gzip -9 -n -c "$RUNNER_TEMP/stages/aihc-stage2" >"$RUNNER_TEMP/$name.gz"
+          nix shell --inputs-from . nixpkgs#gzip --command \
+            gzip -9 -n -c "$RUNNER_TEMP/stages/aihc-stage2" >"$RUNNER_TEMP/$name.gz"
           echo "Wrote $name.gz ($(wc -c <"$RUNNER_TEMP/$name.gz" | tr -d ' ') bytes)" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Upload the compressed executable
