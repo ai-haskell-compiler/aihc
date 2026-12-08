@@ -73,12 +73,13 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
-      # The store and the build root are only for one release of aihc, so an
-      # entry is only for one aihc-release.nix. The newest entry of main is
-      # the nearest build. The aihc store keeps each package by the hash of
-      # its inputs, so a change to a lock file builds only the packages that
-      # changed. The Hackage index is not in the cache, because it is large
-      # and a locked plan does not read it.
+      # The newest entry of main for the same aihc-release.nix is the nearest
+      # build. Without one, the newest entry of main for any release is used:
+      # each store entry name has the identity of its compiler, so a new
+      # release only skips the entries of an old release. The aihc store
+      # keeps each package by the hash of its inputs, so a change to a lock
+      # file builds only the packages that changed. The Hackage index is not
+      # in the cache, because it is large and a locked plan does not read it.
       - name: Restore the aihc build
         id: restore
         uses: actions/cache/restore@v6
@@ -90,6 +91,7 @@ jobs:
           key: aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
           restore-keys: |
             aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
+            aihc-tests-${{ runner.os }}-
 
       - name: Build aihc
         run: nix develop .#ci --command scripts/ci-aihc-tests.sh build "$RUNNER_TEMP/aihc-bundle"
