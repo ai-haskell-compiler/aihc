@@ -124,8 +124,25 @@
       input = package.name;
       lockFile = "${planSource}/${package.directory}/aihc.lock";
     };
+  # The aihc-dev executable, built by the released aihc. The manual uses its
+  # pipeline-examples command. `aihc-dev explore` embeds the TextMate
+  # grammars, so the source has them.
+  aihcDev = let
+    package = {
+      name = "aihc-dev";
+      directory = "bin/aihc-dev";
+    };
+  in
+    lockPackages.buildPackage {
+      inherit (package) name;
+      src = testSource (testDirectories package ++ ["editors/grammars/syntaxes"]);
+      input = package.name;
+      lockFile = "${planSource}/${package.directory}/aihc.lock";
+      executables = ["aihc-dev"];
+    };
 in
   pkgs.lib.optionalAttrs supported {
     aihc-test-suites = testSuites;
     aihc-haddock = aihcHaddock;
+    aihc-dev = aihcDev;
   }
