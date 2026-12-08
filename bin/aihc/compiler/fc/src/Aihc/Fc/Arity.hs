@@ -1175,7 +1175,7 @@ joinVerdicts expr0 = snd (tailUses expr0 Map.empty)
           ExLet bind inner ->
             let (rhsUses, table1) = otherUses [bindRhs bind] table
                 (innerUses, table2) = tailUses inner table1
-             in (rhsUses <> innerUses, record bind innerUses table2)
+             in (rhsUses <> innerUses, recordJoin bind innerUses table2)
           ExRec binds inner ->
             let (rhsUses, table1) = otherUses (map bindRhs binds) table
                 (innerUses, table2) = tailUses inner table1
@@ -1197,7 +1197,7 @@ joinVerdicts expr0 = snd (tailUses expr0 Map.empty)
         step (uses, table) expr =
           let (TailUses calls others, table') = tailUses expr table
            in (uses <> TailUses Map.empty (Set.union others (Map.keysSet calls)), table')
-    record bind (TailUses calls others) table
+    recordJoin bind (TailUses calls others) table
       | lambdas > 0 = Map.insertWith (\new old -> if old == new then old else Nothing) binder (Just verdict) table
       | otherwise = table
       where
