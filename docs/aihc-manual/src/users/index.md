@@ -6,6 +6,7 @@ This part of the manual is for people who use the compiler.
 | --- | --- |
 | [Getting started](getting-started.md) | Get the compiler and build a first program. |
 | [Command line](command-line.md) | The `aihc` commands and their options. |
+| [Warnings](warnings.md) | The warnings of local packages and the `-W` options. |
 | [Foreign callbacks](callbacks.md) | Call Haskell functions from C. |
 | [Profiling](profiling.md) | Find the functions that use the most time and memory. |
 | [Ticky counters](ticky-counters.md) | Count how many times each function of a program runs. |

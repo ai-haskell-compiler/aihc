@@ -126,7 +126,7 @@ expected: |-
     = v$fWeightKey ▷ tycon-co t$Dict$Weight (sym (axiom-co $ax$Unique))
 
   pub val 2.v$fHeavyUnique :: t$Dict$Heavy tUnique
-    = c$Dict$Heavy @tUnique v$fWeightUnique (v$fHeavyKey$cheavy ▷ fun-co (sym (axiom-co $ax$Unique)) (refl tInt))
+    = c$Dict$Heavy @tUnique (v$fWeightKey ▷ tycon-co t$Dict$Weight (sym (axiom-co $ax$Unique))) (v$fHeavyKey$cheavy ▷ fun-co (sym (axiom-co $ax$Unique)) (refl tInt))
 
   val 1.v$fHeavyKey$cheavy :: tKey → tInt
     = λ(x : tKey).
