@@ -74,11 +74,18 @@ normalizeCaseAlternatives env binder alternatives
     covered = Set.fromList [constructor | Alt (AltData constructor) _ _ _ <- alternatives]
 
 -- | Inline a lifted let binding that its body uses at most once, outside any
--- lambda or recursive binding. Such a binding is a thunk that is forced at
--- most once, so its right-hand side can move to the use without duplicating
--- work, and without it the desugared @case@ scrutinee is evaluated directly
--- instead of being allocated and then forced. A binding with no use is
--- dropped. Names are unique before tidying, so the move captures nothing.
+-- lambda, recursive binding, or lazy argument. Such a binding is a thunk that
+-- is forced at most once, so its right-hand side can move to the use without
+-- duplicating work, and without it the desugared @case@ scrutinee is
+-- evaluated directly instead of being allocated and then forced. A binding
+-- with no use is dropped. Names are unique before tidying, so the move
+-- captures nothing.
+--
+-- A use inside an argument that is not trivial stays a variable. That
+-- argument becomes a thunk of its own, so the move saves no allocation. It
+-- only puts the free variables of the right-hand side into the thunk of the
+-- argument. In a chain of such bindings, each thunk then contains all of the
+-- later free variables, and the code grows with the square of the length.
 normalizeLet :: TypeEnv -> Bind -> Expr -> Expr
 normalizeLet env bind body
   | isLiftedBinder env binder,
@@ -99,7 +106,7 @@ isLiftedBinder env binder =
 
 -- | How often a name occurs in an expression, and whether any occurrence
 -- sits under a lambda or inside a recursive binding, where the surrounding
--- code may run more than once.
+-- code may run more than once, or inside an argument that is not trivial.
 data Occurrences = Occurrences !Int !Bool
 
 instance Semigroup Occurrences where
@@ -118,7 +125,9 @@ occurrences name = go
           | var == name -> Occurrences 1 False
           | otherwise -> mempty
         ExLit {} -> mempty
-        ExApp function argument -> go function <> go argument
+        ExApp function argument
+          | trivialArgument argument -> go function <> go argument
+          | otherwise -> go function <> repeated (go argument)
         ExTyApp function _ -> go function
         ExLam _ body -> repeated (go body)
         ExTyLam _ body -> go body
@@ -130,6 +139,17 @@ occurrences name = go
         ExCoercion {} -> mempty
         ExForeignCall _ _ arguments -> foldMap go arguments
     repeated (Occurrences count _) = Occurrences count (count > 0)
+
+-- | An argument that needs no thunk of its own.
+trivialArgument :: Expr -> Bool
+trivialArgument expr =
+  case expr of
+    ExVar {} -> True
+    ExLit {} -> True
+    ExCoercion {} -> True
+    ExTyApp function _ -> trivialArgument function
+    ExCast body _ -> trivialArgument body
+    _ -> False
 
 -- | Replace every occurrence of a name by an expression. A call of a
 -- replacement lambda with a variable becomes the body of the lambda, with
