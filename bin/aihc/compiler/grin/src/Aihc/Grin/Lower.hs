@@ -1150,6 +1150,14 @@ lowerApplication env function argument = do
         publicEntryResultRep entry == ResultForwarded
           || publicEntryResultRep entry == (if length arguments == arity then resultRep else liftedResultRep) ->
           lowerImportedApplication env resultRep name entry arguments
+    -- An imported function with too few arguments is already a value. The
+    -- application stores a closure of its public entry, and so it does not
+    -- evaluate the global and apply it.
+    (_, (Fc.ExVar name, arguments@(_ : _)))
+      | Just entry <- importedEntry env name,
+        length arguments < length (publicEntryLayouts entry),
+        publicEntryResultRep entry == liftedResultRep ->
+          lowerImportedPartialApplication env name entry arguments
     -- A foreign call whose result is a function of more arguments, such as
     -- an @IO@ action applied to the state token, takes them in one call.
     (_, (Fc.ExForeignCall call types callArguments, arguments)) ->
@@ -1445,10 +1453,8 @@ importedEntry env name
 -- of the entry. The result, if it is a function, takes the rest.
 lowerImportedApplication :: LowerEnv -> GrinResultRep -> Fc.Name -> PublicEntry -> [Fc.Expr] -> LowerM GrinExpr
 lowerImportedApplication env resultRep name entry arguments = do
-  globalName <- lookupGlobalName env name
-  let extern = GrinExternFunction (publicEntryName entry) (concat (publicEntryLayouts entry)) (publicEntryResultRep entry) globalName
-      (now, later) = splitAt (length (publicEntryLayouts entry)) arguments
-  modify' (\state -> state {lowerExternFunctions = Map.insert (publicEntryName entry) extern (lowerExternFunctions state)})
+  declareImportedEntry env name entry
+  let (now, later) = splitAt (length (publicEntryLayouts entry)) arguments
   lowerArgumentGroups env now $ \groups -> do
     when (map (map grinValueRuntimeRep) groups /= publicEntryLayouts entry) $
       throwLower ("GRIN arguments do not match the public entry of " <> show name)
@@ -1458,6 +1464,24 @@ lowerImportedApplication env resultRep name entry arguments = do
         applied <- freshVar "function_application" liftedGrinRep
         rest <- lowerDynamicApplication env resultRep (GrinVarValue applied) later
         pure (GrinBind [applied] (GrinCall liftedResultRep (publicEntryName entry) (concat groups)) rest)
+
+-- | Declare the public entry of an imported value as an extern function.
+declareImportedEntry :: LowerEnv -> Fc.Name -> PublicEntry -> LowerM ()
+declareImportedEntry env name entry = do
+  globalName <- lookupGlobalName env name
+  let extern = GrinExternFunction (publicEntryName entry) (concat (publicEntryLayouts entry)) (publicEntryResultRep entry) globalName
+  modify' (\state -> state {lowerExternFunctions = Map.insert (publicEntryName entry) extern (lowerExternFunctions state)})
+
+-- | A closure of the public entry of an imported value, with the first
+-- arguments of the entry. An application of the closure gives the rest.
+lowerImportedPartialApplication :: LowerEnv -> Fc.Name -> PublicEntry -> [Fc.Expr] -> LowerM GrinExpr
+lowerImportedPartialApplication env name entry arguments = do
+  declareImportedEntry env name entry
+  let (supplied, remaining) = splitAt (length arguments) (publicEntryLayouts entry)
+  lowerArgumentGroups env arguments $ \groups -> do
+    when (map (map grinValueRuntimeRep) groups /= supplied) $
+      throwLower ("GRIN arguments do not match the public entry of " <> show name)
+    pure (GrinStore (GrinNode (GrinClosure (publicEntryName entry) remaining) (concat groups)))
 
 -- | Apply a function value in weak-head normal form to arguments. Each
 -- argument is one group, and one application takes all the groups, so that
@@ -1810,6 +1834,17 @@ lazyNodeShape env expression =
                       Just (GrinThunk (localFunctionEntry function), map lazy (map Fc.ExVar (localFunctionCaptures function) <> arguments))
                 _ -> Nothing
             )
+      -- A partial application of an imported function is a closure of its
+      -- public entry. Each field must have the layout of its parameter, and
+      -- an operand of a lazy node is one lifted value.
+      | Just entry <- importedEntry env name,
+        publicEntryResultRep entry == liftedResultRep,
+        let layouts = publicEntryLayouts entry,
+        not (null arguments),
+        length arguments < length layouts,
+        all (== [liftedGrinRep]) (take (length arguments) layouts) -> do
+          declareImportedEntry env name entry
+          pure (Just (GrinClosure (publicEntryName entry) (drop (length arguments) layouts), map lazy arguments))
     _ -> pure Nothing
   where
     lazy operand = (False, operand)

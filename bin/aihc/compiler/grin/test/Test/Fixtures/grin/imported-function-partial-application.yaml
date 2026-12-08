@@ -1,0 +1,50 @@
+expected: |-
+  scope 1 = "" Dependency
+
+  pub constructor 1.Box [IntRep]
+
+  pub global 1.pick = (P1.$pick$p_p$p/2)
+
+  pub global 1.unit = (C1.Box (1 :: IntRep))
+
+  pub 1.$pick$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+  scope 1 = "" Dependency
+
+  scope 2 = "" Target
+
+  extern 1.$pick$p_p$p [BoxedRep Lifted, BoxedRep Lifted] -> BoxedRep Lifted for 1.pick
+
+  pub global 2.partialInBody = (P2.$partialInBody/1)
+
+  pub global 2.partialAtTop = (P1.$pick$p_p$p/1 global-ref 1.unit)
+
+  2.$partialInBody (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (P1.$pick$p_p$p/1 (x :: BoxedRep Lifted))
+
+  pub 2.$partialInBody$p_p$p (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) global-ref 2.partialInBody (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted)
+
+  pub 2.$partialAtTop$p$p (argument :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) global-ref 2.partialAtTop (argument :: BoxedRep Lifted)
+extensions:
+- MagicHash
+modules:
+- |
+  module Dependency where
+  import GHC.Prim
+  data Box = Box Int#
+  pick :: Box -> Box -> Box
+  pick first _ = first
+  unit :: Box
+  unit = Box 1#
+- |
+  module Target where
+  import GHC.Prim
+  import Dependency
+  partialInBody :: Box -> Box -> Box
+  partialInBody value = pick value
+  partialAtTop :: Box -> Box
+  partialAtTop = pick unit
+reason: an imported function with too few arguments becomes a closure of its public entry, with no eval and no apply
+status: pass

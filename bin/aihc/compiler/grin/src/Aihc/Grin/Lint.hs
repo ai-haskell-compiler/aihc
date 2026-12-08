@@ -78,17 +78,17 @@ data LintEnv = LintEnv
 
 -- | Validate direct GRIN. No function has a hidden continuation parameter.
 lintProgram :: GrinProgram -> [GrinLintError]
-lintProgram = lintProgramWith Map.empty Map.empty
+lintProgram = lintProgramWith 0 Map.empty Map.empty
 
 -- | Validate CPS-GRIN. The program metadata gives the hidden continuation
 -- parameter of every computation entry.
 lintCpsProgram :: CpsGrinProgram -> [GrinLintError]
-lintCpsProgram cps = lintProgramWith (cpsFunctionContinuations cps) (cpsContinuationFrames cps) (cpsGrinProgram cps)
+lintCpsProgram cps = lintProgramWith 1 (cpsFunctionContinuations cps) (cpsContinuationFrames cps) (cpsGrinProgram cps)
 
 -- | Validate GC-GRIN. The GC phase keeps the CPS metadata unchanged.
 lintGcProgram :: GcGrinProgram -> [GrinLintError]
 lintGcProgram gc =
-  lintProgramWith (gcFunctionContinuations gc) (gcContinuationFrames gc) (gcGrinProgram gc)
+  lintProgramWith 1 (gcFunctionContinuations gc) (gcContinuationFrames gc) (gcGrinProgram gc)
     <> concatMap (lintHeapReservations (gcContinuationFunctions gc) . grinFunctionBody) (grinFunctions (gcGrinProgram gc))
 
 -- | Nursery checks grant a word budget. Dynamic allocation returns an address.
@@ -186,13 +186,15 @@ lintNodeArities program = concatMap checkNode nodes
           | expected /= actual -> [GrinLintFunctionArity functionName expected actual]
         _ -> []
 
--- | Validate one GRIN program. The first argument gives the hidden
+-- | Validate one GRIN program. The first argument gives the number of
+-- hidden continuation parameters of each extern function: 1 after the CPS
+-- transformation, and 0 before it. The second argument gives the hidden
 -- continuation parameter of each computation entry. The CPS transformation
 -- adds that parameter to the entry, but it does not add a field to the thunk
 -- and closure nodes that name the entry. A node therefore supplies one value
 -- less than the entry has parameters.
-lintProgramWith :: Map FunctionName GrinVar -> Map FunctionName ContinuationFrameKind -> GrinProgram -> [GrinLintError]
-lintProgramWith continuations frames program =
+lintProgramWith :: Int -> Map FunctionName GrinVar -> Map FunctionName ContinuationFrameKind -> GrinProgram -> [GrinLintError]
+lintProgramWith externHiddenParameters continuations frames program =
   duplicateFunctionErrors
     <> duplicateGlobalErrors
     <> continuationParameterErrors
@@ -233,9 +235,11 @@ lintProgramWith continuations frames program =
               ),
           lintFunctionNodeArities =
             Map.fromList
-              [ (grinFunctionName function, semanticFunctionArity function)
-              | function <- functions
-              ],
+              ( [ (grinFunctionName function, semanticFunctionArity function)
+                | function <- functions
+                ]
+                  <> [(grinExternName extern, length (grinExternParameters extern) - externHiddenParameters) | extern <- externs]
+              ),
           lintPrimitiveArities = Map.fromList [(grinVarName var, arity) | (var, arity) <- grinPrimitives program],
           lintConstructorLayouts = Map.fromList [(grinConstructorName c, grinConstructorLayouts c) | c <- grinConstructors program],
           lintConstructorIndices = Map.fromList [(grinConstructorName c, grinConstructorIndex c) | c <- grinConstructors program],
