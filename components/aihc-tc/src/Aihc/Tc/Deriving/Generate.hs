@@ -464,19 +464,36 @@ eqItems gen constructors
               bindIndex rightIndex right $
                 primitiveTest gen (applyN gen (referenceExpr gen derivingIntEqual) [localExpr gen leftIndex, localExpr gen rightIndex])
       pure [methodBind gen "==" [simpleMatch gen [atPattern gen (PVar left), atPattern gen (PVar right)] body]]
-  | otherwise = do
-      matches <- mapM constructorMatch constructors
-      let fallback = [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard] (referenceExpr gen derivingFalse) | length constructors > 1]
-      pure [methodBind gen "==" (matches <> fallback)]
-  where
-    constructorMatch (constructor, fieldTypes) = do
+  | [(constructor, fieldTypes)] <- constructors = do
       lefts <- fieldLocals gen "a" constructor
       rights <- fieldLocals gen "b" constructor
       pure
-        ( simpleMatch
+        [ methodBind
             gen
-            [constructorPattern gen constructor (map Just lefts), constructorPattern gen constructor (map Just rights)]
-            (conjunction (zipWith3 fieldEquality lefts rights fieldTypes))
+            "=="
+            [ simpleMatch
+                gen
+                [constructorPattern gen constructor (map Just lefts), constructorPattern gen constructor (map Just rights)]
+                (conjunction (zipWith3 fieldEquality lefts rights fieldTypes))
+            ]
+        ]
+  | null constructors = pure [methodBind gen "==" []]
+  | otherwise = do
+      (left, right, forcedRight, forceBoth) <- forceArguments gen
+      alternatives <- mapM (constructorAlternative forcedRight) constructors
+      pure [methodBind gen "==" [simpleMatch gen [atPattern gen (PVar left), atPattern gen (PVar right)] (forceBoth alternatives)]]
+  where
+    constructorAlternative forcedRight (constructor, fieldTypes) = do
+      lefts <- fieldLocals gen "a" constructor
+      rights <- fieldLocals gen "b" constructor
+      pure
+        ( constructorPattern gen constructor (map Just lefts),
+          caseOf
+            gen
+            (localExpr gen forcedRight)
+            [ (constructorPattern gen constructor (map Just rights), conjunction (zipWith3 fieldEquality lefts rights fieldTypes)),
+              (atPattern gen PWildcard, referenceExpr gen derivingFalse)
+            ]
         )
     fieldEquality left right fieldType =
       case unliftedFieldOperators gen fieldType of
@@ -493,6 +510,25 @@ eqItems gen constructors
             [ (referencePattern gen derivingTrue, conjunction rest),
               (referencePattern gen derivingFalse, referenceExpr gen derivingFalse)
             ]
+
+-- | The two arguments of a derived comparison of a type with more than one
+-- constructor, and a case on the first argument with the given
+-- alternatives. Each alternative examines the second argument, so the
+-- comparison is strict in both arguments. Thus the case evaluates the first
+-- argument and then the second one before it selects an alternative, as the
+-- equations did. Each alternative then examines the evaluated second
+-- argument and does not evaluate it again. One evaluation in each
+-- alternative made one continuation for each constructor in the generated
+-- code.
+forceArguments :: Gen -> TcM (UnqualifiedName, UnqualifiedName, UnqualifiedName, [(Pattern, Expr)] -> Expr)
+forceArguments gen = do
+  left <- freshLocal gen "x"
+  right <- freshLocal gen "y"
+  forcedLeft <- freshLocal gen "x"
+  forcedRight <- freshLocal gen "y"
+  let force value forced body = caseOf gen (localExpr gen value) [(atPattern gen (PStrict (atPattern gen (PVar forced))), body)]
+      forceBoth alternatives = force left forcedLeft (force right forcedRight (caseOf gen (localExpr gen forcedLeft) alternatives))
+  pure (left, right, forcedRight, forceBoth)
 
 -- | The primitive comparison operators of an unlifted field type, or
 -- 'Nothing' for a field whose class instance compares it.
@@ -555,10 +591,9 @@ ordItems gen constructors =
                       ]
           pure [methodBind gen "compare" [simpleMatch gen [atPattern gen (PVar left), atPattern gen (PVar right)] body]]
     _ -> do
-      left <- freshLocal gen "x"
-      right <- freshLocal gen "y"
-      alternatives <- mapM (outerAlternative right) (zip [0 :: Int ..] constructors)
-      pure [methodBind gen "compare" [simpleMatch gen [atPattern gen (PVar left), atPattern gen (PVar right)] (caseOf gen (localExpr gen left) alternatives)]]
+      (left, right, forcedRight, forceBoth) <- forceArguments gen
+      alternatives <- mapM (outerAlternative forcedRight) (zip [0 :: Int ..] constructors)
+      pure [methodBind gen "compare" [simpleMatch gen [atPattern gen (PVar left), atPattern gen (PVar right)] (forceBoth alternatives)]]
   where
     lastIndex = length constructors - 1
     -- The threshold is the one at which a case selects its alternative from
