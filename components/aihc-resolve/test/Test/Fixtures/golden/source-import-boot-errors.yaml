@@ -22,6 +22,7 @@ annotated:
   └─ v A
 - |-
   module B where
+  └─ v Error c is exported by the boot file of B, but not by the module
   b = 'b'
   └─ v B
 - |-
@@ -29,6 +30,5 @@ annotated:
   import {-# SOURCE #-} A
   └─ m Error has no boot file for a SOURCE import
   import {-# SOURCE #-} B
-  └─ v Error c is exported by the boot file of B, but not by the module
 status: pass
-reason: A SOURCE import of a module without a boot file is an error. A boot file that declares a name that its module does not declare is an error.
+reason: A SOURCE import of a module without a boot file is an error. A boot file that declares a name that its module does not declare is an error. The module reports this error, as in GHC.

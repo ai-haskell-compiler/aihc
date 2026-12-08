@@ -12,10 +12,6 @@
     root = ./.;
     core = import ./scripts/nix/core.nix {inherit nixpkgs;};
     sources = import ./scripts/nix/sources.nix {inherit root;};
-    haskell = import ./scripts/nix/haskell-packages.nix {
-      inherit (core) projectHsPackages;
-      inherit sources;
-    };
     docs = import ./scripts/nix/docs.nix {};
     mkWasiSysroot = import ./scripts/nix/wasi-sysroot.nix;
     mkEditorGrammars = import ./scripts/nix/editor-grammars.nix;
@@ -24,12 +20,11 @@
       inherit mkEditorGrammars mkLirExtension;
     };
     mkApps = import ./scripts/nix/apps.nix {
-      inherit (haskell) mkHsPkgs;
+      inherit (core) projectHsPackages;
       inherit mkWasiSysroot mkAihcCompiler;
     };
     mkChecks = import ./scripts/nix/checks.nix {
-      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease;
-      inherit (haskell) mkHsPkgsForChecks;
+      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease mkAihcCompiler;
       inherit (docs) mkManual;
     };
     # aihc-release.nix is the one place that gives the version of the
@@ -52,6 +47,17 @@
         planSource = sources.projectPlanSrc pkgs;
         packageSource = directories: sources.projectTestSrc directories pkgs;
       };
+    # happy, built by the released aihc. It exists only on a system with a
+    # release.
+    aihcHappyFor = pkgs: let
+      release = mkAihcRelease pkgs;
+    in
+      pkgs.lib.optionalAttrs (release != null) {
+        happy = import ./scripts/nix/aihc-happy.nix {
+          inherit pkgs;
+          aihc = release;
+        };
+      };
     aihcCompilerFor = pkgs: let
       compiler = mkAihcCompiler pkgs;
     in
@@ -60,7 +66,7 @@
       inherit mkWasiSysroot mkEditorGrammars mkAihcRelease;
     };
   in {
-    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs // aihcCompilerFor pkgs);
+    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs // aihcCompilerFor pkgs // aihcHappyFor pkgs);
 
     formatter = core.forAllSystems (pkgs: pkgs.alejandra);
 
