@@ -36,7 +36,6 @@ import Data.List (sortOn, unsnoc)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Text qualified as T
-import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
 -- | Rewrite every type family application in a type that an equation
 -- matches. The type must be zonked.
@@ -93,11 +92,6 @@ mapMSame f list =
       rest' <- mapMSame f rest
       pure (if sameObject x x' && sameObject rest rest' then list else x' : rest')
 
--- | Whether two values are the same heap object. Two different objects
--- can be equal, so a 'False' only means that a walk makes a new object.
-sameObject :: a -> a -> Bool
-sameObject left right = isTrue# (reallyUnsafePtrEquality# left right)
-{-# INLINE sameObject #-}
 
 -- | Rewrite the type family applications in a predicate.
 reducePredFamilies :: Pred -> TcM Pred
