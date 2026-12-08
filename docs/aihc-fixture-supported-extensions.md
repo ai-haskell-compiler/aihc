@@ -6,7 +6,7 @@
 - Supported: 64
 - In Progress: 27
 - Fixtures (eval): 763
-- Fixtures (fc): 701
+- Fixtures (fc): 710
 
 ## Extension Status
 
@@ -53,7 +53,7 @@
 | InterruptibleFFI           |   🟢    | 1/1           |
 | KindSignatures             |   🟢    | 104/104       |
 | LambdaCase                 |   🟢    | 6/6           |
-| MagicHash                  |   🟡    | 385/387       |
+| MagicHash                  |   🟡    | 388/390       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
