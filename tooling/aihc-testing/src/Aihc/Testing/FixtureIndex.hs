@@ -15,10 +15,6 @@ module Aihc.Testing.FixtureIndex
     suiteRootVariable,
     allFixtureSuites,
     extensionReportSuites,
-    FixtureGroup (..),
-    allFixtureGroups,
-    groupName,
-    groupSuites,
     fixtureSuiteRoot,
     loadFixtureIndex,
     loadFixtureSuites,
@@ -60,28 +56,6 @@ allFixtureSuites = [minBound .. maxBound]
 -- | The suites that declare language extensions, for the extension report.
 extensionReportSuites :: [FixtureSuite]
 extensionReportSuites = [EvalSuite, FcGoldenSuite]
-
--- | A compiler stage that the README reports progress for.
-data FixtureGroup
-  = -- | Haskell source down to System FC and GRIN, run by the interpreters.
-    DesugarGroup
-  | -- | GRIN down to machine code, plus the runtime.
-    CodegenGroup
-  deriving (Eq, Ord, Show, Enum, Bounded)
-
--- | Every progress group.
-allFixtureGroups :: [FixtureGroup]
-allFixtureGroups = [minBound .. maxBound]
-
--- | How a group is named on the command line and in reports.
-groupName :: FixtureGroup -> String
-groupName DesugarGroup = "desugar"
-groupName CodegenGroup = "codegen"
-
--- | The suites that a group counts.
-groupSuites :: FixtureGroup -> [FixtureSuite]
-groupSuites DesugarGroup = [EvalSuite, FcGoldenSuite]
-groupSuites CodegenGroup = [GrinSuite, LirSuite, NativeSuite]
 
 -- | How a suite is named in reports.
 suiteName :: FixtureSuite -> String
