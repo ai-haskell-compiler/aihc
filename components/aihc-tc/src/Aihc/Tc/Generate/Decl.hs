@@ -5423,7 +5423,12 @@ allocateInstanceDictName :: (Text, Text) -> Text -> [TcType] -> TcM Text
 allocateInstanceDictName origin className headTys = do
   kinds <- getKinds
   instances <- getInstances
-  let taken = Set.fromList [iiDictName info | info <- instances, iiDictOrigin info == origin]
+  -- A boot instance keeps its name for the real instance with the same
+  -- head. Another instance must not take the name before the real one:
+  -- @instance C String@ before @instance C a => C [a]@ has the same short
+  -- name. An importer of the boot file uses the name of the boot instance.
+  bootInstances <- getBootInstances
+  let taken = Set.fromList [iiDictName info | info <- instances <> bootInstances, iiDictOrigin info == origin]
       shortName = instanceDictName kinds className headTys
       modules = nub (mapMaybe typeConstructorModule headTys)
       qualifiedName = shortName <> T.concat (map ("$" <>) modules)
@@ -5476,9 +5481,12 @@ bootInstanceDictName origin classTyCon headTys = do
       matches info =
         iiDictOrigin info == origin
           && instanceIsForClass classTyCon info
-          && isJust (matchTypes (iiHead info) headTys)
-          && isJust (matchTypes headTys (iiHead info))
+          && isJust (matchTypes bootHead realHead)
+          && isJust (matchTypes realHead bootHead)
           && iiDictName info `Set.notMember` taken
+        where
+          bootHead = map eraseKindArguments (iiHead info)
+      realHead = map eraseKindArguments headTys
   pure (iiDictName <$> find matches bootInstances)
 
 typeConstructorModule :: TcType -> Maybe Text

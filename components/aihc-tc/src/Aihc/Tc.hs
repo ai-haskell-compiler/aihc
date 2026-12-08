@@ -154,13 +154,14 @@ import Aihc.Tc.Syntax (Module, knownSourceSpan, moduleSourceSpan)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Syntax.FromResolved (FromResolved (..))
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType)
+import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
 import Aihc.Tc.Unpack (unpackableConstructor)
 import Aihc.Tc.Wiring (mkTcKinds)
 import Aihc.Tc.Zonk (finalizeDiagnostics)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -336,9 +337,21 @@ bootAgreementDiagnostics checkedModules boots bootDiagnostics bootInterface inte
             length (ciSuperClassTypes bootInfo) == length (ciSuperClassTypes info) ->
               Nothing
           | otherwise -> Just ("class " <> T.unpack (ciName bootInfo) <> " has different methods or superclasses in the module and in the boot file")
-    instanceMismatch (key, bootInfo)
-      | Map.member key (tcInterfaceInstanceMap interface) = Nothing
-      | otherwise =
+    instanceMismatch (key, bootInfo) =
+      case Map.lookup key (tcInterfaceInstanceMap interface) of
+        Just info
+          | sameInstanceHead info bootInfo -> Nothing
+          -- An importer of the boot file uses this dictionary for the boot
+          -- instance. Another instance of the module must not have it.
+          | otherwise ->
+              Just
+                ( "the dictionary "
+                    <> T.unpack (snd key)
+                    <> " of a boot instance of class "
+                    <> T.unpack (tyConName (iiClass bootInfo))
+                    <> " belongs to a different instance in the module"
+                )
+        Nothing ->
           Just
             ( "the instance "
                 <> T.unpack (snd key)
@@ -347,6 +360,12 @@ bootAgreementDiagnostics checkedModules boots bootDiagnostics bootInterface inte
                 <> " is in the boot file, but the module has no instance with this dictionary. The module has: "
                 <> unwords [T.unpack name | (_, name) <- Map.keys (tcInterfaceInstanceMap interface)]
             )
+    -- The type variables can have different names in the two instances.
+    sameInstanceHead info bootInfo =
+      tyConKey (iiClass info) == tyConKey (iiClass bootInfo)
+        && isJust (matchTypes (heads info) (heads bootInfo))
+        && isJust (matchTypes (heads bootInfo) (heads info))
+    heads = map eraseKindArguments . iiHead
     renderEntity entity =
       case entity of
         EntityGlobal global -> T.unpack (globalNameText global)

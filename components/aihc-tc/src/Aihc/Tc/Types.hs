@@ -126,6 +126,7 @@ module Aihc.Tc.Types
     pattern DoubleRep,
     typeSchemeBody,
     applySubst,
+    eraseKindArguments,
     applySubstPred,
     typeMentionsTyVar,
     predicateMentionsTyVar,
@@ -1209,6 +1210,22 @@ isUnliftedTypeWith kinds lookupKind ty =
   case runtimeRepOfTypeWith kinds lookupKind ty of
     Right representation -> not (matchesLiftedRuntimeRep representation)
     Left _ -> False
+
+-- | Remove the kind arguments of each type constructor in a type. Two
+-- instance heads that differ only in their kind arguments are the same
+-- instance at run time. A boot file and its module can give a poly-kinded
+-- constructor different kind arguments in the same written head, as
+-- @IdentityT m@ in an instance of a class whose boot declaration has no
+-- methods.
+eraseKindArguments :: TcType -> TcType
+eraseKindArguments ty =
+  case ty of
+    TcTyConApp tyCon _ arguments -> TcTyConApp tyCon [] (map eraseKindArguments arguments)
+    TcFunTy argument result -> TcFunTy (eraseKindArguments argument) (eraseKindArguments result)
+    TcAppTy function argument -> TcAppTy (eraseKindArguments function) (eraseKindArguments argument)
+    TcForAllTy tyVar body -> TcForAllTy tyVar (eraseKindArguments body)
+    TcQualTy predicates body -> TcQualTy predicates (eraseKindArguments body)
+    _ -> ty
 
 -- | Apply a type-variable substitution to a type.
 applySubst :: Map Unique TcType -> TcType -> TcType

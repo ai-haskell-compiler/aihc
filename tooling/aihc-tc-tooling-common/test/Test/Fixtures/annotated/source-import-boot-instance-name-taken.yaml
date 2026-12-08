@@ -1,0 +1,54 @@
+extensions: []
+modules:
+- |
+  module A where
+  import {-# SOURCE #-} B (C (..))
+  g :: [a] -> [a]
+  g = f
+- |
+  {-# LANGUAGE FlexibleInstances #-}
+  module B where
+  import A
+  class C t where
+    f :: t -> t
+  data T = T
+  instance C [T] where
+    f x = x
+  instance C [a] where
+    f x = x
+boots:
+- |
+  module B where
+  class C t where
+    f :: t -> t
+  instance C [a]
+annotated:
+- |-
+  module A where
+  import {-# SOURCE #-} B (C (..))
+  g :: [a] -> [a]
+  g = f
+  │   └─ type: [a] → [a]; type-args: [a]; evidence: $fCList @a
+  └─ type: ∀ a. [a] → [a]
+- |-
+  {-# LANGUAGE FlexibleInstances #-}
+  module B where
+  import A
+  class C t where
+  └─ class methods: f ∷ ∀ t. (C t) ⇒ t → t
+    f :: t -> t
+  data T = T
+       │   └─ type: T
+       └─ type: Type
+  instance C [T] where
+  └─ $fCList$GHC.Types ∷ () ⇒ C [T]
+    f x = x
+    │ └─ type: [T]
+    └─ f ∷ [T] → [T]
+  instance C [a] where
+  └─ $fCList ∷ ∀ a. () ⇒ C [a]
+    f x = x
+    │ └─ type: [a]
+    └─ f ∷ [a] → [a]
+status: pass
+reason: The importer A uses the dictionary of the boot instance C [a]. The instance C [T] has the same short name, so it must take another name.
