@@ -32,6 +32,7 @@ module Aihc.Resolve.Types
     resolvedOf,
     ResolveError (..),
     resolveErrorAt,
+    ResolveWarning (..),
     knownSourceSpan,
   )
 where
@@ -337,3 +338,16 @@ knownSourceSpan :: SourceSpan -> Maybe SourceSpan
 knownSourceSpan span'
   | span' == noSourceSpan = Nothing
   | otherwise = Just span'
+
+-- | A warning of the resolver. The resolver gives a warning for code that
+-- resolves, but that is possibly incorrect.
+data ResolveWarning = ResolveWarning
+  { -- | The name of the GHC warning flag that controls the warning,
+    -- without @-W@, for example @unused-imports@.
+    resolveWarningFlag :: !Text,
+    resolveWarningSpan :: !(Maybe SourceSpan),
+    resolveWarningMessage :: !Text
+  }
+  deriving (Eq, Show, Generic)
+
+instance NFData ResolveWarning

@@ -265,6 +265,8 @@ zonkErrorKind kind =
       UnsolvedWanted <$> zonkPred predicate <*> pure origin
     TopLevelUnliftedBinding name ty ->
       TopLevelUnliftedBinding name <$> zonkType ty
+    MissingTopLevelSignature name ty ->
+      MissingTopLevelSignature name <$> zonkType ty
     RepresentationPolymorphicFunctionArgument name ty ->
       RepresentationPolymorphicFunctionArgument name <$> zonkType ty
     InstanceFunDepCoverage predicate determiners determined ->

@@ -2446,6 +2446,11 @@ test_installStoredWarnings getStore = do
     (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
     reused "hidden warning" hidden
     assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
+    let resolverWarning = "src/Demo.hs:21:5: warning: [-Wunused-local-binds] "
+    assertBool ("the default flags hide the resolver warning:\n" <> firstOutput) (not (resolverWarning `isInfixOf` firstOutput))
+    (unused, unusedOutput) <- run [WarningEnable "unused-binds"]
+    reused "resolver warning" unused
+    assertBool ("-Wunused-binds shows the stored resolver warning:\n" <> unusedOutput) (resolverWarning `isInfixOf` unusedOutput)
     (fatal, _) <- run [WarningErrorAll]
     case fatal of
       Left err -> assertBool ("-Werror names the flag: " <> show err) (": error: [-Wderiving-defaults, -Werror=deriving-defaults] " `isInfixOf` show err)

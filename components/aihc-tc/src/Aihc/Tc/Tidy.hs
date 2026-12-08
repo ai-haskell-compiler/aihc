@@ -47,6 +47,8 @@ tidyErrorKind kinds kind =
        in UnsolvedWanted (tidyPredWith env predicate) origin
     TopLevelUnliftedBinding name ty ->
       TopLevelUnliftedBinding name (tidyType kinds ty)
+    MissingTopLevelSignature name ty ->
+      MissingTopLevelSignature name (tidyType kinds ty)
     RepresentationPolymorphicFunctionArgument name ty ->
       RepresentationPolymorphicFunctionArgument name (tidyType kinds ty)
     InstanceFunDepCoverage predicate determiners determined ->

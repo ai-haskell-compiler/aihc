@@ -12,6 +12,7 @@ module Aihc.Resolve
     preparedVisibleExports,
     preparedBuiltins,
     mapPreparedModules,
+    withResolveWarnings,
     resolvePreparedUnit,
     ResolvedUnit,
     resolvedModules,
@@ -20,6 +21,7 @@ module Aihc.Resolve
     ResolvedModule (..),
     ResolveFailure (..),
     ResolveError (..),
+    ResolveWarning (..),
     ModuleUnit (..),
     modulesInPackage,
     Package (..),
@@ -93,6 +95,7 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.FromParser
 import Aihc.Resolve.Syntax.Traverse (Walkable, collectResolutions)
 import Aihc.Resolve.Types
+import Aihc.Resolve.Warning (WarningInput (..), moduleWarnings)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, mapAndUnzipM)
 import Data.Char (isAlpha, isUpper)
@@ -100,7 +103,7 @@ import Data.Either (partitionEithers)
 import Data.List (find, mapAccumL)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Ratio (denominator, numerator)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -122,7 +125,9 @@ data PreparedUnit = PreparedUnit
     -- the unit, and the exports of its dependencies. A module of the unit
     -- has priority over a module of a dependency with the same key. They
     -- also include the boot scopes that the SOURCE imports of the unit see.
-    preparedVisibleExports :: ModuleExports
+    preparedVisibleExports :: ModuleExports,
+    -- | Whether the resolution finds warnings. See 'withResolveWarnings'.
+    preparedWarnings :: Bool
   }
 
 -- | Prepare a unit against the exports of its dependencies. The unit has
@@ -156,8 +161,15 @@ preparedWith aliases dependencyExports modules (ownExports, bootScopes) =
   PreparedUnit
     { preparedModules = modules,
       preparedOwnExports = ownExports,
-      preparedVisibleExports = bootScopesOnly bootScopes <> aliases (ownExports <> dependencyExports)
+      preparedVisibleExports = bootScopesOnly bootScopes <> aliases (ownExports <> dependencyExports),
+      preparedWarnings = False
     }
+
+-- | Find the warnings of each module when the unit resolves. Each
+-- 'ResolvedModule' then has its warnings. Without this, the modules have no
+-- warnings, and the resolution keeps no extra data for them.
+withResolveWarnings :: PreparedUnit -> PreparedUnit
+withResolveWarnings prepared = prepared {preparedWarnings = True}
 
 -- | The builtins of a prepared unit: the names that the given modules
 -- export, as the given package sees them.
@@ -189,7 +201,7 @@ mapPreparedModules change prepared = prepared {preparedModules = map change (pre
 -- an "unbound" error that hides the cause.
 resolvePreparedUnit :: Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
 resolvePreparedUnit builtinScope prepared =
-  resolveUnit builtinScope (preparedVisibleExports prepared) (preparedModules prepared)
+  resolveUnit (preparedWarnings prepared) builtinScope (preparedVisibleExports prepared) (preparedModules prepared)
 
 -- | The key of a resolved module: its package and its name.
 resolvedModuleKey :: ResolvedModule -> ModuleKey
@@ -207,8 +219,8 @@ selectResolvedModules keys unit =
 
 -- | The resolution of 'resolvePreparedUnit', with the exports given
 -- separately.
-resolveUnit :: Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
-resolveUnit (Builtins builtinScope) exports packageModules
+resolveUnit :: Bool -> Builtins -> ModuleExports -> [ModuleUnit] -> Either ResolveFailure ResolvedUnit
+resolveUnit findWarnings (Builtins builtinScope) exports packageModules
   | not (null spliceErrors) = Left (ResolveFailure spliceErrors spliceModules)
   | null errors = Right (ResolvedUnit modules)
   | otherwise = Left (ResolveFailure errors modules)
@@ -217,16 +229,16 @@ resolveUnit (Builtins builtinScope) exports packageModules
     spliceErrors = concatMap fst spliceChecks
     spliceModules =
       zipWith
-        (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [])
+        (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [] [])
         packageModules
         spliceChecks
     step currentNextLocal unit =
-      resolveModule builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) currentNextLocal (moduleUnitAst unit)
+      resolveModule findWarnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) currentNextLocal (moduleUnitAst unit)
     (_, resolved) = mapAccumL step 0 packageModules
-    errors = concatMap (\(moduleErrors, _, _) -> moduleErrors) resolved
+    errors = concatMap (\(moduleErrors, _, _, _) -> moduleErrors) resolved
     modules =
       zipWith
-        (\unit (_, visibleTerms, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms)
+        (\unit (_, visibleTerms, modu, warnings) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu visibleTerms warnings)
         packageModules
         resolved
 
@@ -315,14 +327,20 @@ ownPackageImport exports unit importDecl =
     ((== moduleUnitPackage unit) . moduleKeyPackage . fst)
     (matchingModuleEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports)
 
-resolveModule :: Scope -> Package -> ModuleExports -> [Extension] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module))
-resolveModule builtinScope package exports extensions nextLocal modu =
+resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
+resolveModule findWarnings builtinScope package exports extensions nextLocal modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
-      scope = moduleScope builtinScope package exports extensions modu
-      (nextLocal', declErrors, decls') =
-        runResolveM
+      (scope, topLevelScope) = moduleScopeWithTopLevel builtinScope package exports extensions modu
+      info =
+        (moduleInfo builtinScope extensions modu)
+          { moduleInfoWarnings = findWarnings,
+            moduleInfoTopLevelTerms = scopeTerms topLevelScope,
+            moduleInfoFieldNames = Set.fromList (concat (Map.elems (scopeRecordFields topLevelScope)))
+          }
+      (nextLocal', declErrors, shadowWarnings, localGroups, decls') =
+        runResolveMWithWarnings
           scope
-          (moduleInfo builtinScope extensions modu)
+          info
           nextLocal
           (resolveBindingGroup (topLevelTermDefinition scope) Map.empty (moduleDecls modu))
       visibleTerms =
@@ -332,10 +350,26 @@ resolveModule builtinScope package exports extensions nextLocal modu =
         ]
       resolvedExports = resolveExportList exports (ModuleUnit package extensions modu)
       exportErrors = maybe [] (concatMap resolvedExportErrors) resolvedExports
+      resolvedTree = resolveModuleHeadMembers resolvedExports (resolvedModuleTree modu imports' decls')
+      warnings
+        | findWarnings =
+            moduleWarnings
+              WarningInput
+                { warningInputPackage = package,
+                  warningInputExports = exports,
+                  warningInputImports = moduleImports modu,
+                  warningInputHasHead = isJust (moduleHead modu),
+                  warningInputExportList = resolvedExports,
+                  warningInputModule = resolvedTree,
+                  warningInputLocalGroups = localGroups,
+                  warningInputShadowing = shadowWarnings
+                }
+        | otherwise = []
    in ( nextLocal',
         ( importErrors <> declErrors <> exportErrors,
           visibleTerms,
-          resolveModuleHeadMembers resolvedExports (resolvedModuleTree modu imports' decls')
+          resolvedTree,
+          warnings
         )
       )
 
@@ -441,7 +475,10 @@ moduleInfo builtinScope extensions modu =
     { moduleInfoExtensions = extensions,
       moduleInfoExplicitPreludeImport =
         any ((== "Prelude") . importDeclModule) (moduleImports modu),
-      moduleInfoBuiltinScope = builtinScope
+      moduleInfoBuiltinScope = builtinScope,
+      moduleInfoWarnings = False,
+      moduleInfoTopLevelTerms = Map.empty,
+      moduleInfoFieldNames = Set.empty
     }
 
 -- | Resolve the imports of a module, and give what they failed to name.
@@ -2443,7 +2480,9 @@ resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> Reso
 resolveBoundDecls binderTargets signatureScopes decls = do
   mixedErrors <- mixedImplicitParamErrors decls
   decls' <- resolveBindingGroup (\name -> Found <$> Map.lookup (unqualifiedNameOccurrence name) binderTargets) signatureScopes decls
-  pure (zipWith (maybe id R.DeclError) mixedErrors decls')
+  let group = zipWith (maybe id R.DeclError) mixedErrors decls'
+  recordLocalGroup group
+  pure group
 
 -- | The error of each implicit-parameter binding in a group that also has
 -- other declarations, in the order of the declarations.
@@ -2499,6 +2538,7 @@ bindPattern pat =
       sp <- currentSpan
       entity <- freshLocal
       let key = unqualifiedNameOccurrence name
+      warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
       pure (termScope key entity, R.PVar name')
     PTypeBinder binder -> do
@@ -2547,6 +2587,7 @@ bindPattern pat =
       here <- currentSpan
       let aliasKey = unqualifiedNameOccurrence alias
       aliasEntity <- freshLocal
+      warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan alias) <|> spanStartNameSpan here aliasKey) aliasKey
       alias' <- resolveUnqualifiedNameTo (spanStartNameSpan here aliasKey) ResolutionNamespaceTerm (Found aliasEntity) alias
       let aliasScope = termScope aliasKey aliasEntity
       (innerScope, inner') <- bindPattern inner
@@ -2601,6 +2642,7 @@ bindPattern pat =
       sp <- currentSpan
       entity <- freshLocal
       let key = unqualifiedNameOccurrence name
+      warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
       pat' <- resolveNPlusKPattern name' lit
       pure (termScope key entity, pat')
@@ -3083,6 +3125,11 @@ bindTyVarBinders =
 allocateLocalDeclBinders :: [Decl] -> ResolveM (Map.Map Text Entity, Scope)
 allocateLocalDeclBinders decls = do
   fieldScope <- currentScope
+  -- A signature names a binder of the group. Only a binding gives a
+  -- warning, at the binder.
+  mapM_
+    (\(span', name) -> warnShadowing span' (unqualifiedNameOccurrence name))
+    (concatMap (declBinderCandidates fieldScope) (filter isValueDecl decls))
   (targets, scope) <- foldM (step fieldScope) (Map.empty, emptyScope) decls
   -- A local binder hides the fixity of an outer operator with the same
   -- name. Thus, each local binder gets its local fixity or the default.
@@ -3090,6 +3137,10 @@ allocateLocalDeclBinders decls = do
       fixities = Map.union declared (Map.map (const defaultOperatorFixity) targets)
   pure (targets, scope {scopeFixities = Map.restrictKeys fixities (Map.keysSet targets)})
   where
+    isValueDecl decl =
+      case snd (peelDeclSpan decl) of
+        DeclValue _ -> True
+        _ -> False
     step fieldScope acc decl = foldM addBinder acc (declBinderCandidates fieldScope decl)
     addBinder (targets, scope) (_, name) = do
       entity <- freshLocal

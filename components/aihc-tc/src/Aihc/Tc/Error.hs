@@ -46,6 +46,9 @@ data TcErrorKind
     UnsolvedWanted !Pred !CtOrigin
   | -- | A source top-level value has an unlifted runtime representation.
     TopLevelUnliftedBinding !Text !TcType
+  | -- | A source top-level value has no type signature. The type is the
+    -- type that the type checker infers for it.
+    MissingTopLevelSignature !Text !TcType
   | -- | A source function argument has no fixed runtime representation.
     RepresentationPolymorphicFunctionArgument !Text !TcType
   | -- | A functional dependency names something that is not a parameter of

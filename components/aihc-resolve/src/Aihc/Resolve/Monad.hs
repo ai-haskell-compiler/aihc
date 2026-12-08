@@ -1,6 +1,11 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Aihc.Resolve.Monad
   ( ResolveM,
     runResolveM,
+    runResolveMWithWarnings,
+    warnShadowing,
+    recordLocalGroup,
     resolution,
     withResolution,
     resolveFailure,
@@ -24,15 +29,18 @@ module Aihc.Resolve.Monad
 where
 
 import Aihc.Parser.Syntax
-  ( Extension,
+  ( Extension (NamedFieldPuns, RecordWildCards),
     SourceSpan,
   )
 import Aihc.Resolve.Scope
 import Aihc.Resolve.Span
+import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
+import Data.Text (Text)
+import Data.Text qualified as T
 
 data ResolveEnv = ResolveEnv
   { envScope :: !Scope,
@@ -52,14 +60,28 @@ data ResolveEnv = ResolveEnv
 data ModuleInfo = ModuleInfo
   { moduleInfoExtensions :: ![Extension],
     moduleInfoExplicitPreludeImport :: !Bool,
-    moduleInfoBuiltinScope :: !Scope
+    moduleInfoBuiltinScope :: !Scope,
+    -- | Whether the resolution finds warnings.
+    moduleInfoWarnings :: !Bool,
+    -- | The unqualified term names of the declarations of the module and
+    -- of its imports. A local binder with one of these names hides a
+    -- top-level name. The builtin names are not in the map, because
+    -- the module does not import them.
+    moduleInfoTopLevelTerms :: Map.Map Text Entity,
+    -- | The names of the record fields in 'moduleInfoTopLevelTerms'.
+    moduleInfoFieldNames :: Set.Set Text
   }
 
 data ResolveState = ResolveState
   { stateNextLocal :: !Int,
     -- | The resolutions that failed, most recent first. 'runResolveM' puts
     -- them back in source order.
-    stateErrors :: ![ResolveError]
+    stateErrors :: ![ResolveError],
+    -- | The warnings of the resolution, most recent first.
+    stateWarnings :: ![ResolveWarning],
+    -- | The resolved declarations of each @let@ and @where@ group, most
+    -- recent first. The warnings about unused local bindings use them.
+    stateLocalGroups :: [[R.Decl]]
   }
 
 newtype ResolveM a = ResolveM
@@ -91,10 +113,59 @@ instance Monad ResolveM where
 -- unused local number and every resolution that failed, in source order.
 runResolveM :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], a)
 runResolveM scope moduleInfo nextLocal action =
+  let (nextLocal', errors, _, _, result) = runResolveMWithWarnings scope moduleInfo nextLocal action
+   in (nextLocal', errors, result)
+
+-- | Run a resolution as 'runResolveM' does. Also give the warnings in source
+-- order, and the resolved declarations of each local group.
+runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], [ResolveWarning], [[R.Decl]], a)
+runResolveMWithWarnings scope moduleInfo nextLocal action =
   let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty}
-      initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = []}
+      initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = []}
       (result, finalState) = unResolveM action initialEnv initialState
-   in (stateNextLocal finalState, reverse (stateErrors finalState), result)
+   in (stateNextLocal finalState, reverse (stateErrors finalState), reverse (stateWarnings finalState), stateLocalGroups finalState, result)
+
+-- | Give a @-Wname-shadowing@ warning when a new local binder hides a name
+-- that is in scope: a local binder, a declaration of the module, or an
+-- unqualified import. Call it before the binder goes into the scope.
+--
+-- As in GHC, a name that starts with an underscore gets no warning. When
+-- @NamedFieldPuns@ or @RecordWildCards@ is on, a binder can hide a record
+-- field and get no warning. A binder in a quote gets no warning, and a
+-- binder that a splice made gets no warning.
+warnShadowing :: Maybe SourceSpan -> Text -> ResolveM ()
+warnShadowing span' name =
+  ResolveM $ \env state ->
+    case shadowedBinding env of
+      Nothing -> ((), state)
+      Just origin ->
+        let warning = ResolveWarning "name-shadowing" span' ("This binding for `" <> name <> "` shadows the existing binding " <> origin <> ".")
+         in ((), state {stateWarnings = warning : stateWarnings state})
+  where
+    shadowedBinding env
+      | not (moduleInfoWarnings info) || T.isPrefixOf "_" name || T.isInfixOf "#u" name || envInExpressionQuote env = Nothing
+      | otherwise =
+          case Map.lookup name (scopeTerms (envScope env)) of
+            Just (EntityLocal _) -> Just "of a local variable"
+            _ ->
+              case Map.lookup name (moduleInfoTopLevelTerms info) of
+                Just (EntityGlobal global)
+                  | not (hidesField info) -> Just ("from module `" <> globalNameModule global <> "`")
+                _ -> Nothing
+      where
+        info = envModuleInfo env
+    hidesField info =
+      Set.member name (moduleInfoFieldNames info)
+        && any (`elem` moduleInfoExtensions info) [NamedFieldPuns, RecordWildCards]
+
+-- | Keep the resolved declarations of a @let@ or @where@ group for the
+-- warnings about unused bindings. A group in a quote is not kept.
+recordLocalGroup :: [R.Decl] -> ResolveM ()
+recordLocalGroup decls =
+  ResolveM $ \env state ->
+    if envInExpressionQuote env || not (moduleInfoWarnings (envModuleInfo env))
+      then ((), state)
+      else ((), state {stateLocalGroups = decls : stateLocalGroups state})
 
 -- | Attach a resolution result to a piece of syntax, and record the
 -- resolution if it failed.

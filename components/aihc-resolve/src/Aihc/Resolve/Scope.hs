@@ -31,6 +31,7 @@ module Aihc.Resolve.Scope
     resolvedExportTerm,
     exportedLocalNames,
     moduleScope,
+    moduleScopeWithTopLevel,
     moduleKey,
     matchingModuleScopes,
     matchingModuleEntries,
@@ -1289,10 +1290,20 @@ dataConDeclRecordFields dataConDecl =
 -- module defines a builtin name.
 moduleScope :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> Scope
 moduleScope wired packageId exports extensions modu =
-  (ownScope `combineScope` imported)
-    `unionScope` implicitSyntaxScope wired
-    `unionScope` builtinScope
+  fst (moduleScopeWithTopLevel wired packageId exports extensions modu)
+
+-- | The names in scope inside one module, as 'moduleScope' gives them, and
+-- the names of the declarations and the imports of the module only. The
+-- second scope does not have the builtin names.
+moduleScopeWithTopLevel :: Scope -> Package -> ModuleExports -> [Extension] -> Module -> (Scope, Scope)
+moduleScopeWithTopLevel wired packageId exports extensions modu =
+  ( topLevel
+      `unionScope` implicitSyntaxScope wired
+      `unionScope` builtinScope,
+    topLevel
+  )
   where
+    topLevel = ownScope `combineScope` imported
     (unqualifiedOwnScope, imported) = ownAndImportedScopes packageId exports extensions modu
     -- A module's own top-level names are also in scope qualified by the
     -- module name, so @M.x@ inside module @M@ names the local @x@.

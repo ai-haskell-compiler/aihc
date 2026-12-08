@@ -1,0 +1,49 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module A (imported) where
+  imported = ()
+- |
+  module Main (main, top, f, g, h, imported) where
+  import A
+  top = ()
+  main = \top -> let inner = top in \inner -> inner
+  f imported = imported
+  g _top = case () of x -> \x -> x
+  h v = let w = v in \(w, v) -> w
+annotated:
+- |-
+  module A (imported) where
+  imported = ()
+  └─ v A     └─ v Builtin ()
+- |-
+  module Main (main, top, f, g, h, imported) where
+  import A
+  top = ()
+  │     └─ v Builtin ()
+  └─ v Main
+  main = \top -> let inner = top in \inner -> inner
+  │       └─ v 0     └─ v 1  └─ v 0  └─ v 2   └─ v 2
+  │       │          │               └─ warning: [-Wname-shadowing] This binding for `inner` shadows the existing binding of a local variable.
+  │       │          └─ warning: [-Wunused-local-binds] Defined but not used: `inner`
+  │       └─ warning: [-Wname-shadowing] This binding for `top` shadows the existing binding from module `Main`.
+  └─ v Main
+  f imported = imported
+  │ └─ v 3     └─ v 3
+  │ └─ warning: [-Wname-shadowing] This binding for `imported` shadows the existing binding from module `A`.
+  └─ v Main
+  g _top = case () of x -> \x -> x
+  │ └─ v 4      │     └─ v 5││    └─ v 6
+  └─ v Main     │           └─ warning: [-Wname-shadowing] This binding for `x` shadows the existing binding of a local variable.
+                │           └─ v 6
+                └─ v Builtin ()
+  h v = let w = v in \(w, v) -> w
+  │ └─ v 7  ││   └─ v 7 ││  ││     └─ v 9
+  └─ v Main └─ v 8     ││  └─ warning: [-Wname-shadowing] This binding for `v` shadows the existing binding of a local variable.
+            │          ││  └─ v 10
+            │          └─ warning: [-Wname-shadowing] This binding for `w` shadows the existing binding of a local variable.
+            │          └─ v 9
+            └─ warning: [-Wunused-local-binds] Defined but not used: `w`
+status: pass
+reason: The resolver gives -Wname-shadowing when a local binder hides a local binder, a top-level binding, or an import. A name with an underscore gets no warning.

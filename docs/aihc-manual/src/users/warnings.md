@@ -68,9 +68,12 @@ Each group contains the groups above it in this table.
 | `all` | The `extra` group and the warnings of `-Wall` in GHC. |
 | `everything` | Each warning, with or without a flag. |
 
-!!! note
-    At this time, each warning flag of AIHC is in the `default` group.
-    Thus `-Wextra` and `-Wall` show the same warnings as no option.
+Some flag names select other flags.
+`-Wunused-binds` selects `unused-top-binds`, `unused-local-binds`, and `unused-pattern-binds`, as in GHC.
+
+```bash
+aihc build ./my-package -Wunused-binds -Wunused-imports
+```
 
 ## Warning flags
 
@@ -79,12 +82,28 @@ AIHC gives these warnings at this time.
 | Flag | Group | AIHC gives the warning when |
 | --- | --- | --- |
 | `deriving-defaults` | `default` | A `deriving` clause of a `newtype` has no strategy, and `DeriveAnyClass` and `GeneralizedNewtypeDeriving` are on at the same time. |
+| `duplicate-exports` | `default` | Two items of an export list export the same entity. Two `module` items that export the same entity give no warning. |
 | `missing-methods` | `default` | An instance declaration does not define a class method that has no default. |
 | `operator-whitespace-ext-conflict` | `default` | A prefix `$x` or `$$x` occurs while `TemplateHaskell` and `TemplateHaskellQuotes` are off, or a prefix `%x` occurs while `LinearTypes` is off. |
+| `missing-signatures` | `all` | A top-level binding has no type signature. The message gives the type that AIHC infers. |
+| `name-shadowing` | `all` | A local binder has the same name as a local binder, a top-level binding, or an unqualified import that is in scope. |
+| `unused-imports` | `all` | An import, or an item of an import list, gives no entity that the module uses or exports. |
+| `unused-local-binds` | `all` | The code does not use a binding of a `let` or `where` group. |
+| `unused-pattern-binds` | `all` | A pattern binding, such as `_ = e`, binds no variable. |
+| `unused-top-binds` | `all` | The module does not export a top-level binding, and the code does not use it. |
 | No flag | Only `everything` | An `UNPACK` pragma has no effect, or AIHC cannot derive an instance that the code requests. AIHC shows these warnings by default. |
 
 AIHC does not give the other warnings of GHC at this time.
 If you give the name of such a flag, AIHC accepts the option, and the option has no effect.
+
+A name that starts with an underscore, such as `_unused`, gives no `unused-*-binds` warning and no `name-shadowing` warning.
+
+AIHC finds a binding unused when only unused bindings use it.
+Thus two bindings that only use each other are both unused.
+
+If two imports give the same entity, AIHC uses both imports.
+Thus AIHC gives `unused-imports` only for an import that gives no used entity.
+GHC can give a warning for one of the two imports.
 
 ## Warnings and the build cache
 

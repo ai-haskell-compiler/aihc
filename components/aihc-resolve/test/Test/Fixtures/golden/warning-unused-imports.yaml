@@ -1,0 +1,59 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module A (a, b, T (..)) where
+  data T = MkT
+  a = ()
+  b = ()
+- |
+  module B (c) where
+  c = ()
+- |
+  module C (d) where
+  d = ()
+- |
+  module Main (main, d) where
+  import A (a, b)
+  import A (T (..))
+  import qualified B
+  import C
+  import B ()
+  main = a
+annotated:
+- |-
+  module A (a, b, T (..)) where
+  data T = MkT
+       │   └─ v A
+       └─ t A
+  a = ()
+  │   └─ v Builtin ()
+  └─ v A
+  b = ()
+  │   └─ v Builtin ()
+  └─ v A
+- |-
+  module B (c) where
+  c = ()
+  │   └─ v Builtin ()
+  └─ v B
+- |-
+  module C (d) where
+  d = ()
+  │   └─ v Builtin ()
+  └─ v C
+- |-
+  module Main (main, d) where
+  import A (a, b)
+               └─ warning: [-Wunused-imports] The import of `b` from module `A` is redundant.
+  import A (T (..))
+  └─ warning: [-Wunused-imports] The import of `A` is redundant.
+  import qualified B
+  └─ warning: [-Wunused-imports] The import of `B` is redundant.
+  import C
+  import B ()
+  main = a
+  │      └─ v A
+  └─ v Main
+status: pass
+reason: The resolver gives -Wunused-imports for an import or an import item that gives no used entity. An export uses an entity.

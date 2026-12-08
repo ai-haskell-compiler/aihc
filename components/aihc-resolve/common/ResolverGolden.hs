@@ -38,6 +38,7 @@ import Aihc.Resolve
     ResolutionResult (..),
     ResolveError (..),
     ResolveFailure (..),
+    ResolveWarning (..),
     Resolved (..),
     ResolvedModule (..),
     displayIdentifier,
@@ -46,6 +47,7 @@ import Aihc.Resolve
     resolvePreparedUnit,
     resolvedModules,
     unnamedPackage,
+    withResolveWarnings,
   )
 import Aihc.Resolve.Types (knownSourceSpan)
 import qualified Aihc.Resolve.Syntax as R
@@ -92,6 +94,8 @@ data ResolverCase = ResolverCase
     -- SOURCE import sees them.
     caseBoots :: ![Text],
     caseAnnotated :: ![String],
+    -- | Whether the annotated output shows the warnings of the resolver.
+    caseWarnings :: !Bool,
     caseStatus :: !ExpectedStatus,
     caseReason :: !String
   }
@@ -122,7 +126,7 @@ parseResolverCaseText path source = do
     case Y.decodeEither' (encodeUtf8 source) of
       Left err -> Left ("Invalid YAML fixture " <> path <> ": " <> Y.prettyPrintParseException err)
       Right parsed -> Right parsed
-  (extNames, modules, boots, annotatedTexts, statusText, reasonText) <- parseYamlFixture path value
+  (extNames, modules, boots, annotatedTexts, warnings, statusText, reasonText) <- parseYamlFixture path value
   exts <- validateExtensions path extNames
   status <- parseStatus path statusText
   reason <- validateReason path status (T.unpack reasonText)
@@ -138,11 +142,12 @@ parseResolverCaseText path source = do
         caseModules = modules,
         caseBoots = boots,
         caseAnnotated = annotated,
+        caseWarnings = warnings,
         caseStatus = status,
         caseReason = reason
       }
 
-parseYamlFixture :: FilePath -> Y.Value -> Either String ([Text], [(Package, Text)], [Text], [Text], Text, Text)
+parseYamlFixture :: FilePath -> Y.Value -> Either String ([Text], [(Package, Text)], [Text], [Text], Bool, Text, Text)
 parseYamlFixture path value =
   case parseEither
     ( withObject "resolver fixture" $ \obj -> do
@@ -150,9 +155,10 @@ parseYamlFixture path value =
         modules <- obj .: "modules" >>= parseModules
         boots <- obj .:? "boots" .!= []
         annotatedTexts <- obj .: "annotated" >>= parseAnnotatedList
+        warnings <- obj .:? "warnings" .!= False
         statusText <- obj .: "status"
         reasonText <- obj .:? "reason" .!= ""
-        pure (exts, modules, boots, annotatedTexts, statusText, reasonText)
+        pure (exts, modules, boots, annotatedTexts, warnings, statusText, reasonText)
     )
     value of
     Left err -> Left ("Invalid resolver fixture schema in " <> path <> ": " <> err)
@@ -195,7 +201,7 @@ evaluateResolverCase meta =
         Right (parsed, bootAsts) ->
           let modules = [ModuleUnit package (fixtureExtensions fixtureLanguageEdition ast) ast | (package, ast) <- parsed]
               boots = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition ast) ast | ast <- bootAsts]
-              prepared = prepareUnitWithBoots mempty boots modules
+              prepared = (if caseWarnings meta then withResolveWarnings else id) (prepareUnitWithBoots mempty boots modules)
               builtinScope = preparedBuiltins unnamedPackage builtinModuleNames prepared
               resolved = either failureModules resolvedModules (resolvePreparedUnit builtinScope prepared)
               fixtureModules = drop supportModuleCount resolved
@@ -259,10 +265,15 @@ renderAnnotatedResolveResult sources resolved =
     LT -> error "renderAnnotatedResolveResult: fewer source texts than modules"
     GT -> error "renderAnnotatedResolveResult: more source texts than modules"
     EQ ->
-      let moduleSources = sortOn (moduleDisplayName . fst) (zip modules sources)
-       in [renderLabeledSource source (moduleLabels modu) | (modu, source) <- moduleSources]
+      let moduleSources = sortOn (moduleDisplayName . resolvedModuleSyntax . fst) (zip modules sources)
+       in [renderLabeledSource source (moduleLabels (resolvedModuleSyntax modu) <> warningLabels modu) | (modu, source) <- moduleSources]
   where
-    modules = map resolvedModuleSyntax resolved
+    modules = resolved
+    warningLabels modu =
+      concat
+        [ labelsAt (resolveWarningSpan warning) [pretty ("warning: [-W" <> resolveWarningFlag warning <> "] " <> resolveWarningMessage warning)]
+        | warning <- resolvedModuleWarnings modu
+        ]
 
 -- | The labels of a resolved module. A resolution goes at the span of the
 -- syntax that it resolves:
