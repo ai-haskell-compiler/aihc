@@ -86,7 +86,7 @@ import Data.Array.Unboxed (Array, listArray)
 import Data.Bits (complement, countTrailingZeros, shiftL, (.&.), (.|.))
 import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
 import GHC.Arr qualified as Arr
-import GHC.Exts (Int (..), indexArray#, indexIntArray#, newByteArray#, readIntArray#, unsafeFreezeByteArray#, writeIntArray#, (*#))
+import GHC.Exts (Int (..), indexArray#, indexIntArray#, newByteArray#, readIntArray#, setByteArray#, unsafeFreezeByteArray#, writeIntArray#, (*#))
 import GHC.ST (ST (..))
 
 -- | These wrappers fix the array type, which the class of the operation
@@ -113,13 +113,25 @@ indexError :: Int -> Int -> a
 indexError index size = error ("Aihc.Lir.Flat: index " <> show index <> " is outside an array of " <> show size <> " elements")
 
 -- | A new array of integers, with each element set to a value.
+--
+-- Most arrays start at zero or at -1. Each byte of these values is the same,
+-- so one primitive operation sets all of the array. Other values need a loop.
 newInts :: Int -> Int -> ST s (STUArray s Int Int)
 newInts size value = do
   let !count@(I# count#) = max 0 size
   array <- ST $ \state -> case newByteArray# (count# *# 8#) state of
     (# state', bytes #) -> (# state', STUArray 0 (count - 1) count bytes #)
-  forUpTo count (\index -> writeInt array index value)
+  case value of
+    0 -> fillBytes array 0
+    -1 -> fillBytes array 255
+    _ -> forUpTo count (\index -> writeInt array index value)
   pure array
+
+-- | Set each byte of an array of integers to the same value.
+fillBytes :: STUArray s Int Int -> Int -> ST s ()
+fillBytes (STUArray _ _ (I# count#) bytes) (I# byte#) =
+  ST $ \state -> case setByteArray# bytes 0# (count# *# 8#) byte# state of
+    state' -> (# state', () #)
 
 {-# INLINE readInt #-}
 readInt :: STUArray s Int Int -> Int -> ST s Int
