@@ -724,8 +724,8 @@ lintAlt env scrutType expected alt =
                 _ -> []
               -- Inside the alternative, the scrutinee is this constructor
               -- applied to the field binders.
-              fields = (name, map (Right . binderName) (altBinders alt))
-              known = List.foldl' (\current scrutinee -> Map.insert scrutinee fields current) (teKnownFields envFields) (teScrutineeNames env)
+              knownApplication = (name, map (Right . binderName) (altBinders alt))
+              known = List.foldl' (\current scrutinee -> Map.insert scrutinee knownApplication current) (teKnownFields envFields) (teScrutineeNames env)
           checkResult ((evaluated (strictBinders <> valueBinders) envFields) {teKnownFields = known})
   where
     checkResult inner = case expected of
