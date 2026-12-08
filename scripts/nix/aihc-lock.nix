@@ -29,6 +29,12 @@
   # More shell commands that set the environment of each build. Each line
   # ends with a newline.
   extraEnvironment ? "",
+  # The Haskell build tools of each build. Some Hackage packages have Happy
+  # or Alex sources, as the grammar of pretty-show, or hsc2hs sources. A
+  # null value removes the tool.
+  happy ? pkgs.haskellPackages.happy,
+  alex ? pkgs.haskellPackages.alex,
+  hsc2hs ? pkgs.haskellPackages.hsc2hs,
 }: let
   inherit (pkgs) lib;
 
@@ -113,28 +119,28 @@
     done
   '';
 
+  hsc2hsSetup = lib.optionalString (hsc2hs != null) "export AIHC_HSC2HS=${hsc2hs}/bin/hsc2hs";
+
   # A derivation that runs a script with aihc and the tools that its builds
   # need. The script starts with the environment of aihc.
   runAihc = name: script:
     pkgs.runCommandCC name {
-      # aihc compiles C with clang and archives with the LLVM tools. Some
-      # Hackage packages have Happy or Alex sources, as the grammar of
-      # pretty-show, or hsc2hs sources.
+      # aihc compiles C with clang and archives with the LLVM tools.
       nativeBuildInputs =
         [
           aihc
           pkgs.coreutils
           pkgs.llvmPackages.bintools
           pkgs.llvmPackages.clang
-          pkgs.haskellPackages.happy
-          pkgs.haskellPackages.alex
         ]
+        ++ lib.optional (happy != null) happy
+        ++ lib.optional (alex != null) alex
         ++ extraInputs;
       buildInputs = systemLibraries;
     } ''
       export LANG=C.UTF-8
       export LC_ALL=C.UTF-8
-      export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
+      ${hsc2hsSetup}
       export HOME="$TMPDIR"
       export XDG_CACHE_HOME="$TMPDIR/cache"
       # Print plain progress lines, not a live display.

@@ -48,6 +48,17 @@
         planSource = sources.projectPlanSrc pkgs;
         packageSource = directories: sources.projectTestSrc directories pkgs;
       };
+    # happy, built by the released aihc. It exists only on a system with a
+    # release.
+    aihcHappyFor = pkgs: let
+      release = mkAihcRelease pkgs;
+    in
+      pkgs.lib.optionalAttrs (release != null) {
+        happy = import ./scripts/nix/aihc-happy.nix {
+          inherit pkgs;
+          aihc = release;
+        };
+      };
     aihcCompilerFor = pkgs: let
       compiler = mkAihcCompiler pkgs;
     in
@@ -56,7 +67,7 @@
       inherit mkWasiSysroot mkEditorGrammars mkAihcRelease;
     };
   in {
-    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs // aihcCompilerFor pkgs);
+    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs // aihcCompilerFor pkgs // aihcHappyFor pkgs);
 
     formatter = core.forAllSystems (pkgs: pkgs.alejandra);
 
