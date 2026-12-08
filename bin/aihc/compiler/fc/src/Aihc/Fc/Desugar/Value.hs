@@ -91,7 +91,8 @@ import Aihc.Parser.Syntax ( noSourceSpan,mergeSourceSpans)
 import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Syntax.Traverse (sourceSpanList)
 import Aihc.Tc.Types
-  ( Pred (..),
+  ( Exact (..),
+    Pred (..),
     TcKinds,
     TcType (..),
     TyCon,
