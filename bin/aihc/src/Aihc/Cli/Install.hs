@@ -318,7 +318,7 @@ import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
 import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, tryTakeMVar, withMVar)
-import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (ErrorCall (..), Handler (..), SomeAsyncException, SomeException, bracket_, catches, evaluate, finally, fromException, throwIO, try, tryJust)
@@ -330,7 +330,7 @@ import Data.Char (isDigit, isSpace, toLower)
 import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn)
+import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -5915,16 +5915,19 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
     [] -> pure ()
   finished <- Map.fromList <$> forM (zip [0 :: Int ..] files) (\(index, _) -> (,) index <$> newEmptyMVar)
   let finish index = putMVar (finished Map.! index) ()
-  mapConcurrently
-    ( \(index, file, targets) -> do
-        -- The wait is before the semaphore, so that a file that waits does
-        -- not keep a tool slot from the files it waits for.
-        forM_ targets $ \(target, _) -> readMVar (finished Map.! target)
-        result <- bracket_ (waitQSem limit) (signalQSem limit) (preprocessFile file (map snd targets) [stemAt target <.> "chi" | (target, _) <- targets])
-        finish index
-        pure result
-    )
-    (zip3 [0 :: Int ..] files imports)
+  results <-
+    mapConcurrently
+      ( \(index, file, targets) -> do
+          -- The wait is before the semaphore, so that a file that waits does
+          -- not keep a tool slot from the files it waits for.
+          forM_ targets $ \(target, _) -> readMVar (finished Map.! target)
+          result <- bracket_ (waitQSem limit) (signalQSem limit) (preprocessFile index file (map snd targets) [stemAt target <.> "chi" | (target, _) <- targets])
+          finish index
+          pure result
+      )
+      (zip3 [0 :: Int ..] files imports)
+  runHscBatch config limit (storePath </> "preprocess") (mapMaybe snd results)
+  pure (map fst results)
   where
     verbose = compileVerbose config
     placeholders = buildPlaceholders config root storePath siblings
@@ -5946,9 +5949,9 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
       where
         modulePath = map (\c -> if c == '.' then pathSeparator else c) importedModule
 
-    preprocessFile file importRoots chiPaths =
+    preprocessFile index file importRoots chiPaths =
       case HackageCabal.fileInfoPreprocessor file of
-        Nothing -> pure file
+        Nothing -> pure (file, Nothing)
         Just preprocessor -> do
           let input = HackageCabal.fileInfoPath file
               stem = stemFor file
@@ -5983,19 +5986,191 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
                     <> chiBytes
           previous <- readStampText stampPath
           exists <- doesFileExist output
-          if exists && previous == Just inputsHash
-            then verbose ("Reuse preprocessed: " <> output)
-            else do
-              createDirectoryIfMissing True (takeDirectory output)
-              TIO.writeFile macrosPath macros
-              verbose ("Preprocess: " <> unwords (executable : arguments))
-              -- The tool keeps its scratch files next to the output, and
-              -- an @#include "..."@ in the source resolves against the
-              -- source's own directory through the -I passed above.
-              environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
-              runToolIn (if isRelative relativeInput then root else takeDirectory output) environment executable arguments
-              BS8.writeFile stampPath (BS8.pack inputsHash)
-          pure file {HackageCabal.fileInfoPath = output, HackageCabal.fileInfoPreprocessor = Nothing}
+          job <-
+            if exists && previous == Just inputsHash
+              then Nothing <$ verbose ("Reuse preprocessed: " <> output)
+              else do
+                createDirectoryIfMissing True (takeDirectory output)
+                TIO.writeFile macrosPath macros
+                -- The tool keeps its scratch files next to the output, and
+                -- an @#include "..."@ in the source resolves against the
+                -- source's own directory through the -I passed above.
+                environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
+                let job =
+                      HscJob
+                        { hscJobIndex = index,
+                          hscJobDirectory = if isRelative relativeInput then root else takeDirectory output,
+                          hscJobEnvironment = environment,
+                          hscJobExecutable = executable,
+                          hscJobArguments = arguments,
+                          hscJobOutput = output,
+                          hscJobStamp = (stampPath, inputsHash)
+                        }
+                if preprocessor == Hsc2hs && targetRunsOnHost (compileTarget config) && not (hscDefinesC inputBytes)
+                  then do
+                    prepared <- prepareHscJob verbose job
+                    pure (if prepared then Just job else Nothing)
+                  else Nothing <$ runPreprocessJob verbose job
+          pure (file {HackageCabal.fileInfoPath = output, HackageCabal.fileInfoPreprocessor = Nothing}, job)
+
+-- | One run of a preprocessor over one file: where it runs, the command,
+-- the output, and the stamp that a finished run writes.
+data HscJob = HscJob
+  { hscJobIndex :: !Int,
+    hscJobDirectory :: !FilePath,
+    hscJobEnvironment :: ![(String, String)],
+    hscJobExecutable :: !FilePath,
+    hscJobArguments :: ![String],
+    hscJobOutput :: !FilePath,
+    hscJobStamp :: !(FilePath, String)
+  }
+
+-- | Run the preprocessor of a job as Cabal runs it, and write the stamp.
+runPreprocessJob :: (String -> IO ()) -> HscJob -> IO ()
+runPreprocessJob verbose job = do
+  verbose ("Preprocess: " <> unwords (hscJobExecutable job : hscJobArguments job))
+  runToolIn (hscJobDirectory job) (hscJobEnvironment job) (hscJobExecutable job) (hscJobArguments job)
+  uncurry BS8.writeFile (fmap BS8.pack (hscJobStamp job))
+
+-- | Whether a @.hsc@ file can define C code with the @#def@ directive.
+-- Then hsc2hs writes a C header and a C source beside the module, and only
+-- a normal run of hsc2hs writes them. The C directive @#define@ is not a
+-- @#def@ directive.
+hscDefinesC :: BS.ByteString -> Bool
+hscDefinesC = go
+  where
+    go bytes =
+      case BS8.elemIndex '#' bytes of
+        Nothing -> False
+        Just at ->
+          let rest = BS8.drop (at + 1) bytes
+              body = BS8.dropWhile (`elem` [' ', '\t']) (BS8.dropWhile (== '{') rest)
+           in isDef body || go rest
+    isDef body = BS8.pack "def" `BS8.isPrefixOf` body && BS8.indexMaybe body 3 `elem` map Just [' ', '\t']
+
+-- | The C compiler and its arguments that hsc2hs gives to the compile of
+-- the program of a file: the @--cc@ value, the @--cflag@ values, and the
+-- include directories.
+hscCompileCommand :: HscJob -> Maybe (FilePath, [String])
+hscCompileCommand job = do
+  compiler <- listToMaybe (mapMaybe (stripPrefix "--cc=") arguments)
+  pure (compiler, mapMaybe (stripPrefix "--cflag=") arguments <> filter ("-I" `isPrefixOf`) arguments)
+  where
+    arguments = hscJobArguments job
+
+-- | The C program that hsc2hs writes for a file, and its object.
+hscMakeSource, hscMakeObject :: HscJob -> FilePath
+hscMakeSource job = dropExtension (hscJobOutput job) <> "_hsc_make.c"
+hscMakeObject job = dropExtension (hscJobOutput job) <> "_hsc_make.o"
+
+-- | Make the program of a @.hsc@ file ready for 'runHscBatch', and give
+-- 'True'. hsc2hs writes the C program of the file and stops, and the C
+-- compiler compiles it with its own name for @main@. If a step fails,
+-- hsc2hs runs as usual and this gives 'False'.
+--
+-- hsc2hs compiles a helper source, links one program, and runs it for
+-- each file. For @unix@, these steps take more than half of the 0.2 s of
+-- each of its 48 files. The batch does them one time for all the files.
+prepareHscJob :: (String -> IO ()) -> HscJob -> IO Bool
+prepareHscJob verbose job =
+  case hscCompileCommand job of
+    Nothing -> False <$ runPreprocessJob verbose job
+    Just (compiler, flags) -> do
+      verbose ("Preprocess: " <> unwords (hscJobExecutable job : "--no-compile" : hscJobArguments job))
+      prepared <-
+        try $ do
+          runToolIn (hscJobDirectory job) (hscJobEnvironment job) (hscJobExecutable job) ("--no-compile" : hscJobArguments job)
+          runToolIn (hscJobDirectory job) (hscJobEnvironment job) compiler (["-c", hscMakeSource job, "-o", hscMakeObject job, "-Dmain=" <> hscMainName job] <> flags)
+      case prepared of
+        Right () -> pure True
+        Left (failure :: IOException) -> do
+          verbose ("Preprocess without a batch, because the program did not compile: " <> show failure)
+          removeHscJobFiles job
+          False <$ runPreprocessJob verbose job
+
+hscMainName :: HscJob -> String
+hscMainName job = "aihc_hsc_main_" <> show (hscJobIndex job)
+
+removeHscJobFiles :: HscJob -> IO ()
+removeHscJobFiles job = mapM_ removeFileIfPresent [hscMakeSource job, hscMakeObject job]
+
+-- | Link the programs that 'prepareHscJob' compiled into one program, and
+-- run it one time. The program calls the @main@ of each file with the
+-- standard output in the output of that file. Then the stamps are written.
+-- If a step fails, hsc2hs runs as usual for each file, so that its errors
+-- are the errors of hsc2hs.
+--
+-- The helper source is the one that hsc2hs writes for each file. Its first
+-- line includes the template header of hsc2hs, and the program of each
+-- file starts with the same line.
+runHscBatch :: ModuleCompileConfig -> QSem -> FilePath -> [HscJob] -> IO ()
+runHscBatch _ _ _ [] = pure ()
+runHscBatch config limit directory jobs@(first : _) = do
+  let batch = directory </> ".hsc2hs-batch"
+      utilsSource = batch </> "hsc_utils.c"
+      driverSource = batch </> "hsc_driver.c"
+      program = batch </> "hsc_driver"
+  linked <-
+    try $ do
+      (compiler, flags) <- maybe (ioError (userError "hsc2hs has no C compiler")) pure (hscCompileCommand first)
+      template <- takeWhile (/= '\n') . T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile (hscMakeSource first)
+      unless ("#include " `isPrefixOf` template) (ioError (userError "the hsc2hs program does not include its template"))
+      createDirectoryIfMissing True batch
+      writeFile utilsSource (unlines (template : hscUtilsBody))
+      writeFile driverSource (hscDriverSource (map hscMainName jobs))
+      let run = runToolIn (hscJobDirectory first) (hscJobEnvironment first)
+      verbose ("Preprocess " <> show (length jobs) <> " hsc2hs programs in one program")
+      run compiler (["-c", utilsSource, "-o", batch </> "hsc_utils.o"] <> flags)
+      run compiler (["-c", driverSource, "-o", batch </> "hsc_driver.o"] <> flags)
+      run compiler (["-o", program, batch </> "hsc_driver.o", batch </> "hsc_utils.o"] <> map hscMakeObject jobs)
+      run program (map hscJobOutput jobs)
+  mapM_ removeHscJobFiles jobs
+  exists <- doesDirectoryExist batch
+  when exists (removeDirectoryRecursive batch)
+  case linked of
+    Right () -> forM_ jobs $ \job -> uncurry BS8.writeFile (fmap BS8.pack (hscJobStamp job))
+    Left (failure :: IOException) -> do
+      verbose ("Preprocess each file, because the program of all files failed: " <> show failure)
+      void (mapConcurrently (bracket_ (waitQSem limit) (signalQSem limit) . runPreprocessJob verbose) jobs)
+  where
+    verbose = compileVerbose config
+
+-- | The definitions of the helper source that hsc2hs 0.68 writes for its
+-- program. The template header declares them.
+hscUtilsBody :: [String]
+hscUtilsBody =
+  [ "#include <stddef.h>",
+    "#include <string.h>",
+    "#include <stdio.h>",
+    "#include <stdarg.h>",
+    "#include <ctype.h>",
+    "int hsc_printf(const char *format, ...) {",
+    "    int r;",
+    "    va_list argp;",
+    "    va_start(argp, format);",
+    "    r = vprintf(format, argp);",
+    "    va_end(argp);",
+    "    return r;",
+    "}",
+    "int hsc_toupper(int c) { return toupper(c); }",
+    "int hsc_tolower(int c) { return tolower(c); }",
+    "int hsc_putchar(int c) { return putchar(c); }",
+    "int hsc_fputs(const char *s, void *stream) { return fputs(s, (FILE *)stream); }",
+    "void *hsc_stdout(void) { return (void *)stdout; }"
+  ]
+
+-- | The @main@ of the program of all files. Argument @i@ is the output of
+-- the program of file @i@.
+hscDriverSource :: [String] -> String
+hscDriverSource mains =
+  unlines $
+    ["#include <stdio.h>"]
+      <> ["int " <> name <> "(void);" | name <- mains]
+      <> ["int main(int argc, char **argv) {", "  if (argc != " <> show (length mains + 1) <> ") return 2;"]
+      <> [ "  if (!freopen(argv[" <> show index <> "], \"w\", stdout) || " <> name <> "() != 0 || fflush(stdout) != 0) return 1;"
+         | (index, name) <- zip [1 :: Int ..] mains
+         ]
+      <> ["  return 0;", "}"]
 
 -- | The executable and arguments that run a preprocessor over one file,
 -- given the path of that file's @cabal_macros.h@ and, for c2hs, the roots
