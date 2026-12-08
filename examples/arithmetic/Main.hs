@@ -20,6 +20,10 @@ main = do
   shifts
   putStrLn (if integerChecks then "integer ok" else "integer fail")
   putStrLn (if floatingChecks then "floating ok" else "floating fail")
+  -- The elements of an open Integer enumeration are evaluated. If not, the
+  -- list keeps each element and the program goes past the -M100M limit of
+  -- the example run.
+  print (length (take 5000000 [1 :: Integer ..]))
 
 -- The three unchecked shifts of a signed integer lower to the shift
 -- operations of the backend: a left shift, an arithmetic shift right that
