@@ -207,6 +207,7 @@ library
     Aihc.Cli.ResolveArtifact
     Aihc.Cli.Run
     Aihc.Cli.Splice
+    Aihc.Cli.StageReport
     Aihc.Cli.Store
     Aihc.Cli.TaskGraph
     Aihc.Cli.Terminal

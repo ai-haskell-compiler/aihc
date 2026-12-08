@@ -46,6 +46,7 @@ aihc build INPUT [OPTIONS]
 | `--ticky` | Count the entries of each function. See [Ticky counters](ticky-counters.md). |
 | `--verbose` | Print each build step. |
 | `--print-timings` | Print the time of each compiler stage. |
+| `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
 
 ## Test
 
@@ -122,6 +123,39 @@ aihc install PACKAGE [OPTIONS]
 | `--no-code` | Check the package but do not generate code. |
 | `--verbose` | Print each installation step. |
 | `--print-timings` | Print the time of each compiler stage. |
+| `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
+
+## Stage report
+
+`--timing-report FILE` writes a report of the compile to `FILE`.
+Use it to find a source that is much slower to compile than the other sources.
+
+The report has one row for each unit and stage.
+A unit is a strongly connected group of modules.
+The stages are parse, splice, resolve, type-check, desugar, optimize, grin, native, and backend-other.
+The throughput of a row is the size of the sources of the unit divided by the time of the stage.
+The size of a module is the size of its file or of its text after CPP, whichever is larger.
+
+The report starts with a summary of each stage.
+Then it has one table for each stage, and a last table with the sum of the stages of each unit.
+Each table starts at the unit with the lowest throughput.
+The `slowdown` column divides the median throughput of the stage by the throughput of the unit.
+The `excess_ms` column gives the time that the unit uses more than a unit with the median throughput.
+A small module can have a low throughput only because each unit has a fixed cost.
+Thus, also look at `excess_ms`.
+
+A stage that reused its artifacts from an earlier build is not in the report.
+For a full report, build into an empty build root with `--build-root`.
+
+The times are wall times.
+In a parallel build, a task also waits for locks and for the garbage collector.
+For times with less noise, use one capability:
+
+```bash
+aihc install PACKAGE --timing-report report.txt +RTS -N1 -RTS
+```
+
+The command writes the report also when the build fails or when you stop it.
 
 ## Progress output
 

@@ -141,6 +141,17 @@ import Aihc.Cli.Options (InstallOptions (..), PlanOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..), progressTaskObserver, quietProgress, renderProgressItem, withProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifactParts)
+import Aihc.Cli.StageReport
+  ( Stage (..),
+    UnitClock,
+    UnitTimes,
+    addStageTime,
+    markStageReused,
+    newUnitClock,
+    readUnitTimes,
+    renderStageReport,
+    timeStage,
+  )
 import Aihc.Cli.Store (defaultStoreRoot)
 import Aihc.Cli.TaskGraph
   ( Task (..),
@@ -328,6 +339,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error (lenientDecode)
+import Data.Text.Foreign qualified as Text.Foreign
 import Data.Text.IO qualified as TIO
 import Data.Typeable (eqT, (:~:) (Refl))
 import Data.Word (Word64)
@@ -362,6 +374,12 @@ data SourceModule = SourceModule
     -- root. It does not depend on the directory of the package.
     sourceModuleFileName :: !FilePath,
     sourceModuleSize :: !Int,
+    -- | The time of the parse task of the module, for the stage report.
+    -- The parse of the declarations is later, in the resolve task.
+    sourceModuleParseNs :: !Word64,
+    -- | The size of the text after CPP, in bytes. A module that includes
+    -- other source files with CPP has more text than its file.
+    sourceModuleTextSize :: !Int,
     -- | A digest of everything the parse of this module depended on: its
     -- bytes, the cabal settings that shaped it, and, for a module that runs
     -- CPP, the headers it included and the dependency versions its
@@ -603,7 +621,9 @@ data UnitRuntime = UnitRuntime
     runtimeTypeResult :: !(TMVar TypeUnitResult),
     -- | The desugar step of the checked unit, which the desugar task takes.
     runtimeDesugarInput :: !(TMVar (IO (Maybe PendingBackend))),
-    runtimeBackendInput :: !(TMVar (Maybe PendingBackend))
+    runtimeBackendInput :: !(TMVar (Maybe PendingBackend)),
+    -- | The time of each stage of the unit, for the stage report.
+    runtimeClock :: !UnitClock
   }
 
 data ModuleCompileConfig = ModuleCompileConfig
@@ -658,6 +678,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileHeaderDirectory :: !FilePath,
     compileVerbose :: String -> IO (),
     compilePrintTimings :: String -> IO (),
+    -- | Write the stage report of the graph to this file when the graph
+    -- ends. See "Aihc.Cli.StageReport".
+    compileTimingReport :: !(Maybe FilePath),
     compileUseColor :: !Bool,
     -- | The warning flags of the command line. The report of a package
     -- applies them to the stored warnings. They are not a part of a key
@@ -933,6 +956,7 @@ installPlanned reporter options adjust plan = do
               compileCodeModel = if installPositionIndependent options then Wasm.PositionIndependent else Wasm.Static,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
+              compileTimingReport = installTimingReport options,
               compileUseColor = useColor,
               compileProgress = reporter
             }
@@ -979,6 +1003,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileHeaderDirectory = headerDirectory,
         compileVerbose = const (pure ()),
         compilePrintTimings = const (pure ()),
+        compileTimingReport = Nothing,
         compileUseColor = False,
         compileWarningOptions = defaultWarningOptions,
         compileProgress = quietProgress stdout,
@@ -1254,6 +1279,8 @@ data InstallShared = InstallShared
     -- the same gives the same result as a hash of the store entry.
     sharedStagingRoot :: !(MVar (Maybe FilePath)),
     sharedBackendPhaseTimings :: !(IORef BackendPhaseTimings),
+    -- | The stage times of each unit of the graph, for the stage report.
+    sharedUnitTimes :: !(IORef [IO UnitTimes]),
     -- | The facts of the store modules that the packages read. Each
     -- package reads them through its own provider, and this cache lets
     -- the providers decode each artifact only once.
@@ -1416,6 +1443,7 @@ installGraph config locations plans components = do
   executablesRef <- newIORef []
   temporaryRoots <- newIORef Set.empty
   phaseTimings <- newIORef mempty
+  unitTimesRef <- newIORef []
   providerCache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
   spliceLock <- newMVar ()
   finishedStaged <- newIORef Map.empty
@@ -1429,6 +1457,7 @@ installGraph config locations plans components = do
             sharedTemporaryRoots = temporaryRoots,
             sharedStagingRoot = stagingRoot,
             sharedBackendPhaseTimings = phaseTimings,
+            sharedUnitTimes = unitTimesRef,
             sharedProviderCache = providerCache,
             sharedFileDigests = fileDigests,
             sharedSpliceLock = spliceLock,
@@ -1446,7 +1475,13 @@ installGraph config locations plans components = do
         dependencies <- mapM (mapM (planSlot shared graph slotsRef False) . componentDependencies) components
         packageCount <- Map.size <$> readIORef slotsRef
         zipWithM (executableSlot shared graph) [packageCount ..] (zip components dependencies) >>= writeIORef executablesRef
-  outcome <- try (runTaskGraphWith (progressTaskObserver (compileProgress config)) (max 1 capabilities) seed)
+  -- The report is also written when the graph fails or the user stops
+  -- it: then it has the stages that ended.
+  let writeTimingReport =
+        forM_ (compileTimingReport config) $ \path -> do
+          units <- sequence . reverse =<< readIORef unitTimesRef
+          writeFile path (renderStageReport capabilities units)
+  outcome <- try (runTaskGraphWith (progressTaskObserver (compileProgress config)) (max 1 capabilities) seed `finally` writeTimingReport)
   timings <- case outcome of
     Right timings -> do
       publishFinished `finally` removeTemporaryRoots
@@ -2438,13 +2473,13 @@ addModuleBuild graph shared build = do
               taskOrder = order,
               taskDependencies = Set.empty,
               taskAction = inItem $ do
-                (parsedSource, parsedModule) <- parseSource (compileHeaderDirectory config) (moduleBuildPackageRoot build) (moduleBuildVersions build) file
+                ((parsedSource, parsedModule), parseNs) <- measureTime (parseSource (compileHeaderDirectory config) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
                 let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
                 spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
                 -- The header fields of the module are strict, so the import
                 -- list is known once the source exists. The declarations
                 -- stay suspended: see 'sourceModuleLoad'.
-                source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest}
+                source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest, sourceModuleParseNs = parseNs}
                 atomically (putTMVar slot source)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
@@ -2629,6 +2664,21 @@ partitionModules graph shared build sourceSlots = do
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
+        <*> newUnitClock
+  -- The parse tasks of the modules ran before the units existed.
+  forM_ runtimes $ \runtime ->
+    addStageTime (runtimeClock runtime) StageParse (sum (map sourceModuleParseNs (sourceUnitSources (runtimeUnit runtime))))
+  -- The report reads only the clock and these numbers, so it does not
+  -- keep the sources of the unit.
+  unitTimes <-
+    forM runtimes $ \runtime -> do
+      let sources = sourceUnitSources (runtimeUnit runtime)
+      label <- evaluate (force (unitLabel (runtimeUnit runtime)))
+      modules <- evaluate (length sources)
+      -- The larger size counts the source files that a module includes.
+      bytes <- evaluate (sum [max (sourceModuleSize source) (sourceModuleTextSize source) | source <- sources])
+      pure (readUnitTimes (packageIdText (packageId resolvePackage)) label modules bytes (runtimeClock runtime))
+  atomicModifyIORef' (sharedUnitTimes shared) (\known -> (unitTimes <> known, ()))
   -- A store package builds in a temporary root. Nothing checks its stamps
   -- again, so it records no times.
   temporaryRoots <- readIORef (sharedTemporaryRoots shared)
@@ -2713,14 +2763,14 @@ partitionModules graph shared build sourceSlots = do
                           then map runtimeTypeTask below <> moduleBuildFinishAfter build
                           else map runtimeResolveTask below
                       ),
-                  taskAction = inItem (runResolveUnit context runtimeMap runtime)
+                  taskAction = inItem (timeStage (runtimeClock runtime) StageResolve (runResolveUnit context runtimeMap runtime))
                 },
               Task
                 { taskId = runtimeTypeTask runtime,
                   taskKind = TaskTypeCheck,
                   taskOrder = unitOrder,
                   taskDependencies = Set.fromList (runtimeResolveTask runtime : map runtimeTypeTask below),
-                  taskAction = reportCompiling >> inItem (runTypeUnit context runtimeMap runtime) >> when noCode (reportCompiled unit)
+                  taskAction = reportCompiling >> inItem (timeStage (runtimeClock runtime) StageTypeCheck (runTypeUnit context runtimeMap runtime)) >> when noCode (reportCompiled unit)
                 }
             ]
               <> concat
@@ -3308,6 +3358,8 @@ parseSource headerDir root versions fileInfo = do
         { sourceModulePath = path,
           sourceModuleFileName = HackageCabal.fileInfoName fileInfo,
           sourceModuleSize = BS.length bytes,
+          sourceModuleParseNs = 0,
+          sourceModuleTextSize = Text.Foreign.lengthWord8 sourceText,
           sourceModuleHash = moduleDepsDigest deps,
           sourceModuleLoad = load,
           sourceModuleName = name,
@@ -3734,8 +3786,11 @@ runResolveUnit context runtimes runtime = do
   -- This task owns the parse trees from here: they leave with the type
   -- input, and nothing else holds them.
   bootUnits <- takeUnitBootUnits resolvePackage sources
-  parsedModules <- takePackageModuleUnits resolvePackage sources
-  let expand = expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules
+  -- The first load of a tree parses the declarations of the module.
+  parsedModules <- timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
+  let expand =
+        (if unitHasSplices then timeStage (runtimeClock runtime) StageSplice else id)
+          (expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules)
   reused <-
     if parseSuccess && dependenciesSucceeded
       then reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
@@ -3743,6 +3798,7 @@ runResolveUnit context runtimes runtime = do
   (result, typeInput) <- case reused of
     Just (unitExports, scopeHashes) -> do
       verbose ("Reuse resolve context: " <> T.unpack (unitLabel unit))
+      markStageReused (runtimeClock runtime) StageResolve
       -- The splices of a unit with reused resolve artifacts run only when
       -- the type-check task cannot reuse the type artifacts. Each splice
       -- can start a build of a splice package and an engine, and a reused
@@ -4157,6 +4213,10 @@ runTypeUnit context runtimes runtime = do
   -- The modules of the unit are this task's to check and then drop.
   typeInput <- atomically (takeTMVar (runtimeTypeInput runtime))
   checkTypeUnit context runtimes runtime resolvedOutput typeInput
+  -- A unit that reused its type artifacts did no type check.
+  result <- atomically (tryReadTMVar (runtimeTypeResult runtime))
+  when (maybe False (not . Set.null . typeUnitReused) result) $
+    markStageReused (runtimeClock runtime) StageTypeCheck
 
 -- | The type-check task of a unit with its type input. A deferred input
 -- first tries to reuse the type artifacts. If it cannot, the task runs the
@@ -4515,7 +4575,9 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
 runDesugarUnit :: UnitRuntime -> IO ()
 runDesugarUnit runtime = do
   desugarUnit <- atomically (takeTMVar (runtimeDesugarInput runtime))
-  pending <- desugarUnit
+  (pending, desugarNs) <- measureTime desugarUnit
+  -- A unit that reused its artifacts has no desugar step.
+  when (isJust pending) (addStageTime (runtimeClock runtime) StageDesugar desugarNs)
   atomically (putTMVar (runtimeBackendInput runtime) pending)
 
 -- | The stamp of a unit whose type artifacts, and objects when code is
@@ -4600,7 +4662,13 @@ runBackendUnit context runtime = do
               )
           )
       ended <- getMonotonicTimeNSec
-      atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> withOtherTime started ended phaseTimings, ()))
+      let unitPhases = withOtherTime started ended phaseTimings
+          clock = runtimeClock runtime
+      atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> unitPhases, ()))
+      addStageTime clock StageOptimize (backendOptimizeNs unitPhases)
+      addStageTime clock StageGrin (backendGrinNs unitPhases)
+      addStageTime clock StageNative (backendNativeNs unitPhases)
+      addStageTime clock StageBackendOther (backendOtherNs unitPhases)
     _ -> do
       ended <- getMonotonicTimeNSec
       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> withOtherTime started ended mempty, ()))

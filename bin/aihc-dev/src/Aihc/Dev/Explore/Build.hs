@@ -110,6 +110,7 @@ runExplorerBuild input target directory level send = do
             buildWasmImage = False,
             buildVerbose = False,
             buildPrintTimings = False,
+            buildTimingReport = Nothing,
             buildOutput = Just (directory </> "bin"),
             buildExecutables = [],
             buildPlanOptions = defaultPlanOptions

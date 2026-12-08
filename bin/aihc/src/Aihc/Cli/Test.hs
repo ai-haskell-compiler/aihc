@@ -142,6 +142,7 @@ testBuildOptions options =
       buildWasmImage = False,
       buildVerbose = testVerbose options,
       buildPrintTimings = False,
+      buildTimingReport = Nothing,
       buildOutput = Nothing,
       buildExecutables = testSuites options,
       buildPlanOptions = testPlanOptions options
