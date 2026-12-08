@@ -57,6 +57,7 @@ import Aihc.Native.Lir qualified as Native
 import Aihc.Native.Move (orderMoves)
 import Control.Monad (when)
 import Data.Bits (shiftR)
+import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict (Map)
@@ -578,19 +579,19 @@ wrappedImmediate ty operand =
 
 signedValue :: Int -> Integer -> Integer
 signedValue bits value
-  | value >= 2 ^ (bits - 1) = value - 2 ^ bits
+  | value >= Bits.bit (bits - 1) = value - Bits.bit bits
   | otherwise = value
 
 signedImmediate :: Integer -> Maybe Integer
 signedImmediate bits
-  | bits < 2 ^ (31 :: Int) = Just bits
-  | bits >= 2 ^ (64 :: Int) - 2 ^ (31 :: Int) = Just (bits - 2 ^ (64 :: Int))
+  | bits < Bits.bit 31 = Just bits
+  | bits >= Bits.bit 64 - Bits.bit 31 = Just (bits - Bits.bit 64)
   | otherwise = Nothing
 
 canonicalInteger :: Type -> Integer -> Integer
 canonicalInteger ty value
-  | typeBits ty >= 64 = value `mod` (2 ^ (64 :: Int))
-  | otherwise = value `mod` (2 ^ typeBits ty)
+  | typeBits ty >= 64 = value `mod` Bits.bit 64
+  | otherwise = value `mod` Bits.bit (typeBits ty)
 
 -- | The address of a symbol, through its Global Offset Table entry. A
 -- RIP-relative @lea@ of a symbol from a shared library cannot link into a
@@ -609,7 +610,7 @@ immediate :: (Integral value) => Amd64Register -> value -> Amd64Statement
 immediate register value
   | integer == 0 = amd64Instruction (AmdXor (Amd64RmRegister dword) (Amd64BinaryRegister dword))
   | integer >= 0 && integer <= 0xffffffff = amd64Instruction (AmdMov (dwordRegister register) (Amd64MoveImmediate integer))
-  | otherwise = amd64Instruction (AmdMov register (Amd64MoveImmediate (integer `mod` (2 ^ (64 :: Int)))))
+  | otherwise = amd64Instruction (AmdMov register (Amd64MoveImmediate (integer `mod` Bits.bit 64)))
   where
     integer = toInteger value
     dword = dwordRegister register

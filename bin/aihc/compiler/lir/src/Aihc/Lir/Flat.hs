@@ -86,7 +86,7 @@ import Data.Array.Unboxed (Array, listArray)
 import Data.Bits (complement, countTrailingZeros, shiftL, (.&.), (.|.))
 import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
 import GHC.Arr qualified as Arr
-import GHC.Exts (Int (..), indexArray#, indexIntArray#, newByteArray#, readIntArray#, unsafeFreezeByteArray#, writeIntArray#, (*#))
+import GHC.Exts (Int (..), indexArray#, indexIntArray#, newByteArray#, readIntArray#, setByteArray#, unsafeFreezeByteArray#, writeIntArray#, (*#))
 import GHC.ST (ST (..))
 
 -- | These wrappers fix the array type, which the class of the operation
@@ -116,9 +116,14 @@ indexError index size = error ("Aihc.Lir.Flat: index " <> show index <> " is out
 newInts :: Int -> Int -> ST s (STUArray s Int Int)
 newInts size value = do
   let !count@(I# count#) = max 0 size
-  array <- ST $ \state -> case newByteArray# (count# *# 8#) state of
+  array@(STUArray _ _ _ storage) <- ST $ \state -> case newByteArray# (count# *# 8#) state of
     (# state', bytes #) -> (# state', STUArray 0 (count - 1) count bytes #)
-  forUpTo count (\index -> writeInt array index value)
+  -- Zero and minus one have the same value in each byte, so one fill of
+  -- the bytes gives them. Most arrays start with one of the two.
+  case value of
+    0 -> ST $ \state -> (# setByteArray# storage 0# (count# *# 8#) 0# state, () #)
+    -1 -> ST $ \state -> (# setByteArray# storage 0# (count# *# 8#) 255# state, () #)
+    _ -> forUpTo count (\index -> writeInt array index value)
   pure array
 
 {-# INLINE readInt #-}

@@ -59,6 +59,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), get, modify, modify', put, runState, runStateT)
+import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
 import Data.Int (Int64)
@@ -1369,8 +1370,8 @@ literalBits ty literal =
 
 canonicalInteger :: Type -> Integer -> Integer
 canonicalInteger ty value
-  | typeBits ty >= 64 = value `mod` (2 ^ (64 :: Int))
-  | otherwise = value `mod` (2 ^ typeBits ty)
+  | typeBits ty >= 64 = value `mod` Bits.bit 64
+  | otherwise = value `mod` Bits.bit (typeBits ty)
 
 tshow :: (Show value) => value -> Text
 tshow = T.pack . show
