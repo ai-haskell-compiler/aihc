@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RankNTypes #-}
 
 -- | Write AMD64 ELF relocatable objects.
 module Aihc.Native.Elf
@@ -8,13 +9,15 @@ module Aihc.Native.Elf
 where
 
 import Aihc.Native.Object
-import Control.Monad (replicateM_, when)
+import Control.Monad (when, zipWithM_)
+import Control.Monad.ST (ST, runST)
 import Data.Array (Array, listArray, (!))
-import Data.Binary.Put
-import Data.Bits (countTrailingZeros, shiftL, (.&.), (.|.))
+import Data.Bits (countTrailingZeros, shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Short.Internal (ShortByteString (SBS), fromShort)
+import Data.ByteString.Unsafe qualified as BU
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (mapAccumL)
@@ -22,10 +25,11 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray, newPinnedByteArray, setByteArray, unsafeFreezeByteArray, writeByteArray)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text.Encoding qualified as Text
-import Data.Word (Word32, Word64)
+import Data.Word (Word32, Word64, Word8)
 
 -- | Write an object without the debug symbols.
 writeAmd64Elf :: Image -> Either ObjectError BL.ByteString
@@ -79,11 +83,14 @@ writeImage debugSymbols image payloads = do
                           then PointTarget index distance
                           else PieceTarget index (fromIntegral distance)
               _ -> NamedTarget (relocationSymbol relocation)
-      relocationTargets =
-        [ target relocation
-        | piece <- pieces,
-          relocation <- pieceRelocations piece
+      -- Each relocation with its target. The symbol table and the
+      -- relocation sections both read the targets, so each target is found
+      -- only once.
+      pieceTargets =
+        [ (index, piece, [(relocation, target relocation) | relocation <- pieceRelocations piece])
+        | (index, piece) <- pieceIndexes
         ]
+      relocationTargets = [found | (_, _, pairs) <- pieceTargets, (_, found) <- pairs]
       sectionSymbols = Set.toAscList (Set.fromList [index | PieceTarget index _ <- relocationTargets])
       pointSymbols = Set.toAscList (Set.fromList [(index, distance) | PointTarget index distance <- relocationTargets])
       namedSymbols = [(index, symbol) | (index, symbol) <- zip [0 ..] (imageSymbols image), symbolGlobal symbol]
@@ -96,8 +103,8 @@ writeImage debugSymbols image payloads = do
       sectionSymbolIndexes = Map.fromList (zip sectionSymbols [1 :: Word32 ..])
       pointSymbolIndexes = Map.fromList (zip pointSymbols [fromIntegral (1 + length sectionSymbols) :: Word32 ..])
       namedIndexes = IntMap.fromList (zip (map fst namedSymbols) [fromIntegral localSymbolCount ..])
-      relocationEntry relocation =
-        case target relocation of
+      relocationEntry relocation found =
+        case found of
           PieceTarget index distance -> (sectionSymbolIndexes Map.! index, relocationAddend relocation + distance)
           PointTarget index distance -> (pointSymbolIndexes Map.! (index, distance), relocationAddend relocation)
           NamedTarget index -> (namedIndexes IntMap.! index, relocationAddend relocation)
@@ -106,10 +113,10 @@ writeImage debugSymbols image payloads = do
         [ RelocationDescription
             { relocationName = ".rela" <> pieceName piece,
               relocationTargetIndex = index,
-              relocationValues = [(relocationOffset relocation - pieceStart piece, relocationKind relocation, relocationEntry relocation) | relocation <- pieceRelocations piece]
+              relocationValues = [(relocationOffset relocation - pieceStart piece, relocationKind relocation, relocationEntry relocation found) | (relocation, found) <- pairs]
             }
-        | (index, piece) <- pieceIndexes,
-          not (null (pieceRelocations piece))
+        | (index, piece, pairs) <- pieceTargets,
+          not (null pairs)
         ]
       pieceCount = length pieces
       relocationCount = length relocationSections
@@ -131,26 +138,38 @@ writeImage debugSymbols image payloads = do
       sectionCount = 1 + length sectionNames
       pieceOf role offset = maybe (0, 0) (\(start, index) -> (index, offset - start)) (pieceAt role offset)
   when (sectionCount >= 0xff00) (Left (ObjectSizeOverflow "ELF section count"))
-  pure . runPut $ do
-    putHeader sectionHeaderOffset sectionCount sectionStringTableIndex
-    _ <- putPieceContents 64 placedPieces
-    putPadding (alignUp 8 baseEnd - baseEnd)
-    _ <- putRelocationContents (alignUp 8 baseEnd) placedRelocations
-    putPadding (symbolOffset' - relocationEnd)
-    putNullSymbol
-    mapM_ putSectionSymbol sectionSymbols
-    mapM_ putPointSymbol pointSymbols
-    mapM_ (putFunctionSymbol pieceOf (fst symbolStrings)) debugFunctions
-    mapM_ (putNamedSymbol pieceOf (fst symbolStrings) . snd) namedSymbols
-    putByteString (snd symbolStrings)
-    putByteString (snd sectionStrings)
-    putPadding (sectionHeaderOffset - sectionStringOffset - fromIntegral (BS.length (snd sectionStrings)))
-    putNullSectionHeader
-    mapM_ (putPieceSectionHeader (fst sectionStrings)) placedPieces
-    mapM_ (putRelocationSectionHeader (fst sectionStrings) symbolTableIndex) placedRelocations
-    putTableSectionHeader (fst sectionStrings Map.! ".symtab") 2 symbolOffset' symbolSize stringTableIndex (fromIntegral localSymbolCount) 8 24
-    putTableSectionHeader (fst sectionStrings Map.! ".strtab") 3 stringOffset (fromIntegral (BS.length (snd symbolStrings))) 0 0 1 0
-    putTableSectionHeader (fst sectionStrings Map.! ".shstrtab") 3 sectionStringOffset (fromIntegral (BS.length (snd sectionStrings))) 0 0 1 0
+  -- The bytes of the pieces go to the output as they are. The header and
+  -- the tail, from the relocations to the section headers, are written into
+  -- buffers of their known size. A buffer starts as zeros, so the padding
+  -- needs no writes.
+  let tailStart = alignUp 8 baseEnd
+      fileEnd = sectionHeaderOffset + fromIntegral sectionCount * 64
+      header = fillBytes 64 (\buffer -> writeHeader buffer sectionHeaderOffset sectionCount sectionStringTableIndex)
+      tailBytes = fillBytes (fromIntegral (fileEnd - tailStart)) (\buffer -> do
+        let at offset = fromIntegral (offset - tailStart)
+            symbolAt index = at (symbolOffset' + 24 * index)
+            headerAt index = at (sectionHeaderOffset + 64 * index)
+            sectionStringIndexes = fst sectionStrings
+            symbolStringIndexes = fst symbolStrings
+            localStart = 1 + fromIntegral (length sectionSymbols + length pointSymbols)
+            namedStart = localStart + fromIntegral (length debugFunctions)
+        mapM_ (writeRelocationSection buffer at) placedRelocations
+        -- Index zero is the null symbol, which is all zeros.
+        zipWithM_ (\index symbol -> writeSectionSymbol buffer (symbolAt index) symbol) [1 ..] sectionSymbols
+        zipWithM_ (\index symbol -> writePointSymbol buffer (symbolAt index) symbol) [1 + fromIntegral (length sectionSymbols) ..] pointSymbols
+        zipWithM_ (\index function -> writeFunctionSymbol buffer (symbolAt index) pieceOf symbolStringIndexes function) [localStart ..] debugFunctions
+        zipWithM_ (\index (_, symbol) -> writeNamedSymbol buffer (symbolAt index) pieceOf symbolStringIndexes symbol) [namedStart ..] namedSymbols
+        writeBytes buffer (at stringOffset) (snd symbolStrings)
+        writeBytes buffer (at sectionStringOffset) (snd sectionStrings)
+        -- Index zero is the null section header, which is all zeros.
+        zipWithM_ (\index placed -> writePieceSectionHeader buffer (headerAt index) sectionStringIndexes placed) [1 ..] placedPieces
+        zipWithM_ (\index section -> writeRelocationSectionHeader buffer (headerAt index) sectionStringIndexes symbolTableIndex section) [fromIntegral (1 + pieceCount) ..] placedRelocations
+        let tableAt = headerAt (fromIntegral (1 + pieceCount + relocationCount))
+        writeTableSectionHeader buffer tableAt (sectionStringIndexes Map.! ".symtab") 2 symbolOffset' symbolSize stringTableIndex (fromIntegral localSymbolCount) 8 24
+        writeTableSectionHeader buffer (tableAt + 64) (sectionStringIndexes Map.! ".strtab") 3 stringOffset (fromIntegral (BS.length (snd symbolStrings))) 0 0 1 0
+        writeTableSectionHeader buffer (tableAt + 128) (sectionStringIndexes Map.! ".shstrtab") 3 sectionStringOffset (fromIntegral (BS.length (snd sectionStrings))) 0 0 1 0
+        )
+  pure (BL.fromChunks (header : pieceChunks 64 placedPieces (padding (tailStart - baseEnd) : [tailBytes])))
 
 -- | Each private function of the text section, with its size: the distance
 -- to the next defined symbol of the section, or to the end of the section.
@@ -316,45 +335,92 @@ placeRelocationSection offset description =
       size = fromIntegral (length (relocationValues description) * 24)
    in (placed + size, PlacedRelocationSection description placed)
 
-putHeader :: Word64 -> Int -> Word32 -> Put
-putHeader sectionHeaderOffset sectionCount sectionStringIndex = do
-  putByteString (BS.pack [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0])
-  replicateM_ 8 (putWord8 0)
-  putWord16le 1
-  putWord16le 62
-  putWord32le 1
-  putWord64le 0
-  putWord64le 0
-  putWord64le sectionHeaderOffset
-  putWord32le 0
-  putWord16le 64
-  putWord16le 0
-  putWord16le 0
-  putWord16le 64
-  putWord16le (fromIntegral sectionCount)
-  putWord16le (fromIntegral sectionStringIndex)
+-- | The bytes of a buffer of a size, after a write into it. The buffer
+-- starts as zeros.
+fillBytes :: Int -> (forall s. MutableByteArray s -> ST s ()) -> ByteString
+fillBytes size write = runST $ do
+  buffer <- newPinnedByteArray size
+  setByteArray buffer 0 size (0 :: Word8)
+  write buffer
+  ByteArray frozen <- unsafeFreezeByteArray buffer
+  -- The buffer is pinned, so this shares it rather than copying.
+  pure (fromShort (SBS frozen))
 
-putPieceContents :: Word64 -> [PlacedPiece] -> PutM Word64
-putPieceContents offset pieces =
+-- | Write the low bytes of a value, in little-endian order.
+writeLittle :: MutableByteArray s -> Int -> Int -> Word64 -> ST s ()
+writeLittle buffer offset width value = go 0
+  where
+    go index
+      | index >= width = pure ()
+      | otherwise = do
+          writeByteArray buffer (offset + index) (fromIntegral (value `shiftR` (8 * index)) :: Word8)
+          go (index + 1)
+
+write8 :: MutableByteArray s -> Int -> Word8 -> ST s ()
+write8 = writeByteArray
+
+write16 :: MutableByteArray s -> Int -> Word64 -> ST s ()
+write16 buffer offset = writeLittle buffer offset 2
+
+write32 :: MutableByteArray s -> Int -> Word32 -> ST s ()
+write32 buffer offset value = writeLittle buffer offset 4 (fromIntegral value)
+
+write64 :: MutableByteArray s -> Int -> Word64 -> ST s ()
+write64 buffer offset = writeLittle buffer offset 8
+
+writeBytes :: MutableByteArray s -> Int -> ByteString -> ST s ()
+writeBytes buffer offset bytes = go 0
+  where
+    size = BS.length bytes
+    go index
+      | index >= size = pure ()
+      | otherwise = do
+          write8 buffer (offset + index) (BU.unsafeIndex bytes index)
+          go (index + 1)
+
+-- | The bytes of the pieces, each at its offset, with zeros between them.
+pieceChunks :: Word64 -> [PlacedPiece] -> [ByteString] -> [ByteString]
+pieceChunks offset pieces rest =
   case pieces of
-    [] -> pure offset
-    placed : rest -> do
-      putPadding (placedPieceOffset placed - offset)
-      putLazyByteString (pieceBytes (placedPiece placed))
-      putPieceContents (placedPieceOffset placed + pieceSize (placedPiece placed)) rest
+    [] -> rest
+    placed : others ->
+      let piece = placedPiece placed
+       in padding (placedPieceOffset placed - offset)
+            : BL.foldrChunks (:) (pieceChunks (placedPieceOffset placed + pieceSize piece) others rest) (pieceBytes piece)
 
-putRelocationContents :: Word64 -> [PlacedRelocationSection] -> PutM Word64
-putRelocationContents offset sections =
-  case sections of
-    [] -> pure offset
-    section : rest -> do
-      putPadding (placedRelocationOffset section - offset)
-      mapM_ putRelocation (relocationValues (placedRelocationDescription section))
-      let next = placedRelocationOffset section + fromIntegral (length (relocationValues (placedRelocationDescription section)) * 24)
-      putRelocationContents next rest
+-- | A count of zero bytes.
+padding :: Word64 -> ByteString
+padding count
+  | size <= BS.length zeros = BU.unsafeTake size zeros
+  | otherwise = BS.replicate size 0
+  where
+    size = fromIntegral count
 
-putRelocation :: (Word64, FixupKind, (Word32, Int64)) -> Put
-putRelocation (offset, kind, (symbolIndex, addend)) = do
+zeros :: ByteString
+zeros = BS.replicate 4096 0
+{-# NOINLINE zeros #-}
+
+writeHeader :: MutableByteArray s -> Word64 -> Int -> Word32 -> ST s ()
+writeHeader buffer sectionHeaderOffset sectionCount sectionStringIndex = do
+  writeBytes buffer 0 (BS.pack [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0])
+  write16 buffer 16 1
+  write16 buffer 18 62
+  write32 buffer 20 1
+  write64 buffer 40 sectionHeaderOffset
+  write16 buffer 52 64
+  write16 buffer 58 64
+  write16 buffer 60 (fromIntegral sectionCount)
+  write16 buffer 62 (fromIntegral sectionStringIndex)
+
+writeRelocationSection :: MutableByteArray s -> (Word64 -> Int) -> PlacedRelocationSection -> ST s ()
+writeRelocationSection buffer at section =
+  zipWithM_
+    (\index value -> writeRelocation buffer (at (placedRelocationOffset section + 24 * index)) value)
+    [0 ..]
+    (relocationValues (placedRelocationDescription section))
+
+writeRelocation :: MutableByteArray s -> Int -> (Word64, FixupKind, (Word32, Int64)) -> ST s ()
+writeRelocation buffer offset (relocationOffset', kind, (symbolIndex, addend)) = do
   let relocationType =
         case kind of
           Absolute64 -> 1
@@ -362,105 +428,78 @@ putRelocation (offset, kind, (symbolIndex, addend)) = do
           X86Plt32 -> 4
           X86GotPcRelX -> 42
           _ -> 0
-  putWord64le offset
-  putWord64le (fromIntegral symbolIndex `shiftL` 32 .|. relocationType)
-  putInt64le addend
-
-putNullSymbol :: Put
-putNullSymbol = replicateM_ 24 (putWord8 0)
+  write64 buffer offset relocationOffset'
+  write64 buffer (offset + 8) (fromIntegral symbolIndex `shiftL` 32 .|. relocationType)
+  write64 buffer (offset + 16) (fromIntegral addend)
 
 -- | The local symbol that stands for the start of one piece.
-putSectionSymbol :: Word32 -> Put
-putSectionSymbol index = do
-  putWord32le 0
-  putWord8 3
-  putWord8 0
-  putWord16le (fromIntegral index)
-  putWord64le 0
-  putWord64le 0
+writeSectionSymbol :: MutableByteArray s -> Int -> Word32 -> ST s ()
+writeSectionSymbol buffer offset index = do
+  write8 buffer (offset + 4) 3
+  write16 buffer (offset + 6) (fromIntegral index)
 
 -- | A nameless local symbol at a distance into one piece.
-putPointSymbol :: (Word32, Word64) -> Put
-putPointSymbol (index, distance) = do
-  putWord32le 0
-  putWord8 0
-  putWord8 0
-  putWord16le (fromIntegral index)
-  putWord64le distance
-  putWord64le 0
+writePointSymbol :: MutableByteArray s -> Int -> (Word32, Word64) -> ST s ()
+writePointSymbol buffer offset (index, distance) = do
+  write16 buffer (offset + 6) (fromIntegral index)
+  write64 buffer (offset + 8) distance
 
 -- | A named local function symbol at its offset in its piece.
-putFunctionSymbol :: (SectionRole -> Word64 -> (Word32, Word64)) -> Map Text Word32 -> (Symbol, Word64) -> Put
-putFunctionSymbol pieceOf stringIndexes (symbol, size) = do
-  let (index, offset) = pieceOf TextSection (symbolOffset symbol)
-  putWord32le (stringIndexes Map.! symbolName symbol)
+writeFunctionSymbol :: MutableByteArray s -> Int -> (SectionRole -> Word64 -> (Word32, Word64)) -> Map Text Word32 -> (Symbol, Word64) -> ST s ()
+writeFunctionSymbol buffer offset pieceOf stringIndexes (symbol, size) = do
+  let (index, distance) = pieceOf TextSection (symbolOffset symbol)
+  write32 buffer offset (stringIndexes Map.! symbolName symbol)
   -- STB_LOCAL and STT_FUNC.
-  putWord8 2
-  putWord8 0
-  putWord16le (fromIntegral index)
-  putWord64le offset
-  putWord64le size
+  write8 buffer (offset + 4) 2
+  write16 buffer (offset + 6) (fromIntegral index)
+  write64 buffer (offset + 8) distance
+  write64 buffer (offset + 16) size
 
 -- | A global symbol: defined in a piece, at its offset in the piece, or
 -- undefined.
-putNamedSymbol :: (SectionRole -> Word64 -> (Word32, Word64)) -> Map Text Word32 -> Symbol -> Put
-putNamedSymbol pieceOf stringIndexes symbol = do
-  putWord32le (stringIndexes Map.! symbolName symbol)
-  putWord8 0x10
-  putWord8 0
+writeNamedSymbol :: MutableByteArray s -> Int -> (SectionRole -> Word64 -> (Word32, Word64)) -> Map Text Word32 -> Symbol -> ST s ()
+writeNamedSymbol buffer offset pieceOf stringIndexes symbol = do
+  write32 buffer offset (stringIndexes Map.! symbolName symbol)
+  write8 buffer (offset + 4) 0x10
   case symbolSection symbol of
-    Nothing -> do
-      putWord16le 0
-      putWord64le 0
+    Nothing -> pure ()
     Just role -> do
-      let (index, offset) = pieceOf role (symbolOffset symbol)
-      putWord16le (fromIntegral index)
-      putWord64le offset
-  putWord64le 0
+      let (index, distance) = pieceOf role (symbolOffset symbol)
+      write16 buffer (offset + 6) (fromIntegral index)
+      write64 buffer (offset + 8) distance
 
-putNullSectionHeader :: Put
-putNullSectionHeader = replicateM_ 64 (putWord8 0)
-
-putPieceSectionHeader :: Map Text Word32 -> PlacedPiece -> Put
-putPieceSectionHeader names placed = do
+writePieceSectionHeader :: MutableByteArray s -> Int -> Map Text Word32 -> PlacedPiece -> ST s ()
+writePieceSectionHeader buffer offset names placed = do
   let piece = placedPiece placed
-  putWord32le (names Map.! pieceName piece)
-  putWord32le (pieceType piece)
-  putWord64le (pieceFlags piece)
-  putWord64le 0
-  putWord64le (placedPieceOffset placed)
-  putWord64le (pieceSize piece)
-  putWord32le 0
-  putWord32le 0
-  putWord64le (1 `shiftL` pieceAlignment piece)
-  putWord64le 0
+  write32 buffer offset (names Map.! pieceName piece)
+  write32 buffer (offset + 4) (pieceType piece)
+  write64 buffer (offset + 8) (pieceFlags piece)
+  write64 buffer (offset + 24) (placedPieceOffset placed)
+  write64 buffer (offset + 32) (pieceSize piece)
+  write64 buffer (offset + 48) (1 `shiftL` pieceAlignment piece)
 
-putRelocationSectionHeader :: Map Text Word32 -> Word32 -> PlacedRelocationSection -> Put
-putRelocationSectionHeader names symbolTableIndex section = do
+writeRelocationSectionHeader :: MutableByteArray s -> Int -> Map Text Word32 -> Word32 -> PlacedRelocationSection -> ST s ()
+writeRelocationSectionHeader buffer offset names symbolTableIndex section = do
   let description = placedRelocationDescription section
-  putWord32le (names Map.! relocationName description)
-  putWord32le 4
-  putWord64le 0
-  putWord64le 0
-  putWord64le (placedRelocationOffset section)
-  putWord64le (fromIntegral (length (relocationValues description) * 24))
-  putWord32le symbolTableIndex
-  putWord32le (relocationTargetIndex description)
-  putWord64le 8
-  putWord64le 24
+  write32 buffer offset (names Map.! relocationName description)
+  write32 buffer (offset + 4) 4
+  write64 buffer (offset + 24) (placedRelocationOffset section)
+  write64 buffer (offset + 32) (fromIntegral (length (relocationValues description) * 24))
+  write32 buffer (offset + 40) symbolTableIndex
+  write32 buffer (offset + 44) (relocationTargetIndex description)
+  write64 buffer (offset + 48) 8
+  write64 buffer (offset + 56) 24
 
-putTableSectionHeader :: Word32 -> Word32 -> Word64 -> Word64 -> Word32 -> Word32 -> Word64 -> Word64 -> Put
-putTableSectionHeader name sectionType offset size link info alignment entrySize = do
-  putWord32le name
-  putWord32le sectionType
-  putWord64le 0
-  putWord64le 0
-  putWord64le offset
-  putWord64le size
-  putWord32le link
-  putWord32le info
-  putWord64le alignment
-  putWord64le entrySize
+writeTableSectionHeader :: MutableByteArray s -> Int -> Word32 -> Word32 -> Word64 -> Word64 -> Word32 -> Word32 -> Word64 -> Word64 -> ST s ()
+writeTableSectionHeader buffer offset name sectionType tableOffset size link info alignment entrySize = do
+  write32 buffer offset name
+  write32 buffer (offset + 4) sectionType
+  write64 buffer (offset + 24) tableOffset
+  write64 buffer (offset + 32) size
+  write32 buffer (offset + 40) link
+  write32 buffer (offset + 44) info
+  write64 buffer (offset + 48) alignment
+  write64 buffer (offset + 56) entrySize
 
 buildStringTable :: [Text] -> (Map Text Word32, ByteString)
 buildStringTable names =
@@ -472,9 +511,6 @@ buildStringTable names =
     add offset name =
       let bytes = Text.encodeUtf8 name
        in (offset + BS.length bytes + 1, (fromIntegral offset, bytes))
-
-putPadding :: Word64 -> Put
-putPadding count = replicateM_ (fromIntegral count) (putWord8 0)
 
 alignUp :: Word64 -> Word64 -> Word64
 alignUp alignment value = (value + alignment - 1) .&. (maxBound - (alignment - 1))
