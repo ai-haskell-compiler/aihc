@@ -1,5 +1,6 @@
 module Aihc.Cli.ArtifactCache
   ( hashChunks,
+    fileDigest,
     compilerBuildIdentity,
     executableIdentity,
     sourceFilesHash,
@@ -22,9 +23,20 @@ import System.FilePath (makeRelative, (<.>), (</>))
 
 -- Each field has a length prefix to prevent ambiguous concatenation.
 hashChunks :: [BS.ByteString] -> String
-hashChunks = concatMap hex . BS.unpack . SHA256.hashlazy . BL.fromChunks . concatMap field
+hashChunks = hexBytes . SHA256.hashlazy . BL.fromChunks . concatMap field
   where
     field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
+
+-- | The SHA-256 digest of the bytes of a file, in hexadecimal. The file is
+-- read in chunks, so a large file does not stay in memory.
+fileDigest :: FilePath -> IO String
+fileDigest path = do
+  contents <- BL.readFile path
+  evaluate (hexBytes (SHA256.hashlazy contents))
+
+hexBytes :: BS.ByteString -> String
+hexBytes = concatMap hex . BS.unpack
+  where
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 
 -- | The identity of the running compiler: the hash of its executable.

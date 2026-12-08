@@ -208,6 +208,7 @@ library
     Aihc.Cli.Repl
     Aihc.Cli.ResolveArtifact
     Aihc.Cli.Run
+    Aihc.Cli.RunStamp
     Aihc.Cli.Splice
     Aihc.Cli.StageReport
     Aihc.Cli.Store

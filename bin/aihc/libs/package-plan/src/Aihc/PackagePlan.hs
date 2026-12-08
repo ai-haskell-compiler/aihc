@@ -39,6 +39,7 @@ module Aihc.PackagePlan
     dependencyVersionsFromManifests,
     coreProviders,
     coreProviderSourcePath,
+    coreLibsEmbedded,
     sourceTreeDigest,
     aihcRtsProvider,
     CoreProvider (..),
@@ -606,8 +607,18 @@ writeLock request solved solution = forM_ (requestLockFile request) $ \lockPath 
     -- The digests of a Hackage release. When a digest is not available, as
     -- in offline mode with a cache of an earlier aihc, the entry keeps the
     -- digest of the same release in the earlier lock.
+    --
+    -- A release at one version and revision never changes. Thus, when the
+    -- earlier lock has both digests of the same release, the entry keeps
+    -- them, and the download cache is not read.
     withDigests previous entry
       | lockSource entry /= LockHackage = pure entry
+      | Just old <- Map.lookup (lockName entry) previous,
+        lockVersion old == lockVersion entry,
+        lockRevision old == lockRevision entry,
+        Just archiveDigest <- lockArchiveDigest old,
+        Just cabalDigest <- lockCabalDigest old =
+          pure entry {lockArchiveDigest = Just archiveDigest, lockCabalDigest = Just cabalDigest}
       | otherwise = do
           source <- requireHackage request
           let name = unPackageName (lockName entry)
@@ -1157,6 +1168,11 @@ dependencyVersionsFromManifests manifests =
       case reads (T.unpack component) of
         [(value, "")] -> Just value
         _ -> Nothing
+
+-- | Whether the executable holds the sources of the core libraries. A
+-- development build does not: it reads them from its checkout.
+coreLibsEmbedded :: Bool
+coreLibsEmbedded = isJust embeddedCoreLibs
 
 -- | The source directory of a core library. @AIHC_CORE_LIBS_ROOT@ names
 -- the directory that holds @core-libs@ when it is set. Otherwise a release

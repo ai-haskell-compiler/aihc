@@ -11,13 +11,16 @@ module Aihc.Cli.Link
   )
 where
 
+import Aihc.Cli.ArtifactCache (fileDigest, hashChunks)
 import Aihc.Cli.Backend (compileEntryObject)
 import Aihc.Cli.Install
   ( CompiledExecutable (..),
     InstallResult (..),
     InstalledPackage (..),
     ModuleCompileConfig (..),
+    archiveDigestPath,
     archiveHasMembers,
+    buildEnvironmentIdentity,
     moduleObjectPaths,
     packageLinkArguments,
   )
@@ -32,9 +35,11 @@ import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import System.Directory
   ( copyFile,
@@ -43,6 +48,7 @@ import System.Directory
     doesFileExist,
     listDirectory,
     makeAbsolute,
+    removeFile,
   )
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
@@ -64,22 +70,6 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
   createDirectoryIfMissing True buildRoot
   let entry = buildRoot </> "entry.o"
       lto = compileLto compileConfig
-  compileEntryObject lto (compileProfile compileConfig) (compiledRuntimeOptions executable) target buildRoot entry
-  -- A @--lto@ build compiles the System FC of every module of the program,
-  -- from the packages and the executable alike, into one object. The
-  -- package archives then hold only their C and capi wrapper objects.
-  programObjects <-
-    if lto
-      then do
-        let corePaths =
-              [ moduleCorePath target (packageRoot package) name
-              | package <- packages,
-                name <- packageManifestCompiledModules (installedManifest package)
-              ]
-                <> [moduleCorePath target buildRoot name | name <- compiledModuleNames executable]
-        object <- compileLtoProgram (compiledPrimPackage executable) compileConfig buildRoot corePaths
-        pure [object]
-      else pure []
   createDirectoryIfMissing True (takeDirectory output)
   let orderedPackages = linkOrderedPackages packages
   -- The runtime units reach the program whether or not a symbol of theirs
@@ -99,14 +89,16 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
     if llvmLto target lto
       then fmap concat (mapM (packageWrapperObjects target) orderedPackages)
       else pure []
-  let objects = programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable <> cObjects <> wrapperObjects
+  -- The objects that follow the program object of a @--lto@ build.
+  let otherObjects = compiledModuleObjects executable <> [entry] <> compiledCObjects executable <> cObjects <> wrapperObjects
   -- A package whose archive holds no member is left out of the link: a
   -- @--lto@ build leaves the archive of a package without C sources empty,
   -- and so does a package whose modules are all empty standins.
-  archives <-
+  archivePackages <-
     if llvmLto target lto
       then pure []
-      else filterM archiveHasMembers (map packageArchive orderedPackages)
+      else filterM (archiveHasMembers . packageArchive) orderedPackages
+  let archives = map packageArchive archivePackages
   -- A package with cxx-sources says so in its manifest, and its objects
   -- need the C++ standard library however the program reaches them. So do
   -- the objects of the executable itself.
@@ -134,14 +126,106 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
             linkLtoArguments = llvmLtoLinkArguments target lto (compileOptimization compileConfig),
             linkPositionIndependence = independence
           }
-  if noLink
-    then writeLinkBundle target output libraries objects archives
-    else
-      if wasmImage
-        then -- An image has each member of each archive, and the C objects of
-        -- the packages are among the members.
-          Engine.linkImage output (programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable) archives linkArguments
-        else linkExecutable target output libraries objects archives
+      -- A @--lto@ build compiles the System FC of the whole program at each
+      -- link, and a bundle copies its inputs. Thus only the other links
+      -- have a stamp.
+      stamped = not lto && not noLink
+      stampPath = buildRoot </> "link.stamp"
+  key <-
+    if stamped
+      then linkStampKey compileConfig independence wasmImage output entry otherObjects archivePackages libraries (compiledRuntimeOptions executable)
+      else pure Nothing
+  previous <- readLinkStamp stampPath
+  outputExists <- doesFileExist output
+  if isJust key && previous == key && outputExists
+    then compileVerbose compileConfig ("Reuse executable: " <> output)
+    else do
+      -- Remove the old stamp first. Thus, a failed link never leaves a
+      -- stamp that does not agree with the output.
+      removeLinkStamp stampPath
+      compileEntryObject lto (compileProfile compileConfig) (compiledRuntimeOptions executable) target buildRoot entry
+      -- A @--lto@ build compiles the System FC of every module of the
+      -- program, from the packages and the executable alike, into one
+      -- object. The package archives then hold only their C and capi
+      -- wrapper objects.
+      programObjects <-
+        if lto
+          then do
+            let corePaths =
+                  [ moduleCorePath target (packageRoot package) name
+                  | package <- packages,
+                    name <- packageManifestCompiledModules (installedManifest package)
+                  ]
+                    <> [moduleCorePath target buildRoot name | name <- compiledModuleNames executable]
+            object <- compileLtoProgram (compiledPrimPackage executable) compileConfig buildRoot corePaths
+            pure [object]
+          else pure []
+      let objects = programObjects <> otherObjects
+      if noLink
+        then writeLinkBundle target output libraries objects archives
+        else
+          if wasmImage
+            then -- An image has each member of each archive, and the C objects of
+            -- the packages are among the members.
+              Engine.linkImage output (programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable) archives linkArguments
+            else linkExecutable target output libraries objects archives
+      forM_ key (TIO.writeFile stampPath . T.pack)
+
+-- | The key of the link stamp: a digest of every input of the link. The
+-- inputs are the compiler and the tools, the options of the link, the
+-- bytes of each object, and the identity of each archive. The entry object
+-- follows from the options, so its path is in the key and its bytes are
+-- not. The identity of a store archive is the name of its package
+-- directory, which identifies its content. The identity of a local archive
+-- is the digest that its package build recorded. If a local archive has
+-- no digest, the link has no key, and it occurs each time.
+linkStampKey :: ModuleCompileConfig -> PositionIndependence -> Bool -> FilePath -> FilePath -> [FilePath] -> [InstalledPackage] -> LinkLibraries -> [Text] -> IO (Maybe String)
+linkStampKey compileConfig independence wasmImage output entry objects archivePackages libraries runtimeOptions = do
+  let target = compileTarget compileConfig
+  environment <- buildEnvironmentIdentity target
+  objectDigests <- forM objects $ \object ->
+    if object == entry then pure "entry" else fileDigest object
+  archiveIdentities <- forM archivePackages $ \package ->
+    if installedImmutable package
+      then pure (Just ("store:" <> T.unpack (installedIdentity package)))
+      else do
+        let digestPath = archiveDigestPath (packageRoot package)
+        exists <- doesFileExist digestPath
+        if exists then Just . ("local:" <>) . T.unpack <$> TIO.readFile digestPath else pure Nothing
+  pure $ case sequence archiveIdentities of
+    Nothing -> Nothing
+    Just identities ->
+      Just
+        ( hashChunks
+            ( map
+                (TE.encodeUtf8 . T.pack)
+                ( [ "aihc-link-stamp-1",
+                    environment,
+                    renderNativeTarget target,
+                    show independence,
+                    show wasmImage,
+                    show (compileProfile compileConfig),
+                    show runtimeOptions,
+                    show (linkCxxStdLib libraries),
+                    show (linkArguments libraries),
+                    show (linkLtoArguments libraries),
+                    output
+                  ]
+                    <> concat [[object, digest] | (object, digest) <- zip objects objectDigests]
+                    <> concat [[packageArchive package, identity] | (package, identity) <- zip archivePackages identities]
+                )
+            )
+        )
+
+readLinkStamp :: FilePath -> IO (Maybe String)
+readLinkStamp path = do
+  exists <- doesFileExist path
+  if exists then Just . T.unpack <$> TIO.readFile path else pure Nothing
+
+removeLinkStamp :: FilePath -> IO ()
+removeLinkStamp path = do
+  exists <- doesFileExist path
+  when exists (removeFile path)
 
 -- | The directory of an installed package: in the store, or in the build
 -- directory for a local package.
