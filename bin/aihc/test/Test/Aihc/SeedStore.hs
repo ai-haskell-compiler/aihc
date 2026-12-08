@@ -330,7 +330,7 @@ installCoreLibraryWith level source storeRoot target =
 -- | The options of the install of a core library into the store.
 coreLibraryOptions :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> InstallOptions
 coreLibraryOptions level source storeRoot target =
-  InstallOptions source (Just storeRoot) Nothing True False False False False False False False level False False False False False target Nothing defaultPlanOptions
+  InstallOptions source (Just storeRoot) Nothing True False False False False False False False level False False False False False Nothing target Nothing defaultPlanOptions
 
 -- | Give a test a scratch directory and copies of the seeded store.
 withSandbox :: IO SeedStore -> String -> (Sandbox -> IO a) -> IO a
