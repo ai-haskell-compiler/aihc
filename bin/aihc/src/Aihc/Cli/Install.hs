@@ -2667,13 +2667,16 @@ partitionModules graph shared build sourceSlots = do
             taskFinishedStaged = sharedFinishedStaged shared
           }
       localRuntimes unit = map (lookupRuntime runtimeMap) (sourceUnitDependencies unit)
+      -- The units of all the dependencies. The map is shared: a union for
+      -- each imported module of each unit was 5% of a --no-code install.
+      dependencyUnitMap = Map.unions (map dependencyUnits dependencies)
       -- The units of the dependencies that hold the modules the unit
       -- imports, as the provider finds them.
       importedRuntimes unit =
         [ runtime
         | key <- externalModuleKeys provider resolvePackage (map sourceName (sourceUnitSources unit)) (unitDependencies unit),
           let origin = providerModuleOrigin provider key,
-          Just runtime <- [Map.lookup origin (Map.unions (map dependencyUnits dependencies))]
+          Just runtime <- [Map.lookup origin dependencyUnitMap]
         ]
       unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
       -- The type-check task of a unit says that the package compiles, and

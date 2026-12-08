@@ -161,6 +161,7 @@ module Aihc.Tc.Monad
     getRecursiveDictionaries,
     addInstance,
     getInstances,
+    getInstanceEnv,
     getClassInstances,
     getClassInstancesForArguments,
     addDataFamilyInstance,
@@ -1403,13 +1404,21 @@ lookupDataType tyCon =
 addInstance :: InstanceInfo -> TcM ()
 addInstance instanceInfo = do
   instances <- lift $ gets tcsInstances
-  when (any ((== instanceInfoKey instanceInfo) . instanceInfoKey) (instanceEnvList instances)) $
+  -- The check reads the instances of the same class only. A check of
+  -- all instances for each new instance was quadratic. The dictionary
+  -- name contains the name of the class, and the allocation of the name
+  -- makes it unique among all instances.
+  when (any ((== instanceInfoKey instanceInfo) . instanceInfoKey) (instanceEnvForClass (iiClass instanceInfo) instances)) $
     abortTc ("duplicate instance state key: " <> show (iiDictName instanceInfo))
   lift $ modify' $ \state -> state {tcsInstances = addInstanceEnv instanceInfo instances}
 
 -- | Every instance in scope, most recent first.
 getInstances :: TcM [InstanceInfo]
 getInstances = lift $ gets (instanceEnvList . tcsInstances)
+
+-- | The instances in scope, grouped by class.
+getInstanceEnv :: TcM InstanceEnv
+getInstanceEnv = lift $ gets tcsInstances
 
 -- | The instances of the exact class, most recent first.
 getClassInstances :: TyCon -> TcM [InstanceInfo]
