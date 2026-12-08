@@ -127,6 +127,9 @@ data DerivingReferences = DerivingReferences
     -- | The @(<#)@ operator of @Int#@, which compares two constructor
     -- indices.
     derivingIntLess :: !DerivingReference,
+    -- | The @(==#)@ operator of @Int#@, which compares two constructor
+    -- indices in a derived @Eq@ instance of an enumeration.
+    derivingIntEqual :: !DerivingReference,
     -- | The @(-#)@ operator of @Int#@, which gives the distance between
     -- two constructor indices in a derived @Ix@ instance.
     derivingIntMinus :: !DerivingReference,
@@ -435,6 +438,7 @@ derivingReferenceList references =
     derivingIntPrimType references,
     derivingDataToTag references,
     derivingIntLess references,
+    derivingIntEqual references,
     derivingIntMinus references,
     derivingIntPlus references,
     derivingIntTimes references,

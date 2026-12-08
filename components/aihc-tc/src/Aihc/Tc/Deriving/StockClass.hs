@@ -126,7 +126,7 @@ data NewtypeDefaulting
 -- it is an error and a bare clause falls to another mechanism.
 stockClasses :: [StockClass]
 stockClasses =
-  [ (report "Eq" NewtypeAlways) {stockClassMethods = Just StockEqMethods, stockClassReferences = [derivingTrue, derivingFalse]},
+  [ (report "Eq" NewtypeAlways) {stockClassMethods = Just StockEqMethods, stockClassReferences = [derivingTrue, derivingFalse, derivingDataToTag, derivingIntEqual]},
     (report "Ord" NewtypeAlways) {stockClassMethods = Just StockOrdMethods, stockClassReferences = [derivingLT, derivingEQ, derivingGT, derivingDataToTag, derivingIntLess]},
     (report "Show" NewtypeNever)
       { stockClassMethods = Just StockShowMethods,

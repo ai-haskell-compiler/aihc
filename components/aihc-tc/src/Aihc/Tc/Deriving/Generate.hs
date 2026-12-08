@@ -444,11 +444,30 @@ referencesAvailable gen = do
 -- | The equality equations. A lifted field compares with @(==)@ of its
 -- instance; an unlifted field has no instance and compares with the
 -- primitive operator of its type, as GHC does.
+--
+-- An enumeration compares the constructor indices, as GHC does. One
+-- equation for each constructor evaluates the second argument in each
+-- alternative, and each of those evaluations is a continuation in the
+-- generated code. The threshold is the one of 'ordItems'.
 eqItems :: Gen -> [(DataConInfo, [TcType])] -> TcM [InstanceDeclItem]
-eqItems gen constructors = do
-  matches <- mapM constructorMatch constructors
-  let fallback = [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard] (referenceExpr gen derivingFalse) | length constructors > 1]
-  pure [methodBind gen "==" (matches <> fallback)]
+eqItems gen constructors
+  | length constructors >= 4,
+    all (null . dciFields . fst) constructors = do
+      left <- freshLocal gen "x"
+      right <- freshLocal gen "y"
+      leftIndex <- freshLocal gen "i"
+      rightIndex <- freshLocal gen "j"
+      let constructorIndex value = applyN gen (referenceExpr gen derivingDataToTag) [localExpr gen value]
+          bindIndex index value body = caseOf gen (constructorIndex value) [(atPattern gen (PVar index), body)]
+          body =
+            bindIndex leftIndex left $
+              bindIndex rightIndex right $
+                primitiveTest gen (applyN gen (referenceExpr gen derivingIntEqual) [localExpr gen leftIndex, localExpr gen rightIndex])
+      pure [methodBind gen "==" [simpleMatch gen [atPattern gen (PVar left), atPattern gen (PVar right)] body]]
+  | otherwise = do
+      matches <- mapM constructorMatch constructors
+      let fallback = [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard] (referenceExpr gen derivingFalse) | length constructors > 1]
+      pure [methodBind gen "==" (matches <> fallback)]
   where
     constructorMatch (constructor, fieldTypes) = do
       lefts <- fieldLocals gen "a" constructor
