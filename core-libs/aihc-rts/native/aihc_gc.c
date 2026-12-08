@@ -231,7 +231,12 @@ static void aihc_mark_old(AihcCapability *capability, AihcValue *value);
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
                                 uint64_t first, uint64_t end);
+static void aihc_shade_frames(AihcCapability *capability, AihcValue *frame);
+static void aihc_shade_finish(AihcCapability *capability);
+static void aihc_mark_buffers_clear(void);
 static void aihc_mark_frames(AihcCapability *capability, AihcValue *frame);
+static void aihc_stack_mark_lock(AihcStack *stack);
+static void aihc_stack_mark_unlock(AihcStack *stack);
 static int aihc_frame_above(const AihcValue *first, const AihcValue *second);
 typedef struct AihcGcContext AihcGcContext;
 static void aihc_reach_frame(AihcGcContext *context, AihcValue *frame);
@@ -1090,7 +1095,11 @@ static int aihc_gen2_set_mark(AihcCapability *capability, AihcValue *object,
                               AihcSegment *segment) {
   if (segment->epoch != capability->machine->gen2_epoch) {
     memset(segment->bitmap, 0, sizeof(segment->bitmap));
-    segment->epoch = capability->machine->gen2_epoch;
+    /* A mutator reads the epoch and the mark without a lock, to keep a
+       marked object out of its mark buffer. The release makes the clear
+       bitmap visible to a reader that sees the new epoch. */
+    __atomic_store_n(&segment->epoch, capability->machine->gen2_epoch,
+                     __ATOMIC_RELEASE);
   }
   uint32_t slot = aihc_segment_slot_of(segment, object);
   if (aihc_segment_test(segment, slot)) {
@@ -1161,6 +1170,8 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
   capability->machine->gen2_cycle_start_bytes = aihc_gen2_bytes(capability);
   capability->machine->mark_debt = 0;
   aihc_mark_stack.count = 0;
+  /* The shades of a cycle that is given up belong to its snapshot. */
+  aihc_mark_buffers_clear();
   aihc_address_set_clear(&aihc_cycle_statics);
   aihc_clear_srt_stamps();
   aihc_srt_worklist.count = 0;
@@ -1416,6 +1427,7 @@ static AihcStack *aihc_stack_new_unlocked(AihcCapability *capability,
   stack->pending = NULL;
   stack->pending_count = 0;
   stack->pending_capacity = 0;
+  stack->mark_lock = 0;
   capability->machine->stacks = stack;
   return stack;
 }
@@ -1575,55 +1587,56 @@ static void aihc_stack_scan_passed_frames(AihcCapability *capability,
     }
     stack->pending[index] = stack->pending[--stack->pending_count];
     if (pending != frame) {
-      aihc_mark_frames(capability, pending);
+      aihc_shade_frames(capability, pending);
       index = 0;
     }
   }
 }
 
-static void aihc_stack_enter_chunk_unlocked(AihcCapability *capability,
-                                            const AihcValue *frame) {
+/* The scan of the entered chunk takes the mark lock of the stack and no
+   heap lock: it puts the old referents of the frames in the mark buffer of
+   the capability. See "The mark buffers". The capability runs the stack,
+   so no other capability releases it. */
+void aihc_stack_enter_chunk(AihcCapability *capability,
+                            const AihcValue *frame) {
   AihcStackChunk *chunk = aihc_stack_chunk_of(frame);
   chunk->capability = capability;
   capability->stack_limit = aihc_stack_chunk_end(frame);
   aihc_chunk_set_generation(chunk, 0);
-  if (capability->machine->gen2_cycle_active) {
-    aihc_stack_scan_passed_frames(capability, chunk->stack, frame);
-    /* The frames above the entered one are gone. The entered frame and
-       the frames below it in the chunk are read from now on, so the cycle
-       scans them before the mutator overwrites any of them. */
-    aihc_mark_frames(capability, (AihcValue *)(uintptr_t)frame);
+  if (!capability->machine->gen2_cycle_active) {
+    return;
   }
+  aihc_stack_mark_lock(chunk->stack);
+  aihc_stack_scan_passed_frames(capability, chunk->stack, frame);
+  /* The frames above the entered one are gone. The entered frame and the
+     frames below it in the chunk are read from now on, so the cycle scans
+     them before the mutator overwrites any of them. */
+  aihc_shade_frames(capability, (AihcValue *)(uintptr_t)frame);
+  aihc_stack_mark_unlock(chunk->stack);
+  aihc_shade_finish(capability);
 }
 
-void aihc_stack_enter_chunk(AihcCapability *capability,
-                            const AihcValue *frame) {
-  int locked = capability->machine->gen2_cycle_active != 0;
-  if (locked) {
-    aihc_heap_lock(capability->machine);
-  }
-  aihc_stack_enter_chunk_unlocked(capability, frame);
-  if (locked) {
-    aihc_heap_unlock(capability->machine);
-  }
-}
-
-static void aihc_gc_frame_read_unlocked(AihcCapability *capability,
-                                        AihcValue *frame) {
-  if (capability->machine->gen2_cycle_active) {
-    aihc_mark_frames(capability, frame);
-  }
-}
-
+/* The caller reads a live frame, so its stack exists. A stack of this
+   capability stays until the capability releases it. Another capability
+   can release each other stack, and it holds the heap lock while it does
+   that. */
 void aihc_gc_frame_read(AihcCapability *capability, AihcValue *frame) {
-  int locked = capability->machine->gen2_cycle_active != 0;
-  if (locked) {
-    aihc_heap_lock(capability->machine);
+  AihcMachine *machine = capability->machine;
+  if (!machine->gen2_cycle_active) {
+    return;
   }
-  aihc_gc_frame_read_unlocked(capability, frame);
-  if (locked) {
-    aihc_heap_unlock(capability->machine);
+  AihcStackChunk *chunk = aihc_stack_chunk_of(frame);
+  int own = chunk->capability == capability;
+  if (!own) {
+    aihc_heap_lock(machine);
   }
+  aihc_stack_mark_lock(chunk->stack);
+  aihc_shade_frames(capability, frame);
+  aihc_stack_mark_unlock(chunk->stack);
+  if (!own) {
+    aihc_heap_unlock(machine);
+  }
+  aihc_shade_finish(capability);
 }
 
 void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
@@ -1958,6 +1971,14 @@ static void aihc_mark_cards(AihcCapability *capability, AihcValue *array,
   }
 }
 
+/* The end of a barrier: the frames and the full mark buffer that the
+   shade left for the heap lock. */
+static void aihc_barrier_finish(AihcCapability *capability) {
+  if (capability->machine->gen2_cycle_active) {
+    aihc_shade_finish(capability);
+  }
+}
+
 /* The barrier of a blackhole update. The update writes the result over the
    payload, so the old referents are shaded as aihc_write_barrier does. A
    blackhole is updated once, so its entry is unique. */
@@ -2010,17 +2031,13 @@ static void aihc_keep_caf_unlocked(AihcValue *object) {
 void aihc_write_barrier_update(AihcCapability *capability, AihcValue *object) {
   object = aihc_untag_pointer(object);
   int keep = aihc_keeps_caf(object);
-  int locked = capability->machine->gen2_cycle_active != 0 || keep;
-  if (locked) {
-    aihc_heap_lock(capability->machine);
-  }
   aihc_write_barrier_update_unlocked(capability, object);
   if (keep) {
+    aihc_heap_lock(capability->machine);
     aihc_keep_caf_unlocked(object);
-  }
-  if (locked) {
     aihc_heap_unlock(capability->machine);
   }
+  aihc_barrier_finish(capability);
 }
 
 /* The barrier of the update of a thunk of the local heap. A local object
@@ -2028,14 +2045,8 @@ void aihc_write_barrier_update(AihcCapability *capability, AihcValue *object) {
 void aihc_write_barrier_update_local(AihcCapability *capability,
                                      AihcValue *object) {
   object = aihc_untag_pointer(object);
-  int locked = capability->machine->gen2_cycle_active != 0;
-  if (locked) {
-    aihc_heap_lock(capability->machine);
-  }
   aihc_write_barrier_update_unlocked(capability, object);
-  if (locked) {
-    aihc_heap_unlock(capability->machine);
-  }
+  aihc_barrier_finish(capability);
 }
 
 static void aihc_write_barrier_unlocked(AihcCapability *capability,
@@ -2054,14 +2065,8 @@ static void aihc_write_barrier_unlocked(AihcCapability *capability,
 
 void aihc_write_barrier(AihcCapability *capability, AihcValue *object) {
   object = aihc_untag_pointer(object);
-  int locked = capability->machine->gen2_cycle_active != 0;
-  if (locked) {
-    aihc_heap_lock(capability->machine);
-  }
   aihc_write_barrier_unlocked(capability, object);
-  if (locked) {
-    aihc_heap_unlock(capability->machine);
-  }
+  aihc_barrier_finish(capability);
 }
 
 /* Whether an address is in the local heap of a capability: its nursery or
@@ -2123,14 +2128,8 @@ static void aihc_write_barrier_at_unlocked(AihcCapability *capability,
 void aihc_write_barrier_at(AihcCapability *capability, AihcValue *object,
                            uint64_t index) {
   object = aihc_untag_pointer(object);
-  int locked = capability->machine->gen2_cycle_active != 0;
-  if (locked) {
-    aihc_heap_lock(capability->machine);
-  }
   aihc_write_barrier_at_unlocked(capability, object, index);
-  if (locked) {
-    aihc_heap_unlock(capability->machine);
-  }
+  aihc_barrier_finish(capability);
 }
 
 static void aihc_write_barrier_range_unlocked(AihcCapability *capability,
@@ -2157,14 +2156,8 @@ static void aihc_write_barrier_range_unlocked(AihcCapability *capability,
 void aihc_write_barrier_range(AihcCapability *capability, AihcValue *object,
                               uint64_t offset, uint64_t count) {
   object = aihc_untag_pointer(object);
-  int locked = capability->machine->gen2_cycle_active != 0;
-  if (locked) {
-    aihc_heap_lock(capability->machine);
-  }
   aihc_write_barrier_range_unlocked(capability, object, offset, count);
-  if (locked) {
-    aihc_heap_unlock(capability->machine);
-  }
+  aihc_barrier_finish(capability);
 }
 
 static void aihc_gc_keep(AihcGcContext *context, AihcValue *object) {
@@ -3993,13 +3986,23 @@ typedef struct {
   AihcValue *frame;
   AihcValue *parent;
   AihcValue *below;
+  /* The scan puts the old referents in the mark buffer of the capability
+     and marks nothing: the scan of a barrier. */
+  int buffered;
 } AihcFrameScan;
+
+static void aihc_shade_old(AihcCapability *capability, AihcValue *value);
+static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt);
 
 static AihcSlot aihc_mark_frame_slot(AihcSlot slot, void *opaque_scan) {
   AihcFrameScan *scan = opaque_scan;
   AihcValue *value = aihc_untag(slot);
   if (value == NULL || aihc_region_kind(value) != AIHC_REGION_STACK) {
-    aihc_mark_old(scan->capability, value);
+    if (scan->buffered) {
+      aihc_shade_old(scan->capability, value);
+    } else {
+      aihc_mark_old(scan->capability, value);
+    }
     return slot;
   }
   AihcStackChunk *chunk = aihc_stack_chunk_of(value);
@@ -4045,7 +4048,7 @@ static void aihc_stack_defer(AihcCapability *capability, AihcStack *stack,
    deferred to a slice, or to the pop that enters it. Returns the bytes
    scanned. */
 static uint64_t aihc_mark_frames_counted(AihcCapability *capability,
-                                         AihcValue *frame) {
+                                         AihcValue *frame, int buffered) {
   AihcStackChunk *chunk = aihc_stack_chunk_of(frame);
   uint8_t *limit = NULL;
   if (chunk->scanned_cycle == capability->machine->gen2_epoch) {
@@ -4057,14 +4060,19 @@ static uint64_t aihc_mark_frames_counted(AihcCapability *capability,
   chunk->scanned_cycle = capability->machine->gen2_epoch;
   chunk->scanned_from = (uint8_t *)frame;
   uint64_t scanned = 0;
-  AihcFrameScan scan = {.capability = capability, .chunk = chunk};
+  AihcFrameScan scan = {
+      .capability = capability, .chunk = chunk, .buffered = buffered};
   while (frame != NULL && (limit == NULL || (uint8_t *)frame > limit)) {
     scan.frame = frame;
     scan.parent = NULL;
     scan.below = NULL;
     scanned += sizeof(AihcSlot) * aihc_value_words(frame);
     /* The code of the frame reaches static objects through its table. */
-    aihc_walk_srt(aihc_value_info_table(frame)->srt);
+    if (buffered) {
+      aihc_shade_srt(capability, aihc_value_info_table(frame)->srt);
+    } else {
+      aihc_walk_srt(aihc_value_info_table(frame)->srt);
+    }
     aihc_visit_plain_fields(frame, aihc_mark_frame_slot, &scan);
     frame = scan.parent;
   }
@@ -4075,26 +4083,179 @@ static uint64_t aihc_mark_frames_counted(AihcCapability *capability,
 }
 
 static void aihc_mark_frames(AihcCapability *capability, AihcValue *frame) {
-  (void)aihc_mark_frames_counted(capability, frame);
+  (void)aihc_mark_frames_counted(capability, frame, 0);
+}
+
+/* The scan of a barrier: the referents go to the mark buffer of the
+   capability. The caller holds the mark lock of the stack. */
+static void aihc_shade_frames(AihcCapability *capability, AihcValue *frame) {
+  (void)aihc_mark_frames_counted(capability, frame, 1);
+}
+
+/* The mark buffers. See "Remembered set and mark buffer" in
+   docs/multi-threaded-rts-design.md.
+
+   A barrier of a mutator runs while other capabilities run. The mark
+   stack, the set of the marked static objects, the stamps of the static
+   reference tables, and the epoch of a segment belong to the marker, and
+   the heap lock guards them. A barrier that took the heap lock for each
+   store made every capability wait for the others while a cycle was
+   active.
+
+   Thus a barrier marks nothing. It puts each old referent that the store
+   deletes in the mark buffer of its capability, and each static reference
+   table that the store makes dead. Only the capability writes its buffer,
+   so the barrier takes no lock. A mark slice runs in a stop: it marks the
+   entries of every buffer before it does other work, and a cycle ends only
+   when every buffer is empty. A buffer that becomes long is marked under
+   the heap lock, so a loop of stores cannot make it grow without limit.
+
+   An object in a buffer stays valid until the marker reads it. A gen2
+   object and a gen2 fixed block are released only at the end of a cycle,
+   and a static object is never released. A young object gets no entry, as
+   it gets no mark.
+
+   A referent that is a frame gets no entry: new frames can take its place
+   before the marker reads the buffer. The barrier scans the frame before
+   it returns, under the heap lock, which keeps the stack from release. The
+   scan puts the referents of the frame in the buffer. The mark state of a
+   stack is the scanned part of each chunk and the list of the deferred
+   frames. The capability that runs a stack scans the entered chunk without
+   the heap lock, so each scan outside a stop holds the mark lock of the
+   stack. */
+
+/* The length of a buffer that the capability marks under the heap lock. */
+#define AIHC_MARK_BUFFER_FLUSH ((size_t)4096)
+
+/* The tag of a buffer entry that is a static reference table. An entry
+   without the tag is an untagged object pointer. */
+#define AIHC_MARK_BUFFER_SRT ((uintptr_t)1)
+
+typedef struct {
+  /* The alignment keeps the buffers of two capabilities on separate cache
+     lines. */
+  _Alignas(128) uintptr_t *items;
+  size_t count;
+  size_t capacity;
+  /* The frames that the barrier scans before it returns. */
+  AihcValue **frames;
+  size_t frame_count;
+  size_t frame_capacity;
+} AihcMarkBuffer;
+
+static AihcMarkBuffer aihc_mark_buffers[AIHC_CAPABILITY_MAX];
+
+static void aihc_mark_buffer_push(AihcMarkBuffer *buffer, uintptr_t item) {
+  if (buffer->count == buffer->capacity) {
+    buffer->items = aihc_worklist_grow(buffer->items, &buffer->capacity,
+                                       sizeof(*buffer->items));
+  }
+  buffer->items[buffer->count++] = item;
+}
+
+/* Shade one referent: put it in the buffer, when aihc_mark_old marks it. A
+   gen2 object that is marked needs no entry. The marker stores the epoch
+   of a segment after it clears the bitmap, so a reader that sees the epoch
+   of the cycle sees the marks of the cycle. A mark that the reader does
+   not see yet gives an entry that the marker ignores. */
+static void aihc_shade_old(AihcCapability *capability, AihcValue *value) {
+  value = aihc_untag_pointer(value);
+  if (value == NULL) {
+    return;
+  }
+  AihcMarkBuffer *buffer = &aihc_mark_buffers[capability->index];
+  AihcRegionLocation location = aihc_region_location(value);
+  switch (location.kind) {
+  case AIHC_REGION_GEN2: {
+    AihcSegment *segment = location.base;
+    if (__atomic_load_n(&segment->epoch, __ATOMIC_ACQUIRE) ==
+            capability->machine->gen2_epoch &&
+        aihc_segment_test(segment, aihc_segment_slot_of(segment, value))) {
+      return;
+    }
+    aihc_mark_buffer_push(buffer, (uintptr_t)value);
+    return;
+  }
+  case AIHC_REGION_LARGE:
+  case AIHC_REGION_PINNED:
+    if (aihc_pinned_generation(aihc_pinned_block_of(value)) == 2) {
+      aihc_mark_buffer_push(buffer, (uintptr_t)value);
+    }
+    return;
+  case AIHC_REGION_OUTSIDE:
+    if (!aihc_outside_is_pinned(value) ||
+        aihc_pinned_generation(aihc_pinned_block_of(value)) == 2) {
+      aihc_mark_buffer_push(buffer, (uintptr_t)value);
+    }
+    return;
+  case AIHC_REGION_STACK:
+    if (buffer->frame_count == buffer->frame_capacity) {
+      buffer->frames = aihc_worklist_grow(
+          buffer->frames, &buffer->frame_capacity, sizeof(*buffer->frames));
+    }
+    buffer->frames[buffer->frame_count++] = value;
+    return;
+  default:
+    return;
+  }
+}
+
+static AihcSlot aihc_shade_slot(AihcSlot slot, void *opaque_capability) {
+  aihc_shade_old(opaque_capability, (AihcValue *)(uintptr_t)slot);
+  return slot;
+}
+
+/* Shade a static reference table: put it in the buffer, when aihc_walk_srt
+   puts it on the list of the marker. A table that the cycle walked needs
+   no entry. */
+static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt) {
+  if (srt == NULL || __atomic_load_n(&srt->walked, __ATOMIC_RELAXED) != NULL) {
+    return;
+  }
+  aihc_mark_buffer_push(&aihc_mark_buffers[capability->index],
+                        (uintptr_t)srt | AIHC_MARK_BUFFER_SRT);
 }
 
 /* The deletion barrier: before a store into an old object, the old values
-   of its pointer fields are marked, so the snapshot of the cycle keeps
+   of its pointer fields are shaded, so the snapshot of the cycle keeps
    what the store deletes. A thunk update deletes every field at once. */
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
   if (!aihc_marks_object(object)) {
     return;
   }
-  if (aihc_mark_plain_object(capability, object) ||
-      aihc_visit_runtime_object(object, aihc_mark_slot, capability)) {
+  AihcObjectKind kind = aihc_value_kind(object);
+  const AihcInfo *info = aihc_value_info_table(object);
+  if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
+      kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
+    /* The fields that aihc_mark_plain_object marks. */
+    if (kind == AIHC_OBJECT_BLACKHOLE) {
+      aihc_shade_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
+      if (aihc_thunk_is_evaluated(object)) {
+        return;
+      }
+    }
+    /* A thunk update deletes the code of the thunk as well. The code
+       reaches static objects through its table, and the objects that the
+       code made after the snapshot can name them, so the table is shaded
+       too. After the update, the marker finds an indirection, which has no
+       table. */
+    aihc_shade_srt(capability, aihc_object_srt(info, object));
+    const uint8_t *pointers = info->field_is_pointer;
+    if (pointers != NULL) {
+      for (uint64_t index = 0; index < info->field_count; ++index) {
+        if (pointers[index]) {
+          aihc_shade_old(capability,
+                         (AihcValue *)(uintptr_t)object->fields[index]);
+        }
+      }
+    }
     return;
   }
-  /* A thunk update deletes the code of the thunk as well. The code reaches
-     static objects through its table, and the objects that the code made
-     after the snapshot can name them, so the table is shaded too. After
-     the update, the marker finds an indirection, which has no table. */
-  aihc_walk_srt(aihc_object_srt(aihc_value_info_table(object), object));
-  aihc_visit_plain_fields(object, aihc_mark_slot, capability);
+  if (aihc_visit_runtime_object(object, aihc_shade_slot, capability)) {
+    return;
+  }
+  aihc_shade_srt(capability, aihc_object_srt(info, object));
+  aihc_visit_plain_fields(object, aihc_shade_slot, capability);
 }
 
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
@@ -4109,8 +4270,88 @@ static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
   }
   AihcSlot *elements = aihc_array_elements(array);
   for (uint64_t index = first; index < end; ++index) {
-    aihc_mark_old(capability, (AihcValue *)(uintptr_t)elements[index]);
+    aihc_shade_old(capability, (AihcValue *)(uintptr_t)elements[index]);
   }
+}
+
+/* The mark lock of a stack. A holder does bounded work, and only the
+   capability that runs the stack and a holder of the heap lock take it,
+   so the wait is short. */
+static void aihc_stack_mark_lock(AihcStack *stack) {
+  unsigned spins = 0;
+  while (__atomic_exchange_n(&stack->mark_lock, 1, __ATOMIC_ACQUIRE) != 0) {
+    if (++spins >= 1024) {
+      aihc_host_sleep_ns(1000);
+      spins = 0;
+    }
+  }
+}
+
+static void aihc_stack_mark_unlock(AihcStack *stack) {
+  __atomic_store_n(&stack->mark_lock, 0, __ATOMIC_RELEASE);
+}
+
+/* Mark the entries of a buffer. The caller holds the heap lock, or it
+   leads a stop. Returns whether the buffer had an entry. */
+static int aihc_mark_buffer_mark(AihcCapability *capability,
+                                 AihcMarkBuffer *buffer) {
+  size_t count = buffer->count;
+  for (size_t index = 0; index < count; ++index) {
+    uintptr_t item = buffer->items[index];
+    if ((item & AIHC_MARK_BUFFER_SRT) != 0) {
+      aihc_walk_srt((const AihcSrt *)(item & ~AIHC_MARK_BUFFER_SRT));
+    } else {
+      aihc_mark_old(capability, (AihcValue *)item);
+    }
+  }
+  buffer->count = 0;
+  return count != 0;
+}
+
+/* Mark the entries of the buffer of each capability. The caller leads a
+   stop, so no capability writes its buffer. Returns whether a buffer had
+   an entry. */
+static int aihc_mark_buffers_mark(AihcCapability *capability) {
+  int marked = 0;
+  for (uint64_t index = 0; index < capability->machine->capability_count;
+       ++index) {
+    marked |= aihc_mark_buffer_mark(capability, &aihc_mark_buffers[index]);
+  }
+  return marked;
+}
+
+static void aihc_mark_buffers_clear(void) {
+  for (uint64_t index = 0; index < AIHC_CAPABILITY_MAX; ++index) {
+    aihc_mark_buffers[index].count = 0;
+    aihc_mark_buffers[index].frame_count = 0;
+  }
+}
+
+/* The end of a shade. A shade finds a frame seldom, and its buffer is long
+   seldom, so this function takes the heap lock seldom. A frame of a stack
+   that another capability released is not live. The test only reads the
+   stack, and the scan locks a live stack. */
+static void aihc_shade_finish(AihcCapability *capability) {
+  AihcMarkBuffer *buffer = &aihc_mark_buffers[capability->index];
+  if (buffer->frame_count == 0 && buffer->count < AIHC_MARK_BUFFER_FLUSH) {
+    return;
+  }
+  AihcMachine *machine = capability->machine;
+  aihc_heap_lock(machine);
+  while (buffer->frame_count != 0) {
+    AihcValue *frame = buffer->frames[--buffer->frame_count];
+    if (!aihc_frame_is_live(capability, frame)) {
+      continue;
+    }
+    AihcStack *stack = aihc_stack_chunk_of(frame)->stack;
+    aihc_stack_mark_lock(stack);
+    aihc_shade_frames(capability, frame);
+    aihc_stack_mark_unlock(stack);
+  }
+  if (buffer->count >= AIHC_MARK_BUFFER_FLUSH) {
+    (void)aihc_mark_buffer_mark(capability, buffer);
+  }
+  aihc_heap_unlock(machine);
 }
 
 static AihcSlot aihc_snapshot_root(AihcSlot slot, void *opaque_machine) {
@@ -4299,6 +4540,9 @@ static void aihc_cycle_finish(AihcCapability *capability) {
    deferred frames of every stack. */
 static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
   uint64_t done = 0;
+  /* The slice runs in a stop when the machine has workers, so no barrier
+     writes a mark buffer now. */
+  (void)aihc_mark_buffers_mark(capability);
   while (done < budget) {
     if (aihc_srt_worklist.count != 0) {
       const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
@@ -4342,7 +4586,10 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
     }
     if (stack != NULL) {
       AihcValue *frame = stack->pending[--stack->pending_count];
-      done += aihc_mark_frames_counted(capability, frame);
+      done += aihc_mark_frames_counted(capability, frame, 0);
+      continue;
+    }
+    if (aihc_mark_buffers_mark(capability)) {
       continue;
     }
     aihc_cycle_finish(capability);
@@ -5693,6 +5940,7 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
     aihc_gc_works[index].gen2.count = 0;
   }
   aihc_mark_stack.count = 0;
+  aihc_mark_buffers_clear();
   aihc_address_set_clear(&aihc_cycle_statics);
   aihc_clear_srt_stamps();
   aihc_srt_worklist.count = 0;
