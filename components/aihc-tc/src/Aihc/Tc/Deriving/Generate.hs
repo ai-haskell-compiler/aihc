@@ -71,7 +71,7 @@ import Aihc.Tc.Syntax
     qualifyName,
   )
 import Aihc.Tc.Types
-import Control.Monad (forM, guard, zipWithM)
+import Control.Monad (foldM, forM, guard, zipWithM)
 import Data.Foldable (find, foldrM)
 import Data.Functor ((<&>))
 import Data.List (nub)
@@ -621,7 +621,8 @@ showItems gen constructors = do
           rendering <- freshLocal gen "k"
           tail' <- freshLocal gen "t"
           let (parenPrecedence, pieces) = constructorPieces constructor (zip fields fieldTypes)
-              -- @showParen (d >= p) k s@, with the rendering @k@ bound once
+          rendered <- chainPieces pieces (localExpr gen tail')
+          let -- @showParen (d >= p) k s@, with the rendering @k@ bound once
               -- so the pieces are not written out for both branches.
               body =
                 lambda gen suffix $
@@ -635,7 +636,7 @@ showItems gen constructors = do
                             (referencePattern gen derivingFalse, applyN gen (localExpr gen rendering) [localExpr gen suffix])
                           ]
                     )
-                    [lambda gen tail' (foldr ($) (localExpr gen tail') pieces)]
+                    [lambda gen tail' rendered]
           pure (simpleMatch gen [atPattern gen (PVar precedence), constructorPattern gen constructor (map Just fields)] body)
     -- The pieces of the rendering, each applied to the rest of the output,
     -- with the precedence above which the whole needs parentheses.
@@ -663,18 +664,36 @@ showItems gen constructors = do
             showStringPiece (prefixConstructorText constructor <> " ")
               : intersperseWith (showStringPiece " ") (map (showsPrecPiece 11) fields)
           )
+    -- Apply each piece to the rest of the output, from the last piece to
+    -- the first. The rest of the output is the lazy argument of a
+    -- @showsPrec@ piece. If the rest is not a variable, a @let@ binds it
+    -- before the piece uses it. The binding of each piece refers only to
+    -- its field and to the binding of the next piece. Without the @let@,
+    -- the argument of each @showsPrec@ is a thunk that contains all of
+    -- the later fields, and the code of a record grows with the square of
+    -- the number of fields.
+    chainPieces pieces tailExpr = do
+      (bindings, rendered, _) <- foldM addPiece ([], tailExpr, True) (reverse pieces)
+      pure (foldr (\(name, value) body -> letExpr gen name value body) rendered bindings)
+    addPiece (bindings, rest, restIsVariable) (lazyRest, piece)
+      | lazyRest && not restIsVariable = do
+          name <- freshLocal gen "r"
+          pure (bindings <> [(name, rest)], piece (localExpr gen name), False)
+      | otherwise = pure (bindings, piece rest, False)
     -- @showString text@ as a chain of list constructors, so the rendering
     -- needs nothing beyond the primitive package.
-    showStringPiece text rest = foldr cons rest (T.unpack text)
-    showsPrecPiece precedence (field, fieldType) rest =
+    showStringPiece text = (False, \rest -> showStringText text rest)
+    showStringText text rest = foldr cons rest (T.unpack text)
+    showsPrecPiece precedence (field, fieldType) = (True, showsPrecText precedence (field, fieldType))
+    showsPrecText precedence (field, fieldType) rest =
       case unliftedFieldOperators gen fieldType of
         Just primitive
           | unliftedFieldType primitive == derivingIntPrimType (genReferences gen) ->
-              methodApp gen "showsPrec" [intLiteral gen 0, applyN gen (referenceExpr gen derivingIntCon) [localExpr gen field], showStringPiece "#" rest]
+              methodApp gen "showsPrec" [intLiteral gen 0, applyN gen (referenceExpr gen derivingIntCon) [localExpr gen field], showStringText "#" rest]
         _ -> methodApp gen "showsPrec" [intLiteral gen precedence, localExpr gen field, rest]
     showStringExpr text = do
       suffix <- freshLocal gen "s"
-      pure (lambda gen suffix (showStringPiece text (localExpr gen suffix)))
+      pure (lambda gen suffix (showStringText text (localExpr gen suffix)))
     cons character rest = applyN gen (referenceExpr gen derivingCons) [at gen (EChar Nothing character (T.pack (show character))), rest]
     intersperseWith separator pieces =
       case pieces of
@@ -2004,6 +2023,11 @@ caseOf gen scrutinee alternatives =
       [ CaseAlt {caseAltSourceSpan = genSpanAnns gen, caseAltPattern = atPattern gen pat, caseAltRhs = UnguardedRhs noSourceSpan [] body Nothing}
       | (pat, body) <- alternatives
       ]
+
+-- | @let name = value in body@.
+letExpr :: Gen -> UnqualifiedName -> Expr -> Expr -> Expr
+letExpr gen name value body =
+  at gen (ELetDecls [DeclValue (FunctionBind name [simpleMatch gen [] value])] body)
 
 lambda :: Gen -> UnqualifiedName -> Expr -> Expr
 lambda gen parameter body = at gen (ELambdaPats Nothing [atPattern gen (PVar parameter)] body)
