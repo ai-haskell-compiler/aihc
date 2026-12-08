@@ -80,26 +80,28 @@ normalizeCaseAlternatives env binder alternatives
 -- instead of being allocated and then forced. A binding with no use is
 -- dropped. Names are unique before tidying, so the move captures nothing.
 --
--- A use inside a lazy argument that is not trivial stays a variable. See
--- 'inLazyArgument'.
+-- A binding stays when its right-hand side has a lazy argument that is not
+-- trivial and its use is inside such an argument. See 'inLazyArgument'.
 normalizeLet :: TypeEnv -> Bind -> Expr -> Expr
 normalizeLet env bind body
   | isLiftedBinder env binder,
     Occurrences count False <- occurrences (binderName binder) body,
     count <= 1,
-    not (inLazyArgument env (binderName binder) body) =
+    not (hasLazyArgument env (bindRhs bind) && inLazyArgument env (binderName binder) body) =
       substExpr (binderName binder) (bindRhs bind) body
   | otherwise = ExLet bind body
   where
     binder = bindBinder bind
 
--- | Whether a name occurs inside an argument that is not trivial and that
--- has a lifted type. Such an argument becomes a thunk of its own. A move of
--- a binding into it thus puts the free variables of the right-hand side
--- into that thunk. In a chain of such bindings, each thunk then contains
--- all of the later free variables, and the code grows with the square of
--- the chain length. A derived @showsPrec@ of a record is such a chain. An
--- argument whose type is not known does not count.
+-- | Whether a name occurs inside a lazy argument: an argument that is not
+-- trivial and that has a lifted type. Such an argument becomes a thunk of
+-- its own. A move of a binding into it puts the free variables of the
+-- right-hand side into that thunk. When the right-hand side also has a lazy
+-- argument, its thunk is then inside the other thunk. In a chain of such
+-- bindings, each thunk contains all of the later free variables, and the
+-- code grows with the square of the chain length. A derived @showsPrec@ of
+-- a record is such a chain. An argument whose type is not known does not
+-- count.
 inLazyArgument :: TypeEnv -> Name -> Expr -> Bool
 inLazyArgument env name expr = go expr == UsedLazily
   where
@@ -125,11 +127,33 @@ inLazyArgument env name expr = go expr == UsedLazily
       case use of
         Used | lazy -> UsedLazily
         _ -> use
-    lazyArgument function argument =
-      not (trivialArgument argument)
-        && case exprType env function >>= viewFun env of
-          Just (argumentRep, _, _, _) -> isLiftedRep env argumentRep
-          Nothing -> False
+    lazyArgument = isLazyArgument env
+
+-- | Whether an expression has a lazy argument. See 'inLazyArgument'.
+hasLazyArgument :: TypeEnv -> Expr -> Bool
+hasLazyArgument env = go
+  where
+    go current =
+      case current of
+        ExApp function argument -> isLazyArgument env function argument || go function || go argument
+        ExTyApp function _ -> go function
+        ExLam _ body -> go body
+        ExTyLam _ body -> go body
+        ExLet bind body -> go (bindRhs bind) || go body
+        ExRec binds body -> any (go . bindRhs) binds || go body
+        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body _ -> go body
+        ExForeignCall _ _ arguments -> any go arguments
+        _ -> False
+
+-- | Whether an argument of a function is not trivial and has a lifted type.
+isLazyArgument :: TypeEnv -> Expr -> Expr -> Bool
+isLazyArgument env function argument =
+  not (trivialArgument argument)
+    && case exprType env function >>= viewFun env of
+      Just (argumentRep, _, _, _) -> isLiftedRep env argumentRep
+      Nothing -> False
 
 -- | Whether a name is used, and whether a use is inside a lazy argument.
 data Use = Unused | Used | UsedLazily
