@@ -9,7 +9,7 @@ where
 
 import Aihc.Fc.Name (Name, nameText)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv (..), extendBinder, reduceType, repOf, typeEnvFromProgram, typeHead)
+import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, typeEnvFromProgram, typeHead, viewFun)
 import Aihc.Resolve (PackageId)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -74,39 +74,99 @@ normalizeCaseAlternatives env binder alternatives
     covered = Set.fromList [constructor | Alt (AltData constructor) _ _ _ <- alternatives]
 
 -- | Inline a lifted let binding that its body uses at most once, outside any
--- lambda, recursive binding, or lazy argument. Such a binding is a thunk that
--- is forced at most once, so its right-hand side can move to the use without
--- duplicating work, and without it the desugared @case@ scrutinee is
--- evaluated directly instead of being allocated and then forced. A binding
--- with no use is dropped. Names are unique before tidying, so the move
--- captures nothing.
+-- lambda or recursive binding. Such a binding is a thunk that is forced at
+-- most once, so its right-hand side can move to the use without duplicating
+-- work, and without it the desugared @case@ scrutinee is evaluated directly
+-- instead of being allocated and then forced. A binding with no use is
+-- dropped. Names are unique before tidying, so the move captures nothing.
 --
--- A use inside an argument that is not trivial stays a variable. That
--- argument becomes a thunk of its own, so the move saves no allocation. It
--- only puts the free variables of the right-hand side into the thunk of the
--- argument. In a chain of such bindings, each thunk then contains all of the
--- later free variables, and the code grows with the square of the length.
+-- A use inside a lazy argument that is not trivial stays a variable. See
+-- 'inLazyArgument'.
 normalizeLet :: TypeEnv -> Bind -> Expr -> Expr
 normalizeLet env bind body
   | isLiftedBinder env binder,
     Occurrences count False <- occurrences (binderName binder) body,
-    count <= 1 =
+    count <= 1,
+    not (inLazyArgument env (binderName binder) body) =
       substExpr (binderName binder) (bindRhs bind) body
   | otherwise = ExLet bind body
   where
     binder = bindBinder bind
 
+-- | Whether a name occurs inside an argument that is not trivial and that
+-- has a lifted type. Such an argument becomes a thunk of its own. A move of
+-- a binding into it thus puts the free variables of the right-hand side
+-- into that thunk. In a chain of such bindings, each thunk then contains
+-- all of the later free variables, and the code grows with the square of
+-- the chain length. A derived @showsPrec@ of a record is such a chain. An
+-- argument whose type is not known does not count.
+inLazyArgument :: TypeEnv -> Name -> Expr -> Bool
+inLazyArgument env name expr = go expr == UsedLazily
+  where
+    go current =
+      case current of
+        ExVar var
+          | var == name -> Used
+          | otherwise -> Unused
+        ExLit {} -> Unused
+        ExApp function argument ->
+          go function <> markLazy (lazyArgument function argument) (go argument)
+        ExTyApp function _ -> go function
+        ExLam _ body -> go body
+        ExTyLam _ body -> go body
+        ExLet bind body -> go (bindRhs bind) <> go body
+        ExRec binds body -> foldMap (go . bindRhs) binds <> go body
+        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body _ -> go body
+        ExCoercion {} -> Unused
+        ExForeignCall _ _ arguments -> foldMap go arguments
+    markLazy lazy use =
+      case use of
+        Used | lazy -> UsedLazily
+        _ -> use
+    lazyArgument function argument =
+      not (trivialArgument argument)
+        && case exprType env function >>= viewFun env of
+          Just (argumentRep, _, _, _) -> isLiftedRep env argumentRep
+          Nothing -> False
+
+-- | Whether a name is used, and whether a use is inside a lazy argument.
+data Use = Unused | Used | UsedLazily
+  deriving (Eq, Ord)
+
+instance Semigroup Use where
+  (<>) = max
+
+instance Monoid Use where
+  mempty = Unused
+
+-- | An argument that needs no thunk of its own.
+trivialArgument :: Expr -> Bool
+trivialArgument expr =
+  case expr of
+    ExVar {} -> True
+    ExLit {} -> True
+    ExCoercion {} -> True
+    ExTyApp function _ -> trivialArgument function
+    ExCast body _ -> trivialArgument body
+    _ -> False
+
 isLiftedBinder :: TypeEnv -> Binder -> Bool
 isLiftedBinder env binder =
-  case reduceType env <$> repOf env (binderType binder) of
-    Just (TyCon name) -> nameText name == "LiftedRep"
-    Just (TyApp (TyCon boxed) (TyCon levity)) ->
+  maybe False (isLiftedRep env) (repOf env (binderType binder))
+
+isLiftedRep :: TypeEnv -> Type -> Bool
+isLiftedRep env rep =
+  case reduceType env rep of
+    TyCon name -> nameText name == "LiftedRep"
+    TyApp (TyCon boxed) (TyCon levity) ->
       nameText boxed == "BoxedRep" && nameText levity == "Lifted"
     _ -> False
 
 -- | How often a name occurs in an expression, and whether any occurrence
 -- sits under a lambda or inside a recursive binding, where the surrounding
--- code may run more than once, or inside an argument that is not trivial.
+-- code may run more than once.
 data Occurrences = Occurrences !Int !Bool
 
 instance Semigroup Occurrences where
@@ -125,9 +185,7 @@ occurrences name = go
           | var == name -> Occurrences 1 False
           | otherwise -> mempty
         ExLit {} -> mempty
-        ExApp function argument
-          | trivialArgument argument -> go function <> go argument
-          | otherwise -> go function <> repeated (go argument)
+        ExApp function argument -> go function <> go argument
         ExTyApp function _ -> go function
         ExLam _ body -> repeated (go body)
         ExTyLam _ body -> go body
@@ -139,17 +197,6 @@ occurrences name = go
         ExCoercion {} -> mempty
         ExForeignCall _ _ arguments -> foldMap go arguments
     repeated (Occurrences count _) = Occurrences count (count > 0)
-
--- | An argument that needs no thunk of its own.
-trivialArgument :: Expr -> Bool
-trivialArgument expr =
-  case expr of
-    ExVar {} -> True
-    ExLit {} -> True
-    ExCoercion {} -> True
-    ExTyApp function _ -> trivialArgument function
-    ExCast body _ -> trivialArgument body
-    _ -> False
 
 -- | Replace every occurrence of a name by an expression. A call of a
 -- replacement lambda with a variable becomes the body of the lambda, with
