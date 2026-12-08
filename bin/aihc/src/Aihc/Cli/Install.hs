@@ -1675,6 +1675,7 @@ prepareExecutable shared graph slot = do
   files <- preprocessPackage config versions (componentSourceRoot component) outputRoot [] Nothing [] headerHash cCompileInfo (map (appendIncludeDirs headerDirs) ownFiles)
   let finished compiledModules = do
         let names = map sourceName (compiledSources compiledModules)
+        _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
         cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
@@ -2323,15 +2324,17 @@ finishPackageBuild config build compiled = do
     let archive = storePath </> "lib" </> "lib" <> T.unpack packageNameText <> ".a"
     -- A @--lto@ archive holds the wrapper and C objects only: the Haskell
     -- code of the package reaches the executable as System FC.
+    wrappersChanged <- compileCapiWrappers config (capiStubOptions (buildFiles build) cCompileInfo) (not (buildImmutable build)) storePath (map sourceName parsed)
     moduleObjects <- moduleObjectPaths (not (compileLto config)) storePath target (map sourceName parsed)
     -- The archive follows its objects and the C sources. Both are known
-    -- without reading the objects: a unit that wrote an object says so, and
-    -- the C sources are hashed for the archive stamp.
+    -- without reading the objects: a unit that wrote an object says so,
+    -- 'compileCapiWrappers' says when the wrapper objects changed, and the
+    -- C sources are hashed for the archive stamp.
     archiveInputs <- archiveInputsHash config root dependencies inputs (buildHeaderHash build)
     let stampPath = storePath </> "lib" </> "archive.hash"
     previous <- readStampText stampPath
     archiveExists <- doesFileExist archive
-    let current = not (Set.null written) || not archiveExists || previous /= Just archiveInputs
+    let current = not (Set.null written) || wrappersChanged || not archiveExists || previous /= Just archiveInputs
     -- A local package also records the digest of the bytes of its archive.
     -- The link of an executable uses the digest to find that no input of
     -- the link changed. A store package does not need it: the name of its
@@ -2411,23 +2414,136 @@ sourceFileModuleName config packageRoot dependencies file = do
   sourceName . fst <$> parseSource (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
--- have objects, and the capi wrappers of those that declare any.
+-- have objects, and the objects of the capi wrappers of the package.
 --
--- The wrappers are found on disk rather than reported by the backend,
--- because a module whose artifacts were reused compiled nothing this time and
--- still has the wrapper object it built before.  A module that no longer
--- declares a capi import has had its wrapper object removed, so what is there
--- is what belongs in the link.
+-- The wrapper objects are found on disk rather than reported by the backend,
+-- because 'compileCapiWrappers' writes them for all the modules together, and
+-- a build that changed no wrapper keeps the objects it built before.
 --
 -- A module with no declarations has an empty object file. The linker
 -- refuses an empty file, so these objects are not in the list.
 moduleObjectPaths :: Bool -> FilePath -> NativeTarget -> [Text] -> IO [FilePath]
 moduleObjectPaths withModuleObjects root target names = do
-  capiObjects <- filterM doesFileExist [outputCapiObjectPath (paths name) | name <- names]
+  capiObjects <- capiWrapperObjects root
   moduleObjects <- filterM (fmap (> 0) . getFileSize) [outputObjectPath (paths name) | withModuleObjects, name <- names]
   pure (sortOn id (moduleObjects <> capiObjects))
   where
     paths = moduleOutputPaths root target
+
+-- | The directory of the capi wrapper objects of a package or an
+-- executable. A module name cannot have a hyphen, so no module directory
+-- has this name.
+capiWrapperDirectory :: FilePath -> FilePath
+capiWrapperDirectory root = root </> "capi-wrappers"
+
+-- | The capi wrapper objects that 'compileCapiWrappers' wrote below a root.
+capiWrapperObjects :: FilePath -> IO [FilePath]
+capiWrapperObjects root = do
+  let directory = capiWrapperDirectory root
+  exists <- doesDirectoryExist directory
+  if exists
+    then sortOn id . map (directory </>) . filter (".capi.o" `isSuffixOf`) <$> listDirectory directory
+    else pure []
+
+-- | Compile the capi wrappers of the modules of a package or an executable,
+-- and give 'True' when the wrapper objects changed.
+--
+-- Each unit writes the C source of the wrappers of its modules. This step
+-- compiles all the sources as one translation unit, because the start of
+-- the C compiler and the parse of the headers cost more than the
+-- wrappers. For @unix@, one compile takes 80 ms, and one compile for each
+-- of its 30 modules takes 1.3 s. A wrapper has a name that is unique in
+-- the program, so two wrappers cannot have the same name.
+--
+-- The headers of two modules can disagree, for example when one header
+-- defines a feature macro after an other module included a system header.
+-- If the compile of the translation unit fails, each module source is
+-- compiled to its own object, as GHC does.
+--
+-- With 'True' for the stamp, a stamp records the sources, the arguments,
+-- and the headers that the compile read. Thus a changed header compiles the
+-- wrappers again, and a build with no change does not start the C compiler.
+-- The stamp names absolute paths, so an immutable store package does not
+-- keep one: its directory must be the same in each place.
+compileCapiWrappers :: ModuleCompileConfig -> CapiStubOptions -> Bool -> FilePath -> [Text] -> IO Bool
+compileCapiWrappers config options keepStamp root names = do
+  sources <- fmap catMaybes . forM (sortOn id names) $ \name -> do
+    let path = outputCapiSourcePath (moduleOutputPaths root target name)
+    exists <- doesFileExist path
+    if exists then Just . (,) name <$> BS.readFile path else pure Nothing
+  exists <- doesDirectoryExist directory
+  if null sources
+    then do
+      when exists (removeDirectoryRecursive directory)
+      pure exists
+    else do
+      arguments <- capiStubArguments target (compileOptimization config) (compileLto config) options (compileHeaderDirectory config)
+      let inputsHash = stableHash (BS8.pack (show arguments) : concat [[TE.encodeUtf8 name, source] | (name, source) <- sources])
+      current <- capiWrapperStampCurrent stampPath inputsHash
+      if current
+        then do
+          verbose ("Reuse capi wrappers: " <> directory)
+          pure False
+        else do
+          when exists (removeDirectoryRecursive directory)
+          createDirectoryIfMissing True directory
+          (compiler, _) <- backendCompiler target
+          let compile source object dependency =
+                runTool
+                  compiler
+                  ( arguments
+                      <> filePrefixMapArguments [takeDirectory source]
+                      <> ["-MD", "-MF", dependency, "-c", source, "-o", object]
+                  )
+              unitSource = directory </> "wrappers.c"
+          BS.writeFile unitSource (BS.intercalate (BS8.pack "\n") (map snd sources))
+          verbose ("Compile capi wrappers: " <> directory)
+          together <- try (compile unitSource (directory </> "wrappers.capi.o") (directory </> "wrappers.d"))
+          dependencies <- case together of
+            Right () -> pure [directory </> "wrappers.d"]
+            Left (failure :: IOException) -> do
+              verbose ("Compile capi wrappers of each module, because the compile of all failed: " <> show failure)
+              mapM_ removeFileIfPresent [unitSource, directory </> "wrappers.capi.o", directory </> "wrappers.d"]
+              forM sources $ \(name, _) -> do
+                let dependency = directory </> T.unpack name <> ".d"
+                compile (outputCapiSourcePath (moduleOutputPaths root target name)) (directory </> T.unpack name <> ".capi.o") dependency
+                pure dependency
+          ownSources <- mapM canonicalizePath (unitSource : [outputCapiSourcePath (moduleOutputPaths root target name) | (name, _) <- sources])
+          recorded <- forM dependencies $ \dependency -> do
+            text <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
+            removeFile dependency
+            mapM canonicalizePath (parseDependencyFile text)
+          let headers = sortOn id (nub (filter (`notElem` ownSources) (concat recorded)))
+          when keepStamp $ do
+            headerHashes <- mapM (\header -> (,) header . stableHash . pure <$> BS.readFile header) headers
+            writeFile stampPath (unlines (inputsHash : [hash <> " " <> header | (header, hash) <- headerHashes]))
+          pure True
+  where
+    target = compileTarget config
+    verbose = compileVerbose config
+    directory = capiWrapperDirectory root
+    stampPath = directory </> "inputs.hash"
+
+-- | Whether the wrapper objects below a stamp are current: the stamp names
+-- the same inputs, each header that it records has the same content, and
+-- the objects are there.
+capiWrapperStampCurrent :: FilePath -> String -> IO Bool
+capiWrapperStampCurrent stampPath inputsHash = do
+  exists <- doesFileExist stampPath
+  if not exists
+    then pure False
+    else do
+      recorded <- lines . BS8.unpack <$> BS.readFile stampPath
+      objects <- capiWrapperObjects (takeDirectory (takeDirectory stampPath))
+      case recorded of
+        first : headers | first == inputsHash, not (null objects) -> allM headerCurrent headers
+        _ -> pure False
+  where
+    headerCurrent line = do
+      let (hash, header) = fmap (drop 1) (break (== ' ') line)
+      exists <- doesFileExist header
+      if exists then (== hash) . stableHash . pure <$> BS.readFile header else pure False
+    allM check = foldM (\ok item -> if ok then check item else pure False) True
 
 -- | The modules of one package, compiled in a graph: parse tasks at once,
 -- the unit tasks once the partition task has cut the modules into units,
@@ -4689,9 +4805,10 @@ runBackendUnit context runtime = do
           (moduleOutputPaths storePath (compileTarget config))
           (map snd interfaces)
           backend
-      -- The headers of the capi wrappers and the interfaces the passes
-      -- read: a change in either one rebuilds the objects of the unit.
-      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (concatMap capiStubHeaders capiOutputs <> map fst interfaces)))
+      -- The interfaces the passes read: a change in one rebuilds the
+      -- objects of the unit. A header of a capi wrapper does not change
+      -- the objects of the unit, so 'compileCapiWrappers' records it.
+      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
       forM_ (typeUnitPendingStamp result) $ \stamp ->
         writeUnitStamp
           (taskStampRoots context)
@@ -5014,8 +5131,9 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           fcModule {fcProgram = stripped} <$ evaluate (force stripped)
         (grinElapsed, nativeElapsed) <- compileFcModules primPackage config verbose outputPaths optimized
         pure (optimizeElapsed, grinElapsed, nativeElapsed)
-  -- The wrappers are part of the native phase: they are the last objects the
-  -- backend writes for a unit.
+  -- The wrappers are part of the native phase: they are the last sources the
+  -- backend writes for a unit. The finish of the package compiles the
+  -- wrappers of all its modules together; see 'compileCapiWrappers'.
   (capiOutputs, capiNs) <- measureTime (concat <$> mapM (uncurry buildCapiStub) (pendingCapiStubs pending))
   pure
     ( BackendPhaseTimings
@@ -5039,33 +5157,18 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     -- no wrapper object behind for the archive to pick up.
     buildCapiStub name stub = do
       let paths = outputPaths name
+      -- An earlier aihc compiled the wrappers of each module to their own
+      -- object. Those objects are not part of a link now.
+      mapM_ removeFileIfPresent [outputCapiObjectPath paths, outputCapiDependencyPath paths]
       case stub of
         Nothing -> do
-          mapM_ removeFileIfPresent [outputCapiSourcePath paths, outputCapiObjectPath paths, outputCapiDependencyPath paths]
+          removeFileIfPresent (outputCapiSourcePath paths)
           pure []
         Just source -> do
           createDirectoryIfMissing True (takeDirectory (outputCapiSourcePath paths))
           TIO.writeFile (outputCapiSourcePath paths) source
-          arguments <- capiStubArguments target (compileOptimization config) lto capiOptions (compileHeaderDirectory config)
-          verbose ("Compile capi wrappers: " <> T.unpack name)
-          (compiler, _) <- backendCompiler target
-          runTool
-            compiler
-            ( arguments
-                <> filePrefixMapArguments [takeDirectory (outputCapiSourcePath paths)]
-                <> ["-MD", "-MF", outputCapiDependencyPath paths]
-                <> ["-c", outputCapiSourcePath paths, "-o", outputCapiObjectPath paths]
-            )
-          -- The dependency file names the build directory, which a store
-          -- package builds in a temporary root. Thus the file is read here
-          -- and is not kept: it would make two builds of one plan differ.
-          recorded <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile (outputCapiDependencyPath paths)
-          removeFile (outputCapiDependencyPath paths)
-          source' <- canonicalizePath (outputCapiSourcePath paths)
-          -- The stub itself is a prerequisite of its own object, and it is
-          -- already recorded as an output of this unit.
-          headers <- filter (/= source') <$> mapM canonicalizePath (parseDependencyFile recorded)
-          pure [CapiStubOutput name (sortOn id (nub headers))]
+          verbose ("Write capi wrappers: " <> T.unpack name)
+          pure [CapiStubOutput name]
 
 -- | Run the System FC passes of the plan on a program, in order. The
 -- environment names the scope: the module of a per-module plan, or the
@@ -5315,14 +5418,10 @@ withFinalNewline rendered
   | "\n" `isSuffixOf` rendered = rendered
   | otherwise = rendered <> "\n"
 
--- | What a module's capi wrappers were compiled from and what they read.
---
--- The headers come from the dependency file the compile wrote, so a wrapper
--- is rebuilt when a header it included changes, even though nothing else in
--- the compiler ever read that header.
-data CapiStubOutput = CapiStubOutput
-  { capiStubModule :: !Text,
-    capiStubHeaders :: ![FilePath]
+-- | A module that has capi wrappers. The unit writes the C source of the
+-- wrappers, and 'compileCapiWrappers' compiles it.
+newtype CapiStubOutput = CapiStubOutput
+  { capiStubModule :: Text
   }
   deriving (Eq, Show)
 
@@ -5422,7 +5521,7 @@ capiStubPaths target outputs =
   [ path
   | output <- outputs,
     let paths = moduleOutputPaths "" target (capiStubModule output),
-    path <- [outputCapiSourcePath paths, outputCapiObjectPath paths]
+    path <- [outputCapiSourcePath paths]
   ]
 
 removeFileIfPresent :: FilePath -> IO ()
