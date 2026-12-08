@@ -6,6 +6,7 @@
   mkEditorGrammars,
   mkLirExtension,
   mkManual,
+  mkAihcRelease,
 }: pkgs: let
   hsPkgs = mkHsPkgsForChecks pkgs;
   wasmLd = pkgs.writeShellScriptBin "wasm-ld" ''
@@ -455,9 +456,9 @@
     src = sources.resolveSrc pkgs;
   };
   tcTests = mkTestRunner {
-    drv = hsPkgs.aihc-tc-tests;
-    src = sources.tcSrc pkgs;
-    directory = "components/aihc-tc";
+    drv = hsPkgs.aihc-tc-tooling-common-tests;
+    src = sources.tcToolingCommonSrc pkgs;
+    directory = "tooling/aihc-tc-tooling-common";
   };
   testingTests = mkTestRunner {
     drv = hsPkgs.aihc-testing-tests;
@@ -530,10 +531,18 @@
     };
   };
   aihcDevTests = mkTestRunner {
+    drv = hsPkgs.aihc-dev-tests;
+    src = sources.aihcDevSrc pkgs;
+    directory = "bin/aihc-dev";
+    name = "aihc-dev-tests";
+    setup = aihcTestSetup;
+  };
+  # The test suites of the sublibraries of aihc.
+  aihcLibraryTests = mkTestRunner {
     drv = hsPkgs.aihc-tests;
     src = sources.aihcSrc pkgs;
     directory = "bin/aihc";
-    name = "aihc-tests-dev";
+    name = "aihc-tests-libraries";
     testSuites = builtins.filter (suite: suite != "spec") (
       testSuiteNames "${sources.aihcSrc pkgs}/bin/aihc/aihc.cabal"
     );
@@ -545,6 +554,10 @@
       {
         name = "dev";
         path = aihcDevTests;
+      }
+      {
+        name = "libraries";
+        path = aihcLibraryTests;
       }
     ]
   );
@@ -1194,7 +1207,7 @@
     export LANG=C.UTF-8
     export LC_ALL=C.UTF-8
     export AIHC_PRIM_SRC=${sources.primSrc pkgs}
-    ${pkgs.lib.getExe' hsPkgs.aihc "aihc-dev"} pipeline-examples \
+    ${pkgs.lib.getExe' hsPkgs.aihc-dev "aihc-dev"} pipeline-examples \
       ${../../docs/aihc-manual/pipeline-examples} \
       --output "$out"
   '';
@@ -1336,7 +1349,7 @@
   # without a release.
   aihcTestSuites = import ./aihc-test-suites.nix {
     inherit pkgs;
-    aihc = import ./aihc-release.nix pkgs;
+    aihc = mkAihcRelease pkgs;
     planSource = sources.projectPlanSrc pkgs;
     testSource = directories: sources.projectTestSrc directories pkgs;
   };

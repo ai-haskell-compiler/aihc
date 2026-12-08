@@ -1,0 +1,79 @@
+---
+extensions: []
+modules:
+- |
+  module Test where
+  import GHC.Types (Bool(..))
+
+  data Key = First Bool | Second Bool | Third | Fourth | Fifth
+
+  data Box = Box !Key
+
+  data Triple = Triple Box Box Box Bool
+
+  make :: Key -> Bool -> Triple
+  make key flag = case key of
+    First _ -> Triple (Box key) (Box key) (Box key) flag
+    Second _ -> Triple (Box key) (Box key) (Box key) flag
+    Third -> Triple (Box Third) (Box Third) (Box Third) flag
+    _ -> Triple (Box Fourth) (Box Third) (Box Third) flag
+passes:
+- inline: shrink
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tKey :: sType {
+    pub 1.cFirst :: tBool → tKey;
+    pub 1.cSecond :: tBool → tKey;
+    pub 1.cThird :: tKey;
+    pub 1.cFourth :: tKey;
+    pub 1.cFifth :: tKey
+  }
+
+  pub type 1.tBox :: sType {
+    pub strict [0] 1.cBox :: tKey → tBox
+  }
+
+  pub type 1.tTriple :: sType {
+    pub 1.cTriple :: tBox → tBox → tBox → tBool → tTriple
+  }
+
+  pub val 1.v$WBox :: tKey → tBox
+    = λ(_strict_field : tKey).
+      let! _ = _strict_field;
+      cBox _strict_field
+
+  pub val 1.vmake :: tKey → tBool → tTriple
+    = λ(x : tKey) (y : tBool).
+      let _join : tKey → tTriple =
+        λ(unused x{1} : tKey).
+          let! _ = x;
+          cTriple (cBox x) (cBox x) (cBox x) y;
+      case x of {
+        cFirst (unused _pat : tBool) →
+          _join x;
+        cSecond (unused _pat : tBool) →
+          _join x;
+        cThird →
+          cTriple (cBox cThird) (cBox cThird) (cBox cThird) y;
+        _ →
+          cTriple (cBox cFourth) (cBox cThird) (cBox cThird) y
+      }
+status: pass
+reason: A join point evaluates the parameter that it gives to a strict field.

@@ -29,7 +29,7 @@
     };
     mkChecks = import ./scripts/nix/checks.nix {
       inherit (core) projectHsPackages;
-      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension;
+      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease;
       inherit (haskell) mkHsPkgsForChecks;
       inherit (docs) mkManual;
     };
@@ -39,8 +39,8 @@
       release = mkAihcRelease pkgs;
     in
       pkgs.lib.optionalAttrs (release != null) {aihc-release = release;};
-    # The aihc of this repository, built by the released aihc. It is null on
-    # a system without a release.
+    # The aihc and aihc-dev of this repository, built by the released aihc.
+    # It is null on a system without a release.
     mkAihcCompiler = pkgs:
       import ./scripts/nix/aihc-compiler.nix {
         inherit pkgs;
@@ -52,7 +52,7 @@
     aihcCompilerFor = pkgs: let
       compiler = mkAihcCompiler pkgs;
     in
-      pkgs.lib.optionalAttrs (compiler != null) {aihc = compiler;};
+      pkgs.lib.optionalAttrs (compiler != null) compiler;
     mkDevShells = import ./scripts/nix/dev-shells.nix {
       inherit mkWasiSysroot mkEditorGrammars mkAihcRelease;
     };

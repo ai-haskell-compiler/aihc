@@ -50,24 +50,13 @@
       directory = "components/aihc-resolve";
     }
     {
-      name = "aihc-tc";
-      directory = "components/aihc-tc";
+      # The test suite of aihc-tc.
+      name = "aihc-tc-tooling-common";
+      directory = "tooling/aihc-tc-tooling-common";
     }
     {
       name = "aihc-testing";
       directory = "tooling/aihc-testing";
-    }
-    {
-      name = "aihc-hackage";
-      directory = "tooling/aihc-hackage";
-    }
-    {
-      name = "aihc-hackage-fetch";
-      directory = "tooling/aihc-hackage-fetch";
-    }
-    {
-      name = "aihc-package-plan";
-      directory = "tooling/aihc-package-plan";
     }
     {
       name = "aihc-haddock";

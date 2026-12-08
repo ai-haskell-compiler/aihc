@@ -4,10 +4,11 @@
 }: let
   checkedPackageNames = [
     "aihc"
+    "aihc-dev"
     "aihc-haddock"
     "aihc-play"
     "aihc-resolve"
-    "aihc-tc"
+    "aihc-tc-tooling-common"
     "aihc-testing"
   ];
 
@@ -21,10 +22,6 @@
     };
     aihc-tc = {
       src = sources.tcSrc;
-      cabal2nixOptions = {
-        extraCabal2nixOptions = "--flag fuzz --subpath components/aihc-tc";
-        srcModifier = src: src;
-      };
       disableProfiling = true;
       optimizeForChecks = true;
       supportsDocs = false;
@@ -104,7 +101,19 @@
     aihc = {
       src = sources.aihcSrc;
       cabal2nixOptions = {
-        extraCabal2nixOptions = "--subpath bin/aihc";
+        # The C file of the embed-core-libs flag is not in the repository.
+        extraCabal2nixOptions = "--flag=-embed-core-libs --subpath bin/aihc";
+        srcModifier = src: src;
+      };
+      disableProfiling = true;
+      optimizeForChecks = true;
+      supportsDocs = false;
+      supportsCoverage = false;
+    };
+    aihc-dev = {
+      src = sources.aihcDevSrc;
+      cabal2nixOptions = {
+        extraCabal2nixOptions = "--subpath bin/aihc-dev";
         srcModifier = src: src;
       };
       disableProfiling = true;
@@ -208,7 +217,7 @@ in rec {
     warningsAsErrors ? false,
   }: let
     hsLib = pkgs.haskell.lib;
-    localPackageNames = (builtins.attrNames componentSpecs) ++ ["aihc-hackage" "aihc-hackage-fetch" "aihc-http" "aihc-package-plan"];
+    localPackageNames = builtins.attrNames componentSpecs;
     enableWarningsAsErrors = drv:
       if warningsAsErrors
       then
@@ -314,11 +323,14 @@ in rec {
             ver = "2.0.0.2";
             sha256 = "0z69c3x37ad761x784zqq7i8sgmpngdi52mmjk5zq9px2z3wczas";
           } {});
+          # The test suite of aihc-parser uses the aihc-hackage package of the
+          # aihc-parser repository. The test suite does not run here, and
+          # this package set does not have that package.
           aihc-parser = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-parser";
-            ver = "8.0.0.1";
-            sha256 = "1iqc3ajczvkv8r930wf7d1n17z47jj71s18rbfc400c4ccd85j88";
-          } {});
+            ver = "8.0.1.0";
+            sha256 = "1bm53izqz35plgpnfal9zawsw0qjjc5bph26z5lr8p4958mw6mrq";
+          } {aihc-hackage = null;});
           aihc-cabal-syntax = mkHackageLibrary hsLib (final.callHackageDirect {
             pkg = "aihc-cabal-syntax";
             ver = "2.0.0.0";
@@ -343,7 +355,7 @@ in rec {
             ver = "0.4.0";
             sha256 = "1qgwh3zip36pbjn7c5pn1l6zv044d6l77mnariz66bdhwy9hrx1s";
           } {});
-          # aihc-http needs crypton-x509-system >= 1.10.2. The pinned package
+          # The http library of aihc needs crypton-x509-system >= 1.10.2. The pinned package
           # set has 1.6.8, and that version trusts no certificate when
           # SSL_CERT_FILE is empty. These versions agree with the macOS
           # section of bin/aihc/aihc.lock.
@@ -397,26 +409,6 @@ in rec {
             ver = "2.5.5";
             sha256 = "1j6cjv77g54vj2l1qvmvbrqx8hnzwyqlm1v51vcsi2rcjymp5q7y";
           } {});
-          aihc-hackage = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-hackage" (sources.hackageSrc pkgs) {}
-            ))
-          ));
-          aihc-hackage-fetch = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-hackage-fetch" (sources.hackageFetchSrc pkgs) {}
-            ))
-          ));
-          aihc-http = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-http" (sources.httpSrc pkgs) {}
-            ))
-          ));
-          aihc-package-plan = hsLib.dontCheck (hsLib.dontHaddock (
-            hsLib.disableExecutableProfiling (hsLib.disableLibraryProfiling (
-              final.callCabal2nix "aihc-package-plan" (sources.packagePlanSrc pkgs) {}
-            ))
-          ));
         }
         // builtins.mapAttrs (mkComponent final false) componentSpecs
         // pkgs.lib.optionalAttrs enableSeparateIntermediates (

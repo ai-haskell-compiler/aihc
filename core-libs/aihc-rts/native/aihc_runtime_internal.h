@@ -747,6 +747,9 @@ struct AihcStack {
   AihcValue **pending;
   size_t pending_count;
   size_t pending_capacity;
+  /* The lock of the scanned parts of the chunks and of the list above,
+     for a scan outside a stop. Only an atomic exchange changes it. */
+  uint32_t mark_lock;
 };
 
 /* Make the stack of a new thread. */

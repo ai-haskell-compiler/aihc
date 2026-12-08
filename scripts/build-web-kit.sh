@@ -30,7 +30,7 @@
 # them there and removes them from DIR. The preview workflow uses this.
 #
 # AIHC names the compiler and AIHC_DEV the developer tool. The defaults
-# are exe:aihc and exe:aihc-dev, built by the aihc of the dev shell.
+# are aihc:exe:aihc and aihc-dev:exe:aihc-dev, built by the aihc of the dev shell.
 # The helper reads core.bundle.gz for name resolution and type checks.
 # The browser linker reads the runtime objects and core archives.
 # th-image.wasm.gz is the image that runs Template Haskell splices.
@@ -81,9 +81,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 if [[ -z "$version" ]]; then
   version="$(sed -n 's/^version:[[:space:]]*//p' "$root/bin/aihc/aihc.cabal")-dev"
 fi
-# Build one executable of the aihc package and write its path.
+# Build the executable with the name of its package and write its path.
 build_local() {
-  (cd "$root" && aihc build aihc --locked -O1 --executable "$1" -o .aihc-target/bin) >&2
+  (cd "$root" && aihc build "$1" --locked -O1 --executable "$1" -o .aihc-target/bin) >&2
   echo "$root/.aihc-target/bin/$1"
 }
 aihc="${AIHC:-$(build_local aihc)}"

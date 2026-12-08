@@ -102,8 +102,8 @@ does nothing but call those lookups.
   `source-repository-package` is an error. The other fields, such as `tests`
   and `allow-newer`, have no effect.
 - **No Hackage**: the `aihc` package has the Cabal flag `hackage`, which
-  is on by default. A build with `-hackage` does not depend on
-  `aihc-hackage-fetch`, so it has no network, `tar`, or `zlib` code. In such
+  is on by default. A build with `-hackage` does not build the
+  `hackage-fetch` library of `aihc`, so it has no network, `tar`, or `zlib` code. In such
   a build, the local packages, the packages under `--workspace`, and the core
   libraries are the only candidates. If a dependency has no candidate, the
   plan fails. The error gives each package that has no local source, the

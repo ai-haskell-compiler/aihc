@@ -1079,16 +1079,20 @@ occurrenceViolations env arities candidates rejected self parameter body =
       _ -> expr
     -- The body of a join point: a let of lambdas whose binder the body
     -- only calls in its tail, with all the arguments of the lambdas.
+    --
+    -- The walk asks this for each let again in each walk of the uses of
+    -- a binder around it. Thus the answers come from one table of the
+    -- whole body. See 'joinVerdicts'. A binder name that has lets with
+    -- different answers is not in the table, and its lets get a walk of
+    -- their own.
     joinBody binder rhs inner =
       let (lambdas, joinBody') = joinLambdas rhs
-       in case tailCalls binder lambdas inner of
-            Just over | lambdas > 0 -> Just (joinBody', over)
-            _ -> Nothing
-    joinLambdas expr =
-      case expr of
-        ExLam _ inner -> let (count, body') = joinLambdas inner in (count + 1, body')
-        ExTyLam _ inner -> joinLambdas inner
-        _ -> (0 :: Int, expr)
+       in if lambdas > 0
+            then case Map.lookup binder verdicts of
+              Just (Just verdict) -> (,) joinBody' <$> verdict
+              _ -> (,) joinBody' <$> tailCalls binder lambdas inner
+            else Nothing
+    verdicts = joinVerdicts body
     -- 'Just' when the body only calls the binder in its tail, with at
     -- least the arguments of its lambdas. 'True' when no call gives exactly
     -- those arguments, so that each call applies the result.
@@ -1113,16 +1117,99 @@ occurrenceViolations env arities candidates rejected self parameter body =
       _ -> False
     mentions binder = exprMentionsAny (Set.singleton binder)
     valueCount arguments = length [() | Right _ <- arguments]
-    -- The head of an application and its arguments, through casts on the
-    -- function.
-    spine = go []
+
+-- | The head of an application and its arguments, through casts on the
+-- function.
+spine :: Expr -> (Expr, [Either Type Expr])
+spine = go []
+  where
+    go arguments expr =
+      case expr of
+        ExApp function argument -> go (Right argument : arguments) function
+        ExTyApp function argument -> go (Left argument : arguments) function
+        ExCast function _ | not (null arguments) -> go arguments function
+        _ -> (expr, arguments)
+
+-- | The number of leading value lambdas of an expression, through type
+-- lambdas, and the body under them.
+joinLambdas :: Expr -> (Int, Expr)
+joinLambdas expr =
+  case expr of
+    ExLam _ inner -> let (count, body') = joinLambdas inner in (count + 1, body')
+    ExTyLam _ inner -> joinLambdas inner
+    _ -> (0, expr)
+
+-- | The uses of the names in an expression. The map has each name that
+-- is the head of a call in the tail of the expression, with the smallest
+-- number of value arguments of such a call. The set has each name with a
+-- use that is not such a call. A name in the set can be in the map too.
+data TailUses = TailUses !(Map Name Int) !(Set Name)
+
+instance Semigroup TailUses where
+  TailUses calls others <> TailUses calls' others' = TailUses (Map.unionWith min calls calls') (Set.union others others')
+
+instance Monoid TailUses where
+  mempty = TailUses Map.empty Set.empty
+
+-- | Whether each let of lambdas in an expression is a join point: its
+-- body only calls the binder in its tail, with at least the arguments of
+-- the lambdas. 'Just' 'True' when no call gives exactly those arguments.
+-- The key is the name of the binder. A name whose lets disagree has
+-- 'Nothing'.
+--
+-- One walk from the leaves gives the uses of every name in each part.
+-- Thus the cost does not grow with the depth of the lets: a walk of the
+-- body of each let was quadratic in a chain of lets. As that walk did,
+-- this one reads names only, and a binder hides no name.
+joinVerdicts :: Expr -> Map Name (Maybe (Maybe Bool))
+joinVerdicts expr0 = snd (tailUses expr0 Map.empty)
+  where
+    -- The uses in an expression, where its tail is the tail.
+    tailUses expr !table =
+      case spine expr of
+        (ExVar name, arguments) ->
+          let (TailUses _ others, table') = otherUses (rights arguments) table
+           in (TailUses (Map.singleton name (length (rights arguments))) others, table')
+        (function, arguments@(_ : _)) -> otherUses (function : rights arguments) table
+        _ -> case expr of
+          ExLet bind inner ->
+            let (rhsUses, table1) = otherUses [bindRhs bind] table
+                (innerUses, table2) = tailUses inner table1
+             in (rhsUses <> innerUses, record bind innerUses table2)
+          ExRec binds inner ->
+            let (rhsUses, table1) = otherUses (map bindRhs binds) table
+                (innerUses, table2) = tailUses inner table1
+             in (rhsUses <> innerUses, table2)
+          ExCase scrutinee _ alternatives ->
+            let step (uses, current) alternative =
+                  let (uses', next) = tailUses (altRhs alternative) current
+                   in (uses <> uses', next)
+             in List.foldl' step (otherUses [scrutinee] table) (NE.toList alternatives)
+          ExCast inner _ -> tailUses inner table
+          ExLam _ inner -> otherUses [inner] table
+          ExTyLam _ inner -> otherUses [inner] table
+          ExAbsurd scrutinee _ -> otherUses [scrutinee] table
+          ExForeignCall _ _ arguments -> otherUses arguments table
+          _ -> (mempty, table)
+    -- The uses in expressions that are not in the tail.
+    otherUses exprs table0 = List.foldl' step (mempty, table0) exprs
       where
-        go arguments expr =
-          case expr of
-            ExApp function argument -> go (Right argument : arguments) function
-            ExTyApp function argument -> go (Left argument : arguments) function
-            ExCast function _ | not (null arguments) -> go arguments function
-            _ -> (expr, arguments)
+        step (uses, table) expr =
+          let (TailUses calls others, table') = tailUses expr table
+           in (uses <> TailUses Map.empty (Set.union others (Map.keysSet calls)), table')
+    record bind (TailUses calls others) table
+      | lambdas > 0 = Map.insertWith (\new old -> if old == new then old else Nothing) binder (Just verdict) table
+      | otherwise = table
+      where
+        binder = binderName (bindBinder bind)
+        lambdas = fst (joinLambdas (bindRhs bind))
+        verdict
+          | Set.member binder others = Nothing
+          | otherwise = case Map.lookup binder calls of
+              Nothing -> Just True
+              Just count
+                | count >= lambdas -> Just (count > lambdas)
+                | otherwise -> Nothing
 
 -- | What 'occurrenceViolations' found so far: the keys with an occurrence
 -- that the set does not accept, and the parameters the walk asks about.

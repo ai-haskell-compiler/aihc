@@ -1,13 +1,15 @@
 # The aihc and aihc-dev executables of this repository, built by the pinned
 # release of aihc (aihc-release.nix). GHC does not build them.
 #
-# One derivation builds the core and Hackage packages of bin/aihc/aihc.lock.
-# One aihc process builds them in parallel. One derivation for each package
-# is much slower, because each aihc process uses all processors. A second
+# Each executable builds with the plan of the aihc.lock of its package. One
+# derivation builds the core and Hackage packages of a lock. One aihc
+# process builds them in parallel. One derivation for each package is much
+# slower, because each aihc process uses all processors. A second
 # derivation builds the local packages. Thus a change to the Haskell sources
 # of the repository builds only the local packages of the lock.
 #
-# The value is null on a system without a release.
+# The value is null on a system without a release. Otherwise, it has the
+# attributes aihc and aihc-dev.
 {
   pkgs,
   # The released aihc that builds the executables, or null.
@@ -21,7 +23,7 @@
 }: let
   lockPackages = import ./aihc-lock.nix {
     inherit pkgs aihc;
-    # The C libraries that the packages of the plan link: libffi for
+    # The C libraries that the packages of the plans link: libffi for
     # aihc-testing, zlib for zlib, and curses for terminfo.
     systemLibraries = [pkgs.libffi pkgs.zlib pkgs.ncurses];
     # The compiler runs the tests and the Hackage builds. At -O0, the
@@ -43,35 +45,49 @@
     '';
   };
 
-  directory = "bin/aihc";
-  lockFile = "${planSource}/${directory}/aihc.lock";
-
-  # The directories of the local packages of the lock.
-  localDirectories = let
-    lock = builtins.fromTOML (builtins.readFile lockFile);
-    entries = builtins.filter (entry: entry.source == "local") lock.platforms.${lockPackages.platform.lockPlatform};
-    directoryOf = name: let
-      found = builtins.filter (candidate: builtins.pathExists "${planSource}/${candidate}/${name}.cabal") (
-        map (prefix: "${prefix}/${name}") ["bin" "components" "tooling" "core-libs"]
-      );
-    in
-      if found == []
-      then throw "aihc-compiler: no project package ${name}"
-      else builtins.head found;
+  # The directory of a project package.
+  directoryOf = name: let
+    found = builtins.filter (candidate: builtins.pathExists "${planSource}/${candidate}/${name}.cabal") (
+      map (prefix: "${prefix}/${name}") ["bin" "components" "tooling" "core-libs"]
+    );
   in
-    map (entry: directoryOf entry.name) entries;
+    if found == []
+    then throw "aihc-compiler: no project package ${name}"
+    else builtins.head found;
+
+  # Build one executable of the package in the directory, with the plan of
+  # its lock. The sources are the local packages of the lock and the extra
+  # directories.
+  buildExecutable = {
+    directory,
+    executable,
+    extraDirectories ? [],
+  }: let
+    lockFile = "${planSource}/${directory}/aihc.lock";
+    lock = builtins.fromTOML (builtins.readFile lockFile);
+    localEntries = builtins.filter (entry: entry.source == "local") lock.platforms.${lockPackages.platform.lockPlatform};
+    localDirectories = map (entry: directoryOf entry.name) localEntries;
+  in
+    lockPackages.buildPackage {
+      name = executable;
+      src = packageSource (pkgs.lib.unique ([directory] ++ localDirectories ++ extraDirectories));
+      input = baseNameOf directory;
+      inherit lockFile;
+      executables = [executable];
+      oneDependencyBuild = true;
+    };
 in
   if aihc == null
   then null
-  else
-    lockPackages.buildPackage {
-      name = "aihc";
-      src = packageSource (pkgs.lib.unique ([directory] ++ localDirectories ++ [
-        # aihc-dev embeds the TextMate grammars.
-        "editors/grammars/syntaxes"
-      ]));
-      input = "aihc";
-      inherit lockFile;
-      executables = ["aihc" "aihc-dev"];
-      oneDependencyBuild = true;
-    }
+  else {
+    aihc = buildExecutable {
+      directory = "bin/aihc";
+      executable = "aihc";
+    };
+    aihc-dev = buildExecutable {
+      directory = "bin/aihc-dev";
+      executable = "aihc-dev";
+      # `aihc-dev explore` embeds the TextMate grammars.
+      extraDirectories = ["editors/grammars/syntaxes"];
+    };
+  }

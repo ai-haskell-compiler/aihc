@@ -4,12 +4,13 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), install, installWith, parsePackageTarget)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (quietProgress, withProgress)
+import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
@@ -79,13 +80,17 @@ import Test.Aihc.SeedStore
     SeedStore,
     acquireCoreStore,
     acquireEngineStore,
+    acquireHostPrimStore,
     acquireTemplateHaskellStore,
     acquireLlvmLtoStore,
     acquireLtoStore,
     acquirePrimStore,
     buildHostTarget,
     copyWritable,
+    forceSeedStore,
     installTestTargets,
+    lazySeedStore,
+    releaseLazySeedStore,
     releaseSeedStore,
     seedStoreRoot,
     seededPackagePath,
@@ -100,113 +105,118 @@ import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, test
 tests :: IO TestTree
 tests =
   installFixtureTests <&> \fixtureTests ->
-    withResource acquirePrimStore releaseSeedStore $ \primStore ->
-      withResource (acquireCoreStore primStore) releaseSeedStore $ \coreStore ->
-        testGroup
-          "aihc"
-          [ -- Every build names its build root and output, so these run
-            -- alongside each other. A build that left either to the working
-            -- directory would need the process's one directory to itself.
-            testGroup
-              "build"
-              [ testCase "builds imported source modules and runs the executable" (test_buildModuleSourceDirectories coreStore),
-                testCase "reports the ambiguous installed module" (test_buildModuleAmbiguousModule coreStore),
-                testCase "reports the generated entry collision" (test_buildModuleEntryCollision coreStore),
-                testCase "writes a link bundle that link-exe turns into the executable" (test_buildModuleLinkBundle coreStore),
-                testCase "parses the optimization level" test_buildModuleOptimizationOption,
-                testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
-                testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
-                testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
-                testCase "parses the test command" test_testCommandOptions,
-                testCase "parses the run command at level 1" test_runCommandOptions,
-                testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
-                testCase "gives the exit code of the executable to run" test_runExitCode,
-                testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
-                testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
-                testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
-                testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
-                testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
-                testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
-                testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
-                testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
-                testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
-                testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
-                testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
-                testCase "links each framework of a package" (test_buildFrameworks coreStore),
-                testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
-                testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
-                testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage primStore),
-                -- These tests use template-haskell. They share one store
-                -- that holds it, so that each test does not compile
-                -- aihc-internal and aihc-template-haskell again.
-                withResource (acquireTemplateHaskellStore coreStore) releaseSeedStore $ \templateHaskellStore ->
-                  testGroup
-                    "splices"
-                    [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
-                      testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
-                      testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
-                      testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
-                    ],
-                -- The --lto builds need core libraries built with the flag,
-                -- which the other stores do not hold.
-                withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
-                  testGroup
-                    "lto"
-                    [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
-                      testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore)
-                    ],
-                -- The llvm target links a --lto build through LLVM's own
-                -- link-time optimization, so its store is separate as well.
-                withResource acquireLlvmLtoStore releaseSeedStore $ \llvmLtoStore ->
-                  testCase "optimizes the whole program of the llvm target at link time" (test_ltoLlvm llvmLtoStore)
-              ],
-            testGroup
-              "install"
-              -- A test whose package depends on base gets the store that holds
-              -- aihc-base. With aihc-prim alone, each such test would compile
-              -- aihc-base again. The code-quality fixtures choose per fixture.
-              [ testGroup "code-quality" (fixtureTests primStore coreStore),
-                withResource (acquireEngineStore primStore) (mapM_ releaseSeedStore) $ \engineStore ->
-                  testGroup
-                    "engine"
-                    [ testCase "runs closures of a position-independent package in an engine image" (test_engineClosures engineStore),
-                      testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
-                      testCase "runs the splices and quotes of a program" (test_buildSplices coreStore engineStore),
-                      testCase "runs the splices of a test suite" (test_testSuiteSplices coreStore engineStore),
-                      testCase "evaluates the inputs of a session in one instance" (test_replSession engineStore)
-                    ],
-                testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
-                testCase "compiles and archives capi wrappers" (test_installCapi primStore),
-                testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
-                testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
-                testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
-                testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
-                testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
-                testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
-                testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
-                testCase "core-libs versions match the emulated GHC release" test_coreLibsMatchRelease,
-                testCase "selects Cabal source dirs by target architecture" (test_installArchSourceDirs primStore),
-                -- This one installs aihc-prim into an empty store on purpose: it is
-                -- the test that covers the install the seed store performs.
-                testCase "parses Hackage package targets" test_parsePackageTarget
-              ],
-            testGroup
-              "tasks"
-              [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner
-              ],
-            testGroup
-              "artifacts"
-              [ testCase "resolve artifacts keep each kind of export entry" test_resolveArtifactRoundTrip
-              ],
-            testGroup
-              "sources"
-              [ testCase "the POSIX type widths match the platform headers" test_posixTypeWidths,
-                testCase "the sigset_t size matches the platform headers" test_sigsetSize,
-                testCase "the errno numbers match the platform headers" test_errnoNumbers,
-                testCase "an included header is part of the module digest" test_moduleDepsIncludedHeader,
-                testCase "reads the headers out of a compiler dependency file" test_parseDependencyFile
-              ]
-          ]
+    withResource acquireHostPrimStore releaseSeedStore $ \hostPrimStore ->
+      -- The prim store has aihc-prim for each target. It is around all
+      -- tests, so it is populated only when a test asks for it.
+      withResource (lazySeedStore (acquirePrimStore hostPrimStore)) releaseLazySeedStore $ \lazyPrimStore ->
+        withResource (acquireCoreStore hostPrimStore) releaseSeedStore $ \coreStore ->
+          let primStore = forceSeedStore lazyPrimStore
+           in testGroup
+                 "aihc"
+                 [ -- Every build names its build root and output, so these run
+                   -- alongside each other. A build that left either to the working
+                   -- directory would need the process's one directory to itself.
+                   testGroup
+                     "build"
+                     [ testCase "builds imported source modules and runs the executable" (test_buildModuleSourceDirectories coreStore),
+                       testCase "reports the ambiguous installed module" (test_buildModuleAmbiguousModule coreStore),
+                       testCase "reports the generated entry collision" (test_buildModuleEntryCollision coreStore),
+                       testCase "writes a link bundle that link-exe turns into the executable" (test_buildModuleLinkBundle coreStore),
+                       testCase "parses the optimization level" test_buildModuleOptimizationOption,
+                       testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
+                       testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
+                       testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
+                       testCase "parses the test command" test_testCommandOptions,
+                       testCase "parses the run command at level 1" test_runCommandOptions,
+                       testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
+                       testCase "gives the exit code of the executable to run" test_runExitCode,
+                       testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
+                       testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
+                       testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
+                       testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
+                       testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
+                       testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
+                       testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
+                       testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
+                       testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
+                       testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
+                       testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
+                       testCase "links each framework of a package" (test_buildFrameworks coreStore),
+                       testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
+                       testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
+                       testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage primStore),
+                       -- These tests use template-haskell. They share one store
+                       -- that holds it, so that each test does not compile
+                       -- aihc-internal and aihc-template-haskell again.
+                       withResource (acquireTemplateHaskellStore coreStore) releaseSeedStore $ \templateHaskellStore ->
+                         testGroup
+                           "splices"
+                           [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                             testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
+                             testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                             testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
+                           ],
+                       -- The --lto builds need core libraries built with the flag,
+                       -- which the other stores do not hold.
+                       withResource acquireLtoStore releaseSeedStore $ \ltoStore ->
+                         testGroup
+                           "lto"
+                           [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
+                             testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore)
+                           ],
+                       -- The llvm target links a --lto build through LLVM's own
+                       -- link-time optimization, so its store is separate as well.
+                       withResource acquireLlvmLtoStore releaseSeedStore $ \llvmLtoStore ->
+                         testCase "optimizes the whole program of the llvm target at link time" (test_ltoLlvm llvmLtoStore)
+                     ],
+                   testGroup
+                     "install"
+                     -- A test whose package depends on base gets the store that holds
+                     -- aihc-base. With aihc-prim alone, each such test would compile
+                     -- aihc-base again. The code-quality fixtures choose per fixture.
+                     [ testGroup "code-quality" (fixtureTests primStore coreStore),
+                       withResource (acquireEngineStore primStore) (mapM_ releaseSeedStore) $ \engineStore ->
+                         testGroup
+                           "engine"
+                           [ testCase "runs closures of a position-independent package in an engine image" (test_engineClosures engineStore),
+                             testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
+                             testCase "runs the splices and quotes of a program" (test_buildSplices coreStore engineStore),
+                             testCase "runs the splices of a test suite" (test_testSuiteSplices coreStore engineStore),
+                             testCase "evaluates the inputs of a session in one instance" (test_replSession engineStore)
+                           ],
+                       testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
+                       testCase "compiles and archives capi wrappers" (test_installCapi primStore),
+                       testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
+                       testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
+                       testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
+                       testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
+                       testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
+                       testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
+                       testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
+                       testCase "core-libs versions match the emulated GHC release" test_coreLibsMatchRelease,
+                       testCase "selects Cabal source dirs by target architecture" (test_installArchSourceDirs primStore),
+                       testCase "applies the warning flags to stored warnings and compiles no module again" (test_installStoredWarnings coreStore),
+                       -- This one installs aihc-prim into an empty store on purpose: it is
+                       -- the test that covers the install the seed store performs.
+                       testCase "parses Hackage package targets" test_parsePackageTarget
+                     ],
+                   testGroup
+                     "tasks"
+                     [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner
+                     ],
+                   testGroup
+                     "artifacts"
+                     [ testCase "resolve artifacts keep each kind of export entry" test_resolveArtifactRoundTrip
+                     ],
+                   testGroup
+                     "sources"
+                     [ testCase "the POSIX type widths match the platform headers" test_posixTypeWidths,
+                       testCase "the sigset_t size matches the platform headers" test_sigsetSize,
+                       testCase "the errno numbers match the platform headers" test_errnoNumbers,
+                       testCase "an included header is part of the module digest" test_moduleDepsIncludedHeader,
+                       testCase "reads the headers out of a compiler dependency file" test_parseDependencyFile
+                     ]
+                 ]
 
 -- | The suffix the backend adds beside the object file it emits.
 nativeArtifactExtension :: NativeTarget -> FilePath
@@ -1178,7 +1188,7 @@ test_buildModuleOptimizationOption = do
   let arguments extra = ["build", "Main.hs", "--target", "apple-arm64"] <> extra
       levelOf parsed =
         case parsed of
-          Right (CmdBuild _ options) -> pure (buildOptimization options)
+          Right (CmdBuild _ _ options) -> pure (buildOptimization options)
           Right other -> assertFailure ("unexpected command: " <> show other)
           Left err -> assertFailure ("parse error: " <> err)
   assertEqual "default level" O0 =<< levelOf (parseCommandPure (arguments []))
@@ -1192,7 +1202,7 @@ test_buildModuleOptimizationOption = do
     Right command -> assertFailure ("accepted -O3: " <> show command)
   installLevel <-
     case parseCommandPure ["install", "demo", "--target", "apple-arm64", "-O0"] of
-      Right (CmdInstall _ options) -> pure (installOptimization options)
+      Right (CmdInstall _ _ options) -> pure (installOptimization options)
       other -> assertFailure ("install parse: " <> show other)
   assertEqual "install -O0" O0 installLevel
   help <- either pure (assertFailure . ("help is not a failure: " <>) . show) (parseCommandPure ["build", "--help"])
@@ -1204,11 +1214,11 @@ test_checkPrimBoundsOption :: Assertion
 test_checkPrimBoundsOption = do
   let buildFlag extra =
         case parseCommandPure (["build", "Main.hs", "--target", "apple-arm64"] <> extra) of
-          Right (CmdBuild _ options) -> pure (buildCheckPrimBounds options)
+          Right (CmdBuild _ _ options) -> pure (buildCheckPrimBounds options)
           other -> assertFailure ("build parse: " <> show other)
       installFlag extra =
         case parseCommandPure (["install", "demo", "--target", "apple-arm64"] <> extra) of
-          Right (CmdInstall _ options) -> pure (installCheckPrimBounds options)
+          Right (CmdInstall _ _ options) -> pure (installCheckPrimBounds options)
           other -> assertFailure ("install parse: " <> show other)
   assertEqual "build default" False =<< buildFlag []
   assertEqual "build flag" True =<< buildFlag ["--check-prim-bounds"]
@@ -1259,12 +1269,12 @@ test_lto getStore =
   withBuildPackageSandbox getStore "aihc-lto" $ \sandbox buildRoot options -> do
     ltoFlag <-
       case parseCommandPure ["build", "Main.hs", "--target", "apple-arm64", "--lto"] of
-        Right (CmdBuild _ parsed) -> pure (buildLto parsed)
+        Right (CmdBuild _ _ parsed) -> pure (buildLto parsed)
         other -> assertFailure ("build parse: " <> show other)
     assertBool "build parses --lto" ltoFlag
     installFlag <-
       case parseCommandPure ["install", "demo", "--target", "apple-arm64", "--lto"] of
-        Right (CmdInstall _ parsed) -> pure (installLto parsed)
+        Right (CmdInstall _ _ parsed) -> pure (installLto parsed)
         other -> assertFailure ("install parse: " <> show other)
     assertBool "install parses --lto" installFlag
     let root = sandboxRoot sandbox
@@ -1681,7 +1691,7 @@ test_testSuites getStore =
 test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
-    Right (CmdTest _ options) -> do
+    Right (CmdTest _ _ options) -> do
       assertEqual "input" "all" (testInput options)
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
@@ -1693,13 +1703,13 @@ test_testCommandOptions =
 test_runCommandOptions :: Assertion
 test_runCommandOptions = do
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "--", "first", "--verbose", "-O2"] of
-    Right (CmdRun _ options) -> do
+    Right (CmdRun _ _ options) -> do
       assertEqual "default level" O1 (buildOptimization (runBuildOptions options))
       assertEqual "verbose" False (buildVerbose (runBuildOptions options))
       assertEqual "arguments" ["first", "--verbose", "-O2"] (runArguments options)
     other -> assertFailure ("the run command parses: " <> show other)
   case parseCommandPure ["run", "Main.hs", "--target", "apple-arm64", "-O0"] of
-    Right (CmdRun _ options) -> do
+    Right (CmdRun _ _ options) -> do
       assertEqual "-O0" O0 (buildOptimization (runBuildOptions options))
       assertEqual "no arguments" [] (runArguments options)
     other -> assertFailure ("the run command parses -O0: " <> show other)
@@ -2395,6 +2405,47 @@ readCoreFile path = do
   case loaded of
     Left message -> assertFailure ("invalid Core file " <> T.unpack message)
     Right program -> pure program
+
+-- The first install writes the warning of the unit to its warning file.
+-- Each subsequent install changes only the warning flags. It must reuse the
+-- module, and the report must apply the new flags to the stored warning.
+test_installStoredWarnings :: IO SeedStore -> Assertion
+test_installStoredWarnings getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/type-warning"
+  withSandbox getStore "aihc-install-stored-warnings" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let options = InstallOptions fixtureRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False buildHostTarget Nothing defaultPlanOptions
+        run settings = do
+          (path, handle) <- openTempFile (sandboxRoot sandbox) "progress.txt"
+          outcome <- try (withProgress handle (\reporter -> installWithConfig reporter options (\config -> config {compileWarningOptions = WarningOptions settings})))
+          hClose handle
+          output <- readFile path
+          pure (outcome :: Either IOException InstallResult, output)
+        shown = "src/Demo.hs:10:"
+        warning = ": warning: [-Wderiving-defaults] "
+        reused label outcome =
+          case outcome of
+            Right result -> do
+              assertEqual (label <> ": written modules") [] (installWrittenModules result)
+              assertEqual (label <> ": reused modules") ["Demo"] (installReusedModules result)
+            Left err -> assertFailure (label <> ": unexpected error: " <> show err)
+    (first, firstOutput) <- run []
+    case first of
+      Right result -> assertEqual "first install: written modules" ["Demo"] (installWrittenModules result)
+      Left err -> assertFailure ("first install: unexpected error: " <> show err)
+    assertBool ("first install shows the warning:\n" <> firstOutput) (shown `isInfixOf` firstOutput && warning `isInfixOf` firstOutput)
+    assertBool ("first install shows the parser warning:\n" <> firstOutput) ("src/Demo.hs:16:15: warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` firstOutput)
+    (hidden, hiddenOutput) <- run [WarningDisable "deriving-defaults"]
+    reused "hidden warning" hidden
+    assertBool ("-Wno-deriving-defaults hides the warning:\n" <> hiddenOutput) (not (warning `isInfixOf` hiddenOutput))
+    (fatal, _) <- run [WarningErrorAll]
+    case fatal of
+      Left err -> assertBool ("-Werror names the flag: " <> show err) (": error: [-Wderiving-defaults, -Werror=deriving-defaults] " `isInfixOf` show err)
+      Right _ -> assertFailure "-Werror accepted a package with a warning"
+    (again, againOutput) <- run []
+    reused "stored warning" again
+    assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
+    assertBool ("a reused module shows its stored parser warning:\n" <> againOutput) (": warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` againOutput)
 
 test_installArchSourceDirs :: IO SeedStore -> Assertion
 test_installArchSourceDirs getStore = do

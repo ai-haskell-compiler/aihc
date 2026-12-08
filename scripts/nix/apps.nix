@@ -4,13 +4,17 @@
   mkAihcCompiler,
 }: pkgs: let
   hsPkgs = mkHsPkgs pkgs;
-  # The released aihc builds the aihc of this repository. GHC builds it
-  # only on a system without a release.
+  # The released aihc builds the aihc and aihc-dev of this repository. GHC
+  # builds them only on a system without a release.
   aihcCompiler = mkAihcCompiler pkgs;
   aihcPackage =
     if aihcCompiler != null
-    then aihcCompiler
+    then aihcCompiler.aihc
     else hsPkgs.aihc;
+  aihcDevPackage =
+    if aihcCompiler != null
+    then aihcCompiler.aihc-dev
+    else hsPkgs.aihc-dev;
   playTools = import ./play-tools.nix {inherit pkgs;};
   wasmSysroot = mkWasiSysroot pkgs;
   smokeBrowsers = pkgs.playwright-driver.browsers.override {
@@ -27,7 +31,7 @@
   fixtureExtensionProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-extension-progress";
   fixtureProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-progress";
   tcProgressExe = pkgs.lib.getExe' hsPkgs.aihc-tc-tooling-common "tc-progress";
-  aihcDevExe = pkgs.lib.getExe' aihcPackage "aihc-dev";
+  aihcDevExe = pkgs.lib.getExe' aihcDevPackage "aihc-dev";
   aihcExe = pkgs.lib.getExe' aihcPackage "aihc";
   unicode = import ./unicode.nix {inherit pkgs;};
   # The C libraries that packages of docs/self-hosting-packages.md bind to:
@@ -321,11 +325,11 @@ in {
     exec ${fixtureProgressExe} "$@"
   '';
 
-  tc-progress = mkComponentApp "tc-progress" "components/aihc-tc" ''
+  tc-progress = mkComponentApp "tc-progress" "tooling/aihc-tc-tooling-common" ''
     ${tcProgressExe} "$@"
   '';
 
-  tc-progress-strict = mkComponentApp "tc-progress-strict" "components/aihc-tc" ''
+  tc-progress-strict = mkComponentApp "tc-progress-strict" "tooling/aihc-tc-tooling-common" ''
     ${tcProgressExe} --strict "$@"
   '';
 

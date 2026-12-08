@@ -24,7 +24,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes, isJust, listToMaybe, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -59,7 +59,12 @@ type ModuleLoader = PackageId -> Text -> IO (Maybe Program)
 lintProgram :: PackageId -> Program -> [LintError]
 lintProgram primPackage program =
   let typeEnv = typeEnvFromProgram primPackage program
-      env = typeEnv {teEvaluated = topLevelValues typeEnv program}
+      -- The module does not have the body of an imported value, so the
+      -- lint cannot know if it is a thunk. A pass can know this from the
+      -- body that the interface gave, and the strip of the interfaces
+      -- removes that body. Thus a strict field can take an imported value.
+      imported = Set.filter ((== SortValue) . nameSort) (Map.keysSet (importHeaders (programImports program)))
+      env = typeEnv {teEvaluated = topLevelValues typeEnv program `Set.union` imported}
    in map UnusedImport (unusedImports program)
         <> lintImportDeclarations env (programImports program)
         <> concatMap (lintDeclHeaders env) (programDecls program)
@@ -79,9 +84,22 @@ topLevelValues env program =
     ]
 
 -- | Whether an expression is in weak-head normal form, as far as its
--- syntax and the evaluated binders in scope show it.
+-- syntax and the evaluated binders in scope show it. The expression is
+-- an argument: a constructor application there is built at that point,
+-- so it is a value after the work of its unlifted fields.
 isValueExpr :: TypeEnv -> Expr -> Bool
-isValueExpr env expr =
+isValueExpr = valueExpr False
+
+-- | Whether a lazy binding of an expression gives a variable that holds
+-- a value. A constructor builds an unlifted field at once. An unlifted
+-- field that does work thus makes the application a computation, and a
+-- lazy let binds it as a thunk. An argument whose type is not known
+-- counts as unlifted.
+isBoundValue :: TypeEnv -> Expr -> Bool
+isBoundValue = valueExpr True
+
+valueExpr :: Bool -> TypeEnv -> Expr -> Bool
+valueExpr bound env expr =
   case expr of
     ExLit {} -> True
     ExCoercion {} -> True
@@ -90,16 +108,34 @@ isValueExpr env expr =
         || Set.member name (teEvaluated env)
         || maybe False (not . isLiftedType env) (either (const Nothing) Just (lookupTerm env name))
     ExLam {} -> True
-    ExTyLam _ body -> isValueExpr env body
-    ExTyApp body _ -> isValueExpr env body
-    ExCast body _ -> isValueExpr env body
-    ExLet _ body -> isValueExpr env body
-    ExRec _ body -> isValueExpr env body
+    ExTyLam _ body -> valueExpr bound env body
+    ExTyApp body _ -> valueExpr bound env body
+    ExCast body _ -> valueExpr bound env body
+    ExLet _ body -> valueExpr bound env body
+    ExRec _ body -> valueExpr bound env body
     ExApp {} ->
       case applicationHead expr of
-        ExVar name -> nameSort name == SortDataConstructor
+        ExVar name -> nameSort name == SortDataConstructor && (not bound || all ready (valueArguments expr))
         _ -> False
     _ -> False
+  where
+    ready argument = isAtom argument || maybe False (isLiftedType env) (exprType env argument)
+    isAtom argument =
+      case argument of
+        ExVar {} -> True
+        ExLit {} -> True
+        ExCoercion {} -> True
+        ExCast inner _ -> isAtom inner
+        ExTyApp inner _ -> isAtom inner
+        _ -> False
+
+-- | The value arguments of an application spine.
+valueArguments :: Expr -> [Expr]
+valueArguments expr =
+  case expr of
+    ExApp function argument -> argument : valueArguments function
+    ExTyApp function _ -> valueArguments function
+    _ -> []
 
 -- | The head of an application spine.
 applicationHead :: Expr -> Expr
@@ -566,20 +602,41 @@ lintNonRecBind env bind = do
   _ <- lintType env (binderType (bindBinder bind))
   checkExpr env "let binding" (binderType (bindBinder bind)) (bindRhs bind)
   bindEnv <- bindLocal env (bindBinder bind)
-  pure (if isValueExpr env (bindRhs bind) then evaluated [binderName (bindBinder bind)] bindEnv else bindEnv)
+  let name = binderName (bindBinder bind)
+      withFields = maybe bindEnv (\fields -> bindEnv {teKnownFields = Map.insert name fields (teKnownFields bindEnv)}) (constructorFieldValues env (bindRhs bind))
+  pure (if isBoundValue env (bindRhs bind) then evaluated [name] withFields else withFields)
+
+-- | The constructor of a constructor application and its value
+-- arguments. A pass can read the fields of a known constructor again
+-- with a case. The field binders of that case then hold the arguments,
+-- and an argument that is a value stays one. See 'teKnownFields'.
+constructorFieldValues :: TypeEnv -> Expr -> Maybe (Name, [Either Bool Name])
+constructorFieldValues env = go []
+  where
+    go arguments expr =
+      case expr of
+        ExApp function argument -> go (field argument : arguments) function
+        ExTyApp function _ -> go arguments function
+        ExVar name | nameSort name == SortDataConstructor -> Just (name, arguments)
+        _ -> Nothing
+    field argument =
+      case argument of
+        ExVar name -> Right name
+        _ -> Left (isValueExpr env argument)
 
 -- | Bind a recursive group. A binder whose right-hand side is a value is
 -- evaluated.
 bindRecGroup :: TypeEnv -> [Bind] -> Either LintError TypeEnv
 bindRecGroup env binds = do
   recEnv <- foldM bindLocal env (map bindBinder binds)
-  pure (evaluated [binderName (bindBinder bind) | bind <- binds, isValueExpr recEnv (bindRhs bind)] recEnv)
+  pure (evaluated [binderName (bindBinder bind) | bind <- binds, isBoundValue recEnv (bindRhs bind)] recEnv)
 
 lintRecRhs :: TypeEnv -> Bind -> Either LintError ()
 lintRecRhs env bind = checkExpr env "rec binding" (binderType (bindBinder bind)) (bindRhs bind)
 
 lintCase :: TypeEnv -> Expr -> Maybe Binder -> NE.NonEmpty Alt -> Either LintError Type
 lintCase env scrutinee binder alts = do
+  let known = listToMaybe (mapMaybe (`Map.lookup` teKnownFields env) (scrutineeVariable scrutinee))
   (scrutineeType, caseEnv) <- case binder of
     Nothing -> do
       ty <- lintExpr env scrutinee
@@ -587,8 +644,8 @@ lintCase env scrutinee binder alts = do
     Just named -> do
       checkExpr env "case binder" (binderType named) scrutinee
       inner <- evaluated [binderName named] <$> bindLocal env named
-      pure (binderType named, inner)
-  let inner = evaluated (scrutineeVariable scrutinee) caseEnv
+      pure (binderType named, maybe inner (\fields -> inner {teKnownFields = Map.insert (binderName named) fields (teKnownFields inner)}) known)
+  let inner = (evaluated (scrutineeVariable scrutinee) caseEnv) {teScrutineeNames = scrutineeVariable scrutinee <> maybe [] (pure . binderName) binder}
   (resultIndex, resultType) <- lintCaseResult env inner scrutineeType alts
   mapM_ (lintAlt inner scrutineeType (Just resultType) . snd) [indexed | indexed <- zip [0 :: Int ..] (NE.toList alts), fst indexed /= resultIndex]
   Right resultType
@@ -658,7 +715,18 @@ lintAlt env scrutType expected alt =
           envFields <- foldM (bindField name) envEx (zip (map (substTypes substitution) fields) (altBinders alt))
           let strict = Map.findWithDefault [] name (teConStrictFields env)
               strictBinders = [binderName binder | (position, binder) <- zip [0 ..] (altBinders alt), position `elem` strict]
-          checkResult (evaluated strictBinders envFields)
+              -- The scrutinee is a known application of this
+              -- constructor, so each field binder holds its argument.
+              isValueField field = either id (`Set.member` teEvaluated env) field
+              valueBinders = case mapMaybe (`Map.lookup` teKnownFields env) (teScrutineeNames env) of
+                (constructor, values) : _
+                  | constructor == name, length values == length (altBinders alt) -> [binderName binder | (field, binder) <- zip values (altBinders alt), isValueField field]
+                _ -> []
+              -- Inside the alternative, the scrutinee is this constructor
+              -- applied to the field binders.
+              fields = (name, map (Right . binderName) (altBinders alt))
+              known = List.foldl' (\current scrutinee -> Map.insert scrutinee fields current) (teKnownFields envFields) (teScrutineeNames env)
+          checkResult ((evaluated (strictBinders <> valueBinders) envFields) {teKnownFields = known})
   where
     checkResult inner = case expected of
       Nothing -> lintExpr inner (altRhs alt)

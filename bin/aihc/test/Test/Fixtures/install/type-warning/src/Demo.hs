@@ -8,3 +8,9 @@ class Identity a where
 
 newtype Box a = Box a
   deriving (Identity)
+
+($) :: (a -> b) -> a -> b
+f $ x = f x
+
+apply :: (a -> b) -> a -> b
+apply f x = f $x

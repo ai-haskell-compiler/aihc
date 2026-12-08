@@ -3565,6 +3565,12 @@ static void aihc_wake_queue(AihcCapability *capability,
     AihcBlackholeWaiter *next = waiter->next;
     AihcValue *continuation = waiter->continuation;
     AihcThread *thread = waiter->thread;
+    /* The thread and the frame are deleted from an old record, as in
+       aihc_mvar_pop_waiter. The barrier shades them, so a gen2 cycle that
+       took its snapshot with the thread on this queue still marks the
+       thread. The run queue is a root, and the cycle does not scan it
+       again. */
+    aihc_write_barrier(capability, (AihcValue *)waiter);
     /* As for an MVar waiter: the frame is popped later. */
     waiter->continuation = NULL;
     waiter->thread = NULL;
@@ -5487,9 +5493,44 @@ static void aihc_log_prepend(AihcCapability *capability, AihcTransaction *owner,
    parent. */
 static uint64_t aihc_stm_commit_locked(AihcCapability *capability);
 
+/* Promote the written values of a top-level transaction. A promotion
+   copies the graph of a value, and that graph can be large. The values
+   belong to the transaction alone until the commit stores them, so the
+   promotions need no object lock. Gives 2 when a promotion needs a
+   collection, as the commit does. A commit that fails after this step
+   leaves promoted values that nothing names. */
+static uint64_t aihc_stm_promote_writes(AihcCapability *capability) {
+  AihcTransaction *transaction = capability->current_thread->transaction;
+  if (transaction == NULL || transaction->parent != NULL) {
+    return 1;
+  }
+  AihcValue *top = capability->pause_top;
+  for (AihcTransactionWrite *write = transaction->writes; write != NULL;
+       write = write->next) {
+    capability->pause_top = top;
+    AihcSlot stored = aihc_escape(capability, write->variable, write->value);
+    if (stored == AIHC_ESCAPE_COLLECT) {
+      capability->pause_top = NULL;
+      return 2;
+    }
+    if (stored != write->value) {
+      aihc_write_barrier(capability, (AihcValue *)write);
+      write->value = stored;
+    }
+  }
+  /* The commit reads the pause frame again. */
+  capability->pause_top = top;
+  return 1;
+}
+
 /* The object lock makes the check of the reads and the writes one step for
-   the other capabilities. */
+   the other capabilities. The promotions come before the lock, so the lock
+   time does not depend on the size of the written values. */
 uint64_t aihc_stm_commit(AihcCapability *capability) {
+  if (capability->machine->capability_count > 1 &&
+      aihc_stm_promote_writes(capability) == 2) {
+    return 2;
+  }
   aihc_object_lock(capability->machine);
   uint64_t result = aihc_stm_commit_locked(capability);
   aihc_object_unlock(capability->machine);

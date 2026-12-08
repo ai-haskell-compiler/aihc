@@ -158,6 +158,13 @@ It drops these entries from the set. The kept stacks reach the frames that the w
 It scans no frame of a chunk of another capability, and it changes no stack, gen1 cursor, or spare chunk of another capability.
 The start of a gen2 cycle and the mark slices need a stop, because they scan every local heap and every stack.
 A local collection without a stop therefore defers them: a later stop starts the cycle, or does the mark work of several collections in one slice.
+While a cycle is active, the deletion barrier takes no heap lock.
+It puts each old referent that a store deletes in the mark buffer of its capability, and each mark slice marks the entries of every buffer first.
+A cycle ends only when every buffer is empty.
+A capability marks its own buffer under the heap lock when the buffer has 4096 entries.
+A frame cannot wait in a buffer, because new frames can take its place.
+Thus the barrier scans a frame that it finds before it returns, under the heap lock, and the scan puts the referents of the frame in the buffer.
+The scan of an entered chunk takes only the mark lock of its stack, which guards the scanned part of each chunk and the list of the deferred frames.
 A growth of the nursery arena and every bridge collection also stop the other capabilities.
 With several capabilities, gen2 is global, so a survivor that ages into gen2 makes each later store into it an escape.
 A lazy list whose producer ages into gen2 then promotes each new cell.
