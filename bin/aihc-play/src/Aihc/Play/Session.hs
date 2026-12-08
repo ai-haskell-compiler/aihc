@@ -259,6 +259,8 @@ renderKind kind =
       "unsolved constraint " <> renderPred predicate
     TopLevelUnliftedBinding name ty ->
       "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
+    MissingTopLevelSignature name ty ->
+      "top-level binding with no type signature: " <> T.unpack name <> " :: " <> renderTcType ty
     RepresentationPolymorphicFunctionArgument name ty ->
       "function argument " <> T.unpack name <> " has type " <> renderTcType ty <> " without a fixed runtime representation"
     FunDepUnknownTyVar className name ->

@@ -712,6 +712,7 @@ tcModuleBodyWithDefaults schemes m = do
   -- unlifted. Generated declarations without source spans are permitted so
   -- downstream passes can introduce internal unlifted bindings.
   checkTopLevelUnliftedBindings sourceGroups groupResults
+  checkMissingSignatures schemes sourceGroups groupResults
   pure (PendingModule pendingModule valueResults')
 
 annotatePendingModule :: PendingModule -> TcM Module
@@ -1453,6 +1454,31 @@ checkTopLevelUnliftedBindings sourceGroups results =
         Right (BoxedRep Lifted) -> False
         Right _ -> True
         Left _ -> False
+
+-- | Warn about each source top-level value that has no type signature, as
+-- @-Wmissing-signatures@ of GHC does. The warning gives the inferred type.
+-- A pattern synonym has its own flag in GHC, and a declaration that the
+-- compiler made has no span. Neither gets a warning.
+checkMissingSignatures :: Map Entity CheckedSig -> [(Int, DeclGroup)] -> [TcDeclGroupResult] -> TcM ()
+checkMissingSignatures sigs sourceGroups results =
+  forM_ results $ \result ->
+    case Map.lookup (tcGroupId result) groupsById of
+      Just group
+        | not (isPatSynGroup group),
+          Just sourceSpan <- declGroupSourceSpan group ->
+            forM_ (tcGroupBindingResults result) $ \binding ->
+              -- A pattern binding also gives a result for its full
+              -- pattern. That result is not a binder.
+              unless (Map.member (tbKey binding) sigs || tbDisplayName binding == "<pattern>") $ do
+                ty <- zonkType (tbType binding)
+                emitWarning (Just "missing-signatures") (Just sourceSpan) (MissingTopLevelSignature (tbDisplayName binding) ty)
+      _ -> pure ()
+  where
+    groupsById = Map.fromList sourceGroups
+    isPatSynGroup group =
+      case group of
+        SingleDecl decl | DeclPatSyn {} <- peelDeclSourceSpan decl -> True
+        _ -> False
 
 declGroupSourceSpan :: DeclGroup -> Maybe SourceSpan
 declGroupSourceSpan group =

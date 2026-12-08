@@ -1,0 +1,79 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module Main (main) where
+  main = used
+  used = ()
+  unusedTop = helper
+  helper = ()
+  _ignored = ()
+  ping = pong
+  pong = ping
+  local x = y
+    where
+      y = x
+      z = x
+  _ = ()
+  (a, b) = ((), ())
+  withLet = let p = (); q = () in p
+annotated:
+- |-
+  module Main (main) where
+  main = used
+  │      └─ v Main
+  └─ v Main
+  used = ()
+  │      └─ v Builtin ()
+  └─ v Main
+  unusedTop = helper
+  └─ v Main   └─ v Main
+  └─ warning: [-Wunused-top-binds] Defined but not used: `unusedTop`
+  helper = ()
+  ││        └─ v Builtin ()
+  └─ warning: [-Wunused-top-binds] Defined but not used: `helper`
+  └─ v Main
+  _ignored = ()
+  └─ v Main  └─ v Builtin ()
+  ping = pong
+  ││      └─ v Main
+  └─ warning: [-Wunused-top-binds] Defined but not used: `ping`
+  └─ v Main
+  pong = ping
+  ││      └─ v Main
+  └─ warning: [-Wunused-top-binds] Defined but not used: `pong`
+  └─ v Main
+  local x = y
+  ││     │   └─ v 1
+  ││     └─ v 0
+  └─ v Main
+  └─ warning: [-Wunused-top-binds] Defined but not used: `local`
+    where
+      y = x
+      │   └─ v 0
+      └─ v 1
+      z = x
+      ││   └─ v 0
+      └─ warning: [-Wunused-local-binds] Defined but not used: `z`
+      └─ v 2
+  _ = ()
+  │   └─ v Builtin ()
+  └─ warning: [-Wunused-pattern-binds] This pattern-binding binds no variables.
+  (a, b) = ((), ())
+   ││  ││    ││   └─ v Builtin ()
+   ││  ││    │└─ v Builtin ()
+   ││  ││    └─ v Builtin (,)
+   ││  └─ warning: [-Wunused-top-binds] Defined but not used: `b`
+   ││  └─ v Main
+   └─ warning: [-Wunused-top-binds] Defined but not used: `a`
+   └─ v Main
+  withLet = let p = (); q = () in p
+  └─ v Main     │   │   ││   │     └─ v 3
+  │             │   │   ││   └─ v Builtin ()
+  │             │   │   └─ v 4
+  │             │   │   └─ warning: [-Wunused-local-binds] Defined but not used: `q`
+  │             │   └─ v Builtin ()
+  │             └─ v 3
+  └─ warning: [-Wunused-top-binds] Defined but not used: `withLet`
+status: pass
+reason: The resolver gives the -Wunused-binds warnings of GHC. A top-level or local binding that no used binding uses is unused.

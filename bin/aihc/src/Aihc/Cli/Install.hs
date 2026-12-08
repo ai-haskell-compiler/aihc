@@ -248,6 +248,7 @@ import Aihc.Resolve
     PreparedUnit,
     ResolutionNamespace (..),
     ResolveError (..),
+    ResolveWarning (..),
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit,
@@ -265,6 +266,7 @@ import Aihc.Resolve
     preparedBuiltins,
     preparedOwnExports,
     resolvedModules,
+    withResolveWarnings,
   )
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
@@ -3673,6 +3675,8 @@ renderTypeErrorKind kind =
       "unsolved constraint " <> renderPred pred'
     TopLevelUnliftedBinding name ty ->
       "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
+    MissingTopLevelSignature name ty ->
+      "top-level binding with no type signature: " <> T.unpack name <> " :: " <> renderTcType ty
     RepresentationPolymorphicFunctionArgument name ty ->
       "function argument " <> T.unpack name <> " has type " <> renderTcType ty <> " without a fixed runtime representation"
     FunDepUnknownTyVar className name ->
@@ -3757,9 +3761,13 @@ localReexportFacts context facts =
 -- | Prepare a unit of the package against the exports that it can see. The
 -- local reexports of the package are aliases of its modules.
 prepareInstallUnit :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
-prepareInstallUnit context available boots modules
-  | Map.null (taskLocalReexports context) = prepareUnitWithBoots available boots modules
-  | otherwise = prepareUnitWithAliases (localReexportExports context) available boots modules
+prepareInstallUnit context available boots modules =
+  -- Only a unit that keeps its warnings finds the resolver warnings.
+  (if taskWarnings context then withResolveWarnings else id) prepared
+  where
+    prepared
+      | Map.null (taskLocalReexports context) = prepareUnitWithBoots available boots modules
+      | otherwise = prepareUnitWithAliases (localReexportExports context) available boots modules
 
 -- | The builtins of a prepared unit of the package.
 installBuiltins :: PackageTaskContext -> PreparedUnit -> Builtins
@@ -4356,8 +4364,9 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                 (typecheckModuleSccWithFacts (primTcConfig primIdentity) importedFacts)
                 resolved
             checkedDiagnostics = concatMap tcModuleDiagnostics (fst checked)
+            resolverWarnings = either (const []) (concatMap resolvedModuleWarnings . resolvedModules) resolved
         _ <- evaluate (length checkedDiagnostics)
-        pure (checked, checkedDiagnostics)
+        pure (checked, checkedDiagnostics, resolverWarnings)
       dependencySuccess = all typeUnitSuccess dependencyResults && all (typedModuleSuccess . snd) externalTyped
       resolveSuccess = resolveUnitSuccess resolvedOutput
   reused <-
@@ -4428,7 +4437,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             }
         putTMVar (runtimeDesugarInput runtime) (pure Nothing)
     Nothing -> do
-      ((checkedModules, newInterface), diagnostics) <- checkUnit
+      ((checkedModules, newInterface), diagnostics, resolverWarnings) <- checkUnit
       let checkedInterface = shareTcInterface newInterface
           -- The desugarer finds an imported fact in the tables of the
           -- module that declares it. The extra tables hold the facts that
@@ -4454,6 +4463,10 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               source <- sources,
               warning <- sourceModuleParserWarnings source
             ]
+              <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
+                 | taskWarnings context,
+                   warning <- resolverWarnings
+                 ]
               <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
                  | taskWarnings context,
                    diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics

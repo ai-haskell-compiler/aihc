@@ -71,7 +71,7 @@ import Aihc.Resolve
     unnamedPackage,
   )
 import Aihc.Resolve.Syntax qualified as R
-import Aihc.Tc (MergeCheck (..), TcBindingResult, TcConfig, TcErrorKind (..), TcInterface (..), TcKinds, TcWiring, diagKind, emptyTcInterface, mergeTcInterfaces, mkTcKinds, renderFunDepNames, renderPred, renderTcType, tcInterfaceTerms, tcModuleBindings, tcModuleDiagnostics, tcModuleSuccess, typecheckModuleSccWithInterface, typecheckModulesWithInterface)
+import Aihc.Tc (MergeCheck (..), TcBindingResult, TcConfig, TcDiagnostic (..), TcErrorKind (..), TcSeverity (..), TcInterface (..), TcKinds, TcWiring, emptyTcInterface, mergeTcInterfaces, mkTcKinds, renderFunDepNames, renderPred, renderTcType, tcInterfaceTerms, tcModuleBindings, tcModuleDiagnostics, tcModuleSuccess, typecheckModuleSccWithInterface, typecheckModulesWithInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Testing.Extensions (fixtureExtensions)
 import Control.Exception (evaluate)
@@ -513,7 +513,9 @@ renderTcErrors results =
               <> ": "
               <> renderTcErrorKind (diagKind diagnostic)
           | result <- results,
-            diagnostic <- tcModuleDiagnostics result
+            diagnostic <- tcModuleDiagnostics result,
+            -- A warning does not stop the type check.
+            diagSeverity diagnostic == TcError
           ]
    in if null (trim rendered)
         then "type checker failed without diagnostics"
@@ -534,6 +536,8 @@ renderTcErrorKind errorKind =
       "unsolved constraint " <> renderPred predicate
     TopLevelUnliftedBinding name ty ->
       "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
+    MissingTopLevelSignature name ty ->
+      "top-level binding with no type signature: " <> T.unpack name <> " :: " <> renderTcType ty
     RepresentationPolymorphicFunctionArgument name ty ->
       "function argument " <> T.unpack name <> " has type " <> renderTcType ty <> " without a fixed runtime representation"
     FunDepUnknownTyVar className name ->
