@@ -194,12 +194,16 @@ data LowerOptions = LowerOptions
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
     lowerCopyContinuations :: !Bool,
-    -- | Let the WHNF test of a variable follow indirections and evaluated
-    -- thunks in a loop of cold blocks. See 'compileIfWhnfWith'. Off, such
-    -- an object goes to the slow branch. The loop makes each force site
-    -- larger, and its back edge makes the live intervals of the function
-    -- longer. Thus it costs time in the register allocator.
-    lowerFollowIndirections :: !Bool
+    -- | Give each force site its own fast paths: the WHNF test of a
+    -- variable follows indirections and evaluated thunks in a loop of cold
+    -- blocks, and the slow branch enters an unclaimed thunk with one
+    -- indirect call. See 'compileIfWhnfWith' and 'compileForce'. Off, an
+    -- object that is not a value goes to the slow branch, and the slow
+    -- branch of a force calls the shared helper. The fast paths make the
+    -- code faster, but they make each force site larger, and the back edge
+    -- of the loop makes the live intervals of the function longer. Thus
+    -- they cost time in the register allocator.
+    lowerInlineForces :: !Bool
   }
   deriving (Eq, Show)
 
@@ -219,15 +223,15 @@ data ModuleSettings = ModuleSettings
     -- profiler such as @perf@ can name it. The lowering does not read this
     -- setting. The object writers read it.
     moduleDebugSymbols :: !Bool,
-    -- | See 'lowerFollowIndirections'.
-    moduleFollowIndirections :: !Bool
+    -- | See 'lowerInlineForces'.
+    moduleInlineForces :: !Bool
   }
   deriving (Eq, Show)
 
 -- | No bounds checks, no profile, copies of continuations, no debug
--- symbols, and WHNF tests that follow indirections.
+-- symbols, and the fast paths of each force site.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True, moduleDebugSymbols = False, moduleFollowIndirections = True}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True, moduleDebugSymbols = False, moduleInlineForces = True}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -240,7 +244,7 @@ libraryOptions target settings =
       lowerTicky = moduleTicky settings,
       lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerCopyContinuations = moduleCopyContinuations settings,
-      lowerFollowIndirections = moduleFollowIndirections settings
+      lowerInlineForces = moduleInlineForces settings
     }
 
 -- | Lower one library module with the settings of the build.
@@ -258,7 +262,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False, lowerFollowIndirections = True} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False, lowerInlineForces = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -2494,10 +2498,10 @@ compileIfWhnfWith ctx env value ready slow = do
   needsEval <- loadInfoByte "needs_eval" (typedOperand rawHeader) infoNeedsEvalByte
   notValue <- emitValue "not_value" I1 (Compare Ne I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
   -- Only a variable can take the target. Another value keeps the slow
-  -- branch for an indirection. Without 'lowerFollowIndirections', a
-  -- variable also keeps the slow branch.
+  -- branch for an indirection. Without 'lowerInlineForces', a variable
+  -- also keeps the slow branch.
   let follows = case value of
-        GrinVarValue var | lowerFollowIndirections (envOptions (ctxEnv ctx)) -> Just var
+        GrinVarValue var | lowerInlineForces (envOptions (ctxEnv ctx)) -> Just var
         _ -> Nothing
       env' = maybe env (\var -> Map.insert var (Typed (OperandVar current) Ptr) env) follows
   case follows of
@@ -2556,7 +2560,8 @@ compileIfWhnfWith ctx env value ready slow = do
 -- the thunk with one indirect call. Thus each force site has its own branch
 -- history for the entry of the thunk. Any other value, and a push that
 -- needs a new chunk, goes to a shared helper of the shape of the fields,
--- which pushes the frame and evaluates the value.
+-- which pushes the frame and evaluates the value. Without
+-- 'lowerInlineForces', the slow branch always calls that helper.
 compileForce :: FunctionCtx -> ValueEnv -> GrinVar -> GrinEvalUpdate -> GrinNode -> GrinExpr -> LowerM ()
 compileForce ctx env var update node ready =
   compileIfWhnfWith ctx env (GrinVarValue var) ready $ \env' (headerWord, header) -> do
@@ -2571,54 +2576,58 @@ compileForce ctx env var update node ready =
           EvalUpdate -> 3
           EvalSingleEntry -> 0
         stack = contextStack context
-    thunkLabel <- freshLabel "force_thunk"
-    stackLabel <- freshLabel "force_stack"
-    enterLabel <- freshLabel "force_enter"
-    helperLabel <- freshLabel "force_helper"
-    -- A heap forwarding header has bit one alone, but no mutator sees it.
-    -- Both claim states set bit zero. The object-kind check follows this test.
-    tag <- emitValue "tag" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt 1)))
-    unclaimed <- emitValue "unclaimed" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
-    terminate (Branch (typedOperand unclaimed) (Target thunkLabel []) (Target helperLabel []))
-    beginBlock thunkLabel []
-    kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
-    isThunk <- emitValue "thunk" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectThunk))))
-    terminate (Branch (typedOperand isThunk) (Target stackLabel []) (Target helperLabel []))
-    beginBlock stackLabel []
-    end <- emitValue "sp" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger (frameWords + updateWords)))))
-    stackLimit <- loadStackLimit context
-    stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
-    -- The entry of a thunk is a safepoint, as in GHC. A tick or an
-    -- interrupt stores zero to the heap limit, and the helper then reaches
-    -- the entry check of the evaluation helper, where the thread can
-    -- switch or take an asynchronous exception and continue later.
-    heapLimit <- loadHeapLimit context
-    heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
-    fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
-    terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
-    beginColdBlock helperLabel []
-    terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
-    beginBlock enterLabel []
-    storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
-    forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
-      storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * (index + 1)))
-    continuation <- case update of
-      EvalSingleEntry -> pure stack
-      EvalUpdate -> do
-        let updateInfo = Symbol "aihc_lir_cps_update_info"
-        requireExternData updateInfo
-        frame <- typedOperand <$> emitValue "update" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger frameWords))))
-        storeSlot StackRegion Ptr (OperandLiteral (LitSymbol updateInfo)) frame 0
-        storeSlot StackRegion Ptr stack frame 8
-        storeSlot StackRegion Ptr object frame 16
-        pure frame
-    entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
-    terminate
-      ( TailCallIndirect
-          (typedOperand entry)
-          (contextOperands context {contextStack = typedOperand end} <> [object, continuation])
-          (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention)
-      )
+    -- Without 'lowerInlineForces', the shared helper takes each object.
+    if not (lowerInlineForces (envOptions (ctxEnv ctx)))
+      then terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+      else do
+        thunkLabel <- freshLabel "force_thunk"
+        stackLabel <- freshLabel "force_stack"
+        enterLabel <- freshLabel "force_enter"
+        helperLabel <- freshLabel "force_helper"
+        -- A heap forwarding header has bit one alone, but no mutator sees it.
+        -- Both claim states set bit zero. The object-kind check follows this test.
+        tag <- emitValue "tag" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt 1)))
+        unclaimed <- emitValue "unclaimed" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
+        terminate (Branch (typedOperand unclaimed) (Target thunkLabel []) (Target helperLabel []))
+        beginBlock thunkLabel []
+        kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
+        isThunk <- emitValue "thunk" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectThunk))))
+        terminate (Branch (typedOperand isThunk) (Target stackLabel []) (Target helperLabel []))
+        beginBlock stackLabel []
+        end <- emitValue "sp" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger (frameWords + updateWords)))))
+        stackLimit <- loadStackLimit context
+        stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
+        -- The entry of a thunk is a safepoint, as in GHC. A tick or an
+        -- interrupt stores zero to the heap limit, and the helper then reaches
+        -- the entry check of the evaluation helper, where the thread can
+        -- switch or take an asynchronous exception and continue later.
+        heapLimit <- loadHeapLimit context
+        heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
+        fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
+        terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
+        beginColdBlock helperLabel []
+        terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : map typedOperand fields)))
+        beginBlock enterLabel []
+        storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
+        forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
+          storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * (index + 1)))
+        continuation <- case update of
+          EvalSingleEntry -> pure stack
+          EvalUpdate -> do
+            let updateInfo = Symbol "aihc_lir_cps_update_info"
+            requireExternData updateInfo
+            frame <- typedOperand <$> emitValue "update" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger frameWords))))
+            storeSlot StackRegion Ptr (OperandLiteral (LitSymbol updateInfo)) frame 0
+            storeSlot StackRegion Ptr stack frame 8
+            storeSlot StackRegion Ptr object frame 16
+            pure frame
+        entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
+        terminate
+          ( TailCallIndirect
+              (typedOperand entry)
+              (contextOperands context {contextStack = typedOperand end} <> [object, continuation])
+              (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention)
+          )
 
 -- | The order of two byte ranges of one length, as minus one, zero, or one,
 -- with the sign of @memcmp@. The loop compares eight bytes at a time while

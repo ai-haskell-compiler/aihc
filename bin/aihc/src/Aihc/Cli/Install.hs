@@ -5200,9 +5200,9 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    -- An @-O0@ build does not follow indirections in the WHNF test of a
-    -- variable. The loop of the test makes the register allocation slower,
-    -- and the slow branch gives the same value.
+    -- An @-O0@ build gives a force site no fast paths of its own. They
+    -- make the register allocation slower, and the shared helper of the
+    -- slow branch gives the same value.
     lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config) (compileOptimization config /= O0)
     compileOne (grinTotal, nativeTotal) fcModule = do
       (grinNs, nativeNs) <-
