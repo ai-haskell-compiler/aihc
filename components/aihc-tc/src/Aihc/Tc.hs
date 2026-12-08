@@ -21,6 +21,7 @@ module Aihc.Tc
     typecheckModulesWithInterface,
     typecheckModuleSccWithInterface,
     typecheckModuleSccWithFacts,
+    typecheckImportedBoots,
 
     -- * Result types
     TcConfig,
@@ -58,6 +59,7 @@ module Aihc.Tc
     factEnvFromModules,
     factEnvFromInterface,
     factEnvInterface,
+    factEnvWithBoots,
     emptyTcInterface,
     MergeCheck (..),
     mergeTcInterface,
@@ -137,25 +139,31 @@ module Aihc.Tc
   )
 where
 
-import Aihc.Resolve (ResolvedModule (..), ResolvedUnit, resolvedModules)
+import Aihc.Resolve (Package (..), ResolvedModule (..), ResolvedUnit, resolvedBoots, resolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivingPlan (..), TcDerivingStrategy (..), renderFunDepNames, renderPred, renderTcSignature, renderTcType, renderTcTypeInModule, renderTyLit)
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
-import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcModule, tcModuleScc, withModuleIdentity)
+import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity)
 import Aihc.Tc.Interface
 import Aihc.Tc.Monad
-import Aihc.Tc.Syntax (Module)
+import Aihc.Tc.Syntax (Module, knownSourceSpan, moduleSourceSpan)
+import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Syntax.FromResolved (FromResolved (..))
+import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType)
+import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
 import Aihc.Tc.Unpack (unpackableConstructor)
 import Aihc.Tc.Wiring (mkTcKinds)
 import Aihc.Tc.Zonk (finalizeDiagnostics)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
 
 -- | Top-level bindings recovered from a type-checked module's annotations.
 tcModuleBindings :: TcWiring -> Module -> [TcBindingResult]
@@ -196,8 +204,172 @@ typecheckModuleSccWithInterface config = typecheckModuleSccWithFacts config . fa
 
 -- | Type-check one strongly connected module component with the facts of
 -- the imported modules, by the module of their origin.
+--
+-- The facts must include the facts of the boot files that the component
+-- imports with a SOURCE pragma: see 'typecheckImportedBoots' and
+-- 'factEnvWithBoots'. A module of the component that has a boot file in
+-- the unit must agree with its boot file, as in GHC.
 typecheckModuleSccWithFacts :: TcConfig -> FactEnv -> ResolvedUnit -> ([Module], TcInterface)
-typecheckModuleSccWithFacts config facts = typecheckWithFacts (typecheckModuleSccWithState config) facts . resolvedModules
+typecheckModuleSccWithFacts config facts unit =
+  case ownBoots of
+    [] -> checked
+    _ ->
+      let (checkedModules, interface) = typecheckWithFacts checkWithBoots facts (resolvedModules unit)
+          checkWithBoots state = typecheckModuleSccWithState config state {tcsBootInstances = tcInterfaceInstances bootInterface}
+          diagnostics = bootAgreementDiagnostics checkedModules ownBoots bootDiagnostics bootInterface interface
+       in -- After an error, the facts of the modules are not complete, and
+          -- a comparison gives only more errors.
+          if all tcModuleSuccess checkedModules
+            then (attachSccDiagnostics diagnostics checkedModules, interface)
+            else (checkedModules, interface)
+  where
+    checked = typecheckWithFacts (typecheckModuleSccWithState config) facts (resolvedModules unit)
+    unitOrigins = map resolvedOrigin (resolvedModules unit)
+    ownBoots = [boot | boot <- resolvedBoots unit, resolvedOrigin boot `elem` unitOrigins]
+    (bootDiagnostics, bootInterface) = typecheckBoots config facts ownBoots
+
+-- | The facts of the boot files that a unit imports with a SOURCE pragma,
+-- by the module of their origin. A boot file of a module of the unit, or
+-- of a module that the facts already have, gives no facts here. Give the
+-- result to 'factEnvWithBoots'.
+--
+-- The result also has the errors of the check of the boot files. The unit
+-- that imports a boot file is below the unit of the real module. Thus the
+-- importer must report the errors.
+typecheckImportedBoots :: TcConfig -> FactEnv -> ResolvedUnit -> ([TcDiagnostic], Map.Map ModuleOrigin TcInterface)
+typecheckImportedBoots config facts unit
+  | null imported = ([], Map.empty)
+  | otherwise =
+      let (diagnostics, interface) = typecheckBoots config facts (imported <> own)
+          origins = map resolvedOrigin imported
+       in ( [diagnostic | diagnostic <- diagnostics, diagSeverity diagnostic == TcError],
+            -- A boot file of the unit is in the same check, thus each
+            -- origin takes only the facts of its own module.
+            Map.fromList
+              [ (origin, tcInterfaceOfModule package name interface)
+              | origin@(name, package) <- origins
+              ]
+          )
+  where
+    unitOrigins = map resolvedOrigin (resolvedModules unit)
+    imported =
+      [ boot
+      | boot <- resolvedBoots unit,
+        let origin = resolvedOrigin boot,
+        origin `notElem` unitOrigins,
+        not (factEnvHasModule origin facts)
+      ]
+    -- An imported boot file can import a module of the unit with a SOURCE
+    -- pragma. Thus the check also takes the boot files of the unit, but
+    -- their facts are not in the result.
+    own = [boot | boot <- resolvedBoots unit, resolvedOrigin boot `elem` unitOrigins]
+
+-- | The module of the origin of a resolved module.
+resolvedOrigin :: ResolvedModule -> ModuleOrigin
+resolvedOrigin modu = (fromMaybe (T.pack "Main") (R.moduleName (resolvedModuleSyntax modu)), packageId (resolvedModulePackage modu))
+
+-- | Check boot files together, and give their diagnostics and their facts.
+-- The facts have the identities of the real modules.
+typecheckBoots :: TcConfig -> FactEnv -> [ResolvedModule] -> ([TcDiagnostic], TcInterface)
+typecheckBoots config facts boots =
+  case runTcM tcEnv initialState (tcBootModules boots <* finalizeDiagnostics) of
+    Left abort -> ([internalAbortDiagnostic (tcAbortMessage abort)], emptyTcInterface)
+    Right ((), finalState) -> (reverse (tcsDiagnostics finalState), tcInterfaceDifference initialState finalState)
+  where
+    initialState = initialTcState facts
+    commonExtensions =
+      case map resolvedModuleExtensions boots of
+        [] -> []
+        first : rest -> filter (\extension -> all (elem extension) rest) first
+    tcEnv = setModuleExtensions commonExtensions (emptyTcEnv config)
+
+-- | The errors of a module that does not agree with its boot file. Each
+-- name, instance, data type, and class of the boot file must be in the
+-- module with the same type, as in GHC. The errors and the errors of the
+-- check of the boot file are at the start of the module.
+bootAgreementDiagnostics :: [Module] -> [ResolvedModule] -> [TcDiagnostic] -> TcInterface -> TcInterface -> [TcDiagnostic]
+bootAgreementDiagnostics checkedModules boots bootDiagnostics bootInterface interface =
+  [ diagnostic {diagLoc = location}
+  | diagnostic <- bootDiagnostics,
+    diagSeverity diagnostic == TcError
+  ]
+    <> mapMaybe (bootError . termMismatch) (Map.toList (tcInterfaceTermMap bootInterface))
+    <> mapMaybe (bootError . dataMismatch) (Map.elems (tcInterfaceDataTypeMap bootInterface))
+    <> mapMaybe (bootError . classMismatch) (Map.elems (tcInterfaceClassMap bootInterface))
+    <> mapMaybe (bootError . instanceMismatch) (Map.toList (tcInterfaceInstanceMap bootInterface))
+  where
+    -- The boot files of one unit are in one component, thus the start of
+    -- the first module that has a boot file is a good location.
+    location =
+      case [checked | checked <- checkedModules, any ((== moduleNameOf checked) . Just . fst . resolvedOrigin) boots] of
+        checked : _ -> knownSourceSpan (moduleSourceSpan checked)
+        [] -> Nothing
+    moduleNameOf = TcSyntax.moduleName
+    bootError = fmap (TcDiagnostic location TcError . OtherError)
+    termMismatch (entity, bootScheme) =
+      case Map.lookup entity (tcInterfaceTermMap interface) of
+        Nothing -> Just (renderEntity entity <> " is in the boot file, but the module does not define it")
+        Just scheme
+          | equivalentTypeSchemes bootScheme scheme -> Nothing
+          | otherwise ->
+              Just
+                ( renderEntity entity
+                    <> " has the type "
+                    <> renderTcType (schemeToType scheme)
+                    <> " in the module, but the boot file gives the type "
+                    <> renderTcType (schemeToType bootScheme)
+                )
+    dataMismatch bootInfo =
+      case Map.lookup (dataTypeKey bootInfo) (tcInterfaceDataTypeMap interface) of
+        Nothing -> Just ("data type " <> T.unpack (dtiName bootInfo) <> " is in the boot file, but the module does not define it")
+        Just info
+          | null (dtiConstructors bootInfo) -> Nothing
+          | map dciName (dtiConstructors bootInfo) == map dciName (dtiConstructors info) -> Nothing
+          | otherwise -> Just ("data type " <> T.unpack (dtiName bootInfo) <> " has different constructors in the module and in the boot file")
+    classMismatch bootInfo =
+      case Map.lookup (classInfoKey bootInfo) (tcInterfaceClassMap interface) of
+        Nothing -> Just ("class " <> T.unpack (ciName bootInfo) <> " is in the boot file, but the module does not define it")
+        Just info
+          -- A class without methods and superclasses in the boot file is
+          -- abstract, as in GHC.
+          | null (ciMethods bootInfo) && null (ciSuperClassTypes bootInfo) -> Nothing
+          | map fst (ciMethods bootInfo) == map fst (ciMethods info),
+            length (ciSuperClassTypes bootInfo) == length (ciSuperClassTypes info) ->
+              Nothing
+          | otherwise -> Just ("class " <> T.unpack (ciName bootInfo) <> " has different methods or superclasses in the module and in the boot file")
+    instanceMismatch (key, bootInfo) =
+      case Map.lookup key (tcInterfaceInstanceMap interface) of
+        Just info
+          | sameInstanceHead info bootInfo -> Nothing
+          -- An importer of the boot file uses this dictionary for the boot
+          -- instance. Another instance of the module must not have it.
+          | otherwise ->
+              Just
+                ( "the dictionary "
+                    <> T.unpack (snd key)
+                    <> " of a boot instance of class "
+                    <> T.unpack (tyConName (iiClass bootInfo))
+                    <> " belongs to a different instance in the module"
+                )
+        Nothing ->
+          Just
+            ( "the instance "
+                <> T.unpack (snd key)
+                <> " of class "
+                <> T.unpack (tyConName (iiClass bootInfo))
+                <> " is in the boot file, but the module has no instance with this dictionary. The module has: "
+                <> unwords [T.unpack name | (_, name) <- Map.keys (tcInterfaceInstanceMap interface)]
+            )
+    -- The type variables can have different names in the two instances.
+    sameInstanceHead info bootInfo =
+      tyConKey (iiClass info) == tyConKey (iiClass bootInfo)
+        && isJust (matchTypes (heads info) (heads bootInfo))
+        && isJust (matchTypes (heads bootInfo) (heads info))
+    heads = map eraseKindArguments . iiHead
+    renderEntity entity =
+      case entity of
+        EntityGlobal global -> T.unpack (globalNameText global)
+        other -> show other
 
 -- | Use the same module identity and interface rules for both check orders.
 --

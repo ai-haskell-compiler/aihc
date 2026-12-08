@@ -91,7 +91,10 @@ import Aihc.Tc
     mergeTcInterfaces,
     tcInterfaceInstanceFacts,
     tcModuleDiagnostics,
-    typecheckModuleSccWithInterface,
+    factEnvFromInterface,
+    factEnvWithBoots,
+    typecheckImportedBoots,
+    typecheckModuleSccWithFacts,
   )
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Wasm.Lir qualified as Wasm
@@ -445,10 +448,18 @@ typecheckUnits jobs config resolvePackage primIdentity dependencyTypes dependenc
                       (importedInstanceInterface : [interface | name <- dependencyNames, Just interface <- [Map.lookup name availableTypes]])
                   -- The frontend stops after name resolution when a unit
                   -- failed. Thus, the failure case checks no module.
+                  -- A SOURCE import sees the facts of the boot file. A
+                  -- module that a unit below checked has its real facts.
+                  importedFacts = factEnvFromInterface importedTypes
+                  checkedBelow = Set.fromList (concatMap (Map.keys . checkedUnitTypes) below)
+                  bootFacts resolved =
+                    Map.filterWithKey
+                      (\(name, _) _ -> name `Set.notMember` checkedBelow)
+                      (snd (typecheckImportedBoots (primTcConfig primIdentity) importedFacts resolved))
                   (checkedModules, newInterface) =
                     either
                       (const ([], emptyTcInterface))
-                      (typecheckModuleSccWithInterface (primTcConfig primIdentity) importedTypes)
+                      (\resolved -> typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots (bootFacts resolved) importedFacts) resolved)
                       (resolvedUnitResult resolvedOne)
                   checkedInterface = shareTcInterface newInterface
                   diagnostics = [(unitLabel unit, diagnostic) | diagnostic <- concatMap tcModuleDiagnostics checkedModules]

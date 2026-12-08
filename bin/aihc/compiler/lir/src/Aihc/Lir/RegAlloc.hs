@@ -66,7 +66,7 @@ import Aihc.Lir.Flat
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative (Const (..))
-import Control.Monad (filterM, unless, when, (>=>))
+import Control.Monad (unless, when, (>=>))
 import Control.Monad.ST (ST, runST)
 import Data.Array.ST (STUArray)
 import Data.Array.Unboxed (Array, UArray, elems, listArray)
@@ -184,13 +184,11 @@ functionIntervals function =
     unhinted _ = -1
     (starts, ends) = runST (functionSpans encoded >>= \(starts', ends', _) -> pure (starts', ends'))
 
--- | The answer of a function on the first positions, in a table. Each
--- entry is computed when it is first read, because most functions read
--- only a few of them.
+-- | The answer of a function on the first positions, in a table.
 memoise :: (Int -> Int) -> Int -> Int
 memoise carrier =
-  let table = boxedArray (limit + 1) (map carrier [0 .. limit])
-   in \position -> if position >= 0 && position <= limit then boxedAt table position else carrier position
+  let table = listArray (0, limit) (map carrier [0 .. limit]) :: UArray Int Int
+   in \position -> if position <= limit then table ! position else carrier position
   where
     limit = 15
 
@@ -271,7 +269,7 @@ forBlocks encoded = forUpTo (encBlocks encoded)
 forBlockInstructions :: Encoded -> Int -> (Int -> Int -> ST s ()) -> ST s ()
 forBlockInstructions encoded index act = go (encBlockInstructions encoded ! index) (encBlockStart encoded ! index + 1)
   where
-    go number position =
+    go !number !position =
       when
         (number < encBlockInstructions encoded ! (index + 1))
         (act number position >> go (number + 1) (position + 1))
@@ -281,12 +279,12 @@ forBlockInstructions encoded index act = go (encBlockInstructions encoded ! inde
 forHints :: Encoded -> (Int -> Int -> ST s ()) -> ST s ()
 forHints encoded act = pairs (encCallHints encoded) >> pairs (encExitHints encoded)
   where
-    pairs table = forUpTo (lengthOf table `div` 2) (\at -> act (table ! (2 * at)) (table ! (2 * at + 1)))
+    pairs table = forUpTo (lengthOf table `div` 2) (\at -> strictPair act (table ! (2 * at)) (table ! (2 * at + 1)))
 
 -- | Run an action on the result and the operand of every conversion between
 -- a pointer and an integer.
 forCopyPairs :: Encoded -> (Int -> Int -> ST s ()) -> ST s ()
-forCopyPairs encoded act = forUpTo (lengthOf pairs `div` 2) (\at -> act (pairs ! (2 * at)) (pairs ! (2 * at + 1)))
+forCopyPairs encoded act = forUpTo (lengthOf pairs `div` 2) (\at -> strictPair act (pairs ! (2 * at)) (pairs ! (2 * at + 1)))
   where
     pairs = encCopyPairs encoded
 
@@ -301,11 +299,17 @@ forJumpPairs encoded act =
           count = min (rowTo arguments at - rowFrom arguments at) (rowTo parameters successor - rowFrom parameters successor)
       forUpTo count $ \position -> do
         let value = rowAt arguments (rowFrom arguments at + position)
-        when (value >= 0) (act value (rowAt parameters (rowFrom parameters successor + position)))
+        when (value >= 0) (strictPair act value (rowAt parameters (rowFrom parameters successor + position)))
   where
     targets = encTargets encoded
     arguments = encTargetArguments encoded
     parameters = encBlockParameters encoded
+
+-- | Give two evaluated numbers to an action. An action that the compiler
+-- does not inline otherwise receives a thunk for each number.
+{-# INLINE strictPair #-}
+strictPair :: (Int -> Int -> ST s ()) -> Int -> Int -> ST s ()
+strictPair act !first !second = act first second
 
 -- | Number the function and flatten it, in one walk of the blocks. The
 -- carriers give the pool index the convention puts an argument or a result
@@ -505,17 +509,19 @@ functionSpans encoded = do
   forUpTo (lengthOf (encParameters encoded)) (touch 0 . (encParameters encoded !))
   live <- liveness encoded
   forBlocks encoded $ \index -> do
-    let start = encBlockStart encoded ! index
+    let !start = encBlockStart encoded ! index
+        !terminator = encBlockTerminator encoded ! index
+        !end = terminator + 1
     forRow (encBlockParameters encoded) index (touch start)
     forBlockInstructions encoded index $ \number position -> do
       forRow (encResults encoded) number (touch position)
       forRow (encReads encoded) number (touch position)
-    forRow (encTerminatorReads encoded) index (touch (encBlockTerminator encoded ! index))
+    forRow (encTerminatorReads encoded) index (touch terminator)
     case live of
       Nothing -> pure ()
       Just (liveIn, liveOut) -> do
         forBits liveIn index (touch start)
-        forBits liveOut index (touch (encBlockTerminator encoded ! index + 1))
+        forBits liveOut index (touch end)
   (,,) <$> freezeInts starts <*> freezeInts ends <*> pure live
 
 -- | The values that are live at the start and at the end of each block.
@@ -572,6 +578,17 @@ reachAny = 0
 reachPreserved = 1
 reachNone = 2
 
+-- | How a search of a row gets a register from an entry of the row: the
+-- entry itself for a hint of the value, the register of the entry for a
+-- partner or an operand, or the first hint of the entry that the value may
+-- take for a partner. A number and not a function selects the way, because
+-- the compiler does not inline a function that a local loop receives, and
+-- the loop then gives the function a thunk for each entry.
+pickEntry, pickAssigned, pickHint :: Int
+pickEntry = 0
+pickAssigned = 1
+pickHint = 2
+
 -- | Walk the intervals in order of their start and hand out registers, by
 -- pool index. The result gives the pool index of every value, or -1 when the
 -- value stays in a frame slot, the registers the scan handed out, and the
@@ -590,12 +607,13 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
   let valueCount = encValues encoded
   (starts, ends, live) <- functionSpans encoded
   (crossed, coldCrossings) <- callCrossings encoded live
-  earns <- earnedRegisters encoded preservedCost
+  -- The counts are read here before the parameters below change them.
+  counted <- accessCounts encoded
+  earns <- earnedRegisters encoded preservedCost counted
   hints <- buildRows valueCount (forHints encoded)
   -- A parameter without an argument register arrives in a stack slot. In
   -- that slot it costs no load at the entry, and a tail call that passes it
   -- on in the same slot costs no store, so it is the cheaper value to spill.
-  counted <- accessCounts encoded
   forUpTo (lengthOf (encParameters encoded)) $ \at -> do
     let parameter = encParameters encoded ! at
     when (rowTo hints parameter == rowFrom hints parameter) $
@@ -620,7 +638,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
       accepts value register = do
         earned <- readFlag earns value
         let preserved = register >= volatileCount
-        pure $ case reachOf value of
+        pure $! case reachOf value of
           reach
             | reach == reachNone -> False
             | reach == reachPreserved -> preserved && earned
@@ -670,20 +688,25 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
         writeFlag used register True
         writeInt assigned value register
       -- The first register of a row that the value may take now. The row
-      -- gives a register through @pick@, which is the identity for a hint of
-      -- the value and the assignment for a partner or an operand.
+      -- gives a register through @pick@ (see 'pickEntry').
       {-# INLINE searchRow #-}
       searchRow = searchRowWith True
       -- With @weigh@ off, a hint need not pay for its saves.
-      {-# INLINE searchRowWith #-}
       searchRowWith weigh rows index pick value
         | index < 0 = pure (-1)
         | otherwise = go (rowFrom rows index)
         where
-          go at
+          go !at
             | at >= rowTo rows index = pure (-1)
             | otherwise = do
-                register <- pick (rowAt rows at)
+                let !entry = rowAt rows at
+                register <-
+                  if pick == pickEntry
+                    then pure entry
+                    else
+                      if pick == pickAssigned
+                        then readInt assigned entry
+                        else searchRowWith weigh hints entry pickEntry value
                 ok <- usable value register
                 worth <- if ok && weigh then pays value register else pure ok
                 if worth then pure register else go (at + 1)
@@ -705,16 +728,16 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
             pure (2 * (own + placed + partnerHints) >= 3 * (if pairedSaves then 1 else 2) * crossings)
       countPlaced value register = go (rowFrom partners value) 0
         where
-          go at total
+          go !at !total
             | at >= rowTo partners value = pure total
             | otherwise = readInt assigned (rowAt partners at) >>= \other -> go (at + 1) (if other == register then total + 1 else total)
       firstFree value register
         | register >= poolSize = pure (-1)
         | otherwise = usable value register >>= \ok -> if ok then pure register else firstFree value (register + 1)
       hinted weigh value =
-        searchRowWith weigh hints value pure value
-          `orElse` searchRowWith weigh partners value (readInt assigned) value
-          `orElse` searchRowWith weigh partners value (\partner -> searchRowWith weigh hints partner pure value) value
+        searchRowWith weigh hints value pickEntry value
+          `orElse` searchRowWith weigh partners value pickAssigned value
+          `orElse` searchRowWith weigh partners value pickHint value
       -- A value that lives across a cold call and takes no hint prefers a
       -- preserved register. When none is free, the value needs a save in
       -- each volatile register, so a hint is again the best choice.
@@ -724,7 +747,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
                        then firstFree value volatileCount `orElse` hinted False value
                        else pure (-1)
                    )
-          `orElse` searchRow (encReads encoded) (encDefiner encoded ! value) (readInt assigned) value
+          `orElse` searchRow (encReads encoded) (encDefiner encoded ! value) pickAssigned value
           `orElse` firstFree value 0
       -- The acceptable interval with the fewest touches for its length loses
       -- its register: a spilled value costs a memory access at each touch,
@@ -764,7 +787,7 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
   -- in parts of it. A spilled value can then still share a register with
   -- the values that hold it, when no two of them are ever live at the same
   -- position. The most used spilled values look for such a register first.
-  spilledValues <- filterM (\value -> (< 0) <$> readInt assigned value) [value | value <- [0 .. valueCount - 1], costs ! value > 0]
+  spilledValues <- spilledWithCost assigned costs valueCount
   unless (null spilledValues) $ do
     ranges <- liveRanges encoded live
     held <- newSTRef (IntMap.empty :: IntMap [(Int, Int)])
@@ -794,6 +817,17 @@ runAllocation encoded poolSize volatileCount preservedCost pairedSaves = runST $
   saves <- coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends order live assigned used
   (,,) <$> freezeInts assigned <*> freezeInts used <*> pure saves
 
+-- | The values in a frame slot that the function touches, lowest first.
+spilledWithCost :: STUArray s Int Int -> UArray Int Int -> Int -> ST s [Int]
+spilledWithCost assigned costs valueCount = go (valueCount - 1) []
+  where
+    go !value found
+      | value < 0 = pure found
+      | costs ! value <= 0 = go (value - 1) found
+      | otherwise = do
+          register <- readInt assigned value
+          go (value - 1) (if register < 0 then value : found else found)
+
 -- | The positions where each value is live, as sorted ranges from a
 -- definition or a block start to a use or a block end. A value that is
 -- never used has one range of one position at its definition.
@@ -805,8 +839,9 @@ liveRanges encoded live = do
   let emit value from to = modifySTRef' found (IntMap.insertWith (<>) value [(from, to)])
   forUpTo (lengthOf (encParameters encoded)) (\at -> emit (encParameters encoded ! at) 0 0)
   forBlocks encoded $ \index -> do
-    let start = encBlockStart encoded ! index
-        terminator = encBlockTerminator encoded ! index
+    let !start = encBlockStart encoded ! index
+        !terminator = encBlockTerminator encoded ! index
+        !end = terminator + 1
     members <- newSTRef []
     instructions <- newSTRef []
     let enter value end = do
@@ -817,7 +852,7 @@ liveRanges encoded live = do
           if current >= 0
             then emit value from current >> writeInt open value (-1)
             else emit value from from
-    traverse_ (\(_, liveOut) -> forBits liveOut index (\value -> enter value (terminator + 1))) live
+    traverse_ (\(_, liveOut) -> forBits liveOut index (\value -> enter value end)) live
     forRow (encTerminatorReads encoded) index (\value -> enter value terminator)
     forBlockInstructions encoded index (\number position -> modifySTRef' instructions ((number, position) :))
     readSTRef instructions
@@ -936,7 +971,7 @@ coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends o
 countRow :: Rows -> Int -> Int -> Int
 countRow rows index number = go (rowFrom rows index) 0
   where
-    go at total
+    go !at !total
       | at >= rowTo rows index = total
       | otherwise = go (at + 1) (if rowAt rows at == number then total + 1 else total)
 
@@ -945,7 +980,7 @@ countRow rows index number = go (rowFrom rows index) 0
 sumRow :: Rows -> Int -> (Int -> Int) -> Int
 sumRow rows index count = go (rowFrom rows index) 0
   where
-    go at total
+    go !at !total
       | at >= rowTo rows index = total
       | otherwise = go (at + 1) (total + count (rowAt rows at))
 
@@ -1003,11 +1038,11 @@ orElse first second = first >>= \register -> if register >= 0 then pure register
 -- Several values that share a register pay the save and the restores once
 -- between them, so a value that clears the bar alone is never a loss and a
 -- register that several values share is a gain beyond what the bar counts.
-earnedRegisters :: Encoded -> Bool -> ST s (STUArray s Int Int)
-earnedRegisters encoded preservedCost = do
+-- The counts come from 'accessCounts'.
+earnedRegisters :: Encoded -> Bool -> STUArray s Int Int -> ST s (STUArray s Int Int)
+earnedRegisters encoded preservedCost counts = do
   earns <- newFlags (encValues encoded) True
-  when preservedCost $ do
-    counts <- accessCounts encoded
+  when preservedCost $
     forUpTo (encValues encoded) $ \value -> do
       count <- readInt counts value
       writeFlag earns value (count > 1 + encExits encoded)

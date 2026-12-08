@@ -292,6 +292,7 @@ import Aihc.Tc
     emptyTcInterface,
     factEnvFromModules,
     factEnvInterface,
+    factEnvWithBoots,
     mergeTcInterfaces,
     mkTcKinds,
     partitionTcInterfaceByModule,
@@ -303,6 +304,7 @@ import Aihc.Tc
     tcModuleBindings,
     tcModuleDiagnostics,
     tyConKey,
+    typecheckImportedBoots,
     typecheckModuleSccWithFacts,
     typecheckModuleSccWithInterface,
   )
@@ -330,6 +332,8 @@ import Data.Char (isDigit, isSpace, toLower)
 import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
@@ -408,8 +412,9 @@ data SourceModule = SourceModule
     -- | The @.hs-boot@ file of the module, if it has one.
     sourceModuleBoot :: !(Maybe SourceBoot),
     -- | The boot files of the modules of the package that the module
-    -- imports with a SOURCE pragma. 'attachImportedBoots' sets them when
-    -- it sees all the modules of the package.
+    -- imports with a SOURCE pragma, also through the SOURCE imports of
+    -- these boot files. 'attachImportedBoots' sets them when it sees all
+    -- the modules of the package.
     sourceModuleImportedBoots :: ![SourceBoot],
     sourceModuleExtensions :: ![Extension],
     -- | The parse diagnostics of the module and of its boot file.
@@ -423,9 +428,12 @@ data SourceModule = SourceModule
   }
 
 -- | The @.hs-boot@ file of a module. A module that imports the module with
--- a SOURCE pragma sees only the names and the fixities of the boot file.
--- The unit of that module calculates the scope of the boot file, thus the
--- unit depends on the imports and on the bytes of the boot file.
+-- a SOURCE pragma sees only the names, the fixities, and the facts of the
+-- boot file. As in GHC, the SOURCE import is not an edge of the module
+-- graph, thus the unit of the importer can come before the unit of the
+-- real module. The unit of the importer calculates the scope and the facts
+-- of the boot file, thus the unit depends on the imports and on the bytes
+-- of the boot file.
 data SourceBoot = SourceBoot
   { -- | The name of the real module of the boot file.
     sourceBootModuleName :: !Text,
@@ -436,6 +444,9 @@ data SourceBoot = SourceBoot
     -- | The package qualifier and name of each import of the boot file,
     -- and the implicit Prelude import.
     sourceBootImports :: ![(Maybe Text, Text)],
+    -- | The names of the modules that the boot file imports with a SOURCE
+    -- pragma.
+    sourceBootSourceImports :: ![Text],
     sourceBootExtensions :: ![Extension],
     -- | Parse the boot file again.
     sourceBootLoad :: !(IO Module)
@@ -560,7 +571,12 @@ data SourceUnit = SourceUnit
   { sourceUnitId :: !UnitId,
     sourceUnitOrder :: !Int,
     sourceUnitSources :: ![SourceModule],
-    sourceUnitDependencies :: ![UnitId]
+    sourceUnitDependencies :: ![UnitId],
+    -- | The identities of all the units below the unit, also through other
+    -- units. A unit reads the artifacts of a module of its package only
+    -- when the unit of the module is below it. A module that the unit
+    -- imports with a SOURCE pragma can be in a unit above it.
+    sourceUnitBelow :: !IntSet.IntSet
   }
 
 data ResolveUnitResult = ResolveUnitResult
@@ -593,7 +609,14 @@ data TypeUnitResult = TypeUnitResult
     typeUnitReused :: !(Set.Set Text),
     -- | The stamp the backend writes once the objects of the unit exist.
     typeUnitPendingStamp :: !(Maybe PendingStamp),
-    typeUnitSuccess :: !Bool
+    typeUnitSuccess :: !Bool,
+    -- | The facts of the boot files that the unit and the units below it
+    -- saw, by the module of their origin, without the modules of the unit.
+    -- A unit above sees them: the facts that it imports can refer to a
+    -- module that it sees only through a boot file. The field is lazy,
+    -- because a unit that reused its artifacts checks its boot files only
+    -- when a unit above needs the facts.
+    typeUnitBootFacts :: Map.Map ModuleOrigin TcInterface
   }
 
 -- | A unit stamp whose artifact files are not all written yet.
@@ -873,7 +896,9 @@ data PackageTaskContext = PackageTaskContext
     -- this lock. See 'sharedSpliceLock'.
     taskSpliceLock :: !(MVar ()),
     -- | See 'sharedFinishedStaged'.
-    taskFinishedStaged :: !(IORef (Map.Map FilePath FilePath))
+    taskFinishedStaged :: !(IORef (Map.Map FilePath FilePath)),
+    -- | The unit of each module of the package.
+    taskModuleUnits :: !(Map.Map Text UnitId)
   }
 
 -- | Install a package with the progress on stderr, and name the store
@@ -2741,7 +2766,8 @@ partitionModules graph shared build sourceSlots = do
             taskStampRoots = stampRoots,
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
             taskSpliceLock = sharedSpliceLock shared,
-            taskFinishedStaged = sharedFinishedStaged shared
+            taskFinishedStaged = sharedFinishedStaged shared,
+            taskModuleUnits = Map.fromList [(sourceName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit]
           }
       localRuntimes unit = map (lookupRuntime runtimeMap) (sourceUnitDependencies unit)
       -- The units of all the dependencies. The map is shared: a union for
@@ -3424,6 +3450,7 @@ parseBoot headerDir root versions name fileInfo = do
   unless (null cppErrors) $
     ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
   let imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- Syntax.moduleImports modu]
+      sourceImports = [importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, isJust (importDeclSourcePragma importDecl)]
       implicitPrelude = [(Nothing, "Prelude") | ImplicitPrelude `elem` extensions]
   boot <-
     evaluate
@@ -3432,19 +3459,35 @@ parseBoot headerDir root versions name fileInfo = do
           sourceBootFileName = HackageCabal.fileInfoName fileInfo,
           sourceBootHash = moduleDepsDigest deps,
           sourceBootImports = imports <> implicitPrelude,
+          sourceBootSourceImports = sourceImports,
           sourceBootExtensions = extensions,
           sourceBootLoad = parsedFileModule <$> parseInterfaceBytes headerDir root versions fileInfo bytes
         }
   pure (boot, parseDiagnostics)
 
 -- | Give each module the boot files of the modules of the package that it
--- imports with a SOURCE pragma. A SOURCE import of a module without a boot
+-- imports with a SOURCE pragma, and the boot files that these boot files
+-- import with a SOURCE pragma. A SOURCE import of a module without a boot
 -- file gets no boot file here, and the resolver reports it.
 attachImportedBoots :: [SourceModule] -> [SourceModule]
 attachImportedBoots sources = map attach sources
   where
     boots = Map.fromList [(sourceModuleName source, boot) | source <- sources, Just boot <- [sourceModuleBoot source]]
-    attach source = source {sourceModuleImportedBoots = mapMaybe (`Map.lookup` boots) (nub (sourceModuleSourceImports source))}
+    -- The own boot file of the module is checked in its unit, thus the
+    -- boot files that it imports are also necessary.
+    attach source =
+      source
+        { sourceModuleImportedBoots =
+            closure
+              (Set.singleton (sourceModuleName source))
+              []
+              (sourceModuleSourceImports source <> foldMap sourceBootSourceImports (sourceModuleBoot source))
+        }
+    closure _ found [] = reverse found
+    closure seen found (name : rest)
+      | name `Set.member` seen = closure seen found rest
+      | Just boot <- Map.lookup name boots = closure (Set.insert name seen) (boot : found) (rest <> sourceBootSourceImports boot)
+      | otherwise = closure (Set.insert name seen) found rest
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
 -- as module units for the resolver.
@@ -3454,9 +3497,13 @@ takeUnitBootUnits package sources =
     ModuleUnit package (sourceBootExtensions boot) <$> sourceBootLoad boot
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
--- each one time.
+-- and the boot files of the modules of the unit, each one time. The unit
+-- checks each module against its own boot file.
 unitBoots :: [SourceModule] -> [SourceBoot]
-unitBoots = nubBy (\left right -> sourceBootModuleName left == sourceBootModuleName right) . concatMap sourceModuleImportedBoots
+unitBoots sources =
+  nubBy
+    (\left right -> sourceBootModuleName left == sourceBootModuleName right)
+    (concatMap sourceModuleImportedBoots sources <> mapMaybe sourceModuleBoot sources)
 
 -- | The stamp inputs of the source files of a unit: the modules, and the
 -- boot files that the modules import.
@@ -3471,8 +3518,19 @@ sourceModuleUnits :: Text -> [SourceModule] -> [SourceUnit]
 sourceModuleUnits ownName = sourceModuleUnitsWithReexports ownName Map.empty
 
 sourceModuleUnitsWithReexports :: Text -> Map.Map Text Text -> [SourceModule] -> [SourceUnit]
-sourceModuleUnitsWithReexports ownName reexports parsedSources = zipWith makeUnit [0 ..] orderedComponents
+sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipWith makeUnit [0 ..] orderedComponents)
   where
+    -- The units come in topological order, thus the units below a unit
+    -- have their sets already.
+    withBelow = reverse . snd . foldl' addBelow (IntMap.empty, [])
+    addBelow (known, done) unit =
+      let below =
+            IntSet.unions
+              [ IntSet.insert dependency (IntMap.findWithDefault IntSet.empty dependency known)
+              | UnitId dependency <- sourceUnitDependencies unit
+              ]
+          UnitId identifier = sourceUnitId unit
+       in (IntMap.insert identifier below known, unit {sourceUnitBelow = below} : done)
     sources = attachImportedBoots parsedSources
     node source = (source, sourceName source, moduleDependencies source)
     moduleDependencies source =
@@ -3503,6 +3561,7 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = zipWith makeUni
             { sourceUnitId = UnitId order,
               sourceUnitOrder = order,
               sourceUnitSources = component,
+              sourceUnitBelow = IntSet.empty,
               sourceUnitDependencies =
                 sortOn
                   id
@@ -3731,14 +3790,29 @@ sourceDependencyNames :: SourceModule -> [Text]
 sourceDependencyNames = map snd . sourceDependencies
 
 -- | The imports of a module with their package qualifiers, the imports of
--- the boot files that it imports with a SOURCE pragma, and the implicit
--- Prelude import. The unit of the module calculates the scopes of these
--- boot files, thus it needs the modules that they import.
+-- the boot files that it imports with a SOURCE pragma, the imports of its
+-- own boot file, and the implicit Prelude import. The unit of the module
+-- calculates the scopes and the facts of these boot files, thus it needs
+-- the modules that they import.
+--
+-- A SOURCE import of a module with a boot file is not a dependency, as in
+-- GHC. The importer sees the boot file and not the module. Thus the module
+-- graph has no edge for it, and a cycle of modules through a boot file is
+-- not one unit.
 sourceDependencies :: SourceModule -> [(Maybe Text, Text)]
 sourceDependencies source =
-  sourceModuleImports source
-    <> concatMap sourceBootImports (sourceModuleImportedBoots source)
+  withoutBootImports (sourceModuleSourceImports source) (sourceModuleImports source)
+    <> concat [withoutBootImports (sourceBootSourceImports boot) (sourceBootImports boot) | boot <- sourceModuleImportedBoots source <> maybeToList (sourceModuleBoot source)]
     <> [(Nothing, "Prelude") | moduleUsesImplicitPrelude source]
+  where
+    booted = Set.fromList (map sourceBootModuleName (sourceModuleImportedBoots source))
+    -- A SOURCE import of a module without a boot file stays a dependency.
+    -- The resolver reports the missing boot file.
+    withoutBootImports sourceImports imports =
+      [ dependency
+      | dependency@(qualifier, name) <- imports,
+        not (isNothing qualifier && name `elem` sourceImports && name `Set.member` booted)
+      ]
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
@@ -4380,18 +4454,47 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                    in -- The unit resolved when its artifacts were written, and the
                       -- same inputs resolve the same way.
                       resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
+            -- The facts of the boot files that the unit imports with a
+            -- SOURCE pragma.
+            (bootDiagnostics, bootFacts) = either (const ([], Map.empty)) (typecheckImportedBoots (primTcConfig primIdentity) factsBelow) resolved
             -- A unit whose resolution failed does not get here: the task
             -- skips the check when resolve success is false. Thus, the
             -- failure case checks no module.
             checked =
               either
                 (const ([], emptyTcInterface))
-                (typecheckModuleSccWithFacts (primTcConfig primIdentity) importedFacts)
+                (typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots bootFacts factsBelow))
                 resolved
-            checkedDiagnostics = concatMap tcModuleDiagnostics (fst checked)
+            -- An error in an imported boot file stops the unit. The unit of
+            -- the real module is above this unit, thus no other unit
+            -- reports the error first.
+            checkedDiagnostics = bootDiagnostics <> concatMap tcModuleDiagnostics (fst checked)
             resolverWarnings = either (const []) (concatMap resolvedModuleWarnings . resolvedModules) resolved
         _ <- evaluate (length checkedDiagnostics)
-        pure (checked, checkedDiagnostics, resolverWarnings)
+        pure (checked, checkedDiagnostics, resolverWarnings, bootFacts)
+      -- The facts of the boot files of the units below. They give the
+      -- modules that the imported facts can name and that no unit below
+      -- checked yet.
+      -- The modules of this unit are not in them: the unit checks their
+      -- real facts.
+      inheritedBoots = Map.withoutKeys (Map.unions (map typeUnitBootFacts dependencyResults)) (Set.fromList (map ownOrigin unitNames))
+      factsBelow = factEnvWithBoots inheritedBoots importedFacts
+      -- The boot facts that the units above see. The modules of this unit
+      -- have their real facts from here.
+      passedBoots unitBootFacts = Map.union (Map.withoutKeys unitBootFacts (Set.fromList (map ownOrigin unitNames))) inheritedBoots
+      -- A unit that reuses its artifacts checks its boot files only when a
+      -- unit above reads the facts.
+      reusedBootFacts =
+        case typeInput of
+          TypeInputResolved result -> checkReusedBoots (Right result)
+          TypeInputParsed bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
+          TypeInputDeferred bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
+          TypeInputUnresolved _ -> Map.empty
+      resolveBoots bootUnits =
+        let imported = [boot | boot <- bootUnits, maybe True (`notElem` unitNames) (moduleName (moduleUnitAst boot))]
+            prepared = prepareInstallUnit context availableExports imported []
+         in resolveUnitQuotes Nothing (installBuiltins context prepared) prepared
+      checkReusedBoots = either (const Map.empty) (snd . typecheckImportedBoots (primTcConfig primIdentity) factsBelow)
       dependencySuccess = all typeUnitSuccess dependencyResults && all (typedModuleSuccess . snd) externalTyped
       resolveSuccess = resolveUnitSuccess resolvedOutput
   reused <-
@@ -4431,7 +4534,8 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                   typeUnitWritten = Set.empty,
                   typeUnitReused = Set.empty,
                   typeUnitPendingStamp = Nothing,
-                  typeUnitSuccess = False
+                  typeUnitSuccess = False,
+                  typeUnitBootFacts = Map.empty
                 }
             putTMVar (runtimeDesugarInput runtime) (pure Nothing)
     Just recorded -> do
@@ -4458,11 +4562,12 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitWritten = Set.empty,
               typeUnitReused = Set.fromList unitNames,
               typeUnitPendingStamp = Nothing,
-              typeUnitSuccess = True
+              typeUnitSuccess = True,
+              typeUnitBootFacts = passedBoots reusedBootFacts
             }
         putTMVar (runtimeDesugarInput runtime) (pure Nothing)
     Nothing -> do
-      ((checkedModules, newInterface), diagnostics, resolverWarnings) <- checkUnit
+      ((checkedModules, newInterface), diagnostics, resolverWarnings, unitBootFacts) <- checkUnit
       let checkedInterface = shareTcInterface newInterface
           -- The desugarer finds an imported fact in the tables of the
           -- module that declares it. The extra tables hold the facts that
@@ -4471,7 +4576,10 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           desugarFacts =
             Fc.DesugarFacts
               { Fc.desugarFactsLocal = indexOf checkedInterface,
-                Fc.desugarFactsModules = LazyMap.map moduleFactsIndex importedModules,
+                Fc.desugarFactsModules =
+                  LazyMap.union
+                    (LazyMap.map moduleFactsIndex importedModules)
+                    (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
                 Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
               }
           (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
@@ -4599,7 +4707,8 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitWritten = unitSet,
               typeUnitReused = Set.empty,
               typeUnitPendingStamp = pendingStamp,
-              typeUnitSuccess = success
+              typeUnitSuccess = success,
+              typeUnitBootFacts = passedBoots unitBootFacts
             }
       when (compileNoCode config) $
         forM_ pendingStamp $
@@ -4731,10 +4840,20 @@ readUnitInterfaces context runtime programs
     candidatePaths dependency@(qualifier, name) =
       [ outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name)
       | importCanBeLocal (packageName resolvePackage) qualifier,
-        name `notElem` own
+        name `notElem` own,
+        localBelow name
       ]
         <> providerInterfacePaths provider (importSelects resolvePackage own dependency) name
     ownPackage = packageId (taskResolvePackage context)
+    -- A module of the package is read only when its unit is below this
+    -- one: its desugar task wrote the interface before this task started.
+    -- A module that the unit sees through a boot file can be in a unit
+    -- above. Its interface is not ready, or it is from an earlier build.
+    -- A value of such a module stays an external call, as in GHC.
+    localBelow name =
+      case Map.lookup name (taskModuleUnits context) of
+        Just (UnitId identifier) -> identifier `IntSet.member` sourceUnitBelow unit
+        Nothing -> True
     -- Many values come from one module, so the modules come first, and
     -- each module gives its path one time.
     referenced inputs =
@@ -4750,7 +4869,7 @@ readUnitInterfaces context runtime programs
             ),
         path <-
           if identity == ownPackage
-            then [outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name) | name `notElem` own]
+            then [outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name) | name `notElem` own, localBelow name]
             else maybeToList (providerOriginInterfacePath provider identity name)
       ]
     -- Follow only bodies and rules that the unit can use.

@@ -1,9 +1,8 @@
 {
-  mkHsPkgs,
+  projectHsPackages,
   mkWasiSysroot,
   mkAihcCompiler,
 }: pkgs: let
-  hsPkgs = mkHsPkgs pkgs;
   # The released aihc builds the aihc, the aihc-dev, and the report tools of
   # this repository. GHC does not build them. On a system without a release,
   # each app that uses them stops with an error.
@@ -441,7 +440,7 @@ in {
       pkgs.haskellPackages.c2hs
       # The configure script of postgresql-libpq runs pg_config.
       pkgs.libpq.pg_config
-      hsPkgs.ghc
+      (projectHsPackages pkgs).ghc
     ] ''
       set -euo pipefail
       ${repoRootGuard}

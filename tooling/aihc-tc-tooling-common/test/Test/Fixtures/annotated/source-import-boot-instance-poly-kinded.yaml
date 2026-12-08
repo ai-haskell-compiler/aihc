@@ -1,0 +1,62 @@
+extensions: []
+modules:
+- |
+  module A where
+  import {-# SOURCE #-} B (M, use)
+  import D
+  g :: M m => IdT m a -> IdT m a
+  g = use
+- |
+  module B where
+  import A
+  import D
+  class M m where
+    step :: m a -> m a
+  instance M m => M (IdT m) where
+    step x = x
+  use :: M m => m a -> m a
+  use = step
+- |
+  {-# LANGUAGE PolyKinds #-}
+  module D where
+  newtype IdT f a = IdT (f a)
+boots:
+- |
+  module B where
+  import D (IdT)
+  class M m
+  instance M m => M (IdT m)
+  use :: M m => m a -> m a
+annotated:
+- |-
+  module A where
+  import {-# SOURCE #-} B (M, use)
+  import D
+  g :: M m => IdT m a -> IdT m a
+  g = use
+  │   └─ type: D.IdT m a → D.IdT m a; type-args: IdT m, a; evidence: $fMIdTm @m (given M m)
+  └─ type: ∀ m a. (B.M m) ⇒ D.IdT m a → D.IdT m a
+- |-
+  module B where
+  import A
+  import D
+  class M m where
+  └─ class methods: step ∷ ∀ m a. (M m) ⇒ m a → m a
+    step :: m a -> m a
+  instance M m => M (IdT m) where
+  └─ $fMIdTm ∷ ∀ m. (M m) ⇒ M (IdT m)
+    step x = x
+    │    └─ type: D.IdT m a
+    └─ step ∷ ∀ a. IdT m a → IdT m a
+  use :: M m => m a -> m a
+  use = step
+  │     └─ type: m a → m a; type-args: m, a; evidence: given M m
+  └─ type: ∀ m a. (M m) ⇒ m a → m a
+- |-
+  {-# LANGUAGE PolyKinds #-}
+  module D where
+  newtype IdT f a = IdT (f a)
+          │         └─ type: ∀ k0 f a. f a → IdT f a
+          └─ type: (k0 → Type) → k0 → Type
+status: pass
+reason: The boot class M has no methods, so the boot file and the module give IdT different kind arguments. The real instance must still get the dictionary name of the boot instance.

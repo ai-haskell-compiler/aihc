@@ -1,0 +1,47 @@
+extensions: []
+modules:
+- |
+  module A where
+  import {-# SOURCE #-} B (T, f)
+  g :: T -> T
+  g = f
+- |
+  module B where
+  import A
+  data T = T
+  data U = U
+  f :: T -> U
+  f _ = U
+  h :: T -> T
+  h = g
+boots:
+- |
+  module B where
+  data T
+  f :: T -> T
+annotated:
+- |-
+  module A where
+  import {-# SOURCE #-} B (T, f)
+  g :: T -> T
+  g = f
+  └─ type: B.T → B.T
+- |-
+  module B where
+  └─ error: f has the type T → U in the module, but the boot file gives the type T → T
+  import A
+  data T = T
+       │   └─ type: T
+       └─ type: Type
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  f :: T -> U
+  f _ = U
+  │ └─ type: T
+  └─ type: T → U
+  h :: T -> T
+  h = g
+  └─ type: T → T
+status: pass
+reason: A module must agree with its boot file, as in GHC. The boot file of B gives f the type T -> T, but B gives f the type T -> U. The importer A sees only the boot file, thus the check of B finds the difference.

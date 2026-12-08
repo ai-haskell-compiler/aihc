@@ -95,6 +95,7 @@ import Aihc.Native
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM, forM_, mfilter, unless, void, when, zipWithM)
+import Control.Monad.ST (ST)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
 import Data.ByteString qualified as BS
@@ -111,7 +112,9 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Array qualified as TA
 import Data.Text.Encoding qualified as TE
+import Data.Text.Internal qualified as TI
 
 data LowerError
   = LowerMissingFunction !FunctionName
@@ -946,13 +949,43 @@ fresh :: Text -> LowerM Var
 fresh base = do
   state <- get
   put state {stateNext = stateNext state + 1}
-  pure (Var (base <> "_" <> T.pack (show (stateNext state))))
+  pure (Var (numberedName base (stateNext state)))
 
 freshLabel :: Text -> LowerM Label
 freshLabel base = do
   state <- get
   put state {stateNext = stateNext state + 1}
-  pure (Label (base <> "_" <> T.pack (show (stateNext state))))
+  pure (Label (numberedName base (stateNext state)))
+
+-- | A base name, an underscore, and a number in decimal. The lowering makes
+-- a name for each value and each label, so the name goes into one buffer of
+-- its size, with no string and no intermediate text between.
+numberedName :: Text -> Int -> Text
+numberedName base@(TI.Text array offset len) number
+  | number < 0 = base <> "_" <> T.pack (show number)
+  | otherwise = TI.Text (TA.run fill) 0 size
+  where
+    digits = decimalWidth number
+    size = len + 1 + digits
+    fill :: ST s (TA.MArray s)
+    fill = do
+      target <- TA.new size
+      TA.copyI len target 0 array offset
+      TA.unsafeWrite target len 95
+      writeDigits target (size - 1) number
+      pure target
+    writeDigits :: TA.MArray s -> Int -> Int -> ST s ()
+    writeDigits target index value = do
+      TA.unsafeWrite target index (fromIntegral (48 + value `rem` 10))
+      when (value >= 10) (writeDigits target (index - 1) (value `quot` 10))
+
+-- | The count of decimal digits of a number that is not negative.
+decimalWidth :: Int -> Int
+decimalWidth = go 1
+  where
+    go width value
+      | value < 10 = width
+      | otherwise = go (width + 1) (value `quot` 10)
 
 requireExtern :: Symbol -> [Type] -> [Type] -> LowerM ()
 requireExtern symbol parameters results =

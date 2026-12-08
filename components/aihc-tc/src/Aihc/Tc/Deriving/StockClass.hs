@@ -126,7 +126,7 @@ data NewtypeDefaulting
 -- it is an error and a bare clause falls to another mechanism.
 stockClasses :: [StockClass]
 stockClasses =
-  [ (report "Eq" NewtypeAlways) {stockClassMethods = Just StockEqMethods, stockClassReferences = [derivingTrue, derivingFalse]},
+  [ (report "Eq" NewtypeAlways) {stockClassMethods = Just StockEqMethods, stockClassReferences = [derivingTrue, derivingFalse, derivingDataToTag, derivingIntLess]},
     (report "Ord" NewtypeAlways) {stockClassMethods = Just StockOrdMethods, stockClassReferences = [derivingLT, derivingEQ, derivingGT, derivingDataToTag, derivingIntLess]},
     (report "Show" NewtypeNever)
       { stockClassMethods = Just StockShowMethods,
@@ -178,18 +178,18 @@ stockClasses =
     (extension "Data" DeriveDataTypeable NewtypeNever)
       { stockClassObligations = DataObligations,
         stockClassMethods = Just StockDataMethods,
-        stockClassReferences = derivingIntCon : [select . derivingData | select <- dataReferenceList]
+        stockClassReferences = derivingIntCon : derivingIntPlus : derivingDataToTag : [select . derivingData | select <- dataReferenceList]
       },
     extension "Typeable" DeriveDataTypeable NewtypeNever,
     (extension "Generic" DeriveGeneric NewtypeNever)
       { stockClassObligations = NoObligations,
         stockClassMethods = Just StockGenericMethods,
-        stockClassReferences = [select . derivingGeneric | select <- genericTermReferences]
+        stockClassReferences = derivingDataToTag : derivingIntLess : [select . derivingGeneric | select <- genericTermReferences]
       },
     (extension "Generic1" DeriveGeneric NewtypeNever)
       { stockClassObligations = NoObligations,
         stockClassMethods = Just StockGeneric1Methods,
-        stockClassReferences = derivingFmap : [select . derivingGeneric | select <- genericTermReferences <> generic1TermReferences]
+        stockClassReferences = derivingFmap : derivingDataToTag : derivingIntLess : [select . derivingGeneric | select <- genericTermReferences <> generic1TermReferences]
       },
     (extension "Lift" DeriveLift NewtypeNever)
       { stockClassMethods = Just StockLiftMethods,

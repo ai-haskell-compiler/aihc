@@ -15,7 +15,10 @@
 -- * 'Bits' is a set of numbers, or one set for each row.
 --
 -- The loops are monomorphic in 'ST' on purpose: a loop that is polymorphic
--- in the monad allocates a closure for each step.
+-- in the monad allocates a closure for each step. The loops are also strict
+-- in their counters and in the values they give to the action. An action
+-- that the compiler does not inline otherwise receives a thunk for each
+-- step.
 --
 -- The element operations are monomorphic too, and they use the primitive
 -- operations of the arrays directly. The 'MArray' and 'IArray' classes of
@@ -113,18 +116,25 @@ indexError :: Int -> Int -> a
 indexError index size = error ("Aihc.Lir.Flat: index " <> show index <> " is outside an array of " <> show size <> " elements")
 
 -- | A new array of integers, with each element set to a value.
+--
+-- Most arrays start at zero or at -1. Each byte of these values is the same,
+-- so one primitive operation sets all of the array. Other values need a loop.
 newInts :: Int -> Int -> ST s (STUArray s Int Int)
 newInts size value = do
   let !count@(I# count#) = max 0 size
-  array@(STUArray _ _ _ storage) <- ST $ \state -> case newByteArray# (count# *# 8#) state of
+  array <- ST $ \state -> case newByteArray# (count# *# 8#) state of
     (# state', bytes #) -> (# state', STUArray 0 (count - 1) count bytes #)
-  -- Zero and minus one have the same value in each byte, so one fill of
-  -- the bytes gives them. Most arrays start with one of the two.
   case value of
-    0 -> ST $ \state -> (# setByteArray# storage 0# (count# *# 8#) 0# state, () #)
-    -1 -> ST $ \state -> (# setByteArray# storage 0# (count# *# 8#) 255# state, () #)
+    0 -> fillBytes array 0
+    -1 -> fillBytes array 255
     _ -> forUpTo count (\index -> writeInt array index value)
   pure array
+
+-- | Set each byte of an array of integers to the same value.
+fillBytes :: STUArray s Int Int -> Int -> ST s ()
+fillBytes (STUArray _ _ (I# count#) bytes) (I# byte#) =
+  ST $ \state -> case setByteArray# bytes 0# (count# *# 8#) byte# state of
+    state' -> (# state', () #)
 
 {-# INLINE readInt #-}
 readInt :: STUArray s Int Int -> Int -> ST s Int
@@ -182,22 +192,22 @@ flagAt array index = array ! index /= 0
 forUpTo :: Int -> (Int -> ST s ()) -> ST s ()
 forUpTo limit act = go 0
   where
-    go index = when (index < limit) (act index >> go (index + 1))
+    go !index = when (index < limit) (act index >> go (index + 1))
 
 -- | Run an action on every number of a range, highest first.
 {-# INLINE forDownFrom #-}
 forDownFrom :: Int -> Int -> (Int -> ST s ()) -> ST s ()
 forDownFrom highest lowest act = go highest
   where
-    go index = when (index >= lowest) (act index >> go (index - 1))
+    go !index = when (index >= lowest) (act index >> go (index - 1))
 
 -- | Run an action on every element of a list, with its position.
 {-# INLINE forEach #-}
 forEach :: [a] -> (Int -> a -> ST s ()) -> ST s ()
 forEach items act = go 0 items
   where
-    go _ [] = pure ()
-    go position (item : rest) = act position item >> go (position + 1) rest
+    go !_ [] = pure ()
+    go !position (item : rest) = act position item >> go (position + 1) rest
 
 {-# INLINE addTo #-}
 addTo :: STUArray s Int Int -> Int -> Int -> ST s ()
@@ -228,25 +238,34 @@ rowsSize (Rows _ values) = lengthOf values
 forRow :: Rows -> Int -> (Int -> ST s ()) -> ST s ()
 forRow rows index act = go (rowFrom rows index)
   where
-    go at = when (at < rowTo rows index) (act (rowAt rows at) >> go (at + 1))
+    go !at
+      | at < rowTo rows index = (act $! rowAt rows at) >> go (at + 1)
+      | otherwise = pure ()
 
 -- | Build rows from a walk that reports the row and the value of every
--- entry. The walk runs two times: it counts, and then it fills. Each row
--- keeps the order the walk reports its entries in.
+-- entry. Each row keeps the order the walk reports its entries in.
+--
+-- The walk runs one time and puts each entry in a buffer. Then the rows
+-- come from the buffer. A walk that runs two times is not inlined, and its
+-- action then receives a thunk for each entry.
 {-# INLINE buildRows #-}
 buildRows :: Int -> ((Int -> Int -> ST s ()) -> ST s ()) -> ST s Rows
 buildRows rowCount walk = do
+  entries <- newIntBuffer 16
+  walk (\ !row !value -> pushInt entries row >> pushInt entries value)
+  pairs <- freezeBufferWith keep entries
+  let entryCount = lengthOf pairs `div` 2
   offsets <- newInts (rowCount + 1) 0
-  walk (\row _ -> addTo offsets (row + 1) 1)
+  forUpTo entryCount (\at -> addTo offsets (pairs ! (2 * at) + 1) 1)
   scanSums offsets rowCount
   cursor <- newInts (rowCount + 1) 0
   forUpTo (rowCount + 1) (\index -> readInt offsets index >>= writeInt cursor index)
-  total <- readInt offsets rowCount
-  values <- newInts total 0
-  walk $ \row value -> do
-    at <- readInt cursor row
-    writeInt cursor row (at + 1)
-    writeInt values at value
+  values <- newInts entryCount 0
+  forUpTo entryCount $ \at -> do
+    let row = pairs ! (2 * at)
+    position <- readInt cursor row
+    writeInt cursor row (position + 1)
+    writeInt values position (pairs ! (2 * at + 1))
   Rows <$> freezeInts offsets <*> freezeInts values
 
 -- | A growable array of integers. The count lives in the first element, so
@@ -329,9 +348,13 @@ changeBit change (Bits array stride) row value = do
   word <- readInt array index
   writeInt array index (change word (1 `shiftL` (value `mod` 64)))
 
-setBit, clearBit :: Bits s -> Int -> Int -> ST s ()
-setBit = changeBit (.|.)
-clearBit = changeBit (\word bit -> word .&. complement bit)
+{-# INLINE setBit #-}
+setBit :: Bits s -> Int -> Int -> ST s ()
+setBit bits row value = changeBit (.|.) bits row value
+
+{-# INLINE clearBit #-}
+clearBit :: Bits s -> Int -> Int -> ST s ()
+clearBit bits row value = changeBit (\word bit -> word .&. complement bit) bits row value
 
 -- | Empty one row.
 {-# INLINE clearRow #-}
@@ -370,4 +393,4 @@ forBits (Bits array stride) row act =
   where
     values base bits
       | bits == 0 = pure ()
-      | otherwise = act (base + countTrailingZeros bits) >> values base (bits .&. (bits - 1))
+      | otherwise = (act $! base + countTrailingZeros bits) >> values base (bits .&. (bits - 1))

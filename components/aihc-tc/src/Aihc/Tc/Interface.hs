@@ -21,6 +21,7 @@ module Aihc.Tc.Interface
     tcInterfaceInstanceFacts,
     tcInterfaceWithoutInstanceFacts,
     partitionTcInterfaceByModule,
+    tcInterfaceOfModule,
 
     -- * Facts by the module of their origin
     ModuleOrigin,
@@ -28,6 +29,8 @@ module Aihc.Tc.Interface
     emptyFactEnv,
     factEnvFromInterface,
     factEnvFromModules,
+    factEnvWithBoots,
+    factEnvHasModule,
     factEnvUniqueBound,
     factEnvExtra,
     factEnvInterface,
@@ -259,20 +262,40 @@ partitionTcInterfaceByModule package unitNames interface =
       -- Most units have one module, and then no filter is necessary for
       -- the facts with that module as their origin.
       | [_] <- unitNames = interface
-      | otherwise =
-          let own :: (key -> Maybe Text) -> key -> value -> Bool
-              own origin key _ = maybe True (== name) (origin key)
-           in interface
-                { tcInterfaceTermMap = Map.filterWithKey (own termOrigin) (tcInterfaceTermMap interface),
-                  tcInterfaceTyConMap = Map.filterWithKey (own globalOrigin) (tcInterfaceTyConMap interface),
-                  tcInterfaceDataTypeMap = Map.filterWithKey (own globalOrigin) (tcInterfaceDataTypeMap interface),
-                  tcInterfaceClassMap = Map.filterWithKey (own globalOrigin) (tcInterfaceClassMap interface),
-                  tcInterfaceInstanceMap = Map.filterWithKey (own instanceOrigin) (tcInterfaceInstanceMap interface),
-                  tcInterfaceDataFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceDataFamilyInstanceMap interface),
-                  tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
-                  tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
-                  tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface)
-                }
+      | otherwise = tcInterfaceOfModule package name interface
+
+-- | The facts of an interface that one module declares. Facts of other
+-- packages stay, because the type checker registers such a fact for a
+-- type constructor of a different package, for example a tuple. Facts of
+-- other modules of the same package go.
+tcInterfaceOfModule :: PackageId -> Text -> TcInterface -> TcInterface
+tcInterfaceOfModule package name interface =
+  interface
+    { tcInterfaceTermMap = Map.filterWithKey (own termOrigin) (tcInterfaceTermMap interface),
+      tcInterfaceTyConMap = Map.filterWithKey (own globalOrigin) (tcInterfaceTyConMap interface),
+      tcInterfaceDataTypeMap = Map.filterWithKey (own globalOrigin) (tcInterfaceDataTypeMap interface),
+      tcInterfaceClassMap = Map.filterWithKey (own globalOrigin) (tcInterfaceClassMap interface),
+      tcInterfaceInstanceMap = Map.filterWithKey (own instanceOrigin) (tcInterfaceInstanceMap interface),
+      tcInterfaceDataFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceDataFamilyInstanceMap interface),
+      tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
+      tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
+      tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface)
+    }
+  where
+    own :: (key -> Maybe Text) -> key -> value -> Bool
+    own origin key _ = maybe True (== name) (origin key)
+    termOrigin key = case key of
+      EntityGlobal global -> globalOrigin global
+      _ -> Nothing
+    globalOrigin global
+      | globalNamePackage global == package = Just (globalNameModule global)
+      | otherwise = Nothing
+    axiomOrigin key
+      | axiomKeyPackage key == package = Just (axiomKeyModule key)
+      | otherwise = Nothing
+    instanceOrigin ((instancePackage, instanceModule), _)
+      | instancePackage == packageIdText package = Just instanceModule
+      | otherwise = Nothing
 
 -- | The module that declares a fact: its name and its package. The name
 -- comes first, because two module names differ sooner than two package
@@ -336,6 +359,27 @@ factEnvFromInterface interface = mkFactEnv Map.empty interface (tcInterfaceUniqu
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
 factEnvFromModules modules extra =
   mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
+
+-- | Add the facts of boot files to an environment. Each interface has the
+-- facts that the boot file of one module declares. The facts of a module
+-- that the environment has already are the facts of the real module, and
+-- they stay: a boot file gives only a part of them. The instances of a
+-- boot file go to the extra facts, because an instance search reads all of
+-- them.
+factEnvWithBoots :: Map.Map ModuleOrigin TcInterface -> FactEnv -> FactEnv
+factEnvWithBoots boots env
+  | Map.null added = env
+  | otherwise =
+      mkFactEnv
+        (Map.union (factEnvModules env) added)
+        (mergeTcInterfaces TrustMergedFacts (factEnvExtra env : map tcInterfaceInstanceFacts (Map.elems added)))
+        (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (factEnvUniqueBound env) added)
+  where
+    added = Map.difference boots (factEnvModules env)
+
+-- | Whether an environment has the facts of a module.
+factEnvHasModule :: ModuleOrigin -> FactEnv -> Bool
+factEnvHasModule origin env = Map.member origin (factEnvModules env)
 
 -- | All facts as one interface. This is a merge of each module, so use it
 -- only where a consumer needs one interface.

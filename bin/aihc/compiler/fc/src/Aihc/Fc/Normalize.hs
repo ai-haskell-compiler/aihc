@@ -9,7 +9,7 @@ where
 
 import Aihc.Fc.Name (Name, nameText)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv (..), extendBinder, reduceType, repOf, typeEnvFromProgram, typeHead)
+import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, typeEnvFromProgram, typeHead, viewFun)
 import Aihc.Resolve (PackageId)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -79,21 +79,112 @@ normalizeCaseAlternatives env binder alternatives
 -- work, and without it the desugared @case@ scrutinee is evaluated directly
 -- instead of being allocated and then forced. A binding with no use is
 -- dropped. Names are unique before tidying, so the move captures nothing.
+--
+-- A binding stays when its right-hand side has a lazy argument that is not
+-- trivial and its use is inside such an argument. See 'inLazyArgument'.
 normalizeLet :: TypeEnv -> Bind -> Expr -> Expr
 normalizeLet env bind body
   | isLiftedBinder env binder,
     Occurrences count False <- occurrences (binderName binder) body,
-    count <= 1 =
+    count <= 1,
+    not (hasLazyArgument env (bindRhs bind) && inLazyArgument env (binderName binder) body) =
       substExpr (binderName binder) (bindRhs bind) body
   | otherwise = ExLet bind body
   where
     binder = bindBinder bind
 
+-- | Whether a name occurs inside a lazy argument: an argument that is not
+-- trivial and that has a lifted type. Such an argument becomes a thunk of
+-- its own. A move of a binding into it puts the free variables of the
+-- right-hand side into that thunk. When the right-hand side also has a lazy
+-- argument, its thunk is then inside the other thunk. In a chain of such
+-- bindings, each thunk contains all of the later free variables, and the
+-- code grows with the square of the chain length. A derived @showsPrec@ of
+-- a record is such a chain. An argument whose type is not known does not
+-- count.
+inLazyArgument :: TypeEnv -> Name -> Expr -> Bool
+inLazyArgument env name expr = go expr == UsedLazily
+  where
+    go current =
+      case current of
+        ExVar var
+          | var == name -> Used
+          | otherwise -> Unused
+        ExLit {} -> Unused
+        ExApp function argument ->
+          go function <> markLazy (lazyArgument function argument) (go argument)
+        ExTyApp function _ -> go function
+        ExLam _ body -> go body
+        ExTyLam _ body -> go body
+        ExLet bind body -> go (bindRhs bind) <> go body
+        ExRec binds body -> foldMap (go . bindRhs) binds <> go body
+        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body _ -> go body
+        ExCoercion {} -> Unused
+        ExForeignCall _ _ arguments -> foldMap go arguments
+    markLazy lazy use =
+      case use of
+        Used | lazy -> UsedLazily
+        _ -> use
+    lazyArgument = isLazyArgument env
+
+-- | Whether an expression has a lazy argument. See 'inLazyArgument'.
+hasLazyArgument :: TypeEnv -> Expr -> Bool
+hasLazyArgument env = go
+  where
+    go current =
+      case current of
+        ExApp function argument -> isLazyArgument env function argument || go function || go argument
+        ExTyApp function _ -> go function
+        ExLam _ body -> go body
+        ExTyLam _ body -> go body
+        ExLet bind body -> go (bindRhs bind) || go body
+        ExRec binds body -> any (go . bindRhs) binds || go body
+        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body _ -> go body
+        ExForeignCall _ _ arguments -> any go arguments
+        _ -> False
+
+-- | Whether an argument of a function is not trivial and has a lifted type.
+isLazyArgument :: TypeEnv -> Expr -> Expr -> Bool
+isLazyArgument env function argument =
+  not (trivialArgument argument)
+    && case exprType env function >>= viewFun env of
+      Just (argumentRep, _, _, _) -> isLiftedRep env argumentRep
+      Nothing -> False
+
+-- | Whether a name is used, and whether a use is inside a lazy argument.
+data Use = Unused | Used | UsedLazily
+  deriving (Eq, Ord)
+
+instance Semigroup Use where
+  (<>) = max
+
+instance Monoid Use where
+  mempty = Unused
+
+-- | An argument that needs no thunk of its own.
+trivialArgument :: Expr -> Bool
+trivialArgument expr =
+  case expr of
+    ExVar {} -> True
+    ExLit {} -> True
+    ExCoercion {} -> True
+    ExTyApp function _ -> trivialArgument function
+    ExCast body _ -> trivialArgument body
+    _ -> False
+
 isLiftedBinder :: TypeEnv -> Binder -> Bool
 isLiftedBinder env binder =
-  case reduceType env <$> repOf env (binderType binder) of
-    Just (TyCon name) -> nameText name == "LiftedRep"
-    Just (TyApp (TyCon boxed) (TyCon levity)) ->
+  maybe False (isLiftedRep env) (repOf env (binderType binder))
+
+isLiftedRep :: TypeEnv -> Type -> Bool
+isLiftedRep env rep =
+  case reduceType env rep of
+    TyCon name -> nameText name == "LiftedRep"
+    TyApp (TyCon boxed) (TyCon levity) ->
       nameText boxed == "BoxedRep" && nameText levity == "Lifted"
     _ -> False
 
