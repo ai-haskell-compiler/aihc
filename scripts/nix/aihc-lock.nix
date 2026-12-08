@@ -24,6 +24,11 @@
   systemLibraries ? [],
   # The aihc options for each build, as the optimization level.
   buildFlags ? ["-O0"],
+  # More tools for each build, as the wasm tools of Template Haskell splices.
+  extraInputs ? [],
+  # More shell commands that set the environment of each build. Each line
+  # ends with a newline.
+  extraEnvironment ? "",
 }: let
   inherit (pkgs) lib;
 
@@ -115,14 +120,16 @@
       # aihc compiles C with clang and archives with the LLVM tools. Some
       # Hackage packages have Happy or Alex sources, as the grammar of
       # pretty-show, or hsc2hs sources.
-      nativeBuildInputs = [
-        aihc
-        pkgs.coreutils
-        pkgs.llvmPackages.bintools
-        pkgs.llvmPackages.clang
-        pkgs.haskellPackages.happy
-        pkgs.haskellPackages.alex
-      ];
+      nativeBuildInputs =
+        [
+          aihc
+          pkgs.coreutils
+          pkgs.llvmPackages.bintools
+          pkgs.llvmPackages.clang
+          pkgs.haskellPackages.happy
+          pkgs.haskellPackages.alex
+        ]
+        ++ extraInputs;
       buildInputs = systemLibraries;
     } ''
       export LANG=C.UTF-8
@@ -136,7 +143,7 @@
       unset AIHC_CORE_LIBS_ROOT
       export CPATH="${lib.makeSearchPathOutput "dev" "include" systemLibraries}''${CPATH:+:$CPATH}"
       export LIBRARY_PATH="${lib.makeLibraryPath systemLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
-      ${script}'';
+      ${extraEnvironment}${script}'';
 
   # Build the packages of the entries into a store that has the entries of
   # the given stores. The output has only the new entries.
@@ -222,6 +229,11 @@
       ${linkCommands (lib.unique (builtins.attrValues packages))}
       mv "$TMPDIR/store" "$out"
     '';
+    # One derivation that builds each core and Hackage package of the lock.
+    # One aihc process builds the packages in parallel, so this derivation
+    # is faster than `packages` when nothing is in the Nix store yet. A
+    # change to the lock builds all of them again.
+    dependencies = buildEntries "aihc-lock-dependencies" lock built [];
     # Shell commands that put the Hackage releases of the lock into the
     # aihc cache at "$XDG_CACHE_HOME/aihc".
     cache = cacheCommands entries;
@@ -242,14 +254,21 @@
     lockFile,
     # The executables to build. An empty list builds each executable.
     executables ? [],
+    # Build the core and Hackage packages in one derivation, with
+    # `dependencies` of `forLock`, and not one derivation for each package.
+    oneDependencyBuild ? false,
   }: let
     locked = forLock lockFile;
+    storeCommands =
+      if oneDependencyBuild
+      then linkCommands [locked.dependencies]
+      else "cp -R --no-preserve=mode ${locked.store} \"$TMPDIR/store\"";
   in
     runAihc name ''
       ${locked.cache}
       # The entries of the dependencies are links. The build writes the
       # entries of the local packages beside them.
-      cp -R --no-preserve=mode ${locked.store} "$TMPDIR/store"
+      ${storeCommands}
       cp -R --no-preserve=mode ${src} "$TMPDIR/source"
       cd "$TMPDIR/source"
       aihc build ${lib.escapeShellArg input} --locked --offline \

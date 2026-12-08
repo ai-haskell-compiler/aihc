@@ -1,8 +1,19 @@
 {
   mkHsPkgs,
   mkWasiSysroot,
+  mkAihcCompiler,
 }: pkgs: let
   hsPkgs = mkHsPkgs pkgs;
+  # The released aihc builds the aihc and aihc-dev of this repository.
+  # GHC does not build them. On a system without a release, each app that
+  # uses them stops with an error.
+  aihcCompiler = mkAihcCompiler pkgs;
+  aihcBuild = name:
+    if aihcCompiler != null
+    then aihcCompiler.${name}
+    else throw "${name}: aihc has no release for ${pkgs.stdenv.hostPlatform.system}. See scripts/nix/aihc-release.nix for the supported systems.";
+  aihcPackage = aihcBuild "aihc";
+  aihcDevPackage = aihcBuild "aihc-dev";
   playTools = import ./play-tools.nix {inherit pkgs;};
   wasmSysroot = mkWasiSysroot pkgs;
   smokeBrowsers = pkgs.playwright-driver.browsers.override {
@@ -19,8 +30,8 @@
   fixtureExtensionProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-extension-progress";
   fixtureProgressExe = pkgs.lib.getExe' hsPkgs.aihc-testing "fixture-progress";
   tcProgressExe = pkgs.lib.getExe' hsPkgs.aihc-tc-tooling-common "tc-progress";
-  aihcDevExe = pkgs.lib.getExe' hsPkgs.aihc-dev "aihc-dev";
-  aihcExe = pkgs.lib.getExe' hsPkgs.aihc "aihc";
+  aihcDevExe = pkgs.lib.getExe' aihcDevPackage "aihc-dev";
+  aihcExe = pkgs.lib.getExe' aihcPackage "aihc";
   unicode = import ./unicode.nix {inherit pkgs;};
   # The C libraries that packages of docs/self-hosting-packages.md bind to:
   # libffi for aihc-testing, ncurses for terminfo, and zlib for zlib. Clang reads
@@ -431,8 +442,9 @@ in {
     '';
 
   # Compile new Hackage packages with GHC and aihc, and add the results to
-  # docs/hackage-survey.md. The GHC build uses the cabal-install and GHC of
-  # the project. The C libraries of surveyCLibraries and pkg-config serve
+  # docs/hackage-survey.md. The released aihc builds the aihc of the survey.
+  # The survey compiles each package with GHC too, to compare the results.
+  # Only this comparison uses the cabal-install and GHC of the project. The C libraries of surveyCLibraries and pkg-config serve
   # packages that bind to a C library.
   hackage-survey =
     mkAppWithInputs "hackage-survey" [
@@ -473,8 +485,9 @@ in {
       exec bash ./scripts/hackage-survey.sh "$@"
     '';
 
-  # One stage of the self-compile. Stage 0 is the GHC-built aihc, so AIHC
-  # defaults to it. To build a later stage, set AIHC to the previous stage.
+  # One stage of the self-compile. Stage 0 is the aihc that the released
+  # aihc builds, so AIHC defaults to it. To build a later stage, set AIHC to
+  # the previous stage.
   self-compile-stage = mkAppWithInputs "self-compile-stage" selfCompileInputs ''
     ${selfCompileEnvironment}
     export AIHC="''${AIHC:-${aihcExe}}"

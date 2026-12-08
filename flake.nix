@@ -25,25 +25,43 @@
     };
     mkApps = import ./scripts/nix/apps.nix {
       inherit (haskell) mkHsPkgs;
-      inherit mkWasiSysroot;
+      inherit mkWasiSysroot mkAihcCompiler;
     };
     mkChecks = import ./scripts/nix/checks.nix {
       inherit (core) projectHsPackages;
-      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension;
+      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease;
       inherit (haskell) mkHsPkgsForChecks;
       inherit (docs) mkManual;
     };
+    # aihc-release.nix is the one place that gives the version of the
+    # released aihc. The other Nix files get the release from here. CI keys
+    # its aihc build cache on the hash of that file, so change the file only
+    # for a new release.
     mkAihcRelease = import ./scripts/nix/aihc-release.nix;
     # The release executable exists only for some systems.
     aihcReleaseFor = pkgs: let
       release = mkAihcRelease pkgs;
     in
       pkgs.lib.optionalAttrs (release != null) {aihc-release = release;};
+    # The aihc and aihc-dev of this repository, built by the released aihc.
+    # It is null on a system without a release.
+    mkAihcCompiler = pkgs:
+      import ./scripts/nix/aihc-compiler.nix {
+        inherit pkgs;
+        aihc = mkAihcRelease pkgs;
+        wasmSysroot = mkWasiSysroot pkgs;
+        planSource = sources.projectPlanSrc pkgs;
+        packageSource = directories: sources.projectTestSrc directories pkgs;
+      };
+    aihcCompilerFor = pkgs: let
+      compiler = mkAihcCompiler pkgs;
+    in
+      pkgs.lib.optionalAttrs (compiler != null) compiler;
     mkDevShells = import ./scripts/nix/dev-shells.nix {
       inherit mkWasiSysroot mkEditorGrammars mkAihcRelease;
     };
   in {
-    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs);
+    packages = core.forAllSystems (pkgs: mkPackages pkgs // (mkChecks pkgs).packages // aihcReleaseFor pkgs // aihcCompilerFor pkgs);
 
     formatter = core.forAllSystems (pkgs: pkgs.alejandra);
 

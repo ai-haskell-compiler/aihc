@@ -6,6 +6,7 @@
   mkEditorGrammars,
   mkLirExtension,
   mkManual,
+  mkAihcRelease,
 }: pkgs: let
   hsPkgs = mkHsPkgsForChecks pkgs;
   wasmLd = pkgs.writeShellScriptBin "wasm-ld" ''
@@ -1354,7 +1355,7 @@
   # without a release.
   aihcTestSuites = import ./aihc-test-suites.nix {
     inherit pkgs;
-    aihc = import ./aihc-release.nix pkgs;
+    aihc = mkAihcRelease pkgs;
     planSource = sources.projectPlanSrc pkgs;
     testSource = directories: sources.projectTestSrc directories pkgs;
   };

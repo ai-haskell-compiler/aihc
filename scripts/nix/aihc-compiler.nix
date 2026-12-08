@@ -1,0 +1,93 @@
+# The aihc and aihc-dev executables of this repository, built by the pinned
+# release of aihc (aihc-release.nix). GHC does not build them.
+#
+# Each executable builds with the plan of the aihc.lock of its package. One
+# derivation builds the core and Hackage packages of a lock. One aihc
+# process builds them in parallel. One derivation for each package is much
+# slower, because each aihc process uses all processors. A second
+# derivation builds the local packages. Thus a change to the Haskell sources
+# of the repository builds only the local packages of the lock.
+#
+# The value is null on a system without a release. Otherwise, it has the
+# attributes aihc and aihc-dev.
+{
+  pkgs,
+  # The released aihc that builds the executables, or null.
+  aihc,
+  # The WASI sysroot of Template Haskell splices.
+  wasmSysroot,
+  # cabal.project, the cabal files, and the aihc.lock files.
+  planSource,
+  # A function that selects the sources of some package directories.
+  packageSource,
+}: let
+  lockPackages = import ./aihc-lock.nix {
+    inherit pkgs aihc;
+    # The C libraries that the packages of the plans link: libffi for
+    # aihc-testing, zlib for zlib, and curses for terminfo.
+    systemLibraries = [pkgs.libffi pkgs.zlib pkgs.ncurses];
+    # The compiler runs the tests and the Hackage builds. At -O0, the
+    # compiler is 10 to 20 times slower than at -O1.
+    buildFlags = ["-O1"];
+    # aihc-dev embeds files with Template Haskell. The splices run as
+    # wasm32-wasip3 code.
+    extraInputs = [
+      pkgs.llvmPackages.clang-unwrapped
+      pkgs.wasm-tools
+      pkgs.wasm-component-ld
+      (pkgs.writeShellScriptBin "wasm-ld" ''
+        exec ${pkgs.lld}/bin/wasm-ld "$@"
+      '')
+    ];
+    extraEnvironment = ''
+      export AIHC_WASM_CLANG=${pkgs.llvmPackages.clang-unwrapped}/bin/clang
+      export AIHC_WASM_SYSROOT=${wasmSysroot}
+    '';
+  };
+
+  # The directory of a project package.
+  directoryOf = name: let
+    found = builtins.filter (candidate: builtins.pathExists "${planSource}/${candidate}/${name}.cabal") (
+      map (prefix: "${prefix}/${name}") ["bin" "components" "tooling" "core-libs"]
+    );
+  in
+    if found == []
+    then throw "aihc-compiler: no project package ${name}"
+    else builtins.head found;
+
+  # Build one executable of the package in the directory, with the plan of
+  # its lock. The sources are the local packages of the lock and the extra
+  # directories.
+  buildExecutable = {
+    directory,
+    executable,
+    extraDirectories ? [],
+  }: let
+    lockFile = "${planSource}/${directory}/aihc.lock";
+    lock = builtins.fromTOML (builtins.readFile lockFile);
+    localEntries = builtins.filter (entry: entry.source == "local") lock.platforms.${lockPackages.platform.lockPlatform};
+    localDirectories = map (entry: directoryOf entry.name) localEntries;
+  in
+    lockPackages.buildPackage {
+      name = executable;
+      src = packageSource (pkgs.lib.unique ([directory] ++ localDirectories ++ extraDirectories));
+      input = baseNameOf directory;
+      inherit lockFile;
+      executables = [executable];
+      oneDependencyBuild = true;
+    };
+in
+  if aihc == null
+  then null
+  else {
+    aihc = buildExecutable {
+      directory = "bin/aihc";
+      executable = "aihc";
+    };
+    aihc-dev = buildExecutable {
+      directory = "bin/aihc-dev";
+      executable = "aihc-dev";
+      # `aihc-dev explore` embeds the TextMate grammars.
+      extraDirectories = ["editors/grammars/syntaxes"];
+    };
+  }
