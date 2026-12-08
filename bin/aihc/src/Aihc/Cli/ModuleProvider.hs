@@ -181,9 +181,11 @@ providerOriginInterfacePath provider identity name =
 -- package keeps its own copy of the facts of the same dependencies.
 data ProviderCache = ProviderCache
   { cacheDigests :: FilePath -> IO PackageDigests -> IO PackageDigests,
-    -- | The key is the package directory and the module name.
-    cacheResolved :: (FilePath, Text) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
-    cacheTyped :: (FilePath, Text) -> IO TypedModuleFacts -> IO TypedModuleFacts,
+    -- | The key is the module name and the package directory. The name
+    -- is first: the directories of a store have a long common prefix, and
+    -- a comparison of two keys read all of it.
+    cacheResolved :: (Text, FilePath) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
+    cacheTyped :: (Text, FilePath) -> IO TypedModuleFacts -> IO TypedModuleFacts,
     cacheFacts :: FilePath -> IO TypeArtifact -> IO TypeArtifact,
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
@@ -265,7 +267,7 @@ newModuleProvider indexOf cache locator dependencies = do
         case source of
           GraphPackage {graphResolved} -> graphResolved name
           StorePackage directory ->
-            cacheResolved cache (directory, name) $ do
+            cacheResolved cache (name, directory) $ do
               digests <- moduleDigests directory name
               let path = directory </> moduleNameDirectory name </> "resolve.cbor"
               bytes <- BS.readFile path
@@ -287,7 +289,7 @@ newModuleProvider indexOf cache locator dependencies = do
         case source of
           GraphPackage {graphTyped} -> graphTyped name
           StorePackage directory ->
-            cacheTyped cache (directory, name) $ do
+            cacheTyped cache (name, directory) $ do
               digests <- moduleDigests directory name
               artifact <- moduleArtifact directory name
               facts <- factsArtifact (directory </> moduleFactsArtifact digests)

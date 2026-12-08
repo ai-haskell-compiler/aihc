@@ -18,8 +18,6 @@ module Aihc.Fc.Remark
     InlineReason (..),
     Detail (..),
     Remarks,
-    noRemarks,
-    addRemark,
     remarkList,
     reasonStatus,
     reasonCode,
@@ -40,8 +38,9 @@ where
 import Aihc.Fc.Name (Name, Origin (..), nameOrigin, nameText)
 import Aihc.Resolve (packageIdText)
 import Data.List qualified as List
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
+import Data.Monoid (Sum (..))
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Text (Text)
 import Data.Text qualified as T
 import Text.Printf (printf)
@@ -122,14 +121,7 @@ data Detail
 
 -- | The remarks of one pass, by subject, target, and reason, each with
 -- the number of its sites.
-type Remarks = Map (Name, Name, Reason) Int
-
-noRemarks :: Remarks
-noRemarks = Map.empty
-
--- | Add the sites of one remark.
-addRemark :: Name -> Name -> Reason -> Int -> Remarks -> Remarks
-addRemark subject target reason = Map.insertWith (+) (subject, target, reason)
+type Remarks = MonoidMap (Name, Name, Reason) (Sum Int)
 
 -- | The remarks in the order of the names of their subjects and targets,
 -- and then of their reasons. The order of two names is the order of
@@ -138,7 +130,7 @@ remarkList :: Remarks -> [Remark]
 remarkList remarks =
   List.sortOn
     (\remark -> (qualifiedName (remarkSubject remark), qualifiedName (remarkTarget remark), remarkReason remark))
-    [Remark subject target reason count | ((subject, target, reason), count) <- Map.toList remarks]
+    [Remark subject target reason count | ((subject, target, reason), Sum count) <- MonoidMap.toList remarks]
 
 reasonStatus :: Reason -> RemarkStatus
 reasonStatus (ReasonInline reason) =

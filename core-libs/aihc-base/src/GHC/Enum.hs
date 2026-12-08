@@ -34,6 +34,7 @@ import GHC.Prim
     intToInt8#,
     not#,
     ord#,
+    seq,
     uncheckedShiftRL#,
     word16ToWord#,
     word2Int#,
@@ -342,8 +343,8 @@ instance Enum Integer where
   pred value = value - 1
   toEnum (I# value) = IS value
   fromEnum value = I# (integerToInt# value)
-  enumFrom value = enumIntegerFromThen value (value + 1)
-  enumFromThen = enumIntegerFromThen
+  enumFrom value = enumIntegerDelta value 1
+  enumFromThen first second = enumIntegerDelta first (second - first)
   enumFromTo first = enumIntegerFromThenTo first (first + 1)
   enumFromThenTo = enumIntegerFromThenTo
 
@@ -677,8 +678,12 @@ enumIntFromThenTo first second last = go first
                       True -> []
                       False -> go next
 
-enumIntegerFromThen :: Integer -> Integer -> [Integer]
-enumIntegerFromThen first second = first : enumIntegerFromThen second (second + (second - first))
+-- | Each element is evaluated before its cell is made, as in GHC. If not,
+-- each element is a thunk that refers to the previous elements. Then a
+-- consumer that does not look at the elements, such as length, keeps all
+-- of the list alive.
+enumIntegerDelta :: Integer -> Integer -> [Integer]
+enumIntegerDelta value step = value `seq` (value : enumIntegerDelta (value + step) step)
 
 enumIntegerFromThenTo :: Integer -> Integer -> Integer -> [Integer]
 enumIntegerFromThenTo first second last = go first
