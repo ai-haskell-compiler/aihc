@@ -1202,11 +1202,17 @@
   # libraries of this commit, so the manual always agrees with the compiler.
   # A compiler change that cannot compile an example breaks this derivation
   # and thus the manual build.
+  # On a system with a release, the released aihc builds aihc-dev, as in the
+  # aihc-tests job of CI. Another system uses the aihc-dev that GHC builds.
+  pipelineExamplesAihcDev =
+    if aihcTestSuites ? aihc-dev
+    then "${aihcTestSuites.aihc-dev}/bin/aihc-dev"
+    else pkgs.lib.getExe' hsPkgs.aihc-dev "aihc-dev";
   pipelineExamples = pkgs.runCommand "aihc-manual-pipeline-examples" {} ''
     export LANG=C.UTF-8
     export LC_ALL=C.UTF-8
     export AIHC_PRIM_SRC=${sources.primSrc pkgs}
-    ${pkgs.lib.getExe' hsPkgs.aihc-dev "aihc-dev"} pipeline-examples \
+    ${pipelineExamplesAihcDev} pipeline-examples \
       ${../../docs/aihc-manual/pipeline-examples} \
       --output "$out"
   '';
