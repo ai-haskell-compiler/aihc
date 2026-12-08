@@ -541,7 +541,14 @@ data TcCoercedMethod = TcCoercedMethod
     -- method to the dictionary that the reused method needs, if the two
     -- types are different.
     tcCoercedMethodPredicateCasts :: ![Maybe Coercion],
-    tcCoercedMethodCoercion :: !Coercion
+    tcCoercedMethodCoercion :: !Coercion,
+    -- | For a method without a context of its own, the type arguments of
+    -- the class method selector at the reused instance. There is one
+    -- argument for each quantifier of the selector type, in order. A
+    -- method variable stays a variable of this method. The desugarer
+    -- applies the selector to the reused dictionary in the field. Thus
+    -- the method gets no worker.
+    tcCoercedMethodSelectorTypes :: !(Maybe [TcType])
   }
   deriving (Eq, Show)
 

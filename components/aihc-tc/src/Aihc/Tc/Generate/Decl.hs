@@ -2547,7 +2547,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
               }
       checkedAnn <- case coercedPlan of
         Nothing -> pure instAnn
-        Just plan -> checkCoercedInstance origin solveInstanceSuperClass methodExpectedScheme plan info context instAnn
+        Just plan -> checkCoercedInstance origin solveInstanceSuperClass methodExpectedScheme methodSelectorTypes plan info context instAnn
       pure (DeclInstance (instanceDecl {instanceDeclItems = items, instanceDeclTc = Just checkedAnn}))
 
 -- | The function that the body of a missing method calls. GHC calls
@@ -3015,34 +3015,58 @@ instanceKindSubstitution info arguments = do
   pure (fromMaybe initial (matchTypes formalKinds resolvedKinds))
 
 methodExpectedScheme :: ClassInfo -> [TcType] -> Text -> TcM TypeScheme
-methodExpectedScheme classInfo headTys methodName =
+methodExpectedScheme classInfo headTys methodName = do
+  (Scheme inferred specified _ body, subst, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
+  -- A method context can apply a class variable: @c a@ in
+  -- @class KnownMinCtxt c where inj :: c a => ...@. At the head
+  -- @Num@, it is the class predicate @Num a@.
+  predicates' <- mapM (reclassifyIrreduciblePred . applySubstPred subst) methodPredicates
+  pure
+    ( Scheme
+        (methodBindersAtHead subst inferred)
+        (methodBindersAtHead subst specified)
+        predicates'
+        (applySubst subst body)
+    )
+
+-- | The type arguments of the selector of a class method at an instance
+-- head, one for each quantifier of the selector type. A class variable
+-- gets its head type. A method variable stays a variable, as in
+-- 'methodExpectedScheme'. A method with a context of its own gives
+-- 'Nothing'. Its selector takes the dictionaries of that context after
+-- all its type arguments.
+methodSelectorTypes :: ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])
+methodSelectorTypes classInfo headTys methodName = do
+  (Scheme inferred specified _ _, subst, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
+  pure $
+    if null methodPredicates
+      then Just [Map.findWithDefault (TcTyVar (methodBinderAtHead subst tyVar)) (tvUnique tyVar) subst | tyVar <- inferred <> specified]
+      else Nothing
+
+-- | The scheme of a class method, the substitution of its class variables
+-- and class kind variables at an instance head, and the predicates of the
+-- method without the class receiver.
+methodHeadSubstitution :: ClassInfo -> [TcType] -> Text -> TcM (TypeScheme, Map Unique TcType, [Pred])
+methodHeadSubstitution classInfo headTys methodName =
   case lookup methodName (ciMethods classInfo) of
-    Just (Scheme inferred specified predicates body) ->
+    Just scheme@(Scheme _ _ predicates _) ->
       case splitClassReceiver predicates headTys of
         Just (receiverSubst, methodPredicates) -> do
           kindSubst <- instanceKindSubstitution classInfo headTys
-          let subst = receiverSubst <> kindSubst
-              -- A binder that stays quantified can still mention a class
-              -- kind variable in its kind: @p :: k -> Type@ in
-              -- @class HasResolution (a :: k) where resolution :: p a -> Integer@.
-              unsubstituted tyVars =
-                [ setTyVarKind (applySubst subst (tvKind tyVar)) tyVar
-                | tyVar <- tyVars,
-                  not (Map.member (tvUnique tyVar) subst)
-                ]
-          -- A method context can apply a class variable: @c a@ in
-          -- @class KnownMinCtxt c where inj :: c a => ...@. At the head
-          -- @Num@, it is the class predicate @Num a@.
-          predicates' <- mapM (reclassifyIrreduciblePred . applySubstPred subst) methodPredicates
-          pure
-            ( Scheme
-                (unsubstituted inferred)
-                (unsubstituted specified)
-                predicates'
-                (applySubst subst body)
-            )
+          pure (scheme, receiverSubst <> kindSubst, methodPredicates)
         Nothing -> missingTypeInfo ("class method receiver for " <> T.unpack methodName)
     Nothing -> missingTypeInfo ("class method " <> T.unpack methodName)
+
+-- | The binders of a method scheme that stay quantified at an instance
+-- head. Such a binder can still mention a class kind variable in its kind:
+-- @p :: k -> Type@ in
+-- @class HasResolution (a :: k) where resolution :: p a -> Integer@.
+methodBindersAtHead :: Map Unique TcType -> [TyVarId] -> [TyVarId]
+methodBindersAtHead subst tyVars =
+  [methodBinderAtHead subst tyVar | tyVar <- tyVars, not (Map.member (tvUnique tyVar) subst)]
+
+methodBinderAtHead :: Map Unique TcType -> TyVarId -> TyVarId
+methodBinderAtHead subst tyVar = setTyVarKind (applySubst subst (tvKind tyVar)) tyVar
 
 splitClassReceiver :: [Pred] -> [TcType] -> Maybe (Map Unique TcType, [Pred])
 splitClassReceiver [] _ = Nothing
