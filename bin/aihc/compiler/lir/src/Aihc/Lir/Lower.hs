@@ -193,7 +193,13 @@ data LowerOptions = LowerOptions
     -- | Copy small continuations into the functions that call them by
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
-    lowerCopyContinuations :: !Bool
+    lowerCopyContinuations :: !Bool,
+    -- | Let the WHNF test of a variable follow indirections and evaluated
+    -- thunks in a loop of cold blocks. See 'compileIfWhnfWith'. Off, such
+    -- an object goes to the slow branch. The loop makes each force site
+    -- larger, and its back edge makes the live intervals of the function
+    -- longer. Thus it costs time in the register allocator.
+    lowerFollowIndirections :: !Bool
   }
   deriving (Eq, Show)
 
@@ -212,14 +218,16 @@ data ModuleSettings = ModuleSettings
     -- | Give each private function a named symbol in the object, so that a
     -- profiler such as @perf@ can name it. The lowering does not read this
     -- setting. The object writers read it.
-    moduleDebugSymbols :: !Bool
+    moduleDebugSymbols :: !Bool,
+    -- | See 'lowerFollowIndirections'.
+    moduleFollowIndirections :: !Bool
   }
   deriving (Eq, Show)
 
--- | No bounds checks, no profile, copies of continuations, and no debug
--- symbols.
+-- | No bounds checks, no profile, copies of continuations, no debug
+-- symbols, and WHNF tests that follow indirections.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True, moduleDebugSymbols = False}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True, moduleDebugSymbols = False, moduleFollowIndirections = True}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -231,7 +239,8 @@ libraryOptions target settings =
       lowerProfileAllocations = moduleProfileAllocations settings,
       lowerTicky = moduleTicky settings,
       lowerProfileCostCentres = moduleProfileCostCentres settings,
-      lowerCopyContinuations = moduleCopyContinuations settings
+      lowerCopyContinuations = moduleCopyContinuations settings,
+      lowerFollowIndirections = moduleFollowIndirections settings
     }
 
 -- | Lower one library module with the settings of the build.
@@ -249,7 +258,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False, lowerFollowIndirections = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -2485,9 +2494,10 @@ compileIfWhnfWith ctx env value ready slow = do
   needsEval <- loadInfoByte "needs_eval" (typedOperand rawHeader) infoNeedsEvalByte
   notValue <- emitValue "not_value" I1 (Compare Ne I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
   -- Only a variable can take the target. Another value keeps the slow
-  -- branch for an indirection.
+  -- branch for an indirection. Without 'lowerFollowIndirections', a
+  -- variable also keeps the slow branch.
   let follows = case value of
-        GrinVarValue var -> Just var
+        GrinVarValue var | lowerFollowIndirections (envOptions (ctxEnv ctx)) -> Just var
         _ -> Nothing
       env' = maybe env (\var -> Map.insert var (Typed (OperandVar current) Ptr) env) follows
   case follows of
