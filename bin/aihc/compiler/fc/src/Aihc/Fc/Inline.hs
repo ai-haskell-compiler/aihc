@@ -51,6 +51,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
+import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (State, runState, state)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -973,7 +974,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                           (body', simplState) =
                             runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
                           changed = body' /= body
-                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (MonoidMap.fromList [(site, 1) | site <- ssRemarks simplState])
+                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
                           isInlined reason = case reason of
                             Inlined {} -> True
                             _ -> False

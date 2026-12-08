@@ -64,14 +64,19 @@ defaultAmbiguousMetas :: [Unique] -> [Ct] -> TcM Bool
 defaultAmbiguousMetas keep constraints = do
   zonked <- mapM (zonkPred . ctPred) constraints
   reduced <- concat <$> mapM (reducePredFamilies >=> reduceToHeadNormalForm reductionDepthLimit) zonked
-  overloadedStrings <- getOverloadedStrings
-  candidates <- defaultCandidateTypes overloadedStrings
-  if null candidates
-    then pure False
-    else do
-      let ambiguous = filter (`notElem` keep) (nub (concatMap predMetaVars reduced))
-      results <- mapM (defaultOneMeta overloadedStrings candidates reduced) ambiguous
-      pure (or results)
+  -- Most constraint sets have no ambiguous meta-variable. The candidate
+  -- types come from a search of all visible type constructors, so the
+  -- search runs only when a meta-variable needs a candidate.
+  case filter (`notElem` keep) (nub (concatMap predMetaVars reduced)) of
+    [] -> pure False
+    ambiguous -> do
+      overloadedStrings <- getOverloadedStrings
+      candidates <- defaultCandidateTypes overloadedStrings
+      if null candidates
+        then pure False
+        else do
+          results <- mapM (defaultOneMeta overloadedStrings candidates reduced) ambiguous
+          pure (or results)
 
 -- | The head normal form of a constraint, after the reduction of its type
 -- family applications. The view binds no evidence.

@@ -45,7 +45,7 @@ import Aihc.Tc.Constraint (CtOrigin (..), mkWantedCt)
 import Aihc.Tc.Deriving.Functorial (FieldUse, FunctionFields, fieldUse, fieldUseObligations, splitLastArgument)
 import Aihc.Tc.Deriving.References (DerivingReferences (..), StockClassLocation (..), UnliftedFieldReferences (..), referenceIdentity)
 import Aihc.Tc.Deriving.StockClass (StockMethods (..), StockObligations (..), generatesStockMethods, stockClassMethodsOf, stockClassObligationsOf)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TypeFamilyInstanceInfo (..))
+import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), TyConFlavor (..), TypeFamilyInstanceInfo (..), instanceEnvForClass)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
@@ -85,7 +85,7 @@ inferDerivingContexts :: [Module] -> TcM [Module]
 inferDerivingContexts modules = do
   kinds <- getKinds
   unlifted <- unliftedFieldTypes
-  existingInstances <- getInstances
+  existingInstances <- getInstanceEnv
   let originalPlans = concatMap moduleDerivingPlans modules
   trialForwarded <- concat <$> mapM forwardedFamilyEquations originalPlans
   trialEnvironment <- derivingEnv kinds unlifted existingInstances trialForwarded originalPlans
@@ -240,7 +240,10 @@ generic1FieldShapes plan = do
 -- Instance and plan lists keep their original order, because simplification
 -- commits to the first alternative that succeeds.
 data DerivingEnv = DerivingEnv
-  { derivingEnvInstances :: !(MonoidMap GlobalName [InstanceInfo]),
+  { -- | The instances in scope before the batch. The environment of the
+    -- type checker state groups them by class already. A second group
+    -- step for each batch was 3% of a --no-code install.
+    derivingEnvInstances :: !InstanceEnv,
     derivingEnvPlans :: !(MonoidMap GlobalName [TcDerivingPlan]),
     derivingEnvContexts :: !(Map PlanKey (Either Pred [Pred])),
     -- | The associated type equations that the newtype and via plans of the
@@ -256,14 +259,14 @@ data DerivingEnv = DerivingEnv
     derivingEnvGuardedContexts :: !(Maybe (Map PlanKey (Either Pred [Pred])))
   }
 
-derivingEnv :: TcKinds -> [UnliftedFieldType] -> [InstanceInfo] -> [(TcType, TcType)] -> [TcDerivingPlan] -> TcM DerivingEnv
+derivingEnv :: TcKinds -> [UnliftedFieldType] -> InstanceEnv -> [(TcType, TcType)] -> [TcDerivingPlan] -> TcM DerivingEnv
 derivingEnv kinds unlifted existingInstances forwarded plans = do
   contexts <- solveContexts Map.empty
   pure base {derivingEnvContexts = contexts}
   where
     base =
       DerivingEnv
-        { derivingEnvInstances = groupByClass (tyConKey . iiClass) existingInstances,
+        { derivingEnvInstances = existingInstances,
           derivingEnvPlans = groupByClass (tyConKey . tcDerivingClassTyCon) plans,
           derivingEnvContexts = Map.empty,
           derivingEnvForwarded = forwarded,
@@ -680,8 +683,8 @@ simplifyReducedPredicate kinds environment owner predicate
     classKeys = [tyConKey classTyCon | ClassPred classTyCon _ <- [predicate]]
     matchingExisting =
       [ (instanceInfo, substitution)
-      | classKey <- classKeys,
-        instanceInfo <- MonoidMap.get classKey (derivingEnvInstances environment),
+      | ClassPred classTyCon _ <- [predicate],
+        instanceInfo <- instanceEnvForClass classTyCon (derivingEnvInstances environment),
         Just substitution <- [matchTypes (iiHead instanceInfo) (predArguments predicate)]
       ]
     matchingDerived =
