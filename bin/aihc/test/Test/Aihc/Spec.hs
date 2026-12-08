@@ -140,6 +140,7 @@ tests =
                        testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
+                       testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
@@ -2105,6 +2106,64 @@ test_buildSafeCallHandover getStore = do
           assertEqual "safe-call-handover exit status" ExitSuccess status
           assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
+
+-- An STM timer that fires writes its variable, as a commit does. The
+-- fixture sleeps many short times in two threads on two capabilities. The
+-- timer of a delay can fire after its transaction reads the variable and
+-- before the retry wait starts. Before, the expiry did not change the
+-- commit count, so the thread waited for all time. Then the runtime found
+-- the main thread blocked in takeMVar and raised BlockedIndefinitelyOnMVar.
+test_buildStmTimerWake :: IO SeedStore -> Assertion
+test_buildStmTimerWake getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/stm-timer-wake"
+  withSandbox getStore "aihc-build-stm-timer-wake" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "stm-timer-wake"
+    assertEqual "built executables" [executable] outputs
+    result <- timeout (30 * 1000000) (readProcessWithExitCode executable ["+RTS", "-N2", "-RTS"] "")
+    case result of
+      Nothing -> assertFailure "the program did not complete"
+      Just (status, stdout, stderr) -> do
+        assertEqual "stm-timer-wake stderr" "" stderr
+        assertEqual "stm-timer-wake exit status" ExitSuccess status
+        assertEqual "stm-timer-wake stdout" "done\n" stdout
 
 -- | A build compiles a store package in a staging directory, and the
 -- modules of a local package that import it read its optimizer interfaces
