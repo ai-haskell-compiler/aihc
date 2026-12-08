@@ -76,7 +76,7 @@ moduleWarnings input =
     )
   where
     modu = warningInputModule input
-    total = MonoidMap.unionWith (+) (occurrences (R.moduleDecls modu)) (occurrences (R.moduleHead modu))
+    total = occurrences (R.moduleDecls modu) <> occurrences (R.moduleHead modu)
     exported =
       Set.fromList
         [ entity
