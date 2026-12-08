@@ -224,6 +224,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileDebugSymbols = buildDebugSymbols options,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
+              compileTimingReport = buildTimingReport options,
               compileUseColor = progressColor reporter,
               compileProgress = reporter
             }

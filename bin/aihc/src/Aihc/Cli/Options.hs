@@ -127,6 +127,9 @@ data BuildOptions = BuildOptions
     buildWasmImage :: !Bool,
     buildVerbose :: !Bool,
     buildPrintTimings :: !Bool,
+    -- | Write the stage report of the compile to this file. See
+    -- "Aihc.Cli.StageReport".
+    buildTimingReport :: !(Maybe FilePath),
     -- | The executable of a main module, or the directory the executables
     -- of a package go under; a link bundle takes the place of an executable
     -- with @--no-link@.
@@ -275,6 +278,9 @@ data InstallOptions = InstallOptions
     installPositionIndependent :: !Bool,
     installVerbose :: !Bool,
     installPrintTimings :: !Bool,
+    -- | Write the stage report of the compile to this file. See
+    -- "Aihc.Cli.StageReport".
+    installTimingReport :: !(Maybe FilePath),
     installTarget :: !NativeTarget,
     installWorkspace :: !(Maybe FilePath),
     installPlanOptions :: !PlanOptions
@@ -488,6 +494,7 @@ buildOptionsParser defaultLevel =
       ( OA.long "print-timings"
           <> OA.help "Print compiler stage timings"
       )
+    <*> timingReportOption
     <*> OA.optional
       ( OA.strOption
           ( OA.long "output"
@@ -879,6 +886,17 @@ installOptionsParser =
       ( OA.long "print-timings"
           <> OA.help "Print compiler stage timings"
       )
+    <*> timingReportOption
     <*> nativeTargetOption
     <*> workspaceOption
     <*> planOptionsParser
+
+timingReportOption :: OA.Parser (Maybe FilePath)
+timingReportOption =
+  OA.optional
+    ( OA.strOption
+        ( OA.long "timing-report"
+            <> OA.metavar "FILE"
+            <> OA.help "Write the time and the source throughput of each compiler stage for each module group to FILE. The groups with the lowest throughput come first"
+        )
+    )

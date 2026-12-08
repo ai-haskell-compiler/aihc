@@ -215,6 +215,7 @@ runFrontend options = do
             compileHeaderDirectory = headerDirectory,
             compileVerbose = when (frontendVerbose options) . hPutStrLn stderr,
             compilePrintTimings = const (pure ()),
+            compileTimingReport = Nothing,
             compileUseColor = False,
             compileWarningOptions = defaultWarningOptions,
             compileProgress = quietProgress stderr,
