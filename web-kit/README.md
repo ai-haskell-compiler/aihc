@@ -4,7 +4,7 @@ The web kit is aihc for the browser.
 A web page uses it to type-check, compile, and run Haskell programs without a server.
 
 Each release of aihc ships the kit as `aihc-<version>-web.tar.gz`.
-The release workflow also publishes the unpacked kit at
+The publish-web-kit workflow publishes the unpacked kit at
 `https://assets.aihc.app/play/releases/<version>/`.
 A published version never changes.
 
@@ -256,5 +256,5 @@ The Chromium comes from the pinned nixpkgs.
 
 The release workflow runs both commands with the stage 2 release compiler.
 A release does not continue when the smoke test fails.
-`scripts/publish-web-kit.sh` publishes the kit of a tagged release.
+`scripts/publish-web-kit.sh` publishes the kit of a published release.
 It does not replace or delete a published file.
