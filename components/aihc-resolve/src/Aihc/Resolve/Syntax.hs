@@ -573,7 +573,10 @@ data ModuleHead = ModuleHead
   { moduleHeadSourceSpan :: SourceSpan,
     moduleHeadName :: Text,
     moduleHeadWarningPragma :: Maybe Pragma,
-    moduleHeadExports :: Maybe [ExportSpec]
+    moduleHeadExports :: Maybe [ExportSpec],
+    -- | The errors of the module as a whole. An example is a name that
+    -- the boot file of the module exports, but the module does not.
+    moduleHeadErrors :: [ResolveError]
   }
   deriving (Eq, Show, Generic)
 

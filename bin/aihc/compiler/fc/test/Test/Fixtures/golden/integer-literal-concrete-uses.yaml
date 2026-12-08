@@ -19,6 +19,8 @@ modules:
   asInt = 1 :: Int
   asInteger :: Integer
   asInteger = 1 :: Integer
+  wrapped :: Int
+  wrapped = 9223372036854775808 :: Int
   caseInt :: ()
   caseInt = case (1 :: Int) of
     1 -> ()
@@ -71,36 +73,42 @@ expected: |-
     7.tTYPE :: ∀(rep : tRuntimeRep). sType;
     7.sType :: sType;
     constructors [6.c()] 6.tUnit :: sType;
+    3.tWord# :: tTYPE cWordRep;
     5.v$fNumInt :: t$Dict$Num tInt;
-    5.v$fNumInteger :: t$Dict$Num tInteger;
     6.c() :: tUnit;
     2.v== :: tInt → tInt → tBool;
     7.cBoxedRep :: tLevity → tRuntimeRep;
     7.cFalse :: tBool;
+    7.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
     4.cIS :: FUN @cIntRep @sLiftedRep tInt# tInteger;
     7.cIntRep :: tRuntimeRep;
     7.cLifted :: tLevity;
     7.cTrue :: tBool;
-    5.vfromInteger :: ∀(a : sType). t$Dict$Num a → tInteger → a
+    7.cWordRep :: tRuntimeRep;
+    5.vfromInteger :: ∀(a : sType). t$Dict$Num a → tInteger → a;
+    4.vintegerFromTwoWords# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cWordRep @sLiftedRep tWord# (FUN @cWordRep @sLiftedRep tWord# tInteger))
 
   import synonyms
     7.sLiftedRep = cBoxedRep cLifted;
     7.sType = tTYPE sLiftedRep
 
   pub val 1.vasInt :: tInt
-    = vfromInteger @tInt v$fNumInt (cIS lit (1#cIntRep) :: tInt#)
+    = cI# lit (1#cIntRep) :: tInt#
 
   pub val 1.vasInteger :: tInteger
-    = vfromInteger @tInteger v$fNumInteger (cIS lit (1#cIntRep) :: tInt#)
+    = cIS lit (1#cIntRep) :: tInt#
+
+  pub val 1.vwrapped :: tInt
+    = vfromInteger @tInt v$fNumInt (vintegerFromTwoWords# lit (1#cIntRep) :: tInt# lit (0#cWordRep) :: tWord# lit (9223372036854775808#cWordRep) :: tWord#)
 
   pub val 1.vcaseInt :: tUnit
     = let _case : tInt =
-      vfromInteger @tInt v$fNumInt (cIS lit (1#cIntRep) :: tInt#);
-    case v== _case (vfromInteger @tInt v$fNumInt (cIS lit (1#cIntRep) :: tInt#)) of {
+      cI# lit (1#cIntRep) :: tInt#;
+    case v== _case (cI# lit (1#cIntRep) :: tInt#) of {
       cTrue →
         c();
       cFalse →
         absurd _case return (tUnit)
     }
 status: pass
-reason: desugars concrete Int and Integer literals with primitive instances
+reason: A literal at Int or Integer is its value, with no fromInteger call. An Int literal out of the 64-bit range keeps the call, because the instance wraps it.

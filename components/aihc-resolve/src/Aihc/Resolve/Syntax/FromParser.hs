@@ -105,7 +105,8 @@ fromParserModuleHead head' =
     { moduleHeadSourceSpan = P.moduleHeadSourceSpan head',
       moduleHeadName = P.moduleHeadName head',
       moduleHeadWarningPragma = P.moduleHeadWarningPragma head',
-      moduleHeadExports = map fromParserExportSpec <$> P.moduleHeadExports head'
+      moduleHeadExports = map fromParserExportSpec <$> P.moduleHeadExports head',
+      moduleHeadErrors = []
     }
 
 fromParserIEBundledMember :: P.IEBundledMember -> IEBundledMember

@@ -2886,8 +2886,15 @@ desugarOverloadedLiteralPatternTest scrutinee pattern' = do
     _ -> do
       positive <-
         case value of
-          OverloadedInteger integer ->
-            ExApp <$> desugarPatternMethod "fromInteger" pattern' <*> desugarIntegerLiteral integer
+          OverloadedInteger integer -> do
+            (method, annotation, resolution) <- requiredPatternOccurrence "fromInteger" pattern'
+            known <-
+              case nameCastProof method of
+                Nothing -> knownIntegerLiteral annotation resolution integer
+                Just _ -> pure Nothing
+            case known of
+              Just literal -> pure literal
+              Nothing -> ExApp <$> desugarPatternMethod "fromInteger" pattern' <*> desugarIntegerLiteral integer
           OverloadedRational rational ->
             ExApp <$> desugarPatternMethod "fromRational" pattern' <*> desugarRationalLiteral rational
           OverloadedString string ->
@@ -4036,37 +4043,67 @@ instantiateAnnotated annotation inner = do
 -- keep the call.
 negateFoldsIntoLiteral :: PackageId -> TcAnnotation -> Resolved -> Resolved -> Bool
 negateFoldsIntoLiteral primPackage annotation negateResolution literalResolution =
-  isPrimNumMethod primPackage "negate" negateResolution && isJust (knownLiteralType primPackage annotation literalResolution)
+  primNumMethod primPackage "negate" negateResolution
+    && primNumMethod primPackage "fromInteger" literalResolution
+    && case knownLiteralType primPackage annotation of
+      Just KnownInteger -> True
+      Just KnownInt -> True
+      _ -> False
 
--- | A type whose 'fromInteger' the desugarer knows.
-data KnownLiteralType = LiteralInt | LiteralInteger
-
--- | The type of an overloaded integer literal, when the conversion is the
--- 'fromInteger' class method and the type checker gave the literal the
--- type Int or Integer. The instances of these types are in the primitive
--- package, so the desugarer knows the result of the method.
-knownLiteralType :: PackageId -> TcAnnotation -> Resolved -> Maybe KnownLiteralType
-knownLiteralType primPackage annotation resolution
-  | not (isPrimNumMethod primPackage "fromInteger" resolution) = Nothing
-  | otherwise =
-      case tcAnnTypeArgs annotation of
-        [TcTyCon tyCon []]
-          | isPrim "GHC.Prim.Integer" tyCon && tyConName tyCon == "Integer" -> Just LiteralInteger
-          | isPrim "GHC.Types" tyCon && tyConName tyCon == "Int" -> Just LiteralInt
-        _ -> Nothing
-  where
-    isPrim module' tyCon = tyConPackageId tyCon == primPackage && tyConModuleName tyCon == module'
-
--- | Whether the resolution is the named method of the class 'Num' of the
--- primitive package.
-isPrimNumMethod :: PackageId -> Text -> Resolved -> Bool
-isPrimNumMethod primPackage method resolution =
+-- | Whether a resolution is the method of the Num class of the primitive
+-- package.
+primNumMethod :: PackageId -> Text -> Resolved -> Bool
+primNumMethod primPackage method resolution =
   case resolutionTarget resolution of
     EntityGlobal global ->
       globalNamePackage global == primPackage
         && globalNameModule global == "GHC.Prim.Num"
         && globalNameText global == method
     _ -> False
+
+-- | A type that has an integer literal with a known value representation.
+data KnownLiteralType = KnownInteger | KnownInt | KnownWord
+
+-- | The known type of a Num method occurrence. The type checker gives the
+-- class type as the one type argument of the method.
+knownLiteralType :: PackageId -> TcAnnotation -> Maybe KnownLiteralType
+knownLiteralType primPackage annotation =
+  case tcAnnTypeArgs annotation of
+    [TcTyCon tyCon []]
+      | null (tcAnnTypeBinders annotation),
+        null (tcAnnEvidenceBinders annotation),
+        tyConPackageId tyCon == primPackage ->
+          case (tyConModuleName tyCon, tyConName tyCon) of
+            ("GHC.Prim.Integer", "Integer") -> Just KnownInteger
+            ("GHC.Types", "Int") -> Just KnownInt
+            ("GHC.Types", "Word") -> Just KnownWord
+            _ -> Nothing
+    _ -> Nothing
+
+-- | The value of @fromInteger n@ at Integer, Int, or Word, without the
+-- call. The instances of these types give @fromInteger n == n@ for each
+-- value in the range of the type. A value out of the range keeps the call,
+-- because the instance wraps it. Each other type keeps the call.
+knownIntegerLiteral :: TcAnnotation -> Resolved -> Integer -> ValueM (Maybe Expr)
+knownIntegerLiteral annotation resolution value = do
+  primPackage <- gets (cePrimPackage . vsConvertEnv)
+  kinds <- valueKinds
+  let boxed constructorName hashName representation = do
+        constructor <- primitiveName "GHC.Types" constructorName SortDataConstructor
+        hashType <- TyCon <$> primitiveName "GHC.Prim" hashName SortTypeConstructor
+        representation' <- convertRuntimeRep representation
+        pure (Just (ExApp (ExVar constructor) (ExLit (LitInt representation' value) hashType)))
+  if not (primNumMethod primPackage "fromInteger" resolution)
+    then pure Nothing
+    else case knownLiteralType primPackage annotation of
+      Just KnownInteger -> Just <$> desugarIntegerLiteral value
+      Just KnownInt
+        | value >= -(2 ^ (63 :: Int)) && value < 2 ^ (63 :: Int) ->
+            boxed "I#" "Int#" (intRep kinds)
+      Just KnownWord
+        | value >= 0 && value < 2 ^ (64 :: Int) ->
+            boxed "W#" "Word#" (wordRep kinds)
+      _ -> pure Nothing
 
 -- | The checked overloaded integer literal that a negation applies to.
 negatableIntegerLiteral :: Syn.Expr -> Maybe (TcAnnotation, Resolved, Integer)
@@ -7101,25 +7138,12 @@ resolvedAnnotationName resolution =
       binderName . fst <$> lookupLocal local (displayIdentifier (resolutionIdentifier resolution))
     EntitySyntax -> failValue ("syntax identifier reached ordinary occurrence " <> T.unpack (displayIdentifier (resolutionIdentifier resolution)))
 
--- | An overloaded integer literal applies fromInteger to an Integer.
---
--- At the types Int and Integer, the literal is the value itself, as
--- GHC does. Thus, a literal is not a call and does not need a thunk. A
--- value out of the range of Int keeps the call, because the call wraps
--- the value.
 desugarOverloadedInteger :: TcAnnotation -> Resolved -> Integer -> ValueM Expr
 desugarOverloadedInteger annotation resolution value = do
-  primPackage <- gets (cePrimPackage . vsConvertEnv)
-  case knownLiteralType primPackage annotation resolution of
-    Just LiteralInteger -> desugarIntegerLiteral value
-    Just LiteralInt
-      | value >= minInt && value <= maxInt -> do
-          kinds <- valueKinds
-          representation <- convertRuntimeRep (intRep kinds)
-          constructor <- primitiveName "GHC.Types" "I#" SortDataConstructor
-          intHashType <- TyCon <$> primitiveName "GHC.Prim" "Int#" SortTypeConstructor
-          pure (ExApp (ExVar constructor) (ExLit (LitInt representation value) intHashType))
-    _ -> do
+  known <- knownIntegerLiteral annotation resolution value
+  case known of
+    Just literal -> pure literal
+    Nothing -> do
       fromIntegerExpression <- desugarResolvedOccurrence annotation resolution
       integer <- desugarIntegerLiteral value
       pure (ExApp fromIntegerExpression integer)
@@ -7196,11 +7220,8 @@ desugarIntegerLiteral value = do
        in low : magnitudeLimbs high
     limbLittleEndianBytes limb =
       [fromIntegral ((limb `div` (256 ^ index)) `mod` 256) | index <- [0 .. 7 :: Int]]
-
--- | The range of a value of Int#.
-minInt, maxInt :: Integer
-minInt = -9223372036854775808
-maxInt = 9223372036854775807
+    maxInt = 9223372036854775807
+    minInt = -9223372036854775808
 
 -- | Give dictionary evidence a local binder before the cast.
 withCoercion :: Ev.Coercion -> (Coercion -> ValueM Expr) -> ValueM Expr

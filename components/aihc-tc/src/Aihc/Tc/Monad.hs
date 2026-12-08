@@ -169,6 +169,7 @@ module Aihc.Tc.Monad
     getRecursiveDictionaries,
     addInstance,
     getInstances,
+    getBootInstances,
     getInstanceEnv,
     getClassInstances,
     getClassInstancesForArguments,
@@ -667,6 +668,10 @@ data TcState = TcState
     -- | The imported type constructors that the module group replaced in
     -- its own table. They are not facts of the module group.
     tcsReplacedImports :: !(Set.Set GlobalName),
+    -- | The instances of the boot files of the module group. A real
+    -- instance with the same class and head takes the dictionary name of
+    -- the boot instance, because the importers of the boot file use it.
+    tcsBootInstances :: ![InstanceInfo],
     -- | Checked constructor layouts for data and newtype declarations.
     tcsDataTypes :: !(Map GlobalName DataTypeInfo),
     -- | Type classes in scope, including their superclass layouts and defaults.
@@ -771,6 +776,7 @@ initTcState =
       tcsMetaTerms = Set.empty,
       tcsGlobalTyCons = Map.empty,
       tcsReplacedImports = Set.empty,
+      tcsBootInstances = [],
       tcsDataTypes = Map.empty,
       tcsPatSyns = Map.empty,
       tcsDeclaredRecordPatSyns = Map.empty,
@@ -1518,6 +1524,10 @@ addInstance instanceInfo = do
 -- | Every instance in scope, most recent first.
 getInstances :: TcM [InstanceInfo]
 getInstances = lift $ gets (instanceEnvList . tcsInstances)
+
+-- | The instances of the boot files of the module group.
+getBootInstances :: TcM [InstanceInfo]
+getBootInstances = lift $ gets tcsBootInstances
 
 -- | The instances in scope, grouped by class.
 getInstanceEnv :: TcM InstanceEnv

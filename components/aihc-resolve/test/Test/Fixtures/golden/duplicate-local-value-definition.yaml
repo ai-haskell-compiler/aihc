@@ -1,0 +1,30 @@
+---
+extensions: []
+modules:
+- |
+  module Main (main) where
+  data Unit = Unit
+  main = let y = Unit
+             z = Unit
+             y = Unit
+          in y
+annotated:
+- |
+  module Main (main) where
+  data Unit = Unit
+       │      └─ v Main
+       └─ t Main
+  main = let y = Unit
+  └─ v Main  │   └─ v Main
+             └─ v 2
+             z = Unit
+             │   └─ v Main
+             └─ v 1
+             y = Unit
+             ││   └─ v Main
+             └─ v Error duplicate definition of a value
+             └─ v 2
+          in y
+             └─ v 2
+status: pass
+reason: Two non-adjacent definitions of one value in a let group are a duplicate definition, as in GHC.

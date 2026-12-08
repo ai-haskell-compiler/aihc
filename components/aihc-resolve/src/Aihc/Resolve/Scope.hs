@@ -35,6 +35,9 @@ module Aihc.Resolve.Scope
     moduleKey,
     matchingModuleScopes,
     matchingModuleEntries,
+    matchingBootEntries,
+    lookupBootScope,
+    lookupExportScope,
     ImportMatch (..),
     importMatches,
     lookupImport,
@@ -1387,25 +1390,50 @@ lookupImport currentPackage exports importDecl =
     _ -> emptyScope
 
 -- | One module that an import declaration can name.
-data ImportMatch = ImportMatch
-  { -- | The full scope of the module.
-    importMatchModuleScope :: Scope,
-    -- | The scope that the import sees: the full scope for a normal import,
+newtype ImportMatch = ImportMatch
+  { -- | The scope that the import sees: the full scope for a normal import,
     -- and the boot scope for an import with a SOURCE pragma. It is
     -- 'Nothing' for a SOURCE import of a module without a boot scope.
     importMatchScope :: Maybe Scope
   }
 
 -- | The modules that one import declaration can name.
+--
+-- A SOURCE import names the boot scope of the module. The real module
+-- is not necessary: the unit of the importer can come before the unit of
+-- the real module. If no boot scope has the name, the match is the real
+-- module without a boot scope, and the resolver reports the error.
 importMatches :: Package -> ModuleExports -> ImportDecl -> [ImportMatch]
-importMatches currentPackage exports@(ModuleExports _ _ boots) importDecl =
-  [ ImportMatch scope (if isSourceImport importDecl then Map.lookup key boots else Just scope)
-  | (key, scope) <- matchingModuleEntries currentPackage (importDeclPackage importDecl) (importDeclModule importDecl) exports
+importMatches currentPackage exports importDecl
+  | isSourceImport importDecl,
+    bootEntries@(_ : _) <- matchingBootEntries currentPackage (importDeclPackage importDecl) (importDeclModule importDecl) exports =
+      [ImportMatch (Just scope) | (_, scope) <- bootEntries]
+  | otherwise =
+      [ ImportMatch (if isSourceImport importDecl then Nothing else Just scope)
+      | (_, scope) <- matchingModuleEntries currentPackage (importDeclPackage importDecl) (importDeclModule importDecl) exports
+      ]
+
+-- | The boot scopes that an import of a module name can name. A boot file
+-- is always in the package of the importer, as in GHC.
+matchingBootEntries :: Package -> Maybe Text -> Text -> ModuleExports -> [(ModuleKey, Scope)]
+matchingBootEntries currentPackage requestedPackage moduleName' (ModuleExports _ _ boots) =
+  [ entry
+  | entry@(ModuleKey package name, _) <- Map.toList boots,
+    name == moduleName',
+    package == currentPackage,
+    case requestedPackage of
+      Nothing -> True
+      Just "this" -> True
+      Just requested -> packageName package == requested
   ]
 
 -- | Whether an import has a SOURCE pragma.
 isSourceImport :: ImportDecl -> Bool
 isSourceImport = isJust . importDeclSourcePragma
+
+-- | The boot scope of a module, if the map has one.
+lookupBootScope :: ModuleKey -> ModuleExports -> Maybe Scope
+lookupBootScope key (ModuleExports _ _ boots) = Map.lookup key boots
 
 -- | The boot scopes in a map of exports, without the module scopes.
 bootScopesOnly :: Map.Map ModuleKey Scope -> ModuleExports
