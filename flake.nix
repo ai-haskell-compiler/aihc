@@ -12,10 +12,6 @@
     root = ./.;
     core = import ./scripts/nix/core.nix {inherit nixpkgs;};
     sources = import ./scripts/nix/sources.nix {inherit root;};
-    haskell = import ./scripts/nix/haskell-packages.nix {
-      inherit (core) projectHsPackages;
-      inherit sources;
-    };
     docs = import ./scripts/nix/docs.nix {};
     mkWasiSysroot = import ./scripts/nix/wasi-sysroot.nix;
     mkEditorGrammars = import ./scripts/nix/editor-grammars.nix;
@@ -24,13 +20,12 @@
       inherit mkEditorGrammars mkLirExtension;
     };
     mkApps = import ./scripts/nix/apps.nix {
-      inherit (haskell) mkHsPkgs;
+      inherit (core) projectHsPackages;
       inherit mkWasiSysroot mkAihcCompiler;
     };
     mkChecks = import ./scripts/nix/checks.nix {
       inherit (core) projectHsPackages;
-      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease;
-      inherit (haskell) mkHsPkgsForChecks;
+      inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease mkAihcCompiler;
       inherit (docs) mkManual;
     };
     # aihc-release.nix is the one place that gives the version of the

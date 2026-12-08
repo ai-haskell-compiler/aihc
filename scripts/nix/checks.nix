@@ -1,14 +1,16 @@
 {
   projectHsPackages,
   sources,
-  mkHsPkgsForChecks,
   mkWasiSysroot,
   mkEditorGrammars,
   mkLirExtension,
   mkManual,
   mkAihcRelease,
+  mkAihcCompiler,
 }: pkgs: let
-  hsPkgs = mkHsPkgsForChecks pkgs;
+  # The aihc of this repository, built by the released aihc. It is null on a
+  # system without a release. Then the packages that run aihc do not exist.
+  aihcCompiler = mkAihcCompiler pkgs;
   wasmLd = pkgs.writeShellScriptBin "wasm-ld" ''
     exec ${pkgs.lld}/bin/wasm-ld "$@"
   '';
@@ -70,101 +72,6 @@
       "${pkgs.apple-sdk}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
     ];
 
-  # The test suites of a package run from the binaries its derivation already
-  # built. mkHsPkgsForChecks builds every test suite into the intermediates
-  # output without running it (the sentinel --pattern), so a check only has to
-  # execute them. The check used to be a second Cabal build on top of those
-  # intermediates, which compiled Setup.hs, configured, recompiled Paths_*
-  # for its own prefix, re-archived the library and relinked every binary
-  # before a single test ran: about a minute for aihc, spent while the whole
-  # example matrix competed for the machine.
-  ghcVersion = hsPkgs.ghc.version;
-
-  # The test-suite stanzas of a Cabal file, by name.
-  testSuiteNames = cabalFile:
-    map builtins.head (
-      builtins.filter builtins.isList (
-        builtins.split "\ntest-suite[ \t]+([A-Za-z0-9_-]+)" (builtins.readFile cabalFile)
-      )
-    );
-
-  mkTestRunner = {
-    drv,
-    src,
-    # The package directory inside src, for packages built with --subpath.
-    directory ? "",
-    name ? "${drv.pname}-tests",
-    testSuites ? null,
-    testFlags ? ["--num-threads" "2" "+RTS" "-N2" "-A16m" "-RTS"],
-    setup ? "",
-  }: let
-    packageDirectory =
-      if directory == ""
-      then ""
-      else directory + "/";
-    availableSuites = testSuiteNames "${src}/${packageDirectory}${drv.pname}.cabal";
-    suites =
-      if testSuites == null
-      then availableSuites
-      else testSuites;
-    buildDirectory = "${drv.intermediates}/share/haskell/${ghcVersion}/${drv.pname}-${drv.version}/dist/build";
-  in
-    assert suites != [];
-    assert builtins.all (suite: builtins.elem suite availableSuites) suites;
-    # runCommandCC: the C toolchain of stdenv was on the path of the Cabal
-    # check phase this replaces, and the native-backend suites link their
-    # programs through it (clang runs dsymutil for a -g link on Darwin).
-      pkgs.runCommandCC name {
-        # The binaries bake in the path of the data output of the package.
-        packageOutputs = map (output: drv.${output}) drv.outputs;
-      } ''
-        export LANG=C.UTF-8
-        export LC_ALL=C.UTF-8
-        # The suites read fixtures relative to the package directory, and
-        # some write a build directory beside them, so they run in a writable
-        # copy laid out like the source tree the package was built from.
-        cp -R --no-preserve=mode ${src} "$TMPDIR/source"
-        cd "$TMPDIR/source/${directory}"
-        ${setup}
-        ${pkgs.lib.concatMapStrings (suite: ''
-            echo "Test suite ${suite}"
-            time ${buildDirectory}/${suite}/${suite} ${pkgs.lib.escapeShellArgs (["--hide-successes" "--hide-progress" "--ansi-tricks" "false"] ++ testFlags)}
-          '')
-          suites}
-        touch "$out"
-      '';
-
-  aihcTestSetup = ''
-    ${compilerIdentitySetup}
-    # The LLVM bintools must shadow the GNU binutils that the clang wrapper
-    # links into its own bin directory: the foreign-target suites
-    # archive their objects with llvm-ar.
-    # The engine test links an image and a shared module with wasm-ld and
-    # runs them with Node.js. The test does nothing when a tool is missing,
-    # and this variable makes missing tools a failure here.
-    export AIHC_REQUIRE_ENGINE_TESTS=1
-    export PATH=${pkgs.llvmPackages.bintools}/bin:${pkgs.llvmPackages.clang}/bin:${wasmLd}/bin:${pkgs.nodejs_24}/bin:$PATH
-    # The install tests preprocess a .hsc fixture with the real
-    # tool; the standalone one, not GHC's wrapper, which adds
-    # GHC's own C flags and include directory.
-    export AIHC_HSC2HS=${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs
-    # The wasm32-wasip3 entries of the seed store are keyed by
-    # the sysroot they were built against, so reading them
-    # takes the same sysroot the seed store derivation used.
-    export AIHC_WASM_CLANG=${pkgs.llvmPackages.clang-unwrapped}/bin/clang
-    export AIHC_WASM_SYSROOT=${wasmSysroot}
-    # The store key of a core library includes the digest of its sources,
-    # so the tests read the same files that the seed store was built from.
-    coreLibsRoot="$TMPDIR/aihc-core-libs-root"
-    mkdir -p "$coreLibsRoot"
-    ln -sfn ${coreLibrariesSource}/core-libs "$coreLibsRoot/core-libs"
-    export AIHC_CORE_LIBS_ROOT="$coreLibsRoot"
-    export AIHC_BASE_SRC="$coreLibsRoot/core-libs/aihc-base"
-    export AIHC_PRIM_SRC="$coreLibsRoot/core-libs/aihc-prim"
-    export AIHC_EVAL_FIXTURES=${sources.evalFixturesSrc pkgs}
-    export AIHC_TEST_ROOT=${sources.aihcSrc pkgs}
-  '';
-
   mkSourceCheck = name: src: nativeBuildInputs: text:
     pkgs.runCommand name {
       inherit src nativeBuildInputs;
@@ -186,12 +93,6 @@
   };
   nativeBackend = nativeBackendBySystem.${pkgs.stdenv.hostPlatform.system} or null;
   backends = ["llvm"] ++ pkgs.lib.optional (nativeBackend != null) nativeBackend;
-  # Test.Aihc.SeedStore installs aihc-prim for llvm, for the native backend
-  # of the host, and for wasm32-wasip3 when the toolchain supports it, which
-  # it does inside the sandbox. No foreign native target: aihc-prim depends on
-  # the runtime, whose C sources need the C compiler of the target, and only
-  # the wasm sysroot supplies one for a platform other than the host.
-  specSeedPrimTargets = pkgs.lib.unique ["llvm" "wasm32-wasip3" hostBackendTarget];
   # The target aihc-base is built for. aihc-prim cross compiles freely -- it is
   # Haskell all the way down -- but aihc-base is only ever built for the
   # backend of the host, so nothing has to supply a C toolchain for a foreign
@@ -443,139 +344,14 @@
   # library into its own executable, could not use a store that the aihc
   # executable built. Every compiler of one aihc derivation gets one identity.
   compilerIdentitySetup = ''
-    export AIHC_COMPILER_IDENTITY=${hsPkgs.aihc}
+    export AIHC_COMPILER_IDENTITY=${aihcCompiler.aihc}
   '';
 
   aihcExe = pkgs.writeShellScript "aihc-with-memory-limit" ''
     ${compilerIdentitySetup}
-    exec ${pkgs.lib.getExe' hsPkgs.aihc "aihc"} +RTS -M4G -RTS "$@"
+    exec ${pkgs.lib.getExe' aihcCompiler.aihc "aihc"} +RTS -M4G -RTS "$@"
   '';
 
-  resolveTests = mkTestRunner {
-    drv = hsPkgs.aihc-resolve-tests;
-    src = sources.resolveSrc pkgs;
-  };
-  tcTests = mkTestRunner {
-    drv = hsPkgs.aihc-tc-tooling-common-tests;
-    src = sources.tcToolingCommonSrc pkgs;
-    directory = "tooling/aihc-tc-tooling-common";
-  };
-  testingTests = mkTestRunner {
-    drv = hsPkgs.aihc-testing-tests;
-    src = sources.testingSrc pkgs;
-    directory = "tooling/aihc-testing";
-  };
-  # Each test belongs to exactly one group.
-  # The complementary patterns also include future test groups.
-  # Only CLI tests need the installed core library stores.
-  # Both evaluator modes reuse one core library environment.
-  # Backend tests do not retain that environment during garbage collection.
-  # The CLI tests are in three groups, because one group was the longest
-  # check. The three groups do an equal quantity of work.
-  aihcTestGroups = [
-    {
-      name = "cli-build";
-      pattern = ''$2 == "spec" && $4 == "build"'';
-      seedStore = true;
-      threads = 4;
-      nursery = "64m";
-    }
-    {
-      name = "cli-engine";
-      pattern = ''$2 == "spec" && $4 == "install" && $5 == "engine"'';
-      seedStore = true;
-      threads = 4;
-      nursery = "64m";
-    }
-    {
-      name = "cli-install";
-      pattern = ''$2 == "spec" && $4 != "build" && !($4 == "install" && $5 == "engine")'';
-      seedStore = true;
-      threads = 4;
-      nursery = "64m";
-    }
-    {
-      name = "compiler";
-      pattern = ''$2 != "spec" && $2 != "grin-spec"'';
-      threads = 4;
-      nursery = "64m";
-    }
-    {
-      name = "grin";
-      pattern = ''$2 == "grin-spec" && $4 != "shared evaluation fixtures via GRIN"'';
-    }
-    {
-      name = "grin-eval";
-      pattern = ''$2 == "grin-spec" && $4 == "shared evaluation fixtures via GRIN"'';
-      threads = 4;
-      nursery = "64m";
-    }
-  ];
-  mkAihcTestGroup = group: let
-    threads = toString (group.threads or 2);
-    nursery = group.nursery or "16m";
-  in {
-    inherit (group) name;
-    path = mkTestRunner {
-      drv = hsPkgs.aihc-tests;
-      src = sources.aihcSrc pkgs;
-      directory = "bin/aihc";
-      name = "aihc-tests-${group.name}";
-      testSuites = ["spec"];
-      testFlags = ["--pattern" group.pattern "--num-threads" threads "+RTS" "-N${threads}" "-A${nursery}" "-s" "-RTS"];
-      setup =
-        aihcTestSetup
-        + pkgs.lib.optionalString (group.seedStore or false) ''
-          export AIHC_PREBUILT_STORE=${specSeedStore}
-        '';
-    };
-  };
-  aihcDevTests = mkTestRunner {
-    drv = hsPkgs.aihc-dev-tests;
-    src = sources.aihcDevSrc pkgs;
-    directory = "bin/aihc-dev";
-    name = "aihc-dev-tests";
-    setup = aihcTestSetup;
-  };
-  # The test suites of the sublibraries of aihc.
-  aihcLibraryTests = mkTestRunner {
-    drv = hsPkgs.aihc-tests;
-    src = sources.aihcSrc pkgs;
-    directory = "bin/aihc";
-    name = "aihc-tests-libraries";
-    testSuites = builtins.filter (suite: suite != "spec") (
-      testSuiteNames "${sources.aihcSrc pkgs}/bin/aihc/aihc.cabal"
-    );
-    setup = aihcTestSetup;
-  };
-  aihcTests = pkgs.linkFarm "aihc-tests" (
-    map mkAihcTestGroup aihcTestGroups
-    ++ [
-      {
-        name = "dev";
-        path = aihcDevTests;
-      }
-      {
-        name = "libraries";
-        path = aihcLibraryTests;
-      }
-    ]
-  );
-  haddockTests = mkTestRunner {
-    drv = hsPkgs.aihc-haddock-tests;
-    src = sources.haddockSrc pkgs;
-  };
-  # The suite writes the bundle of the core libraries from a store and
-  # checks the helper over it, so it gets the seed store with the native
-  # aihc-base.
-  playTests = mkTestRunner {
-    drv = hsPkgs.aihc-play-tests;
-    src = sources.playSrc pkgs;
-    directory = "bin/aihc-play";
-    setup = ''
-      export AIHC_PLAY_STORE=${specSeedStore}/core
-    '';
-  };
   unicode = import ./unicode.nix {inherit pkgs;};
   unicodeGenerated =
     pkgs.runCommand "aihc-unicode-generated" {
@@ -698,7 +474,7 @@
   '';
 
   # aihc-prim on its own, one derivation per target. The example toolchains
-  # layer aihc-base on these and the seed store gathers them, so aihc-prim,
+  # layer aihc-base on these, so aihc-prim,
   # and the runtime it depends on, compile once per target rather than once
   # per consumer. The lint that the toolchain used to run over aihc-prim while
   # installing aihc-base runs here instead: a store that already holds
@@ -717,85 +493,6 @@
 
       test -n "$(find "$out" -type f -name 'libaihc-prim.a' -print -quit)"
       test -n "$(find "$out" -type f -name 'libaihc-rts.a' -print -quit)"
-    '';
-
-  primStoreFor = primStoreWith "";
-
-  # The lto tests want both core libraries built at -O2, which implies --lto.
-  # The build is part of the identity of a package, so the entries of the
-  # other stores do not serve it. The llvm target has a store of its own:
-  # its --lto build links through LLVM's link-time optimization, which the
-  # test of that link exercises.
-  ltoStoreFor = target:
-    pkgs.runCommand "aihc-lto-store-${target}" {
-      src = coreLibrariesSource;
-      nativeBuildInputs = coreLibraryInstallInputs;
-    } ''
-      cd "$src"
-      ${coreLibraryInstallSetup}
-      mkdir -p "$out"
-
-      ${aihcExe} install core-libs/aihc-prim --store "$out" --immutable --target ${target} -O2
-      ${aihcExe} install core-libs/aihc-base --store "$out" --immutable --target ${target} -O2
-
-      test -n "$(find "$out" -type f -name 'libaihc-base.a' -print -quit)"
-    '';
-  ltoStore = ltoStoreFor hostBackendTarget;
-
-  # The store the aihc test suite works against. Installing anything into an
-  # empty store compiles aihc-prim first, and the build tests additionally
-  # need aihc-base; the suite used to pay that per test, which was most of what
-  # it allocated. Handing the tests a warm store through AIHC_PREBUILT_STORE
-  # keeps that out of the suite. Outside CI the suite installs the same
-  # libraries itself, once, from a tasty resource. The target list must cover
-  # everything Test.Aihc.SeedStore asks for; a superset is harmless, a missing
-  # target only makes the tests install it again.
-  #
-  # This derivation compiles nothing. It gathers the per-target aihc-prim
-  # stores, the toolchain of the host backend and the -O2 store, all of which
-  # build in parallel and are shared with the example and Hackage checks, so
-  # it takes the seconds the copies take rather than the minutes of every
-  # install run back to back. Store entries are named after a content
-  # fingerprint, so -n skips the files an earlier copy already put in place.
-  specSeedStore = pkgs.runCommand "aihc-spec-seed-store" {} ''
-    mkdir -p "$out/prim" "$out/core" "$out/th" "$out/engine" "$out/lto" "$out/lto-llvm"
-
-    ${pkgs.lib.concatMapStringsSep "\n" (target: ''
-        cp -Rn --no-preserve=mode ${primStoreFor target}/. "$out/prim/"
-      '')
-      specSeedPrimTargets}
-
-    # The install tests want aihc-prim on its own and build wants
-    # aihc-base as well. Keeping them apart matches what the suite builds for
-    # itself outside CI, so a test sees the same store either way.
-    cp -R --no-preserve=mode "$out/prim/." "$out/core/"
-    cp -Rn --no-preserve=mode ${exampleToolchainFor hostBackendTarget}/. "$out/core/"
-
-    # The build tests that use Template Haskell share a store that also
-    # holds aihc-internal and aihc-template-haskell.
-    cp -R --no-preserve=mode ${templateHaskellToolchain}/. "$out/th/"
-
-    # The engine test builds an image for wasm32-wasip3, which contains
-    # aihc-base. The examples of that target use the same store.
-    cp -R --no-preserve=mode "$out/prim/." "$out/engine/"
-    cp -Rn --no-preserve=mode ${exampleToolchainFor "wasm32-wasip3"}/. "$out/engine/"
-
-    cp -R --no-preserve=mode ${ltoStore}/. "$out/lto/"
-    cp -R --no-preserve=mode ${ltoStoreFor "llvm"}/. "$out/lto-llvm/"
-  '';
-
-  # The toolchain of the host backend with aihc-template-haskell. The install
-  # also puts aihc-internal into the store and reuses aihc-base.
-  templateHaskellToolchain =
-    pkgs.runCommand "aihc-template-haskell-toolchain-${hostBackendTarget}" {
-      src = coreLibrariesSource;
-      nativeBuildInputs = coreLibraryInstallInputs;
-    } ''
-      cd "$src"
-      ${coreLibraryInstallSetup}
-      cp -R --no-preserve=mode ${exampleToolchainFor hostBackendTarget} "$out"
-      ${aihcExe} install core-libs/aihc-template-haskell --store "$out" --immutable --target ${hostBackendTarget}
-      test -s "$(find "$out" -path '*/lib/libaihc-template-haskell.a' -print -quit)"
     '';
 
   # The compiler owns preparation of the installed toolchain: ordinary package
@@ -1203,12 +900,8 @@
   # libraries of this commit, so the manual always agrees with the compiler.
   # A compiler change that cannot compile an example breaks this derivation
   # and thus the manual build.
-  # On a system with a release, the released aihc builds aihc-dev, as in the
-  # aihc-tests job of CI. Another system uses the aihc-dev that GHC builds.
-  pipelineExamplesAihcDev =
-    if aihcTestSuites ? aihc-dev
-    then "${aihcTestSuites.aihc-dev}/bin/aihc-dev"
-    else pkgs.lib.getExe' hsPkgs.aihc-dev "aihc-dev";
+  # The released aihc builds aihc-dev, as in the aihc-tests job of CI.
+  pipelineExamplesAihcDev = pkgs.lib.getExe' aihcCompiler.aihc-dev "aihc-dev";
   pipelineExamples = pkgs.runCommand "aihc-manual-pipeline-examples" {} ''
     export LANG=C.UTF-8
     export LC_ALL=C.UTF-8
@@ -1359,23 +1052,12 @@
     planSource = sources.projectPlanSrc pkgs;
     testSource = directories: sources.projectTestSrc directories pkgs;
   };
-  # On a system with a release, the released aihc runs these test suites,
-  # and GHC does not build them. Another system keeps the GHC builds.
-  ghcTestSuites =
-    if aihcTestSuites ? aihc-test-suites
-    then {}
-    else {
-      resolve-tests = resolveTests;
-      tc-tests = tcTests;
-      testing-tests = testingTests;
-      haddock-tests = haddockTests;
-    };
 in {
-  # No check depends on the aihc that GHC builds in Nix. The aihc-tests job
-  # of the CI workflow builds aihc incrementally with the
-  # released aihc, and it does the work of aihc-tests, core-libraries-install,
-  # play-tests, and manual. See scripts/ci-aihc-tests.sh. These derivations
-  # stay packages.
+  # GHC does not build aihc in Nix. The aihc-tests job of the CI workflow
+  # builds aihc incrementally with the released aihc, and it does the work
+  # of core-libraries-install and manual. See scripts/ci-aihc-tests.sh.
+  # These derivations stay packages. They do not exist on a system without
+  # a release of aihc.
   checks =
     {
       vscode-lir = mkLirExtension pkgs;
@@ -1388,16 +1070,13 @@ in {
       wit-bindings = witBindings;
       cabal-format = cabalFormat;
     }
-    // ghcTestSuites
     // pkgs.lib.optionalAttrs (aihcTestSuites ? aihc-test-suites) {
       inherit (aihcTestSuites) aihc-test-suites aihc-haddock;
     };
   packages =
-    {
+    pkgs.lib.optionalAttrs (aihcCompiler != null) {
       inherit manual pipelineExamples;
-      aihc-tests = aihcTests;
       core-libraries-install = coreLibrariesInstall;
-      play-tests = playTests;
       hackage-checks = hackageChecks;
       examples-tests = examplesTests;
       wasip3-example-test = wasip3ExampleTest;

@@ -77,46 +77,12 @@
 in rec {
   # Source filtering: only include relevant files for each component.
   # This prevents rebuilds when unrelated files change.
-  evalFixturesSrc = mkComponentSrc "/test/Test/Fixtures/eval" [
-    ".yaml"
-    ".yml"
-  ];
-
-  resolveSrc = mkComponentSrc "/components/aihc-resolve" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-    ".yaml"
-    ".yml"
-  ];
-
-  tcSrc = mkComponentSrc "/components/aihc-tc" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-  ];
-
   baseSrc = mkComponentSrc "/core-libs/aihc-base" [
     ".hs"
     ".hs-boot"
     ".cabal"
     ".h"
   ];
-
-  testingSrc = pkgs:
-    pkgs.lib.cleanSourceWith {
-      src = root;
-      filter = path: type: let
-        baseName = baseNameOf path;
-        relPath = pkgs.lib.removePrefix ((toString root) + "/") (toString path);
-        prefixes = ["tooling/aihc-testing/"];
-        inTesting = builtins.any (prefix: pkgs.lib.hasPrefix prefix relPath) prefixes;
-        matchesSourceSuffix = matchesSuffix pkgs [".hs" ".hs-boot" ".cabal" ".c"] path;
-      in
-        if type == "directory"
-        then keepsDirectory pkgs prefixes relPath
-        else inTesting && (matchesSourceSuffix || baseName == "LICENSE" || baseName == "CHANGELOG.md");
-    };
 
   primSrc = mkComponentSrc "/core-libs/aihc-prim" [
     ".hs"
@@ -131,36 +97,8 @@ in rec {
     ".lir"
   ];
 
-  heapSrc = mkComponentSrc "/core-libs/aihc-heap" [
-    ".hs"
-    ".cabal"
-    "UNLICENSE"
-  ];
-
-  internalSrc = mkComponentSrc "/core-libs/aihc-internal" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-  ];
-
   systemCxxStdLibSrc = mkComponentSrc "/core-libs/system-cxx-std-lib" [
     ".cabal"
-  ];
-
-  templateHaskellSrc = mkComponentSrc "/core-libs/aihc-template-haskell" [
-    ".c"
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-    "LICENSE.filepath"
-  ];
-
-  tcToolingCommonSrc = mkRootSubsetSrc (["tooling/aihc-tc-tooling-common/"] ++ tcSharedSources) [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-    ".yaml"
-    ".yml"
   ];
 
   aihcSrc =
@@ -207,42 +145,12 @@ in rec {
       "cabal.project"
     ];
 
-  # aihc-dev compiles test sources of the aihc package, and
-  # `aihc-dev explore` embeds the TextMate grammars.
-  aihcDevSrc =
-    mkRootSubsetSrc [
-      "bin/aihc-dev/"
-      "bin/aihc/compiler/grin/fuzz/"
-      "bin/aihc/compiler/grin/test/"
-      "bin/aihc/compiler/native/test/"
-      "bin/aihc/test-support/"
-      "editors/grammars/syntaxes/"
-    ] [
-      ".hs"
-      ".tmLanguage.json"
-      ".cabal"
-    ];
-
   examplesSrc = mkRootSubsetSrc ["examples/"] exampleSourceSuffixes;
 
   coreLibrariesSrc = mkRootSubsetSrc ["core-libs/"] coreLibrarySourceSuffixes;
 
   exampleSrc = exampleName:
     mkRootSubsetSrc ["examples/${exampleName}/"] exampleSourceSuffixes;
-
-  haddockSrc = mkComponentSrc "/bin/aihc-haddock" [
-    ".hs"
-    ".hs-boot"
-    ".cabal"
-    ".json"
-    ".txt"
-    ".sh"
-  ];
-
-  # The helper uses the shared compiler library.
-  playSrc = mkRootSubsetSrc [
-    "bin/aihc-play/"
-  ] [".hs" ".cabal"];
 
   # The files that a plan of the project packages reads: the project file,
   # the cabal files, and the lock files. The Hackage sources of the aihc test
