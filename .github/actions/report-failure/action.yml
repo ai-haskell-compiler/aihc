@@ -60,11 +60,20 @@ runs:
             echo "### $name ($conclusion)"
             echo
             echo '```text'
-            # Remove the time stamps and keep the end of the log, where the
+            # Get the log with curl. A recent gh refuses a response that
+            # contains terminal escape sequences, and the logs contain the
+            # color codes of the tools. Then remove the escape sequences
+            # and the time stamps. The steps after a failure, such as the
+            # uploads and the cleanup, add many lines, so the log stops at
+            # its last error line. Keep the end of that part, where the
             # error is.
-            { gh api "repos/$GH_REPO/actions/jobs/$id/logs" || echo "The log is not available."; } |
-              sed -E 's/^[0-9T:.-]+Z //' |
-              grep -v -e '^##\[group\]' -e '^##\[endgroup\]' | tail -n 60 || true
+            { curl --fail --silent --show-error --location \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GH_REPO/actions/jobs/$id/logs" || echo "The log is not available."; } |
+              sed -E -e $'s/\e\\[[0-9;?]*[ -/]*[@-~]//g' -e $'s/[\e\r]//g' -e 's/^[0-9T:.-]+Z //' |
+              grep -v -e '^##\[group\]' -e '^##\[endgroup\]' |
+              awk '{ line[NR] = $0 } /^##\[error\]/ { last = NR } END { if (!last) last = NR; for (i = 1; i <= last; i++) print line[i] }' |
+              tail -n 60 || true
             echo '```'
           } >>"$REPORT"
         done <"$RUNNER_TEMP/failed-jobs.tsv"
