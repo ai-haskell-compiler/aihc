@@ -407,7 +407,7 @@ resolveModule findWarnings builtinScope package exports extensions nextLocal mod
           scope
           info
           nextLocal
-          (resolveBindingGroup (topLevelTermDefinition scope) Map.empty (moduleDecls modu))
+          (resolveTopLevelDecls scope (moduleDecls modu))
       visibleTerms =
         [ global
         | visibleScope <- scope : Map.elems (scopeQualifiedModules scope),
@@ -2537,11 +2537,21 @@ resolveArithSeq arithSeq =
       method <- exprSyntaxTermName "enumFromThenTo"
       pure (R.ArithSeqFromThenTo method from' then'' to')
 
+-- | Resolve the declarations of a module. A value that the module defines
+-- two times gets an error at its second definition.
+resolveTopLevelDecls :: Scope -> [Decl] -> ResolveM [R.Decl]
+resolveTopLevelDecls scope decls = do
+  duplicateErrors <- duplicateValueErrors scope decls
+  decls' <- resolveBindingGroup (topLevelTermDefinition scope) Map.empty decls
+  pure (zipWith (maybe id R.DeclError) duplicateErrors decls')
+
 resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> ResolveM [R.Decl]
 resolveBoundDecls binderTargets signatureScopes decls = do
+  fieldScope <- currentScope
   mixedErrors <- mixedImplicitParamErrors decls
+  duplicateErrors <- duplicateValueErrors fieldScope decls
   decls' <- resolveBindingGroup (\name -> Found <$> Map.lookup (unqualifiedNameOccurrence name) binderTargets) signatureScopes decls
-  let group = zipWith (maybe id R.DeclError) mixedErrors decls'
+  let group = zipWith (maybe id R.DeclError) (zipWith (<|>) mixedErrors duplicateErrors) decls'
   recordLocalGroup group
   pure group
 
@@ -2569,6 +2579,51 @@ mixedImplicitParamErrors decls
               ResolutionNamespaceTerm
               "implicit-parameter binding in a group with other bindings"
         _ -> pure Nothing
+
+-- | The error of each value binding that defines a name again, in the
+-- order of the declarations.
+--
+-- The parser gives each equation of a function as one binding. The
+-- adjacent equations of a function with arguments are one definition.
+-- Other bindings of one group that define the same name are two
+-- definitions. GHC does not permit this. The field scope gives the record
+-- fields that a pattern binding can pun.
+duplicateValueErrors :: Scope -> [Decl] -> ResolveM [Maybe ResolveError]
+duplicateValueErrors fieldScope = go Set.empty Nothing
+  where
+    go _ _ [] = pure []
+    go defined previous (decl : rest) = do
+      let equation = functionEquation decl
+          continues = isJust equation && equation == previous
+          binders
+            | continues = []
+            | otherwise = valueBinders decl
+          repeated = [binder | binder@(_, name) <- binders, unqualifiedNameOccurrence name `Set.member` defined]
+          defined' = List.foldl' (\acc (_, name) -> Set.insert (unqualifiedNameOccurrence name) acc) defined binders
+      resolveError <- case repeated of
+        (span', name) : _ -> do
+          ambient <- currentSpan
+          Just
+            <$> resolveFailure
+              (span' <|> ambient)
+              (IdentifierNamed (unqualifiedNameOccurrence name))
+              ResolutionNamespaceTerm
+              "duplicate definition of a value"
+        [] -> pure Nothing
+      (resolveError :) <$> go defined' equation rest
+    valueBinders decl =
+      case snd (peelDeclSpan decl) of
+        DeclValue _ -> declBinderCandidates fieldScope decl
+        _ -> []
+    -- The name of an equation that the next equation can continue. An
+    -- equation without arguments is a full definition, as in GHC.
+    functionEquation decl =
+      case snd (peelDeclSpan decl) of
+        DeclValue (FunctionBind name matches)
+          | not (null matches),
+            all (not . null . matchPats) matches ->
+              Just (unqualifiedNameOccurrence name)
+        _ -> Nothing
 
 declSignatureScope :: Decl -> Map.Map Text Scope -> Maybe Scope
 declSignatureScope decl signatureScopes =
