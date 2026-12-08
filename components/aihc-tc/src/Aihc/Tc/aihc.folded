@@ -1,0 +1,5 @@
+aihc-0.3.5:Aihc.Cli.Options:replOptionsParser_x_thunk 1
+aihc-prim-0.13.0:GHC.CString:unpackLatin1From 2
+aihc-0.3.5:Aihc.Cli:main;aihc-0.3.5:Aihc.Cli:main_closure_4;aihc-0.3.5:Aihc.Cli:main_closure;aihc-prim-0.13.0:GHC.CString:unpackLatin1From 1
+aihc-0.3.5:Aihc.Cli:main;aihc-0.3.5:Aihc.Cli:main_closure_4;aihc-0.3.5:Aihc.Cli:main_closure;aihc-0.3.5:Aihc.Cli.Options:testOptionsParser_argument_thunk_9;[collection] 2
+aihc-0.3.5:Aihc.Cli:main_closure_6 1

@@ -859,11 +859,12 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
               | ct <- residualCts,
                 not (abstractable (ctPred ct)),
                 unique <- predMetaVars (ctPred ct),
-                unique `notElem` envMetaVars
+                unique `Set.notMember` envMetaSet
               ]
           )
-      fixedMetaVars = envMetaVars ++ monoMetaVars
-      generalizableMetas predicate = filter (`notElem` fixedMetaVars) (predMetaVars predicate)
+      envMetaSet = Set.fromList envMetaVars
+      fixedMetaSet = Set.fromList (envMetaVars ++ monoMetaVars)
+      generalizableMetas predicate = filter (`Set.notMember` fixedMetaSet) (predMetaVars predicate)
       -- A binder also owns the type variables that a class constraint
       -- connects to its own type variables, as GHC grows the quantified
       -- variables. In @f v = composeFilter addHeader@ with @f :: () -> m

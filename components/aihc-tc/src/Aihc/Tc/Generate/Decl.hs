@@ -49,7 +49,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps)
-import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, nubOrd, predMetaVars, quantifiableEquality)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
@@ -2908,7 +2908,7 @@ solveBodyConstraintsWithGivens givens cts impls = withGivenPredicates givens $ d
   -- type variable of a restricted top-level binding is not ambiguous: a
   -- later use can fix it, so its constraints wait for the end of the
   -- module.
-  monoMetas <- topLevelMonoMetas
+  monoMetas <- if null stuck then pure Set.empty else topLevelMonoMetas
   defaulted <- defaultAmbiguousMetas (Set.toList monoMetas) stuck
   remaining <-
     if defaulted
@@ -3336,7 +3336,9 @@ sortDeclGroups signatures groups = do
 declGraphNode :: Map Entity DeclGraphKey -> ((Int, DeclGroup), DeclGraphKey, [Entity]) -> TcM ((Int, DeclGroup), DeclGraphKey, [DeclGraphKey])
 declGraphNode owners (numberedGroup, nodeKey, _) = do
   freeVars <- freeVarsGroup (snd numberedGroup)
-  let deps = nub (mapMaybe (`Map.lookup` owners) (Set.toList freeVars))
+  -- A group can use many groups, as the action table of a parser that
+  -- Happy makes uses each reduction. Thus, remove the duplicates with a set.
+  let deps = nubOrd (mapMaybe (`Map.lookup` owners) (Set.toList freeVars))
   pure (numberedGroup, nodeKey, deps)
 
 groupKey :: Int -> DeclGroup -> TcM DeclGraphKey
@@ -4507,7 +4509,9 @@ generalizableResidualPreds inferredType solveResult = do
   -- A constraint on the type variables of a restricted top-level binding
   -- waits for the end of the module, as in GHC. A later use can still fix
   -- these type variables.
-  monoMetas <- topLevelMonoMetas
+  -- A binding without an open constraint does not need the metas. A walk
+  -- of all deferred constraints for each binding takes quadratic time.
+  monoMetas <- if null openCts then pure Set.empty else topLevelMonoMetas
   let (deferredCts, polymorphicCts) = partition (waitsForTopLevel monoMetas . ctPred) openCts
   deferTopLevelCts deferredCts
   -- Every occurrence still needs evidence, even when equal predicates share

@@ -176,7 +176,15 @@ data ValueState = ValueState
     -- | The pattern synonym matchers that the module calls. A matcher
     -- calls one of its continuations once, in tail position, thus a tail
     -- of a continuation is a tail of the call.
-    vsMatchers :: !(Set Name)
+    vsMatchers :: !(Set Name),
+    -- | The conversions of closed types: types with no type variable and
+    -- no meta variable. The key is the expected kind, the form of the
+    -- conversion, and the type. The conversion of such a type does not
+    -- change in the module. The checker gives each subexpression its type,
+    -- and the representation of a large sum is in the type of each part of
+    -- @from@ and @to@ of a derived 'Generic'. Without this table, each part
+    -- converts the large type again.
+    vsClosedTypes :: !(Map (Bool, Maybe (Tc.Exact TcType), Tc.Exact TcType) Type)
   }
 
 data PreparedValueInterface = PreparedValueInterface
@@ -474,7 +482,8 @@ desugarValues convertEnv typeEnv bindings interface moduleOrigin checked = do
             vsModuleDictionaryDeclsRev = [],
             vsTypeEnv = typeEnv,
             vsJoinArgument = Nothing,
-            vsMatchers = Set.empty
+            vsMatchers = Set.empty,
+            vsClosedTypes = Map.empty
           }
   fst <$> runStateT (desugarModuleValues checked) initialState
 
@@ -4118,16 +4127,16 @@ convertOccurrenceTypeArguments name arguments = do
   convertCheckedTypeArguments declaredType arguments
 
 convertCheckedTypeArguments :: TcType -> [TcType] -> ValueM [Type]
-convertCheckedTypeArguments declaredType arguments = do
-  env <- gets vsConvertEnv
-  liftEither (convertArguments env declaredType arguments)
+convertCheckedTypeArguments declaredType arguments = convertArguments Map.empty declaredType arguments
   where
-    convertArguments _ _ [] = Right []
-    convertArguments env (TcForAllTy variable body) (argument : rest) = do
-      converted <- convertNestedTypeWithExpectedKind env (Just (tvKind variable)) argument
-      let substitution = Map.singleton (tvUnique variable) argument
-      (converted :) <$> convertArguments env (applySubst substitution body) rest
-    convertArguments env _ remaining = mapM (convertNestedType env) remaining
+    -- The substitution applies only to the kinds of the variables. A
+    -- substitution of the body at each argument walks each earlier
+    -- argument again, and an argument can be a large type.
+    convertArguments _ _ [] = pure []
+    convertArguments substitution (TcForAllTy variable body) (argument : rest) = do
+      converted <- convertNestedCached True (Just (applySubst substitution (tvKind variable))) argument
+      (converted :) <$> convertArguments (Map.insert (tvUnique variable) argument substitution) body rest
+    convertArguments _ _ remaining = mapM (convertNestedCached True Nothing) remaining
 
 -- | A section operator can carry the cast that a given equality proves.
 -- The type checker puts the cast on the operator name, because the
@@ -5152,7 +5161,7 @@ convertTyConApplicationArguments tyCon arguments = do
   env <- gets vsConvertEnv
   invisibleArguments <- liftEither (invisibleKindArgs env tyCon arguments Nothing)
   kinds <- liftEither (visibleArgumentKinds env tyCon arguments Nothing)
-  visibleArguments <- liftEither (zipWithM (convertNestedTypeWithExpectedKind env . Just) kinds arguments)
+  visibleArguments <- zipWithM (convertNestedCached True . Just) kinds arguments
   pure (invisibleArguments <> visibleArguments)
 
 -- | Desugar a lambda-case into ordinary function equations.
@@ -7205,9 +7214,7 @@ convertCoercionAtKind expectedKind coercion =
     -- A coercion relates types, not contexts. Thus an equality in the
     -- type is the dictionary type of the class @~@, as in an argument of
     -- a constraint tuple, and not the type of a bare proof.
-    Ev.Refl ty -> do
-      env <- gets vsConvertEnv
-      (,[]) . CoRefl <$> liftEither (convertNestedTypeWithExpectedKind env expectedKind ty)
+    Ev.Refl ty -> (,[]) . CoRefl <$> convertNestedCached True expectedKind ty
     Ev.Sym inner -> unary CoSym inner
     Ev.Trans left right -> binary CoTrans left right
     -- A projection, an application, and an arrow have parts whose kinds
@@ -7651,11 +7658,59 @@ applicationResultType ty =
     _ -> Nothing
 
 convertCheckedType :: TcType -> ValueM Type
-convertCheckedType ty = do
+convertCheckedType ty =
+  convertCached False Nothing ty (\env -> convertType env ty) (\message -> message <> " while converting " <> show ty)
+
+-- | 'convertNestedTypeWithExpectedKind' with the table of closed types.
+-- The first argument is 'True'. It tells the table that the conversion is
+-- the nested one.
+convertNestedCached :: Bool -> Maybe TcType -> TcType -> ValueM Type
+convertNestedCached nested expectedKind ty =
+  convertCached nested expectedKind ty (\env -> convertNestedTypeWithExpectedKind env expectedKind ty) id
+
+-- | A conversion of a type. When the type and the expected kind are
+-- closed, the conversion goes into 'vsClosedTypes', and the next
+-- conversion of an equal type reads it there. Only the type variables, the
+-- unresolved kind variables, and the given kinds of the environment can
+-- change in a module. A closed type has no variable, so these parts of the
+-- environment do not change its conversion when they are empty. Thus the
+-- table is used only when the unresolved kind variables and the given
+-- kinds are empty.
+convertCached :: Bool -> Maybe TcType -> TcType -> (ConvertEnv -> Either String Type) -> (String -> String) -> ValueM Type
+convertCached nested expectedKind ty convert describe = do
   env <- gets vsConvertEnv
-  case convertType env ty of
-    Left message -> failValue (message <> " while converting " <> show ty)
-    Right converted -> pure converted
+  let usable = Map.null (ceUnresolvedKindVars env) && Map.null (ceGivenKinds env)
+      key = (nested, Tc.Exact <$> expectedKind, Tc.Exact ty)
+      run =
+        case convert env of
+          Left message -> failValue (describe message)
+          Right converted -> pure converted
+  if not usable
+    then run
+    else do
+      known <- gets (Map.lookup key . vsClosedTypes)
+      case known of
+        Just converted -> pure converted
+        Nothing -> do
+          converted <- run
+          when (closedType ty && all closedType expectedKind) $
+            modify' (\state -> state {vsClosedTypes = Map.insert key converted (vsClosedTypes state)})
+          pure converted
+
+-- | Whether a type has no type variable, no meta variable, no quantifier,
+-- and no context, also in its kind arguments.
+closedType :: TcType -> Bool
+closedType ty =
+  case ty of
+    Tc.TcTyVar {} -> False
+    Tc.TcMetaTv {} -> False
+    Tc.TcTyConApp _ kindArguments arguments -> all closedType kindArguments && all closedType arguments
+    Tc.TcArrowTy -> True
+    Tc.TcTyLit {} -> True
+    Tc.TcFunTy argument result -> closedType argument && closedType result
+    Tc.TcAppTy function argument -> closedType function && closedType argument
+    Tc.TcForAllTy {} -> False
+    Tc.TcQualTy {} -> False
 
 convertTypeBinder :: TyVarId -> ValueM Binder
 convertTypeBinder tyVar = do

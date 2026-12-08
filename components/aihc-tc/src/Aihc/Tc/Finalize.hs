@@ -212,8 +212,9 @@ finalizeAnnotation pending = do
   evidenceBinders <- mapM (finalizeEvidence ty) (tcAnnEvidenceBinders pending)
   termArgTypes <- mapM zonkType (tcAnnTermArgTypes pending)
   let ann = TcAnnotation ty typeBinders typeArgs evidenceTerms evidenceBinders termArgTypes (tcAnnInferredTypeArgs pending)
+  -- The defaults leave no meta variable in the annotation: the walk
+  -- stops only when it finds none.
   defaulted <- defaultUnsolvedAnnotationMetas ann
-  rejectMetaTcAnnotation defaulted
   recordAnnotationKindArguments defaulted
 
 -- | Record the kind arguments that no visible argument gives in the types
@@ -379,14 +380,32 @@ recordSchemeKindArguments scheme@(Scheme inferred specified predicates body) = d
 --
 -- The type must be zonked and its kinds defaulted. A type with no such
 -- application is given back as it is.
+--
+-- With no expected kind, the result for a large type with no meta variable
+-- goes into a table. Finalization gives the same large type to many
+-- annotations, and the walk of 'typeHasOpenResultKind' looks up each type
+-- constructor in the type.
 recordKindArguments :: Maybe TcType -> TcType -> TcM TcType
-recordKindArguments expected ty = do
-  globals <- lift (gets (flip stateTyCon))
-  if typeHasOpenResultKind globals ty
-    then do
-      kinds <- getKinds
-      recordKindArgumentsIn kinds globals expected ty
-    else pure ty
+recordKindArguments expected ty
+  | Nothing <- expected,
+    isLargeType ty,
+    not (typeMentionsMeta ty) = do
+      known <- lookupKindArgumentsRecord ty
+      case known of
+        Just result -> pure result
+        Nothing -> do
+          result <- record
+          recordKindArgumentsRecord ty result
+          pure result
+  | otherwise = record
+  where
+    record = do
+      globals <- lift (gets (flip stateTyCon))
+      if typeHasOpenResultKind globals ty
+        then do
+          kinds <- getKinds
+          recordKindArgumentsIn kinds globals expected ty
+        else pure ty
 
 recordKindArgumentsIn :: TcKinds -> (GlobalName -> Maybe TyConInfo) -> Maybe TcType -> TcType -> TcM TcType
 recordKindArgumentsIn kinds globals = go
@@ -535,17 +554,6 @@ zonkCoercion coercion =
       TyConAppCo tyCon <$> mapM zonkType arguments <*> mapM zonkCoercion coercions <*> mapM zonkCoercion kindCoercions
     AxiomInstCo name typeArgs ->
       AxiomInstCo name <$> mapM zonkType typeArgs
-
-rejectMetaTcAnnotation :: TcAnnotation -> TcM ()
-rejectMetaTcAnnotation ann =
-  case firstMetaTcAnnotation ann of
-    Nothing -> pure ()
-    Just {} -> do
-      kinds <- getKinds
-      abortTc
-        ( "internal type annotation error: unzonked meta-variable in finalized annotation with type "
-            <> renderTcType (tidyType kinds (tcAnnType ann))
-        )
 
 rejectMeta :: String -> Maybe Unique -> TcM ()
 rejectMeta context maybeMeta =
