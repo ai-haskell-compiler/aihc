@@ -217,7 +217,7 @@ instance FromResolved R.ModuleHead where
   type ToTc R.ModuleHead = ModuleHead
   fromResolved node =
     case node of
-      R.ModuleHead x1 x2 x3 x4 -> ModuleHead (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)
+      R.ModuleHead x1 x2 x3 x4 _ -> ModuleHead (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)
 
 instance FromResolved R.IEBundledMember where
   type ToTc R.IEBundledMember = IEBundledMember

@@ -208,8 +208,8 @@ instance Walkable Module where
       <*> walk w decls
 
 instance Walkable ModuleHead where
-  walk w (ModuleHead anns name warning exports) =
-    ModuleHead <$> walkSpanField w anns <*> pure name <*> pure warning <*> walk w exports
+  walk w (ModuleHead anns name warning exports errors) =
+    ModuleHead <$> walkSpanField w anns <*> pure name <*> pure warning <*> walk w exports <*> pure errors
 
 instance Walkable IEBundledMember where
   walk w (IEBundledMember namespace name) =

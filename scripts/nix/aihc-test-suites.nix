@@ -41,9 +41,9 @@
 
   buildOptions = "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O0";
 
-  # The packages whose test suites run. The test suites of the aihc package
-  # still build with GHC in the aihc-tests check. A package can give a
-  # setup command that runs before its test suite.
+  # The packages whose test suites run. The aihc-tests job of CI runs the
+  # test suites of the aihc package. A package can give a setup command that
+  # runs before its test suite.
   testedPackages = [
     {
       name = "aihc-resolve";

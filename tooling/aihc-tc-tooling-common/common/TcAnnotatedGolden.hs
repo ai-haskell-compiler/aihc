@@ -37,7 +37,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
 import Aihc.Prim.Wiring (primTcConfig)
-import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, modulesInPackage, prepareUnit, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
+import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, modulesInPackage, resolvedBoots, prepareUnit, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -45,9 +45,13 @@ import Aihc.Tc
     TcInterface,
     TcWiring (..),
     emptyTcInterface,
+    factEnvFromModules,
+    factEnvWithBoots,
     mergeTcInterfaces,
     tcModuleDiagnostics,
     tcModuleSuccess,
+    typecheckImportedBoots,
+    typecheckModuleSccWithFacts,
     typecheckModuleSccWithInterface,
   )
 import Aihc.Tc.Error (TcDiagnostic (..), TcSeverity (..))
@@ -384,6 +388,10 @@ data ModuleNode = ModuleNode
     nodeDependencies :: ![Int]
   }
 
+-- | Check the modules of a case as the compiler checks a package: each
+-- strongly connected component of the import graph is one unit. A SOURCE
+-- import is not an edge of the graph, as in GHC. The importer sees the
+-- facts of the boot file, and the imports of the boot file are edges.
 typecheckModuleGraph :: TcConfig -> TcInterface -> ResolvedUnit -> Either String [TcSyntax.Module]
 typecheckModuleGraph config baseInterface resolvedUnit = do
   (checkedModules, _) <- foldl' checkComponent (Right (Map.empty, Map.empty)) components
@@ -397,38 +405,56 @@ typecheckModuleGraph config baseInterface resolvedUnit = do
         | (index, modu) <- zip [0 ..] modules,
           Just name <- [R.moduleName modu]
         ]
+    boots =
+      Map.fromList
+        [ (name, resolvedModuleSyntax boot)
+        | boot <- resolvedBoots resolvedUnit,
+          Just name <- [R.moduleName (resolvedModuleSyntax boot)]
+        ]
+    -- The modules that a module or a boot file needs before it: its
+    -- normal imports, and the needs of the boot files of its SOURCE
+    -- imports.
+    importNeeds seen modu =
+      concat
+        [ case (R.importDeclSourcePragma importDecl, Map.lookup name boots) of
+            (Just _, Just boot)
+              | name `notElem` seen -> importNeeds (name : seen) boot
+              | otherwise -> []
+            _ -> maybe [] pure (Map.lookup name moduleIndices)
+        | importDecl <- R.moduleImports modu,
+          let name = R.importDeclModule importDecl
+        ]
     nodes =
-      [ let dependencies = mapMaybe ((`Map.lookup` moduleIndices) . R.importDeclModule) (R.moduleImports modu)
+      [ let dependencies = importNeeds [] modu
          in (ModuleNode index unit dependencies, index, dependencies)
       | (index, unit, modu) <- zip3 [0 ..] units modules
       ]
     components = stronglyConnComp nodes
+    origin index = (fromMaybe "Main" (R.moduleName (modules !! index)), fixturePackageId)
     checkComponent stateResult component = do
       (checkedByIndex, interfacesByIndex) <- stateResult
       let componentNodes = flattenComponent component
-          componentIndices = Set.fromList (map nodeIndex componentNodes)
-          dependencyIndices =
-            Set.toList
-              ( Set.fromList (concatMap nodeDependencies componentNodes)
-                  `Set.difference` componentIndices
-              )
-      dependencyInterfaces <- traverse (lookupDependencyInterface interfacesByIndex) dependencyIndices
-      let importedInterface = mergeTcInterfaces CheckMergedFacts (baseInterface : dependencyInterfaces)
-          (checked, checkedInterface) =
-            typecheckModuleSccWithInterface config importedInterface (selectResolvedModules (map (resolvedModuleKey . nodeModule) componentNodes) resolvedUnit)
+          -- Each module checked before this component. Its facts are the
+          -- facts of its component. The extra facts also have all facts,
+          -- as in a check with one interface: a fixture can declare a
+          -- module that the wiring names, for example GHC.Num.
+          facts =
+            factEnvFromModules
+              (Map.fromList [(origin index, interface) | (index, interface) <- Map.toList interfacesByIndex])
+              (mergeTcInterfaces CheckMergedFacts (baseInterface : Map.elems (Map.fromList [(origin index, interface) | (index, interface) <- Map.toList interfacesByIndex])))
+          selected = selectResolvedModules (map (resolvedModuleKey . nodeModule) componentNodes) resolvedUnit
+          withBoots = factEnvWithBoots (snd (typecheckImportedBoots config facts selected)) facts
+          (checked, checkedInterface) = typecheckModuleSccWithFacts config withBoots selected
           checkedByIndex' = foldl' (\acc (node, modu) -> Map.insert (nodeIndex node) modu acc) checkedByIndex (zip componentNodes checked)
           interfacesByIndex' = foldl' (\acc node -> Map.insert (nodeIndex node) checkedInterface acc) interfacesByIndex componentNodes
       pure (checkedByIndex', interfacesByIndex')
+    fixturePackageId = packageId fixturePackage
 
 flattenComponent :: SCC ModuleNode -> [ModuleNode]
 flattenComponent component =
   case component of
     AcyclicSCC node -> [node]
     CyclicSCC nodes -> nodes
-
-lookupDependencyInterface :: Map Int TcInterface -> Int -> Either String TcInterface
-lookupDependencyInterface interfaces index =
-  maybe (Left ("module graph dependency was not checked: " <> show index)) Right (Map.lookup index interfaces)
 
 lookupCheckedModule :: Map Int TcSyntax.Module -> Int -> Either String TcSyntax.Module
 lookupCheckedModule checked index =

@@ -8,6 +8,7 @@
 module Aihc.Tc.Generate.Decl
   ( tcModule,
     tcModuleScc,
+    tcBootModules,
     withModuleIdentity,
     defaultMethodName,
     TcBindingResult (..),
@@ -345,7 +346,37 @@ tcModule resolved = do
 -- value body is checked, allowing a module to refer back to a signed binding
 -- in another member of the same import cycle.
 tcModuleScc :: [ResolvedModule] -> TcM [Module]
-tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
+tcModuleScc resolvedModules' = do
+  (initialKeys, derivedKeys, schemes, derivingFinalized) <- tcModuleSccHeaders resolvedModules'
+  withPolyKindOrigins (sccPolyKindOrigins resolvedModules') $
+    tcModuleSccBodies resolvedModules' initialKeys derivedKeys schemes derivingFinalized
+
+-- | Register the facts of @.hs-boot@ files: their types, classes,
+-- instances, and signatures. A boot file has no value bodies. Each boot
+-- file has the name of its real module, thus its facts have the identities
+-- of the real module. The bodies of class defaults and instances are not
+-- checked: the real module checks them.
+tcBootModules :: [ResolvedModule] -> TcM ()
+tcBootModules resolvedModules' = do
+  (initialKeys, derivedKeys, _, _) <- tcModuleSccHeaders resolvedModules'
+  withPolyKindOrigins (sccPolyKindOrigins resolvedModules') $ do
+    defaultDeferredKindMetas
+    defaultGlobalKindMetas derivedKeys
+    recordGlobalTermKindArguments initialKeys
+
+-- | The modules of a component that use PolyKinds.
+sccPolyKindOrigins :: [ResolvedModule] -> [(Text, Text)]
+sccPolyKindOrigins resolvedModules' =
+  [ resolvedModuleOrigin modu
+  | resolved <- resolvedModules',
+    PolyKinds `elem` resolvedModuleExtensions resolved,
+    let modu = withModuleIdentity (resolvedModulePackage resolved) (hoistAssociatedDataFamilies (workingSyntax resolved))
+  ]
+
+-- | The phases of a component before the value bodies: the type
+-- declarations, the instances, the deriving clauses, and the signatures.
+tcModuleSccHeaders :: [ResolvedModule] -> TcM (GlobalStateKeys, GlobalStateKeys, [Map Entity CheckedSig], [Module])
+tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   initialKeys <- globalStateKeys <$> lift get
   -- Phase 1: register type constructor headers before expanding synonym
   -- bodies, then register value-level declarations against those expanded
@@ -403,6 +434,24 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   rawSigs <- mapM (collectUserSigs . moduleDecls) derivingFinalized
   schemes <- zipWithM (\extensions -> withModuleExtensions extensions . checkModuleSignatures extensions) moduleExtensions rawSigs
   mapM_ (uncurry registerCheckedSig) (concatMap Map.toList schemes)
+  pure (initialKeys, derivedKeys, schemes, derivingFinalized)
+  where
+    modules = [withModuleIdentity (resolvedModulePackage resolved) (hoistAssociatedDataFamilies (workingSyntax resolved)) | resolved <- resolvedModules']
+    polyKindOrigins = sccPolyKindOrigins resolvedModules'
+    associatedFamilyClasses =
+      associatedDataFamilyClasses
+        [declaration | resolved <- resolvedModules', declaration <- moduleDecls (workingSyntax resolved)]
+
+    -- A structural declaration uses the flags of its module. For example,
+    -- the coverage check of an instance reads UndecidableInstances.
+    originExtensions = Map.fromList [(resolvedModuleOrigin modu, resolvedModuleExtensions resolved) | (modu, resolved) <- zip modules resolvedModules']
+    atDeclOf check (origin, declaration) =
+      maybe id withModuleExtensions (Map.lookup origin originExtensions) (atDecl (check origin) declaration)
+
+-- | The value bodies of a component, after 'tcModuleSccHeaders'.
+tcModuleSccBodies :: [ResolvedModule] -> GlobalStateKeys -> GlobalStateKeys -> [Map Entity CheckedSig] -> [Module] -> TcM [Module]
+tcModuleSccBodies resolvedModules' initialKeys derivedKeys schemes derivingFinalized = do
+  let moduleExtensions = map resolvedModuleExtensions resolvedModules'
   -- A module of an import cycle can use a pattern synonym of another
   -- member, and a pattern synonym is known only after the check of its
   -- declaration. Thus, check the bodies in the order of the imports
@@ -422,16 +471,6 @@ tcModuleScc resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   pure finalized
   where
     modules = [withModuleIdentity (resolvedModulePackage resolved) (hoistAssociatedDataFamilies (workingSyntax resolved)) | resolved <- resolvedModules']
-    polyKindOrigins = [resolvedModuleOrigin modu | (modu, resolved) <- zip modules resolvedModules', PolyKinds `elem` resolvedModuleExtensions resolved]
-    associatedFamilyClasses =
-      associatedDataFamilyClasses
-        [declaration | resolved <- resolvedModules', declaration <- moduleDecls (workingSyntax resolved)]
-
-    -- A structural declaration uses the flags of its module. For example,
-    -- the coverage check of an instance reads UndecidableInstances.
-    originExtensions = Map.fromList [(resolvedModuleOrigin modu, resolvedModuleExtensions resolved) | (modu, resolved) <- zip modules resolvedModules']
-    atDeclOf check (origin, declaration) =
-      maybe id withModuleExtensions (Map.lookup origin originExtensions) (atDecl (check origin) declaration)
 
 -- | The indices of the modules of an import cycle, with each module after
 -- the modules that it imports without a SOURCE pragma. A cycle without a
@@ -5315,13 +5354,14 @@ registerInstanceDecl origin instanceDecl =
       (rawTvIds, tvEnv) <- makeInstanceTyVarEnv instanceDecl headArgs
       let classNameText = nameText className
       headTys <- checkInstanceHeadTypes className tvEnv headArgs
-      dictName <- allocateInstanceDictName origin classNameText headTys
+      classInfo <- lookupClassNamed className >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
+      bootName <- bootInstanceDictName origin (ciTyCon classInfo) headTys
+      dictName <- maybe (allocateInstanceDictName origin classNameText headTys) pure bootName
       context <- surfaceContextToPreds tvEnv (instanceDeclContext instanceDecl)
       -- The head check fixed the kinds; the same order as the annotation
       -- pass keeps the dictionary's type arguments aligned with its
       -- type lambdas.
       tvIds <- resolveInstanceTyVars origin rawTvIds headTys
-      classInfo <- lookupClassNamed className >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
       registerInstanceAssociatedTypes origin classInfo dictName tvIds headTys instanceDecl
       checkInstanceFunDeps (knownSourceSpan (nameSourceSpan className)) classInfo tvIds headTys context
       let dictTy = foldr TcForAllTy (TcQualTy context (TcTyCon (ciTyCon classInfo) headTys)) tvIds
@@ -5408,7 +5448,9 @@ lookupInstanceDictName origin classTyCon headTys = do
   matched <- filterM sameKinds (filter matches instances)
   case listToMaybe matched of
     Just info -> pure (iiDictName info)
-    Nothing -> allocateInstanceDictName origin (tyConName classTyCon) headTys
+    Nothing ->
+      bootInstanceDictName origin classTyCon headTys
+        >>= maybe (allocateInstanceDictName origin (tyConName classTyCon) headTys) pure
   where
     sameKinds info = do
       forward <- matchedVariableKinds (iiHead info) headTys
@@ -5422,6 +5464,22 @@ lookupInstanceDictName origin classTyCon headTys = do
         patternKinds <- mapM (zonkKind . tvKind . fst) pairs
         targetKinds <- mapM ((tcTypeKind >=> zonkKind) . snd) pairs
         pure (isJust (matchTypes patternKinds targetKinds))
+
+-- | The dictionary name of the boot instance with the same class and the
+-- same head, up to the names of the type variables. GHC also gives the
+-- real instance the name of the boot instance.
+bootInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM (Maybe Text)
+bootInstanceDictName origin classTyCon headTys = do
+  bootInstances <- getBootInstances
+  instances <- getInstances
+  let taken = Set.fromList [iiDictName info | info <- instances, iiDictOrigin info == origin]
+      matches info =
+        iiDictOrigin info == origin
+          && instanceIsForClass classTyCon info
+          && isJust (matchTypes (iiHead info) headTys)
+          && isJust (matchTypes headTys (iiHead info))
+          && iiDictName info `Set.notMember` taken
+  pure (iiDictName <$> find matches bootInstances)
 
 typeConstructorModule :: TcType -> Maybe Text
 typeConstructorModule ty =

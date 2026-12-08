@@ -28,8 +28,8 @@ packages with the Tests value `-`, give the option `--tests-only`.
 - Packages that compile with GHC: 212
 - Packages that compile with aihc: 207
 - Packages that do not compile with GHC: 398
-- Packages whose test suites pass with aihc: 50
-- Packages whose test suites fail with aihc: 78
+- Packages whose test suites pass with aihc: 51
+- Packages whose test suites fail with aihc: 77
 - Packages whose test suites fail with GHC: 35
 
 ## Packages that compile with GHC
@@ -48,7 +48,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | Yampa | 0.15.1 | pass | ghc fail |  |
 | acid-state | 0.17.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | adjunctions | 4.4.4 | pass | fail | The plan needs build tools this compiler cannot run: |
-| aeson | 2.3.3.0 | pass | fail | Test suite aeson-tests: FAIL (exit code 1) |
+| aeson | 2.3.3.0 | pass | pass |  |
 | aeson-pretty | 0.8.11 | pass | none |  |
 | aivika | 6.2 | pass | none |  |
 | alex | 3.5.4.2 | pass | ghc fail |  |

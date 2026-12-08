@@ -288,8 +288,14 @@ renderAnnotatedResolveResult sources resolved =
 -- * An import declaration or a rule: its source span.
 moduleLabels :: R.Module -> [(SourceSpan, Doc ann)]
 moduleLabels modu =
-  concatMap importLabels (R.moduleImports modu) <> RWalk.runCollect (RWalk.walk labelWalk) modu
+  headLabels <> concatMap importLabels (R.moduleImports modu) <> RWalk.runCollect (RWalk.walk labelWalk) modu
   where
+    headLabels =
+      case R.moduleHead modu of
+        Just head'
+          | not (null (R.moduleHeadErrors head')) ->
+              labelsAt (knownSourceSpan (R.moduleHeadSourceSpan head')) (map (pretty . errorLabel) (R.moduleHeadErrors head'))
+        _ -> []
     importLabels decl = errorLabels (R.importDeclSourceSpan decl) (R.importDeclError decl)
 
 labelWalk :: RWalk.Walk (RWalk.Collect (SourceSpan, Doc ann))

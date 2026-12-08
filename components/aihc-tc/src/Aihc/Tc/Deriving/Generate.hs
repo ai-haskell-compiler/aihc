@@ -444,11 +444,37 @@ referencesAvailable gen = do
 -- | The equality equations. A lifted field compares with @(==)@ of its
 -- instance; an unlifted field has no instance and compares with the
 -- primitive operator of its type, as GHC does.
+--
+-- An enumeration with many constructors compares the constructor indices,
+-- as GHC does. One equation for each constructor would make the code
+-- linear in the number of constructors. The threshold is the one of
+-- 'ordItems'.
 eqItems :: Gen -> [(DataConInfo, [TcType])] -> TcM [InstanceDeclItem]
-eqItems gen constructors = do
-  matches <- mapM constructorMatch constructors
-  let fallback = [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard] (referenceExpr gen derivingFalse) | length constructors > 1]
-  pure [methodBind gen "==" (matches <> fallback)]
+eqItems gen constructors
+  | length constructors >= 4,
+    all (null . dciFields . fst) constructors = do
+      left <- freshLocal gen "x"
+      right <- freshLocal gen "y"
+      leftIndex <- freshLocal gen "i"
+      rightIndex <- freshLocal gen "j"
+      let less first second = applyN gen (referenceExpr gen derivingIntLess) [localExpr gen first, localExpr gen second]
+          bindIndex index value body =
+            caseOf gen (applyN gen (referenceExpr gen derivingDataToTag) [localExpr gen value]) [(atPattern gen (PVar index), body)]
+          false = (atPattern gen PWildcard, referenceExpr gen derivingFalse)
+          body =
+            bindIndex leftIndex left $
+              bindIndex rightIndex right $
+                caseOf
+                  gen
+                  (less leftIndex rightIndex)
+                  [ (intHashPattern gen 0, caseOf gen (less rightIndex leftIndex) [(intHashPattern gen 0, referenceExpr gen derivingTrue), false]),
+                    false
+                  ]
+      pure [methodBind gen "==" [simpleMatch gen [atPattern gen (PVar left), atPattern gen (PVar right)] body]]
+  | otherwise = do
+      matches <- mapM constructorMatch constructors
+      let fallback = [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard] (referenceExpr gen derivingFalse) | length constructors > 1]
+      pure [methodBind gen "==" (matches <> fallback)]
   where
     constructorMatch (constructor, fieldTypes) = do
       lefts <- fieldLocals gen "a" constructor
@@ -1201,12 +1227,7 @@ constructorNameExpr gen constructor =
 -- list of constructors.
 dataItems :: Gen -> DataTypeInfo -> TcM (Maybe [InstanceDeclItem])
 dataItems gen dataType = do
-  gfoldlMatches <-
-    if null constructors
-      then do
-        emptyValue <- freshLocal gen "x"
-        pure [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard, atPattern gen (PVar emptyValue)] (caseOf gen (localExpr gen emptyValue) [])]
-      else mapM gfoldlMatch constructors
+  gfoldlMatches <- gfoldlEquations
   unfoldCombine <- freshLocal gen "k"
   unfoldWrap <- freshLocal gen "z"
   description <- freshLocal gen "c"
@@ -1234,15 +1255,31 @@ dataItems gen dataType = do
                     )
                 )
               ]
-      toConstrBody =
-        caseOf
-          gen
-          (localExpr gen value)
-          [ ( constructorPattern gen constructor (map (const Nothing) (dciFields constructor)),
-              applyN gen (dataReference dataIndexConstr) [methodApp gen "dataTypeOf" [localExpr gen value], intLiteral gen index]
-            )
-          | (index, constructor) <- indexed
-          ]
+      -- With two or more constructors, the index of the constructor
+      -- description is the constructor index plus one. One alternative for
+      -- each constructor would make the code linear in the number of
+      -- constructors. A newtype has one constructor, and its value has the
+      -- representation of its field, so it does not read the index.
+      toConstrBody
+        | length constructors < 2 =
+            caseOf
+              gen
+              (localExpr gen value)
+              [ ( constructorPattern gen constructor (map (const Nothing) (dciFields constructor)),
+                  applyN gen (dataReference dataIndexConstr) [methodApp gen "dataTypeOf" [localExpr gen value], intLiteral gen index]
+                )
+              | (index, constructor) <- indexed
+              ]
+        | otherwise =
+            applyN
+              gen
+              (dataReference dataIndexConstr)
+              [ methodApp gen "dataTypeOf" [localExpr gen value],
+                applyN
+                  gen
+                  (referenceExpr gen derivingIntCon)
+                  [applyN gen (referenceExpr gen derivingIntPlus) [applyN gen (referenceExpr gen derivingDataToTag) [localExpr gen value], intHashLiteral gen 1]]
+              ]
       -- The description of the datatype is a knot: each constructor
       -- description names the datatype description, which takes the
       -- index of the constructor from the position of its name.
@@ -1265,6 +1302,24 @@ dataItems gen dataType = do
     constructors = dtiConstructors dataType
     indexed = zip [1 :: Integer ..] constructors
     dataReference select = referenceExpr gen (select . derivingData)
+    gfoldlEquations
+      | null constructors = do
+          emptyValue <- freshLocal gen "x"
+          pure [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard, atPattern gen (PVar emptyValue)] (caseOf gen (localExpr gen emptyValue) [])]
+      -- Each constructor without fields gives @z@ the value itself. One
+      -- equation for all of them keeps the case small. The strict pattern
+      -- keeps the evaluation of the value.
+      | length (filter (null . dciFields) constructors) >= 2 = do
+          wrap <- freshLocal gen "z"
+          other <- freshLocal gen "x"
+          matches <- mapM gfoldlMatch (filter (not . null . dciFields) constructors)
+          let shared =
+                simpleMatch
+                  gen
+                  [atPattern gen PWildcard, atPattern gen (PVar wrap), atPattern gen (PStrict (atPattern gen (PVar other)))]
+                  (applyN gen (localExpr gen wrap) [localExpr gen other])
+          pure (matches <> [shared])
+      | otherwise = mapM gfoldlMatch constructors
     gfoldlMatch constructor = do
       combine <- freshLocal gen "k"
       wrap <- freshLocal gen "z"
@@ -1587,7 +1642,7 @@ genericItems gen mode dataType =
                 -- @from@ takes its argument apart with an empty case.
                 value <- freshLocal gen "x"
                 pure [simpleMatch gen [atPattern gen (PVar value)] (applyN gen (genericExpr gen genericM1) [caseOf gen (localExpr gen value) []])]
-              else mapM (genericFromMatch gen) (repTreePaths constructors)
+              else genericFromMatches gen constructors
           toItem <- genericToItem gen (genericMethodName mode "to") constructors
           pure (Just [equation, methodBind gen (genericMethodName mode "from") fromMatches, toItem])
   where
@@ -1819,10 +1874,78 @@ genericMetaSelType gen field =
       | dcfiStrict field = genericPromoted gen genericDecidedStrict
       | otherwise = genericPromoted gen genericDecidedLazy
 
--- | One @from@ equation: the constructor's fields, wrapped in the metadata
--- and the sum injections that lead to its leaf of the representation.
-genericFromMatch :: Gen -> ((DataConInfo, [(DataConFieldInfo, GenericFieldRep)]), [RepSide]) -> TcM Match
-genericFromMatch gen ((constructor, fieldReps), path) = do
+-- | The @from@ equations of a datatype with constructors.
+--
+-- Each injection @L1@ or @R1@ has type arguments that are subtrees of the
+-- representation. With one equation for each constructor, each equation
+-- repeats the injections on the path to its leaf, and their type arguments
+-- have a size of O(n). Thus the type check, the desugarer and the GRIN
+-- lowering of the instance take O(n^2) time. A datatype with many
+-- constructors thus selects its leaf with a binary tree of tests on the
+-- constructor index. Each node of the tree has one injection, and the
+-- instance has a size of O(n log n).
+genericFromMatches :: Gen -> [(DataConInfo, [(DataConFieldInfo, GenericFieldRep)])] -> TcM [Match]
+genericFromMatches gen constructors
+  | length constructors < genericIndexTreeThreshold = mapM flatMatch (repTreePaths constructors)
+  | otherwise = do
+      value <- freshLocal gen "x"
+      tag <- freshLocal gen "t"
+      -- The constructor index already selects a constructor without
+      -- fields, so its leaf does not take the value apart.
+      leaves <- forM (zip [0 :: Integer ..] constructors) $ \(index, constructor) -> do
+        (pattern', leaf) <- genericFromLeaf gen constructor
+        pure
+          ( index,
+            if null (dciFields (fst constructor))
+              then leaf
+              else caseOf gen (localExpr gen value) [(pattern', leaf)]
+          )
+      let less boundary = applyN gen (referenceExpr gen derivingIntLess) [localExpr gen tag, intHashLiteral gen boundary]
+          -- The subtree is evaluated before its injection. Without the
+          -- strict pattern, each node of the tree is a thunk.
+          strictInject side inner = do
+            node <- freshLocal gen "s"
+            pure (caseOf gen inner [(atPattern gen (PStrict (atPattern gen (PVar node))), inject side (localExpr gen node))])
+          select tree =
+            case tree of
+              RepLeaf leaf -> pure leaf
+              RepBranch left right -> do
+                (leftFirst, leftBody) <- select left
+                (rightFirst, rightBody) <- select right
+                leftInjected <- strictInject RepLeft leftBody
+                rightInjected <- strictInject RepRight rightBody
+                pure
+                  ( leftFirst,
+                    caseOf
+                      gen
+                      (less rightFirst)
+                      [ (intHashPattern gen 0, rightInjected),
+                        (atPattern gen PWildcard, leftInjected)
+                      ]
+                  )
+          constructorIndex = applyN gen (referenceExpr gen derivingDataToTag) [localExpr gen value]
+      body <- maybe (pure (genericExpr gen genericU1)) (fmap snd . select) (repTree leaves)
+      pure
+        [ simpleMatch
+            gen
+            [atPattern gen (PVar value)]
+            (applyN gen (genericExpr gen genericM1) [caseOf gen constructorIndex [(atPattern gen (PVar tag), body)]])
+        ]
+  where
+    flatMatch (constructor, path) = do
+      (pattern', leaf) <- genericFromLeaf gen constructor
+      pure (simpleMatch gen [pattern'] (applyN gen (genericExpr gen genericM1) [foldr inject leaf path]))
+    inject side inner = applyN gen (referenceExpr gen (sideConstructor side)) [inner]
+
+-- | The number of constructors from which 'genericFromMatches' selects the
+-- leaf with tests on the constructor index.
+genericIndexTreeThreshold :: Int
+genericIndexTreeThreshold = 8
+
+-- | The pattern of one constructor with its fields, and the leaf of the
+-- representation for it: the fields in the metadata of the constructor.
+genericFromLeaf :: Gen -> (DataConInfo, [(DataConFieldInfo, GenericFieldRep)]) -> TcM (Pattern, Expr)
+genericFromLeaf gen (constructor, fieldReps) = do
   fields <- fieldLocals gen "a" constructor
   fieldExprs <- zipWithM (\(_, fieldRep) field -> genericFieldFrom fieldRep (localExpr gen field)) fieldReps fields
   let product' =
@@ -1832,17 +1955,13 @@ genericFromMatch gen ((constructor, fieldReps), path) = do
           (repTree fieldExprs)
       fieldExpr value =
         applyN gen (genericExpr gen genericM1) [value]
-      injected = foldr inject (applyN gen (genericExpr gen genericM1) [product']) path
-      inject side inner = applyN gen (referenceExpr gen (sideConstructor side)) [inner]
-  pure
-    ( simpleMatch
-        gen
-        [constructorPattern gen constructor (map Just fields)]
-        (applyN gen (genericExpr gen genericM1) [injected])
-    )
+  pure (constructorPattern gen constructor (map Just fields), applyN gen (genericExpr gen genericM1) [product'])
 
--- | The @to@ equation: one alternative of the sum for each constructor,
--- each of which takes the fields out of the product below it.
+-- | The @to@ equation: a tree of cases that follows the sum to the leaf of
+-- each constructor, and a case there that takes the fields out of the
+-- product. Each node of the sum has one case with two alternatives. One
+-- nested sum pattern for each constructor would repeat the upper nodes of
+-- the sum in each pattern, as 'genericFromMatches' explains for @from@.
 --
 -- The metadata nodes are stripped with @unM1@ rather than matched. A
 -- pattern would be the shorter code, but the argument has the type family
@@ -1852,21 +1971,32 @@ genericFromMatch gen ((constructor, fieldReps), path) = do
 genericToItem :: Gen -> Text -> [(DataConInfo, [(DataConFieldInfo, GenericFieldRep)])] -> TcM InstanceDeclItem
 genericToItem gen methodName constructors = do
   representation <- freshLocal gen "r"
-  alternatives <- mapM constructorAlternative (repTreePaths constructors)
-  pure
-    ( methodBind
-        gen
-        methodName
-        [ simpleMatch
-            gen
-            [atPattern gen (PVar representation)]
-            (caseOf gen (unwrap (localExpr gen representation)) alternatives)
-        ]
-    )
+  body <-
+    case repTree constructors of
+      Nothing -> pure (caseOf gen (unwrap (localExpr gen representation)) [])
+      Just tree -> node tree (unwrap (localExpr gen representation))
+  pure (methodBind gen methodName [simpleMatch gen [atPattern gen (PVar representation)] body])
   where
     unwrap expr = applyN gen (genericExpr gen genericUnM1) [expr]
-    constructorAlternative ((constructor, fieldReps), path) = do
-      node <- freshLocal gen "c"
+    node tree scrutinee =
+      case tree of
+        RepLeaf constructor -> leaf constructor scrutinee
+        RepBranch left right -> do
+          leftNode <- freshLocal gen "c"
+          rightNode <- freshLocal gen "c"
+          leftBody <- node left (localExpr gen leftNode)
+          rightBody <- node right (localExpr gen rightNode)
+          pure
+            ( caseOf
+                gen
+                scrutinee
+                [ (sidePattern RepLeft leftNode, leftBody),
+                  (sidePattern RepRight rightNode, rightBody)
+                ]
+            )
+    sidePattern side local =
+      atPattern gen (PCon (referenceSyntax gen (sideConstructor side)) [] [atPattern gen (PVar local)])
+    leaf (constructor, fieldReps) scrutinee = do
       fields <- fieldLocals gen "a" constructor
       fieldValues <- zipWithM (\(_, fieldRep) local -> genericFieldTo fieldRep (unwrap (localExpr gen local))) fieldReps fields
       let fieldPattern =
@@ -1875,18 +2005,12 @@ genericToItem gen methodName constructors = do
               (foldRepTree pairPattern (atPattern gen . PVar))
               (repTree fields)
           pairPattern left right = atPattern gen (PCon (referenceSyntax gen (genericProduct . derivingGeneric)) [] [left, right])
-          body =
-            caseOf
-              gen
-              (unwrap (localExpr gen node))
-              [(fieldPattern, applyN gen (constructorExpr gen constructor) fieldValues)]
-      pure (sumPattern gen node path, body)
-
--- | The sum pattern that reaches one leaf of the representation, binding
--- the node there.
-sumPattern :: Gen -> UnqualifiedName -> [RepSide] -> Pattern
-sumPattern gen node =
-  foldr (\side inner -> atPattern gen (PCon (referenceSyntax gen (sideConstructor side)) [] [inner])) (atPattern gen (PVar node))
+      pure
+        ( caseOf
+            gen
+            (unwrap scrutinee)
+            [(fieldPattern, applyN gen (constructorExpr gen constructor) fieldValues)]
+        )
 
 sideConstructor :: RepSide -> (DerivingReferences -> DerivingReference)
 sideConstructor side =
