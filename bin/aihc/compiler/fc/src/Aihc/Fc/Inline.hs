@@ -43,7 +43,7 @@ import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks, addRemark, noRemarks)
+import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Size (programSize)
@@ -235,7 +235,7 @@ inlineProgramWith primPackage config unfoldings program =
             reportInlinedSites = inSites final,
             reportDroppedValues = length lifted - length decls,
             reportRulesFired = inRulesFired final,
-            reportInlineRemarks = if inlineRemarks config then inlineRemarkSet config final else noRemarks
+            reportInlineRemarks = if inlineRemarks config then inlineRemarkSet config final else mempty
           }
    in (result, Map.restrictKeys (inUnfoldings final) (Map.keysSet (inBodies final)), report)
   where
@@ -493,12 +493,12 @@ data Inliner = Inliner
     inKnownUsed :: !Int,
     -- | The sites that the pass took in each value, with their number.
     -- The map stays empty without 'inlineRemarks'.
-    inApplied :: !(Map Name (Map (Name, InlineReason) Int)),
+    inApplied :: !(MonoidMap Name (MonoidMap (Name, InlineReason) (Sum Int))),
     -- | The sites that the last walk of each value did not take. A later
     -- walk of the value decides its sites again, so its remarks replace
     -- these. A walk that the pass skips keeps them, because the body and
     -- its candidates are the same.
-    inMissed :: !(Map Name (Map (Name, InlineReason) Int)),
+    inMissed :: !(MonoidMap Name (MonoidMap (Name, InlineReason) (Sum Int))),
     -- | The stable unfolding of each @INLINE@ value that has one. A site
     -- of the value gets a copy of the unfolding. See 'inlineProgramWith'.
     inUnfoldings :: !(Map Name Expr),
@@ -551,8 +551,8 @@ initialInliner config env decls givenUnfoldings supply =
       inAliases = Map.map fst aliases,
       inRulesFired = 0,
       inKnownUsed = 0,
-      inApplied = Map.empty,
-      inMissed = Map.empty,
+      inApplied = mempty,
+      inMissed = mempty,
       inUnfoldings = unfoldings,
       inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
       inUnfoldingRefs = unfoldingRefs,
@@ -973,7 +973,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                           (body', simplState) =
                             runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
                           changed = body' /= body
-                          (applied, missed) = Map.partitionWithKey (\(_, reason) _ -> isInlined reason) (Map.fromListWith (+) [(site, 1 :: Int) | site <- ssRemarks simplState])
+                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (MonoidMap.fromList [(site, 1) | site <- ssRemarks simplState])
                           isInlined reason = case reason of
                             Inlined {} -> True
                             _ -> False
@@ -997,8 +997,8 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 inRulesFired = inRulesFired st + ssRulesFired simplState,
                                 inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
                                 inChanged = inChanged st || changed,
-                                inApplied = if inlineRemarks config then Map.insertWith (Map.unionWith (+)) name applied (inApplied st) else inApplied st,
-                                inMissed = if inlineRemarks config then Map.insert name missed (inMissed st) else inMissed st
+                                inApplied = if inlineRemarks config then MonoidMap.adjust (applied <>) name (inApplied st) else inApplied st,
+                                inMissed = if inlineRemarks config then MonoidMap.set name missed (inMissed st) else inMissed st
                               }
                             (Set.toList (MonoidMap.nonNullKeys oldUses))
   where
@@ -1249,21 +1249,22 @@ divergingCopyLimit = 40
 -- the callee fails, as the program is at the end of the pass.
 inlineRemarkSet :: InlineConfig -> Inliner -> Remarks
 inlineRemarkSet config st =
-  List.foldl'
-    (\remarks (subject, target, reason, count) -> addRemark subject target (ReasonInline reason) count remarks)
-    noRemarks
-    (sites (inApplied st) <> sites (inMissed st) <> opaque)
+  MonoidMap.fromList
+    [ ((subject, target, ReasonInline reason), Sum count)
+    | (subject, target, reason, count) <-
+        sites (inApplied st <> inMissed st) <> opaque
+    ]
   where
     live = inBodies st
     sites decisions =
       [ (subject, target, reason, count)
-      | (subject, bySite) <- Map.toList (Map.restrictKeys decisions (Map.keysSet live)),
-        ((target, reason), count) <- Map.toList bySite
+      | (subject, bySite) <- MonoidMap.toList (MonoidMap.nullifyKeysNotIn (Map.keysSet live) decisions),
+        ((target, reason), Sum count) <- MonoidMap.toList bySite
       ]
     opaque =
       [ (subject, callee, reason, count)
       | (subject, body) <- Map.toList live,
-        let decided = Set.fromList [target | (target, _) <- maybe [] Map.keys (Map.lookup subject (inMissed st))],
+        let decided = Set.map fst (MonoidMap.nonNullKeys (MonoidMap.get subject (inMissed st))),
         (callee, Sum count) <- MonoidMap.toList (countTopApplications body),
         callee /= subject,
         callee `Set.notMember` decided,
