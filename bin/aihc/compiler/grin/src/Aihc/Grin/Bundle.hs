@@ -32,6 +32,7 @@ module Aihc.Grin.Bundle (bundleFetchedArguments) where
 
 import Aihc.Grin.Analysis (maximumProgramVarUnique)
 import Aihc.Grin.Syntax
+import Aihc.Util.Occurrences qualified as Occurrences
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -93,12 +94,12 @@ bundleFetchedArguments program
     -- The number of times that the nodes of the program name each function.
     named :: MonoidMap FunctionName (Sum Int)
     named =
-      MonoidMap.fromListWith (+) [(name, 1) | f <- functions, name <- nodeNames (grinFunctionBody f)]
+      Occurrences.count [name | f <- functions, name <- nodeNames (grinFunctionBody f)]
     -- The stores of thunk nodes that name each function with one field for
     -- each parameter.
     thunkStores :: MonoidMap FunctionName (Sum Int)
     thunkStores =
-      MonoidMap.fromListWith (+) [(name, 1) | f <- functions, name <- thunkStoreNames parameterCounts (grinFunctionBody f)]
+      Occurrences.count [name | f <- functions, name <- thunkStoreNames parameterCounts (grinFunctionBody f)]
     -- A function that another unit calls, or that a global node names,
     -- keeps its parameters. So does a function that a node names, unless
     -- each such node is a thunk node that a site can change.
