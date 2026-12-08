@@ -25,7 +25,7 @@
 | LambdaCase                |   🟢    | 3/3           |
 | MagicHash                 |   🟢    | 11/11         |
 | MultiParamTypeClasses     |   🟢    | 10/10         |
-| NamedFieldPuns            |   🟢    | 2/2           |
+| NamedFieldPuns            |   🟢    | 3/3           |
 | OverloadedStrings         |   🟢    | 1/1           |
 | PackageImports            |   🟢    | 2/2           |
 | PatternSynonyms           |   🟢    | 11/11         |
