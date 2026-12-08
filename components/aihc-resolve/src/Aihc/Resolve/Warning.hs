@@ -105,7 +105,7 @@ spanKey (SourceSpan name startLine startCol _ _ _ _) = (T.pack (show name), star
 -- a declaration is one of them.
 occurrences :: (Walkable a) => a -> MonoidMap Entity (Sum Int)
 occurrences =
-  MonoidMap.fromListWith (+) . map (\entity -> (entity, 1)) . collectResolutions target
+  MonoidMap.fromList . map (\entity -> (entity, 1)) . collectResolutions target
   where
     target result =
       case result of
