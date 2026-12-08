@@ -5,6 +5,7 @@ module Aihc.Cli.Install
   ( InstallResult (..),
     InstallLocations (..),
     InstalledPackage (..),
+    archiveDigestPath,
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
@@ -87,7 +88,7 @@ import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
-import Aihc.Cli.ArtifactCache (compilerBuildIdentity, executableIdentity, hashChunks, sourceFilesHash)
+import Aihc.Cli.ArtifactCache (compilerBuildIdentity, executableIdentity, fileDigest, hashChunks, sourceFilesHash)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
 import Aihc.Cli.BuildStamp
   ( BackendStamp (..),
@@ -2329,15 +2330,39 @@ finishPackageBuild config build compiled = do
     previous <- readStampText stampPath
     archiveExists <- doesFileExist archive
     let current = not (Set.null written) || not archiveExists || previous /= Just archiveInputs
+    -- A local package also records the digest of the bytes of its archive.
+    -- The link of an executable uses the digest to find that no input of
+    -- the link changed. A store package does not need it: the name of its
+    -- directory identifies its content.
+    let digestPath = archiveDigestPath storePath
+        recordDigest = unless (buildImmutable build) (fileDigest archive >>= BS8.writeFile digestPath . BS8.pack)
     if current
       then do
+        -- Remove the old digest first. Thus, a failed archive step never
+        -- leaves a digest that does not agree with the archive.
+        removeFileIfExists digestPath
         cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
         buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
-      else verbose ("Reuse archive: " <> archive)
+        recordDigest
+      else do
+        verbose ("Reuse archive: " <> archive)
+        -- An earlier aihc did not write the digest.
+        digestExists <- doesFileExist digestPath
+        unless digestExists recordDigest
   let manifest = packageBuildManifest config build (map sourceName parsed)
   writePackageManifest (packageManifestPath storePath) manifest
   pure (installedPackageOf build (InstallResult storePath (Set.toAscList written) (Set.toAscList reused)) manifest)
+
+-- | The file that holds the SHA-256 digest of the archive of a local
+-- package. The argument is the directory of the package.
+archiveDigestPath :: FilePath -> FilePath
+archiveDigestPath packageDirectory = packageDirectory </> "lib" </> "archive.sha256"
+
+removeFileIfExists :: FilePath -> IO ()
+removeFileIfExists path = do
+  exists <- doesFileExist path
+  when exists (removeFile path)
 
 readStampText :: FilePath -> IO (Maybe String)
 readStampText path = do

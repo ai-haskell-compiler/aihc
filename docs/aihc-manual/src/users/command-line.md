@@ -209,6 +209,18 @@ It keeps the module artifacts of a build under `.aihc-target`.
 | `--store DIR` | Override the store root. |
 | `--build-root DIR` | Write the module artifacts under `DIR` instead of `.aihc-target`. |
 
+The build root also keeps two stamps.
+A stamp records SHA-256 digests and no time.
+
+- The link stamp records the digests of the inputs of a link.
+  If no input changed and the executable exists, AIHC does not link the executable again.
+- `aihc run` writes a run stamp for a local package that has a lock file.
+  The run stamp records the digests of the lock file, the project files, and each file of each local package.
+  If no digest changed, `aihc run` starts the executable immediately.
+  It does not make a plan, compile modules, or link.
+  In this case, AIHC does not show the warnings of the earlier build again.
+  If `AIHC_CORE_LIBS_ROOT` or `AIHC_PRIM_SRC` is set, AIHC does not use a run stamp.
+
 ## Debug options
 
 These options keep intermediate files or add run-time checks.

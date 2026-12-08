@@ -15,17 +15,23 @@ import Aihc.Cli.Build (BuiltProgram (..), buildExecutableToRun)
 import Aihc.Cli.Install (ModuleCompileConfig)
 import Aihc.Cli.Options (BuildOptions (..), RunOptions (..))
 import Aihc.Cli.Progress (withProgress)
+import Aihc.Cli.RunStamp (checkRunStamp, prepareRunStamp, recordRunStamp)
 import Aihc.Native (NativeTarget (..), hostNativeTarget, renderNativeTarget)
 import Control.Monad (unless, when)
 import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..), exitWith)
-import System.IO (stderr)
+import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess (..), proc, waitForProcess, withCreateProcess)
 
 -- | Build the executable with the progress on stderr, run it, and exit
--- with its exit code.
-runRun :: (ModuleCompileConfig -> ModuleCompileConfig) -> RunOptions -> IO ()
-runRun adjust options = do
+-- with its exit code. The text is a key of the options that the build
+-- options do not hold.
+--
+-- When a run stamp of the request shows that no input of the build
+-- changed, the command starts the executable of the earlier build. It then
+-- makes no plan, compiles nothing, and links nothing. See "Aihc.Cli.RunStamp".
+runRun :: String -> (ModuleCompileConfig -> ModuleCompileConfig) -> RunOptions -> IO ()
+runRun stampKey adjust options = do
   let buildOptions = runBuildOptions options
       target = buildTarget buildOptions
   when (buildNoLink buildOptions) $
@@ -35,10 +41,22 @@ runRun adjust options = do
   -- The llvm target makes an executable for the host.
   unless (target == Llvm || Just target == hostNativeTarget) $
     ioError (userError ("run cannot start an executable for the target " <> renderNativeTarget target <> " on this host. Use build"))
-  program <- withProgress stderr (\reporter -> buildExecutableToRun reporter buildOptions adjust)
-  -- The output of a main module can be a relative path such as Main, and
-  -- a name without a directory is looked up in PATH.
-  executable <- makeAbsolute (builtOutput program)
+  stamp <- prepareRunStamp stampKey buildOptions
+  checked <- traverse checkRunStamp stamp
+  executable <- case checked of
+    Just (Right path) -> do
+      when (buildVerbose buildOptions) $
+        hPutStrLn stderr ("Reuse run stamp: no input of " <> path <> " changed")
+      pure path
+    _ -> do
+      -- The digests from before the build.
+      let before = either Just (const Nothing) =<< checked
+      program <- withProgress stderr (\reporter -> buildExecutableToRun reporter buildOptions adjust)
+      -- The output of a main module can be a relative path such as Main, and
+      -- a name without a directory is looked up in PATH.
+      path <- makeAbsolute (builtOutput program)
+      sequence_ (recordRunStamp <$> stamp <*> before <*> pure (builtLocalRoots program) <*> pure path)
+      pure path
   code <- runExecutable executable (runArguments options)
   case code of
     ExitSuccess -> pure ()

@@ -68,13 +68,17 @@ import Aihc.PackagePlan
     PlanOrigin (..),
     PlanRequest (..),
     PlannedPackages (..),
+    ToolPlan (..),
+    coreLibsEmbedded,
     planBuildContext,
   )
 import Aihc.PackagePlan.Project (ProjectComponent (..))
 import Aihc.Resolve (Package (..), PackageId (..))
 import Control.Monad (forM, forM_, unless, when)
 import Data.List (nub)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import System.Directory (canonicalizePath, doesFileExist, getCurrentDirectory, makeAbsolute)
 import System.FilePath (dropExtension, takeFileName, (<.>), (</>))
@@ -120,7 +124,12 @@ data BuiltProgram = BuiltProgram
     -- working directory for a main module. A test suite runs there.
     builtPackageRoot :: !FilePath,
     -- | The executable, or its link bundle with @--no-link@.
-    builtOutput :: !FilePath
+    builtOutput :: !FilePath,
+    -- | The source directory of each local package that the build of the
+    -- program reads: the package of the program, the local packages below
+    -- it, and the local packages of its build tools. See
+    -- 'componentLocalRoots'.
+    builtLocalRoots :: ![FilePath]
   }
   deriving (Eq, Show)
 
@@ -247,7 +256,30 @@ linkPrograms reporter options adjust targetsOf = do
           inProgressItem (componentItem component) $
             linkCompiledExecutable config (positionIndependence options) (buildWasmImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
           report (ProgressDone (componentItem component))
-          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output)
+          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component))
+
+-- | The source directories of the local packages that a component reads.
+-- The source directory of the component is the first. A development build
+-- of aihc reads the core libraries from its checkout, so their directories
+-- are also in the list. A release build holds the core libraries in its
+-- executable.
+componentLocalRoots :: ExecutableComponent -> [FilePath]
+componentLocalRoots component =
+  componentSourceRoot component : Set.toAscList (go Set.empty Set.empty (componentDependencies component))
+  where
+    -- The plans share their dependencies, so each plan is visited once.
+    go _ roots [] = roots
+    go seen roots (plan : rest)
+      | Set.member key seen = go seen roots rest
+      | otherwise =
+          go
+            (Set.insert key seen)
+            (if readsSources plan then Set.insert (planSourcePath plan) roots else roots)
+            (planDependencyPlans plan <> concatMap toolPlans (planBuildTools plan) <> rest)
+      where
+        key = (planName plan, planSourcePath plan)
+    toolPlans tool = toolPlanRoot tool : Map.elems (toolPlanPackages tool)
+    readsSources plan = planOrigin plan == PlanLocal || (planOrigin plan == PlanCore && not coreLibsEmbedded)
 
 -- | The executable of a main module. Its modules build under the build
 -- root, and the packages that the constraints name go into the store. A

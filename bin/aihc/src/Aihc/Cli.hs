@@ -49,7 +49,7 @@ runCommand (CmdInstall splices warnings opts) = warnNativeSplices (spliceNativeP
 runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
 runCommand (CmdRepl opts) = runReplWith (withBuildTools withSandboxedSplices) opts
-runCommand (CmdRun splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runRun (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdRun splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runRun (show splices <> show warnings) (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand (CmdTest splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
 
 -- | Give the warning flags of the command line to the build.
