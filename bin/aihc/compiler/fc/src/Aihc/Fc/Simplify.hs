@@ -169,6 +169,7 @@ simplifyProgram primPackage phase siteLimit program =
             spTailCost = 0,
             spInScrutinee = False,
             spLocalCandidates = Map.empty,
+            spCandidateUsers = Map.empty,
             spFacts = emptyFacts,
             spEscapes = True,
             spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
@@ -628,6 +629,12 @@ data Simpl = Simpl
     -- candidate, because a copy under that binder would capture the name.
     -- See 'localCandidateEnv'.
     spLocalCandidates :: !(Map Name (Set Name)),
+    -- | For each free name of the body of a local candidate, the
+    -- candidates that had the name when they came into scope. A binder
+    -- then finds the candidates that it removes without a look at every
+    -- candidate in scope. An entry stays when its candidate goes away,
+    -- so a reader must test it against 'spLocalCandidates'.
+    spCandidateUsers :: !(Map Name (Set Name)),
     -- | The results of the comparisons around the expression under
     -- simplification. They decide a later comparison of the same operands
     -- and remove alternatives that a case on a variable cannot select.
@@ -1429,7 +1436,7 @@ impliedLiteralAlternatives env scrutinee binder alternatives
   where
     (defaults, others) = List.partition ((== AltDefault) . altCon) (NE.toList alternatives)
     literals = [(literal, rhs) | Alt (AltLit literal) [] [] rhs <- others]
-    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty}
+    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = Map.empty}
     covered name scrutineeType defaultRhs (literal, rhs) = do
       let value = ExLit literal scrutineeType
           withValue = substExpr (Map.fromList ((name, value) : [(binderName named, value) | named <- foldr (:) [] binder]))
@@ -2933,7 +2940,8 @@ localCandidateEnv env binder rhs body
     Set.notMember name mentioned =
       env
         { spInline = Map.insert name (Candidate rhs (if reducing then SitesReducing else SitesUnconditional) False guidance) (spInline env),
-          spLocalCandidates = Map.insert name mentioned (spLocalCandidates env)
+          spLocalCandidates = Map.insert name mentioned (spLocalCandidates env),
+          spCandidateUsers = Set.foldl' (\users free -> Map.insertWith Set.union free (Set.singleton name) users) (spCandidateUsers env) mentioned
         }
   | otherwise = env
   where
@@ -3112,12 +3120,20 @@ shadowNames names env
     !facts = forgetNames shadowed (spFacts env)
     shadowed = Set.fromList names
     -- A local candidate that one of the names binds again, or whose body
-    -- mentions one of them.
-    captured =
-      [ candidate
-      | (candidate, mentioned) <- Map.toList (spLocalCandidates env),
-        Set.member candidate shadowed || not (Set.disjoint mentioned shadowed)
-      ]
+    -- mentions one of them. The users of each name give the candidates
+    -- to test: a scan of every candidate in scope for each binder was
+    -- quadratic in a chain of local functions.
+    captured
+      | Map.null (spLocalCandidates env) = []
+      | otherwise =
+          Set.toList . Set.fromList $
+            [name | name <- names, Map.member name (spLocalCandidates env)]
+              <> [ candidate
+                 | name <- names,
+                   candidate <- maybe [] Set.toList (Map.lookup name (spCandidateUsers env)),
+                   Just mentioned <- [Map.lookup candidate (spLocalCandidates env)],
+                   Set.member name mentioned
+                 ]
 
 -- | Record that the binders of an unlifted type hold values: such a value
 -- is never a thunk. A case with one default alternative on such a binder
@@ -4375,6 +4391,7 @@ constantCallPattern env headExpr' args' =
                 spTailCost = 0,
                 spInScrutinee = False,
                 spLocalCandidates = Map.empty,
+                spCandidateUsers = Map.empty,
                 spFacts = emptyFacts,
                 spEscapes = True,
                 spFixed = (spFixed env) {spBodies = Map.empty}
@@ -4825,7 +4842,7 @@ mkLet env bind body
     Occurrences 1 False <- uses = do
       before <- get
       let earlier = MonoidMap.get name (ssCopied before)
-      body' <- simplifyExpr env {spDone = Map.insert name rhs (spDone env)} body
+      body' <- moveToUse env {spDone = Map.insert name rhs (spDone env)} body
       copies <- gets (subtract earlier . MonoidMap.get name . ssCopied)
       if copies <= 1
         then pure (if unused name body' then body' else ExLet bind body')
@@ -4974,12 +4991,82 @@ mkLet env bind body
           unused name scrutinee && all (separateUses . altRhs) alternatives
       | otherwise = False
     uses = occurrencesUnder True (spCredit env) (spInside env) name body
+    -- The walk that moves the right-hand side to its one use. A lazy let
+    -- in front of the use that does not use the binder is simplified
+    -- already. Thus only the expression after such lets is simplified
+    -- again. That can change the uses of the binder of a passed let: a
+    -- call of it can take a copy, and a rule can remove a use. Such a
+    -- let, and each passed let around it, is built again from the new
+    -- body. A passed let whose binder has the same number of uses as
+    -- before stays as it is.
+    --
+    -- A walk that simplified each passed let again built it again, with
+    -- the walks of its body that this function does. A chain of n lets
+    -- with one use each, above m lets that stay, built m lets n times.
+    -- The instance of @Read@ that is derived for a type of 700
+    -- constructors has such a chain, and its module took 10 minutes.
+    moveToUse scope0 expr0 = do
+      let (passed, scope, rest) = passLets scope0 [] expr0
+      rest' <- simplifyExpr scope rest
+      let passedNames = Set.fromList [binderName (bindBinder inner) | (_, inner) <- passed]
+          before = useCounts passedNames rest
+          after = useCounts passedNames rest'
+          sameUses inner = MonoidMap.get (binderName (bindBinder inner)) before == MonoidMap.get (binderName (bindBinder inner)) after
+          -- The passed lets from the last one to the first one.
+          rebuild (inner', changed) (letScope, inner)
+            | not changed && sameUses inner = pure (ExLet inner inner', False)
+            | otherwise = (,True) <$> mkLet letScope inner inner'
+      if Set.null passedNames
+        then pure rest'
+        else fst <$> foldM rebuild (rest', False) passed
+    -- The lets that the move passes, each with the environment around
+    -- it, from the last one to the first one. Then the environment of the
+    -- expression after them, and that expression.
+    passLets scope passed expr =
+      case expr of
+        ExLet inner rest
+          | passedName /= name,
+            isLiftedBinder (spEnv scope) passedBinder,
+            not (isStrictBinder (spEnv scope) passedBinder),
+            not (exprMentionsAny (Set.singleton name) passedRhs) ->
+              passLets (localCandidateEnv (bindingEnv scope passedBinder passedRhs) passedBinder passedRhs rest) ((scope, inner) : passed) rest
+          where
+            passedBinder = bindBinder inner
+            passedName = binderName passedBinder
+            passedRhs = bindRhs inner
+        _ -> (passed, scope, expr)
     package = tePrimPackage (spEnv env)
     intTypeName = Name "Int#" SortTypeConstructor (OriginTop package "GHC.Prim")
     intRepName = wiredGhcTypes package "IntRep" SortDataConstructor
     intType = TyCon intTypeName
     intRep = TyCon intRepName
     dummy = ExLit (LitInt intRep 0) intType
+
+-- | The number of uses of each of the given names in an expression. As
+-- 'exprMentionsAny' does, the walk reads names only, and a binder hides
+-- no name.
+useCounts :: Set Name -> Expr -> MonoidMap Name (Sum Int)
+useCounts names
+  | Set.null names = const MonoidMap.empty
+  | otherwise = go MonoidMap.empty
+  where
+    go !counts expr =
+      case expr of
+        ExVar name
+          | Set.member name names -> MonoidMap.adjust (+ 1) name counts
+          | otherwise -> counts
+        ExLit {} -> counts
+        ExCoercion {} -> counts
+        ExApp function argument -> go (go counts function) argument
+        ExTyApp function _ -> go counts function
+        ExLam _ body -> go counts body
+        ExTyLam _ body -> go counts body
+        ExLet bind body -> go (go counts (bindRhs bind)) body
+        ExRec binds body -> go (List.foldl' (\current bind -> go current (bindRhs bind)) counts binds) body
+        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
+        ExAbsurd scrutinee _ -> go counts scrutinee
+        ExCast body _ -> go counts body
+        ExForeignCall _ _ arguments -> List.foldl' go counts arguments
 
 -- | Replace the first argument of each call of a local function with a
 -- literal. The result is 'Nothing' when a use of the function is not
@@ -5114,74 +5201,89 @@ sinkGroup binds wrap body
 --
 -- The result tells whether the group entered a case or went away.
 sinkGroupWith :: SinkMode -> Set Name -> [Bind] -> (Expr -> Expr) -> Expr -> (Expr, Bool)
-sinkGroupWith mode rhsNames binds wrap expr0
-  | not (uses expr0) = (expr0, True)
-  | otherwise = go expr0
+sinkGroupWith mode rhsNames binds wrap = moved . sink
   where
     names = Set.fromList (map (binderName . bindBinder) binds)
     uses = exprMentionsAny names
     safeBinder binder = Set.notMember (binderName binder) names && Set.notMember (binderName binder) rhsNames
-    -- The moved expression, and whether the group entered a case or
-    -- went away. The expression uses the group. A let or a recursive
-    -- group that the move passes does not use it in its right-hand sides,
-    -- so the body after it uses the group too, and the walk does not test
-    -- the body again.
-    go expr =
+    -- The moved expression, and whether the group entered a case or went
+    -- away. An expression that does not use the group drops it.
+    moved found
+      | sinkUses found = sinkMoved found
+      | otherwise = (sinkExpr found, True)
+    -- What the move finds in an expression. Each field is read only when
+    -- the move needs it, and the fields of a part come from the fields of
+    -- its parts. Thus the walk reads each part of the expression one
+    -- time.
+    --
+    -- A walk that tested each alternative of a case for a use, and then
+    -- tested the parts of the alternative again, read an expression one
+    -- time for each case around it. A group that moved through n nested
+    -- cases read the code after them n times.
+    sink expr =
       case expr of
+        -- A let or a recursive group that the move passes does not use
+        -- the group in its right-hand sides, so the body after it uses
+        -- the group too.
         ExLet inner rest
           | safeBinder (bindBinder inner),
-            not (uses (bindRhs inner)) ->
-              ExLet inner `first` go rest
-        ExRec inners rest
-          | all (safeBinder . bindBinder) inners,
-            not (any (uses . bindRhs) inners) ->
-              ExRec inners `first` go rest
-        ExLet inner rest
+            not rhsUses ->
+              Sink expr (sinkUses after) (sinkAvoids after) (ExLet inner `first` sinkMoved after)
           | mode `elem` [EveryUseAndJoin, EveryAlternativeAndJoin],
             safeBinder (bindBinder inner),
             Just parameters <- joinParameters inner rest,
             all safeBinder parameters ->
-              (ExLet inner {bindRhs = intoJoin (bindRhs inner)} (fst (goAlternative rest)), True)
-        ExCase scrutinee binder alternatives
-          | movable expr ->
-              (ExCase scrutinee binder (fmap (\alternative -> alternative {altRhs = fst (goAlternative (altRhs alternative))}) alternatives), True)
-        _ -> (wrap expr, False)
-    goAlternative expr
-      | not (uses expr) = (expr, True)
-      | otherwise = go expr
+              Sink expr (rhsUses || sinkUses after) False (ExLet inner {bindRhs = intoJoin (bindRhs inner)} (fst (moved after)), True)
+          | otherwise -> Sink expr (rhsUses || sinkUses after) False (wrap expr, False)
+          where
+            rhsUses = uses (bindRhs inner)
+            after = sink rest
+        ExRec inners rest
+          | all (safeBinder . bindBinder) inners,
+            not rhsUses ->
+              Sink expr (sinkUses after) (sinkAvoids after) (ExRec inners `first` sinkMoved after)
+          | otherwise -> Sink expr (rhsUses || sinkUses after) False (wrap expr, False)
+          where
+            rhsUses = any (uses . bindRhs) inners
+            after = sink rest
+        ExCase scrutinee binder alternatives ->
+          let scrutineeUses = uses scrutinee
+              found = fmap (sink . altRhs) alternatives
+              -- Whether the group can enter the case.
+              movable =
+                all safeBinder binder
+                  && not scrutineeUses
+                  && all (all safeBinder . altBinders) alternatives
+                  && case mode of
+                    EveryAlternative -> any avoids found
+                    OneAlternative -> length (filter sinkUses (NE.toList found)) == 1
+                    EveryUse -> True
+                    EveryUseAndJoin -> True
+                    EveryAlternativeAndJoin -> any avoids found
+              entered = ExCase scrutinee binder (NE.zipWith (\alternative part -> alternative {altRhs = fst (moved part)}) alternatives found)
+           in Sink expr (scrutineeUses || any sinkUses found) movable (if movable then (entered, True) else (wrap expr, False))
+        _ -> Sink expr (uses expr) False (wrap expr, False)
+    -- Whether a path through the expression does not use the group.
+    avoids found = not (sinkUses found) || sinkAvoids found
     -- The body of a join point gets the group, under its parameters.
     intoJoin expr =
       case expr of
         ExLam parameter inner -> ExLam parameter (intoJoin inner)
-        _ -> fst (goAlternative expr)
-    -- Whether the group can enter a case.
-    movable expr =
-      case expr of
-        ExCase scrutinee binder (NE.toList -> alternatives) ->
-          all safeBinder binder
-            && not (uses scrutinee)
-            && all (all safeBinder . altBinders) alternatives
-            && case mode of
-              EveryAlternative -> any (avoids . altRhs) alternatives
-              OneAlternative -> length (filter (uses . altRhs) alternatives) == 1
-              EveryUse -> True
-              EveryUseAndJoin -> True
-              EveryAlternativeAndJoin -> any (avoids . altRhs) alternatives
-        _ -> False
-    -- Whether a path through the expression does not use the group.
-    avoids expr = not (uses expr) || avoidsUsed expr
-    -- The same for an expression that uses the group.
-    avoidsUsed expr =
-      case expr of
-        ExLet inner rest
-          | safeBinder (bindBinder inner),
-            not (uses (bindRhs inner)) ->
-              avoidsUsed rest
-        ExRec inners rest
-          | all (safeBinder . bindBinder) inners,
-            not (any (uses . bindRhs) inners) ->
-              avoidsUsed rest
-        _ -> movable expr
+        _ -> fst (moved (sink expr))
+
+-- | What 'sinkGroupWith' finds in an expression.
+data Sink = Sink
+  { -- | The expression itself.
+    sinkExpr :: Expr,
+    -- | Whether the expression uses the group.
+    sinkUses :: Bool,
+    -- | For an expression that uses the group: whether a path through it
+    -- does not use the group.
+    sinkAvoids :: Bool,
+    -- | For an expression that uses the group: the expression with the
+    -- group moved into it, and whether the group entered a case.
+    sinkMoved :: (Expr, Bool)
+  }
 
 -- | Whether a lazy value is so cheap that two evaluations of it cost less
 -- than a thunk: a small case on a primitive operand whose alternatives
