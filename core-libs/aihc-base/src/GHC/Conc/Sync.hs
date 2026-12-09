@@ -42,6 +42,9 @@ module GHC.Conc.Sync
     modifyMVar_,
     setAllocationCounter,
     getAllocationCounter,
+    setUncaughtExceptionHandler,
+    getUncaughtExceptionHandler,
+    reportError,
   )
 where
 
@@ -56,6 +59,7 @@ import GHC.IO.Exception (AsyncException (ThreadKilled), BlockedIndefinitelyOnMVa
 import GHC.IO.Handle.Text (hPutStrLn)
 import GHC.IO.StdHandles (stderr)
 import GHC.IO.Unsafe (unsafePerformIO)
+import GHC.IORef (IORef, newIORef, readIORef, writeIORef)
 import GHC.Prim
 import GHC.Types (Int (I#))
 import GHC.Word (Word64 (..))
@@ -114,22 +118,47 @@ myThreadId =
     )
 
 -- | Schedule an action on a new green thread. As in GHC, an exception that
--- the action does not catch ends only the new thread, and the handler
--- writes it to the standard error.
+-- the action does not catch ends only the new thread, and the uncaught
+-- exception handler reports it.
 forkIO :: IO () -> IO ThreadId
 forkIO action = forkIOWithoutHandler (action `catch` childHandler)
 
 -- | Report an exception that ends a forked thread. As in GHC, the handler
--- writes nothing for a thread that was killed or blocked forever.
+-- reports nothing for a thread that was killed or blocked forever. If the
+-- report raises an exception, the handler reports that exception.
 childHandler :: SomeException -> IO ()
-childHandler exception
+childHandler exception = catch (reportChildException exception) childHandler
+
+reportChildException :: SomeException -> IO ()
+reportChildException exception
   | Just ThreadKilled <- fromException exception = return ()
   | Just BlockedIndefinitelyOnMVar <- fromException exception = return ()
   | Just BlockedIndefinitelyOnSTM <- fromException exception = return ()
-  | otherwise = catch (hPutStrLn stderr (displayException exception)) ignoreException
-  where
-    ignoreException :: SomeException -> IO ()
-    ignoreException _ = return ()
+  | otherwise = reportError exception
+
+-- | Give the exception to the uncaught exception handler.
+reportError :: SomeException -> IO ()
+reportError exception = do
+  handler <- getUncaughtExceptionHandler
+  handler exception
+
+-- | The handler of the exceptions that a thread does not catch. At the
+-- start of the program, the top handler sets the GHC report format. This
+-- initial value only writes the message to the standard error.
+uncaughtExceptionHandler :: IORef (SomeException -> IO ())
+uncaughtExceptionHandler = unsafePerformIO (newIORef writeException)
+{-# NOINLINE uncaughtExceptionHandler #-}
+
+writeException :: SomeException -> IO ()
+writeException exception = hPutStrLn stderr (displayException exception)
+
+-- | Set the handler of the exceptions that a thread does not catch.
+setUncaughtExceptionHandler :: (SomeException -> IO ()) -> IO ()
+setUncaughtExceptionHandler = writeIORef uncaughtExceptionHandler
+
+-- | Get the handler of the exceptions that a thread does not catch.
+getUncaughtExceptionHandler :: IO (SomeException -> IO ())
+getUncaughtExceptionHandler = readIORef uncaughtExceptionHandler
 
 forkIOWithoutHandler :: IO () -> IO ThreadId
 forkIOWithoutHandler (IO action) =
