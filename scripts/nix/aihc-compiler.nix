@@ -78,20 +78,40 @@
       executables = [executable];
       oneDependencyBuild = true;
     };
+
+  # The data files of bin/aihc/aihc.cabal: the WebAssembly runtime. The
+  # build gives no Cabal data directory, so the compiler looks for the files
+  # under the default prefix, /usr/local/share, and a wasm build fails.
+  # The wrapper gives the data directory in aihc_datadir. A value that the
+  # user sets stays, as the value of the justfile does.
+  dataFiles = pkgs.lib.fileset.toSource {
+    root = ../../bin/aihc;
+    fileset = ../../bin/aihc/compiler/wasm/runtime;
+  };
+  withDataFiles = executable: unwrapped:
+    pkgs.runCommand executable {
+      nativeBuildInputs = [pkgs.makeWrapper];
+      meta.mainProgram = executable;
+    } ''
+      mkdir -p "$out/share"
+      cp -R ${dataFiles} "$out/share/aihc"
+      makeWrapper ${unwrapped}/bin/${executable} "$out/bin/${executable}" \
+        --set-default aihc_datadir "$out/share/aihc"
+    '';
 in
   if aihc == null
   then null
   else {
-    aihc = buildExecutable {
+    aihc = withDataFiles "aihc" (buildExecutable {
       directory = "bin/aihc";
       executable = "aihc";
-    };
-    aihc-dev = buildExecutable {
+    });
+    aihc-dev = withDataFiles "aihc-dev" (buildExecutable {
       directory = "bin/aihc-dev";
       executable = "aihc-dev";
       # `aihc-dev explore` embeds the TextMate grammars.
       extraDirectories = ["editors/grammars/syntaxes"];
-    };
+    });
     # The report tools of scripts/update-generated-content.sh.
     resolve-extension-progress = buildExecutable {
       directory = "tooling/aihc-resolve-tooling-common";
