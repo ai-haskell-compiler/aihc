@@ -1224,6 +1224,10 @@ static int aihc_bound_switch(AihcCapability *capability) {
   if (task == own) {
     return 0;
   }
+  /* This OS thread can wait as a spare worker. */
+  if (!aihc_handover_prepare(capability)) {
+    aihc_fail("cannot give the capability to another OS thread");
+  }
   capability->current_thread = NULL;
   capability->stack_next = NULL;
   aihc_stack_set_limit(capability);
@@ -1355,6 +1359,9 @@ static void aihc_handover_yield(AihcCapability *capability, int idle) {
     capability->handover_free = 1;
   }
   if (aihc_bound_task_current != NULL || aihc_thread_retired) {
+    /* The wait of a spare worker wakes the returned call. This OS thread
+       does not wait as a spare worker, so it wakes the call itself. */
+    aihc_host_condition_broadcast(capability->handover_condition);
     aihc_host_lock_release(capability->handover_lock);
     aihc_os_thread_wait(capability);
     return;

@@ -49,7 +49,7 @@ import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.Prim (Int#, RealWorld, State#, ThreadId#, mkWeakNoFinalizer#)
 import GHC.Types (Int (I#))
 import GHC.Weak (Weak (..))
-import Prelude (Bool (..), Either (..), Eq (..), Int, either, fail, return, ($), (>>), (>>=))
+import Prelude (Bool (..), Either, Eq (..), Int, either, fail, otherwise, return, ($), (>>), (>>=))
 
 -- | Run the action in a child thread. Give its result to the callback.
 forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId
