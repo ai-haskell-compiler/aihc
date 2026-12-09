@@ -82,7 +82,7 @@ test_generatesPathsModule =
     assertBool "expected getDataFileName export" ("getDataFileName :: FilePath -> IO FilePath" `isInfixOf` generatedSource)
 
     case filter ((== generated) . HC.fileInfoPath) files of
-      [info] -> assertEqual "expected generated module to depend on base" [T.pack "base"] (HC.fileInfoDependencies info)
+      [info] -> assertEqual "expected generated module to depend on its package and base" [T.pack "paths-demo", T.pack "base"] (HC.fileInfoDependencies info)
       _ -> assertFailure "expected exactly one FileInfo for generated Paths module"
 
 -- | A cross build must write the directories of the target into the

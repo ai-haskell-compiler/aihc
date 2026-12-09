@@ -171,7 +171,8 @@ data FileInfo = FileInfo
     fileInfoIncludeDirs :: [FilePath],
     -- | Default language from the @default-language@ field.
     fileInfoLanguage :: Maybe String,
-    -- | Build dependency package names.
+    -- | Build dependency package names. For a file of a build context,
+    -- the package itself comes first, as in @cabal_macros.h@.
     fileInfoDependencies :: [Text],
     -- | The tool that turns the file into Haskell, when its suffix names one.
     -- The file at 'fileInfoPath' is that tool's input; a plain Haskell
