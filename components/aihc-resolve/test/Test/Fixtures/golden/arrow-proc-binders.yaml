@@ -2,6 +2,9 @@ extensions:
 - Arrows
 modules:
 - |
+  module Data.Either (Either (..)) where
+  data Either a b = Left a | Right b
+- |
   module Control.Arrow (arr, (>>>), first, app, (|||), loop) where
   arr f = f
   f >>> g = g
@@ -45,13 +48,21 @@ annotated:
   │    └─ v 6
   └─ v Control.Arrow
 - |-
+  module Data.Either (Either (..)) where
+  data Either a b = Left a | Right b
+       │            │        └─ v Data.Either
+       │            └─ v Data.Either
+       └─ t Data.Either
+- |-
   {-# LANGUAGE Arrows #-}
   module Main where
   f g = proc (x, y) -> do
-  │ │   │││││     │  └─ v 9
-  │ │   │││││     └─ v 8
+  │ │   │││││││     │  └─ v 9
+  │ │   │││││││     └─ v 8
   │ │   └─ v Control.Arrow
+  │ │   └─ v Data.Either
   │ │   └─ v Control.Arrow
+  │ │   └─ v Data.Either
   │ │   └─ v Control.Arrow
   │ │   └─ v Control.Arrow
   │ │   └─ v Control.Arrow

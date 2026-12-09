@@ -910,7 +910,6 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
     AihcTransactionTimer *timer = (AihcTransactionTimer *)object;
     aihc_visit_value(&timer->variable, visitor, context);
     timer->final = visitor(timer->final, context);
-    timer->next = aihc_visit_pointer(timer->next, visitor, context);
     return 1;
   }
   default:
@@ -1951,8 +1950,10 @@ void aihc_visit_machine_roots(AihcMachine *machine, uint64_t root_count,
   for (uint64_t index = 0; index < root_count; ++index) {
     roots[index] = visitor(roots[index], context);
   }
-  machine->transaction_timers =
-      aihc_visit_pointer(machine->transaction_timers, visitor, context);
+  for (uint64_t index = 0; index < machine->transaction_timer_count; ++index) {
+    machine->transaction_timers[index] = aihc_visit_pointer(
+        machine->transaction_timers[index], visitor, context);
+  }
   for (uint64_t index = 0; index < 3; ++index) {
     aihc_rts_set_root(
         index, aihc_visit_pointer(aihc_rts_root(index), visitor, context));
@@ -2882,7 +2883,20 @@ typedef struct AihcStmWaiter AihcStmWaiter;
 struct AihcStmWaiter {
   AihcIoRequest *request;
   struct AihcStmWaiter *next;
+  /* The link that points to this record: the head of the list, or the
+     next field of the record before it. Thus a removal does not search the
+     list. */
+  struct AihcStmWaiter **link;
 };
+
+/* Remove a waiter from the list. The caller holds the STM wait lock. */
+static void aihc_stm_unlink_waiter(AihcStmWaiter *waiter) {
+  *waiter->link = waiter->next;
+  if (waiter->next != NULL) {
+    waiter->next->link = waiter->link;
+  }
+  waiter->request->stm_waiter = NULL;
+}
 
 /* Without workers, the machine has no STM wait lock. Only one OS thread
    then uses the list of waiters, and it needs no lock. */
@@ -2902,17 +2916,13 @@ static void aihc_stm_waiters_unlock(AihcMachine *machine) {
 static void aihc_stm_forget_waiter(AihcMachine *machine,
                                    AihcIoRequest *request) {
   aihc_stm_waiters_lock(machine);
-  for (AihcStmWaiter **link = &machine->stm_waiters; *link != NULL;
-       link = &(*link)->next) {
-    AihcStmWaiter *waiter = *link;
-    if (waiter->request == request) {
-      if (request->deadline == UINT64_MAX) {
-        --machine->stm_forever_count;
-      }
-      *link = waiter->next;
-      free(waiter);
-      break;
+  AihcStmWaiter *waiter = request->stm_waiter;
+  if (waiter != NULL) {
+    if (request->deadline == UINT64_MAX) {
+      --machine->stm_forever_count;
     }
+    aihc_stm_unlink_waiter(waiter);
+    free(waiter);
   }
   aihc_stm_waiters_unlock(machine);
 }
@@ -2932,8 +2942,10 @@ static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode) {
   while (waiter != NULL) {
     AihcStmWaiter *next = waiter->next;
     AihcIoRequest *request = waiter->request;
+    request->stm_waiter = NULL;
     __atomic_store_n(&request->mode, mode, __ATOMIC_SEQ_CST);
     __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&request->capability->io_timer_woken, 1, __ATOMIC_SEQ_CST);
     AihcCapability *owner = request->capability;
     if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
       aihc_host_wake(owner);
@@ -2966,12 +2978,13 @@ static int aihc_stm_abandon_newest(AihcMachine *machine,
   }
   AihcStmWaiter *waiter = *newest;
   AihcIoRequest *request = waiter->request;
-  *newest = waiter->next;
+  aihc_stm_unlink_waiter(waiter);
   if (request->deadline == UINT64_MAX) {
     --machine->stm_forever_count;
   }
   __atomic_store_n(&request->mode, AIHC_STM_WAIT_ABANDONED, __ATOMIC_SEQ_CST);
   __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&request->capability->io_timer_woken, 1, __ATOMIC_SEQ_CST);
   AihcCapability *owner = request->capability;
   if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
     aihc_host_wake(owner);
@@ -3252,6 +3265,10 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     aihc_fail("a foreign callback cannot suspend");
   }
   AihcMachine *machine = capability->machine;
+  /* The thread stops, so the timer deadline of its transaction no longer
+     belongs to the capability. The thread can continue on another
+     capability, or another thread can begin a transaction here. */
+  capability->stm_deadline_thread = 0;
   /* The thread that ran here is suspended: its record names its top frame,
      and the next thread sets the stack pointer when it resumes. Until then
      the capability runs no stack, so a collection in the schedule takes the
@@ -3933,6 +3950,14 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
     capability->io_requests_tail->next = request;
   }
   capability->io_requests_tail = request;
+  if (request->kind != AIHC_IO_TIMER) {
+    capability->io_has_descriptors = 1;
+  } else {
+    uint64_t deadline = __atomic_load_n(&request->deadline, __ATOMIC_SEQ_CST);
+    if (deadline < capability->io_timer_earliest) {
+      capability->io_timer_earliest = deadline;
+    }
+  }
   __atomic_add_fetch(&capability->io_request_count, 1, __ATOMIC_SEQ_CST);
   return aihc_schedule(capability);
 }
@@ -4641,6 +4666,16 @@ static void aihc_cancel_wait_locked(AihcCapability *capability,
         aihc_stm_forget_waiter(capability->machine, request);
       }
       aihc_cancel_timer(capability, request);
+    } else if (request->kind == AIHC_IO_TIMER) {
+      /* The wait of a transaction in retry stops. The request leaves the
+         list of waiters. Its deadline becomes zero, so the next poll that
+         examines the requests removes it. No thread waits for the request,
+         so a late removal does no harm. A search of the requests of the
+         capability for each cancelled wait, or a poll that examines each
+         request after each cancel, costs too much time when many threads
+         sleep. */
+      aihc_stm_forget_waiter(capability->machine, request);
+      __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
     }
     break;
   }
@@ -5995,6 +6030,8 @@ static void aihc_stm_expire_timers(AihcCapability *capability);
 uint64_t aihc_stm_begin(AihcCapability *capability) {
   if (capability->current_thread->transaction == NULL) {
     aihc_stm_expire_timers(capability);
+    capability->stm_deadline_thread = capability->current_thread->id;
+    capability->stm_deadline = UINT64_MAX;
   }
   uint64_t words = aihc_record_words(sizeof(AihcTransaction));
   AihcTransaction *transaction =
@@ -6205,6 +6242,70 @@ static uint64_t aihc_stm_commit_locked(AihcCapability *capability) {
   return 1;
 }
 
+/* The binary heap of the pending timers. The parent of index i is at
+   (i - 1) / 2, and no deadline is before the deadline of its parent. Thus
+   an addition and an expiry cost a time that increases with the logarithm
+   of the number of timers. The caller holds the object lock. */
+static void aihc_timer_heap_push(AihcMachine *machine,
+                                 AihcTransactionTimer *timer) {
+  if (machine->transaction_timer_count == machine->transaction_timer_capacity) {
+    uint64_t capacity = machine->transaction_timer_capacity == 0
+                            ? 64
+                            : machine->transaction_timer_capacity * 2;
+    AihcTransactionTimer **timers = realloc(machine->transaction_timers,
+                                            (size_t)capacity * sizeof(*timers));
+    if (timers == NULL) {
+      aihc_fail("out of memory");
+    }
+    machine->transaction_timers = timers;
+    machine->transaction_timer_capacity = capacity;
+  }
+  AihcTransactionTimer **timers = machine->transaction_timers;
+  uint64_t index = machine->transaction_timer_count;
+  while (index != 0) {
+    uint64_t parent = (index - 1) / 2;
+    if (timers[parent]->deadline <= timer->deadline) {
+      break;
+    }
+    timers[index] = timers[parent];
+    index = parent;
+  }
+  timers[index] = timer;
+  __atomic_store_n(&machine->transaction_timer_count,
+                   machine->transaction_timer_count + 1, __ATOMIC_RELEASE);
+}
+
+/* Remove the timer with the earliest deadline from the heap. The heap
+   must not be empty. The caller holds the object lock. */
+static AihcTransactionTimer *aihc_timer_heap_pop(AihcMachine *machine) {
+  AihcTransactionTimer **timers = machine->transaction_timers;
+  AihcTransactionTimer *first = timers[0];
+  uint64_t count = machine->transaction_timer_count - 1;
+  __atomic_store_n(&machine->transaction_timer_count, count, __ATOMIC_RELEASE);
+  if (count == 0) {
+    return first;
+  }
+  AihcTransactionTimer *last = timers[count];
+  uint64_t index = 0;
+  for (;;) {
+    uint64_t child = index * 2 + 1;
+    if (child >= count) {
+      break;
+    }
+    if (child + 1 < count &&
+        timers[child + 1]->deadline < timers[child]->deadline) {
+      ++child;
+    }
+    if (last->deadline <= timers[child]->deadline) {
+      break;
+    }
+    timers[index] = timers[child];
+    index = child;
+  }
+  timers[index] = last;
+  return first;
+}
+
 AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
                            AihcSlot initial, AihcSlot final) {
   uint64_t timer_words = aihc_record_words(sizeof(AihcTransactionTimer));
@@ -6213,11 +6314,14 @@ AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
      its variable are global too. */
   int global = capability->machine->capability_count > 1 && delay > 0;
   AihcSlot start = delay <= 0 ? final : initial;
+  /* A variable with a timer has a second element, its timer. */
+  int64_t elements = delay > 0 ? 2 : 1;
   AihcValue *variable =
-      global ? aihc_array_initialize(
-                   aihc_gc_allocate_global(capability, aihc_array_words(1)), 1,
-                   start)
-             : aihc_mutvar_new(capability, start);
+      global
+          ? aihc_array_initialize(
+                aihc_gc_allocate_global(capability, aihc_array_words(elements)),
+                elements, start)
+          : aihc_array_new(capability, elements, start);
   if (delay > 0) {
     AihcTransactionTimer *timer =
         (AihcTransactionTimer *)(global ? aihc_gc_allocate_global(capability,
@@ -6232,10 +6336,13 @@ AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
     timer->deadline = (uint64_t)delay > maximum / 1000
                           ? UINT64_MAX
                           : now + (uint64_t)delay * 1000;
-    aihc_object_lock(capability->machine);
-    timer->next = capability->machine->transaction_timers;
-    capability->machine->transaction_timers = timer;
-    aihc_object_unlock(capability->machine);
+    aihc_write_barrier(capability, variable);
+    __atomic_store_n(&variable->fields[2], (AihcSlot)(uintptr_t)timer,
+                     __ATOMIC_RELEASE);
+    AihcMachine *machine = capability->machine;
+    aihc_object_lock(machine);
+    aihc_timer_heap_push(machine, timer);
+    aihc_object_unlock(machine);
   }
   return variable;
 }
@@ -6246,31 +6353,34 @@ AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
    expiry. The changed count then ends that wait at once. Without the
    change, the thread waits for a commit that possibly does not occur. */
 static void aihc_stm_expire_timers(AihcCapability *capability) {
-  if (__atomic_load_n(&capability->machine->transaction_timers,
-                      __ATOMIC_ACQUIRE) == NULL) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&machine->transaction_timer_count, __ATOMIC_ACQUIRE) ==
+      0) {
     return;
   }
-  aihc_object_lock(capability->machine);
+  aihc_object_lock(machine);
   uint64_t now = aihc_host_monotonic_ns();
   int expired = 0;
-  AihcTransactionTimer **link = &capability->machine->transaction_timers;
-  while (*link != NULL) {
-    AihcTransactionTimer *timer = *link;
-    if (timer->deadline <= now) {
-      aihc_write_barrier(capability, timer->variable);
-      __atomic_store_n(&timer->variable->fields[1], timer->final,
-                       __ATOMIC_RELEASE);
-      *link = timer->next;
-      expired = 1;
-    } else {
-      link = &timer->next;
-    }
+  while (machine->transaction_timer_count != 0 &&
+         machine->transaction_timers[0]->deadline <= now) {
+    AihcTransactionTimer *timer = aihc_timer_heap_pop(machine);
+    aihc_write_barrier(capability, timer->variable);
+    __atomic_store_n(&timer->variable->fields[1], timer->final,
+                     __ATOMIC_RELEASE);
+    /* A transaction that reads the variable after this does not wait for
+       the timer. */
+    __atomic_store_n(&timer->deadline, UINT64_MAX, __ATOMIC_SEQ_CST);
+    expired = 1;
   }
+  /* An expiry changes only the variables of its timers. A transaction that
+     read one of them waits until the deadline of that timer, so the poll
+     ends that wait, and this function wakes no waiter. A transaction that
+     read the variable before the expiry and retries after it sees a new
+     commit count, and runs again at once. */
   if (expired) {
-    ++capability->machine->stm_commit_count;
-    aihc_stm_wake_waiters(capability->machine, AIHC_STM_WAIT_WOKEN);
+    ++machine->stm_commit_count;
   }
-  aihc_object_unlock(capability->machine);
+  aihc_object_unlock(machine);
 }
 
 /* A read inside a transaction sees the newest write of the transaction and
@@ -6292,6 +6402,21 @@ AihcSlot aihc_tvar_read(AihcCapability *capability, AihcValue *variable) {
       }
     }
   }
+  /* The variable of a pending timer changes at the deadline of the timer.
+     The deadline is read before the value: an expiry between the two
+     reads then gives an early wake, and not a lost one. Another thread can
+     have begun a transaction on this capability since this one began.
+     Then the retry does not use the deadline. See aihc_stm_wait_request. */
+  if (variable->fields[0] == 2 &&
+      capability->stm_deadline_thread == capability->current_thread->id) {
+    const AihcTransactionTimer *timer =
+        (const AihcTransactionTimer *)(uintptr_t)__atomic_load_n(
+            &variable->fields[2], __ATOMIC_ACQUIRE);
+    uint64_t deadline = __atomic_load_n(&timer->deadline, __ATOMIC_SEQ_CST);
+    if (deadline < capability->stm_deadline) {
+      capability->stm_deadline = deadline;
+    }
+  }
   AihcSlot value = __atomic_load_n(&variable->fields[1], __ATOMIC_ACQUIRE);
   aihc_log_add(capability, transaction, &transaction->reads, variable, value);
   return value;
@@ -6307,7 +6432,8 @@ AihcSlot aihc_tvar_read_io(AihcCapability *capability, AihcValue *variable) {
 
 /* The request of a transaction that retries. A commit after the reads of
    the transaction ends the wait at once. Otherwise the request waits for
-   the next commit or the earliest STM timer, also without workers. Without
+   the next commit or the earliest deadline of the STM timers that the
+   transaction read, also without workers. Without
    workers, a thread in a safe call of the capability can commit when the
    call returns, and another thread of the capability can commit while this
    thread waits. As in GHC, the transaction does not run again before one
@@ -6320,12 +6446,18 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
   request->kind = AIHC_IO_TIMER;
   request->mode = AIHC_STM_WAIT_TIMER;
   request->deadline = UINT64_MAX;
+  request->stm_waiter = NULL;
   aihc_object_lock(machine);
-  for (AihcTransactionTimer *timer = machine->transaction_timers; timer != NULL;
-       timer = timer->next) {
-    if (timer->deadline < request->deadline) {
-      request->deadline = timer->deadline;
-    }
+  AihcThread *thread = capability->current_thread;
+  if (capability->stm_deadline_thread == thread->id) {
+    /* Only a commit or one of the timers that the transaction read can
+       change what it read. */
+    request->deadline = capability->stm_deadline;
+  } else if (machine->transaction_timer_count != 0) {
+    /* Another transaction began on this capability after the transaction
+       of this thread, so the timers of its reads are not known. The
+       earliest timer comes before each of them. */
+    request->deadline = machine->transaction_timers[0]->deadline;
   }
   /* A context switch can run another thread between the abort and this
      request, and that thread can commit. */
@@ -6343,7 +6475,12 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
   waiter->request = request;
   aihc_stm_waiters_lock(machine);
   waiter->next = machine->stm_waiters;
+  waiter->link = &machine->stm_waiters;
+  if (waiter->next != NULL) {
+    waiter->next->link = &waiter->next;
+  }
   machine->stm_waiters = waiter;
+  request->stm_waiter = waiter;
   if (request->deadline == UINT64_MAX) {
     ++machine->stm_forever_count;
   }

@@ -8,6 +8,7 @@ module Aihc.Tc.Generate.Bind
     checkLocalDecls,
     inferLocalDecls,
     inferRhsWithLocals,
+    inferGuardQualifiers,
     inferGuardedRhss,
     checkGuardedRhss,
     collectRawSigs,

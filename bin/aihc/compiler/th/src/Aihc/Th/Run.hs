@@ -32,7 +32,7 @@ import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, patternResultFromTree, typeResultFromTree)
-import Aihc.Th.Reify (fixityTree, reifyConStrictness, reifyInfo, reifyRoles)
+import Aihc.Th.Reify (fixityTree, reifyConStrictness, reifyInfo, reifyRoles, reifyType)
 import Aihc.Th.Request (Request (..), RequestName (..), extensionsReply, globalNameTree, lookupNameReply, reportedFailure, requestFromTree, requestName)
 import Aihc.Th.Splices (FactsAnswer, LocalFacts, LocalFixity, NameLookup, ScopedName (..), Splice (..), SpliceRequest (..), SpliceResult (..))
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
@@ -171,9 +171,16 @@ fromSplice (splice, original) prim =
 --   @TupE [Just e]@ becomes @MkSolo (e)@, @TupP [p]@ becomes
 --   @MkSolo (p)@, and @TupleT 1@ becomes @Solo@. The parentheses keep
 --   an operator chain in the element apart from the application.
+-- * The constructor @(#,#)@ of an unboxed tuple of @GHC.Types@ becomes
+--   @Tuple2#@, the name that the core library gives it.
 builtinNames :: Tree -> Tree
 builtinNames tree =
   case tree of
+    TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], flavour@(TreeNode "NameG" [TreeNode "DataName" [], _, TreeNode "ModName" [TreeString "GHC.Types"]])]
+      | Just commas <- T.stripSuffix "#)" =<< T.stripPrefix "(#" occurrence,
+        not (T.null commas),
+        T.all (== ',') commas ->
+          TreeNode "Name" [TreeNode "OccName" [TreeString ("Tuple" <> T.pack (show (T.length commas + 1)) <> "#")], flavour]
     TreeNode "StarT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Type"]
     TreeNode "ConstraintT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Constraint"]
     TreeNode "TupleT" [TreeInteger 1] -> TreeNode "ConT" [primName "TcClsName" "GHC.Tuple" "Solo"]
@@ -222,6 +229,7 @@ describeRequests made =
         RequestReifyRoles name _ -> Just name
         RequestReifyConStrictness name _ -> Just name
         RequestReifyFixity name _ -> Just name
+        RequestReifyType name _ -> Just name
         RequestReport {} -> Nothing
         RequestLocation -> Nothing
         RequestLookupName {} -> Nothing
@@ -232,7 +240,8 @@ describeRequests made =
 -- to @reify@ is an @Either String Info@ value. The reply to @reifyRoles@ is
 -- an @Either String [Role]@ value. The reply to @reifyConStrictness@ is an
 -- @Either String [DecidedStrictness]@ value. The reply to @reifyFixity@ is
--- an @Either String (Maybe Fixity)@ value. A name that the compiler cannot
+-- an @Either String (Maybe Fixity)@ value. The reply to @reifyType@ is an
+-- @Either String Type@ value. A name that the compiler cannot
 -- find has no fixity declaration that the compiler knows, so it gives
 -- 'Nothing'. The reply to @location@ is the @Loc@ value of the splice.
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
@@ -248,6 +257,7 @@ answerRequest fromGuest lookupName reify fixity putDoc getDoc request location r
         RequestReify name global -> facts reifyInfo name global
         RequestReifyRoles name global -> facts reifyRoles name global
         RequestReifyConStrictness name global -> facts reifyConStrictness name global
+        RequestReifyType name global -> facts reifyType name global
         RequestReifyFixity name requested -> do
           answer <- case requested of
             RequestGlobal global -> fixity global

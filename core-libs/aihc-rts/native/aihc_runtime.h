@@ -490,6 +490,23 @@ struct AihcCapability {
   /* The bytes that the capability had allocated at its last allocation
      sample of the cost-centre profiler. See aihc_cost_profile.c. */
   uint64_t profile_allocated;
+  /* A lower bound of the deadlines of the timer requests of the
+     capability. A poll that cannot block does not examine the requests
+     while this time is in the future, each request is a timer, and no
+     other capability ended a wait. Zero makes the next poll examine each
+     request. See aihc_posix_poll. */
+  uint64_t io_timer_earliest;
+  /* Not zero when a request of the capability is not a timer. */
+  uint64_t io_has_descriptors;
+  /* Not zero when another capability ended the wait of a timer request
+     of this capability. See aihc_stm_wake_waiters. */
+  uint64_t io_timer_woken;
+  /* The number of the thread whose top transaction began last on this
+     capability, and the earliest deadline of the pending timers that the
+     transaction read. A retry of that thread waits until this deadline or
+     a commit. See aihc_stm_wait_request. */
+  uint64_t stm_deadline_thread;
+  uint64_t stm_deadline;
 };
 
 /* The reason that starts a collection. The statistics report a count for
@@ -555,7 +572,13 @@ struct AihcMachine {
   uint64_t heap_peak_bytes;
   uint64_t gc_count;
   uint64_t gc_time_ns;
-  AihcTransactionTimer *transaction_timers;
+  /* The pending timers of registerDelay, a binary heap in which the
+     earliest deadline is first. The object lock guards the heap. The
+     array is outside the heap, and the roots of the machine are its
+     elements. See aihc_stm_expire_timers. */
+  uint64_t transaction_timer_count;
+  uint64_t transaction_timer_capacity;
+  AihcTransactionTimer **transaction_timers;
   /* The transactions that wait in retry for a commit, and the count of
      those among them without a timer. stm_wait_lock guards both and takes
      no other lock. Each commit and each timer expiry increment

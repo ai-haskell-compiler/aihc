@@ -376,6 +376,8 @@ typeFromTree tree =
     -- A promoted list. A cons onto a promoted list literal becomes one
     -- literal, as in the source text @'[a, b]@.
     (TreeNode "PromotedNilT" [], []) -> Right (TList Promoted [])
+    (TreeNode "PromotedTupleT" [TreeInteger size], fields)
+      | toInteger (length fields) == size -> TTuple Boxed Promoted <$> mapM typeFromTree fields
     (TreeNode "PromotedConsT" [], [first, rest]) -> do
       first' <- typeFromTree first
       rest' <- typeFromTree rest

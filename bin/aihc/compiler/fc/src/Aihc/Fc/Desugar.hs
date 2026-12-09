@@ -670,6 +670,11 @@ dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bind
         Syn.DeclData dataDecl -> do
           info <- lookupDataType DataTyCon package moduleName' (unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))) dataTypes
           (: []) <$> convertDataType env info
+        -- A @type data@ declaration becomes a data type too. No term
+        -- uses its constructors.
+        Syn.DeclTypeData dataDecl -> do
+          info <- lookupDataType DataTyCon package moduleName' (unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))) dataTypes
+          (: []) <$> convertDataType env info
         Syn.DeclTypeSyn synonymDecl -> do
           info <- lookupSynonym package moduleName' (unqualifiedNameText (binderHeadName (typeSynHead synonymDecl))) tyCons
           convertSynonym env info

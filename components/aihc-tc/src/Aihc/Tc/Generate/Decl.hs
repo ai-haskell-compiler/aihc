@@ -1022,6 +1022,7 @@ declarationDataConKeys :: Decl -> [GlobalName]
 declarationDataConKeys declaration =
   case peelDeclSourceSpan declaration of
     DeclData info -> concatMap constructorKeys (dataDeclConstructors info)
+    DeclTypeData info -> concatMap constructorKeys (dataDeclConstructors info)
     DeclNewtype info -> maybe [] constructorKeys (newtypeDeclConstructor info)
     _ -> []
   where
@@ -1032,6 +1033,7 @@ declarationTypeKeys :: Decl -> [GlobalName]
 declarationTypeKeys declaration =
   case peelDeclSourceSpan declaration of
     DeclData info -> key (binderHeadName (dataDeclHead info))
+    DeclTypeData info -> key (binderHeadName (dataDeclHead info))
     DeclNewtype info -> key (binderHeadName (newtypeDeclHead info))
     DeclTypeSyn info -> key (binderHeadName (typeSynHead info))
     DeclDataFamilyDecl info -> key (binderHeadName (dataFamilyDeclHead info))
@@ -1595,6 +1597,12 @@ annotateDeclTc origin classMethods checkedValueTypes derived decl =
           pure (annotateDeclAt (valueDeclSpan valueDecl) (typeAnnotation ty) (DeclValue valueDecl'))
       | otherwise -> pure decl
     DeclData dataDecl -> annotateDataDeclTc dataDecl
+    DeclTypeData dataDecl -> asTypeData <$> annotateDataDeclTc dataDecl
+      where
+        asTypeData annotated =
+          case annotated of
+            DeclData annotatedDecl -> DeclTypeData annotatedDecl
+            _ -> annotated
     DeclNewtype newtypeDecl -> annotateNewtypeDeclTc newtypeDecl
     DeclTypeSyn typeSynDecl -> annotateTypeSynDeclTc typeSynDecl
     DeclDataFamilyDecl familyDecl -> annotateDataFamilyDeclTc familyDecl
@@ -4788,6 +4796,8 @@ resolvedTypeKey name = do
 registerTypeDeclHeader :: Map GlobalName (BinderHead UnqualifiedName) -> Map GlobalName TypeScheme -> Decl -> TcM ()
 registerTypeDeclHeader _ kindSchemes (DeclData dataDecl) =
   registerDataDeclHeader (resolvedTypeKey (binderHeadName (dataDeclHead dataDecl)) >>= (`Map.lookup` kindSchemes)) dataDecl
+registerTypeDeclHeader _ kindSchemes (DeclTypeData dataDecl) =
+  registerDataDeclHeader (resolvedTypeKey (binderHeadName (dataDeclHead dataDecl)) >>= (`Map.lookup` kindSchemes)) dataDecl
 registerTypeDeclHeader _ kindSchemes (DeclNewtype newtypeDecl) =
   registerNewtypeDeclHeader (resolvedTypeKey (binderHeadName (newtypeDeclHead newtypeDecl)) >>= (`Map.lookup` kindSchemes)) newtypeDecl
 registerTypeDeclHeader associatedClasses kindSchemes (DeclDataFamilyDecl familyDecl) = do
@@ -4888,6 +4898,7 @@ predeclareTypeConstructor knownScheme declaration =
     DeclSourceSpan _ inner -> predeclareTypeConstructor knownScheme inner
     DeclTc _ inner -> predeclareTypeConstructor knownScheme inner
     DeclError _ inner -> predeclareTypeConstructor knownScheme inner
+    DeclTypeData dataDeclaration -> predeclareTypeConstructor knownScheme (DeclData dataDeclaration)
     DeclData dataDeclaration ->
       let binder = binderHeadName (dataDeclHead dataDeclaration)
           name = unqualifiedNameText binder
@@ -4953,7 +4964,8 @@ storeTyConInfo info = do
     Nothing -> extendTyConEnvPermanent info
 
 registerStructuralDecl :: (Text, Text) -> Decl -> TcM [TcBindingResult]
-registerStructuralDecl origin (DeclData dataDecl) = registerDataConstructors origin dataDecl
+registerStructuralDecl origin (DeclData dataDecl) = registerDataConstructors False origin dataDecl
+registerStructuralDecl origin (DeclTypeData dataDecl) = registerDataConstructors True origin dataDecl
 registerStructuralDecl origin (DeclNewtype newtypeDecl) = registerNewtypeConstructor origin newtypeDecl
 registerStructuralDecl origin (DeclDataFamilyInst familyInst) = registerDataFamilyInstance origin familyInst
 registerStructuralDecl origin (DeclTypeFamilyDecl familyDecl) = registerClosedTypeFamilyEquations origin familyDecl
@@ -4987,6 +4999,7 @@ predeclareTypeLevelDataConstructors declaration =
     DeclSourceSpan _ inner -> predeclareTypeLevelDataConstructors inner
     DeclTc _ inner -> predeclareTypeLevelDataConstructors inner
     DeclError _ inner -> predeclareTypeLevelDataConstructors inner
+    DeclTypeData dataDeclaration -> predeclareTypeLevelDataConstructors (DeclData dataDeclaration)
     DeclData dataDeclaration -> do
       let parentBinder = binderHeadName (dataDeclHead dataDeclaration)
           parentName = unqualifiedNameText parentBinder
@@ -6401,8 +6414,10 @@ dependentParams paramInfos kind = do
       any (typeMentionsTyVar tyVar) (drop position laterKinds' <> [resultKind'])
     ]
 
-registerDataConstructors :: (Text, Text) -> DataDecl -> TcM [TcBindingResult]
-registerDataConstructors origin dataDecl = do
+-- | Register the constructors of a data declaration. The flag tells
+-- whether a @type data@ declaration declares them.
+registerDataConstructors :: Bool -> (Text, Text) -> DataDecl -> TcM [TcBindingResult]
+registerDataConstructors typeData origin dataDecl = do
   let tyBinder = binderHeadName (dataDeclHead dataDecl)
       tyName = unqualifiedNameText tyBinder
   maybeInfo <- lookupDeclaredTyCon tyBinder
@@ -6448,7 +6463,8 @@ registerDataConstructors origin dataDecl = do
             dtiFlavor = DataTyCon,
             dtiConstructors = constructors,
             dtiNominalRoles = replicate (length tyVars) False,
-            dtiCType = cTypePragma (dataDeclCTypePragma dataDecl)
+            dtiCType = cTypePragma (dataDeclCTypePragma dataDecl),
+            dtiTypeData = typeData
           }
       pure (bindings <> selectorBindings)
 
@@ -6558,7 +6574,8 @@ registerNewtypeConstructor origin newtypeDecl = do
             dtiFlavor = NewtypeTyCon,
             dtiConstructors = constructors,
             dtiNominalRoles = replicate (length tyVars) False,
-            dtiCType = cTypePragma (newtypeDeclCTypePragma newtypeDecl)
+            dtiCType = cTypePragma (newtypeDeclCTypePragma newtypeDecl),
+            dtiTypeData = False
           }
       pure (maybeToList constructor <> selectorBindings)
 

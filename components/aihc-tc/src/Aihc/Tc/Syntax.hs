@@ -97,6 +97,7 @@ module Aihc.Tc.Syntax
     LiteralSyntax (..),
     DoBindMethods (..),
     DoRecMethods (..),
+    ProcChoice (..),
     ProcMethods (..),
     literalMatchNames,
     nPlusKMatchNames,
@@ -311,7 +312,7 @@ import Aihc.Tc.Annotations
 import Aihc.Tc.Env (DataFamilyInstanceInfo, TypeFamilyInstanceInfo)
 import Aihc.Tc.Error (TcDiagnostic)
 import Aihc.Tc.Evidence (EvVar)
-import Aihc.Tc.Types (TcType)
+import Aihc.Tc.Types (TcType, TyCon)
 import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
@@ -1775,8 +1776,9 @@ data ProcMethods = ProcMethods
     -- | The @app@ method, when the command has an application with
     -- @-\<\<@. Its type is @forall b c. a (a b c, b) c@.
     procApp :: Maybe Expr,
-    -- | The @|||@ method, when the command has an @if@ or a @case@ command.
-    procChoice :: Maybe Expr,
+    -- | The expressions of a choice, when the command has an @if@ or a
+    -- @case@ command.
+    procChoice :: Maybe ProcChoice,
     -- | The @loop@ method, when the command has a @rec@ statement.
     procLoop :: Maybe Expr
   }
@@ -1785,7 +1787,25 @@ data ProcMethods = ProcMethods
 -- | The methods of a @proc@ expression.
 procMethodsExprs :: ProcMethods -> [Expr]
 procMethodsExprs (ProcMethods arr compose first app choice loop) =
-  [arr, compose, first] <> catMaybes [app, choice, loop]
+  [arr, compose, first] <> catMaybes [app] <> maybe [] procChoiceExprs choice <> catMaybes [loop]
+
+-- | The expressions that the desugaring of an @if@ or a @case@ command
+-- uses. The desugaring sends the input of the command to one branch. A
+-- value of the type @Either@ says which branch gets the input.
+data ProcChoice = ProcChoice
+  { -- | The @|||@ method that joins the arrows of two branches. Its type is
+    -- @forall b c d. a b d -> a c d -> a (Either b c) d@.
+    choiceMethod :: Expr,
+    -- | The @Left@ constructor. Its type is @forall b c. b -> Either b c@.
+    choiceLeft :: Expr,
+    -- | The @Right@ constructor. Its type is @forall b c. c -> Either b c@.
+    choiceRight :: Expr
+  }
+  deriving (Eq, Show)
+
+-- | The expressions of a choice.
+procChoiceExprs :: ProcChoice -> [Expr]
+procChoiceExprs (ProcChoice method left right) = [method, left, right]
 
 -- | What the type checker found for a @proc@ expression.
 data TcProc = TcProc
@@ -1793,7 +1813,16 @@ data TcProc = TcProc
     -- the pattern and to the result type of the command.
     tcProcType :: !TcType,
     -- | The arrow type @a@ of the expression.
-    tcProcArrow :: !TcType
+    tcProcArrow :: !TcType,
+    -- | The unit type. The desugarer uses it for an empty environment and
+    -- for an empty argument stack.
+    tcProcUnit :: !TcType,
+    -- | The type constructor of a pair. The desugarer uses it for the
+    -- environment of a command and for the input of its arrow.
+    tcProcPair :: !TyCon,
+    -- | The type constructor @Either@, when the command has an @if@ or a
+    -- @case@ command. The desugarer uses it for the input of a choice.
+    tcProcEither :: !(Maybe TyCon)
   }
   deriving (Eq, Show)
 

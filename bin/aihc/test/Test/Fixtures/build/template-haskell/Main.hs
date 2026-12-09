@@ -5,7 +5,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
-{-# LANGUAGE TypeApplications, TypeFamilies #-}
+{-# LANGUAGE PolyKinds, TypeAbstractions, TypeApplications, TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 
 module Main (main) where
@@ -20,7 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Lower (Fam (..), Holder (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
+import Lower (Fam (..), Holder (..), Holds (..), Index (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -594,6 +594,46 @@ main = do
                      InstanceD Nothing [] _ [DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name []] []] -> "instance " <> nameBase family <> " " <> nameBase name
                      _ -> "other"
                lift (unwords (map form decls)))
+  -- A quote gives kinds as GHC does: a result kind with a star, a
+  -- parameter with a kind, an invisible parameter, a visible forall, a
+  -- binder with a kind, and a type application.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   data Shelf a (f :: * -> *) :: * -> * where
+                     MkShelf :: forall a f (x :: *). f x -> Shelf a f x
+                   data Tagged @k (a :: k)
+                   data Visible :: forall k -> k -> Kind.Type
+                   |]
+               ty <- [t|Proxy @Bool True|]
+               let star = AppT (AppT ArrowT StarT) StarT
+                   form decl = case decl of
+                     DataD [] _ [PlainTV _ BndrReq, KindedTV _ BndrReq kind] (Just result) [ForallC [PlainTV _ SpecifiedSpec, PlainTV _ SpecifiedSpec, KindedTV _ SpecifiedSpec StarT] [] (GadtC _ [_] _)] []
+                       | kind == star && result == star -> "result"
+                     DataD [] _ [PlainTV _ BndrInvis, KindedTV _ BndrReq (VarT _)] Nothing [] [] -> "invisible"
+                     DataD [] _ [] (Just (ForallVisT [PlainTV _ ()] (AppT (AppT ArrowT (VarT _)) (ConT _)))) [] [] -> "visible"
+                     _ -> "other"
+                   typeForm = case ty of
+                     AppT (AppKindT (ConT _) (ConT _)) (PromotedT _) -> "application"
+                     _ -> "other"
+               lift (unwords (map form decls <> [typeForm])))
+  -- Reify gives types as GHC does: the kind of a type constructor, a kind
+  -- signature on a constructor whose arguments do not give its kind, the
+  -- forms of the promoted list constructors, a type data declaration, and
+  -- the name of the constructor of an unboxed tuple.
+  putStrLn $(do
+               kind <- reifyType ''Maybe
+               TyConI (DataD _ _ _ _ [NormalC _ [(_, field)]] _) <- reify ''Holds
+               TyConI (TypeDataD _ [] Nothing [NormalC calm []]) <- reify ''Mood
+               DataConI _ (ConT parent) _ <- reify ''Calm
+               DataConI tuple _ _ <- reify (unboxedTupleDataName 2)
+               let kindForm = case kind of
+                     AppT (AppT ArrowT StarT) StarT -> "arrow"
+                     _ -> "other"
+                   fieldForm = case field of
+                     AppT (ConT _) (AppT (AppT PromotedConsT (PromotedT _)) (SigT PromotedNilT (AppT ListT (ConT _)))) -> "list"
+                     _ -> "other"
+               lift (unwords [kindForm, fieldForm, nameBase calm, nameBase parent, nameBase tuple]))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)

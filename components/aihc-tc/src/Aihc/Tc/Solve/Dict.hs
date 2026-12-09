@@ -48,6 +48,7 @@ import Control.Monad (foldM, foldM_, guard, when, zipWithM, zipWithM_, (<=<), (>
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..), runMaybeT)
 import Control.Monad.Trans.State.Strict (get, gets, modify')
+import Data.Char (isAlphaNum, isUpper)
 import Data.List (elemIndex, partition, sortOn)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
@@ -1840,13 +1841,33 @@ rewriteWithRules context rules = go
 -- | The evidence for a wanted implicit parameter from the evidence of its binding.
 --
 -- An occurrence of a function with a @HasCallStack@ constraint pushes its call
--- site onto the parent call stack.
+-- site onto the parent call stack. As in GHC, the call stack names the
+-- function without the module qualifier of the occurrence. Thus @H.foo@
+-- gives the name @foo@.
 implicitParamEvidence :: Ct -> Text -> TcType -> EvTerm -> EvTerm
 implicitParamEvidence ct name payload parent =
   case (callStackOrigin name payload, ctOrigin ct, ctLoc ct) of
     (Just origin, OccurrenceOf function, Just (SourceSpan file startLine startColumn endLine endColumn _ _)) ->
-      EvCallStackPush origin function (CallSite file startLine startColumn endLine endColumn) parent
+      EvCallStackPush origin (unqualifiedOccurrence function) (CallSite file startLine startColumn endLine endColumn) parent
     _ -> parent
+
+-- | The name of an occurrence without its module qualifier. A qualifier is
+-- a sequence of module name parts, and each part is followed by a dot.
+-- Thus @M.foo@ gives @foo@, and @M..@ gives the operator @.@.
+unqualifiedOccurrence :: Text -> Text
+unqualifiedOccurrence occurrence =
+  case T.uncons occurrence of
+    Just (first, _)
+      | isUpper first,
+        (part, rest) <- T.span isModuleNameCharacter occurrence,
+        Just (_, name) <- T.uncons rest,
+        T.isPrefixOf "." rest,
+        not (T.null name),
+        not (T.null part) ->
+          unqualifiedOccurrence name
+    _ -> occurrence
+  where
+    isModuleNameCharacter character = isAlphaNum character || character == '_' || character == '\''
 
 -- | The package and module of the @CallStack@ type when the implicit
 -- parameter has the type @CallStack@.

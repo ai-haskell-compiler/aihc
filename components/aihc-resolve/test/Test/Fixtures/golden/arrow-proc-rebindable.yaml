@@ -3,6 +3,9 @@ extensions:
 - RebindableSyntax
 modules:
 - |
+  module Data.Either (Either (..)) where
+  data Either a b = Left a | Right b
+- |
   {-# LANGUAGE Arrows, RebindableSyntax #-}
   module Main where
   arr f = f
@@ -11,6 +14,12 @@ modules:
   g = proc x -> arr -< x
   h = proc x -> if x then arr -< x else arr -< x
 annotated:
+- |-
+  module Data.Either (Either (..)) where
+  data Either a b = Left a | Right b
+       │            │        └─ v Data.Either
+       │            └─ v Data.Either
+       └─ t Data.Either
 - |-
   {-# LANGUAGE Arrows, RebindableSyntax #-}
   module Main where
@@ -36,11 +45,13 @@ annotated:
   │   └─ v Main
   └─ v Main
   h = proc x -> if x then arr -< x else arr -< x
-  │   ││││    └─ v 5  └─ v 5 │      └─ v 5 │      └─ v 5
+  │   ││││││    └─ v 5  └─ v 5 │      └─ v 5 │      └─ v 5
   │   └─ v Main           └─ v Main     └─ v Main
+  │   └─ v Data.Either
+  │   └─ v Main
+  │   └─ v Data.Either
+  │   └─ v Main
   │   └─ v Error unbound
-  │   └─ v Main
-  │   └─ v Main
   └─ v Main
 status: pass
-reason: RebindableSyntax takes the methods of a proc expression from the lexical scope. A command without a choice needs no choice method, and an if command reports the unbound choice method
+reason: RebindableSyntax takes the methods of a proc expression from the lexical scope. A command without a choice needs no choice method, and an if command reports the unbound choice method. The Left and Right constructors of a choice come from the built-in scope

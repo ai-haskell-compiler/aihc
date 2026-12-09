@@ -1,0 +1,25 @@
+extensions: []
+modules:
+  - |
+    module Test where
+
+    import GHC.Stack (HasCallStack, callStack, getCallStack)
+
+    -- The name of the function that the call stack gives for its call.
+    caller :: HasCallStack => String
+    caller = case getCallStack callStack of
+      (name, _) : _ -> name
+      [] -> "no call"
+
+    main :: IO ()
+    main = do
+      putStrLn caller
+      putStrLn Test.caller
+stdout: |
+  caller
+  caller
+output: |
+  ()
+expression: main
+status: pass
+reason: As in GHC, the call stack names a function without the module qualifier of the call.
