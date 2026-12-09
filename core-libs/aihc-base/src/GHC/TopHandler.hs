@@ -25,7 +25,7 @@ import Data.Typeable (tyConModule, tyConName, tyConPackage, typeOf, typeRepTyCon
 import Foreign.C.Error (Errno (..), ePIPE)
 import Foreign.C.Types (CInt (..))
 import GHC.Conc.Signal (setHandler)
-import GHC.Conc.Sync (myThreadId, throwTo, yield)
+import GHC.Conc.Sync (myThreadId, reportError, setUncaughtExceptionHandler, throwTo, yield)
 import GHC.IO (IO (..))
 import GHC.IO.Exception (IOErrorType (ResourceVanished), IOException (..), blockedIndefinitelyOnMVar)
 import GHC.Int (Int (..), Int64)
@@ -42,6 +42,7 @@ import Prelude
 -- exception. Then, the shutdown flushes them again, as in GHC.
 runMainIO :: IO a -> IO a
 runMainIO action = do
+  setUncaughtExceptionHandler defaultHandler
   registerDeadlockException
   mainThread <- myThreadId
   weakMainThread <- mkWeakThreadId mainThread
@@ -153,12 +154,15 @@ isStdoutBrokenPipe exception =
 reportStackOverflow :: IO ()
 reportStackOverflow = writeStderrLine "stack overflow"
 
--- | Write the exception as the GHC 9.12 top handler does: the program name,
--- the type of the exception, the message, and then the context. The context
--- holds, for example, the backtrace of a 'throwIO' or 'error' call. As in
--- GHC, the text of each annotation gives its own final newline.
-reportError :: SomeException -> IO ()
-reportError exception = do
+-- | Write the exception as the default uncaught exception handler of GHC
+-- 9.12 does: the program name, the type of the exception, the message, and
+-- then the context. The context holds, for example, the backtrace of a
+-- 'throwIO' or 'error' call. As in GHC, the text of each annotation gives
+-- its own final newline. Before the report, the handler flushes the
+-- standard output, as GHC does.
+defaultHandler :: SomeException -> IO ()
+defaultHandler exception = do
+  catch (hFlush stdout) ignoreException
   programName <- getProgName
   writeStderrLine
     ( programName

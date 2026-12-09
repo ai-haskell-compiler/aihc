@@ -1,0 +1,29 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Concurrent (forkIO)
+    import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+    import Control.Exception (ErrorCall (..), SomeException, displayException, throwIO, toException)
+    import GHC.Conc.Sync (getUncaughtExceptionHandler, setUncaughtExceptionHandler)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      before <- getUncaughtExceptionHandler
+      reported <- newEmptyMVar
+      setUncaughtExceptionHandler (\exception -> putMVar reported (displayException (exception :: SomeException)))
+      _ <- forkIO (throwIO (ErrorCall "child failed"))
+      takeMVar reported >>= putStrLn
+      handler <- getUncaughtExceptionHandler
+      handler (toException (ErrorCall "direct call"))
+      takeMVar reported >>= putStrLn
+      setUncaughtExceptionHandler before
+stdout: |
+  child failed
+  direct call
+expression: main
+output: |
+  ()
+status: pass
+reason: GHC.Conc.Sync.setUncaughtExceptionHandler sets the handler that gets the exception of a forked thread, and getUncaughtExceptionHandler gives it back, as in GHC
