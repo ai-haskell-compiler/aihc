@@ -7,6 +7,7 @@
 module Aihc.Http
   ( httpGet,
     httpGetToFile,
+    httpRequest,
   )
 where
 
@@ -61,3 +62,8 @@ describe url err = case ioe_errno err of
     | code > statusErrnoBase && code < statusErrnoBase + 1000 ->
         "HTTP " ++ show (code - statusErrnoBase) ++ " for " ++ url
   _ -> "Failed to get " ++ url ++ ": " ++ show err
+
+-- | A request with a method, headers, and a body. The wasi:http host of
+-- aihc only opens a URL for a read, so this call is not available.
+httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
+httpRequest _ url _ _ = pure (Left ("HTTP requests other than GET are not available on wasm32-wasip3: " <> url))

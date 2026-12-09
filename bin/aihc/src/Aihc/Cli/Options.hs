@@ -257,6 +257,8 @@ defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map
 -- | Show or collect the shared build cache.
 data CacheOptions = CacheOptions
   { cacheStoreRoot :: !(Maybe FilePath),
+    -- | The cache directory, instead of the directory of the store.
+    cacheDirectory :: !(Maybe FilePath),
     cacheAction :: !CacheAction
   }
   deriving (Eq, Show)
@@ -264,6 +266,9 @@ data CacheOptions = CacheOptions
 data CacheAction
   = CacheShowStatistics
   | CacheCollect !CacheCollectOptions
+  | -- | Serve the cache directory on the standard streams, for a remote
+    -- build through @ssh@.
+    CacheServe
   deriving (Eq, Show)
 
 data CacheCollectOptions = CacheCollectOptions
@@ -392,17 +397,41 @@ cacheOptionsParser =
     ( OA.command
         "stats"
         ( OA.info
-            (CacheOptions <$> cacheStoreOption <*> pure CacheShowStatistics OA.<**> OA.helper)
+            (CacheOptions <$> cacheStoreOption <*> cacheDirectoryOption <*> pure CacheShowStatistics OA.<**> OA.helper)
             (OA.progDesc "Show the size, the build roots, and the hits and misses of the cache")
         )
         <> OA.command
           "gc"
           ( OA.info
-              (CacheOptions <$> cacheStoreOption <*> (CacheCollect <$> cacheCollectOptionsParser) OA.<**> OA.helper)
+              (CacheOptions <$> cacheStoreOption <*> cacheDirectoryOption <*> (CacheCollect <$> cacheCollectOptionsParser) OA.<**> OA.helper)
               (OA.progDesc "Remove the cache entries that no build root uses, the least recently used first, until the cache is at its size limit")
+          )
+        <> OA.command
+          "serve"
+          ( OA.info
+              ( CacheOptions
+                  <$> cacheStoreOption
+                  <*> cacheDirectoryOption
+                  <*> ( CacheServe
+                          <$ OA.switch
+                            ( OA.long "stdio"
+                                <> OA.help "Read the requests from the standard input, and write the answers to the standard output. This is the only mode"
+                            )
+                      )
+                  OA.<**> OA.helper
+              )
+              (OA.progDesc "Serve the cache to a remote build. A build with the cache URL ssh://HOST/PATH starts this command on HOST through ssh")
           )
     )
   where
+    cacheDirectoryOption =
+      OA.optional
+        ( OA.strOption
+            ( OA.long "dir"
+                <> OA.metavar "DIR"
+                <> OA.help "Use the cache in DIR"
+            )
+        )
     cacheStoreOption = storeRootOption "The store whose cache to use. The cache is the cas directory of the store, unless the configuration names a different directory"
 
 cacheCollectOptionsParser :: OA.Parser CacheCollectOptions

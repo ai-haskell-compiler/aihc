@@ -192,6 +192,8 @@ library
     Aihc.Cli.BuildStamp
     Aihc.Cli.BuildTool
     Aihc.Cli.Cache
+    Aihc.Cli.CacheHttp
+    Aihc.Cli.CacheRemote
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Hackage
@@ -380,7 +382,9 @@ library
 
   if flag(hackage)
     hs-source-dirs: hackage/enabled
-    build-depends: aihc:hackage-fetch
+    build-depends:
+      aihc:hackage-fetch,
+      aihc:http,
   else
     hs-source-dirs: hackage/disabled
 

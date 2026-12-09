@@ -43,6 +43,7 @@ module Aihc.Cli.BuildCache
     restoreEntry,
     publishEntry,
     finishBuild,
+    collectIfDue,
     CollectOptions (..),
     CollectReport (..),
     defaultCollectOptions,
@@ -57,9 +58,14 @@ where
 import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, decodeCbor, encodeCbor, expectArray, getBytes, getText, (<*!>))
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
+import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), openRemote)
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
+import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, retry)
 import Aihc.PackagePlan.Toml (Value (..), parseToml)
-import Control.Exception (IOException, SomeException, bracket, evaluate, try)
-import Control.Monad (filterM, foldM, forM, forM_, unless, void, when)
+import Control.Exception (IOException, SomeException, bracket, bracket_, displayException, evaluate, finally, try)
+import Control.Monad (filterM, foldM, forM, forM_, join, unless, void, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -67,7 +73,7 @@ import Data.Char (isDigit, isSpace, toLower)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (isSuffixOf, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -101,7 +107,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, takeFileName, (<.>), (</>))
-import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile)
+import System.IO (IOMode (ReadWriteMode), hClose, hPutStrLn, openBinaryTempFile, openFile, stderr)
 
 foreign import ccall unsafe "aihc_clone_file"
   c_aihc_clone_file :: CString -> CString -> IO CInt
@@ -116,8 +122,19 @@ data BuildCache = BuildCache
     cacheHits :: !(IORef Int),
     cacheMisses :: !(IORef Int),
     -- | The bytes of the new blobs that this process wrote.
-    cacheBytesAdded :: !(IORef Integer)
+    cacheBytesAdded :: !(IORef Integer),
+    -- | The remote store: not open, open, or failed. See 'withRemote'.
+    cacheRemote :: !(MVar RemoteState),
+    -- | The uploads to the remote store that did not end.
+    cacheUploads :: !(TVar Int),
+    cacheUploadSlots :: !QSem
   }
+
+data RemoteState
+  = RemoteNone
+  | RemoteClosed !String
+  | RemoteOpen !Remote
+  | RemoteFailed
 
 -- | The settings of the cache.
 data CacheSettings = CacheSettings
@@ -125,7 +142,11 @@ data CacheSettings = CacheSettings
     settingsRoot :: !(Maybe FilePath),
     settingsMaxSize :: !Integer,
     -- | The grace period, in seconds.
-    settingsGracePeriod :: !Integer
+    settingsGracePeriod :: !Integer,
+    -- | The URL of the remote store, if there is one.
+    settingsRemote :: !(Maybe String),
+    -- | Whether builds put their units in the remote store.
+    settingsRemoteWrite :: !Bool
   }
   deriving (Eq, Show)
 
@@ -166,6 +187,23 @@ readCacheSettings storeRoot = do
     Nothing -> pure True
     Just (Bool value) -> pure value
     Just _ -> configError configPath "enabled must be true or false"
+  let remoteTable = case Map.lookup "remote" table of
+        Just (Table values) -> values
+        _ -> Map.empty
+  configuredRemote <- case Map.lookup "url" remoteTable of
+    Nothing -> pure Nothing
+    Just (String text) -> pure (Just (T.unpack text))
+    Just _ -> configError configPath "the url of [remote] must be a string"
+  configuredWrite <- case Map.lookup "write" remoteTable of
+    Nothing -> pure False
+    Just (Bool value) -> pure value
+    Just _ -> configError configPath "the write of [remote] must be true or false"
+  remoteVariable <- lookupEnv "AIHC_CACHE_REMOTE"
+  readOnly <- fmap (map toLower) <$> lookupEnv "AIHC_CACHE_READONLY"
+  let remote = case remoteVariable of
+        Just url -> if null url then Nothing else Just url
+        Nothing -> configuredRemote
+      remoteWrite = configuredWrite && readOnly `notElem` map Just ["1", "true", "yes", "on"]
   switch <- fmap (map toLower) <$> lookupEnv "AIHC_CACHE"
   directory <- lookupEnv "AIHC_CACHE_DIR"
   let on = case switch of
@@ -179,7 +217,9 @@ readCacheSettings storeRoot = do
     CacheSettings
       { settingsRoot = if on then Just root else Nothing,
         settingsMaxSize = maxSize,
-        settingsGracePeriod = grace
+        settingsGracePeriod = grace,
+        settingsRemote = remote,
+        settingsRemoteWrite = remoteWrite
       }
   where
     configError path message = ioError (userError (path <> ": " <> message))
@@ -197,9 +237,9 @@ defaultGracePeriod = 3600
 -- | Open the cache of a store root for a build root, or nothing when the
 -- cache is off. A cache that AIHC cannot make is off, so that a read-only
 -- file system does not stop a build.
-openBuildCache :: FilePath -> FilePath -> IO (Maybe BuildCache)
-openBuildCache storeRoot buildRoot = do
-  settings <- readCacheSettings storeRoot
+openBuildCache :: Maybe CacheSettings -> FilePath -> FilePath -> IO (Maybe BuildCache)
+openBuildCache given storeRoot buildRoot = do
+  settings <- maybe (readCacheSettings storeRoot) pure given
   case settingsRoot settings of
     Nothing -> pure Nothing
     Just root -> do
@@ -211,7 +251,10 @@ openBuildCache storeRoot buildRoot = do
           hits <- newIORef 0
           misses <- newIORef 0
           added <- newIORef 0
-          pure (Just (BuildCache root settings buildRoot registered hits misses added))
+          remote <- newMVar (maybe RemoteNone RemoteClosed (settingsRemote settings))
+          uploads <- newTVarIO 0
+          slots <- newQSem 4
+          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots))
 
 -- | The action key of a list of parts. Each part has a length prefix, so two
 -- lists give the same key only when they are equal.
@@ -315,9 +358,89 @@ lookupEntries cache key = do
               ignoreErrors (removeFile path)
               pure Nothing
         pure (catMaybes entries)
-  case result of
-    Left (_ :: SomeException) -> pure []
-    Right entries -> pure entries
+  case result :: Either SomeException [CacheEntry] of
+    Right entries@(_ : _) -> pure entries
+    _ -> fetchRemoteEntry cache key
+
+-- | Get the entry of a key and its blobs from the remote store into the
+-- local cache. A blob whose bytes do not have its digest is refused.
+fetchRemoteEntry :: BuildCache -> Text -> IO [CacheEntry]
+fetchRemoteEntry cache key = do
+  fetched <- withRemote cache $ \remote -> do
+    let store = remoteOperations remote
+    bytes <- storeGetEntry store key
+    case decodeCbor . BL.fromStrict =<< maybe (Left "absent") Right bytes of
+      Left _ -> pure Nothing
+      Right entry -> do
+        complete <- flip allM (entryFiles entry) $ \file -> do
+          let blob = blobPath (cacheRoot cache) (cacheFileDigest file)
+          exists <- doesFileExist blob
+          if exists
+            then pure True
+            else do
+              content <- storeGetBlob store (cacheFileDigest file)
+              case content of
+                Just value
+                  | hexDigest value == cacheFileDigest file && toInteger (BS.length value) == cacheFileSize file -> do
+                      writeBlob cache blob value
+                      pure True
+                _ -> pure False
+        if not complete
+          then pure Nothing
+          else do
+            let directory = actionDirectory (cacheRoot cache) key
+                path = directory </> T.unpack (hexDigest (entryStamp entry))
+            createDirectoryIfMissing True directory
+            writeAtomic cache path (encodeCbor entry)
+            pure (Just entry {entryLocation = path})
+  pure (maybe [] pure (join fetched))
+
+-- | Write a new blob into the local cache as a read-only file.
+writeBlob :: BuildCache -> FilePath -> BS.ByteString -> IO ()
+writeBlob cache blob bytes = do
+  (temporary, handle) <- openBinaryTempFile (cacheRoot cache </> "tmp") "blob"
+  BS.hPut handle bytes
+  hClose handle
+  permissions <- getPermissions temporary
+  setPermissions temporary (setOwnerWritable False permissions)
+  createDirectoryIfMissing True (takeDirectory blob)
+  renameFile temporary blob
+
+allM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
+allM predicate = foldM (\ok item -> if ok then predicate item else pure False) True
+
+-- | Run an action with the remote store. The store opens at the first use.
+-- When the store fails one time, AIHC shows a warning and does not use the
+-- store again in this process. The result is nothing then.
+withRemote :: BuildCache -> (Remote -> IO a) -> IO (Maybe a)
+withRemote cache action = do
+  state <- modifyMVar (cacheRemote cache) $ \current -> case current of
+    RemoteClosed url -> do
+      opened <- try (openRemote url)
+      case opened of
+        Right remote -> pure (RemoteOpen remote, RemoteOpen remote)
+        Left (failure :: SomeException) -> do
+          warnRemote url failure
+          pure (RemoteFailed, RemoteFailed)
+    other -> pure (other, other)
+  case state of
+    RemoteOpen remote -> do
+      result <- try (action remote)
+      case result of
+        Right value -> pure (Just value)
+        Left (failure :: SomeException) -> do
+          failed <- modifyMVar (cacheRemote cache) $ \current -> case current of
+            RemoteOpen _ -> pure (RemoteFailed, True)
+            other -> pure (other, False)
+          when failed $ do
+            warnRemote (remoteDescription remote) failure
+            ignoreErrors (remoteClose remote)
+          pure Nothing
+    _ -> pure Nothing
+
+warnRemote :: String -> SomeException -> IO ()
+warnRemote url failure =
+  hPutStrLn stderr ("warning: the remote build cache " <> url <> " failed, and this build does not use it again: " <> take 300 (unwords (words (displayException failure))))
 
 -- | Put the artifacts of an entry in the build directory of a package and
 -- write its stamp. The result is false when a blob is not there. Then the
@@ -346,8 +469,6 @@ restoreEntry cache roots packageDirectory stampPath entry = do
   case result of
     Left (_ :: SomeException) -> pure False
     Right restored -> pure restored
-  where
-    allM predicate = foldM (\ok item -> if ok then predicate item else pure False) True
 
 -- | Put a blob at a path of a build directory as a writable file. The file
 -- that was there is replaced in one rename.
@@ -390,12 +511,29 @@ publishEntry cache key compiler packageDirectory stampPath files = ignoreErrors 
         atomicModifyIORef' (cacheBytesAdded cache) (\total -> (total + cacheFileSize file, ()))
   let directory = actionDirectory (cacheRoot cache) key
       path = directory </> T.unpack (hexDigest stamp)
+      entry = CacheEntry compiler files stamp ""
   exists <- doesFileExist path
   if exists
     then freshen path
     else do
       createDirectoryIfMissing True directory
-      writeAtomic cache path (encodeCbor (CacheEntry compiler files stamp ""))
+      writeAtomic cache path (encodeCbor entry)
+  when (settingsRemoteWrite (cacheSettings cache) && isJust (settingsRemote (cacheSettings cache))) $
+    upload cache $ \remote -> do
+      let store = remoteOperations remote
+      forM_ files $ \file -> do
+        present <- storeHasBlob store (cacheFileDigest file)
+        unless present $ BS.readFile (blobPath (cacheRoot cache) (cacheFileDigest file)) >>= storePutBlob store (cacheFileDigest file)
+      storePutEntry store key (BL.toStrict (encodeCbor entry))
+
+-- | Run an upload in the background. At most four uploads run at one time.
+-- 'finishBuild' waits for all of them.
+upload :: BuildCache -> (Remote -> IO ()) -> IO ()
+upload cache action = do
+  atomically (modifyTVar' (cacheUploads cache) (+ 1))
+  void . forkIO $
+    bracket_ (waitQSem (cacheUploadSlots cache)) (signalQSem (cacheUploadSlots cache)) (void (withRemote cache action))
+      `finally` atomically (modifyTVar' (cacheUploads cache) (subtract 1))
 
 -- | A new path in the temporary directory of the cache. The file does not
 -- exist.
@@ -430,6 +568,11 @@ ignoreErrors action = void (try action :: IO (Either SomeException ()))
 -- is more than one day old. The result is the hits and the misses.
 finishBuild :: BuildCache -> IO (Int, Int)
 finishBuild cache = do
+  atomically (readTVar (cacheUploads cache) >>= \pending -> when (pending > 0) retry)
+  remote <- modifyMVar (cacheRemote cache) $ \current -> case current of
+    RemoteOpen opened -> pure (maybe RemoteNone RemoteClosed (settingsRemote (cacheSettings cache)), Just opened)
+    other -> pure (other, Nothing)
+  forM_ remote (ignoreErrors . remoteClose)
   hits <- readIORef (cacheHits cache)
   misses <- readIORef (cacheMisses cache)
   added <- readIORef (cacheBytesAdded cache)
@@ -437,17 +580,24 @@ finishBuild cache = do
   when (hits + misses > 0 || added > 0) $
     ignoreErrors $
       appendFile (cacheRoot cache </> "stats.log") (unwords [show (posixSeconds now), show hits, show misses, show added] <> "\n")
-  ignoreErrors $ do
-    lastCollection <- readLastCollection (cacheRoot cache)
-    case lastCollection of
-      Nothing -> writeLastCollection (cacheRoot cache) now
-      Just time -> do
-        records <- readStatistics (cacheRoot cache)
-        let addedSince = sum [bytes | (stamp, _, _, bytes) <- records, stamp > posixSeconds time]
-            maxSize = settingsMaxSize (cacheSettings cache)
-        when (addedSince * 10 > maxSize || diffUTCTime now time > 86400) $
-          void (collectGarbage (cacheRoot cache) (defaultCollectOptions (cacheSettings cache)))
+  collectIfDue (cacheRoot cache) (cacheSettings cache)
   pure (hits, misses)
+
+-- | Collect the garbage of a cache when the builds added more than a tenth
+-- of its limit since the last collection, or when the last collection is
+-- more than one day old. A cache without a collection gets the time of
+-- now as the time of its last collection.
+collectIfDue :: FilePath -> CacheSettings -> IO ()
+collectIfDue root settings = ignoreErrors $ do
+  now <- getCurrentTime
+  lastCollection <- readLastCollection root
+  case lastCollection of
+    Nothing -> writeLastCollection root now
+    Just time -> do
+      records <- readStatistics root
+      let addedSince = sum [bytes | (stamp, _, _, bytes) <- records, stamp > posixSeconds time]
+      when (addedSince * 10 > settingsMaxSize settings || diffUTCTime now time > 86400) $
+        void (collectGarbage root (defaultCollectOptions settings))
 
 posixSeconds :: UTCTime -> Integer
 posixSeconds = floor . utcTimeToPOSIXSeconds

@@ -90,7 +90,7 @@ import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, executableIdentity, fileDigest, hashChunks, sourceFilesHash)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
-import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), cacheKey, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, restoreEntry)
+import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, restoreEntry)
 import Aihc.Cli.BuildStamp
   ( BackendStamp (..),
     FileStamp (..),
@@ -709,6 +709,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Write the stage report of the graph to this file when the graph
     -- ends. See "Aihc.Cli.StageReport".
     compileTimingReport :: !(Maybe FilePath),
+    -- | The settings of the shared build cache. Nothing reads them from the
+    -- configuration file and the environment.
+    compileCacheSettings :: !(Maybe CacheSettings),
     compileUseColor :: !Bool,
     -- | The warning flags of the command line. The report of a package
     -- applies them to the stored warnings. They are not a part of a key
@@ -990,6 +993,7 @@ installPlanned reporter options adjust plan = do
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
               compileTimingReport = installTimingReport options,
+              compileCacheSettings = Nothing,
               compileUseColor = useColor,
               compileProgress = reporter
             }
@@ -1037,6 +1041,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileVerbose = const (pure ()),
         compilePrintTimings = const (pure ()),
         compileTimingReport = Nothing,
+        compileCacheSettings = Nothing,
         compileUseColor = False,
         compileWarningOptions = defaultWarningOptions,
         compileProgress = quietProgress stdout,
@@ -1485,7 +1490,7 @@ installGraph config locations plans components = do
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
-  buildCache <- openBuildCache (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
+  buildCache <- openBuildCache (compileCacheSettings config) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
           { sharedConfig = config,

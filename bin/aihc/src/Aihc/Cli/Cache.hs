@@ -11,24 +11,33 @@ import Aihc.Cli.BuildCache
     CollectReport (..),
     cacheStatistics,
     collectGarbage,
+    collectIfDue,
     defaultCollectOptions,
     readCacheSettings,
     renderSize,
   )
+import Aihc.Cli.CacheRemote (directoryOperations, serveStream)
 import Aihc.Cli.Options (CacheAction (..), CacheCollectOptions (..), CacheOptions (..))
 import Aihc.Cli.Store (defaultStoreRoot)
 import Control.Monad (forM_, when)
 import Data.Maybe (fromMaybe)
 import Data.Time.Format.ISO8601 (iso8601Show)
+import System.Directory (createDirectoryIfMissing)
+import System.IO (stdin, stdout)
 
 runCache :: CacheOptions -> IO ()
 runCache options = do
   storeRoot <- maybe defaultStoreRoot pure (cacheStoreRoot options)
   settings <- readCacheSettings storeRoot
-  root <- case settingsRoot settings of
-    Just path -> pure path
-    Nothing -> ioError (userError "the build cache is off: see AIHC_CACHE and ~/.config/aihc/cache.toml")
+  root <- case (cacheDirectory options, settingsRoot settings) of
+    (Just path, _) -> pure path
+    (Nothing, Just path) -> pure path
+    (Nothing, Nothing) -> ioError (userError "the build cache is off: see AIHC_CACHE and ~/.config/aihc/cache.toml")
   case cacheAction options of
+    CacheServe -> do
+      createDirectoryIfMissing True root
+      serveStream (directoryOperations root) stdin stdout
+      collectIfDue root settings
     CacheShowStatistics -> do
       statistics <- cacheStatistics root
       putStrLn ("Cache root: " <> statisticsRoot statistics)
