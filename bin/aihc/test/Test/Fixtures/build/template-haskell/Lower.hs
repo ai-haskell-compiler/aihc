@@ -1,13 +1,16 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE TemplateHaskell #-}
+{-# LANGUAGE TypeData #-}
 {-# LANGUAGE TypeFamilies #-}
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Holder (..), Index (..), Keeper (..), Mode (..), Op (..), PolyFam (..), lowerDocumented, lowerFile, lowerValue) where
+module Lower (Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
+import Data.Proxy (Proxy)
 import Language.Haskell.TH
 import Language.Haskell.TH.Syntax (addModFinalizer)
 
@@ -44,6 +47,12 @@ data Op s a where
 data Index a where
   IndexInt :: Index Int
   IndexAny :: Index a
+
+-- | A field with a promoted list, for the reify of a splice in "Main".
+data Holds = Holds (Proxy '[True])
+
+-- | A type data declaration, for the reify of a splice in "Main".
+type data Mood = Calm
 
 $( pure
      [ SigD (mkName "lowerValue") (ConT ''Int),

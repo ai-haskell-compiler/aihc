@@ -2558,10 +2558,21 @@ procMethods command =
     <*> exprSyntaxTermName ">>>"
     <*> exprSyntaxTermName "first"
     <*> method usesApp "app"
-    <*> method usesChoice "|||"
+    <*> choice
     <*> method usesLoop "loop"
   where
     commands = subCommands command
+    choice
+      | any usesChoice commands =
+          fmap Just (R.ProcChoice <$> exprSyntaxTermName "|||" <*> choiceConstructor "Left" <*> choiceConstructor "Right")
+      | otherwise = pure Nothing
+    -- A constructor is not rebindable syntax. Thus, it comes from the
+    -- built-in scope, also with RebindableSyntax.
+    choiceConstructor name = do
+      at <- exprMatchSpan
+      info <- currentModuleInfo
+      matchName at NameConId name
+        <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm (lookupTerm name (moduleInfoBuiltinScope info))
     method uses name
       | any uses commands = Just <$> exprSyntaxTermName name
       | otherwise = pure Nothing

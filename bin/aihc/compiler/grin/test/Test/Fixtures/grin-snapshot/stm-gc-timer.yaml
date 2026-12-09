@@ -9,6 +9,7 @@ program: |
   primitive awaitIO#%5 :: TupleRep []/1
   primitive stmWaitResult#%6 :: IntRep/1
   primitive readTVarIO#%7 :: BoxedRep Lifted/1
+  primitive readTVar#%8 :: BoxedRep Lifted/1
 
   $entry -> BoxedRep Lifted =
     (initial%10 :: BoxedRep Lifted) <- store (CNumber (10 :: IntRep))
@@ -16,6 +17,7 @@ program: |
     (var%12 :: BoxedRep Unlifted) <- primitive-call @(BoxedRep Unlifted) newDelayTVar# (10000 :: IntRep) (initial%10 :: BoxedRep Lifted) (final%11 :: BoxedRep Lifted)
     () <- primitive-call @(TupleRep []) stmBegin#
     () <- primitive-call @(TupleRep []) stmBegin#
+    (seen%16 :: BoxedRep Lifted) <- primitive-call @(BoxedRep Lifted) readTVar# (var%12 :: BoxedRep Unlifted)
     (stm_flag_1 :: IntRep) <- primitive-call @IntRep stmCommit#
     (stm_flag_2 :: IntRep) <- primitive-call @IntRep stmCommit#
     (request%13 :: BoxedRep Unlifted) <- primitive-call @(BoxedRep Unlifted) stmWaitRequest#
@@ -27,7 +29,7 @@ return: "@0"
 heap: |
   @0 = CNumber 20
 allocated-bytes:
-  macos-arm64: 288
-  linux-amd64: 288
+  macos-arm64: 320
+  linux-amd64: 320
 status: pass
-reason: A timer retains its final value across collections and expires after an IO wait.
+reason: A timer retains its final value across collections and expires after an IO wait. The transaction reads the timer variable, so its retry waits for the timer.

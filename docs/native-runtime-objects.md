@@ -758,7 +758,7 @@ stream that the driver pumps. A
 runner passes `--env AIHC_RTS_STATS=<path>` and `--dir` to wasmtime.
 
 STM delay variables use `wasi:clocks/monotonic-clock@0.3.0` on this target.
-The runtime submits a timer request for the earliest deadline.
+The runtime submits a timer request for the earliest deadline of the delay variables that the transaction read.
 `awaitIO#` preserves the continuation while `wait-until` waits on the host.
 The event of the WASI request completes it and resumes the continuation.
 The runtime then updates expired delay variables before the transaction starts again.
@@ -943,7 +943,9 @@ Each record has a header and a distinct runtime object kind.
 The collector obtains each size from its C structure.
 It traces pointer fields through that structure on both 32-bit and 64-bit targets.
 The current transaction of each live thread retains its parent transactions and write logs.
-The machine timer list retains timer variables and final values until expiry.
+The machine timer heap retains timer variables and final values until expiry.
+The heap is an array outside the managed heap, and its elements are roots.
+A delay variable is a boxed array of two elements: its value and its timer.
 Commit, abort, and expiry remove references without direct memory release.
 These records count toward managed allocation statistics and the `-M` limit.
 
@@ -954,7 +956,7 @@ The existing GC transformation gives relocated roots fresh names.
 Lir translates the explicit reservation and the call.
 
 `stmBegin#` reserves three heap slots, and `writeTVar#` reserves four.
-`newDelayTVar#` reserves eight slots for its TVar and optional timer.
+`newDelayTVar#` reserves eight slots: four for its TVar of two elements and four for its optional timer.
 `newPromptTag#` reserves one slot.
 `makeStableName#` reserves four slots.
 `newMVar#` and `fork#` each reserve nine slots.

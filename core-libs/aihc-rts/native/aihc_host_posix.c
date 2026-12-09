@@ -914,6 +914,18 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
   if (capability->io_request_count == 0 && !idle) {
     return AIHC_IO_POLL_PROGRESS;
   }
+  /* The scheduler polls at each switch of threads. When each request is a
+     timer and no timer can be at its deadline, the poll has nothing to do.
+     This test costs one clock read, and an examination of each request
+     costs a time that increases with the number of sleeping threads. */
+  if (!may_block && !capability->io_has_descriptors &&
+      !__atomic_load_n(&capability->io_timer_woken, __ATOMIC_SEQ_CST) &&
+      aihc_host_monotonic_ns() < capability->io_timer_earliest) {
+    return AIHC_IO_POLL_PROGRESS;
+  }
+  /* The flag goes to zero before the poll reads the deadlines. Thus a wake
+     after this point sets the flag again, or the poll sees its deadline. */
+  __atomic_store_n(&capability->io_timer_woken, 0, __ATOMIC_SEQ_CST);
   size_t count = wake ? 1 : 0;
   size_t first = count;
   int has_timer = 0;
@@ -983,6 +995,8 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
   }
   if (ready == -1) {
     aihc_roots_leave(capability, &frame);
+    /* The requests stay as they are, so the next poll examines each. */
+    capability->io_timer_earliest = 0;
     if (error != EINTR) {
       aihc_complete_all_io_with_error(capability, error);
     }
@@ -991,13 +1005,24 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
 
   AihcIoRequest **link = &capability->io_requests_head;
   AihcIoRequest *tail = NULL;
+  uint64_t now = aihc_host_monotonic_ns();
+  uint64_t kept_earliest = UINT64_MAX;
+  int kept_descriptors = 0;
   index = first;
   while (*link != NULL) {
     AihcIoRequest *request = *link;
     int64_t result = 0;
     int complete = 0;
     if (request->kind == AIHC_IO_TIMER) {
-      complete = aihc_posix_try_request(request, &result);
+      /* One clock read serves each timer. A timer whose deadline is after
+         that read is not at its deadline. */
+      uint64_t deadline = __atomic_load_n(&request->deadline, __ATOMIC_SEQ_CST);
+      if (deadline <= now) {
+        complete = aihc_posix_try_request(request, &result);
+      }
+      if (!complete && deadline < kept_earliest) {
+        kept_earliest = deadline;
+      }
     } else {
       if (descriptors == NULL || index >= count) {
         aihc_fail("IO poll descriptor count changed");
@@ -1018,11 +1043,16 @@ static AihcIoPollOutcome aihc_posix_poll(AihcCapability *capability,
       aihc_resume_io_request(capability, request, result);
       __atomic_sub_fetch(&capability->io_request_count, 1, __ATOMIC_SEQ_CST);
     } else {
+      if (request->kind != AIHC_IO_TIMER) {
+        kept_descriptors = 1;
+      }
       tail = request;
       link = &request->next;
     }
   }
   capability->io_requests_tail = tail;
+  capability->io_timer_earliest = kept_earliest;
+  capability->io_has_descriptors = kept_descriptors;
   aihc_roots_leave(capability, &frame);
   return AIHC_IO_POLL_PROGRESS;
 }

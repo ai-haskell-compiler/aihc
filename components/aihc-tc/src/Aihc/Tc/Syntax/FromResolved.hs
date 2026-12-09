@@ -400,10 +400,11 @@ instance FromResolved R.DoBindMethods where
 instance FromResolved R.ProcMethods where
   type ToTc R.ProcMethods = ProcMethods
   fromResolved (R.ProcMethods x1 x2 x3 x4 x5 x6) =
-    ProcMethods (method x1) (method x2) (method x3) (method <$> x4) (method <$> x5) (method <$> x6)
+    ProcMethods (method x1) (method x2) (method x3) (method <$> x4) (choice <$> x5) (method <$> x6)
     where
       -- The type checker checks each method as an expression.
       method = EVar . fromResolved
+      choice (R.ProcChoice x y z) = ProcChoice (method x) (method y) (method z)
 
 instance FromResolved R.DoRecMethods where
   type ToTc R.DoRecMethods = DoRecMethods
