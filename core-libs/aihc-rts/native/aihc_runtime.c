@@ -2599,6 +2599,16 @@ static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode) {
   aihc_stm_waiters_unlock(machine);
 }
 
+/* Whether each IO request of a capability without workers is a
+   transaction that waits in retry without a timer. */
+static int aihc_stm_only_forever_waits(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  aihc_stm_waiters_lock(machine);
+  uint64_t forever = machine->stm_forever_count;
+  aihc_stm_waiters_unlock(machine);
+  return capability->io_request_count == forever;
+}
+
 enum {
   AIHC_MACHINE_WORK,
   AIHC_MACHINE_NO_WORK,
@@ -2919,6 +2929,17 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
       }
       __atomic_store_n(&capability->idle, 0, __ATOMIC_SEQ_CST);
       __atomic_sub_fetch(&machine->idle_count, 1, __ATOMIC_SEQ_CST);
+      continue;
+    }
+    /* Without workers, only this capability can commit. If each of its
+       requests is a transaction that waits in retry without a timer, and
+       no safe call can return, no wait can end. Then each thread that waits
+       for an MVar raises BlockedIndefinitelyOnMVar, and each transaction
+       that waits raises BlockedIndefinitelyOnSTM, as in aihc_idle_enter. */
+    if (capability->io_request_count != 0 && capability->safe_calls == NULL &&
+        aihc_stm_only_forever_waits(capability)) {
+      (void)aihc_deadlock_begin(machine);
+      aihc_stm_wake_waiters(machine, AIHC_STM_WAIT_ABANDONED);
       continue;
     }
     if (capability->io_request_count != 0) {
@@ -5704,16 +5725,16 @@ AihcSlot aihc_tvar_read_io(AihcCapability *capability, AihcValue *variable) {
 }
 
 /* The request of a transaction that retries. A commit after the reads of
-   the transaction ends the wait at once. With workers, the request waits
-   for the next commit or the earliest STM timer. Without workers, another
-   thread of the capability can commit while this thread waits. Thus a
-   request with an STM timer also waits for the next commit or that timer.
-   Without workers, a thread in a safe call of the capability can commit
-   when the call returns. Thus the request also waits for the next commit
-   or the end of a safe call. Without workers, without a timer, and without
-   a safe call, the request lets the other threads run once when they have
-   work. Otherwise it ends at once and gives zero, and the transaction
-   raises BlockedIndefinitelyOnSTM. */
+   the transaction ends the wait at once. Otherwise the request waits for
+   the next commit or the earliest STM timer. Without workers, a thread in a
+   safe call of the capability can commit when the call returns. Thus the
+   request also waits for the end of a safe call. Without workers, the
+   request does not run the transaction again before one of these events,
+   as in GHC: a waiting thread does not take time from the other threads.
+   Without workers, if the capability has no other work, no thread can
+   commit. Then the request ends at once and gives zero, and the
+   transaction raises BlockedIndefinitelyOnSTM. If only other waits remain
+   later, aihc_schedule abandons all of the waits. */
 void *aihc_stm_wait_request(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   AihcIoRequest *request = aihc_io_request_new(capability);
@@ -5737,7 +5758,8 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
     return request;
   }
   if (machine->workers_active || request->deadline != UINT64_MAX ||
-      capability->safe_calls != NULL) {
+      capability->safe_calls != NULL || capability->run_queue_head != NULL ||
+      capability->io_request_count != 0) {
     AihcStmWaiter *waiter = malloc(sizeof(*waiter));
     if (waiter == NULL) {
       aihc_fail("out of memory");
@@ -5755,18 +5777,8 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
     return request;
   }
   aihc_object_unlock(machine);
-  if (request->deadline == UINT64_MAX) {
-    if (capability->run_queue_head == NULL &&
-        capability->io_request_count == 0) {
-      request->state = AIHC_IO_COMPLETED;
-      request->result = 0;
-      return request;
-    }
-    /* A deadline in the future suspends the thread, so the others run
-       before the transaction runs again. */
-    request->deadline = aihc_host_monotonic_ns() + 1;
-  }
-  request->state = AIHC_IO_SUBMITTED;
+  request->state = AIHC_IO_COMPLETED;
+  request->result = 0;
   return request;
 }
 

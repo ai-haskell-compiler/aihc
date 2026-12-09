@@ -2052,8 +2052,13 @@ test_buildRuntimeOptions getStore = do
 -- capability, the program hangs when the call keeps the capability, so a
 -- time limit stops it. Then the main thread waits in a transaction that
 -- retries, while a forked thread is in a safe call. That thread commits
--- after the call, so the wait must not raise BlockedIndefinitelyOnSTM. The
--- program must also complete with two capabilities.
+-- after the call, so the wait must not raise BlockedIndefinitelyOnSTM.
+-- A transaction that retries must run again only after a commit, also with
+-- one capability. Before, such a wait ran its transaction again at each
+-- schedule and took time from the other threads. Two transactions that
+-- retry with no other work must raise BlockedIndefinitelyOnSTM. Before,
+-- they ran again for all time with one capability. The program must also
+-- complete with two capabilities.
 test_buildSafeCallHandover :: IO SeedStore -> Assertion
 test_buildSafeCallHandover getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/safe-call-handover"
@@ -2104,7 +2109,7 @@ test_buildSafeCallHandover getStore = do
         Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
         Just (status, stdout, stderr) -> do
           assertEqual "safe-call-handover exit status" ExitSuccess status
-          assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\n" stdout
+          assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\ntransaction runs at most two: True\ntransactions blocked: (True,True)\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
 
 -- An STM timer that fires writes its variable, as a commit does. The
