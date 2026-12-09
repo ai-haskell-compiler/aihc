@@ -3081,9 +3081,10 @@ callForeign foreignCall arguments
     [] <- arguments =
       pure [RuntimeLit (GrinLitInt IntRep 1)]
   -- The interpreter has no OS threads, so it has no bound threads.
+  -- Base reads the result as an Int64.
   | symbol == "aihc_rts_supports_bound_threads",
     [] <- arguments =
-      pure [RuntimeLit (GrinLitInt IntRep 0)]
+      pure [RuntimeLit (GrinLitInt Int64Rep 0)]
   -- The interpreter gives one processor, so that a result does not depend
   -- on the host machine.
   | symbol == "aihc_processor_count",
