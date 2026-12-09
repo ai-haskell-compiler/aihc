@@ -2734,12 +2734,14 @@ test_parseDependencyFile = do
   assertEqual "text that is no rule at all" [] (parseDependencyFile "")
 
 -- | A @capi@ import reaches its entity through the C API of a header, so the
--- compiler writes a C wrapper for it, compiles that beside the module object
--- and archives the two together.  The entities here have no symbol of their
--- own at all: one is a macro and the other a @static inline@ function.
+-- compiler writes a C wrapper for it. The finish of the package compiles the
+-- wrappers of all its modules to one object and archives that object with
+-- the module objects.  The entities here have no symbol of their own at
+-- all: one is a macro and the other a @static inline@ function.
 --
--- The headers a wrapper included are recorded, so editing one rebuilds the
--- module even though no Haskell source changed.
+-- The headers a wrapper included are recorded, so editing one compiles the
+-- wrappers again even though no Haskell source changed.  The module object
+-- does not read the header, so the module does not compile again.
 --
 -- This installs for the LLVM target rather than a named one.  A wrapper
 -- includes headers, and a host has only the headers of its own platform
@@ -2809,7 +2811,7 @@ test_installCapi getStore =
     assertEqual "one wrapper for each import that needs one" 2 (length (filter ("aihc_capi_" `isPrefixOf`) (words stub)))
     let archivePath = packageRoot </> "lib" </> "libdemo.a"
     members <- filter (not . ("__.SYMDEF" `isPrefixOf`)) . lines <$> readProcess "ar" ["-t", archivePath] ""
-    assertEqual "archive members" ["Demo.capi.o", "Demo.o"] (sort members)
+    assertEqual "archive members" ["Demo.o", "wrappers.capi.o"] (sort members)
     symbols <- readProcess "nm" [archivePath] ""
     -- The wrapper name carries the package, the module and the Haskell name
     -- of the import, so that nothing else linked in can spell the same symbol.
@@ -2817,15 +2819,22 @@ test_installCapi getStore =
     assertBool "the archive defines the call wrapper" ("aihc_capi_demo_m0_d1_d0_d0_Demo_double" `isInfixOf` symbols)
     unchanged <- install options
     assertEqual "an unchanged package rebuilds nothing" [] (installWrittenModules unchanged)
+    let wrapperObject = packageRoot </> "capi-wrappers" </> "wrappers.capi.o"
+    before <- BS.readFile wrapperObject
+    archiveBefore <- BS.readFile archivePath
     -- The Haskell source is untouched, so only the recorded headers can tell
     -- the build that the wrapper is out of date.
     writeFile header (headerText 43)
     changed <- install options
-    assertEqual "a changed header rebuilds the module" ["Demo"] (installWrittenModules changed)
+    assertEqual "a changed header compiles no module" [] (installWrittenModules changed)
+    after <- BS.readFile wrapperObject
+    assertBool "a changed header compiles the wrappers again" (before /= after)
+    archiveAfter <- BS.readFile archivePath
+    assertBool "a changed wrapper object makes the archive again" (archiveBefore /= archiveAfter)
     rebuilt <- readFile stubSource
     assertBool "the wrapper still reads the macro" ("return DEMO_ANSWER;" `isInfixOf` rebuilt)
     settled <- install options
-    assertEqual "the rebuilt module is reusable again" [] (installWrittenModules settled)
+    assertEqual "the rebuilt package is reusable again" [] (installWrittenModules settled)
 
 -- | A module with a type warning, and no error, is complete. An install
 -- that finds the module with no change does not compile it again. The

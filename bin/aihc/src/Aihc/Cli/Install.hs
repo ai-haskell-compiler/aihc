@@ -320,7 +320,7 @@ import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
 import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, tryTakeMVar, withMVar)
-import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (ErrorCall (..), Handler (..), SomeAsyncException, SomeException, bracket_, catches, evaluate, finally, fromException, throwIO, try, tryJust)
@@ -334,7 +334,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn)
+import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -1700,6 +1700,7 @@ prepareExecutable shared graph slot = do
   files <- preprocessPackage config versions (componentSourceRoot component) outputRoot [] Nothing [] headerHash cCompileInfo (map (appendIncludeDirs headerDirs) ownFiles)
   let finished compiledModules = do
         let names = map sourceName (compiledSources compiledModules)
+        _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
         cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
@@ -2348,15 +2349,17 @@ finishPackageBuild config build compiled = do
     let archive = storePath </> "lib" </> "lib" <> T.unpack packageNameText <> ".a"
     -- A @--lto@ archive holds the wrapper and C objects only: the Haskell
     -- code of the package reaches the executable as System FC.
+    wrappersChanged <- compileCapiWrappers config (capiStubOptions (buildFiles build) cCompileInfo) (not (buildImmutable build)) storePath (map sourceName parsed)
     moduleObjects <- moduleObjectPaths (not (compileLto config)) storePath target (map sourceName parsed)
     -- The archive follows its objects and the C sources. Both are known
-    -- without reading the objects: a unit that wrote an object says so, and
-    -- the C sources are hashed for the archive stamp.
+    -- without reading the objects: a unit that wrote an object says so,
+    -- 'compileCapiWrappers' says when the wrapper objects changed, and the
+    -- C sources are hashed for the archive stamp.
     archiveInputs <- archiveInputsHash config root dependencies inputs (buildHeaderHash build)
     let stampPath = storePath </> "lib" </> "archive.hash"
     previous <- readStampText stampPath
     archiveExists <- doesFileExist archive
-    let current = not (Set.null written) || not archiveExists || previous /= Just archiveInputs
+    let current = not (Set.null written) || wrappersChanged || not archiveExists || previous /= Just archiveInputs
     -- A local package also records the digest of the bytes of its archive.
     -- The link of an executable uses the digest to find that no input of
     -- the link changed. A store package does not need it: the name of its
@@ -2436,23 +2439,136 @@ sourceFileModuleName config packageRoot dependencies file = do
   sourceName . fst <$> parseSource (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
--- have objects, and the capi wrappers of those that declare any.
+-- have objects, and the objects of the capi wrappers of the package.
 --
--- The wrappers are found on disk rather than reported by the backend,
--- because a module whose artifacts were reused compiled nothing this time and
--- still has the wrapper object it built before.  A module that no longer
--- declares a capi import has had its wrapper object removed, so what is there
--- is what belongs in the link.
+-- The wrapper objects are found on disk rather than reported by the backend,
+-- because 'compileCapiWrappers' writes them for all the modules together, and
+-- a build that changed no wrapper keeps the objects it built before.
 --
 -- A module with no declarations has an empty object file. The linker
 -- refuses an empty file, so these objects are not in the list.
 moduleObjectPaths :: Bool -> FilePath -> NativeTarget -> [Text] -> IO [FilePath]
 moduleObjectPaths withModuleObjects root target names = do
-  capiObjects <- filterM doesFileExist [outputCapiObjectPath (paths name) | name <- names]
+  capiObjects <- capiWrapperObjects root
   moduleObjects <- filterM (fmap (> 0) . getFileSize) [outputObjectPath (paths name) | withModuleObjects, name <- names]
   pure (sortOn id (moduleObjects <> capiObjects))
   where
     paths = moduleOutputPaths root target
+
+-- | The directory of the capi wrapper objects of a package or an
+-- executable. A module name cannot have a hyphen, so no module directory
+-- has this name.
+capiWrapperDirectory :: FilePath -> FilePath
+capiWrapperDirectory root = root </> "capi-wrappers"
+
+-- | The capi wrapper objects that 'compileCapiWrappers' wrote below a root.
+capiWrapperObjects :: FilePath -> IO [FilePath]
+capiWrapperObjects root = do
+  let directory = capiWrapperDirectory root
+  exists <- doesDirectoryExist directory
+  if exists
+    then sortOn id . map (directory </>) . filter (".capi.o" `isSuffixOf`) <$> listDirectory directory
+    else pure []
+
+-- | Compile the capi wrappers of the modules of a package or an executable,
+-- and give 'True' when the wrapper objects changed.
+--
+-- Each unit writes the C source of the wrappers of its modules. This step
+-- compiles all the sources as one translation unit, because the start of
+-- the C compiler and the parse of the headers cost more than the
+-- wrappers. For @unix@, one compile takes 80 ms, and one compile for each
+-- of its 30 modules takes 1.3 s. A wrapper has a name that is unique in
+-- the program, so two wrappers cannot have the same name.
+--
+-- The headers of two modules can disagree, for example when one header
+-- defines a feature macro after an other module included a system header.
+-- If the compile of the translation unit fails, each module source is
+-- compiled to its own object, as GHC does.
+--
+-- With 'True' for the stamp, a stamp records the sources, the arguments,
+-- and the headers that the compile read. Thus a changed header compiles the
+-- wrappers again, and a build with no change does not start the C compiler.
+-- The stamp names absolute paths, so an immutable store package does not
+-- keep one: its directory must be the same in each place.
+compileCapiWrappers :: ModuleCompileConfig -> CapiStubOptions -> Bool -> FilePath -> [Text] -> IO Bool
+compileCapiWrappers config options keepStamp root names = do
+  sources <- fmap catMaybes . forM (sortOn id names) $ \name -> do
+    let path = outputCapiSourcePath (moduleOutputPaths root target name)
+    exists <- doesFileExist path
+    if exists then Just . (,) name <$> BS.readFile path else pure Nothing
+  exists <- doesDirectoryExist directory
+  if null sources
+    then do
+      when exists (removeDirectoryRecursive directory)
+      pure exists
+    else do
+      arguments <- capiStubArguments target (compileOptimization config) (compileLto config) options (compileHeaderDirectory config)
+      let inputsHash = stableHash (BS8.pack (show arguments) : concat [[TE.encodeUtf8 name, source] | (name, source) <- sources])
+      current <- capiWrapperStampCurrent stampPath inputsHash
+      if current
+        then do
+          verbose ("Reuse capi wrappers: " <> directory)
+          pure False
+        else do
+          when exists (removeDirectoryRecursive directory)
+          createDirectoryIfMissing True directory
+          (compiler, _) <- backendCompiler target
+          let compile source object dependency =
+                runTool
+                  compiler
+                  ( arguments
+                      <> filePrefixMapArguments [takeDirectory source]
+                      <> ["-MD", "-MF", dependency, "-c", source, "-o", object]
+                  )
+              unitSource = directory </> "wrappers.c"
+          BS.writeFile unitSource (BS.intercalate (BS8.pack "\n") (map snd sources))
+          verbose ("Compile capi wrappers: " <> directory)
+          together <- try (compile unitSource (directory </> "wrappers.capi.o") (directory </> "wrappers.d"))
+          dependencies <- case together of
+            Right () -> pure [directory </> "wrappers.d"]
+            Left (failure :: IOException) -> do
+              verbose ("Compile capi wrappers of each module, because the compile of all failed: " <> show failure)
+              mapM_ removeFileIfPresent [unitSource, directory </> "wrappers.capi.o", directory </> "wrappers.d"]
+              forM sources $ \(name, _) -> do
+                let dependency = directory </> T.unpack name <> ".d"
+                compile (outputCapiSourcePath (moduleOutputPaths root target name)) (directory </> T.unpack name <> ".capi.o") dependency
+                pure dependency
+          ownSources <- mapM canonicalizePath (unitSource : [outputCapiSourcePath (moduleOutputPaths root target name) | (name, _) <- sources])
+          recorded <- forM dependencies $ \dependency -> do
+            text <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
+            removeFile dependency
+            mapM canonicalizePath (parseDependencyFile text)
+          let headers = sortOn id (nub (filter (`notElem` ownSources) (concat recorded)))
+          when keepStamp $ do
+            headerHashes <- mapM (\header -> (,) header . stableHash . pure <$> BS.readFile header) headers
+            writeFile stampPath (unlines (inputsHash : [hash <> " " <> header | (header, hash) <- headerHashes]))
+          pure True
+  where
+    target = compileTarget config
+    verbose = compileVerbose config
+    directory = capiWrapperDirectory root
+    stampPath = directory </> "inputs.hash"
+
+-- | Whether the wrapper objects below a stamp are current: the stamp names
+-- the same inputs, each header that it records has the same content, and
+-- the objects are there.
+capiWrapperStampCurrent :: FilePath -> String -> IO Bool
+capiWrapperStampCurrent stampPath inputsHash = do
+  exists <- doesFileExist stampPath
+  if not exists
+    then pure False
+    else do
+      recorded <- lines . BS8.unpack <$> BS.readFile stampPath
+      objects <- capiWrapperObjects (takeDirectory (takeDirectory stampPath))
+      case recorded of
+        first : headers | first == inputsHash, not (null objects) -> allM headerCurrent headers
+        _ -> pure False
+  where
+    headerCurrent line = do
+      let (hash, header) = fmap (drop 1) (break (== ' ') line)
+      exists <- doesFileExist header
+      if exists then (== hash) . stableHash . pure <$> BS.readFile header else pure False
+    allM check = foldM (\ok item -> if ok then check item else pure False) True
 
 -- | The modules of one package, compiled in a graph: parse tasks at once,
 -- the unit tasks once the partition task has cut the modules into units,
@@ -4798,9 +4914,10 @@ runBackendUnit context runtime = do
           (moduleOutputPaths storePath (compileTarget config))
           (map snd interfaces)
           backend
-      -- The headers of the capi wrappers and the interfaces the passes
-      -- read: a change in either one rebuilds the objects of the unit.
-      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (concatMap capiStubHeaders capiOutputs <> map fst interfaces)))
+      -- The interfaces the passes read: a change in one rebuilds the
+      -- objects of the unit. A header of a capi wrapper does not change
+      -- the objects of the unit, so 'compileCapiWrappers' records it.
+      externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
       forM_ (typeUnitPendingStamp result) $ \stamp ->
         writeUnitStamp
           (taskStampRoots context)
@@ -5133,8 +5250,9 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           fcModule {fcProgram = stripped} <$ evaluate (force stripped)
         (grinElapsed, nativeElapsed) <- compileFcModules primPackage config verbose outputPaths optimized
         pure (optimizeElapsed, grinElapsed, nativeElapsed)
-  -- The wrappers are part of the native phase: they are the last objects the
-  -- backend writes for a unit.
+  -- The wrappers are part of the native phase: they are the last sources the
+  -- backend writes for a unit. The finish of the package compiles the
+  -- wrappers of all its modules together; see 'compileCapiWrappers'.
   (capiOutputs, capiNs) <- measureTime (concat <$> mapM (uncurry buildCapiStub) (pendingCapiStubs pending))
   pure
     ( BackendPhaseTimings
@@ -5158,33 +5276,18 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     -- no wrapper object behind for the archive to pick up.
     buildCapiStub name stub = do
       let paths = outputPaths name
+      -- An earlier aihc compiled the wrappers of each module to their own
+      -- object. Those objects are not part of a link now.
+      mapM_ removeFileIfPresent [outputCapiObjectPath paths, outputCapiDependencyPath paths]
       case stub of
         Nothing -> do
-          mapM_ removeFileIfPresent [outputCapiSourcePath paths, outputCapiObjectPath paths, outputCapiDependencyPath paths]
+          removeFileIfPresent (outputCapiSourcePath paths)
           pure []
         Just source -> do
           createDirectoryIfMissing True (takeDirectory (outputCapiSourcePath paths))
           TIO.writeFile (outputCapiSourcePath paths) source
-          arguments <- capiStubArguments target (compileOptimization config) lto capiOptions (compileHeaderDirectory config)
-          verbose ("Compile capi wrappers: " <> T.unpack name)
-          (compiler, _) <- backendCompiler target
-          runTool
-            compiler
-            ( arguments
-                <> filePrefixMapArguments [takeDirectory (outputCapiSourcePath paths)]
-                <> ["-MD", "-MF", outputCapiDependencyPath paths]
-                <> ["-c", outputCapiSourcePath paths, "-o", outputCapiObjectPath paths]
-            )
-          -- The dependency file names the build directory, which a store
-          -- package builds in a temporary root. Thus the file is read here
-          -- and is not kept: it would make two builds of one plan differ.
-          recorded <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile (outputCapiDependencyPath paths)
-          removeFile (outputCapiDependencyPath paths)
-          source' <- canonicalizePath (outputCapiSourcePath paths)
-          -- The stub itself is a prerequisite of its own object, and it is
-          -- already recorded as an output of this unit.
-          headers <- filter (/= source') <$> mapM canonicalizePath (parseDependencyFile recorded)
-          pure [CapiStubOutput name (sortOn id (nub headers))]
+          verbose ("Write capi wrappers: " <> T.unpack name)
+          pure [CapiStubOutput name]
 
 -- | Run the System FC passes of the plan on a program, in order. The
 -- environment names the scope: the module of a per-module plan, or the
@@ -5434,14 +5537,10 @@ withFinalNewline rendered
   | "\n" `isSuffixOf` rendered = rendered
   | otherwise = rendered <> "\n"
 
--- | What a module's capi wrappers were compiled from and what they read.
---
--- The headers come from the dependency file the compile wrote, so a wrapper
--- is rebuilt when a header it included changes, even though nothing else in
--- the compiler ever read that header.
-data CapiStubOutput = CapiStubOutput
-  { capiStubModule :: !Text,
-    capiStubHeaders :: ![FilePath]
+-- | A module that has capi wrappers. The unit writes the C source of the
+-- wrappers, and 'compileCapiWrappers' compiles it.
+newtype CapiStubOutput = CapiStubOutput
+  { capiStubModule :: Text
   }
   deriving (Eq, Show)
 
@@ -5541,7 +5640,7 @@ capiStubPaths target outputs =
   [ path
   | output <- outputs,
     let paths = moduleOutputPaths "" target (capiStubModule output),
-    path <- [outputCapiSourcePath paths, outputCapiObjectPath paths]
+    path <- [outputCapiSourcePath paths]
   ]
 
 removeFileIfPresent :: FilePath -> IO ()
@@ -5935,16 +6034,19 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
     [] -> pure ()
   finished <- Map.fromList <$> forM (zip [0 :: Int ..] files) (\(index, _) -> (,) index <$> newEmptyMVar)
   let finish index = putMVar (finished Map.! index) ()
-  mapConcurrently
-    ( \(index, file, targets) -> do
-        -- The wait is before the semaphore, so that a file that waits does
-        -- not keep a tool slot from the files it waits for.
-        forM_ targets $ \(target, _) -> readMVar (finished Map.! target)
-        result <- bracket_ (waitQSem limit) (signalQSem limit) (preprocessFile file (map snd targets) [stemAt target <.> "chi" | (target, _) <- targets])
-        finish index
-        pure result
-    )
-    (zip3 [0 :: Int ..] files imports)
+  results <-
+    mapConcurrently
+      ( \(index, file, targets) -> do
+          -- The wait is before the semaphore, so that a file that waits does
+          -- not keep a tool slot from the files it waits for.
+          forM_ targets $ \(target, _) -> readMVar (finished Map.! target)
+          result <- bracket_ (waitQSem limit) (signalQSem limit) (preprocessFile index file (map snd targets) [stemAt target <.> "chi" | (target, _) <- targets])
+          finish index
+          pure result
+      )
+      (zip3 [0 :: Int ..] files imports)
+  runHscBatch config limit (storePath </> "preprocess") (mapMaybe snd results)
+  pure (map fst results)
   where
     verbose = compileVerbose config
     placeholders = buildPlaceholders config root storePath siblings
@@ -5966,9 +6068,9 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
       where
         modulePath = map (\c -> if c == '.' then pathSeparator else c) importedModule
 
-    preprocessFile file importRoots chiPaths =
+    preprocessFile index file importRoots chiPaths =
       case HackageCabal.fileInfoPreprocessor file of
-        Nothing -> pure file
+        Nothing -> pure (file, Nothing)
         Just preprocessor -> do
           let input = HackageCabal.fileInfoPath file
               stem = stemFor file
@@ -6003,19 +6105,191 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
                     <> chiBytes
           previous <- readStampText stampPath
           exists <- doesFileExist output
-          if exists && previous == Just inputsHash
-            then verbose ("Reuse preprocessed: " <> output)
-            else do
-              createDirectoryIfMissing True (takeDirectory output)
-              TIO.writeFile macrosPath macros
-              verbose ("Preprocess: " <> unwords (executable : arguments))
-              -- The tool keeps its scratch files next to the output, and
-              -- an @#include "..."@ in the source resolves against the
-              -- source's own directory through the -I passed above.
-              environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
-              runToolIn (if isRelative relativeInput then root else takeDirectory output) environment executable arguments
-              BS8.writeFile stampPath (BS8.pack inputsHash)
-          pure file {HackageCabal.fileInfoPath = output, HackageCabal.fileInfoPreprocessor = Nothing}
+          job <-
+            if exists && previous == Just inputsHash
+              then Nothing <$ verbose ("Reuse preprocessed: " <> output)
+              else do
+                createDirectoryIfMissing True (takeDirectory output)
+                TIO.writeFile macrosPath macros
+                -- The tool keeps its scratch files next to the output, and
+                -- an @#include "..."@ in the source resolves against the
+                -- source's own directory through the -I passed above.
+                environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
+                let job =
+                      HscJob
+                        { hscJobIndex = index,
+                          hscJobDirectory = if isRelative relativeInput then root else takeDirectory output,
+                          hscJobEnvironment = environment,
+                          hscJobExecutable = executable,
+                          hscJobArguments = arguments,
+                          hscJobOutput = output,
+                          hscJobStamp = (stampPath, inputsHash)
+                        }
+                if preprocessor == Hsc2hs && targetRunsOnHost (compileTarget config) && not (hscDefinesC inputBytes)
+                  then do
+                    prepared <- prepareHscJob verbose job
+                    pure (if prepared then Just job else Nothing)
+                  else Nothing <$ runPreprocessJob verbose job
+          pure (file {HackageCabal.fileInfoPath = output, HackageCabal.fileInfoPreprocessor = Nothing}, job)
+
+-- | One run of a preprocessor over one file: where it runs, the command,
+-- the output, and the stamp that a finished run writes.
+data HscJob = HscJob
+  { hscJobIndex :: !Int,
+    hscJobDirectory :: !FilePath,
+    hscJobEnvironment :: ![(String, String)],
+    hscJobExecutable :: !FilePath,
+    hscJobArguments :: ![String],
+    hscJobOutput :: !FilePath,
+    hscJobStamp :: !(FilePath, String)
+  }
+
+-- | Run the preprocessor of a job as Cabal runs it, and write the stamp.
+runPreprocessJob :: (String -> IO ()) -> HscJob -> IO ()
+runPreprocessJob verbose job = do
+  verbose ("Preprocess: " <> unwords (hscJobExecutable job : hscJobArguments job))
+  runToolIn (hscJobDirectory job) (hscJobEnvironment job) (hscJobExecutable job) (hscJobArguments job)
+  uncurry BS8.writeFile (fmap BS8.pack (hscJobStamp job))
+
+-- | Whether a @.hsc@ file can define C code with the @#def@ directive.
+-- Then hsc2hs writes a C header and a C source beside the module, and only
+-- a normal run of hsc2hs writes them. The C directive @#define@ is not a
+-- @#def@ directive.
+hscDefinesC :: BS.ByteString -> Bool
+hscDefinesC = go
+  where
+    go bytes =
+      case BS8.elemIndex '#' bytes of
+        Nothing -> False
+        Just at ->
+          let rest = BS8.drop (at + 1) bytes
+              body = BS8.dropWhile (`elem` [' ', '\t']) (BS8.dropWhile (== '{') rest)
+           in isDef body || go rest
+    isDef body = BS8.pack "def" `BS8.isPrefixOf` body && BS8.indexMaybe body 3 `elem` map Just [' ', '\t']
+
+-- | The C compiler and its arguments that hsc2hs gives to the compile of
+-- the program of a file: the @--cc@ value, the @--cflag@ values, and the
+-- include directories.
+hscCompileCommand :: HscJob -> Maybe (FilePath, [String])
+hscCompileCommand job = do
+  compiler <- listToMaybe (mapMaybe (stripPrefix "--cc=") arguments)
+  pure (compiler, mapMaybe (stripPrefix "--cflag=") arguments <> filter ("-I" `isPrefixOf`) arguments)
+  where
+    arguments = hscJobArguments job
+
+-- | The C program that hsc2hs writes for a file, and its object.
+hscMakeSource, hscMakeObject :: HscJob -> FilePath
+hscMakeSource job = dropExtension (hscJobOutput job) <> "_hsc_make.c"
+hscMakeObject job = dropExtension (hscJobOutput job) <> "_hsc_make.o"
+
+-- | Make the program of a @.hsc@ file ready for 'runHscBatch', and give
+-- 'True'. hsc2hs writes the C program of the file and stops, and the C
+-- compiler compiles it with its own name for @main@. If a step fails,
+-- hsc2hs runs as usual and this gives 'False'.
+--
+-- hsc2hs compiles a helper source, links one program, and runs it for
+-- each file. For @unix@, these steps take more than half of the 0.2 s of
+-- each of its 48 files. The batch does them one time for all the files.
+prepareHscJob :: (String -> IO ()) -> HscJob -> IO Bool
+prepareHscJob verbose job =
+  case hscCompileCommand job of
+    Nothing -> False <$ runPreprocessJob verbose job
+    Just (compiler, flags) -> do
+      verbose ("Preprocess: " <> unwords (hscJobExecutable job : "--no-compile" : hscJobArguments job))
+      prepared <-
+        try $ do
+          runToolIn (hscJobDirectory job) (hscJobEnvironment job) (hscJobExecutable job) ("--no-compile" : hscJobArguments job)
+          runToolIn (hscJobDirectory job) (hscJobEnvironment job) compiler (["-c", hscMakeSource job, "-o", hscMakeObject job, "-Dmain=" <> hscMainName job] <> flags)
+      case prepared of
+        Right () -> pure True
+        Left (failure :: IOException) -> do
+          verbose ("Preprocess without a batch, because the program did not compile: " <> show failure)
+          removeHscJobFiles job
+          False <$ runPreprocessJob verbose job
+
+hscMainName :: HscJob -> String
+hscMainName job = "aihc_hsc_main_" <> show (hscJobIndex job)
+
+removeHscJobFiles :: HscJob -> IO ()
+removeHscJobFiles job = mapM_ removeFileIfPresent [hscMakeSource job, hscMakeObject job]
+
+-- | Link the programs that 'prepareHscJob' compiled into one program, and
+-- run it one time. The program calls the @main@ of each file with the
+-- standard output in the output of that file. Then the stamps are written.
+-- If a step fails, hsc2hs runs as usual for each file, so that its errors
+-- are the errors of hsc2hs.
+--
+-- The helper source is the one that hsc2hs writes for each file. Its first
+-- line includes the template header of hsc2hs, and the program of each
+-- file starts with the same line.
+runHscBatch :: ModuleCompileConfig -> QSem -> FilePath -> [HscJob] -> IO ()
+runHscBatch _ _ _ [] = pure ()
+runHscBatch config limit directory jobs@(first : _) = do
+  let batch = directory </> ".hsc2hs-batch"
+      utilsSource = batch </> "hsc_utils.c"
+      driverSource = batch </> "hsc_driver.c"
+      program = batch </> "hsc_driver"
+  linked <-
+    try $ do
+      (compiler, flags) <- maybe (ioError (userError "hsc2hs has no C compiler")) pure (hscCompileCommand first)
+      template <- takeWhile (/= '\n') . T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile (hscMakeSource first)
+      unless ("#include " `isPrefixOf` template) (ioError (userError "the hsc2hs program does not include its template"))
+      createDirectoryIfMissing True batch
+      writeFile utilsSource (unlines (template : hscUtilsBody))
+      writeFile driverSource (hscDriverSource (map hscMainName jobs))
+      let run = runToolIn (hscJobDirectory first) (hscJobEnvironment first)
+      verbose ("Preprocess " <> show (length jobs) <> " hsc2hs programs in one program")
+      run compiler (["-c", utilsSource, "-o", batch </> "hsc_utils.o"] <> flags)
+      run compiler (["-c", driverSource, "-o", batch </> "hsc_driver.o"] <> flags)
+      run compiler (["-o", program, batch </> "hsc_driver.o", batch </> "hsc_utils.o"] <> map hscMakeObject jobs)
+      run program (map hscJobOutput jobs)
+  mapM_ removeHscJobFiles jobs
+  exists <- doesDirectoryExist batch
+  when exists (removeDirectoryRecursive batch)
+  case linked of
+    Right () -> forM_ jobs $ \job -> uncurry BS8.writeFile (fmap BS8.pack (hscJobStamp job))
+    Left (failure :: IOException) -> do
+      verbose ("Preprocess each file, because the program of all files failed: " <> show failure)
+      void (mapConcurrently (bracket_ (waitQSem limit) (signalQSem limit) . runPreprocessJob verbose) jobs)
+  where
+    verbose = compileVerbose config
+
+-- | The definitions of the helper source that hsc2hs 0.68 writes for its
+-- program. The template header declares them.
+hscUtilsBody :: [String]
+hscUtilsBody =
+  [ "#include <stddef.h>",
+    "#include <string.h>",
+    "#include <stdio.h>",
+    "#include <stdarg.h>",
+    "#include <ctype.h>",
+    "int hsc_printf(const char *format, ...) {",
+    "    int r;",
+    "    va_list argp;",
+    "    va_start(argp, format);",
+    "    r = vprintf(format, argp);",
+    "    va_end(argp);",
+    "    return r;",
+    "}",
+    "int hsc_toupper(int c) { return toupper(c); }",
+    "int hsc_tolower(int c) { return tolower(c); }",
+    "int hsc_putchar(int c) { return putchar(c); }",
+    "int hsc_fputs(const char *s, void *stream) { return fputs(s, (FILE *)stream); }",
+    "void *hsc_stdout(void) { return (void *)stdout; }"
+  ]
+
+-- | The @main@ of the program of all files. Argument @i@ is the output of
+-- the program of file @i@.
+hscDriverSource :: [String] -> String
+hscDriverSource mains =
+  unlines $
+    ["#include <stdio.h>"]
+      <> ["int " <> name <> "(void);" | name <- mains]
+      <> ["int main(int argc, char **argv) {", "  if (argc != " <> show (length mains + 1) <> ") return 2;"]
+      <> [ "  if (!freopen(argv[" <> show index <> "], \"w\", stdout) || " <> name <> "() != 0 || fflush(stdout) != 0) return 1;"
+         | (index, name) <- zip [1 :: Int ..] mains
+         ]
+      <> ["  return 0;", "}"]
 
 -- | The executable and arguments that run a preprocessor over one file,
 -- given the path of that file's @cabal_macros.h@ and, for c2hs, the roots
