@@ -11,8 +11,13 @@ modules:
         case bimap id id (undefined :: (Int, Int, Int)) of
           (_, _, _) -> 2
       )
-expression: result
-output: |
+
+    main :: IO ()
+    main = print result
+expression: main
+stdout: |
   (1,2)
+output: |
+  ()
 status: pass
 reason: The Bifunctor instances of the tuples match the tuple with a lazy pattern, as in base
