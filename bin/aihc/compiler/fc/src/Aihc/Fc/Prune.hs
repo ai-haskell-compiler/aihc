@@ -32,6 +32,14 @@ import Data.Set qualified as Set
 -- equation of the family, because 'Aihc.Fc.TypeOf.reduceType' finds an
 -- equation by matching the head of its left side and never by name.
 --
+-- A constructor also keeps the constructor before it. The position of a
+-- constructor in its type is its index for @dataToTag#@, and a pass can
+-- fold that index to a literal before the prune. If the prune removed a
+-- constructor before a kept one, the index of the kept constructor would
+-- change, and a folded literal would then name a different constructor.
+-- A constructor after the last kept constructor can go, because the
+-- indices before it do not change.
+--
 -- The imports are pruned the same way. An import is kept only when a kept
 -- declaration or a kept import reaches it, and a kept import keeps each
 -- declaration that its type mentions. An import that only a dropped
@@ -85,8 +93,8 @@ pruneProgram roots program =
             foldMap binderReferences (typeBinders declaration)
               <> typeReferences (typeResult declaration)
           )
-            : [ (conName constructor, Set.insert (typeName declaration) (typeReferences (conType constructor)))
-              | constructor <- typeCons declaration
+            : [ (conName constructor, Set.insert (typeName declaration) (typeReferences (conType constructor) <> previous))
+              | (constructor, previous) <- zip (typeCons declaration) (Set.empty : map (Set.singleton . conName) (typeCons declaration))
               ]
         DeclSynonym declaration ->
           [ ( synName declaration,
