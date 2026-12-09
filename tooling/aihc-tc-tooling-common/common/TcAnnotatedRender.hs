@@ -58,6 +58,8 @@ import Aihc.Tc.Syntax
     NewtypeDecl (..),
     OverloadedLiteralMatch (..),
     Pattern (..),
+    TcCmd (..),
+    TcProc (..),
     PatternTc (..),
     SourceSpan,
     StandaloneDerivingDecl (..),
@@ -334,6 +336,7 @@ exprOwnType expr =
     ELambdaCases ty alternatives -> (typeLabel ty, ELambdaCases Nothing alternatives)
     ECase ty scrutinee alternatives -> (typeLabel ty, ECase Nothing scrutinee alternatives)
     EDo ty statements flavor -> (typeLabel ty, EDo Nothing statements flavor)
+    EProc tc methods pat command -> (typeLabel (tcProcType <$> tc), EProc Nothing methods pat command)
     EArithSeq ty method sequence' -> (typeLabel ty, EArithSeq Nothing method sequence')
     EList tc syntax method items -> (annotationLabel tc, EList Nothing syntax method items)
     ETuple tc syntax flavor items -> (annotationLabel tc, ETuple Nothing syntax flavor items)
@@ -514,6 +517,7 @@ peelInstanceItem _ = Nothing
 
 peelCmd :: Cmd -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Cmd)
 peelCmd (CmdSourceSpan ann inner) = Just (Just ann, Nothing, inner)
+peelCmd (CmdTc tc inner) = Just (Nothing, Just (typeAnnotation (tcCmdResult tc)), inner)
 peelCmd _ = Nothing
 
 peelExport :: ExportSpec -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, ExportSpec)

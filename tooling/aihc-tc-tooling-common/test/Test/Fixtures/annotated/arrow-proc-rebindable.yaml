@@ -1,0 +1,70 @@
+extensions:
+- Arrows
+- RebindableSyntax
+modules:
+- |
+  {-# LANGUAGE Arrows, RebindableSyntax #-}
+  module Test where
+  import GHC.Types (Bool (..))
+  arr :: (b -> c) -> (b -> c)
+  arr f = f
+  (>>>) :: (b -> c) -> (c -> d) -> (b -> d)
+  f >>> g = \x -> g (f x)
+  first :: (b -> c) -> ((b, d) -> (c, d))
+  first f = \(x, y) -> (f x, y)
+  not :: Bool -> Bool
+  not x = x
+  flip = proc x -> do
+    y <- not -< x
+    let z = y
+    not -< z
+annotated:
+- |-
+  {-# LANGUAGE Arrows, RebindableSyntax #-}
+  module Test where
+  import GHC.Types (Bool (..))
+  arr :: (b -> c) -> (b -> c)
+  arr f = f
+  │   └─ type: b → c
+  └─ type: ∀ b c. (b → c) → b → c
+  (>>>) :: (b -> c) -> (c -> d) -> (b -> d)
+  f >>> g = \x -> g (f x)
+  ││     │   │└─ type: b
+  ││     │   └─ type: b → d
+  ││     └─ type: c → d
+  └─ type: ∀ b c d. (b → c) → (c → d) → b → d
+  └─ type: b → c
+  first :: (b -> c) -> ((b, d) -> (c, d))
+  first f = \(x, y) -> (f x, y)
+  │     │   ││││  │     └─ type: (c, d); type-args: c, d
+  │     │   ││││  └─ type: d
+  │     │   ││└─ type: b
+  │     │   │└─ type: (b, d)
+  │     │   │└─ type: (b, d)
+  │     │   └─ type: (b, d) → (c, d)
+  │     └─ type: b → c
+  └─ type: ∀ b c d. (b → c) → (b, d) → (c, d)
+  not :: Bool -> Bool
+  not x = x
+  │   └─ type: GHC.Types.Bool
+  └─ type: GHC.Types.Bool → GHC.Types.Bool
+  flip = proc x -> do
+  │      │││││││    │    └─ type: GHC.Types.Bool
+  │      │││││││    └─ type: GHC.Types.Bool
+  │      └─ type: (b → c) → (b, d) → (c, d); type-args: b, c, d
+  │      └─ type: ∀ b c. (b → c) → b → c
+  │      └─ type: (b → c) → (c → d) → b → d; type-args: b, c, d
+  │      └─ type: ∀ b c d. (b → c) → (c → d) → b → d
+  │      └─ type: (b → c) → b → c; type-args: b, c
+  │      └─ type: ∀ b c d. (b → c) → (b, d) → (c, d)
+  │      └─ type: GHC.Types.Bool → GHC.Types.Bool
+  └─ type: GHC.Types.Bool → GHC.Types.Bool
+    y <- not -< x
+    └─ type: GHC.Types.Bool
+    └─ type: GHC.Types.Bool
+    let z = y
+        └─ type: GHC.Types.Bool
+    not -< z
+    └─ type: GHC.Types.Bool
+reason: A proc expression with RebindableSyntax has the arrow type of the lexical methods, and each command has its result type
+status: pass

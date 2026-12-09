@@ -760,24 +760,29 @@ getDataConInfo table = do
 
 putDataConFieldInfo :: PartIndex -> DataConFieldInfo -> Builder.Builder
 putDataConFieldInfo table info =
-  cborArray 6
+  cborArray 7
     <> putMaybe cborText (dcfiLabel info)
     <> putType table (dcfiType info)
     <> putBool (dcfiStrict info)
     <> putBool (dcfiLazy info)
     <> putDataConFieldUnpack (dcfiUnpack info)
     <> putFieldRep table (dcfiRep info)
+    <> putBool (dcfiBang info)
 
 getDataConFieldInfo :: PartTable -> Get.Get DataConFieldInfo
 getDataConFieldInfo table = do
-  expectArray 6
+  length' <- getArrayLength
+  unless (length' == 6 || length' == 7) (fail "unexpected CBOR array length")
   dcfiLabel <- getMaybe getText
   dcfiType <- getType table
   dcfiStrict <- getBool
   dcfiLazy <- getBool
   dcfiUnpack <- getDataConFieldUnpack
   dcfiRep <- getFieldRep table
-  pure DataConFieldInfo {dcfiLabel, dcfiType, dcfiStrict, dcfiLazy, dcfiUnpack, dcfiRep}
+  -- An artifact of an older compiler has 6 items and no bang flag. Then
+  -- the strictness of the field is its bang.
+  dcfiBang <- if length' >= 7 then getBool else pure dcfiStrict
+  pure DataConFieldInfo {dcfiLabel, dcfiType, dcfiStrict, dcfiBang, dcfiLazy, dcfiUnpack, dcfiRep}
 
 -- | One field layout. The tag selects the node.
 -- A stored field is tag 0. An unpacked product is tag 1. A newtype cast is tag 2.

@@ -712,11 +712,10 @@ showItems gen constructors = do
     showStringText text rest = foldr cons rest (T.unpack text)
     showsPrecPiece precedence (field, fieldType) = (True, showsPrecText precedence (field, fieldType))
     showsPrecText precedence (field, fieldType) rest =
-      case unliftedFieldOperators gen fieldType of
-        Just primitive
-          | unliftedFieldType primitive == derivingIntPrimType (genReferences gen) ->
-              methodApp gen "showsPrec" [intLiteral gen 0, applyN gen (referenceExpr gen derivingIntCon) [localExpr gen field], showStringText "#" rest]
-        _ -> methodApp gen "showsPrec" [intLiteral gen precedence, localExpr gen field, rest]
+      case unliftedFieldShow =<< unliftedFieldOperators gen fieldType of
+        Just (boxConstructor, suffix) ->
+          methodApp gen "showsPrec" [intLiteral gen 0, applyN gen (referenceExprOf gen boxConstructor) [localExpr gen field], showStringText suffix rest]
+        Nothing -> methodApp gen "showsPrec" [intLiteral gen precedence, localExpr gen field, rest]
     showStringExpr text = do
       suffix <- freshLocal gen "s"
       pure (lambda gen suffix (showStringText text (localExpr gen suffix)))
@@ -1883,7 +1882,7 @@ genericMetaSelType gen field =
         UnpackField -> genericSourceUnpack
         NoUnpackField -> genericSourceNoUnpack
     strictness
-      | dcfiStrict field = genericPromoted gen genericSourceStrict
+      | dcfiBang field = genericPromoted gen genericSourceStrict
       | dcfiLazy field = genericPromoted gen genericSourceLazy
       | otherwise = genericPromoted gen genericNoSourceStrictness
     -- DecidedUnpack records a real unpacked product. A pragma that stays

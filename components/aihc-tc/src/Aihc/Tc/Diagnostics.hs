@@ -266,6 +266,7 @@ peelInstanceItemOnce _ = Nothing
 
 peelCmdOnce :: Cmd -> Maybe (Maybe SourceSpan, Cmd)
 peelCmdOnce (CmdSourceSpan ann inner) = Just (knownSourceSpan ann, inner)
+peelCmdOnce (CmdTc _ inner) = Just (Nothing, inner)
 peelCmdOnce _ = Nothing
 
 peelExportOnce :: ExportSpec -> Maybe (Maybe SourceSpan, ExportSpec)

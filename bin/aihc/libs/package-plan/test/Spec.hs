@@ -1091,6 +1091,20 @@ test_plansBuildTools =
       ]
     assertBool "the tool is not a package of the plan" (Map.notMember (mkPackageName "gen") (plannedPlans planned))
     assertEqual "the root has no tools" [] [planName (toolPlanRoot toolPlan) | rootPlan <- plannedRoots planned, toolPlan <- planBuildTools rootPlan]
+    -- The test suite of a root can run a tool, for example hspec-discover.
+    -- The build of the test suite needs the plan of the tool, and the
+    -- build of the library of the root does not.
+    writeFile
+      (root </> "root.cabal")
+      ( cabalFile "root" "0.1" [] ["build-depends: base, dep"]
+          <> unlines ["test-suite spec", "  type: exitcode-stdio-1.0", "  default-language: Haskell2010", "  main-is: Spec.hs", "  build-depends: base", "  build-tool-depends: gen:gen-exe"]
+      )
+    tested <- planPackages request {requestTestSuites = True}
+    testedRoot <- case plannedRoots tested of
+      [plan] -> pure plan
+      _ -> assertFailure "the plan has no root"
+    assertEqual "the test suite of the root has the tool" ["gen-exe"] [T.unpack (buildToolExecutable (toolPlanTool toolPlan)) | toolPlan <- planComponentBuildTools testedRoot]
+    assertEqual "the library of the root has no tools" [] [planName (toolPlanRoot toolPlan) | toolPlan <- planBuildTools testedRoot]
     -- Cabal format 3.0 removes the build-tools field.
     writeFile
       (dep </> "dep.cabal")

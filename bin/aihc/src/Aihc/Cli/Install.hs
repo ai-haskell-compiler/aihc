@@ -177,7 +177,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (cabalMacrosHeader)
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
-import Aihc.Hackage.Preprocessor (Preprocessor (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Hackage.Source (HackageSource)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
@@ -358,10 +358,10 @@ import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle.Lock qualified as HandleLock
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
-import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getFileSize, getXdgDirectory, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
+import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
+import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, hFlush, hPutStrLn, isEOF, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
@@ -828,6 +828,10 @@ data ExecutableComponent = ExecutableComponent
     -- | The default RTS options of the executable, one option in each
     -- element. The runtime applies them before the options of the command line.
     componentRuntimeOptions :: ![Text],
+    -- | The executables that the modules of the component run while they
+    -- build. The source filter of a test suite, for example
+    -- hspec-discover, is such a tool.
+    componentBuildTools :: ![ToolPlan],
     -- | The source files and the C inputs of the executable, given every
     -- package below it as it builds.
     componentInputs :: [InstalledPackage] -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo)
@@ -1720,7 +1724,8 @@ prepareExecutable shared graph slot = do
       cCompileInfo = ownCInfo {HackageCabal.cCompileIncludeDirs = nub (HackageCabal.cCompileIncludeDirs ownCInfo <> headerDirs)}
   -- The modules of an executable or a test suite can be @.hsc@ or other
   -- preprocessor inputs, as the modules of a library can.
-  files <- preprocessPackage config versions (componentSourceRoot component) outputRoot [] Nothing [] headerHash cCompileInfo (map (appendIncludeDirs headerDirs) ownFiles)
+  toolDirectories <- toolPlanDirectories shared config ("component " <> T.unpack executableName) (componentBuildTools component)
+  files <- preprocessPackage config versions (componentSourceRoot component) outputRoot [] Nothing toolDirectories headerHash cCompileInfo (map (appendIncludeDirs headerDirs) ownFiles)
   let finished compiledModules = do
         let names = map sourceName (compiledSources compiledModules)
         _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
@@ -5207,7 +5212,7 @@ wiredDerivingModules =
 -- | Every module whose type interface a compilation needs without an
 -- import.
 wiredInterfaceModules :: [Text]
-wiredInterfaceModules = wiredTypeModules <> ["Control.Exception.Base", "Control.Monad", "GHC.IsList", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "Type.Reflection.Literal"] <> wiredDerivingModules
+wiredInterfaceModules = wiredTypeModules <> ["Control.Arrow", "Control.Exception.Base", "Control.Monad", "GHC.IsList", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "Type.Reflection.Literal"] <> wiredDerivingModules
 
 -- | The scope of the functions that desugaring reaches without an import.
 -- The argument is everything the unit can see, as 'preparedVisibleExports'
@@ -6176,7 +6181,7 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
 
     preprocessFile index file importRoots chiPaths =
       case HackageCabal.fileInfoPreprocessor file of
-        Nothing -> pure (file, Nothing)
+        Nothing -> filterFile file
         Just preprocessor -> do
           let input = HackageCabal.fileInfoPath file
               stem = stemFor file
@@ -6237,6 +6242,51 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
                     pure (if prepared then Just job else Nothing)
                   else Nothing <$ runPreprocessJob verbose job
           pure (file {HackageCabal.fileInfoPath = output, HackageCabal.fileInfoPreprocessor = Nothing}, job)
+
+    -- A Haskell module can name a source filter in its options. The
+    -- filter runs each time: its output can depend on more than the
+    -- module. For example, hspec-discover reads the directory of the
+    -- module. GHC gives the filter the output of CPP. Here the filter gets
+    -- the module as it is, which is the same for a module without CPP.
+    filterFile file
+      | takeExtension input /= ".hs" = pure (file, Nothing)
+      | otherwise = do
+          bytes <- BS.readFile input
+          -- Most modules do not have the option, and the test is fast.
+          if not (BS8.pack "-pgmF" `BS.isInfixOf` bytes)
+            then pure (file, Nothing)
+            else case sourceFilter (TE.decodeUtf8With lenientDecode bytes) of
+              Nothing -> pure (file, Nothing)
+              Just requested -> do
+                let output = stemFor file <.> "hs"
+                    relativeInput = makeRelative root input
+                    directory = if isRelative relativeInput then root else takeDirectory input
+                executable <- sourceFilterExecutable toolDirectories (sourceFilterProgram requested)
+                environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
+                createDirectoryIfMissing True (takeDirectory output)
+                let arguments = [relativeInput, relativeInput, output] <> sourceFilterOptions requested
+                verbose ("Filter: " <> unwords (executable : arguments))
+                runToolIn directory environment executable arguments
+                pure (file {HackageCabal.fileInfoPath = output}, Nothing)
+      where
+        input = HackageCabal.fileInfoPath file
+
+-- | The path of the program of a source filter. A name without a directory
+-- is first looked for in the directories of the build tools, then on the
+-- search path. Cabal puts the build tools on the search path of GHC in the
+-- same manner.
+sourceFilterExecutable :: [FilePath] -> String -> IO FilePath
+sourceFilterExecutable toolDirectories program
+  | hasDirectory program = pure program
+  | otherwise = do
+      inTools <- findExecutablesInDirectories toolDirectories program
+      found <- maybe (findExecutable program) (pure . Just) (listToMaybe inTools)
+      maybe
+        (ioError (userError ("A module needs the source filter " <> program <> ", which is not a build tool of the package and is not on the PATH.")))
+        pure
+        found
+  where
+    hasDirectory = any isPathSeparator
 
 -- | One run of a preprocessor over one file: where it runs, the command,
 -- the output, and the stamp that a finished run writes.
@@ -6609,12 +6659,18 @@ withSearchPath directories environment =
 -- store has does not build its tools.
 buildToolDirectories :: InstallShared -> ModuleCompileConfig -> PackagePlan -> IO [FilePath]
 buildToolDirectories shared config plan =
-  forM (planBuildTools plan) $ \toolPlan -> do
+  toolPlanDirectories shared config ("package " <> unPackageName (planName plan)) (planBuildTools plan)
+
+-- | The directories of the build tools in the list, after each tool is
+-- built. The text names the component that needs the tools.
+toolPlanDirectories :: InstallShared -> ModuleCompileConfig -> String -> [ToolPlan] -> IO [FilePath]
+toolPlanDirectories shared config user toolPlans =
+  forM toolPlans $ \toolPlan -> do
     let tool = toolPlanTool toolPlan
         name = unPackageName (buildToolPackage tool) <> ":" <> T.unpack (buildToolExecutable tool)
     builder <-
       maybe
-        (ioError (userError ("The package " <> unPackageName (planName plan) <> " needs the build tool " <> name <> ", and this command does not build tools")))
+        (ioError (userError ("The " <> user <> " needs the build tool " <> name <> ", and this command does not build tools")))
         pure
         (compileBuildTool config)
     executable <-

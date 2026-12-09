@@ -16,7 +16,7 @@ where
 
 import Data.Maybe (fromMaybe)
 import GHC.IO.Exception (IOErrorType (..), ioError)
-import GHC.Internal.Environment (getFullEnvironment, setFullEnvironment)
+import GHC.Internal.Environment (modifyFullEnvironment)
 import System.Environment
   ( getArgs,
     getEnvironment,
@@ -46,27 +46,22 @@ getEnvDefault name fallback = fromMaybe fallback <$> lookupEnv name
 setEnv :: String -> String -> Bool -> IO ()
 setEnv name value overwrite
   | invalidName key = ioError (mkIOError InvalidArgument "setEnv" Nothing Nothing)
-  | overwrite = replace
-  | otherwise = do
-      existing <- lookupEnv key
-      case existing of
-        Nothing -> replace
-        Just _ -> return ()
+  | otherwise = modifyFullEnvironment update
   where
     key = takeWhile (/= '\NUL') name
     entryValue = takeWhile (/= '\NUL') value
-    replace = do
-      entries <- getFullEnvironment
-      setFullEnvironment (removeName key entries ++ [key ++ "=" ++ entryValue])
+    -- The check of an existing variable is in the same atomic change, so
+    -- that a different thread cannot add the variable between the two.
+    update entries
+      | overwrite || all ((/= key) . takeWhile (/= '=')) entries = removeName key entries ++ [key ++ "=" ++ entryValue]
+      | otherwise = entries
 
 -- | Remove an environment variable. The action fails when the name is empty
 -- or contains an equals sign.
 unsetEnv :: String -> IO ()
 unsetEnv name
   | invalidName name = ioError (mkIOError InvalidArgument "unsetEnv" Nothing Nothing)
-  | otherwise = do
-      entries <- getFullEnvironment
-      setFullEnvironment (removeName name entries)
+  | otherwise = modifyFullEnvironment (removeName name)
 
 invalidName :: String -> Bool
 invalidName name = null name || '=' `elem` name

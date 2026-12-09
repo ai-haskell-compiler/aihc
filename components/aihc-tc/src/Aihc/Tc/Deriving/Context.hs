@@ -84,7 +84,7 @@ import Data.Text qualified as T
 inferDerivingContexts :: [Module] -> TcM [Module]
 inferDerivingContexts modules = do
   kinds <- getKinds
-  unlifted <- unliftedFieldTypes
+  unlifted <- unliftedFieldReferences
   existingInstances <- getInstanceEnv
   let originalPlans = concatMap moduleDerivingPlans modules
   trialForwarded <- concat <$> mapM forwardedFamilyEquations originalPlans
@@ -111,11 +111,6 @@ inferDerivingContexts modules = do
 -- | The identity of one unlifted type whose fields a derived @Eq@ or @Ord@
 -- compares with primitive operators: its package, module, and name.
 type UnliftedFieldType = (PackageId, Text, Text)
-
--- | The unlifted field types of the reference table, resolved to the
--- primitive package of the configuration.
-unliftedFieldTypes :: TcM [UnliftedFieldType]
-unliftedFieldTypes = map fst <$> unliftedFieldReferences
 
 -- | Each unlifted field type of the reference table with its operators.
 unliftedFieldReferences :: TcM [(UnliftedFieldType, UnliftedFieldReferences)]
@@ -259,7 +254,7 @@ data DerivingEnv = DerivingEnv
     derivingEnvGuardedContexts :: !(Maybe (Map PlanKey (Either Pred [Pred])))
   }
 
-derivingEnv :: TcKinds -> [UnliftedFieldType] -> InstanceEnv -> [(TcType, TcType)] -> [TcDerivingPlan] -> TcM DerivingEnv
+derivingEnv :: TcKinds -> [(UnliftedFieldType, UnliftedFieldReferences)] -> InstanceEnv -> [(TcType, TcType)] -> [TcDerivingPlan] -> TcM DerivingEnv
 derivingEnv kinds unlifted existingInstances forwarded plans = do
   contexts <- solveContexts Map.empty
   pure base {derivingEnvContexts = contexts}
@@ -332,7 +327,7 @@ derivingEnv kinds unlifted existingInstances forwarded plans = do
 -- | The obligations of a plan whose context the compiler has to infer, or
 -- 'Nothing' when the plan carries its context or needs no inference. A
 -- 'Left' reports why the plan cannot be derived.
-inferableObligations :: TcKinds -> [UnliftedFieldType] -> TcDerivingPlan -> Maybe (Either String [Pred])
+inferableObligations :: TcKinds -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcDerivingPlan -> Maybe (Either String [Pred])
 inferableObligations kinds unlifted plan =
   case tcDerivingContext plan of
     TcDerivingInferContext -> derivingObligations kinds unlifted plan
@@ -340,7 +335,7 @@ inferableObligations kinds unlifted plan =
 
 -- | The predicates that the generated instance body of a plan needs, before
 -- simplification, or 'Nothing' for a strategy that generates nothing.
-derivingObligations :: TcKinds -> [UnliftedFieldType] -> TcDerivingPlan -> Maybe (Either String [Pred])
+derivingObligations :: TcKinds -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcDerivingPlan -> Maybe (Either String [Pred])
 derivingObligations kinds unlifted plan =
   case tcDerivingStrategy plan of
     TcDerivingAnyclass -> Just (Right (anyClassObligations kinds plan))
@@ -375,11 +370,12 @@ derivingObligations kinds unlifted plan =
     -- operators of its type, so the field asks nothing of the context.
     comparedPrimitively ty =
       stockClassMethodsOf (tcDerivingClassName plan) `elem` [Just StockEqMethods, Just StockOrdMethods]
-        && isUnliftedFieldType unlifted ty
-    -- A derived Show boxes an Int# field and appends its primitive suffix.
+        && isUnliftedFieldType (map fst unlifted) ty
+    -- A derived Show boxes an Int#, Word#, Char#, Float#, or Double# field
+    -- and appends its primitive suffix.
     shownPrimitively ty =
       stockClassMethodsOf (tcDerivingClassName plan) == Just StockShowMethods
-        && isUnliftedFieldType [identity | identity@(_, _, "Int#") <- unlifted] ty
+        && isUnliftedFieldType [identity | (identity, UnliftedFieldReferences {unliftedFieldShow = Just _}) <- unlifted] ty
 
 -- | Whether a strategy reuses the instance of another type instead of
 -- generating a structural one. A structural instance can be recursive, so a
@@ -413,7 +409,7 @@ superclassObligations kinds plan =
   where
     substitution = Map.fromList (zip (map tvUnique (tcDerivingClassTyVars plan)) (tcDerivingHeadTypes plan))
 
-inferPlanContext :: TcKinds -> [UnliftedFieldType] -> DerivingEnv -> TcDerivingPlan -> TcM TcDerivingPlan
+inferPlanContext :: TcKinds -> [(UnliftedFieldType, UnliftedFieldReferences)] -> DerivingEnv -> TcDerivingPlan -> TcM TcDerivingPlan
 inferPlanContext kinds unlifted environment plan =
   case inferableObligations kinds unlifted plan of
     Nothing -> pure plan

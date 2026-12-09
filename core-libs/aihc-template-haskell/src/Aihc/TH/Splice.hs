@@ -50,6 +50,13 @@ module Aihc.TH.Splice
     -- @unTypeCode e@. The splice module refers to the function through
     -- this module.
     unTypeCode,
+
+    -- * Splices in a splice body
+
+    -- | The compiler builds the body of a splice as a module of its own.
+    -- A splice in that body gets the location in the original module
+    -- through 'locatedSplice'.
+    locatedSplice,
   )
 where
 
@@ -71,7 +78,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (Ptr, plusPtr)
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
-import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc, Name, Pat, Q, Quasi (..), Role, Type (..), mkName, nameBase, nameModule, runQ, unTypeCode)
+import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Name, Pat, Q, Quasi (..), Role, Type (..), mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
@@ -94,6 +101,7 @@ type SpliceClosure = IO ()
 -- | Run a splice and send its result to the host.
 runSplice :: (Data a) => Q a -> IO ()
 runSplice splice = do
+  writeIORef locatedLocation Nothing
   result <- spliceAction (runQ splice)
   spliceAction runModFinalizers
   withArrayLen (encodeTree result []) (flip engineSend)
@@ -170,6 +178,12 @@ data Request
     -- reply is a @[String]@ value with the names of the constructors of
     -- 'Extension'.
     Extensions
+  | -- | Keep the documentation that a splice added at a location. Another
+    -- module of the package can get it with 'GetDoc'. The reply is empty.
+    PutDoc DocLoc String
+  | -- | Give the documentation that a splice of another module of the
+    -- package added at a location. The reply is a @Maybe String@ value.
+    GetDoc DocLoc
   deriving (Data)
 
 -- | Send a request and give the bytes of the reply.
@@ -198,10 +212,31 @@ userState = unsafePerformIO (newIORef [])
 
 -- | The documentation that the splices added with 'qPutDoc', by its
 -- location. The instance runs the splices of one module, so it is the
--- documentation of that module.
+-- documentation of that module. The compiler also keeps it for the other
+-- modules of the package.
 spliceDocs :: IORef [(DocLoc, String)]
 spliceDocs = unsafePerformIO (newIORef [])
 {-# NOINLINE spliceDocs #-}
+
+-- | The location that 'locatedSplice' gave to the running splice. When
+-- it is 'Nothing', the compiler gives the location of the splice.
+locatedLocation :: IORef (Maybe Loc)
+locatedLocation = unsafePerformIO (newIORef Nothing)
+{-# NOINLINE locatedLocation #-}
+
+-- | Run the body of a splice with a location: the file, the package, the
+-- module, and the start and the end of the splice.
+--
+-- The compiler writes the body of a splice into a module of a splice
+-- package. A splice in that body runs when the compiler builds that
+-- module. GHC gives such a splice its location in the original module.
+-- Thus, the compiler writes such a splice @$(e)@ as
+-- @$(locatedSplice file package module startLine startColumn endLine
+-- endColumn e)@, and 'qLocation' gives this location.
+locatedSplice :: String -> String -> String -> Int -> Int -> Int -> Int -> Q a -> Q a
+locatedSplice file package moduleName startLine startColumn endLine endColumn body = do
+  runIO (writeIORef locatedLocation (Just (Loc file package moduleName (startLine, startColumn) (endLine, endColumn))))
+  body
 
 -- | The actions that the running splice added with 'qAddModFinalizer',
 -- with the last one first.
@@ -298,13 +333,15 @@ instance Quasi Splice where
   qReifyConStrictness name =
     Splice (askFacts "reifyConStrictness" (ReifyConStrictness name) :: IO [DecidedStrictness])
   qLocation =
-    Splice $ do
-      reply <- sendRequest Location
-      case decodeValue reply of
-        Just location -> pure (location :: Loc)
-        Nothing -> do
-          report (Report True "The reply of the compiler to `location' is not valid.")
-          fail "Template Haskell failure"
+    Splice $ readIORef locatedLocation >>= maybe askLocation pure
+    where
+      askLocation = do
+        reply <- sendRequest Location
+        case decodeValue reply of
+          Just location -> pure (location :: Loc)
+          Nothing -> do
+            report (Report True "The reply of the compiler to `location' is not valid.")
+            fail "Template Haskell failure"
   qGetPackageRoot = unsupported "getPackageRoot"
 
   -- The build does not record the file as a dependency of the module. A
@@ -321,9 +358,25 @@ instance Quasi Splice where
 
   -- The compiler does not keep the documentation of the source, as GHC
   -- without @-haddock@. Thus, a splice only finds the documentation that a
-  -- splice of the same module added.
-  qPutDoc location text = Splice (modifyIORef' spliceDocs (((location, text) :) . filter ((/= location) . fst)))
-  qGetDoc location = Splice (lookup location <$> readIORef spliceDocs)
+  -- splice added. The documentation from a splice of this module is in
+  -- the instance. The compiler keeps the documentation from the splices of
+  -- the other modules of the package, as GHC keeps it in an interface file.
+  qPutDoc location text =
+    Splice $ do
+      modifyIORef' spliceDocs (((location, text) :) . filter ((/= location) . fst))
+      void (sendRequest (PutDoc location text))
+  qGetDoc location =
+    Splice $ do
+      local <- lookup location <$> readIORef spliceDocs
+      case local of
+        Just text -> pure (Just text)
+        Nothing -> do
+          reply <- sendRequest (GetDoc location)
+          case decodeValue reply of
+            Just found -> pure (found :: Maybe String)
+            Nothing -> do
+              report (Report True "The reply of the compiler to `getDoc' is not valid.")
+              fail "Template Haskell failure"
 
 -- | True when the head of an instance unifies with the types of a
 -- 'qReifyInstances' request, as with GHC. The facts of a class from

@@ -187,12 +187,12 @@ primDerivingReferences prim =
       derivingIntPlus = term "GHC.Prim" NameVarSym "+#",
       derivingIntTimes = term "GHC.Prim" NameVarSym "*#",
       derivingUnliftedFields =
-        [ unliftedField "Int#" NameVarSym "==#" "<#",
-          unliftedField "Word#" NameVarId "eqWord#" "ltWord#",
-          unliftedField "Char#" NameVarId "eqChar#" "ltChar#",
-          unliftedField "Double#" NameVarSym "==##" "<##",
-          unliftedField "Float#" NameVarId "eqFloat#" "ltFloat#",
-          unliftedField "Addr#" NameVarId "eqAddr#" "ltAddr#"
+        [ unliftedField "Int#" NameVarSym "==#" "<#" (shown "I#" "#"),
+          unliftedField "Word#" NameVarId "eqWord#" "ltWord#" (shown "W#" "##"),
+          unliftedField "Char#" NameVarId "eqChar#" "ltChar#" (shown "C#" "#"),
+          unliftedField "Double#" NameVarSym "==##" "<##" (shown "D#" "##"),
+          unliftedField "Float#" NameVarId "eqFloat#" "ltFloat#" (shown "F#" "#"),
+          unliftedField "Addr#" NameVarId "eqAddr#" "ltAddr#" Nothing
         ],
       derivingGreaterOrEqual = term "GHC.Classes" NameVarSym ">=",
       derivingCons = term "GHC.Types" NameConSym ":",
@@ -232,8 +232,11 @@ primDerivingReferences prim =
       DerivingReference ReferencePrimPackage "GHC.Prim" name NameConId ResolutionNamespaceType
     -- The two comparison operators of one unlifted type share a spelling
     -- style: both symbolic, or both alphanumeric.
-    unliftedField typeName nameType equal less =
-      UnliftedFieldReferences (primType typeName) (term "GHC.Prim" nameType equal) (term "GHC.Prim" nameType less)
+    unliftedField typeName nameType equal less showing =
+      UnliftedFieldReferences (primType typeName) (term "GHC.Prim" nameType equal) (term "GHC.Prim" nameType less) showing
+    -- A derived Show boxes the field with the constructor of GHC.Types and
+    -- writes the suffix of the primitive literal after the boxed value.
+    shown constructor suffix = Just (term "GHC.Types" NameConId constructor, suffix)
     -- The Template Haskell helpers live beside the Lift class, in a package
     -- whose identity this table cannot name.
     classTerm moduleName nameType name =
@@ -360,6 +363,6 @@ coreRecognizedClasses =
 
 -- | The modules whose exports desugaring reaches without an import: the
 -- literal and @do@ desugaring names, the list syntax, the @getField@ of
--- record dot syntax, the @fromLabel@ of overloaded labels, and the classes of deriving. The resolver reads them as the built-in scope of a module.
+-- record dot syntax, the @fromLabel@ of overloaded labels, the arrow methods of a @proc@ expression, and the classes of deriving. The resolver reads them as the built-in scope of a module.
 builtinFunctionModules :: [Text]
-builtinFunctionModules = ["Control.Monad", "GHC.IsList", "GHC.Classes", "GHC.Prim", "GHC.Prim.Base", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.Num", "GHC.Prim.Real", "GHC.Prim.String", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types", "Control.Exception.Base"]
+builtinFunctionModules = ["Control.Arrow", "Control.Monad", "GHC.IsList", "GHC.Classes", "GHC.Prim", "GHC.Prim.Base", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.Num", "GHC.Prim.Real", "GHC.Prim.String", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types", "Control.Exception.Base"]

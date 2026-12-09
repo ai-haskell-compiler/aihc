@@ -116,6 +116,20 @@ convertTest = do
             ]
         )
     )
+  -- A derived Lift of a Float# or a Double# field gives these literals.
+  assertEqual
+    "a primitive float and a negative primitive double"
+    (Right (ETuple Boxed [Just (EFloat 1.5 TFloatHash "1.5#"), Just (EFloat (-2.5) TDoubleHash "-2.5##")]))
+    ( expressionFromTree
+        ( TreeNode
+            "TupE"
+            [ list
+                [ TreeNode "Just" [TreeNode "LitE" [TreeNode "FloatPrimL" [TreeNode ":%" [TreeInteger 3, TreeInteger 2]]]],
+                  TreeNode "Just" [TreeNode "LitE" [TreeNode "DoublePrimL" [TreeNode ":%" [TreeInteger (-5), TreeInteger 2]]]]
+                ]
+            ]
+        )
+    )
 
 typeTest :: IO ()
 typeTest =
@@ -681,7 +695,7 @@ spliceModuleTest = do
           }
   assertEqual
     "one closure for each splice"
-    "{-# LANGUAGE TemplateHaskell #-} module AihcSplice where import Data.List (sort) import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary import qualified GHC.Internal.TH.Syntax as AihcQuoteLibrary import qualified GHC.Internal.TH.Lift as AihcQuoteLibrary import qualified Data.Maybe as AihcQuoteMaybe import qualified GHC.Err as AihcQuoteError import qualified GHC.Base as AihcQuoteBase import qualified Aihc.TH.Splice aihcSplice0 :: Aihc.TH.Splice.SpliceClosure aihcSplice0 = Aihc.TH.Splice.runExpressionSplice (a 1) aihcSplice1 :: Aihc.TH.Splice.SpliceClosure aihcSplice1 = Aihc.TH.Splice.runExpressionSplice (b) aihcSplice2 :: Aihc.TH.Splice.SpliceClosure aihcSplice2 = Aihc.TH.Splice.runDeclarationsSplice (g 2) aihcSplice3 :: Aihc.TH.Splice.SpliceClosure aihcSplice3 = Aihc.TH.Splice.runExpressionSplice (d $(e)) aihcSplice4 :: Aihc.TH.Splice.SpliceClosure aihcSplice4 = Aihc.TH.Splice.runTypeSplice (t) aihcSplice5 :: Aihc.TH.Splice.SpliceClosure aihcSplice5 = Aihc.TH.Splice.runDeclarationsSplice (h)"
+    "{-# LANGUAGE TemplateHaskell #-} module AihcSplice where import Data.List (sort) import qualified GHC.Internal.TH.Lib as AihcQuoteLibrary import qualified GHC.Internal.TH.Syntax as AihcQuoteLibrary import qualified GHC.Internal.TH.Lift as AihcQuoteLibrary import qualified Data.Maybe as AihcQuoteMaybe import qualified GHC.Err as AihcQuoteError import qualified GHC.Base as AihcQuoteBase import qualified Aihc.TH.Splice aihcSplice0 :: Aihc.TH.Splice.SpliceClosure aihcSplice0 = Aihc.TH.Splice.runExpressionSplice (a 1) aihcSplice1 :: Aihc.TH.Splice.SpliceClosure aihcSplice1 = Aihc.TH.Splice.runExpressionSplice (b) aihcSplice2 :: Aihc.TH.Splice.SpliceClosure aihcSplice2 = Aihc.TH.Splice.runDeclarationsSplice (g 2) aihcSplice3 :: Aihc.TH.Splice.SpliceClosure aihcSplice3 = Aihc.TH.Splice.runExpressionSplice (d $(Aihc.TH.Splice.locatedSplice \"Main.hs\" \"demo-0\" \"M\" 6 9 6 13 ((e)))) aihcSplice4 :: Aihc.TH.Splice.SpliceClosure aihcSplice4 = Aihc.TH.Splice.runTypeSplice (t) aihcSplice5 :: Aihc.TH.Splice.SpliceClosure aihcSplice5 = Aihc.TH.Splice.runDeclarationsSplice (h)"
     (T.unwords (T.words (spliceModuleText request)))
 
 name :: Text -> Tree

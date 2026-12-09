@@ -7,11 +7,12 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Holder (..), Holds (..), Index (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerFile, lowerValue) where
+module Lower (Fam (..), Holder (..), Holds (..), Index (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
 import Data.Proxy (Proxy)
 import Language.Haskell.TH
+import Language.Haskell.TH.Syntax (addModFinalizer)
 
 data Mode = Fast | Slow
 
@@ -62,4 +63,12 @@ $( do
        [ SigD (mkName "lowerFile") (ConT ''String),
          ValD (VarP (mkName "lowerFile")) (NormalB (LitE (StringL (loc_filename loc)))) []
        ]
+ )
+
+-- A splice adds documentation to a declaration of its result. A splice of
+-- "Main" gets the documentation with getDoc, as with GHC.
+$( do
+     let name = mkName "lowerDocumented"
+     addModFinalizer (putDoc (DeclDoc name) "Documentation from Lower.")
+     pure [SigD name (ConT ''Int), ValD (VarP name) (NormalB (LitE (IntegerL 4))) []]
  )

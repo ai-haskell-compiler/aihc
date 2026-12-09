@@ -44,6 +44,7 @@ module Aihc.Th.Splices
     splicePackageVersion,
     splicePackageId,
     spliceResultsPath,
+    spliceDocsPath,
     spliceClosureName,
     spliceModuleText,
   )
@@ -63,6 +64,7 @@ import Control.Monad (foldM)
 import Control.Monad.Trans.State.Strict (State, evalState, execState, get, modify', put, state)
 import Data.Char (isAlphaNum, toLower)
 import Data.Data (Data)
+import Data.Functor.Identity (runIdentity)
 import Data.Map.Strict (Map)
 import Data.Maybe (isJust, isNothing, maybeToList)
 import Data.Monoid (Any (..))
@@ -73,7 +75,7 @@ import Data.Text qualified as T
 import Data.Typeable (eqT, (:~:) (Refl))
 import Prettyprinter (LayoutOptions (..), PageWidth (..), hardline, indent, layoutPretty, pretty, vsep)
 import Prettyprinter.Render.Text (renderStrict)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 
 -- | What the compiler needs to run the splices of one module.
 data SpliceRequest = SpliceRequest
@@ -516,6 +518,39 @@ quasiQuoteBody field quoter text =
         ("", name) -> mkName Nothing NameVarId name
         (qualifier, name) -> mkName (Just (T.dropEnd 1 qualifier)) NameVarId name
 
+-- | Give each splice in the body of a splice its location in the original
+-- module: 'Aihc.TH.Splice.locatedSplice'. The compiler runs such a splice
+-- when it builds the splice module. Without this change, @location@ gives
+-- the position in the splice module. A quasi-quote becomes the splice that
+-- 'moduleSplices' gives for it. A typed splice and a splice with no source
+-- span do not change.
+locateNestedSplices :: SpliceRequest -> Expr -> Expr
+locateNestedSplices request = runIdentity . traverseSplicesAt expression typeSplice patternSplice declaration
+  where
+    expression here typed body =
+      pure $ case typed of
+        Just original -> ETHTypedSplice original
+        Nothing -> ETHSplice (located here body)
+    typeSplice here body = pure (TSplice (located here body))
+    patternSplice here body = pure (PSplice (located here body))
+    declaration _ decl _ = pure [decl]
+    located here body =
+      case here of
+        Just (SourceSpan _ startLine startColumn endLine endColumn _ _) ->
+          foldl
+            EApp
+            (EVar (mkName (Just "Aihc.TH.Splice") NameVarId "locatedSplice"))
+            ( [ text (T.pack (spliceRequestSourceFile request)),
+                text (spliceRequestPackageId request),
+                text (spliceRequestModule request)
+              ]
+                <> map number [startLine, startColumn, endLine, endColumn]
+                <> [EParen body]
+            )
+        _ -> body
+    text value = EString value (T.pack (show (T.unpack value)))
+    number value = EInt (toInteger value) TInteger (T.pack (show value))
+
 -- | The name of the splice package. All the modules of a package use one
 -- splice package, so its copies of the modules of the package compile one
 -- time. An engine loads the splice module of only one module, so the
@@ -539,6 +574,12 @@ splicePackageId request = splicePackageName request <> "-" <> splicePackageVersi
 -- | The file with the results of the splices of the module of a request.
 spliceResultsPath :: SpliceRequest -> FilePath
 spliceResultsPath request = spliceRequestBuildRoot request </> "results.tree"
+
+-- | The file with the documentation that the splices of a module of the
+-- package of a request added with @putDoc@. The build root of a request is
+-- the directory of its module in the directory of the package.
+spliceDocsPath :: SpliceRequest -> Text -> FilePath
+spliceDocsPath request moduleName = takeDirectory (spliceRequestBuildRoot request) </> T.unpack moduleName </> "docs.tree"
 
 -- | The name of the splice module. The package of the splice module is
 -- different for each original module, so one name is sufficient.
@@ -590,7 +631,7 @@ spliceModuleText request =
         [ pretty (spliceClosureName index) <> " :: Aihc.TH.Splice.SpliceClosure",
           pretty (spliceClosureName index) <> " =",
           indent 2 ("Aihc.TH.Splice." <> runner),
-          indent 4 (pretty (parenthesized body))
+          indent 4 (pretty (parenthesized (locateNestedSplices request body)))
         ]
       where
         (runner, body) =

@@ -505,7 +505,7 @@ fixtureBuiltinScope :: PreparedUnit -> Builtins
 fixtureBuiltinScope =
   preparedBuiltins fixturePackage builtinFunctionModules
   where
-    builtinFunctionModules = ["GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.Types"]
+    builtinFunctionModules = ["Control.Arrow", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.Types"]
 
 parsePrimitiveModule :: FilePath -> Text -> Either String Module
 parsePrimitiveModule sourceName input =

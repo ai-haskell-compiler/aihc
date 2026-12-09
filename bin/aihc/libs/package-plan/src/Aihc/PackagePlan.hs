@@ -142,7 +142,12 @@ data PackagePlan = PackagePlan
     planDependencyPlans :: ![PackagePlan],
     -- | The executables that the library runs while it builds, from its
     -- @build-tool-depends@. Each has a plan of its own for the build host.
-    planBuildTools :: ![ToolPlan]
+    planBuildTools :: ![ToolPlan],
+    -- | The build tools of a root for the executables and the test suites
+    -- that the request selects. These are the tools of each selected
+    -- component, the library included. A package that is not a root has
+    -- none. The build of the library does not use them.
+    planComponentBuildTools :: ![ToolPlan]
   }
   deriving (Eq, Show)
 
@@ -345,15 +350,15 @@ planPackages = planPackagesFor []
 -- reports the plan uses it. The lock is written as 'planPackages' writes
 -- it.
 solvePackages :: PlanRequest -> IO Solution
-solvePackages = planWith [] (\_ _ _ _ solution _ -> pure solution)
+solvePackages = planWith [] (\_ _ _ _ _ solution _ -> pure solution)
 
 -- | 'planPackages' inside the plans of the build tools in the list. The
 -- list is the path from the first plan, and it finds a tool that needs
 -- itself.
 planPackagesFor :: [BuildTool] -> PlanRequest -> IO PlannedPackages
 planPackagesFor toolPath =
-  planWith toolPath $ \request inputs dependenciesOf toolPlans solution rootNames -> do
-    plans <- buildPlans request inputs dependenciesOf toolPlans solution
+  planWith toolPath $ \request inputs dependenciesOf toolPlans componentToolPlans solution rootNames -> do
+    plans <- buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution
     pure
       PlannedPackages
         { plannedSolution = solution,
@@ -363,13 +368,15 @@ planPackagesFor toolPath =
 
 -- | Solve a request, then give the solution to the function. The function
 -- gets the request, the inputs of the solver, the dependencies that the
--- plan of a package installs, the plans of the build tools, the solution,
--- and the names of the roots in request order.
+-- plan of a package installs, the plans of the build tools of the
+-- libraries, the plans of the build tools of the selected components of the
+-- roots, the solution, and the names of the roots in request order.
 planWith ::
   [BuildTool] ->
   ( PlanRequest ->
     SolverInputs IO ->
     (PackageName -> Assignment -> Package -> [PackageName]) ->
+    Map PackageName [ToolPlan] ->
     Map PackageName [ToolPlan] ->
     Solution ->
     [PackageName] ->
@@ -415,13 +422,13 @@ planWith toolPath finish request = do
     when (Map.member name packageAliases) $
       ioError (userError ("The package " <> unPackageName name <> " at " <> path <> " has the name of a boot library"))
   (solution, solved) <- solveWithLock request inputs config localDirectories
-  toolPlans <-
+  (toolPlans, componentToolPlans) <-
     if requestCheckBuildTools request
       then do
         checkBuildTools request inputs config solution
-        solveBuildTools toolPath request inputs solution
-      else pure Map.empty
-  result <- finish request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans solution (map fst roots)
+        solveBuildTools toolPath request inputs (configRoots config) solution
+      else pure (Map.empty, Map.empty)
+  result <- finish request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans componentToolPlans solution (map fst roots)
   when (any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solved solution
   pure result
@@ -652,7 +659,8 @@ checkBuildTools request inputs config solution = do
     ioError (userError ("The plan needs build tools that aihc cannot supply:\n" <> intercalate "\n" (map ("  " <>) (concat problems))))
 
 -- | The plans of the build tools of the libraries of a solution, for each
--- package that has tools.
+-- package that has tools. The second map gives the plans of the build tools
+-- of the selected components of each root.
 --
 -- A tool has a plan of its own, as Cabal gives it: the plan of the package
 -- of the tool, with the executable selected, for the platform of the host.
@@ -661,17 +669,25 @@ checkBuildTools request inputs config solution = do
 -- siblings of the local roots and the workspaces stay candidates. The
 -- plans of one tool are made one time, however many packages need it.
 --
--- Only the tools of a library are planned. The plan of a package is the
--- plan of its library. See 'installDependencies' in 'planPackagesFor'.
-solveBuildTools :: [BuildTool] -> PlanRequest -> SolverInputs IO -> Solution -> IO (Map PackageName [ToolPlan])
-solveBuildTools toolPath request inputs solution = do
+-- The plan of a package is the plan of its library. See
+-- 'installDependencies' in 'planPackagesFor'. Thus the tools of the
+-- executables and the test suites of a root are in a different map. A
+-- test suite can run a tool such as hspec-discover as a source filter.
+solveBuildTools :: [BuildTool] -> PlanRequest -> SolverInputs IO -> Map PackageName Stanzas -> Solution -> IO (Map PackageName [ToolPlan], Map PackageName [ToolPlan])
+solveBuildTools toolPath request inputs roots solution = do
   needs <- forM (Map.toList solution) $ \(name, assignment) -> do
     (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
-    pure (name, [tool | (_, ToolExecutable tool) <- buildToolNeeds (requestPlatform request) (assignmentFlags assignment) (assignmentSubLibraries assignment) Nothing gpd])
+    let toolsFor stanzas = [tool | (_, ToolExecutable tool) <- buildToolNeeds (requestPlatform request) (assignmentFlags assignment) (assignmentSubLibraries assignment) stanzas gpd]
+    pure (name, toolsFor Nothing, maybe [] (toolsFor . Just) (Map.lookup name roots))
   planned <- newIORef Map.empty
-  fmap (Map.filter (not . null) . Map.fromList) $
-    forM needs $ \(name, tools) ->
-      (name,) <$> mapM (toolPlan planned) tools
+  let plansOf select =
+        fmap (Map.filter (not . null) . Map.fromList) $
+          forM needs $ \need ->
+            let (name, tools) = select need
+             in (name,) <$> mapM (toolPlan planned) tools
+  libraryPlans <- plansOf (\(name, tools, _) -> (name, tools))
+  componentPlans <- plansOf (\(name, _, tools) -> (name, tools))
+  pure (libraryPlans, componentPlans)
   where
     host = (buildOS, buildArch)
     toolKey tool = (buildToolPackage tool, buildToolExecutable tool, showVersionRange (buildToolRange tool))
@@ -925,8 +941,8 @@ solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoo
 -- | Turn the solution into plan trees, one node per package, fetching the
 -- Hackage releases it chose. The function gives the dependencies that the
 -- plan of a package installs.
-buildPlans :: PlanRequest -> SolverInputs IO -> (PackageName -> Assignment -> Package -> [PackageName]) -> Map PackageName [ToolPlan] -> Solution -> IO (Map PackageName PackagePlan)
-buildPlans request inputs dependenciesOf toolPlans solution = do
+buildPlans :: PlanRequest -> SolverInputs IO -> (PackageName -> Assignment -> Package -> [PackageName]) -> Map PackageName [ToolPlan] -> Map PackageName [ToolPlan] -> Solution -> IO (Map PackageName PackagePlan)
+buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution = do
   downloadAll
   built <- newIORef Map.empty
   forM_ (Map.keys solution) (build built [])
@@ -987,7 +1003,8 @@ buildPlans request inputs dependenciesOf toolPlans solution = do
                         planFlags = assignmentFlags assignment,
                         planSubLibraries = assignmentSubLibraries assignment,
                         planDependencyPlans = dependencies,
-                        planBuildTools = Map.findWithDefault [] name toolPlans
+                        planBuildTools = Map.findWithDefault [] name toolPlans,
+                        planComponentBuildTools = Map.findWithDefault [] name componentToolPlans
                       }
               modifyIORef' built (Map.insert name plan)
               pure plan

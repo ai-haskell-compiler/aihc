@@ -1,0 +1,54 @@
+extensions:
+- Arrows
+modules:
+- |
+  module Control.Arrow where
+  class Arrow a where
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  class Arrow a => ArrowApply a where
+    app :: a (a b c, b) c
+- |
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  twice f = proc x -> do
+    y <- f -< x
+    f -<< y
+annotated:
+- |-
+  module Control.Arrow where
+  class Arrow a where
+  └─ class methods: arr ∷ ∀ a b c. (Arrow a) ⇒ (b → c) → a b c, >>> ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a c d → a b d, first ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a (b, d) (c, d)
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  class Arrow a => ArrowApply a where
+  └─ class methods: app ∷ ∀ a b c. (ArrowApply a) ⇒ a (a b c, b) c
+    app :: a (a b c, b) c
+- |-
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  twice f = proc x -> do
+  │     │   │││││││││    │    └─ type: b
+  │     │   │││││││││    └─ type: b
+  │     │   └─ type: (b → c) → a b c; type-args: a, b, c; evidence: given Arrow a
+  │     │   └─ type: ∀ b c. a (a b c, b) c
+  │     │   └─ type: a (a b c, b) c; type-args: a, b, c; evidence: given ArrowApply a
+  │     │   └─ type: ∀ b c. (b → c) → a b c
+  │     │   └─ type: a b b
+  │     │   └─ type: ∀ b c d. a b c → a c d → a b d
+  │     │   └─ type: a b c → a (b, d) (c, d); type-args: a, b, c, d; evidence: given Arrow a
+  │     │   └─ type: ∀ b c d. a b c → a (b, d) (c, d)
+  │     │   └─ type: a b c → a c d → a b d; type-args: a, b, c, d; evidence: given Arrow a
+  │     └─ type: a b b
+  └─ type: ∀ a b. (Control.Arrow.ArrowApply a, Control.Arrow.Arrow a) ⇒ a b b → a b b
+    y <- f -< x
+    └─ type: b
+    └─ type: b
+    f -<< y
+    └─ type: b
+reason: A proc expression without RebindableSyntax uses the methods of Control.Arrow, and the binding gets the Arrow constraints of the methods that the command uses
+status: pass

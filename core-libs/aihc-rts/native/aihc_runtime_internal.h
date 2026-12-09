@@ -90,8 +90,10 @@ struct AihcThread {
      thread names no waiter record: a dead thread in gen2 then keeps no
      young waiter and no frame of its wait alive. */
   uint32_t wait_epoch;
-  /* The IO request of an IO wait. The requests of the capability reach it
-     anyway. */
+  /* The object of the wait: the IO request of an IO wait, the MVar of an
+     MVar wait, the thunk of a blackhole wait, or the target of a throwTo.
+     A cancel of the wait reads it, to do the wait again later. See
+     aihc_cancel_wait_locked. */
   AihcValue *blocked_on;
   /* The queued throwTo messages, oldest first. Each is an MVar waiter
      record: the sending thread, its continuation, and the exception. A
@@ -138,12 +140,16 @@ struct AihcTransactionWrite {
   AihcTransactionWrite *next;
 };
 
+/* The timer of a variable of registerDelay. The machine keeps its pending
+   timers in a binary heap that the deadlines order. The variable is a
+   boxed array of two elements: the value, and this timer. Thus a
+   transaction that reads the variable finds the deadline of its timer. An
+   expiry sets the deadline to UINT64_MAX. See aihc_tvar_delay. */
 struct AihcTransactionTimer {
   AihcSlot header;
   AihcValue *variable;
   AihcSlot final;
   uint64_t deadline;
-  AihcTransactionTimer *next;
 };
 
 /* A transaction is optimistic: it logs its reads and its writes, and its
@@ -162,7 +168,9 @@ _Static_assert(sizeof(AihcTransaction) <= 4 * sizeof(AihcSlot),
                "transaction exceeds the GRIN reservation");
 _Static_assert(sizeof(AihcTransactionWrite) <= 4 * sizeof(AihcSlot),
                "write log exceeds the GRIN reservation");
-_Static_assert(sizeof(AihcTransactionTimer) <= 5 * sizeof(AihcSlot),
+/* newDelayTVar# reserves eight slots: four for the variable, an array of
+   two elements, and four for the timer. */
+_Static_assert(sizeof(AihcTransactionTimer) <= 4 * sizeof(AihcSlot),
                "timer exceeds the GRIN reservation");
 
 struct AihcBlackholeWaiter {
@@ -256,8 +264,17 @@ struct AihcIoRequest {
   AihcIoHandle *handle;
   uint8_t *buffer;
   AihcValue *buffer_owner;
-  size_t offset;
-  size_t length;
+  union {
+    /* The bytes of a read or a write. */
+    struct {
+      size_t offset;
+      size_t length;
+    };
+    /* The record of a transaction that waits in retry, while the request
+       is in the list of waiters. The collector does not visit it. See
+       aihc_stm_wait_request. */
+    struct AihcStmWaiter *stm_waiter;
+  };
   int64_t mode;
   uint64_t deadline;
   AihcThread *thread;

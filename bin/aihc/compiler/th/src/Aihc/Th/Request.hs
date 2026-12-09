@@ -11,6 +11,8 @@ module Aihc.Th.Request
   ( Request (..),
     RequestName (..),
     requestFromTree,
+    requestName,
+    globalNameTree,
     lookupNameReply,
     extensionsReply,
     reportedFailure,
@@ -54,6 +56,12 @@ data Request
   | -- | Give each extension that is on in the module, for @extsEnabled@
     -- and @isExtEnabled@.
     RequestExtensions
+  | -- | Keep the documentation that a splice added at a location, for
+    -- @putDoc@. The tree is the location, a @DocLoc@ value.
+    RequestPutDoc !Tree !Text
+  | -- | Give the documentation at a location, for @getDoc@. The tree is
+    -- the location, a @DocLoc@ value.
+    RequestGetDoc !Tree
   deriving (Eq, Show)
 
 -- | The name of a request for facts.
@@ -90,6 +98,8 @@ requestFromTree tree =
     TreeNode "LookupName" [TreeNode "True" [], name] -> RequestLookupName True <$> nameFromTree name
     TreeNode "LookupName" [TreeNode "False" [], name] -> RequestLookupName False <$> nameFromTree name
     TreeNode "Extensions" [] -> Right RequestExtensions
+    TreeNode "PutDoc" [location, TreeString text] -> Right (RequestPutDoc location text)
+    TreeNode "GetDoc" [location] -> Right (RequestGetDoc location)
     TreeNode name _ -> Left ("The compiler does not know the splice request " <> name <> ".")
     _ -> Left "A splice request is not a constructor."
 
@@ -122,22 +132,25 @@ lookupNameReply requested found =
     Nothing -> TreeNode "Nothing" []
     Just ScopedLocal ->
       TreeNode "Just" [TreeNode "Name" [TreeNode "OccName" [TreeString (nameText requested)], TreeNode "NameS" []]]
-    Just (ScopedGlobal global) ->
+    Just (ScopedGlobal global) -> TreeNode "Just" [globalNameTree global]
+
+-- | The Template Haskell @Name@ of a top-level entity, bound to its package
+-- and its module. A term with a name that starts with an upper-case letter
+-- or a colon is a data constructor.
+globalNameTree :: GlobalName -> Tree
+globalNameTree global =
+  TreeNode
+    "Name"
+    [ TreeNode "OccName" [TreeString (globalNameText global)],
       TreeNode
-        "Just"
-        [ TreeNode
-            "Name"
-            [ TreeNode "OccName" [TreeString (globalNameText global)],
-              TreeNode
-                "NameG"
-                [ TreeNode (space global) [],
-                  TreeNode "PkgName" [TreeString (packageIdText (globalNamePackage global))],
-                  TreeNode "ModName" [TreeString (globalNameModule global)]
-                ]
-            ]
+        "NameG"
+        [ TreeNode space [],
+          TreeNode "PkgName" [TreeString (packageIdText (globalNamePackage global))],
+          TreeNode "ModName" [TreeString (globalNameModule global)]
         ]
+    ]
   where
-    space global
+    space
       | globalNameNamespace global == ResolutionNamespaceType = "TcClsName"
       | Just (first, _) <- T.uncons (globalNameText global), isUpper first || first == ':' = "DataName"
       | otherwise = "VarName"

@@ -102,6 +102,7 @@ const @AIHC_RESUME_APPLY = 1
 const @AIHC_RESUME_CONTINUE = 2
 const @AIHC_RESUME_RAISE = 3
 const @AIHC_RESUME_EVAL = 4
+const @AIHC_RESUME_WAIT = 5
 
 ; Heap slots have eight bytes on every target.
 ; Five slots cover a waiter and six slots cover a blackhole queue on every

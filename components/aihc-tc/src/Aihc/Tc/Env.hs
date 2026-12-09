@@ -238,7 +238,12 @@ applySubstRep substitution rep =
 data DataConFieldInfo = DataConFieldInfo
   { dcfiLabel :: !(Maybe Text),
     dcfiType :: !TcType,
+    -- | Whether the constructor forces the field. A field is strict when
+    -- it has a bang, or when StrictData is on and it has no tilde.
     dcfiStrict :: !Bool,
+    -- | Whether the field has a bang in the source.
+    dcfiBang :: !Bool,
+    -- | Whether the field has a tilde in the source.
     dcfiLazy :: !Bool,
     dcfiUnpack :: !DataConFieldUnpack,
     -- | The heap layout of this field. The defining module stores it.

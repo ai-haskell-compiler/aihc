@@ -387,7 +387,7 @@ commandParser =
           "test"
           ( OA.info
               (CmdTest <$> spliceOptionsParser <*> warningOptionsParser <*> testOptionsParser OA.<**> OA.helper)
-              (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, and run each of them")
+              (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, at optimization level 1 by default, and run each of them")
           )
     )
 
@@ -491,7 +491,8 @@ testOptionsParser =
     <*> lintOption
     <*> checkPrimBoundsOption
     <*> ltoOption
-    <*> optimizationOption
+    -- A test suite runs its code, as run does, so the default level is 1.
+    <*> optimizationOptionWith O1
     <*> OA.switch
       ( OA.long "verbose"
           <> OA.short 'v'

@@ -333,7 +333,7 @@ constructorTree kinds renamingOf given =
         UnpackField -> node "SourceUnpack" []
         NoUnpackField -> node "SourceNoUnpack" []
     strictness field
-      | dcfiStrict field = node "SourceStrict" []
+      | dcfiBang field = node "SourceStrict" []
       | dcfiLazy field = node "SourceLazy" []
       | otherwise = node "NoSourceStrictness" []
 

@@ -1,0 +1,31 @@
+extensions:
+  - Arrows
+modules:
+  - |
+    {-# LANGUAGE Arrows #-}
+    module Test where
+
+    import Control.Arrow (Kleisli (..), returnA)
+
+    half :: Kleisli Maybe Int Int
+    half = Kleisli (\n -> if even n then Just (n `div` 2) else Nothing)
+
+    steps :: Kleisli Maybe (Int, Int) (Int, Int, Int)
+    steps = proc (x, y) -> do
+      a <- half -< x
+      let b = a + y
+          twice n = n * 2
+      half -< b
+      (c, _) <- returnA -< (twice b, a)
+      d <- (if y > 0 then half else returnA) -<< c
+      returnA -< (a, b, d)
+
+    result :: Bool
+    result =
+      [runKleisli steps (8, 2), runKleisli steps (8, 0), runKleisli steps (8, 1), runKleisli steps (3, 0)]
+        == [Just (4, 6, 6), Just (4, 4, 8), Nothing, Nothing]
+output: |
+  True
+expression: |
+  result
+status: pass

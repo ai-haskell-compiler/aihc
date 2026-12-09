@@ -71,7 +71,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.FilePath (isRelative, joinPath, splitDirectories, takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openTempFile)
 import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
@@ -861,7 +861,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n42\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nresult invisible visible application\narrow list Calm Mood (#,#)\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\nMain (408,28) (408,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n42\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nresult invisible visible application\narrow list Calm Mood (#,#)\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -1802,6 +1802,7 @@ test_testSuites getStore =
       "output"
       [ "Test suite pass: RUNNING...",
         "count 3 expected ok",
+        "plain data",
         "--flag",
         "two",
         "Test suite pass: PASS",
@@ -1811,6 +1812,18 @@ test_testSuites getStore =
       ]
       output
     assertEqual "summary" "1 of 2 test suites passed." (renderTestSummary results)
+    -- A relative path of a program is relative to the working directory of
+    -- the command, and not to the package directory where the test suite
+    -- runs.
+    relativePrograms <- forM (filter ((== "fail") . builtName) programs) $ \program -> do
+      relative <- relativeToCurrentDirectory (builtOutput program)
+      assertBool ("a relative path: " <> relative) (isRelative relative)
+      pure program {builtOutput = relative}
+    (relativePath, relativeHandle) <- openTempFile root "relative.txt"
+    relativeResults <- runTestSuites relativeHandle [] relativePrograms
+    hClose relativeHandle
+    assertEqual "results of a relative path" [TestSuiteResult "fail" (ExitFailure 3)] relativeResults
+    removeFile relativePath
     (quietPath, quietHandle) <- openTempFile root "quiet.txt"
     let quiet = quietProgress quietHandle
     -- A selected test suite builds alone, and so does a project target.
@@ -1842,8 +1855,18 @@ test_testSuites getStore =
     hClose quietHandle
     removeFile quietPath
 
+-- | The path from the working directory to the file, with @..@ for each
+-- directory to go up.
+relativeToCurrentDirectory :: FilePath -> IO FilePath
+relativeToCurrentDirectory path = do
+  from <- splitDirectories <$> (canonicalizePath =<< getCurrentDirectory)
+  to <- splitDirectories <$> canonicalizePath path
+  let common = length (takeWhile id (zipWith (==) from to))
+  pure (joinPath (replicate (length from - common) ".." <> drop common to))
+
 -- | The @test@ command takes its target, its test suites, and the
--- arguments of each test suite.
+-- arguments of each test suite. It builds at level 1 when no -O option is
+-- given, as @run@ does.
 test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
@@ -1851,6 +1874,7 @@ test_testCommandOptions =
       assertEqual "input" "all" (testInput options)
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
+      assertEqual "default level" O1 (testOptimization options)
     other -> assertFailure ("the test command parses: " <> show other)
 
 -- | The @run@ command builds at level 1 when no -O option is given. The

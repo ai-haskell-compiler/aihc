@@ -27,6 +27,7 @@ extern func @aihc_block_on_blackhole(ptr, ptr, ptr) -> ptr cc c
 extern func @aihc_no_match() cc c
 
 extern func @aihc_raise(ptr, ptr, ptr) -> ptr cc c
+extern func @aihc_wait_again(ptr, ptr, ptr, i64, i64) -> ptr cc c
 
 extern func @aihc_stack_grow(ptr, ptr, i64, ptr) -> ptr cc c
 
@@ -351,6 +352,7 @@ dispatch:
     @AIHC_RESUME_CONTINUE -> continue
     @AIHC_RESUME_RAISE -> raise
     @AIHC_RESUME_EVAL -> eval
+    @AIHC_RESUME_WAIT -> wait
     default -> invalid
   }
 
@@ -386,6 +388,11 @@ raise:
 
 eval:
   tailcall @aihc_lir_eval(%hp, %sp, %base, %function, %continuation)
+
+; The wait runs again in C, which gives the next resumption.
+wait:
+  %waited = call @aihc_wait_again(%capability, %function, %continuation, %value, %count)
+  tailcall @aihc_lir_resume(%capability, %waited)
 
 invalid:
   call @aihc_no_match()
