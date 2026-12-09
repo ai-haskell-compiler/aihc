@@ -609,6 +609,12 @@ main = do
   -- GHC. Thus it does not capture a variable with the same occurrence
   -- name in a reified signature that a splice puts the result into.
   putStrLn $(do ForallT [PlainTV binder _] _ _ <- [t|forall a. a|]; lift (show (nameBase binder, binder == mkName "a")))
+  -- The reify of a class gives its associated families, as GHC does. The
+  -- parameter of the family has the name of the class variable. The
+  -- deriveVia of deriving-compat uses this name in a family instance.
+  putStrLn $(do
+               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ declarations) _ <- reify ''Holder
+               lift (show [(nameBase family, map (\(KindedTV variable _ _) -> variable == classVariable) familyBinders) | DataFamilyD family familyBinders _ <- declarations]))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
