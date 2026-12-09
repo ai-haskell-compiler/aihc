@@ -171,7 +171,8 @@ data FileInfo = FileInfo
     fileInfoIncludeDirs :: [FilePath],
     -- | Default language from the @default-language@ field.
     fileInfoLanguage :: Maybe String,
-    -- | Build dependency package names.
+    -- | Build dependency package names. For a file of a build context,
+    -- the package itself comes first, as in @cabal_macros.h@.
     fileInfoDependencies :: [Text],
     -- | The tool that turns the file into Haskell, when its suffix names one.
     -- The file at 'fileInfoPath' is that tool's input; a plain Haskell
@@ -591,29 +592,40 @@ programInfo context package packageRoot suffix exeName tree = do
 -- Packages use them to select code for one operating system. A @-U@ in the
 -- @cpp-options@ of the package comes after them, so it can still remove
 -- them.
+--
+-- Cabal writes the version macros of the package itself into
+-- @cabal_macros.h@, as it writes the macros of each dependency. Thus the
+-- package is also in the dependencies of the file. The CPP pass gets the
+-- version of the package from its @VERSION_@ option.
 withPlatformCppOptions :: BuildContext -> Package -> FileInfo -> FileInfo
 withPlatformCppOptions context package file =
   file
     { fileInfoCppOptions =
         platformCppOptions (contextOs context) (contextArch context)
           <> packageCppOptions package
-          <> fileInfoCppOptions file
+          <> fileInfoCppOptions file,
+      fileInfoDependencies = nub (T.pack (unPackageName (packageNameOf package)) : fileInfoDependencies file)
     }
 
 -- | The macros of the package that Cabal writes into @cabal_macros.h@.
--- Packages use @CURRENT_PACKAGE_VERSION@ as their version string. The
--- Cabal library reads its own version from its @Paths_@ module only when
--- @CURRENT_PACKAGE_KEY@ is defined, and otherwise reports version 3.0.
+-- Packages use @CURRENT_PACKAGE_VERSION@ or @VERSION_<package>@ as their
+-- version string. The Cabal library reads its own version from its
+-- @Paths_@ module only when @CURRENT_PACKAGE_KEY@ is defined, and
+-- otherwise reports version 3.0.
 packageCppOptions :: Package -> [String]
 packageCppOptions package =
   [ "-DCURRENT_PACKAGE_KEY=" <> quoted packageId,
     "-DCURRENT_COMPONENT_ID=" <> quoted packageId,
-    "-DCURRENT_PACKAGE_VERSION=" <> quoted version
+    "-DCURRENT_PACKAGE_VERSION=" <> quoted version,
+    "-DVERSION_" <> map macroChar name <> "=" <> quoted version
   ]
   where
+    name = unPackageName (packageNameOf package)
     version = T.unpack (Cabal.renderVersion (packageVersion package))
-    packageId = unPackageName (packageNameOf package) <> "-" <> version
+    packageId = name <> "-" <> version
     quoted text = "\"" <> text <> "\""
+    macroChar '-' = '_'
+    macroChar c = c
 
 -- | Keep the first 'FileInfo' of each path, in order.
 --
