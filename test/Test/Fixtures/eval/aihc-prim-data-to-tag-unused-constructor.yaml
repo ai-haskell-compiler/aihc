@@ -1,0 +1,24 @@
+evaluators:
+  - fc
+  - grin
+  - grin-points-to
+extensions:
+  - MagicHash
+modules:
+  - |
+    module Test where
+
+    import GHC.Exts (Int (..), dataToTag#)
+    import Prelude
+
+    -- The program builds no Red and no Green. The constructor index of
+    -- Blue is still its position in the declaration.
+    data Colour = Red | Green | Blue
+
+    answer :: Int
+    answer = I# (dataToTag# Blue)
+expression: answer
+output: |
+  I# 2
+status: pass
+reason: A whole program keeps each constructor of a type that it uses, so dataToTag# gives the position of the constructor in its declaration.

@@ -27,10 +27,18 @@ import Data.Set qualified as Set
 -- alternative matches it, so a type whose constructors nothing names keeps
 -- its header alone and its constructor info tables go away.
 --
--- Two references are not written in the program and hold all the same:
--- a constructor keeps the type it belongs to, and a type family keeps every
--- equation of the family, because 'Aihc.Fc.TypeOf.reduceType' finds an
--- equation by matching the head of its left side and never by name.
+-- A type that keeps one constructor keeps all of them. The position of a
+-- constructor in its declaration is its constructor index. 'dataToTag#'
+-- reads this index at run time, and the optimizer folds it for a known
+-- constructor. If the prune removed an earlier constructor, each later
+-- constructor would get a smaller index. A program that the optimizer
+-- folded before the prune would then compare two different numberings.
+--
+-- Three references are not written in the program and hold all the same:
+-- a constructor keeps the type it belongs to and the other constructors of
+-- that type, and a type family keeps every equation of the family, because
+-- 'Aihc.Fc.TypeOf.reduceType' finds an equation by matching the head of
+-- its left side and never by name.
 --
 -- The imports are pruned the same way. An import is kept only when a kept
 -- declaration or a kept import reaches it, and a kept import keeps each
@@ -85,8 +93,9 @@ pruneProgram roots program =
             foldMap binderReferences (typeBinders declaration)
               <> typeReferences (typeResult declaration)
           )
-            : [ (conName constructor, Set.insert (typeName declaration) (typeReferences (conType constructor)))
-              | constructor <- typeCons declaration
+            : [ (conName constructor, Set.insert (typeName declaration) (typeReferences (conType constructor)) <> siblings)
+              | let siblings = Set.fromList (map conName (typeCons declaration)),
+                constructor <- typeCons declaration
               ]
         DeclSynonym declaration ->
           [ ( synName declaration,
