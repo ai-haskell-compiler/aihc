@@ -2,6 +2,8 @@ cabal-version: 3.0
 name: checks
 version: 0.1.0.0
 build-type: Simple
+data-dir: data
+data-files: expected.txt
 
 library
   exposed-modules: Counter
@@ -12,7 +14,11 @@ library
 test-suite pass
   type: exitcode-stdio-1.0
   main-is: Pass.hs
-  other-modules: Letters
+  other-modules:
+    Letters
+    Paths_checks
+
+  autogen-modules: Paths_checks
   hs-source-dirs: test
   build-depends:
     base,

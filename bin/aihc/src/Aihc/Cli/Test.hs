@@ -23,6 +23,7 @@ import Aihc.PackagePlan.Project (Project (..), ProjectPackage (..), selectProjec
 import Control.Monad (forM, unless, when)
 import Data.Map.Strict qualified as Map
 import GHC.IO.Handle (hDuplicate)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..), exitFailure)
 import System.IO (Handle, hFlush, hPutStrLn, stderr, stdout)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
@@ -69,7 +70,8 @@ buildTestsWith reporter adjust options
       pure programs
 
 -- | Run each test suite in the directory of its package, with its output
--- on the handle, and give its exit code. The handle is flushed before each
+-- on the handle, and give its exit code. The test suite also gets the
+-- environment variables of 'builtEnvironment'. The handle is flushed before each
 -- run, so that the lines of the command and of the test suite keep their
 -- order.
 runTestSuites :: Handle -> [String] -> [BuiltProgram] -> IO [TestSuiteResult]
@@ -82,10 +84,14 @@ runTestSuites handle arguments programs =
     -- standard streams of the command are inherited instead.
     out <- stream
     err <- stream
+    inherited <- getEnvironment
+    let added = builtEnvironment program
+        environment = added <> [entry | entry@(key, _) <- inherited, key `notElem` map fst added]
     (_, _, _, process) <-
       createProcess
         (proc (builtOutput program) arguments)
           { cwd = Just (builtPackageRoot program),
+            env = Just environment,
             std_out = out,
             std_err = err
           }

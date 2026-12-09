@@ -59,6 +59,7 @@ import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..), quietProgress, withProgress)
 import Aihc.Cli.Store (defaultStoreRoot)
+import Aihc.Cabal qualified as Cabal
 import Aihc.Hackage.Cabal (ExecutableInfo (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, mkPackageName, unPackageName)
@@ -114,7 +115,10 @@ build = buildWith (quietProgress stdout)
 data ExecutableTarget = ExecutableTarget
   { executableName :: !String,
     executableComponent :: !ExecutableComponent,
-    executableOutput :: !FilePath
+    executableOutput :: !FilePath,
+    -- | The environment variables that a run of the program adds. See
+    -- 'builtEnvironment'.
+    executableEnvironment :: ![(String, String)]
   }
 
 -- | One program that a build linked.
@@ -129,7 +133,12 @@ data BuiltProgram = BuiltProgram
     -- program reads: the package of the program, the local packages below
     -- it, and the local packages of its build tools. See
     -- 'componentLocalRoots'.
-    builtLocalRoots :: ![FilePath]
+    builtLocalRoots :: ![FilePath],
+    -- | The environment variables that a run of the program adds. A
+    -- program of a package gets @<name>_datadir@, as @cabal test@ gives
+    -- it: the @data-dir@ of the package in its source directory. Thus the
+    -- @Paths_@ module of the package finds the data files of the package.
+    builtEnvironment :: ![(String, String)]
   }
   deriving (Eq, Show)
 
@@ -256,7 +265,7 @@ linkPrograms reporter options adjust targetsOf = do
           inProgressItem (componentItem component) $
             linkCompiledExecutable config (positionIndependence options) (buildWasmImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
           report (ProgressDone (componentItem component))
-          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component))
+          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component) (executableEnvironment executable))
 
 -- | The source directories of the local packages that a component reads.
 -- The source directory of the component is the first. A development build
@@ -297,7 +306,7 @@ mainModuleTarget options config storeTargetRoot = do
   component <- mainModuleExecutable (compileProgress config) options currentDirectory buildRoot request
   pure
     ( buildLocations storeTargetRoot buildRoot True,
-      [ExecutableTarget (takeFileName output) component output]
+      [ExecutableTarget (takeFileName output) component output []]
     )
 
 -- | Every executable or every test suite of the Cabal package the input
@@ -392,6 +401,11 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
             ("The package " <> unPackageName (planName rootPlan) <> " has no buildable " <> noun <> " " <> name <> "; its buildable " <> noun <> "s are " <> unwords buildableNames)
         )
   canonicalRoot <- canonicalizePath root
+  let -- Cabal gives the data directory of the package to the program
+      -- in this variable. The @Paths_@ module reads it.
+      dataDirectory = maybe "" (T.unpack . T.strip) (Cabal.packageFieldText gpd "data-dir")
+      environment = [(map underscore (unPackageName (planName rootPlan)) <> "_datadir", canonicalRoot </> dataDirectory)]
+      underscore character = if character == '-' then '_' else character
   forM executables $ \executable -> do
     let name = executableInfoName executable
         outputRoot = buildRoot </> artifactDirectory </> packageDirectory </> name
@@ -420,7 +434,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
                 entry <- writeEntryModule outputRoot mainModule (map (packageManifestName . installedManifest) packages)
                 pure (executableInfoFiles executable <> [entry], executableInfoCCompileInfo executable)
             }
-    pure (ExecutableTarget name component (outputDirectory </> executableFileName target name))
+    pure (ExecutableTarget name component (outputDirectory </> executableFileName target name) environment)
 
 -- | Build and link one executable of a package whose plan is already
 -- solved, and give the absolute path of the executable. The lookup gives
