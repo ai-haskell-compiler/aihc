@@ -1,0 +1,25 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (IOException, try)
+    import System.IO.Error (ioeGetErrorString, isUserError)
+    import Prelude
+
+    attempt :: IO () -> IO ()
+    attempt action = do
+      result <- try action
+      case result of
+        Left exception -> print (isUserError exception, ioeGetErrorString (exception :: IOException))
+        Right () -> putStrLn "no exception"
+
+    main :: IO ()
+    main = do
+      attempt (fail "https not supported")
+stdout: |
+  (True,"https not supported")
+output: |
+  ()
+expression: main
+status: pass
+reason: As in GHC, fail in IO throws a user error, which is an IOException, so a handler for IOException catches it

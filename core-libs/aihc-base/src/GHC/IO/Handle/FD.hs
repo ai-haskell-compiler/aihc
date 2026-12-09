@@ -23,9 +23,9 @@ import GHC.IO.Encoding (utf8)
 import GHC.IO.Encoding.Types (TextEncoding)
 import GHC.IO.FD (mkFD)
 import GHC.IO.FD qualified as FD
-import GHC.IO.Handle.Internals (mkFileHandle)
+import GHC.IO.Handle.Internals (mkDuplexHandle, mkFileHandle)
 import GHC.IO.Handle.Types (Handle (..), nativeNewlineMode, noNewlineTranslation)
-import GHC.IO.IOMode (IOMode)
+import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.StdHandles (openBinaryFile, openFile, openFileBlocking, stderr, stdin, stdout, withBinaryFile, withFile, withFileBlocking)
 import GHC.Internal.Base (Monad (..), String, (++))
 import GHC.Internal.IO.Types (IODeviceType (..), IOErrorType (..), IOException (..), ioException)
@@ -49,11 +49,20 @@ fdToHandle descriptor = do
 -- binary handle translates neither the encoding nor the newlines. The
 -- device type the runtime reports is the one the handle is built with,
 -- because the runtime treats every resource as a stream.
+--
+-- The caller tells that the descriptor is a socket. A read-write socket gets
+-- a duplex handle, as in GHC. Thus 'System.IO.hGetContents' semi-closes only
+-- the read side, and the program can write to the socket after it.
 fdToHandle' :: FD -> Maybe IODeviceType -> Bool -> FilePath -> IOMode -> Bool -> IO Handle
 fdToHandle' descriptor _deviceType isSocket path mode binary = do
   (fd, deviceType) <- mkFD descriptor mode Nothing isSocket False
-  mkHandleFromFD fd deviceType path mode False codec
+  case (isSocket, mode) of
+    (True, ReadWriteMode) -> mkDuplexHandle fd path codec newlines
+    _ -> mkHandleFromFD fd deviceType path mode False codec
   where
+    newlines = case isJust codec of
+      True -> nativeNewlineMode
+      False -> noNewlineTranslation
     codec = case binary of
       True -> Nothing
       False -> Just utf8

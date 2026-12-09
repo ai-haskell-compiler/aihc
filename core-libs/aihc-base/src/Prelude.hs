@@ -1295,8 +1295,10 @@ instance GHC.Base.MonadPlus List
 
 instance GHC.Base.MonadPlus Maybe
 
+-- | As in GHC, 'fail' throws a user error, which is an 'IOError'. Thus a
+-- handler for 'IOError' catches it.
 instance MonadFail IO where
-  fail = error
+  fail message = ioError (userError message)
 
 instance MonadFail List where
   fail _ = []
