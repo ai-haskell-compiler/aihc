@@ -2842,7 +2842,7 @@ callRuntime name parameters results arguments = do
       signature = Signature parameters results CConvention
   requireExtern symbol parameters results
   -- A unit declares a symbol with one signature. Two foreign imports can
-  -- give one C function different types: base declares memset with no
+  -- give one C function different types: network declares memset with no
   -- result, and regex-posix uses its result. A call with a different
   -- signature goes through the address of the symbol with its own
   -- signature. A direct call would use the signature of the extern, and
