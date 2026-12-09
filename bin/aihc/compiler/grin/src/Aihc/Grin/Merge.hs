@@ -110,7 +110,7 @@ mergeRounds keys groups users dirty done
     affected =
       IntMap.restrictKeys
         keysLeft
-        (IntSet.unions [MonoidMap.get removed users | removed <- Map.keys merged])
+        (foldMap (`MonoidMap.get` users) (Map.keysSet merged))
     changed =
       [ (index, name, old, renameKey name rename old)
       | (index, (name, old)) <- IntMap.toList affected
