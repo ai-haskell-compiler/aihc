@@ -800,13 +800,27 @@ checkLambda expected sp patterns body = do
     Nothing -> inferLambda sp patterns body
     Just (argumentTypes, resultType) -> do
       patternCheck <- checkFunctionPatterns sp (zip patterns argumentTypes)
-      (body', bodyType, bodyConstraints) <-
-        withPatternScope patternCheck (checkExpr resultType body)
-      equality <- wantedDoEq sp resultType bodyType
-      constraints <- solvePatternBranch sp patternCheck resultType (bodyConstraints <> [equality])
+      zonkedResultType <- zonkType resultType
+      -- A result type with a quantifier, as @forall c. c -> a@ of @Int ->
+      -- forall c. c -> a@, is skolemized, and the body is checked against
+      -- its body. GHC does the same. The derived Functor instances of
+      -- deriving-compat have such a lambda in a constructor argument.
+      (body'', constraints) <-
+        if isPolyType zonkedResultType
+          then do
+            (body', bodyConstraints) <-
+              withPatternScope patternCheck (checkHigherRankArgument (exprSpan body) zonkedResultType body)
+            constraints <- solvePatternBranch sp patternCheck resultType bodyConstraints
+            pure (body', constraints)
+          else do
+            (body', bodyType, bodyConstraints) <-
+              withPatternScope patternCheck (checkExpr resultType body)
+            equality <- wantedDoEq sp resultType bodyType
+            constraints <- solvePatternBranch sp patternCheck resultType (bodyConstraints <> [equality])
+            pure (annotateExprCast resultType (ctEvVar equality) body', constraints)
       let functionType = foldr TcFunTy resultType argumentTypes
           patterns' = zipWith (annotateLambdaPattern (pcBindings patternCheck)) argumentTypes (pcPatterns patternCheck)
-          lambda = atSpan sp (ELambdaPats (Just functionType) patterns' (annotateExprCast resultType (ctEvVar equality) body'))
+          lambda = atSpan sp (ELambdaPats (Just functionType) patterns' body'')
       pure (lambda, functionType, constraints)
   where
     splitExpected ty [] = pure (Just ([], ty))

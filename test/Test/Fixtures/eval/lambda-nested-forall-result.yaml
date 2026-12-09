@@ -1,0 +1,23 @@
+extensions:
+  - RankNTypes
+modules:
+  - |
+    module Test where
+
+    data Nat = Z | S Nat
+
+    -- The quantifier of the field type is after an arrow. The lambda of
+    -- the argument gets it as the expected type of its body.
+    data Hold = Hold (Nat -> forall c. c -> Nat)
+
+    hold :: Hold
+    hold = Hold (\n -> \_ -> S n)
+
+    use :: Hold -> Nat
+    use (Hold k) = k Z 'x'
+output: |
+  S Z
+expression: |
+  use hold
+status: pass
+reason: a lambda checks its body against a result type with a quantifier after an arrow, as the derived Functor instances of deriving-compat need
