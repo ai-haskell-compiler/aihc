@@ -9,6 +9,7 @@ import Data.Functor.Identity (Identity (..))
 import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
+import GHC.Tuple (Solo (..))
 import Prelude
 
 -- | Instances should satisfy the laws:
@@ -38,6 +39,10 @@ instance MonadZip Maybe where
 instance MonadZip Identity where
   mzipWith f (Identity a) (Identity b) = Identity (f a b)
   munzip (Identity (a, b)) = (Identity a, Identity b)
+
+instance MonadZip Solo where
+  mzipWith f (MkSolo a) (MkSolo b) = MkSolo (f a b)
+  munzip (MkSolo (a, b)) = (MkSolo a, MkSolo b)
 
 instance MonadZip NonEmpty where
   mzip = NonEmpty.zip

@@ -1,0 +1,38 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Monad.Fix (mfix)
+    import Control.Monad.Zip (munzip, mzip)
+    import Data.Data (Data, dataTypeName, dataTypeOf, gmapQ, showConstr, toConstr)
+    import Data.Functor.Classes (readsPrec1, showsPrec1)
+    import Data.Ix (inRange, index, range)
+    import Data.Tuple (Solo (..), getSolo)
+    import Prelude
+
+    -- OneTuple needs each of these instances of Solo.
+    result :: Bool
+    result =
+      [MkSolo 'a' .. MkSolo 'c'] == [MkSolo 'a', MkSolo 'b', MkSolo 'c']
+        && fromEnum (MkSolo 'a') == 97
+        && succ (MkSolo 'a') == MkSolo 'b'
+        && toEnum 98 == MkSolo 'b'
+        && read "MkSolo 5" == MkSolo (5 :: Int)
+        && read "(MkSolo (MkSolo 'x'))" == MkSolo (MkSolo 'x')
+        && fst (head (readsPrec1 0 "MkSolo 7")) == MkSolo (7 :: Int)
+        && showsPrec1 11 (MkSolo (3 :: Int)) "" == "(MkSolo 3)"
+        && range (MkSolo 1, MkSolo 3) == [MkSolo 1, MkSolo 2, MkSolo (3 :: Int)]
+        && index (MkSolo 1, MkSolo 3) (MkSolo (3 :: Int)) == 2
+        && not (inRange (MkSolo 1, MkSolo 3) (MkSolo (4 :: Int)))
+        && showConstr (toConstr (MkSolo 'q')) == "MkSolo"
+        && dataTypeName (dataTypeOf (MkSolo 'q')) == "GHC.Tuple.Solo"
+        && length (gmapQ (const ()) (MkSolo 'q')) == 1
+        && take 3 (getSolo (mfix (\xs -> MkSolo (1 : xs)))) == [1, 1, 1 :: Int]
+        && mzip (MkSolo 'a') (MkSolo True) == MkSolo ('a', True)
+        && munzip (MkSolo ('a', True)) == (MkSolo 'a', MkSolo True)
+output: |
+  True
+expression: |
+  result
+status: pass
+reason: aihc-base has the Enum, Read, Ix, Data, MonadFix, MonadZip, Read1, and Show1 instances that GHC base gives for Solo.

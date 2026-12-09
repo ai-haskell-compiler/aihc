@@ -1335,6 +1335,11 @@ instance MonadFix Maybe where
       unJust (Just x) = x
       unJust Nothing = errorWithoutStackTrace "mfix Maybe: Nothing"
 
+instance MonadFix Solo where
+  mfix f = let a = f (unSolo a) in a
+    where
+      unSolo (MkSolo x) = x
+
 instance MonadFix List where
   mfix f = case fixList (f . head) of
     [] -> []

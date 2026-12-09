@@ -117,6 +117,29 @@ instance (Bounded a) => Bounded (Solo a) where
   minBound = MkSolo minBound
   maxBound = MkSolo maxBound
 
+-- | The enumeration of 'Solo' is the enumeration of its field, as in @base@.
+instance (Enum a) => Enum (Solo a) where
+  succ (MkSolo value) = MkSolo (succ value)
+
+  pred (MkSolo value) = MkSolo (pred value)
+
+  toEnum tag = MkSolo (toEnum tag)
+
+  fromEnum (MkSolo value) = fromEnum value
+
+  enumFrom (MkSolo value) = wrapSolos (enumFrom value)
+
+  enumFromThen (MkSolo first) (MkSolo second) = wrapSolos (enumFromThen first second)
+
+  enumFromTo (MkSolo first) (MkSolo final) = wrapSolos (enumFromTo first final)
+
+  enumFromThenTo (MkSolo first) (MkSolo second) (MkSolo final) =
+    wrapSolos (enumFromThenTo first second final)
+
+wrapSolos :: [a] -> [Solo a]
+wrapSolos [] = []
+wrapSolos (value : values) = MkSolo value : wrapSolos values
+
 instance (Bounded a, Bounded b) => Bounded (a, b) where
   minBound = (minBound, minBound)
   maxBound = (maxBound, maxBound)
