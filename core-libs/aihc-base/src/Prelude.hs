@@ -190,7 +190,7 @@ import GHC.Internal.Traversable (Traversable (..))
 import GHC.Prim (Int#, Word#, chr#, eqWord#, int2Word#, minusWord#, ord#, quotRemWord#, seq, word2Int#, word8ToWord#, (+#), (<#), (==#), (>#))
 import GHC.Prim.MonadFail (MonadFail (..))
 import GHC.Prim.MonadFix (MonadFix (..))
-import GHC.Prim.Read (ReadS, minPrec)
+import GHC.Prim.Read (ReadS, lexSpelling, minPrec)
 import GHC.Real
   ( Fractional (..),
     Integral (..),
@@ -473,50 +473,7 @@ matchPreludeLexeme expected input =
     _ -> []
 
 lex :: ReadS String
-lex input =
-  case skipPreludeReadSpaces input of
-    [] -> [([], [])]
-    char : rest ->
-      case isPreludeReadPunctuation char of
-        True -> [([char], rest)]
-        False ->
-          case takePreludeReadToken (char : rest) of
-            (token, remaining) -> [(token, remaining)]
-
-skipPreludeReadSpaces :: String -> String
-skipPreludeReadSpaces [] = []
-skipPreludeReadSpaces (' ' : rest) = skipPreludeReadSpaces rest
-skipPreludeReadSpaces ('\t' : rest) = skipPreludeReadSpaces rest
-skipPreludeReadSpaces ('\n' : rest) = skipPreludeReadSpaces rest
-skipPreludeReadSpaces ('\r' : rest) = skipPreludeReadSpaces rest
-skipPreludeReadSpaces input = input
-
-takePreludeReadToken :: String -> (String, String)
-takePreludeReadToken [] = ([], [])
-takePreludeReadToken input@(char : rest) =
-  case isPreludeReadDelimiter char of
-    True -> ([], input)
-    False ->
-      case takePreludeReadToken rest of
-        (token, remaining) -> (char : token, remaining)
-
-isPreludeReadDelimiter :: Char -> Bool
-isPreludeReadDelimiter ' ' = True
-isPreludeReadDelimiter '\t' = True
-isPreludeReadDelimiter '\n' = True
-isPreludeReadDelimiter '\r' = True
-isPreludeReadDelimiter char = isPreludeReadPunctuation char
-
-isPreludeReadPunctuation :: Char -> Bool
-isPreludeReadPunctuation '(' = True
-isPreludeReadPunctuation ')' = True
-isPreludeReadPunctuation '[' = True
-isPreludeReadPunctuation ']' = True
-isPreludeReadPunctuation '{' = True
-isPreludeReadPunctuation '}' = True
-isPreludeReadPunctuation ',' = True
-isPreludeReadPunctuation ';' = True
-isPreludeReadPunctuation _ = False
+lex = lexSpelling
 
 instance (Ord a) => Ord [a] where
   compare = compareList
@@ -1295,8 +1252,9 @@ instance GHC.Base.MonadPlus List
 
 instance GHC.Base.MonadPlus Maybe
 
+-- | Match GHC: 'fail' throws an 'IOError' that 'isUserError' accepts.
 instance MonadFail IO where
-  fail = error
+  fail message = ioError (userError message)
 
 instance MonadFail List where
   fail _ = []

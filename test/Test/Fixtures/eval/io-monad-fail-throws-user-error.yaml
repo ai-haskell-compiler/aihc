@@ -1,0 +1,21 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (try)
+    import System.IO.Error (ioeGetErrorString, isUserError)
+    import System.IO.Unsafe (unsafePerformIO)
+
+    result :: (Bool, Bool)
+    result =
+      unsafePerformIO
+        ( do
+            caught <- try (fail "no row")
+            case caught of
+              Left err -> return (isUserError err, ioeGetErrorString err == "no row")
+              Right () -> return (False, False)
+        )
+expression: result
+output: (True,True)
+status: pass
+reason: fail in IO throws a user IOError, as GHC does, so try with IOException catches it

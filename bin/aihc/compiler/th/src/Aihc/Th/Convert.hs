@@ -352,7 +352,9 @@ typeFromTree tree =
     (TreeNode "ListT" [], [element]) -> (\element' -> TList Unpromoted [element']) <$> typeFromTree element
     (TreeNode "TupleT" [TreeInteger size], fields)
       | toInteger (length fields) == size -> TTuple Boxed Unpromoted <$> mapM typeFromTree fields
-    (TreeNode "ConT" [name], arguments) -> foldl TApp . (`TCon` Unpromoted) <$> nameFromTree name <*> mapM typeFromTree arguments
+    (TreeNode "ConT" [name], arguments)
+      | Just special <- specialName name -> foldl TApp (specialType special) <$> mapM typeFromTree arguments
+      | otherwise -> foldl TApp . (`TCon` Unpromoted) <$> nameFromTree name <*> mapM typeFromTree arguments
     (TreeNode "VarT" [name], arguments) -> foldl TApp . TVar <$> binderFromTree name <*> mapM typeFromTree arguments
     (TreeNode "PromotedT" [name], arguments) -> foldl TApp . (`TCon` Promoted) <$> nameFromTree name <*> mapM typeFromTree arguments
     (TreeNode "ParensT" [inner], arguments) -> foldl TApp . TParen <$> typeFromTree inner <*> mapM typeFromTree arguments
@@ -398,7 +400,9 @@ expression :: Tree -> Either Text Expr
 expression tree =
   case tree of
     TreeNode "VarE" [name] -> EVar <$> nameFromTree name
-    TreeNode "ConE" [name] -> EVar <$> nameFromTree name
+    TreeNode "ConE" [name]
+      | Just special <- specialName name -> Right (specialExpression special)
+      | otherwise -> EVar <$> nameFromTree name
     TreeNode "UnboundVarE" [name] -> EVar <$> nameFromTree name
     TreeNode "LitE" [value] -> literal value
     TreeNode "AppE" [function, argument] -> EApp <$> expression function <*> expression argument
@@ -590,9 +594,11 @@ patternFromTree tree =
     TreeNode "WildP" [] -> Right PWildcard
     TreeNode "ConP" [name, typeArguments, fields] -> do
       typeArguments' <- list typeArguments
-      if null typeArguments'
-        then PCon <$> nameFromTree name <*> pure [] <*> (list fields >>= mapM patternFromTree)
-        else unsupported "pattern with type arguments" tree
+      fields' <- list fields >>= mapM patternFromTree
+      case (typeArguments', specialName name) of
+        ([], Just special) -> specialPattern special fields'
+        ([], Nothing) -> PCon <$> nameFromTree name <*> pure [] <*> pure fields'
+        _ -> unsupported "pattern with type arguments" tree
     TreeNode "TupP" [fields] -> PTuple Boxed <$> (list fields >>= mapM patternFromTree)
     TreeNode "InfixP" [left, name, right] -> PInfix <$> patternFromTree left <*> nameFromTree name <*> patternFromTree right
     TreeNode "ParensP" [inner] -> PParen <$> patternFromTree inner
@@ -683,6 +689,56 @@ nameFromTree tree =
                   Right (mkName Nothing (occurrenceType occurrence) (exactNameText (GlobalName occurrence (PackageId package) home ResolutionNamespaceType)))
             _ -> unsupported "name flavour" flavour
     _ -> unsupported "name" tree
+
+-- | A constructor with special syntax: the unit, a boxed tuple of an
+-- arity, or the empty list.
+data SpecialName
+  = SpecialUnit
+  | SpecialTuple !Int
+  | SpecialList
+
+-- | The special constructor of a @Name@ tree with no module, if it has
+-- one. As in GHC, @mkName "()"@, @mkName "(,)"@, and @mkName "[]"@ are
+-- the built-in constructors. A name with these texts cannot come from a
+-- binder, because the source syntax has no such binders.
+specialName :: Tree -> Maybe SpecialName
+specialName tree =
+  case tree of
+    TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameS" []]
+      | occurrence == "()" -> Just SpecialUnit
+      | occurrence == "[]" -> Just SpecialList
+      | Just inner <- T.stripPrefix "(" occurrence >>= T.stripSuffix ")",
+        not (T.null inner),
+        T.all (== ',') inner ->
+          Just (SpecialTuple (T.length inner + 1))
+    _ -> Nothing
+
+-- | The type of a special constructor, with no arguments.
+specialType :: SpecialName -> Type
+specialType special =
+  case special of
+    SpecialUnit -> TTuple Boxed Unpromoted []
+    SpecialTuple arity -> TBuiltinCon (BuiltinTuple Boxed arity) Unpromoted
+    SpecialList -> TBuiltinCon BuiltinList Unpromoted
+
+-- | The expression of a special constructor, with no arguments.
+specialExpression :: SpecialName -> Expr
+specialExpression special =
+  case special of
+    SpecialUnit -> ETuple Boxed []
+    SpecialTuple arity -> ETuple Boxed (replicate arity Nothing)
+    SpecialList -> EList []
+
+-- | The pattern of a special constructor with its fields. The number of
+-- fields must be the arity of the constructor.
+specialPattern :: SpecialName -> [Pattern] -> Either Text Pattern
+specialPattern special fields =
+  case (special, fields) of
+    (SpecialUnit, []) -> Right (PTuple Boxed [])
+    (SpecialList, []) -> Right (PList [])
+    (SpecialTuple arity, _)
+      | length fields == arity -> Right (PTuple Boxed fields)
+    _ -> Left "A splice result has a pattern with the wrong number of fields for a built-in constructor."
 
 -- | The syntactic category of a name, from its first character.
 occurrenceType :: Text -> NameType

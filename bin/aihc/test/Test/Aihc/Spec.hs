@@ -132,6 +132,7 @@ tests =
                        testCase "gives the exit code of the executable to run" test_runExitCode,
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
+                       testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
@@ -141,6 +142,7 @@ tests =
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
+                       testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
@@ -1775,6 +1777,23 @@ test_buildPackageImportSameName getStore =
     assertEqual "same-name stdout" "41\n" stdout
     assertEqual "same-name stderr" "" stderr
 
+-- | The modules of an executable see only the packages that it names as
+-- dependencies. Thus a module of a package below a dependency does not
+-- make an import ambiguous, as @base-compat@ below @base-compat-batteries@
+-- does not make @Prelude.Compat@ ambiguous.
+test_buildTransitiveModuleName :: IO SeedStore -> Assertion
+test_buildTransitiveModuleName getStore =
+  withBuildPackageSandbox getStore "aihc-build-transitive-module-name" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/transitive-module-name"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    assertEqual "built executables" [binDirectory </> "transitive"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "transitive") [] ""
+    assertEqual "transitive exit status" ExitSuccess status
+    assertEqual "transitive stdout" "7\n" stdout
+    assertEqual "transitive stderr" "" stderr
+
 -- | Two dependencies can define one C symbol in their @c-sources@, as
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.
 -- The link takes the C objects of a package from its archive, so the
@@ -2164,6 +2183,69 @@ test_buildStmTimerWake getStore = do
         assertEqual "stm-timer-wake stderr" "" stderr
         assertEqual "stm-timer-wake exit status" ExitSuccess status
         assertEqual "stm-timer-wake stdout" "done\n" stdout
+
+-- At a deadlock, the runtime raises an exception in the newest blocked
+-- thread. The fixture keeps its main thread with a stable pointer, as the
+-- thread pool of test-framework does. Before, each thread that waited for
+-- an MVar got BlockedIndefinitelyOnMVar, the main thread too. On one
+-- capability, a transaction that retried raised BlockedIndefinitelyOnSTM
+-- at once, before the thread that it waited for got its exception. Two
+-- transactions that retried let each other run for all time.
+test_buildStmDeadlock :: IO SeedStore -> Assertion
+test_buildStmDeadlock getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/stm-deadlock"
+  withSandbox getStore "aihc-build-stm-deadlock" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "stm-deadlock"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N2", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual "stm-deadlock stderr" "" stderr
+          assertEqual "stm-deadlock exit status" ExitSuccess status
+          assertEqual
+            "stm-deadlock stdout"
+            "Left thread blocked indefinitely in an MVar operation\n[\"blocked\",\"blocked\"]\n"
+            stdout
 
 -- | A build compiles a store package in a staging directory, and the
 -- modules of a local package that import it read its optimizer interfaces

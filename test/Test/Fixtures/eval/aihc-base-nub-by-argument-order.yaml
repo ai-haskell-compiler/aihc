@@ -1,0 +1,15 @@
+modules:
+  - |
+    module Test where
+
+    import Data.List (nubBy, unionBy)
+
+    result :: Bool
+    result =
+      nubBy (<) [1, 2, 3, 0 :: Int] == [1, 0]
+        && unionBy (<) [] [1, 2, 3, 0 :: Int] == [1, 0]
+expression: result
+output: |
+  True
+status: pass
+reason: nubBy gives an earlier element to the predicate as the first argument, as GHC base does.
