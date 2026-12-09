@@ -276,10 +276,6 @@ enum {
   AIHC_STM_WAIT_ABANDONED = 2
 };
 
-/* The offset of the request of a transaction that only lets the other
-   threads of its capability run once. See aihc_stm_wait_request. */
-enum { AIHC_STM_WAIT_YIELD = 1 };
-
 /* Sixteen slots include the two pinned metadata slots. */
 _Static_assert(sizeof(AihcIoRequest) <= 14 * sizeof(AihcSlot),
                "IO request exceeds the GRIN reservation");

@@ -3,8 +3,16 @@ extensions:
   - UnboxedTuples
 modules:
   - |
+    module GHC.Base (($)) where
+
+    ($) :: (a -> b) -> a -> b
+    ($) function = function
+
+    infixr 0 $
+  - |
     module Test where
 
+    import GHC.Base (($))
     import GHC.Prim (seq)
 
     data Bool = False | True
@@ -24,7 +32,35 @@ modules:
 
     seq2Unboxed :: Unit -> (# #)
     seq2Unboxed value = seq value (# #)
+
+    seq2Infix :: Unit -> Bool -> Bool
+    seq2Infix value result = value `seq` result
+
+    seqDollar :: Unit -> Unit -> Bool
+    seqDollar first second = seq first $ seq second $ True
+
+    dollar :: (Unit -> Bool) -> Bool
+    dollar function = function $ Unit
 expected: |-
+  scope 1 = "" GHC.Base
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub val 1.v$ :: ∀(a : sType) (b : sType). (a → b) → a → b
+    = Λ(a : sType) (b : sType). λ(x : a → b).
+      x
   scope 1 = "" Test
   scope 2 = "aihc-prim" GHC.Types
 
@@ -71,14 +107,27 @@ expected: |-
       seq_second) cUnit
 
   pub val 1.vseq2Lifted :: tBool
-    = (λ(seq_first : tUnit) (seq_second : tBool).
-      let! _ = seq_first;
-      seq_second) cUnit cTrue
+    = let! _ = cUnit;
+    cTrue
 
   pub val 1.vseq2Unboxed :: FUN @sLiftedRep @(cTupleRep (c[] tRuntimeRep)) tUnit tTuple0#
     = λ(x : tUnit).
-      (λ(seq_first : tUnit) (seq_second : tTuple0#).
-        let! _ = seq_first;
-        seq_second) x cTuple0#
+      let! _ = x;
+      cTuple0#
+
+  pub val 1.vseq2Infix :: tUnit → tBool → tBool
+    = λ(x : tUnit) (y : tBool).
+      let! _ = x;
+      y
+
+  pub val 1.vseqDollar :: tUnit → tUnit → tBool
+    = λ(x : tUnit) (y : tUnit).
+      let! _ = x;
+      let! _ = y;
+      cTrue
+
+  pub val 1.vdollar :: (tUnit → tBool) → tBool
+    = λ(x : tUnit → tBool).
+      x cUnit
 status: pass
-reason: seq applications support zero, one, and two arguments with lifted and unboxed results.
+reason: seq applications support zero, one, and two arguments with lifted and unboxed results. A saturated seq is a case, also after $, and f $ x is f x. Thus the second argument of seq is no thunk at -O0.

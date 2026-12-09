@@ -146,9 +146,8 @@ When the deadlock stays, the next deadlock test raises the exception in the next
 The deadlock test sets a flag and wakes that capability, and its scheduler raises the exception, because a promotion of the value can collect.
 With one capability, a transaction that retries also waits until the next commit or the earliest STM timer.
 Another thread of the capability can make that commit while the transaction waits.
-With one capability and no STM timer, a transaction that retries lets the other threads run once when they have work.
-The thread goes to the end of the run queue, as with `yield#`.
-A thread that only lets the others run is not work when no commit occurred after its retry, because its transaction retries again.
+As in GHC, the transaction does not run again before such an event, thus a waiting thread does not take time from the other threads.
+With one capability, the scheduler finds the deadlock before its blocking poll: each IO request is a wait without a timer, and no `safe` call can return.
 As in GHC, `forkIO` catches an exception that the action does not catch, writes it to the standard error, and ends only that thread.
 A local collection does not stop the other capabilities.
 It holds the heap lock, which is also the object lock, only while it visits its roots and while it sweeps.
