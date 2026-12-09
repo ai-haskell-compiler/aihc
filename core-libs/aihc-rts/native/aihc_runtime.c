@@ -4268,16 +4268,14 @@ static void aihc_cancel_wait_locked(AihcCapability *capability,
       value = message->value;
     } else {
       AihcMVar *mvar = (AihcMVar *)(uintptr_t)object;
-      AihcMVarWaiter *waiter = NULL;
-      if ((waiter = aihc_find_waiter(mvar->takers_head, thread)) != NULL) {
+      AihcMVarWaiter *putter = aihc_find_waiter(mvar->putters_head, thread);
+      if (aihc_find_waiter(mvar->takers_head, thread) != NULL) {
         wait = AIHC_WAIT_MVAR_TAKE;
-      } else if ((waiter = aihc_find_waiter(mvar->readers_head, thread)) !=
-                 NULL) {
+      } else if (aihc_find_waiter(mvar->readers_head, thread) != NULL) {
         wait = AIHC_WAIT_MVAR_READ;
-      } else if ((waiter = aihc_find_waiter(mvar->putters_head, thread)) !=
-                 NULL) {
+      } else if (putter != NULL) {
         wait = AIHC_WAIT_MVAR_PUT;
-        value = waiter->value;
+        value = putter->value;
       } else {
         aihc_fail("cancelled MVar wait has no waiter");
       }
