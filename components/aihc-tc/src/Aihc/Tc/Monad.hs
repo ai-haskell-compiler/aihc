@@ -118,6 +118,7 @@ module Aihc.Tc.Monad
     tcMonoLocalBinds,
     tcMonomorphismRestriction,
     tcPostfixOperators,
+    tcStrictData,
     localDefaultTypes,
     getDefaultTypes,
     getOverloadedStrings,
@@ -314,6 +315,9 @@ data TcEnv = TcEnv
     -- | Whether PostfixOperators is on. With it, the left section
     -- @(e op)@ is the application @op e@ and not a function.
     tcEnvPostfixOperators :: !Bool,
+    -- | Whether StrictData is on. With it, a constructor field without a
+    -- tilde is strict.
+    tcEnvStrictData :: !Bool,
     -- | The package and module of every unit in the component that has
     -- PolyKinds on. An instance declared in one of them quantifies the
     -- kind variables its head leaves open instead of defaulting them.
@@ -592,6 +596,7 @@ emptyTcEnv config =
       tcEnvScopedTypeVariables = False,
       tcEnvUndecidableInstances = False,
       tcEnvPostfixOperators = False,
+      tcEnvStrictData = False,
       tcEnvPolyKindOrigins = [],
       tcEnvComponentTyCons = Set.empty,
       tcEnvGivenPredicates = [],
@@ -1765,7 +1770,8 @@ setModuleExtensions extensions env =
       tcEnvMonomorphismRestriction = MonomorphismRestriction `elem` extensions,
       tcEnvScopedTypeVariables = ScopedTypeVariables `elem` extensions,
       tcEnvUndecidableInstances = UndecidableInstances `elem` extensions,
-      tcEnvPostfixOperators = PostfixOperators `elem` extensions
+      tcEnvPostfixOperators = PostfixOperators `elem` extensions,
+      tcEnvStrictData = StrictData `elem` extensions || Strict `elem` extensions
     }
 
 -- | Record a kind meta-variable whose defaulting is put off until the
@@ -1874,6 +1880,9 @@ tcMonomorphismRestriction = asks tcEnvMonomorphismRestriction
 
 tcPostfixOperators :: TcM Bool
 tcPostfixOperators = asks tcEnvPostfixOperators
+
+tcStrictData :: TcM Bool
+tcStrictData = asks tcEnvStrictData
 
 -- | Emit a diagnostic (error or warning).
 emitDiagnostic :: TcDiagnostic -> TcM ()

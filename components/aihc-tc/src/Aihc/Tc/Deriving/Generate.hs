@@ -1883,7 +1883,7 @@ genericMetaSelType gen field =
         UnpackField -> genericSourceUnpack
         NoUnpackField -> genericSourceNoUnpack
     strictness
-      | dcfiStrict field = genericPromoted gen genericSourceStrict
+      | dcfiBang field = genericPromoted gen genericSourceStrict
       | dcfiLazy field = genericPromoted gen genericSourceLazy
       | otherwise = genericPromoted gen genericNoSourceStrictness
     -- DecidedUnpack records a real unpacked product. A pragma that stays

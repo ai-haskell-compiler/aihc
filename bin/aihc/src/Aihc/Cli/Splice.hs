@@ -69,15 +69,15 @@ import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget,
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..))
 import Aihc.Th.Reify (exportedFixity)
-import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
-import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceResultsPath)
+import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
+import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceResultsPath)
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
 import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadSharedModule, runClosure, runIndexedClosure, startGuest, withEngine, withNativeEngine)
 import Control.Exception (catch)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -229,6 +229,7 @@ runSplicesFor settings origin given action =
           | otherwise -> Right WasmEngine
     root = spliceRequestBuildRoot request
     resultsPath = spliceResultsPath request
+    docsPath = spliceDocsPath request (spliceRequestModule request)
     -- A splice cannot use a module of the same dependency cycle. A failure
     -- names these modules, because the failure is often an unbound name of
     -- such a module.
@@ -244,29 +245,65 @@ runSplicesFor settings origin given action =
     run = do
       createDirectoryIfMissing True root
       removePathForcibly resultsPath
+      removePathForcibly docsPath
       recorded <- case ownOrigin >>= Map.lookup (spliceRequestModule request) . originResults of
         Just path -> do
           exists <- doesFileExist path
           pure (if exists then Just path else Nothing)
         Nothing -> pure Nothing
       results <- newIORef Map.empty
-      outcome <- maybe (runEngine results) (replay results) recorded
+      docs <- newIORef []
+      outcome <- maybe (runEngine results docs) (replay results docs) recorded
       trees <- readIORef results
       BS.writeFile resultsPath (encodeTree (TreeNode "Results" [TreeNode "Result" [TreeInteger (toInteger index), tree] | (index, tree) <- Map.toList trees]))
+      entries <- readIORef docs
+      unless (null entries) (BS.writeFile docsPath (encodeTree (docsTree (reverse entries))))
       pure outcome
     -- The splice results of the build of the original package, with the
-    -- package id of this package in place of the id of that package.
-    replay results path = do
+    -- package id of this package in place of the id of that package. The
+    -- documentation of the module also comes from that build.
+    replay results docs path = do
       bytes <- BS.readFile path
       recorded <- either (ioError . userError . T.unpack) pure (decodeTree bytes >>= resultTrees)
       let from = maybe (spliceRequestPackageId request) originPackageId ownOrigin
-          renamed = Map.map (renamePackageId from (spliceRequestPackageId request)) recorded
+          rename = renamePackageId from (spliceRequestPackageId request)
+          renamed = Map.map rename recorded
+          recordedDocs = takeDirectory path </> "docs.tree"
+      docsExist <- doesFileExist recordedDocs
+      when docsExist $ do
+        docBytes <- BS.readFile recordedDocs
+        entries <- either (ioError . userError . T.unpack) pure (decodeTree docBytes >>= docsFromTree)
+        writeIORef docs (reverse [(rename place, text) | (place, text) <- entries])
       action $ \index _ _ _ -> do
         splice <- spliceAt request index
         tree <- maybe (ioError (userError ("The recorded results in " <> path <> " have no result for splice " <> show index <> "."))) pure (Map.lookup index renamed)
         modifyIORef' results (Map.insert index tree)
         either (ioError . userError . T.unpack) pure (convertResult splice tree)
-    runEngine results = do
+    -- Keep the documentation at a location. A later entry for the same
+    -- location replaces an earlier one, as with GHC.
+    putDoc docs place text = modifyIORef' docs (((place, text) :) . filter ((/= place) . fst))
+    -- The documentation from a splice of another module of the package.
+    -- The build ran the splices of that module before, because this module
+    -- imports it.
+    getDoc place =
+      case docModule place of
+        Just (package, moduleName)
+          | package == spliceRequestPackageId request,
+            moduleName /= spliceRequestModule request -> do
+              let path = spliceDocsPath request moduleName
+              exists <- doesFileExist path
+              if not exists
+                then pure Nothing
+                else do
+                  bytes <- BS.readFile path
+                  entries <- either (ioError . userError . T.unpack) pure (decodeTree bytes >>= docsFromTree)
+                  pure (lookup place entries)
+        _ -> pure Nothing
+    docModule place =
+      case place of
+        TreeNode _ (TreeNode "Name" [_, TreeNode "NameG" [_, TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString moduleName]]] : _) -> Just (package, moduleName)
+        _ -> Nothing
+    runEngine results docs = do
       engine <- either (ioError . userError) pure chosenEngine
       absolute <- absoluteRequest request
       createDirectoryIfMissing True (packageDirectory </> "src")
@@ -302,7 +339,9 @@ runSplicesFor settings origin given action =
                 spliceEnvironmentFacts = storeFacts,
                 spliceEnvironmentFixity = storeFixity,
                 spliceEnvironmentWarn = \message ->
-                  hPutStrLn stderr ("warning: Template Haskell in module " <> T.unpack (spliceRequestModule request) <> ": " <> T.unpack message)
+                  hPutStrLn stderr ("warning: Template Haskell in module " <> T.unpack (spliceRequestModule request) <> ": " <> T.unpack message),
+                spliceEnvironmentPutDoc = putDoc docs,
+                spliceEnvironmentGetDoc = getDoc
               }
       withSpliceEngine engine settings request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
         action $ \index lookupName localFacts localFixity -> do
