@@ -82,6 +82,7 @@ module Aihc.Resolve.Syntax
     LiteralSyntax (..),
     DoBindMethods (..),
     DoRecMethods (..),
+    ProcMethods (..),
     literalMatchNames,
     nPlusKMatchNames,
     listMatchNames,
@@ -90,6 +91,7 @@ module Aihc.Resolve.Syntax
     mapArithSeqMethod,
     doBindMethodsNames,
     doRecMethodsNames,
+    procMethodsNames,
     RoleAnnotation (..),
     TypeSynDecl (..),
     TypeFamilyDecl (..),
@@ -262,6 +264,7 @@ import Aihc.Parser.Instances.Generic ()
 import Aihc.Parser.Instances.NFData ()
 import Control.DeepSeq (NFData)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import GHC.Generics (Generic)
 
@@ -1449,8 +1452,9 @@ data Expr
     ETHTypedSplice Expr
   | -- Arrow notation (Arrows extension)
 
-    -- | @proc pat -> cmd@
-    EProc Pattern Cmd
+    -- | @proc pat -> cmd@. The methods are 'Nothing' for an expression that
+    -- the resolver did not resolve.
+    EProc (Maybe ProcMethods) Pattern Cmd
   | -- | @static e@ (StaticPointers extension). The name is the
     -- @staticForm@ syntax term that the desugaring applies.
     EStatic Name Expr
@@ -1483,7 +1487,9 @@ data DoStmt body
   | -- | The knot variables of a @rec@ segment of an @mdo@ block.
     DoRecKnot RecKnotVariables (DoStmt body)
   | -- | @pat <- expr@. The methods are 'Nothing' for the last statement of
-    -- a block and for a statement that the resolver did not resolve.
+    -- a block and for a statement that the resolver did not resolve. They
+    -- are also 'Nothing' for each statement of an arrow command, because
+    -- the methods of a command are on its @proc@ expression.
     DoBind (Maybe DoBindMethods) Pattern body
   | -- | @let decls@
     DoLetDecls [Decl]
@@ -1526,6 +1532,30 @@ data DoRecMethods = DoRecMethods
 -- | The names of the methods of a @rec@ statement.
 doRecMethodsNames :: DoRecMethods -> [Name]
 doRecMethodsNames (DoRecMethods mfix return' bind) = [mfix, return', bind]
+
+-- | The methods of the desugaring of a @proc@ expression. One table
+-- applies to the whole command of the expression. A @proc@ expression in
+-- an expression of the command has its own table.
+data ProcMethods = ProcMethods
+  { -- | The @arr@ method that makes an arrow from a function.
+    procArr :: Name,
+    -- | The @>>>@ method that composes two arrows.
+    procCompose :: Name,
+    -- | The @first@ method that keeps the environment beside an arrow.
+    procFirst :: Name,
+    -- | The @app@ method, when the command has an application with @-\<\<@.
+    procApp :: Maybe Name,
+    -- | The @|||@ method, when the command has an @if@ or a @case@ command.
+    procChoice :: Maybe Name,
+    -- | The @loop@ method, when the command has a @rec@ statement.
+    procLoop :: Maybe Name
+  }
+  deriving (Eq, Show, Generic)
+
+-- | The names of the methods of a @proc@ expression.
+procMethodsNames :: ProcMethods -> [Name]
+procMethodsNames (ProcMethods arr compose first app choice loop) =
+  [arr, compose, first] <> catMaybes [app, choice, loop]
 
 -- | Arrow command type (used inside 'proc' expressions).
 -- Commands mirror expressions but live in a separate namespace so the
@@ -1667,6 +1697,8 @@ instance NFData LiteralSyntax
 instance NFData DoBindMethods
 
 instance NFData DoRecMethods
+
+instance NFData ProcMethods
 
 instance NFData ForallTelescope
 

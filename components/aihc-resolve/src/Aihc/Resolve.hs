@@ -1303,13 +1303,18 @@ resolveMatch match =
     pure (R.Match (matchSourceSpan match) (matchHeadForm match) pats' rhs')
 
 resolveRhs :: Rhs Expr -> ResolveM (R.Rhs R.Expr)
-resolveRhs rhs =
+resolveRhs = resolveRhsWith resolveExpr
+
+-- | Resolve a right-hand side. The function resolves its bodies, which are
+-- expressions or arrow commands.
+resolveRhsWith :: (body -> ResolveM resolved) -> Rhs body -> ResolveM (R.Rhs resolved)
+resolveRhsWith resolveBody rhs =
   case rhs of
     UnguardedRhs anns expr mDecls ->
       withEffectiveSpan (knownSourceSpan anns) $ do
         -- Pre-allocate where-clause binders so the body can reference them.
         (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-        expr' <- extendScope localScope (resolveExpr expr)
+        expr' <- extendScope localScope (resolveBody expr)
         mDecls' <- case mDecls of
           Nothing -> pure Nothing
           Just decls -> Just <$> extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
@@ -1318,17 +1323,20 @@ resolveRhs rhs =
       withEffectiveSpan (knownSourceSpan anns) $ do
         -- Pre-allocate where-clause binders so guards can reference them.
         (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-        guardedRhss' <- extendScope localScope (mapM resolveGuardedRhs guardedRhss)
+        guardedRhss' <- extendScope localScope (mapM (resolveGuardedRhsWith resolveBody) guardedRhss)
         mDecls' <- case mDecls of
           Nothing -> pure Nothing
           Just decls -> Just <$> extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
         pure (R.GuardedRhss anns guardedRhss' mDecls')
 
 resolveGuardedRhs :: GuardedRhs Expr -> ResolveM (R.GuardedRhs R.Expr)
-resolveGuardedRhs guardedRhs =
+resolveGuardedRhs = resolveGuardedRhsWith resolveExpr
+
+resolveGuardedRhsWith :: (body -> ResolveM resolved) -> GuardedRhs body -> ResolveM (R.GuardedRhs resolved)
+resolveGuardedRhsWith resolveBody guardedRhs =
   withEffectiveSpan (knownSourceSpan (guardedRhsSourceSpan guardedRhs)) $ do
     (scope', guards') <- resolveGuardQualifiers (guardedRhsGuards guardedRhs)
-    body' <- withScope scope' (resolveExpr (guardedRhsBody guardedRhs))
+    body' <- withScope scope' (resolveBody (guardedRhsBody guardedRhs))
     pure (R.GuardedRhs (guardedRhsSourceSpan guardedRhs) guards' body')
 
 resolveGuardQualifiers :: [GuardQualifier] -> ResolveM (Scope, [R.GuardQualifier])
@@ -1560,8 +1568,12 @@ resolveExpr expr =
       R.ETHNameQuote <$> resolveExpr inner
     ETHTypeNameQuote ty ->
       R.ETHTypeNameQuote <$> resolveType ty
-    -- The resolver keeps the error in its list of errors.
-    EProc {} -> fromParserExpr expr <$ unhandledSyntax ResolutionNamespaceTerm "EProc"
+    EProc pat command -> do
+      methods <- procMethods command
+      withProcCommand $ do
+        (patScope, pat') <- bindPattern pat
+        command' <- extendScope patScope (resolveCmd command)
+        pure (R.EProc (Just methods) pat' command')
     -- The operand of a static form must be closed. Thus a use of a local
     -- binder from outside the operand is an error. GHC also accepts a
     -- local binder with a closed definition and a closed type. The
@@ -1885,7 +1897,13 @@ builtinSyntaxTerm info name =
         "enumFrom",
         "enumFromThen",
         "enumFromTo",
-        "enumFromThenTo"
+        "enumFromThenTo",
+        "arr",
+        ">>>",
+        "first",
+        "app",
+        "|||",
+        "loop"
       ]
 
 rebindableSyntaxTerm :: ModuleInfo -> Scope -> Text -> Resolution
@@ -2020,10 +2038,13 @@ monadCompSyntaxVar name = do
   pure (R.EVar ((R.mkName Nothing NameVarId name) {R.nameResolution = Just ann}))
 
 resolveCaseAlt :: CaseAlt Expr -> ResolveM (R.CaseAlt R.Expr)
-resolveCaseAlt alt =
+resolveCaseAlt = resolveCaseAltWith resolveExpr
+
+resolveCaseAltWith :: (body -> ResolveM resolved) -> CaseAlt body -> ResolveM (R.CaseAlt resolved)
+resolveCaseAltWith resolveBody alt =
   withEffectiveSpan (knownSourceSpan (caseAltSourceSpan alt)) $ do
     (patScope, pat') <- bindPattern (caseAltPattern alt)
-    rhs' <- extendScope patScope (resolveRhs (caseAltRhs alt))
+    rhs' <- extendScope patScope (resolveRhsWith resolveBody (caseAltRhs alt))
     pure (R.CaseAlt (caseAltSourceSpan alt) pat' rhs')
 
 resolveLambdaCaseAlt :: LambdaCaseAlt -> ResolveM R.LambdaCaseAlt
@@ -2434,6 +2455,163 @@ resolveRecGroupStmt targets stmt =
   where
     definition name = Found <$> Map.lookup (unqualifiedNameOccurrence name) targets
 
+-- | Resolve an arrow command. The methods of the desugaring are on the
+-- @proc@ expression, thus a statement of a command has no methods.
+resolveCmd :: Cmd -> ResolveM R.Cmd
+resolveCmd command =
+  case command of
+    CmdSourceSpan ann inner ->
+      R.CmdSourceSpan ann <$> withPushedSpan ann (resolveCmd inner)
+    -- The arrow of @-\<\<@ is a part of the input, thus it can use the
+    -- variables of the proc expression.
+    CmdArrApp arrow HsHigherOrderApp argument ->
+      (`R.CmdArrApp` HsHigherOrderApp) <$> resolveExpr arrow <*> resolveExpr argument
+    CmdArrApp arrow HsFirstOrderApp argument ->
+      (`R.CmdArrApp` HsFirstOrderApp) <$> withArrowTail (resolveExpr arrow) <*> resolveExpr argument
+    CmdInfix left operator right -> do
+      left' <- resolveCmd left
+      operator' <- withArrowTail (resolveTermUseAtName operator)
+      right' <- resolveCmd right
+      pure (R.CmdInfix left' operator' right')
+    CmdDo stmts ->
+      R.CmdDo <$> resolveCmdStmts stmts
+    CmdIf condition thenCommand elseCommand ->
+      R.CmdIf <$> resolveExpr condition <*> resolveCmd thenCommand <*> resolveCmd elseCommand
+    CmdCase scrutinee alts ->
+      R.CmdCase <$> resolveExpr scrutinee <*> mapM (resolveCaseAltWith resolveCmd) alts
+    CmdLet decls body -> do
+      (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
+      decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+      body' <- extendScope localScope (resolveCmd body)
+      pure (R.CmdLet decls' body')
+    CmdLam pats body -> do
+      (patScope, pats') <- bindPatterns pats
+      body' <- extendScope patScope (resolveCmd body)
+      pure (R.CmdLam pats' body')
+    CmdApp inner argument ->
+      R.CmdApp <$> resolveCmd inner <*> resolveExpr argument
+    CmdPar inner ->
+      R.CmdPar <$> resolveCmd inner
+
+-- | Resolve the statements of a command. The binders of a statement are in
+-- scope in the statements after it.
+resolveCmdStmts :: [DoStmt Cmd] -> ResolveM [R.DoStmt R.Cmd]
+resolveCmdStmts stmts =
+  case stmts of
+    [] -> pure []
+    stmt : rest -> do
+      (scope, stmt') <- resolveCmdStmt stmt
+      (stmt' :) <$> extendScope scope (resolveCmdStmts rest)
+
+-- | Resolve one statement of a command. The scope has the binders of the
+-- statement.
+resolveCmdStmt :: DoStmt Cmd -> ResolveM (Scope, R.DoStmt R.Cmd)
+resolveCmdStmt stmt =
+  case stmt of
+    DoSourceSpan ann inner -> do
+      (scope, inner') <- withPushedSpan ann (resolveCmdStmt inner)
+      pure (scope, R.DoSourceSpan ann inner')
+    DoExpr body -> do
+      body' <- resolveCmd body
+      pure (emptyScope, R.DoExpr Nothing body')
+    DoBind pat body -> do
+      body' <- resolveCmd body
+      (patScope, pat') <- bindPattern pat
+      pure (patScope, R.DoBind Nothing pat' body')
+    DoLetDecls decls -> do
+      (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
+      decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+      pure (localScope, R.DoLetDecls decls')
+    DoRecStmt recStmts -> do
+      (targets, recScope) <- allocateDoStmtBinders recStmts
+      recStmts' <- extendScope recScope (mapM (resolveCmdRecStmt targets) recStmts)
+      pure (recScope, R.DoRecStmt Nothing recStmts')
+
+-- | Resolve one statement of a recursive group of a command. The variables
+-- of the whole group are already in scope, and each binder takes its
+-- entity from the targets.
+resolveCmdRecStmt :: Map.Map Text Entity -> DoStmt Cmd -> ResolveM (R.DoStmt R.Cmd)
+resolveCmdRecStmt targets stmt =
+  case stmt of
+    DoSourceSpan ann inner ->
+      R.DoSourceSpan ann <$> withPushedSpan ann (resolveCmdRecStmt targets inner)
+    DoExpr body ->
+      R.DoExpr Nothing <$> resolveCmd body
+    DoBind pat body -> do
+      body' <- resolveCmd body
+      R.DoBind Nothing <$> resolvePatternDefinition definition pat <*> pure body'
+    DoLetDecls decls ->
+      R.DoLetDecls <$> resolveBoundDecls targets Map.empty decls
+    DoRecStmt recStmts ->
+      R.DoRecStmt Nothing <$> mapM (resolveCmdRecStmt targets) recStmts
+  where
+    definition name = Found <$> Map.lookup (unqualifiedNameOccurrence name) targets
+
+-- | The methods of the desugaring of a @proc@ expression. Each proc
+-- expression uses @arr@, @>>>@, and @first@. The other methods are only
+-- for the commands that use them, as in GHC. Thus, with RebindableSyntax,
+-- a module binds only the methods that its commands use.
+procMethods :: Cmd -> ResolveM R.ProcMethods
+procMethods command =
+  R.ProcMethods
+    <$> exprSyntaxTermName "arr"
+    <*> exprSyntaxTermName ">>>"
+    <*> exprSyntaxTermName "first"
+    <*> method usesApp "app"
+    <*> method usesChoice "|||"
+    <*> method usesLoop "loop"
+  where
+    commands = subCommands command
+    method uses name
+      | any uses commands = Just <$> exprSyntaxTermName name
+      | otherwise = pure Nothing
+    usesApp part =
+      case part of
+        CmdArrApp _ HsHigherOrderApp _ -> True
+        _ -> False
+    usesChoice part =
+      case part of
+        CmdIf {} -> True
+        CmdCase {} -> True
+        _ -> False
+    usesLoop part =
+      case part of
+        CmdDo stmts -> any (isRecStmt . peelDoStmtSourceSpan) stmts
+        _ -> False
+    isRecStmt stmt =
+      case stmt of
+        DoRecStmt {} -> True
+        _ -> False
+
+-- | A command and all the commands in it. A @proc@ expression in an
+-- expression of the command has its own methods, thus its command is not
+-- in the list.
+subCommands :: Cmd -> [Cmd]
+subCommands command =
+  command : case command of
+    CmdSourceSpan _ inner -> subCommands inner
+    CmdArrApp {} -> []
+    CmdInfix left _ right -> subCommands left <> subCommands right
+    CmdDo stmts -> concatMap stmtCommands stmts
+    CmdIf _ thenCommand elseCommand -> subCommands thenCommand <> subCommands elseCommand
+    CmdCase _ alts -> concatMap (rhsCommands . caseAltRhs) alts
+    CmdLet _ body -> subCommands body
+    CmdLam _ body -> subCommands body
+    CmdApp inner _ -> subCommands inner
+    CmdPar inner -> subCommands inner
+  where
+    stmtCommands stmt =
+      case stmt of
+        DoSourceSpan _ inner -> stmtCommands inner
+        DoBind _ body -> subCommands body
+        DoExpr body -> subCommands body
+        DoLetDecls _ -> []
+        DoRecStmt stmts -> concatMap stmtCommands stmts
+    rhsCommands rhs =
+      case rhs of
+        UnguardedRhs _ body _ -> subCommands body
+        GuardedRhss _ guardedRhss _ -> concatMap (subCommands . guardedRhsBody) guardedRhss
+
 -- | The methods of the desugaring of a @rec@ statement: @mfix@ ties the
 -- knot, @return@ gives the tuple of the group variables, and @>>=@ binds
 -- that tuple for the statements that follow.
@@ -2445,7 +2623,7 @@ doRecMethods =
     <*> exprSyntaxTermName ">>="
 
 -- | Give one entity to each variable that the statements bind.
-allocateDoStmtBinders :: [DoStmt Expr] -> ResolveM (Map.Map Text Entity, Scope)
+allocateDoStmtBinders :: [DoStmt body] -> ResolveM (Map.Map Text Entity, Scope)
 allocateDoStmtBinders stmts = do
   fieldScope <- currentScope
   foldM addBinder (Map.empty, emptyScope) (concatMap (doStmtBinderKeys fieldScope) stmts)
@@ -2458,7 +2636,7 @@ allocateDoStmtBinders stmts = do
 
 -- | The names of the variables that a statement binds, in source order.
 -- The record fields give the variables of a record wildcard pattern.
-doStmtBinderKeys :: Scope -> DoStmt Expr -> [Text]
+doStmtBinderKeys :: Scope -> DoStmt body -> [Text]
 doStmtBinderKeys fieldScope stmt =
   case stmt of
     DoSourceSpan _ inner -> doStmtBinderKeys fieldScope inner
@@ -3343,16 +3521,21 @@ resolveTermUse name = do
   resolveNameTo sp ResolutionNamespaceTerm resolved name
 
 -- | Refuse a use of a local binder from outside the operand of the
--- innermost @static@ form.
+-- innermost @static@ form. Also refuse a use, in the arrow of a command,
+-- of a local binder of the @proc@ expression.
 closedTermUse :: Name -> Resolution -> ResolveM Resolution
 closedTermUse name resolved =
   case resolved of
     Found (EntityLocal localId) -> do
       outside <- isStaticOuterLocal localId
+      commandLocal <- isCommandLocal (nameOccurrence name) localId
       pure $
         if outside
           then NotFound ("the operand of a static form must be closed, but it uses the local variable " <> T.unpack (nameOccurrence name))
-          else resolved
+          else
+            if commandLocal
+              then NotFound ("the arrow of a command cannot use the variable " <> T.unpack (nameOccurrence name) <> ", because the proc expression binds it")
+              else resolved
     _ -> pure resolved
 
 -- | The resolution of a term occurrence: the term of its 'ExactTerm' mark,

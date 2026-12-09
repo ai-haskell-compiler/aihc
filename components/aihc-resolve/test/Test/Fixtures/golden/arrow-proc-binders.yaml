@@ -1,0 +1,72 @@
+extensions:
+- Arrows
+modules:
+- |
+  module Control.Arrow (arr, (>>>), first, app, (|||), loop) where
+  arr f = f
+  f >>> g = g
+  first f = f
+  app = app
+  f ||| g = f
+  loop f = f
+- |
+  {-# LANGUAGE Arrows #-}
+  module Main where
+  f g = proc (x, y) -> do
+    z <- g -< x
+    let w = z
+    if y then g -< w else \v -> g -<< v
+annotated:
+- |-
+  module Control.Arrow (arr, (>>>), first, app, (|||), loop) where
+  arr f = f
+  │   │   └─ v 0
+  │   └─ v 0
+  └─ v Control.Arrow
+  f >>> g = g
+  │ │   │   └─ v 2
+  │ │   └─ v 2
+  │ └─ v Control.Arrow
+  └─ v 1
+  first f = f
+  │     │   └─ v 3
+  │     └─ v 3
+  └─ v Control.Arrow
+  app = app
+  │     └─ v Control.Arrow
+  └─ v Control.Arrow
+  f ||| g = f
+  │ │   │   └─ v 4
+  │ │   └─ v 5
+  │ └─ v Control.Arrow
+  └─ v 4
+  loop f = f
+  │    │   └─ v 6
+  │    └─ v 6
+  └─ v Control.Arrow
+- |-
+  {-# LANGUAGE Arrows #-}
+  module Main where
+  f g = proc (x, y) -> do
+  │ │   │││││     │  └─ v 9
+  │ │   │││││     └─ v 8
+  │ │   └─ v Control.Arrow
+  │ │   └─ v Control.Arrow
+  │ │   └─ v Control.Arrow
+  │ │   └─ v Control.Arrow
+  │ │   └─ v Control.Arrow
+  │ └─ v 7
+  └─ v Main
+    z <- g -< x
+    │    │    └─ v 8
+    │    └─ v 7
+    └─ v 10
+    let w = z
+        │   └─ v 10
+        └─ v 11
+    if y then g -< w else \v -> g -<< v
+       └─ v 9 │    └─ v 11 │    │     └─ v 12
+              └─ v 7       │    └─ v 7
+                           └─ v 12
+status: pass
+reason: A proc expression binds its pattern and each statement of its command binds for the subsequent statements. The methods come from Control.Arrow, and the app and choice methods are there because the command uses them
