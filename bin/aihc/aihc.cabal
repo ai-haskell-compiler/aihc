@@ -85,6 +85,7 @@ extra-source-files:
   test/Test/Fixtures/build/test-suites/checks/test/Pass.hs
   test/Test/Fixtures/build/test-suites/checks/test/Skipped.hs
   test/Test/Fixtures/build/test-suites/plain/plain.cabal
+  test/Test/Fixtures/build/test-suites/plain/share/note.txt
   test/Test/Fixtures/build/test-suites/plain/src/Plain.hs
   test/Test/Fixtures/build/transitive-module-name/app/Main.hs
   test/Test/Fixtures/build/transitive-module-name/transitive-module-name.cabal

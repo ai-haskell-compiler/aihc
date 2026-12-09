@@ -1651,6 +1651,7 @@ test_testSuites getStore =
       "output"
       [ "Test suite pass: RUNNING...",
         "count 3 expected ok",
+        "plain data",
         "--flag",
         "two",
         "Test suite pass: PASS",

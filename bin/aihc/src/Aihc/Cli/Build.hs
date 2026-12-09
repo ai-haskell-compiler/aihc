@@ -78,7 +78,7 @@ import Aihc.Resolve (Package (..), PackageId (..))
 import Control.Monad (forM, forM_, unless, when)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import System.Directory (canonicalizePath, doesFileExist, getCurrentDirectory, makeAbsolute)
@@ -134,10 +134,9 @@ data BuiltProgram = BuiltProgram
     -- it, and the local packages of its build tools. See
     -- 'componentLocalRoots'.
     builtLocalRoots :: ![FilePath],
-    -- | The environment variables that a run of the program adds. A
-    -- program of a package gets @<name>_datadir@, as @cabal test@ gives
-    -- it: the @data-dir@ of the package in its source directory. Thus the
-    -- @Paths_@ module of the package finds the data files of the package.
+    -- | The environment variables that a run of the program adds: the
+    -- @<name>_datadir@ variables of 'dataDirectoryVariables'. Thus the
+    -- @Paths_@ module of each package finds the data files of the package.
     builtEnvironment :: ![(String, String)]
   }
   deriving (Eq, Show)
@@ -401,11 +400,6 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
             ("The package " <> unPackageName (planName rootPlan) <> " has no buildable " <> noun <> " " <> name <> "; its buildable " <> noun <> "s are " <> unwords buildableNames)
         )
   canonicalRoot <- canonicalizePath root
-  let -- Cabal gives the data directory of the package to the program
-      -- in this variable. The @Paths_@ module reads it.
-      dataDirectory = maybe "" (T.unpack . T.strip) (Cabal.packageFieldText gpd "data-dir")
-      environment = [(map underscore (unPackageName (planName rootPlan)) <> "_datadir", canonicalRoot </> dataDirectory)]
-      underscore character = if character == '-' then '_' else character
   forM executables $ \executable -> do
     let name = executableInfoName executable
         outputRoot = buildRoot </> artifactDirectory </> packageDirectory </> name
@@ -414,6 +408,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
     -- it local. What the user asked for decides instead: a directory is
     -- local, a Hackage release is not.
     rootedPlans <- mapM (markRootPlan canonicalRoot origin) plans
+    environment <- dataDirectoryVariables rootPlan {planSourcePath = canonicalRoot} rootedPlans
     let component =
           ExecutableComponent
             { -- The entry archive of the target refers to the entry of the
@@ -435,6 +430,30 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
                 pure (executableInfoFiles executable <> [entry], executableInfoCCompileInfo executable)
             }
     pure (ExecutableTarget name component (outputDirectory </> executableFileName target name) environment)
+
+-- | The @<name>_datadir@ variable of the package of a program and of each
+-- package below the program that has data files. Cabal gives the variable
+-- of the package to a test suite, and the other packages find their data
+-- files in their installation. The @Paths_@ module of a package of aihc
+-- names a directory under @/usr/local@, so the variable gives the
+-- @data-dir@ of each package in its source directory. The variable of the
+-- package of the program is first.
+dataDirectoryVariables :: PackagePlan -> [PackagePlan] -> IO [(String, String)]
+dataDirectoryVariables rootPlan plans = do
+  let below = Map.elems (go Map.empty plans)
+      go found pending =
+        case pending of
+          [] -> found
+          plan : rest
+            | Map.member (planName plan) found -> go found rest
+            | otherwise -> go (Map.insert (planName plan) plan found) (planDependencyPlans plan <> rest)
+      hasDataFiles plan = isJust (Cabal.packageFieldText (planDescription plan) "data-files")
+  forM (rootPlan : [plan | plan <- below, planName plan /= planName rootPlan, hasDataFiles plan]) $ \plan -> do
+    root <- makeAbsolute (planSourcePath plan)
+    let dataDirectory = maybe "" (T.unpack . T.strip) (Cabal.packageFieldText (planDescription plan) "data-dir")
+    pure (map underscore (unPackageName (planName plan)) <> "_datadir", root </> dataDirectory)
+  where
+    underscore character = if character == '-' then '_' else character
 
 -- | Build and link one executable of a package whose plan is already
 -- solved, and give the absolute path of the executable. The lookup gives

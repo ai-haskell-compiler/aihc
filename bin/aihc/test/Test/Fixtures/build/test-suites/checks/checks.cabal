@@ -23,6 +23,7 @@ test-suite pass
   build-depends:
     base,
     checks,
+    plain,
 
   default-language: Haskell2010
 
