@@ -5927,14 +5927,17 @@ void hs_free_stable_ptr(void *stable_ptr) {
   aihc_freed_stable_ptr_release();
 }
 
-uintptr_t aihc_take_freed_stable_ptr(void) {
+/* GHC.Stable imports this function with the result type Int. Int has 64
+   bits on each target, but uintptr_t has 32 bits on wasm32. Thus the result
+   type is int64_t, so that the two declarations have the same signature. */
+int64_t aihc_take_freed_stable_ptr(void) {
   uintptr_t stable_ptr = 0;
   aihc_freed_stable_ptr_acquire();
   if (aihc_freed_stable_ptr_count > 0) {
     stable_ptr = aihc_freed_stable_ptrs[--aihc_freed_stable_ptr_count];
   }
   aihc_freed_stable_ptr_release();
-  return stable_ptr;
+  return (int64_t)stable_ptr;
 }
 
 int64_t aihc_capability_count(void) {
