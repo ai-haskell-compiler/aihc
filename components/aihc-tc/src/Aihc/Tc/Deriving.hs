@@ -200,7 +200,8 @@ familyInstanceDataType info = do
             dtiFlavor = if dfiiIsNewtype info then NewtypeTyCon else DataTyCon,
             dtiConstructors = [constructor {dciResTy = resultType} | constructor <- dfiiConstructors info],
             dtiNominalRoles = [],
-            dtiCType = Nothing
+            dtiCType = Nothing,
+            dtiTypeData = False
           }
     _ -> missingTypeInfo ("data family instance head of " <> T.unpack (dfiiFamilyName info))
   where

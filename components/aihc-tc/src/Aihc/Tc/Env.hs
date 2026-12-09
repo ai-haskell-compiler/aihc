@@ -138,7 +138,10 @@ data DataTypeInfo = DataTypeInfo
     -- | Parameters with an explicit nominal role.
     dtiNominalRoles :: ![Bool],
     -- | The C type the declaration's @CTYPE@ pragma names, if it has one.
-    dtiCType :: !(Maybe CType)
+    dtiCType :: !(Maybe CType),
+    -- | Whether a @type data@ declaration declares the type. Its
+    -- constructors are then only for types.
+    dtiTypeData :: !Bool
   }
   deriving (Eq, Show, Read, Generic)
 

@@ -14,7 +14,8 @@
 --
 -- This module gives the facts of these names:
 --
--- * A data type or a newtype: @TyConI@ with @DataD@ or @NewtypeD@.
+-- * A data type or a newtype: @TyConI@ with @DataD@, @NewtypeD@, or
+--   @TypeDataD@.
 -- * A type synonym: @TyConI@ with @TySynD@.
 -- * A class: @ClassI@ with @ClassD@, its method signatures, and the
 --   instances of the class in the type facts that the compiler gives.
@@ -92,9 +93,17 @@ import Data.Text qualified as T
 reifyInfo :: TcInterface -> GlobalName -> Either Text Tree
 reifyInfo interface global =
   case globalNameNamespace global of
-    ResolutionNamespaceType -> typeInfo interface global
+    ResolutionNamespaceType
+      -- A constructor of a @type data@ declaration is a type. GHC gives
+      -- its facts as for a data constructor.
+      | Just (dataType, _) <- dataConstructorWithType interface termGlobal,
+        dtiTypeData dataType ->
+          termInfo interface termGlobal
+      | otherwise -> typeInfo interface global
     ResolutionNamespaceTerm -> termInfo interface global
     ResolutionNamespaceModule -> Left ("The compiler cannot give the facts of the module " <> globalNameText global <> ".")
+  where
+    termGlobal = global {globalNameNamespace = ResolutionNamespaceTerm}
 
 -- | The type of a value or the kind of a type constructor, as a @Type@
 -- tree. The kind has the quantified kind variables of the type
@@ -250,7 +259,7 @@ notDeclared :: GlobalName -> Text
 notDeclared global =
   "The module " <> globalNameModule global <> " of the package " <> packageIdText (globalNamePackage global) <> " does not declare " <> globalNameText global <> "."
 
--- | @DataD@ or @NewtypeD@ of a data type. A constructor whose result type
+-- | @DataD@, @NewtypeD@, or @TypeDataD@ of a data type. A constructor whose result type
 -- is the data type applied to different type variables gets the form of a
 -- Haskell 98 constructor. Its variables become the variables of the
 -- declaration. A different constructor gets the form of a GADT
@@ -261,6 +270,7 @@ dataDeclaration kinds dataType = do
   binders <- mapM (binderTree kinds "BndrReq") parameters
   let common = [list [], tyConNameTree (dtiTyCon dataType), list binders, node "Nothing" []]
   case (dtiFlavor dataType, constructors) of
+    _ | dtiTypeData dataType -> Right (node "TypeDataD" [tyConNameTree (dtiTyCon dataType), list binders, node "Nothing" [], list constructors])
     (NewtypeTyCon, [constructor]) -> Right (node "NewtypeD" (common <> [constructor, list []]))
     (NewtypeTyCon, _) -> Left "A newtype does not have one constructor."
     _ -> Right (node "DataD" (common <> [list constructors, list []]))
