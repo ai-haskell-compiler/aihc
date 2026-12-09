@@ -488,8 +488,12 @@ data Kind = KNode | KClosure | KThunk | KPartial
 -- runtime. A tagged value is a heap or a static reference with a pointer
 -- tag of one to seven in its low three bits. The collector must keep the
 -- tag and the referent, and a reference through an indirection takes the
--- tag of the target field.
-data Value = VNull | VHeap Id | VStatic Int | VWord Word64 | VDecoy Id | VFrame Fid | VTagged Int Value
+-- tag of the target field. A raise value is the closure that the runtime
+-- makes when an exception unwinds the update frame of a claimed thunk. The
+-- thunk becomes an indirection to it, and it keeps the exception alive. It
+-- has no identity, so the driver reports it as the object of identity zero,
+-- and no script names it.
+data Value = VNull | VHeap Id | VStatic Int | VWord Word64 | VDecoy Id | VFrame Fid | VTagged Int Value | VRaise Value
   deriving (Eq, Show)
 
 -- | The reference of a value without its pointer tag.
@@ -853,6 +857,7 @@ renderValue (VHeap identity) = 'h' : show identity
 renderValue (VStatic slot) = 's' : show slot
 renderValue (VWord word) = 'w' : showHex word ""
 renderValue (VDecoy identity) = 'a' : show identity
+renderValue (VRaise _) = error "a script cannot name a raise value"
 renderValue (VFrame fid) = 'f' : show fid
 renderValue (VTagged tag inner) = renderValue inner <> "+" <> show tag
 
@@ -1172,23 +1177,26 @@ continueInto thread fid value model = case enteredFrame fid model of
     chain Nothing = []
     chain (Just frame) = frame : chain (fParent =<< Map.lookup frame (mFrames model))
     passesUpdate frame = (fKind <$> Map.lookup frame (mFrames model)) == Just FUpdate
-    -- Whether a copy of the value reaches an unclaimed thunk that a live
-    -- update frame names.
-    reachesEvaluation current result = case untagValue result of
-      VHeap identity
-        | mCapabilities current > 1,
-          Just (reached, _, _) <- promotionWith True current identity ->
-            any (`Set.member` reached) (evaluated current)
-      _ -> False
-    evaluated current =
-      [ thunk
-      | Frame {fKind = FUpdate, fFields = [VHeap thunk]} <- Map.elems (mFrames current),
-        Just (Object KThunk _ _ _ Nothing) <- [Map.lookup thunk (mHeap current)]
-      ]
     update thunk result after =
       let waiters = Map.findWithDefault [] thunk (mBlackholes after)
           updated = after {mHeap = Map.insert thunk (Ind result) (mHeap after), mBlackholes = Map.delete thunk (mBlackholes after)}
        in foldl' (\m waiter -> wake waiter (Just result) m) updated waiters
+
+-- | Whether a copy of the value reaches an unclaimed thunk that a live
+-- update frame names.
+reachesEvaluation :: Model -> Value -> Bool
+reachesEvaluation current result = case untagValue result of
+  VHeap identity
+    | mCapabilities current > 1,
+      Just (reached, _, _) <- promotionWith True current identity ->
+        any (`Set.member` reached) evaluated
+  _ -> False
+  where
+    evaluated =
+      [ thunk
+      | Frame {fKind = FUpdate, fFields = [VHeap thunk]} <- Map.elems (mFrames current),
+        Just (Object KThunk _ _ _ Nothing) <- [Map.lookup thunk (mHeap current)]
+      ]
 
 -- | Give a woken waiter its continuation and put its thread on the run
 -- queue.
@@ -1231,15 +1239,21 @@ raise thread exception = go
           _ -> model {mFailed = True}
         FStop -> model {mFailed = True}
         _ -> maybe model {mFailed = True} (`go` model) (fParent frame)
-    -- A thunk that this thread claimed goes back to the state Thunk, and
-    -- its waiters get the exception. A thunk that no pause claimed needs
-    -- nothing.
+    -- A thunk that this thread claimed cannot go back to the state Thunk,
+    -- because the collector can delete its free variables. The runtime
+    -- updates it with a closure that raises the exception again, and its
+    -- waiters get the exception. The update stores the closure as a thunk
+    -- update stores a value, so the escape rules of an update apply to the
+    -- exception. A thunk that no pause claimed needs nothing.
     abandon thunk model = case Map.lookup thunk (mHeap model) of
-      Just (Object kind pointers fields srt (Just owner))
-        | owner == thread ->
-            let waiters = Map.findWithDefault [] thunk (mBlackholes model)
-                cleared = model {mHeap = Map.insert thunk (Object kind pointers fields srt Nothing) (mHeap model), mBlackholes = Map.delete thunk (mBlackholes model)}
-             in foldl' (\m waiter -> enqueue (wThread waiter) (suspend (wThread waiter) (RRaise exception (wFrame waiter)) m)) cleared waiters
+      Just (Object _ _ _ _ (Just owner))
+        | owner == thread,
+          not (reachesEvaluation model exception),
+          Just escaped <- escapeStoreWith True (isGlobal model thunk) exception model ->
+            let waiters = Map.findWithDefault [] thunk (mBlackholes escaped)
+                updated = escaped {mHeap = Map.insert thunk (Ind (VRaise exception)) (mHeap escaped), mBlackholes = Map.delete thunk (mBlackholes escaped)}
+             in foldl' (\m waiter -> enqueue (wThread waiter) (suspend (wThread waiter) (RRaise exception (wFrame waiter)) m)) updated waiters
+        | owner == thread -> model {mFailed = True}
       Just Object {} -> model
       other -> error ("abandoned thunk is " <> show other)
 
@@ -1278,18 +1292,27 @@ data Item = IHeap Id | IFrame Fid | IStatic Int | ISrt Int
 -- trace the static objects, but it scans every updated static thunk from
 -- the remembered set, so what the model reaches through a static object
 -- survives a minor collection as well.
+--
+-- The collector can delete the free variables of a claimed thunk, so what
+-- only they reach is not certainly live. This liveness leaves them out.
+-- 'possibleLiveness' keeps them, for the objects that can survive.
 liveness :: Model -> Live
-liveness = livenessFrom False
+liveness = livenessFrom False False
+
+-- | The objects that can survive: the free variables of a claimed thunk
+-- are roots too.
+possibleLiveness :: Model -> Live
+possibleLiveness = livenessFrom False True
 
 -- | The objects the snapshot of a gen2 cycle reaches. The snapshot scans
 -- the top chunk of every stack, so the frames of a thread that nothing
 -- reaches are roots of the snapshot as well, and what they name survives
--- the cycle.
+-- the cycle. The marker traces the free variables of a claimed thunk.
 snapshotLiveness :: Model -> Live
-snapshotLiveness = livenessFrom True
+snapshotLiveness = livenessFrom True True
 
-livenessFrom :: Bool -> Model -> Live
-livenessFrom stacksAreRoots model = go initial (Live Set.empty Set.empty Set.empty Set.empty) Set.empty
+livenessFrom :: Bool -> Bool -> Model -> Live
+livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set.empty Set.empty Set.empty) Set.empty
   where
     rootValues =
       mGlobals model
@@ -1305,15 +1328,19 @@ livenessFrom stacksAreRoots model = go initial (Live Set.empty Set.empty Set.emp
       VFrame fid -> [IFrame fid]
       VStatic slot -> [IStatic slot]
       VTagged _ inner -> fromValue inner
+      VRaise inner -> fromValue inner
       _ -> []
     fromSrt = maybe [] (pure . ISrt)
+    children object = case object of
+      Object _ _ _ _ (Just owner) | not claimedFields -> [VHeap owner]
+      _ -> objectChildren object
     go [] live _ = live
     go (item : rest) live seenSrts = case item of
       IHeap identity
         | Set.member identity (liveHeap live) || Set.member identity (liveInds live) -> go rest live seenSrts
         | otherwise -> case Map.lookup identity (mHeap model) of
             Just (Ind target) -> go (fromValue target <> rest) live {liveInds = Set.insert identity (liveInds live)} seenSrts
-            Just object -> go (concatMap fromValue (objectChildren object) <> fromSrt (objectSrt object) <> rest) live {liveHeap = Set.insert identity (liveHeap live)} seenSrts
+            Just object -> go (concatMap fromValue (children object) <> fromSrt (objectSrt object) <> rest) live {liveHeap = Set.insert identity (liveHeap live)} seenSrts
             Nothing -> error ("live object " <> show identity <> " is not in the model")
       IFrame fid
         | Set.member fid (liveFrames live) -> go rest live seenSrts
@@ -1610,7 +1637,13 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
           let after = applyCommand command before
            in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after
     collects _ (CReserve _) = True
-    collects model command = mustCollect model command
+    collects model command = mustCollect model command || freezesRaise model command
+    -- A raise that updates a claimed thunk allocates the raise closure. A
+    -- frame push charges a new stack chunk to the nursery, so the
+    -- reservation can be gone, and the allocation then collects, as a
+    -- reservation does.
+    freezesRaise model command = raiseValues (applyCommand command model) > raiseValues model
+    raiseValues model = length [() | Ind (VRaise _) <- Map.elems (mHeap model)]
     mustCollect _ CCollect = True
     mustCollect _ (CCollectGeneration _) = True
     mustCollect _ CCycle = True
@@ -1664,6 +1697,7 @@ matchesValue (VFrame expected) (RFrame actual) = expected == actual
 matchesValue (VStatic expected) (RStatic actual) = expected == actual
 matchesValue (VWord expected) (RWord actual) = expected == actual
 matchesValue (VDecoy _) (RWord _) = True
+matchesValue (VRaise _) (RHeap 0) = True
 matchesValue (VTagged tag expected) (RTagged tag' actual) = tag == tag' && matchesValue expected actual
 matchesValue _ _ = False
 
@@ -1689,6 +1723,7 @@ checkReport scope model report =
     <> snapshotProblems
   where
     live = liveness model
+    possible = possibleLiveness model
     collected = rCollected report
     full = collected == 2
     -- The driver follows every indirection when it reports a value.
@@ -1734,24 +1769,35 @@ checkReport scope model report =
       VWord word -> RWord word
       VDecoy _ -> ROld
       VTagged tag inner -> RTagged tag (rvalue inner)
+      VRaise _ -> RHeap 0
     -- A decoy word may hold any value, so the comparison is by position.
-    sameObject expected actual = case (expected, actual) of
-      (RPlain kind values, RPlain kind' values') -> kind == kind' && length values == length values' && and (zipWith sameValue values values')
+    sameObject dropped expected actual = case (expected, actual) of
+      (RPlain kind values, RPlain kind' values') -> kind == kind' && length values == length values' && and (zipWith3 sameField (dropped <> repeat False) values values')
       _ -> expected == actual
+    sameField dropped expected actual = sameValue expected actual || (dropped && actual == RNull)
     sameValue ROld (RWord _) = True
     sameValue expected actual = expected == actual
+    -- A claimed thunk can report null for each pointer field, because the
+    -- collector can delete its free variables. Thus an object that only
+    -- such a field reaches can survive or not.
     objectProblems =
-      ["object " <> show identity <> " survived a full collection but is not live in the model" | full, identity <- Map.keys (rObjects report), not (Set.member identity (liveHeap live))]
-        <> ["object " <> show identity <> " survived a full collection but is an indirection the collection follows" | full, identity <- Map.keys (rAges report), Set.member identity (liveInds live)]
+      ["object " <> show identity <> " survived a full collection but is not live in the model" | full, identity <- Map.keys (rObjects report), not (Set.member identity (liveHeap possible))]
+        <> ["object " <> show identity <> " survived a full collection but is an indirection the collection follows" | full, identity <- Map.keys (rAges report), Set.member identity (liveInds possible)]
         <> concat
           [ case Map.lookup identity (rObjects report) of
-              Nothing -> ["object " <> show identity <> " is live in the model but did not survive"]
+              Nothing
+                | Set.member identity (liveHeap live) -> ["object " <> show identity <> " is live in the model but did not survive"]
+                | otherwise -> []
               Just actual
-                | sameObject expected actual -> []
+                | sameObject (droppable object) expected actual -> []
                 | otherwise -> ["object " <> show identity <> ": expected " <> show expected <> " but the driver reported " <> show actual]
-          | identity <- Set.toList (liveHeap live),
-            let expected = expectedObject (mHeap model Map.! identity)
+          | identity <- Set.toList (liveHeap possible),
+            let object = mHeap model Map.! identity
+                expected = expectedObject object
           ]
+    droppable object = case object of
+      Object _ pointers _ _ (Just _) -> pointers
+      _ -> []
     -- Every live thread with a frame has a stack in the report, and the
     -- frames of the stack are the frames of the model from the top down. A
     -- thread that ended has no stack, and a claim can keep its record.
@@ -1764,7 +1810,7 @@ checkReport scope model report =
             _ -> ["thread " <> show identity <> " has several stacks in the report"]
         | (identity, thread) <- liveThreads
         ]
-        <> ["stack of thread " <> show thread <> " survived a full collection but the thread is not live" | full, (RHeap thread, _, _) <- rStacks report, not (Set.member thread (liveHeap live))]
+        <> ["stack of thread " <> show thread <> " survived a full collection but the thread is not live" | full, (RHeap thread, _, _) <- rStacks report, not (Set.member thread (liveHeap possible))]
     checkStack identity top actualTop frames =
       let chain Nothing = []
           chain (Just fid) = fid : chain (fParent =<< Map.lookup fid (mFrames model))
@@ -1792,6 +1838,7 @@ checkReport scope model report =
     -- end of a cycle when no code reached the object.
     stableMatches value actual = case deep value of
       VHeap identity | Set.member identity (liveHeap live) -> actual == RHeap identity
+      VHeap identity | Set.member identity (liveHeap possible) -> actual == RNull || actual == RHeap identity
       VHeap _ | full -> actual == RNull
       VHeap identity -> actual == RNull || actual == RHeap identity
       VStatic slot | full || rFinish report -> actual == RNull || actual == RStatic slot
@@ -2083,7 +2130,7 @@ genEpoch profile start = do
   -- cycle after a gen1 collection.
   collectCommand <- Gen.frequency [(1, pure CCollect), (3, CCollectGeneration <$> Gen.int (Range.constant 0 2)), (2, pure CCycle)]
   let final = if collect then applyCommand collectCommand afterOps else afterOps
-      opWords = sum (map commandWords ops)
+      opWords = sum (zipWith commandWordsAt (scanl (flip applyCommand) afterInitial ops) ops)
   -- The operations reserve their words in the first nursery.
   let allocation
         | heap == 0 = fill <> [CReserve (blockWords + opWords)] <> newCommands
@@ -2105,6 +2152,29 @@ commandValues command = case command of
   CPush _ (FSNormal _ _ values) -> values
   CPush _ (FSForward _ _ values) -> values
   _ -> []
+
+-- | The words an operation can take from the reservation of its epoch, in
+-- the model before the operation. A raise updates each claimed thunk that
+-- it unwinds with an AP_STACK thunk. An operation that schedules can raise
+-- in the thread it selects. Each update frame is unwound once, so the
+-- update frames of the model bound these updates.
+commandWordsAt :: Model -> Command -> Int
+commandWordsAt model command = commandWords command + if raises then apStackWords * updateFrames else 0
+  where
+    raises = case command of
+      CRaise _ -> True
+      CYield -> True
+      CEnter {} -> True
+      CBlock _ -> True
+      CTake _ -> True
+      CRead _ -> True
+      CPut {} -> True
+      _ -> False
+    updateFrames = length [() | Frame {fKind = FUpdate} <- Map.elems (mFrames model)]
+
+-- | The words of an AP_STACK thunk with no frames.
+apStackWords :: Int
+apStackWords = 6
 
 -- | The words an operation can take from the reservation of its epoch.
 commandWords :: Command -> Int

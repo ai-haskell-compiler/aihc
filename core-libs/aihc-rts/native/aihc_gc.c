@@ -228,6 +228,7 @@ static AihcValue *aihc_compact_owner(const AihcValue *value) {
 }
 
 static void aihc_mark_old(AihcCapability *capability, AihcValue *value);
+static int aihc_marks_object(const AihcValue *object);
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
                                 uint64_t first, uint64_t end);
@@ -2220,6 +2221,28 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
   return aihc_value_info_table(value)->object_kind == AIHC_OBJECT_INDIRECTION;
 }
 
+/* Delete the free variables of a claimed thunk. The entry of the thunk
+   loaded them before any pause could claim it, and the evaluation keeps
+   what it still needs. An exception that interrupts the evaluation does not
+   put the thunk back to its code: see aihc_raise and aihc_raise_async. Thus
+   the free variables are dead, as GHC makes them dead when it blackholes a
+   thunk. If the collector traced them, a thunk under evaluation kept alive
+   all of its input, such as the head of a long lazy list that the
+   evaluation consumes. Field zero is the owner word, which the pointer map
+   of a thunk does not mark. The caller holds the heap with no mutator. */
+static void aihc_drop_free_variables(AihcValue *object) {
+  const AihcInfo *info = aihc_value_info_table(object);
+  const uint8_t *pointers = info->field_is_pointer;
+  if (pointers == NULL) {
+    return;
+  }
+  for (uint64_t index = 0; index < info->field_count; ++index) {
+    if (pointers[index]) {
+      object->fields[index] = 0;
+    }
+  }
+}
+
 /* The words of an object. The kinds that compiled code allocates are read
    from the info table here, and the runtime records go to
    aihc_value_words. The collector asks once for each copy and once for
@@ -2875,6 +2898,22 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
   }
   if (evaluated) {
     /* Nothing else to scan. */
+  } else if (kind == AIHC_OBJECT_BLACKHOLE &&
+             !(aihc_marks_object(object) &&
+               (context->capability->machine->gen2_cycle_active ||
+                context->concurrent))) {
+    /* A claimed thunk. Its code runs until the update, which deletes the
+       code, so the static objects of the code stay. A thunk of gen2 keeps
+       its free variables in two cases. The marker of a gen2 cycle traces
+       them: its snapshot can be older than the claim, and the entry of the
+       thunk can have loaded a free variable after the snapshot. And a
+       collection without a stop runs beside the other capabilities: one
+       of them can have entered the global thunk before the claim, and not
+       yet loaded its free variables. */
+    if (context->collected == 2) {
+      aihc_walk_srt(aihc_object_srt(info, object));
+    }
+    aihc_drop_free_variables(object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (context->collected == 2) {

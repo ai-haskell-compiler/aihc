@@ -286,7 +286,8 @@ runPackage config jobs headerDirectory dependencies root = do
             planFlags = mkFlagAssignment [],
             planSubLibraries = Set.empty,
             planDependencyPlans = [],
-            planBuildTools = []
+            planBuildTools = [],
+            planComponentBuildTools = []
           }
   inputs <- readPackageInputs config plan
   let (name, version) = packageNameAndVersion gpd

@@ -1,0 +1,36 @@
+entry: $entry
+gc-stress: true
+source: |
+  module Test where
+  import GHC.Prim
+  data Int = I# Int#
+  data Box = Box Int#
+  data Killed = Killed
+  data Result = Result Int# Int#
+  bump :: MutVar# RealWorld Int -> Int#
+  bump counter = case runRW# (\s -> case readMutVar# counter s of
+      (# s1, I# n #) -> case writeMutVar# counter (I# (n +# 1#)) s1 of
+        s2 -> (# s2, n #)) of
+    (# _, n #) -> n
+  work :: MutVar# RealWorld Int -> MVar# RealWorld Box -> Box
+  work counter cell = case bump counter of
+    _ -> case runRW# (\s -> takeMVar# cell s) of
+      (# _, box #) -> box
+  child :: Box -> State# RealWorld -> (# State# RealWorld, Box #)
+  child t s = catch# (\s1 -> case t of
+      Box n -> (# s1, Box n #)) (\_ s1 -> (# s1, Box 0# #)) s
+  value = runRW# (\s0 -> case newMutVar# (I# 0#) s0 of
+    (# s1, counter #) -> case newMVar# s1 of
+      (# s2, cell #) -> let t = work counter cell
+        in case fork# (child t) s2 of
+          (# s3, thread #) -> case yield# s3 of
+            s4 -> case killThread# thread Killed s4 of
+              s5 -> case putMVar# cell (Box 7#) s5 of
+                s6 -> case t of
+                  Box n -> case readMutVar# counter s6 of
+                    (# _, I# c #) -> Result c n)
+return: "@0"
+heap: |
+  @0 = CResult 1 7
+status: pass
+reason: A thread claims the thunk t and waits on an empty MVar. Another thread kills it. As in GHC, the runtime freezes the work of t, and the wait occurs again when t resumes. If the runtime put t back to its code, the second evaluation ran the work again, and the counter became 2.

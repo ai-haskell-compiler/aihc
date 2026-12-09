@@ -274,7 +274,7 @@ linkPrograms reporter options adjust targetsOf = do
 -- executable.
 componentLocalRoots :: ExecutableComponent -> [FilePath]
 componentLocalRoots component =
-  componentSourceRoot component : Set.toAscList (go Set.empty Set.empty (componentDependencies component))
+  componentSourceRoot component : Set.toAscList (go Set.empty Set.empty (componentDependencies component <> concatMap toolPlans (componentBuildTools component)))
   where
     -- The plans share their dependencies, so each plan is visited once.
     go _ roots [] = roots
@@ -422,6 +422,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
               componentWarnings = origin == PlanLocal,
               componentItem = item (T.pack name),
               componentRuntimeOptions = map T.pack (executableInfoRuntimeOptions executable),
+              componentBuildTools = planComponentBuildTools rootPlan,
               componentInputs = \packages -> do
                 -- The main module is the module that the @main-is@ file
                 -- declares, as MicroHs builds it. GHC instead needs

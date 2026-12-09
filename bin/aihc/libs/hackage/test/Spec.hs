@@ -7,6 +7,7 @@ import Aihc.Hackage.Cpp (builtinCppMacros, cabalMacrosHeader, cppMacrosFromOptio
 import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts)
 import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, mkFlagName, mkPackageName, osName, parsePackageDescription)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
+import Aihc.Hackage.Preprocessor (SourceFilter (..), sourceFilter)
 import Control.Exception (bracket)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
@@ -44,6 +45,7 @@ main =
       testCase "turns text's simdutf flag off for wasm32" test_wasmTextSimdutfOverride,
       testCase "reads the Configure build type and merges a configure buildinfo" test_configureBuildInfo,
       testCase "finds preprocessor sources by suffix after the plain ones" test_findsPreprocessorSources,
+      testCase "reads the source filter of the OPTIONS_GHC pragmas of a module" test_readsSourceFilter,
       testCase "adds the pkg-config flags of pkgconfig-depends" test_pkgconfigDepends,
       testCase "defines the platform macros of the target for Haskell CPP" test_platformCppMacros,
       testProperty "Hedgehog options" prop_dummy
@@ -549,6 +551,21 @@ configureCabal =
       "  cc-options: -std=c11",
       "  default-language: Haskell2010"
     ]
+
+-- A module selects a source filter with @-F@ and @-pgmF@ in the pragmas
+-- above its header, as the main module of an hspec test suite does.
+test_readsSourceFilter :: Assertion
+test_readsSourceFilter = do
+  assertEqual
+    "the pragma of hspec-discover"
+    (Just (SourceFilter "hspec-discover" []))
+    (sourceFilter (T.pack "{-# OPTIONS_GHC -F -pgmF hspec-discover #-}\n"))
+  assertEqual
+    "options after comments and other pragmas"
+    (Just (SourceFilter "tool" ["--a", "--b"]))
+    (sourceFilter (T.pack "-- | Main.\n{- a {- nested -} comment -}\n{-# LANGUAGE CPP #-}\n{-# OPTIONS_GHC -F #-}\n{-# OPTIONS_GHC -pgmFtool -optF --a -optF--b #-}\nmodule Main where\n"))
+  assertEqual "no -F" Nothing (sourceFilter (T.pack "{-# OPTIONS_GHC -pgmF tool #-}\n"))
+  assertEqual "a pragma after the header" Nothing (sourceFilter (T.pack "module Main where\n{-# OPTIONS_GHC -F -pgmF tool #-}\n"))
 
 test_detectsCustomPreprocessorOptions :: Assertion
 test_detectsCustomPreprocessorOptions = do

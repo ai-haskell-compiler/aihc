@@ -1,3 +1,4 @@
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The source preprocessors Cabal runs by file suffix.
@@ -16,9 +17,12 @@ module Aihc.Hackage.Preprocessor
     preprocessorToolName,
     preprocessorEnvironmentVariable,
     c2hsImports,
+    SourceFilter (..),
+    sourceFilter,
   )
 where
 
+import Data.List (stripPrefix)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -87,3 +91,65 @@ c2hsImports source =
       ["import", name] -> [name]
       _ -> []
   ]
+
+-- | A program that a module names as its source filter. GHC runs the
+-- program when the options of the module have @-F@ and @-pgmF@. A test
+-- suite of hspec has a main module with the pragma
+-- @{\# OPTIONS_GHC -F -pgmF hspec-discover \#}@, and hspec-discover writes
+-- the main module.
+data SourceFilter = SourceFilter
+  { -- | The value of @-pgmF@: a program name or a path.
+    sourceFilterProgram :: String,
+    -- | The values of @-optF@, in their order. GHC gives them to the
+    -- program after the three paths.
+    sourceFilterOptions :: [String]
+  }
+  deriving (Eq, Show)
+
+-- | The source filter that the @OPTIONS_GHC@ and @OPTIONS@ pragmas at the
+-- top of a module ask for. GHC reads these pragmas before the module
+-- header, among comments. The filter applies only with @-F@ and @-pgmF@.
+-- A later @-pgmF@ replaces an earlier one, as in GHC.
+sourceFilter :: Text -> Maybe SourceFilter
+sourceFilter source =
+  case collect (False, Nothing, []) (concat (headerOptions source)) of
+    (True, Just program, options) -> Just (SourceFilter program (reverse options))
+    _ -> Nothing
+  where
+    collect state [] = state
+    collect (enabled, program, options) (option : rest) =
+      case option of
+        "-F" -> collect (True, program, options) rest
+        "-pgmF" | value : rest' <- rest -> collect (enabled, Just value, options) rest'
+        "-optF" | value : rest' <- rest -> collect (enabled, program, value : options) rest'
+        _
+          | Just value <- stripPrefix "-pgmF" option, not (null value) -> collect (enabled, Just value, options) rest
+          | Just value <- stripPrefix "-optF" option, not (null value) -> collect (enabled, program, value : options) rest
+          | otherwise -> collect (enabled, program, options) rest
+
+-- | The words of each @OPTIONS_GHC@ and @OPTIONS@ pragma before the first
+-- token of the module that is not a comment or a pragma.
+headerOptions :: Text -> [[String]]
+headerOptions text =
+  let rest = T.stripStart text
+   in if
+        | "{-#" `T.isPrefixOf` rest ->
+            let (body, after) = T.breakOn "#-}" (T.drop 3 rest)
+             in case T.words body of
+                  name : options
+                    | T.toUpper name `elem` ["OPTIONS_GHC", "OPTIONS"] -> map T.unpack options : headerOptions (T.drop 3 after)
+                  _ -> headerOptions (T.drop 3 after)
+        | "{-" `T.isPrefixOf` rest -> headerOptions (dropBlockComment (0 :: Int) (T.drop 2 rest))
+        | "--" `T.isPrefixOf` rest && T.all (== '-') (T.takeWhile (\c -> c == '-' || isSymbolCharacter c) rest) ->
+            headerOptions (T.dropWhile (/= '\n') rest)
+        | otherwise -> []
+  where
+    -- A line comment starts with two or more dashes and no other symbol
+    -- character.
+    isSymbolCharacter c = c `elem` ("!#$%&*+./<=>?@\\^|-~:" :: String)
+    -- The text after a block comment. Block comments nest.
+    dropBlockComment depth remaining
+      | T.null remaining = remaining
+      | "-}" `T.isPrefixOf` remaining = if depth == 0 then T.drop 2 remaining else dropBlockComment (depth - 1) (T.drop 2 remaining)
+      | "{-" `T.isPrefixOf` remaining = dropBlockComment (depth + 1) (T.drop 2 remaining)
+      | otherwise = dropBlockComment depth (T.drop 1 remaining)

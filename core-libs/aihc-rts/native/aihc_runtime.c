@@ -910,7 +910,6 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
     AihcTransactionTimer *timer = (AihcTransactionTimer *)object;
     aihc_visit_value(&timer->variable, visitor, context);
     timer->final = visitor(timer->final, context);
-    timer->next = aihc_visit_pointer(timer->next, visitor, context);
     return 1;
   }
   default:
@@ -1836,15 +1835,28 @@ static void aihc_visit_thread_roots(AihcMachine *machine,
   }
 }
 
+/* Whether the value field of a resumption is a pointer: the value of a
+   continuation or of an application, or the value of a put or the
+   exception of a throwTo that a cancelled wait does again. */
+static int aihc_resume_value_is_pointer(uint64_t kind, uint64_t count) {
+  switch (kind) {
+  case AIHC_RESUME_CONTINUE:
+  case AIHC_RESUME_APPLY:
+    return count == 1;
+  case AIHC_RESUME_WAIT:
+    return count == AIHC_WAIT_MVAR_PUT || count == AIHC_WAIT_THROW_TO;
+  default:
+    return 0;
+  }
+}
+
 void aihc_visit_one_thread_roots(AihcMachine *machine, AihcThread *thread,
                                  AihcRootVisitor visitor, void *context) {
   aihc_visit_transaction_links(machine, &thread->transaction, visitor, context);
   thread->queues = aihc_visit_pointer(thread->queues, visitor, context);
   aihc_visit_value(&thread->resume_function, visitor, context);
   aihc_visit_value(&thread->resume_continuation, visitor, context);
-  if ((thread->resume_kind == AIHC_RESUME_CONTINUE ||
-       thread->resume_kind == AIHC_RESUME_APPLY) &&
-      thread->resume_count == 1) {
+  if (aihc_resume_value_is_pointer(thread->resume_kind, thread->resume_count)) {
     thread->resume_value = visitor(thread->resume_value, context);
   }
   /* A global queue of the thread can name an older young queue of the
@@ -1888,9 +1900,8 @@ void aihc_visit_capability_roots(AihcCapability *capability,
   aihc_visit_value(&capability->deadlock_exception, visitor, context);
   aihc_visit_value(&capability->selected_resume.function, visitor, context);
   aihc_visit_value(&capability->selected_resume.continuation, visitor, context);
-  if ((capability->selected_resume.kind == AIHC_RESUME_CONTINUE ||
-       capability->selected_resume.kind == AIHC_RESUME_APPLY) &&
-      capability->selected_resume.count == 1) {
+  if (aihc_resume_value_is_pointer(capability->selected_resume.kind,
+                                   capability->selected_resume.count)) {
     capability->selected_resume.value =
         visitor(capability->selected_resume.value, context);
   }
@@ -1939,8 +1950,10 @@ void aihc_visit_machine_roots(AihcMachine *machine, uint64_t root_count,
   for (uint64_t index = 0; index < root_count; ++index) {
     roots[index] = visitor(roots[index], context);
   }
-  machine->transaction_timers =
-      aihc_visit_pointer(machine->transaction_timers, visitor, context);
+  for (uint64_t index = 0; index < machine->transaction_timer_count; ++index) {
+    machine->transaction_timers[index] = aihc_visit_pointer(
+        machine->transaction_timers[index], visitor, context);
+  }
   for (uint64_t index = 0; index < 3; ++index) {
     aihc_rts_set_root(
         index, aihc_visit_pointer(aihc_rts_root(index), visitor, context));
@@ -2516,6 +2529,17 @@ static void aihc_suspend_eval(AihcThread *thread, AihcValue *value,
   thread->resume_count = 0;
 }
 
+static void aihc_suspend_wait(AihcThread *thread, AihcWaitKind wait,
+                              AihcValue *object, AihcSlot value,
+                              AihcValue *continuation) {
+  thread->resume_kind = AIHC_RESUME_WAIT;
+  thread->resume_function = object;
+  thread->resume_continuation = continuation;
+  aihc_stack_note_top(continuation);
+  thread->resume_value = value;
+  thread->resume_count = (uint8_t)wait;
+}
+
 /* How the waiters of a thunk wake: with its value, with an exception, or
    to evaluate the thunk again. */
 typedef enum {
@@ -2570,7 +2594,8 @@ static const AihcResume *aihc_select_thread(AihcCapability *capability,
   capability->current_thread = thread;
   if (resume->kind != AIHC_RESUME_APPLY &&
       resume->kind != AIHC_RESUME_CONTINUE &&
-      resume->kind != AIHC_RESUME_RAISE && resume->kind != AIHC_RESUME_EVAL) {
+      resume->kind != AIHC_RESUME_RAISE && resume->kind != AIHC_RESUME_EVAL &&
+      resume->kind != AIHC_RESUME_WAIT) {
     aihc_fail("thread has no suspended continuation");
   }
   return resume;
@@ -2858,7 +2883,20 @@ typedef struct AihcStmWaiter AihcStmWaiter;
 struct AihcStmWaiter {
   AihcIoRequest *request;
   struct AihcStmWaiter *next;
+  /* The link that points to this record: the head of the list, or the
+     next field of the record before it. Thus a removal does not search the
+     list. */
+  struct AihcStmWaiter **link;
 };
+
+/* Remove a waiter from the list. The caller holds the STM wait lock. */
+static void aihc_stm_unlink_waiter(AihcStmWaiter *waiter) {
+  *waiter->link = waiter->next;
+  if (waiter->next != NULL) {
+    waiter->next->link = waiter->link;
+  }
+  waiter->request->stm_waiter = NULL;
+}
 
 /* Without workers, the machine has no STM wait lock. Only one OS thread
    then uses the list of waiters, and it needs no lock. */
@@ -2878,17 +2916,13 @@ static void aihc_stm_waiters_unlock(AihcMachine *machine) {
 static void aihc_stm_forget_waiter(AihcMachine *machine,
                                    AihcIoRequest *request) {
   aihc_stm_waiters_lock(machine);
-  for (AihcStmWaiter **link = &machine->stm_waiters; *link != NULL;
-       link = &(*link)->next) {
-    AihcStmWaiter *waiter = *link;
-    if (waiter->request == request) {
-      if (request->deadline == UINT64_MAX) {
-        --machine->stm_forever_count;
-      }
-      *link = waiter->next;
-      free(waiter);
-      break;
+  AihcStmWaiter *waiter = request->stm_waiter;
+  if (waiter != NULL) {
+    if (request->deadline == UINT64_MAX) {
+      --machine->stm_forever_count;
     }
+    aihc_stm_unlink_waiter(waiter);
+    free(waiter);
   }
   aihc_stm_waiters_unlock(machine);
 }
@@ -2908,8 +2942,10 @@ static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode) {
   while (waiter != NULL) {
     AihcStmWaiter *next = waiter->next;
     AihcIoRequest *request = waiter->request;
+    request->stm_waiter = NULL;
     __atomic_store_n(&request->mode, mode, __ATOMIC_SEQ_CST);
     __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&request->capability->io_timer_woken, 1, __ATOMIC_SEQ_CST);
     AihcCapability *owner = request->capability;
     if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
       aihc_host_wake(owner);
@@ -2942,12 +2978,13 @@ static int aihc_stm_abandon_newest(AihcMachine *machine,
   }
   AihcStmWaiter *waiter = *newest;
   AihcIoRequest *request = waiter->request;
-  *newest = waiter->next;
+  aihc_stm_unlink_waiter(waiter);
   if (request->deadline == UINT64_MAX) {
     --machine->stm_forever_count;
   }
   __atomic_store_n(&request->mode, AIHC_STM_WAIT_ABANDONED, __ATOMIC_SEQ_CST);
   __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&request->capability->io_timer_woken, 1, __ATOMIC_SEQ_CST);
   AihcCapability *owner = request->capability;
   if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
     aihc_host_wake(owner);
@@ -3228,6 +3265,10 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     aihc_fail("a foreign callback cannot suspend");
   }
   AihcMachine *machine = capability->machine;
+  /* The thread stops, so the timer deadline of its transaction no longer
+     belongs to the capability. The thread can continue on another
+     capability, or another thread can begin a transaction here. */
+  capability->stm_deadline_thread = 0;
   /* The thread that ran here is suspended: its record names its top frame,
      and the next thread sets the stack pointer when it resumes. Until then
      the capability runs no stack, so a collection in the schedule takes the
@@ -3606,7 +3647,7 @@ static AihcMVarWaiter *aihc_mvar_waiter_new(AihcCapability *capability,
   /* The caller holds the object lock, which guards the wait fields. */
   waiter->epoch = capability->current_thread->wait_epoch;
   aihc_thread_block(capability, capability->current_thread, AIHC_BLOCKED_MVAR,
-                    NULL);
+                    (AihcValue *)(uintptr_t)mvar);
   /* A global waiter names a frame, which the remembered set keeps reached
      until its chunk is old. A young waiter takes no entry. */
   aihc_write_barrier(capability, (AihcValue *)waiter);
@@ -3909,6 +3950,14 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
     capability->io_requests_tail->next = request;
   }
   capability->io_requests_tail = request;
+  if (request->kind != AIHC_IO_TIMER) {
+    capability->io_has_descriptors = 1;
+  } else {
+    uint64_t deadline = __atomic_load_n(&request->deadline, __ATOMIC_SEQ_CST);
+    if (deadline < capability->io_timer_earliest) {
+      capability->io_timer_earliest = deadline;
+    }
+  }
   __atomic_add_fetch(&capability->io_request_count, 1, __ATOMIC_SEQ_CST);
   return aihc_schedule(capability);
 }
@@ -4059,7 +4108,7 @@ static void aihc_attach_waiter(AihcCapability *capability, AihcValue *value,
   waiter->continuation = continuation;
   waiter->next = NULL;
   waiter->epoch = current->wait_epoch;
-  aihc_thread_block(capability, current, AIHC_BLOCKED_BLACKHOLE, NULL);
+  aihc_thread_block(capability, current, AIHC_BLOCKED_BLACKHOLE, value);
   /* A global waiter names a frame, which the remembered set keeps reached
      until its chunk is old. A young waiter takes no entry. */
   aihc_write_barrier(capability, (AihcValue *)waiter);
@@ -4173,9 +4222,13 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
     AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_ACQUIRE);
     if ((header & AIHC_HEADER_EVALUATING) != 0 &&
         aihc_thunk_owner(thunk, &queue) == current && queue == NULL) {
-      aihc_write_barrier(capability, thunk);
+      /* No collection ran since the claim, so the free variables are
+         intact. A gen2 marker skips the free variables of a claimed thunk,
+         so the barrier comes after the store and shades them. The owner
+         that field zero held is this thread, which is a root. */
       __atomic_store_n(&thunk->header, header & ~AIHC_HEADER_TAG_MASK,
                        __ATOMIC_RELEASE);
+      aihc_write_barrier(capability, thunk);
     }
   }
   AihcValue *thunk = (AihcValue *)(uintptr_t)lowest->fields[1];
@@ -4261,7 +4314,8 @@ AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
 /* The update of a thunk. The waiters of its queue get the value, or with
    AIHC_WAKE_EVAL, they evaluate the thunk again. A frozen evaluation uses
    that mode: the value is an AP_STACK thunk, not a value in weak head
-   normal form. */
+   normal form. With AIHC_WAKE_RAISE, the value is a frozen raise, and the
+   waiters get its exception, as an evaluation of the thunk gives it. */
 static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
                                              AihcValue *object,
                                              AihcValue *value,
@@ -4304,11 +4358,13 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
   }
   /* The promotion comes before the object lock, because it can collect. A
      frozen evaluation gives an AP_STACK thunk, whose frames can name a
-     thunk under evaluation, so it takes the general escape. */
+     thunk under evaluation, so it takes the general escape. A frozen raise
+     has no frames. Its exception is a value of the evaluation, as the
+     value of an update is, so it takes the escape of an update. */
   AihcSlot stored =
-      mode == AIHC_WAKE_VALUE
-          ? aihc_escape_update(capability, object, (AihcSlot)(uintptr_t)value)
-          : aihc_escape(capability, object, (AihcSlot)(uintptr_t)value);
+      mode == AIHC_WAKE_EVAL
+          ? aihc_escape(capability, object, (AihcSlot)(uintptr_t)value)
+          : aihc_escape_update(capability, object, (AihcSlot)(uintptr_t)value);
   if (stored == AIHC_ESCAPE_COLLECT) {
     return NULL;
   }
@@ -4368,67 +4424,36 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
        evaluation is a duplicate. The value stands, and the waiters get it
        now. */
     aihc_unlink_queue(capability, queue);
-    aihc_wake_queue(capability, queue,
-                    mode == AIHC_WAKE_EVAL ? (AihcSlot)(uintptr_t)object
-                                           : (AihcSlot)(uintptr_t)value,
-                    mode);
+    AihcSlot wake = (AihcSlot)(uintptr_t)value;
+    if (mode == AIHC_WAKE_EVAL) {
+      wake = (AihcSlot)(uintptr_t)object;
+    } else if (mode == AIHC_WAKE_RAISE) {
+      /* The value is a frozen raise. Field two is its exception. */
+      wake = aihc_value_fields_const(value)[2];
+    }
+    aihc_wake_queue(capability, queue, wake, mode);
   }
   aihc_object_unlock(machine);
   return value;
 }
-/* An exception unwinds an update frame. A thunk that this thread claimed
-   goes back to the state Thunk, and its waiters get the exception. A thunk
-   that no pause claimed needs nothing: the entry wrote nothing into it, and
-   its free variables are intact. A thunk that another evaluation finished
-   keeps its value. */
-static void aihc_abandon_blackhole_locked(AihcCapability *capability,
-                                          AihcValue *object,
-                                          AihcValue *exception);
-
-static void aihc_abandon_blackhole(AihcCapability *capability,
-                                   AihcValue *object, AihcValue *exception) {
-  aihc_object_lock(capability->machine);
-  aihc_abandon_blackhole_locked(capability, object, exception);
-  aihc_object_unlock(capability->machine);
-}
-
-static void aihc_abandon_blackhole_locked(AihcCapability *capability,
-                                          AihcValue *object,
-                                          AihcValue *exception) {
-  if (object != NULL &&
-      aihc_value_info_table(object)->object_kind == AIHC_OBJECT_INDIRECTION) {
-    /* Another evaluation finished the thunk. See aihc_update_blackhole. */
-    return;
+/* Whether the running thread claimed a thunk. A collection deletes the
+   free variables of a claimed thunk (see aihc_drop_free_variables), so an
+   exception must not put such a thunk back to its code. Only the owner
+   changes field zero from the owner to its queue, so the owner reads it
+   without the object lock. */
+static int aihc_thunk_claimed_by_current(AihcCapability *capability,
+                                         AihcValue *thunk) {
+  if (aihc_value_info_table(thunk)->object_kind != AIHC_OBJECT_THUNK) {
+    return 0;
   }
-  if (object == NULL ||
-      aihc_value_info_table(object)->object_kind != AIHC_OBJECT_THUNK) {
-    aihc_fail("exception update frame does not contain a thunk");
-  }
-  AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
-  if ((header & AIHC_HEADER_EVALUATING) == 0) {
-    return;
+  AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_ACQUIRE);
+  if ((header & AIHC_HEADER_TAG_MASK) != AIHC_HEADER_EVALUATING) {
+    return 0;
   }
   AihcBlackholeQueue *queue = NULL;
-  AihcThread *owner = aihc_thunk_owner(object, &queue);
-  if (owner != capability->current_thread) {
-    return;
-  }
-  /* Field zero stops being a pointer, so the barrier shades the owner or
-     the queue. */
-  aihc_write_barrier(capability, object);
-  __atomic_store_n(&object->header, header & ~AIHC_HEADER_TAG_MASK,
-                   __ATOMIC_RELEASE);
-  if (queue != NULL) {
-    aihc_unlink_queue(capability, queue);
-    if (exception == NULL) {
-      aihc_wake_queue(capability, queue, (AihcSlot)(uintptr_t)object,
-                      AIHC_WAKE_EVAL);
-    } else {
-      aihc_wake_queue(capability, queue, (AihcSlot)(uintptr_t)exception,
-                      AIHC_WAKE_RAISE);
-    }
-  }
+  return aihc_thunk_owner(thunk, &queue) == capability->current_thread;
 }
+
 /* Asynchronous exceptions. See "Asynchronous exceptions" in
    docs/exceptions.md.
 
@@ -4558,16 +4583,61 @@ static void aihc_cancel_timer(AihcCapability *capability,
   }
 }
 
-/* Cancel the wait of a thread of this capability. Its resumption is then
-   the top of its stack: the thunk of a blackhole wait to evaluate again, or
-   only the continuation of the wait. The caller holds the object lock. */
+/* Find the waiter record of the current wait of a thread in a list of an
+   MVar or in the messages of a target thread. */
+static AihcMVarWaiter *aihc_find_waiter(AihcMVarWaiter *head,
+                                        const AihcThread *thread) {
+  for (AihcMVarWaiter *waiter = head; waiter != NULL; waiter = waiter->next) {
+    if (waiter->thread == thread && waiter->epoch == thread->wait_epoch) {
+      return waiter;
+    }
+  }
+  return NULL;
+}
+
+/* Cancel the wait of a thread of this capability. Its resumption then does
+   the wait again: it evaluates the thunk of a blackhole wait, or it starts
+   the MVar operation, the throwTo, or the IO wait again. The asynchronous
+   exception that cancels the wait freezes the evaluation above it with
+   this resumption. A later evaluation of a frozen thunk thus waits again,
+   as the block frames of GHC do. The thunk itself can never go back to its
+   code, because a collection can have deleted its free variables (see
+   aihc_drop_free_variables). The caller holds the object lock. */
 static void aihc_cancel_wait_locked(AihcCapability *capability,
                                     AihcThread *thread) {
   AihcValue *continuation = NULL;
+  AihcValue *object = thread->blocked_on;
+  AihcResumeKind kind = AIHC_RESUME_WAIT;
+  AihcWaitKind wait = AIHC_WAIT_IO;
+  AihcSlot value = 0;
   switch (thread->blocked_kind) {
   case AIHC_BLOCKED_MVAR:
   case AIHC_BLOCKED_BLACKHOLE:
   case AIHC_BLOCKED_THROW_TO: {
+    if (thread->blocked_kind == AIHC_BLOCKED_BLACKHOLE) {
+      kind = AIHC_RESUME_EVAL;
+    } else if (thread->blocked_kind == AIHC_BLOCKED_THROW_TO) {
+      AihcMVarWaiter *message = aihc_find_waiter(
+          ((AihcThread *)(uintptr_t)object)->pending_head, thread);
+      if (message == NULL) {
+        aihc_fail("cancelled throwTo has no message");
+      }
+      wait = AIHC_WAIT_THROW_TO;
+      value = message->value;
+    } else {
+      AihcMVar *mvar = (AihcMVar *)(uintptr_t)object;
+      AihcMVarWaiter *putter = aihc_find_waiter(mvar->putters_head, thread);
+      if (aihc_find_waiter(mvar->takers_head, thread) != NULL) {
+        wait = AIHC_WAIT_MVAR_TAKE;
+      } else if (aihc_find_waiter(mvar->readers_head, thread) != NULL) {
+        wait = AIHC_WAIT_MVAR_READ;
+      } else if (putter != NULL) {
+        wait = AIHC_WAIT_MVAR_PUT;
+        value = putter->value;
+      } else {
+        aihc_fail("cancelled MVar wait has no waiter");
+      }
+    }
     /* The waiter record of the wait no longer matches the thread. The top
        frame of the stack is the continuation of the wait: the wait noted
        it. */
@@ -4582,14 +4652,30 @@ static void aihc_cancel_wait_locked(AihcCapability *capability,
     break;
   }
   case AIHC_BLOCKED_IO: {
-    AihcIoRequest *request = (AihcIoRequest *)thread->blocked_on;
+    AihcIoRequest *request = (AihcIoRequest *)object;
     aihc_write_barrier(capability, (AihcValue *)request);
     continuation = request->continuation;
     request->thread = NULL;
     request->continuation = NULL;
-    if (request->kind == AIHC_IO_TIMER &&
-        request->mode != AIHC_STM_WAIT_TIMER) {
+    if (request->kind == AIHC_IO_TIMER) {
+      /* The wait of a transaction that retries. A wait that no commit woke
+         has a waiter, which goes first: after the cancel, the request can
+         be garbage. Then the timer goes, and aihc_wait_io_again runs the
+         transaction again. */
+      if (request->mode == AIHC_STM_WAIT_TIMER) {
+        aihc_stm_forget_waiter(capability->machine, request);
+      }
       aihc_cancel_timer(capability, request);
+    } else if (request->kind == AIHC_IO_TIMER) {
+      /* The wait of a transaction in retry stops. The request leaves the
+         list of waiters. Its deadline becomes zero, so the next poll that
+         examines the requests removes it. No thread waits for the request,
+         so a late removal does no harm. A search of the requests of the
+         capability for each cancelled wait, or a poll that examines each
+         request after each cancel, costs too much time when many threads
+         sleep. */
+      aihc_stm_forget_waiter(capability->machine, request);
+      __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
     }
     break;
   }
@@ -4600,12 +4686,11 @@ static void aihc_cancel_wait_locked(AihcCapability *capability,
     aihc_fail("cancelled wait has no continuation");
   }
   aihc_thread_unblock(capability, thread);
-  thread->resume_kind = AIHC_RESUME_NONE;
-  thread->resume_function = NULL;
-  thread->resume_continuation = continuation;
-  thread->resume_value = 0;
-  thread->resume_count = 0;
-  aihc_stack_note_top(continuation);
+  if (kind == AIHC_RESUME_EVAL) {
+    aihc_suspend_eval(thread, object, continuation);
+  } else {
+    aihc_suspend_wait(thread, wait, object, value, continuation);
+  }
 }
 
 /* Deliver the oldest message to a thread of this capability that does not
@@ -4732,6 +4817,33 @@ static const AihcResume *aihc_deliver_current(AihcCapability *capability,
   return aihc_raise_async(capability, thread);
 }
 
+/* Whether a delivery from the frame top can put the innermost evaluation
+   back to its thunk. The work above top cannot continue later, so the
+   thunk of the first update frame must start again from its code. That is
+   not possible when this thread claimed the thunk: a collection can have
+   deleted its free variables. Then the delivery waits for a place where
+   the work can continue later, which freezes the thunk. A catch frame
+   above every update frame ends the delivery first. */
+static int aihc_innermost_thunk_restartable(AihcCapability *capability,
+                                            AihcValue *top) {
+  for (AihcValue *frame = top; frame != NULL;
+       frame = (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[0]) {
+    const AihcInfo *info = aihc_value_info_table(frame);
+    switch (info->frame_kind) {
+    case AIHC_FRAME_CATCH:
+    case AIHC_FRAME_STOP:
+      return 1;
+    case AIHC_FRAME_UPDATE:
+      return !aihc_thunk_claimed_by_current(
+          capability,
+          (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1]);
+    default:
+      break;
+    }
+  }
+  return 1;
+}
+
 /* A failed heap check of the running thread, with the roots of the
    compiled code. The computation of the code cannot continue elsewhere, so
    the delivery starts at the top frame among the roots, and the innermost
@@ -4754,14 +4866,16 @@ const AihcResume *aihc_heap_collect(AihcCapability *capability, uint64_t words,
   if (give_up && __atomic_load_n(&capability->interrupt, __ATOMIC_RELAXED) &&
       aihc_take_interrupt(capability, capability->current_thread)) {
     AihcValue *top = aihc_top_live_frame(capability, root_count, roots);
-    if (top != NULL) {
+    if (top != NULL && aihc_innermost_thunk_restartable(capability, top)) {
       const AihcResume *resume =
           aihc_deliver_current(capability, AIHC_RESUME_NONE, NULL, top, 0, 0);
       if (resume != NULL) {
         return resume;
       }
     } else {
-      /* No root names a frame. The next heap check tries again. */
+      /* No root names a frame, or the innermost evaluation cannot start
+         again. The next heap check, or a place where the work can continue
+         later, tries again. */
       __atomic_store_n(&capability->interrupt, 1, __ATOMIC_SEQ_CST);
     }
   }
@@ -5042,10 +5156,77 @@ const AihcResume *aihc_throw_to(AihcCapability *capability, AihcThread *target,
     target->pending_tail->next = message;
   }
   target->pending_tail = message;
-  aihc_thread_block(capability, current, AIHC_BLOCKED_THROW_TO, NULL);
+  aihc_thread_block(capability, current, AIHC_BLOCKED_THROW_TO,
+                    (AihcValue *)target);
   aihc_list_async_target_locked(capability, target);
   aihc_object_unlock(machine);
   return aihc_schedule(capability);
+}
+
+/* Do an IO wait again that an asynchronous exception cancelled. The
+   continuation reads the result from the request. The cancel removed the
+   wait of a transaction that retries, and the transaction runs again:
+   this is always correct, because a transaction that must still wait
+   retries again. Another request stays in the list of the capability that
+   made it, and it can complete without a thread. When it is complete, the
+   evaluation continues. Otherwise the thread waits for it again on that
+   capability. On another capability the thread lets the other threads run
+   and tries again, because only the capability of the request completes
+   it. */
+static const AihcResume *aihc_wait_io_again(AihcCapability *capability,
+                                            AihcIoRequest *request,
+                                            AihcValue *continuation) {
+  AihcThread *current = capability->current_thread;
+  if (request->kind == AIHC_IO_TIMER) {
+    request->state = AIHC_IO_COMPLETED;
+    request->result = 1;
+    return aihc_resume_current(capability, continuation);
+  }
+  if (request->state == AIHC_IO_COMPLETED) {
+    return aihc_resume_current(capability, continuation);
+  }
+  if (request->state != AIHC_IO_PENDING) {
+    aihc_fail("a cancelled IO wait has an invalid request");
+  }
+  if (request->capability != capability) {
+    aihc_suspend_wait(current, AIHC_WAIT_IO, (AihcValue *)request, 0,
+                      continuation);
+    aihc_thread_pause(capability, continuation);
+    aihc_enqueue_thread(capability, current);
+    return aihc_schedule(capability);
+  }
+  aihc_write_barrier(capability, (AihcValue *)request);
+  request->thread = current;
+  request->continuation = continuation;
+  aihc_stack_note_top(continuation);
+  aihc_thread_pause(capability, continuation);
+  aihc_object_lock(capability->machine);
+  aihc_thread_block(capability, current, AIHC_BLOCKED_IO, (AihcValue *)request);
+  aihc_object_unlock(capability->machine);
+  return aihc_schedule(capability);
+}
+
+/* Do a wait again that an asynchronous exception cancelled. See
+   AIHC_RESUME_WAIT and aihc_cancel_wait_locked. */
+const AihcResume *aihc_wait_again(AihcCapability *capability, AihcValue *object,
+                                  AihcValue *continuation, AihcSlot value,
+                                  uint64_t wait) {
+  switch (wait) {
+  case AIHC_WAIT_MVAR_TAKE:
+    return aihc_mvar_take(capability, object, continuation);
+  case AIHC_WAIT_MVAR_READ:
+    return aihc_mvar_read(capability, object, continuation);
+  case AIHC_WAIT_MVAR_PUT:
+    return aihc_mvar_put(capability, object, value, continuation);
+  case AIHC_WAIT_THROW_TO:
+    return aihc_throw_to(capability, (AihcThread *)(uintptr_t)object,
+                         (AihcValue *)(uintptr_t)value, continuation);
+  case AIHC_WAIT_IO:
+    return aihc_wait_io_again(capability, (AihcIoRequest *)(uintptr_t)object,
+                              continuation);
+  default:
+    aihc_fail("invalid cancelled wait");
+  }
 }
 
 /* Freezing */
@@ -5070,7 +5251,7 @@ static AihcValue *aihc_build_ap_stack(AihcCapability *capability,
   ap->fields[0] = 0;
   ap->fields[1] = 0;
   ap->fields[2] = (AihcSlot)(uintptr_t)function;
-  ap->fields[3] = count == 1 ? value : 0;
+  ap->fields[3] = aihc_resume_value_is_pointer(kind, count) ? value : 0;
   ap->fields[4] = aihc_ap_stack_meta(kind, count, mask);
   AihcValue *previous = NULL;
   for (AihcValue *frame = top; frame != update;
@@ -5121,8 +5302,9 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
   /* A pending synchronous raise is dropped: the asynchronous exception
      unwinds the same frames. */
   int resumable = kind == AIHC_RESUME_APPLY || kind == AIHC_RESUME_CONTINUE ||
-                  kind == AIHC_RESUME_EVAL;
-  if (kind != AIHC_RESUME_APPLY && kind != AIHC_RESUME_CONTINUE) {
+                  kind == AIHC_RESUME_EVAL || kind == AIHC_RESUME_WAIT;
+  if (kind != AIHC_RESUME_APPLY && kind != AIHC_RESUME_CONTINUE &&
+      kind != AIHC_RESUME_WAIT) {
     count = 0;
     value = 0;
   }
@@ -5167,11 +5349,17 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
        thunk and everything its frames name global. The work that continues
        later then updates global thunks with local values, and each update
        is an escape. That costs more than the work again, so a global thunk
-       goes back to its code. */
-    if (resumable && (capability->machine->capability_count == 1 ||
-                      aihc_value_is_young(capability->machine, frozen))) {
+       goes back to its code. A thunk that this thread claimed cannot go
+       back to its code, because a collection can have deleted its free
+       variables. It always freezes. When the thread was about to raise a
+       synchronous exception, the frozen work raises it again. */
+    int claimed = aihc_thunk_claimed_by_current(capability, frozen);
+    if ((resumable && (claimed || capability->machine->capability_count == 1 ||
+                       aihc_value_is_young(capability->machine, frozen))) ||
+        (claimed && kind == AIHC_RESUME_RAISE)) {
       aihc_gc_refill(capability, aihc_segment_words(segment, frame),
-                     count == 1 ? 2 : 1, roots, NULL);
+                     aihc_resume_value_is_pointer(kind, count) ? 2 : 1, roots,
+                     NULL);
       AihcValue *ap = aihc_build_ap_stack(capability, segment, frame, kind,
                                           (AihcValue *)(uintptr_t)roots[0],
                                           roots[1], count, mask);
@@ -5186,13 +5374,12 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
         aihc_escape_collect(capability, 1, &ap_root, NULL);
         ap = (AihcValue *)(uintptr_t)ap_root;
       }
-    } else {
-      /* The work above the frame cannot continue, so the thunk goes back
-         to its code. */
-      aihc_abandon_blackhole(
-          capability, (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1],
-          NULL);
+    } else if (claimed) {
+      aihc_fail("asynchronous exception cannot freeze a claimed thunk");
     }
+    /* Otherwise the work above the frame cannot continue, and the thunk
+       goes back to its code. No pause of this thread claimed it, so the
+       entry wrote nothing into it, and its free variables are intact. */
     /* The evaluation below continues with the value of this thunk. */
     kind = AIHC_RESUME_EVAL;
     roots[0] = aihc_value_fields_const(frame)[1];
@@ -5286,10 +5473,53 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
   case AIHC_RESUME_EVAL:
     aihc_suspend_eval(thread, function, resumed);
     break;
+  case AIHC_RESUME_RAISE:
+    aihc_suspend_raise(thread, function, resumed);
+    break;
+  case AIHC_RESUME_WAIT:
+    aihc_suspend_wait(thread, (AihcWaitKind)count, function, value, resumed);
+    break;
   default:
     aihc_fail("AP_STACK thunk has an invalid resumption");
   }
   return aihc_select_thread(capability, thread);
+}
+
+/* A synchronous exception unwinds the update frame of a thunk that this
+   thread claimed. A collection can have deleted the free variables of the
+   thunk, so the thunk cannot go back to its code. As in GHC, the thunk is
+   updated with a thunk that raises the exception again: an AP_STACK thunk
+   with no frames. The waiters evaluate the thunk, and they get the
+   exception. The frames of the thread do not move, and the exception is a
+   root of each collection. Returns the exception, which can have moved. */
+static AihcValue *aihc_update_with_raise(AihcCapability *capability,
+                                         AihcValue *frame,
+                                         AihcValue *exception) {
+  AihcSlot root = (AihcSlot)(uintptr_t)exception;
+  aihc_gc_ensure(capability, AIHC_AP_STACK_WORDS, 1, &root, NULL);
+  exception = (AihcValue *)(uintptr_t)root;
+  AihcValue *ap = aihc_build_ap_stack(capability, frame, frame,
+                                      AIHC_RESUME_RAISE, exception, 0, 0,
+                                      capability->current_thread->mask_state);
+  for (;;) {
+    AihcValue *thunk =
+        (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
+    AihcValue *stored =
+        aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_RAISE);
+    if (stored != NULL) {
+      /* An escape promotes the AP_STACK thunk and the exception that it
+         names. The raise continues with the promoted exception. */
+      if (stored != ap) {
+        exception = (AihcValue *)(uintptr_t)aihc_value_fields_const(stored)[2];
+      }
+      return exception;
+    }
+    AihcSlot roots[2] = {(AihcSlot)(uintptr_t)ap,
+                         (AihcSlot)(uintptr_t)exception};
+    aihc_escape_collect(capability, 2, roots, NULL);
+    ap = (AihcValue *)(uintptr_t)roots[0];
+    exception = (AihcValue *)(uintptr_t)roots[1];
+  }
 }
 
 const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
@@ -5344,8 +5574,14 @@ const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
       if (info->field_count < 2) {
         aihc_fail("update continuation has an invalid layout");
       }
-      aihc_abandon_blackhole(capability, (AihcValue *)(uintptr_t)fields[1],
-                             exception);
+      /* A thunk that no pause of this thread claimed goes back to its code
+         as it is: the entry wrote nothing into it, and its free variables
+         are intact. A thunk that another thread claimed or that another
+         evaluation finished stays as it is. */
+      if (aihc_thunk_claimed_by_current(capability,
+                                        (AihcValue *)(uintptr_t)fields[1])) {
+        exception = aihc_update_with_raise(capability, continuation, exception);
+      }
       continuation = (AihcValue *)(uintptr_t)fields[0];
       break;
     case AIHC_FRAME_PROMPT:
@@ -5794,6 +6030,8 @@ static void aihc_stm_expire_timers(AihcCapability *capability);
 uint64_t aihc_stm_begin(AihcCapability *capability) {
   if (capability->current_thread->transaction == NULL) {
     aihc_stm_expire_timers(capability);
+    capability->stm_deadline_thread = capability->current_thread->id;
+    capability->stm_deadline = UINT64_MAX;
   }
   uint64_t words = aihc_record_words(sizeof(AihcTransaction));
   AihcTransaction *transaction =
@@ -6004,6 +6242,70 @@ static uint64_t aihc_stm_commit_locked(AihcCapability *capability) {
   return 1;
 }
 
+/* The binary heap of the pending timers. The parent of index i is at
+   (i - 1) / 2, and no deadline is before the deadline of its parent. Thus
+   an addition and an expiry cost a time that increases with the logarithm
+   of the number of timers. The caller holds the object lock. */
+static void aihc_timer_heap_push(AihcMachine *machine,
+                                 AihcTransactionTimer *timer) {
+  if (machine->transaction_timer_count == machine->transaction_timer_capacity) {
+    uint64_t capacity = machine->transaction_timer_capacity == 0
+                            ? 64
+                            : machine->transaction_timer_capacity * 2;
+    AihcTransactionTimer **timers = realloc(machine->transaction_timers,
+                                            (size_t)capacity * sizeof(*timers));
+    if (timers == NULL) {
+      aihc_fail("out of memory");
+    }
+    machine->transaction_timers = timers;
+    machine->transaction_timer_capacity = capacity;
+  }
+  AihcTransactionTimer **timers = machine->transaction_timers;
+  uint64_t index = machine->transaction_timer_count;
+  while (index != 0) {
+    uint64_t parent = (index - 1) / 2;
+    if (timers[parent]->deadline <= timer->deadline) {
+      break;
+    }
+    timers[index] = timers[parent];
+    index = parent;
+  }
+  timers[index] = timer;
+  __atomic_store_n(&machine->transaction_timer_count,
+                   machine->transaction_timer_count + 1, __ATOMIC_RELEASE);
+}
+
+/* Remove the timer with the earliest deadline from the heap. The heap
+   must not be empty. The caller holds the object lock. */
+static AihcTransactionTimer *aihc_timer_heap_pop(AihcMachine *machine) {
+  AihcTransactionTimer **timers = machine->transaction_timers;
+  AihcTransactionTimer *first = timers[0];
+  uint64_t count = machine->transaction_timer_count - 1;
+  __atomic_store_n(&machine->transaction_timer_count, count, __ATOMIC_RELEASE);
+  if (count == 0) {
+    return first;
+  }
+  AihcTransactionTimer *last = timers[count];
+  uint64_t index = 0;
+  for (;;) {
+    uint64_t child = index * 2 + 1;
+    if (child >= count) {
+      break;
+    }
+    if (child + 1 < count &&
+        timers[child + 1]->deadline < timers[child]->deadline) {
+      ++child;
+    }
+    if (last->deadline <= timers[child]->deadline) {
+      break;
+    }
+    timers[index] = timers[child];
+    index = child;
+  }
+  timers[index] = last;
+  return first;
+}
+
 AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
                            AihcSlot initial, AihcSlot final) {
   uint64_t timer_words = aihc_record_words(sizeof(AihcTransactionTimer));
@@ -6012,11 +6314,14 @@ AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
      its variable are global too. */
   int global = capability->machine->capability_count > 1 && delay > 0;
   AihcSlot start = delay <= 0 ? final : initial;
+  /* A variable with a timer has a second element, its timer. */
+  int64_t elements = delay > 0 ? 2 : 1;
   AihcValue *variable =
-      global ? aihc_array_initialize(
-                   aihc_gc_allocate_global(capability, aihc_array_words(1)), 1,
-                   start)
-             : aihc_mutvar_new(capability, start);
+      global
+          ? aihc_array_initialize(
+                aihc_gc_allocate_global(capability, aihc_array_words(elements)),
+                elements, start)
+          : aihc_array_new(capability, elements, start);
   if (delay > 0) {
     AihcTransactionTimer *timer =
         (AihcTransactionTimer *)(global ? aihc_gc_allocate_global(capability,
@@ -6031,10 +6336,13 @@ AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
     timer->deadline = (uint64_t)delay > maximum / 1000
                           ? UINT64_MAX
                           : now + (uint64_t)delay * 1000;
-    aihc_object_lock(capability->machine);
-    timer->next = capability->machine->transaction_timers;
-    capability->machine->transaction_timers = timer;
-    aihc_object_unlock(capability->machine);
+    aihc_write_barrier(capability, variable);
+    __atomic_store_n(&variable->fields[2], (AihcSlot)(uintptr_t)timer,
+                     __ATOMIC_RELEASE);
+    AihcMachine *machine = capability->machine;
+    aihc_object_lock(machine);
+    aihc_timer_heap_push(machine, timer);
+    aihc_object_unlock(machine);
   }
   return variable;
 }
@@ -6045,31 +6353,34 @@ AihcValue *aihc_tvar_delay(AihcCapability *capability, int64_t delay,
    expiry. The changed count then ends that wait at once. Without the
    change, the thread waits for a commit that possibly does not occur. */
 static void aihc_stm_expire_timers(AihcCapability *capability) {
-  if (__atomic_load_n(&capability->machine->transaction_timers,
-                      __ATOMIC_ACQUIRE) == NULL) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&machine->transaction_timer_count, __ATOMIC_ACQUIRE) ==
+      0) {
     return;
   }
-  aihc_object_lock(capability->machine);
+  aihc_object_lock(machine);
   uint64_t now = aihc_host_monotonic_ns();
   int expired = 0;
-  AihcTransactionTimer **link = &capability->machine->transaction_timers;
-  while (*link != NULL) {
-    AihcTransactionTimer *timer = *link;
-    if (timer->deadline <= now) {
-      aihc_write_barrier(capability, timer->variable);
-      __atomic_store_n(&timer->variable->fields[1], timer->final,
-                       __ATOMIC_RELEASE);
-      *link = timer->next;
-      expired = 1;
-    } else {
-      link = &timer->next;
-    }
+  while (machine->transaction_timer_count != 0 &&
+         machine->transaction_timers[0]->deadline <= now) {
+    AihcTransactionTimer *timer = aihc_timer_heap_pop(machine);
+    aihc_write_barrier(capability, timer->variable);
+    __atomic_store_n(&timer->variable->fields[1], timer->final,
+                     __ATOMIC_RELEASE);
+    /* A transaction that reads the variable after this does not wait for
+       the timer. */
+    __atomic_store_n(&timer->deadline, UINT64_MAX, __ATOMIC_SEQ_CST);
+    expired = 1;
   }
+  /* An expiry changes only the variables of its timers. A transaction that
+     read one of them waits until the deadline of that timer, so the poll
+     ends that wait, and this function wakes no waiter. A transaction that
+     read the variable before the expiry and retries after it sees a new
+     commit count, and runs again at once. */
   if (expired) {
-    ++capability->machine->stm_commit_count;
-    aihc_stm_wake_waiters(capability->machine, AIHC_STM_WAIT_WOKEN);
+    ++machine->stm_commit_count;
   }
-  aihc_object_unlock(capability->machine);
+  aihc_object_unlock(machine);
 }
 
 /* A read inside a transaction sees the newest write of the transaction and
@@ -6091,6 +6402,21 @@ AihcSlot aihc_tvar_read(AihcCapability *capability, AihcValue *variable) {
       }
     }
   }
+  /* The variable of a pending timer changes at the deadline of the timer.
+     The deadline is read before the value: an expiry between the two
+     reads then gives an early wake, and not a lost one. Another thread can
+     have begun a transaction on this capability since this one began.
+     Then the retry does not use the deadline. See aihc_stm_wait_request. */
+  if (variable->fields[0] == 2 &&
+      capability->stm_deadline_thread == capability->current_thread->id) {
+    const AihcTransactionTimer *timer =
+        (const AihcTransactionTimer *)(uintptr_t)__atomic_load_n(
+            &variable->fields[2], __ATOMIC_ACQUIRE);
+    uint64_t deadline = __atomic_load_n(&timer->deadline, __ATOMIC_SEQ_CST);
+    if (deadline < capability->stm_deadline) {
+      capability->stm_deadline = deadline;
+    }
+  }
   AihcSlot value = __atomic_load_n(&variable->fields[1], __ATOMIC_ACQUIRE);
   aihc_log_add(capability, transaction, &transaction->reads, variable, value);
   return value;
@@ -6106,7 +6432,8 @@ AihcSlot aihc_tvar_read_io(AihcCapability *capability, AihcValue *variable) {
 
 /* The request of a transaction that retries. A commit after the reads of
    the transaction ends the wait at once. Otherwise the request waits for
-   the next commit or the earliest STM timer, also without workers. Without
+   the next commit or the earliest deadline of the STM timers that the
+   transaction read, also without workers. Without
    workers, a thread in a safe call of the capability can commit when the
    call returns, and another thread of the capability can commit while this
    thread waits. As in GHC, the transaction does not run again before one
@@ -6119,12 +6446,18 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
   request->kind = AIHC_IO_TIMER;
   request->mode = AIHC_STM_WAIT_TIMER;
   request->deadline = UINT64_MAX;
+  request->stm_waiter = NULL;
   aihc_object_lock(machine);
-  for (AihcTransactionTimer *timer = machine->transaction_timers; timer != NULL;
-       timer = timer->next) {
-    if (timer->deadline < request->deadline) {
-      request->deadline = timer->deadline;
-    }
+  AihcThread *thread = capability->current_thread;
+  if (capability->stm_deadline_thread == thread->id) {
+    /* Only a commit or one of the timers that the transaction read can
+       change what it read. */
+    request->deadline = capability->stm_deadline;
+  } else if (machine->transaction_timer_count != 0) {
+    /* Another transaction began on this capability after the transaction
+       of this thread, so the timers of its reads are not known. The
+       earliest timer comes before each of them. */
+    request->deadline = machine->transaction_timers[0]->deadline;
   }
   /* A context switch can run another thread between the abort and this
      request, and that thread can commit. */
@@ -6142,7 +6475,12 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
   waiter->request = request;
   aihc_stm_waiters_lock(machine);
   waiter->next = machine->stm_waiters;
+  waiter->link = &machine->stm_waiters;
+  if (waiter->next != NULL) {
+    waiter->next->link = &waiter->next;
+  }
   machine->stm_waiters = waiter;
+  request->stm_waiter = waiter;
   if (request->deadline == UINT64_MAX) {
     ++machine->stm_forever_count;
   }
