@@ -1,0 +1,29 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, FunctionalDependencies, KindSignatures, PolyKinds, TypeFamilies, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  type family Head (xs :: [a]) :: a where
+    Head (x ': xs) = x
+  type family Tail (xs :: [a]) :: [a] where
+    Tail (x ': xs) = xs
+  data U = U
+  data B = B
+  data P (xs :: [Type]) = P
+  class Conv x y | x -> y
+  instance Conv U B
+  class C x ys
+  instance (ys ~ (Head ys ': Tail ys), Tail ys ~ '[], Conv x (Head ys)) => C x ys
+  class Len (xs :: [Type]) where
+    len :: P xs -> U
+  instance Len '[B] where
+    len _ = U
+  mapper :: C U ys => P ys
+  mapper = P
+  used :: U
+  used = len mapper
+status: pass
+reason: The equality of the instance context binds ys to a cons cell with the head h.
+  Then Conv U (Head ys) reduces to Conv U h, and the dependency of Conv sets
+  h to B, as in GHC. The AllZip class of sop-core needs this.

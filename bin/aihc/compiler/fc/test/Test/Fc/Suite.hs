@@ -6,6 +6,7 @@ module Test.Fc.Suite
     fcGoldenTests,
     fcInterfaceTests,
     fcLintTests,
+    fcPruneTests,
   )
 where
 
@@ -103,6 +104,38 @@ privateConstructorProgram =
       "  = Λ(a : 2.tType). λ(x : a).",
       "    cHidden"
     ]
+
+-- | What a prune keeps of a type.
+--
+-- The position of a constructor in its type is its index for
+-- @dataToTag#@, and a pass can fold that index to a literal before the
+-- prune. Thus the prune must not change the position of a kept
+-- constructor.
+fcPruneTests :: TestTree
+fcPruneTests =
+  testGroup
+    "SystemFC prune"
+    [ testCase "a kept constructor keeps its position in the type" $
+        case parseProgram pruneSource of
+          Left parseError -> assertFailure (renderParseError parseError)
+          Right program ->
+            let roots = [valName declaration | DeclVal declaration <- programDecls program, valVis declaration == Pub]
+             in assertEqual "pruned program" (normalize prunedSource) (normalize (renderProgram (pruneProgram roots program)))
+    ]
+  where
+    pruneSource = T.unlines (header <> ["  1.cFirst :: tMode;", "  1.cSecond :: tMode;", "  1.cThird :: tMode;", "  1.cFourth :: tMode", "}"] <> body)
+    prunedSource = T.unlines (header <> ["  1.cFirst :: tMode;", "  1.cSecond :: tMode;", "  1.cThird :: tMode", "}"] <> body)
+    header =
+      [ "scope 1 = \"\" Test",
+        "scope 2 = \"aihc-prim\" GHC.Types",
+        "",
+        "type 1.tMode :: 2.tType {"
+      ]
+    body =
+      [ "",
+        "pub val 1.vthird :: tMode",
+        "  = cThird"
+      ]
 
 normalize :: Text -> Text
 normalize = T.pack . trim . T.unpack
