@@ -31,7 +31,8 @@
 -- ExtendedDefaultRules relaxes the group test as GHC does. A group needs a
 -- numeric class or one of the interactive classes @Show@, @Eq@, @Ord@,
 -- @Foldable@, and @Traversable@. The classes of the group can be any
--- single-parameter classes. A module without a @default@ declaration puts
+-- single-parameter classes. A constraint that is not of the form @C v@ does
+-- not stop defaulting, and it is not in the group. A module without a @default@ declaration puts
 -- @()@ and the list type constructor before the standard list. Thus
 -- @print []@ defaults its element type to @()@.
 module Aihc.Tc.Solve.Defaulting
@@ -149,10 +150,15 @@ defaultOneMeta rules candidates constraints unique =
 -- defaulting, as does a non-standard class or a group without a numeric
 -- class. Under OverloadedStrings, @IsString@ counts as a numeric class.
 -- Under ExtendedDefaultRules, an interactive class also permits the group,
--- and the group can contain a non-standard class.
+-- and the group can contain a non-standard class. The group then has only
+-- the constraints of the form @C v@, and the other constraints do not block
+-- defaulting.
 defaultableGroup :: DefaultingRules -> Unique -> [Pred] -> Maybe [TyCon]
 defaultableGroup rules unique constraints = do
-  classes <- traverse classOfConstraint mentioning
+  classes <-
+    if extended
+      then Just (mapMaybe classOfConstraint mentioning)
+      else traverse classOfConstraint mentioning
   let names = map tyConName classes
   if any permitsDefaulting names && all isAllowedClass names
     then Just (nub classes)
@@ -160,6 +166,10 @@ defaultableGroup rules unique constraints = do
   where
     mentioning = [predicate | predicate <- constraints, unique `elem` predMetaVars predicate]
 
+    -- GHC keeps only the constraints of the form @C v@ in the group under
+    -- ExtendedDefaultRules. Another constraint that mentions @v@, such as
+    -- @C [v]@ with no instance that reduces it, does not stop defaulting.
+    -- The caller solves that constraint again after defaulting.
     extended = rulesExtendedDefaultRules rules
 
     permitsDefaulting name =
