@@ -111,17 +111,15 @@ mergeRounds keys groups users dirty done
       IntMap.restrictKeys
         keysLeft
         (foldMap (`MonoidMap.get` users) (Map.keysSet merged))
-    changed =
-      [ (index, name, old, renameKey name rename old)
-      | (index, (name, old)) <- IntMap.toList affected
-      ]
-    keys' = foldr (\(index, name, _, new) -> IntMap.insert index (name, new)) keysLeft changed
+    renamed =
+      IntMap.map (\(name, old) -> (name, renameKey name rename old)) affected
+    keys' = IntMap.foldrWithKey IntMap.insert keysLeft renamed
     groups'' =
-      groups' `MonoidMap.monus` MonoidMap.fromList [(old, IntSet.singleton index) | (index, _, old, _) <- changed]
+      groups' `MonoidMap.monus` MonoidMap.fromList [(old, IntSet.singleton index) | (index, (_, old)) <- IntMap.toList affected]
         <> moved
     moved =
       MonoidMap.fromList
-        [(new, IntSet.singleton index) | (index, _, _, new) <- changed]
+        [(new, IntSet.singleton index) | (index, (_, new)) <- IntMap.toList renamed]
     users' =
       MonoidMap.nullifyKeysIn (Map.keysSet merged) users
         <> MonoidMap.fromList
