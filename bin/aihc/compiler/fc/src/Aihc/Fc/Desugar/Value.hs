@@ -6418,7 +6418,7 @@ desugarDoStatements resultType end statements =
           annotation <- requiredSyntaxAnnotation methodName
           bind <- desugarCastMethod methodName
           action' <- desugarExpr action
-          failure <- doBindFailure statement failName
+          failure <- doBindFailure statement pattern' failName
           continuation <- desugarDoPatternContinuation methodName annotation pattern' failure continue
           pure (ExApp (ExApp bind action') continuation)
         Syn.DoExpr maybeMethod action -> do
@@ -6454,18 +6454,25 @@ desugarDoPatternContinuation methodName annotation pattern' failure rest = do
       pure (ExLam binder body)
 
 -- | The call of @fail@ that a bind statement makes when its pattern does
--- not match, when the type checker kept the method. The message names the
--- statement, as in GHC.
-doBindFailure :: Syn.DoStmt Syn.Expr -> Maybe Syn.Name -> ValueM (Maybe Expr)
-doBindFailure statement failName =
+-- not match, when the type checker kept the method. The message has the
+-- text and the span of GHC 9.2 and later: the span of the pattern, or else
+-- the span of the statement.
+doBindFailure :: Syn.DoStmt Syn.Expr -> Syn.Pattern -> Maybe Syn.Name -> ValueM (Maybe Expr)
+doBindFailure statement pattern' failName =
   case failName of
     Just name
       | Just _ <- nameAnnotation name,
         Just _ <- syntaxResolved name -> do
           method' <- desugarCastMethod name
-          message <- desugarStringValue ("Pattern match failure in do expression" <> maybe "" ((" at " <>) . renderSourceSpan) (doStmtSourceSpan statement))
+          message <- desugarStringValue ("Pattern match failure in 'do' block" <> maybe "" ((" at " <>) . renderSourceSpan) (patternSourceSpan pattern' <|> doStmtSourceSpan statement))
           pure (Just (ExApp method' message))
     _ -> pure Nothing
+
+patternSourceSpan :: Syn.Pattern -> Maybe Syn.SourceSpan
+patternSourceSpan pattern' =
+  case pattern' of
+    Syn.PSourceSpan span' _ -> Just span'
+    _ -> Nothing
 
 doStmtSourceSpan :: Syn.DoStmt body -> Maybe Syn.SourceSpan
 doStmtSourceSpan statement =
