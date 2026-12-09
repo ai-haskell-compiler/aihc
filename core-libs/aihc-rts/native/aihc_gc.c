@@ -3437,18 +3437,32 @@ static void *aihc_pinned_allocation(AihcPinnedBlock *block) {
 #define AIHC_PINNED_POOL_STEP ((size_t)16)
 #define AIHC_PINNED_POOL_LIMIT ((size_t)512)
 
+/* Each C allocation of a pinned block has one more word after the block.
+   GHC puts pinned byte arrays together in pinned blocks, so a write of a
+   word past the end of an array does not touch the data of the allocator.
+   Some packages write past the end: the Blowfish expandKey of cryptonite
+   writes two Word32 values past its key schedule of 1042 values. Without
+   this word, that write changes the header of the next C allocation, and
+   the C allocator stops the program. */
+#define AIHC_PINNED_TAIL_BYTES sizeof(AihcSlot)
+
 typedef struct AihcPinnedFree {
   struct AihcPinnedFree *next;
 } AihcPinnedFree;
 
 static AihcPinnedFree
-    *aihc_pinned_pool[AIHC_PINNED_POOL_LIMIT / AIHC_PINNED_POOL_STEP];
+    *aihc_pinned_pool[(AIHC_PINNED_POOL_LIMIT + AIHC_PINNED_TAIL_BYTES +
+                       AIHC_PINNED_POOL_STEP - 1) /
+                      AIHC_PINNED_POOL_STEP];
 /* Several capabilities allocate, and a collection frees, so the lists
    take a lock. It is rarely contended. */
 static int aihc_pinned_pool_lock;
 
+/* The size class of a block includes the tail word. */
 static size_t aihc_pinned_pool_class(size_t bytes) {
-  return (bytes + AIHC_PINNED_POOL_STEP - 1) / AIHC_PINNED_POOL_STEP - 1;
+  return (bytes + AIHC_PINNED_TAIL_BYTES + AIHC_PINNED_POOL_STEP - 1) /
+             AIHC_PINNED_POOL_STEP -
+         1;
 }
 
 static void aihc_pinned_pool_acquire(void) {
@@ -3462,11 +3476,11 @@ static void aihc_pinned_pool_release(void) {
   __atomic_store_n(&aihc_pinned_pool_lock, 0, __ATOMIC_RELEASE);
 }
 
-/* A C allocation of at least the given bytes, from the pool when the size
-   is small. The content is unspecified. */
+/* A C allocation of at least the given bytes and the tail word, from the
+   pool when the size is small. The content is unspecified. */
 static void *aihc_pinned_pool_take(size_t bytes) {
   if (bytes > AIHC_PINNED_POOL_LIMIT) {
-    return malloc(bytes);
+    return malloc(bytes + AIHC_PINNED_TAIL_BYTES);
   }
   size_t size_class = aihc_pinned_pool_class(bytes);
   aihc_pinned_pool_acquire();
@@ -6967,8 +6981,10 @@ static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
         memset(allocation, 0, bytes);
       }
     } else {
-      /* aligned_alloc takes a size that is a multiple of the alignment. */
-      size_t rounded = (bytes + alignment - 1) & ~(size_t)(alignment - 1);
+      /* aligned_alloc takes a size that is a multiple of the alignment.
+         The size includes the tail word. */
+      size_t rounded = (bytes + AIHC_PINNED_TAIL_BYTES + alignment - 1) &
+                       ~(size_t)(alignment - 1);
       allocation = aligned_alloc(alignment, rounded);
       if (allocation != NULL && zero_payload) {
         memset(allocation, 0, rounded);
