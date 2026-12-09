@@ -25,6 +25,9 @@ module Aihc.Resolve.Monad
     withExpressionQuote,
     withStaticOperand,
     isStaticOuterLocal,
+    withProcCommand,
+    withArrowTail,
+    isCommandLocal,
   )
 where
 
@@ -54,7 +57,13 @@ data ResolveEnv = ResolveEnv
     envInExpressionQuote :: !Bool,
     -- | The local binders in scope at the innermost @static@ form. The
     -- operand of a @static@ form must be closed, thus it cannot use them.
-    envStaticOuterLocals :: !(Set.Set LocalId)
+    envStaticOuterLocals :: !(Set.Set LocalId),
+    -- | The scope at the start of the innermost @proc@ expression.
+    envProcScope :: !(Maybe Scope),
+    -- | One pair for each arrow that the resolver is in: the scope at the
+    -- start of its @proc@ expression and the scope at the arrow. The arrow
+    -- cannot use a local binder that only the second scope has.
+    envArrowTails :: ![(Scope, Scope)]
   }
 
 data ModuleInfo = ModuleInfo
@@ -120,7 +129,7 @@ runResolveM scope moduleInfo nextLocal action =
 -- order, and the resolved declarations of each local group.
 runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], [ResolveWarning], [[R.Decl]], a)
 runResolveMWithWarnings scope moduleInfo nextLocal action =
-  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty}
+  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
       initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = []}
       (result, finalState) = unResolveM action initialEnv initialState
    in (stateNextLocal finalState, reverse (stateErrors finalState), reverse (stateWarnings finalState), stateLocalGroups finalState, result)
@@ -261,6 +270,30 @@ withStaticOperand =
 -- | Whether a local binder is outside the innermost @static@ form.
 isStaticOuterLocal :: LocalId -> ResolveM Bool
 isStaticOuterLocal localId = asks (Set.member localId . envStaticOuterLocals)
+
+-- | Resolve the pattern and the command of a @proc@ expression. The
+-- current scope is the scope outside the expression.
+withProcCommand :: ResolveM a -> ResolveM a
+withProcCommand = local (\env -> env {envProcScope = Just (envScope env)})
+
+-- | Resolve the arrow of a command: the expression before @-\<@, or a
+-- control operator. The value of the arrow cannot depend on the input of
+-- the @proc@ expression. Thus the arrow cannot use a variable that the
+-- pattern or the command of the @proc@ expression binds.
+withArrowTail :: ResolveM a -> ResolveM a
+withArrowTail =
+  local $ \env ->
+    case envProcScope env of
+      Nothing -> env
+      Just procScope -> env {envArrowTails = (procScope, envScope env) : envArrowTails env}
+
+-- | Whether the current arrow cannot use a local binder, because a @proc@
+-- expression around the arrow binds it. The text is the name of the use.
+isCommandLocal :: Text -> LocalId -> ResolveM Bool
+isCommandLocal name localId = asks (any hidden . envArrowTails)
+  where
+    binds scope = Map.lookup name (scopeTerms scope) == Just (EntityLocal localId)
+    hidden (procScope, tailScope) = binds tailScope && not (binds procScope)
 
 withScope :: Scope -> ResolveM a -> ResolveM a
 withScope scope = local (\env -> env {envScope = scope})

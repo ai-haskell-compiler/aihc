@@ -848,7 +848,7 @@ instance Walkable Expr where
       ETHTypeNameQuote tc ty -> ETHTypeNameQuote <$> walkCheckedTypeOf w tc <*> walk w ty
       ETHSplice inner -> ETHSplice <$> walk w inner
       ETHTypedSplice inner -> ETHTypedSplice <$> walk w inner
-      EProc pat command -> EProc <$> walk w pat <*> walk w command
+      EProc methods pat command -> EProc <$> walk w methods <*> walk w pat <*> walk w command
       EStatic tc method inner -> EStatic <$> walkCheckedTypeOf w tc <*> walk w method <*> walk w inner
       EPragma pragma inner -> EPragma pragma <$> walk w inner
 
@@ -876,6 +876,10 @@ instance Walkable DoBindMethods where
 instance Walkable DoRecMethods where
   walk w (DoRecMethods mfix return' bind) =
     DoRecMethods <$> walk w mfix <*> walk w return' <*> walk w bind
+
+instance Walkable ProcMethods where
+  walk w (ProcMethods arr compose first app choice loop) =
+    ProcMethods <$> walk w arr <*> walk w compose <*> walk w first <*> walk w app <*> walk w choice <*> walk w loop
 
 instance Walkable Cmd where
   walk w = walkCmd w $ \case
