@@ -2032,6 +2032,18 @@ static void apply_resume(const AihcResume *resume);
 /* Set when a raise of this command collected. */
 static int raise_collected;
 
+/* A promotion by a copy makes each copied thunk an indirection to its
+   copy. The driver then names each such thunk by its copy. */
+static void name_promoted_copies(void) {
+  for (size_t identity = 1; identity < entry_capacity; ++identity) {
+    Entry *entry = &entries[identity];
+    if (entry->defined && !entry->indirection && entry->address != NULL &&
+        entry->address->header == (AihcSlot)(uintptr_t)&aihc_indirection_info) {
+      entry->address = aihc_untag(entry->address->fields[0]);
+    }
+  }
+}
+
 /* Raise as compiled code does. An exception that unwinds the update frame
    of a claimed thunk updates the thunk with an AP_STACK thunk, which takes
    words from the reservation. With several capabilities, the update of a
@@ -2106,6 +2118,8 @@ static const AihcResume *raise_with_roots(AihcValue *exception,
   free(updated);
   if (capability->machine->gc_count == collections) {
     consume_reservation(before);
+    /* The update of a global thunk can copy the exception into gen2. */
+    name_promoted_copies();
   } else {
     raise_collected = 1;
   }
@@ -2312,13 +2326,7 @@ static void command_promote(char **tokens, size_t count) {
     report_collection();
     return;
   }
-  for (size_t identity = 1; identity < entry_capacity; ++identity) {
-    Entry *entry = &entries[identity];
-    if (entry->defined && !entry->indirection && entry->address != NULL &&
-        entry->address->header == (AihcSlot)(uintptr_t)&aihc_indirection_info) {
-      entry->address = aihc_untag(entry->address->fields[0]);
-    }
-  }
+  name_promoted_copies();
 }
 
 static void run_command(char **tokens, size_t count) {
