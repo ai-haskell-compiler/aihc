@@ -94,7 +94,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
+import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
@@ -183,7 +183,7 @@ simplifyProgram primPackage phase siteLimit program =
           | DeclVal declaration <- programDecls program,
             callPatternSpec (valInline declaration),
             Set.notMember (valName declaration) ruleNames,
-            exprSize env (valBody declaration) <= callPatternBodyLimit
+            exprSizeAtMost env callPatternBodyLimit (valBody declaration)
           ]
       escaping = Set.fromList [valName declaration | DeclVal declaration <- programDecls program, valVis declaration == Pub] <> ruleValueNames (programDecls program)
       callArities = topCallArities escaping (Map.elems bodies)
@@ -380,10 +380,15 @@ candidateGuidance env arities body =
   Guidance
     { guidanceSize = inlineSize env body,
       guidanceTailsKnown = tailsKnownIn env arities (underLambdas body),
-      guidanceParameters = Map.fromList [(binderName binder, parameter binder) | binder <- parameters body],
+      guidanceParameters = bodyParameters body,
       guidanceLoops = hasRecursiveGroup body,
       guidanceLeaves = inlineTailLeaves env (underValueLambdas body)
     }
+
+-- | The uses of each value parameter of a body. This is a part of
+-- 'candidateGuidance' that does not walk the body for its size.
+bodyParameters :: Expr -> Map Name ParameterGuidance
+bodyParameters body = Map.fromList [(binderName binder, parameter binder) | binder <- parameters body]
   where
     parameters expr =
       case expr of
@@ -1426,7 +1431,7 @@ impliedLiteralAlternatives env scrutinee binder alternatives
     [Alt AltDefault [] [] defaultRhs] <- defaults,
     not (null literals),
     length literals <= impliedLiteralLimit,
-    exprSize (spEnv env) defaultRhs <= impliedSizeLimit,
+    exprSizeAtMost (spEnv env) impliedSizeLimit defaultRhs,
     Just scrutineeType <- exprType (spEnv env) scrutinee = do
       before <- get
       implied <- mapM (covered name scrutineeType defaultRhs) literals
@@ -1508,7 +1513,7 @@ shareFieldAlternatives types scrutinee binder alternatives
         used@(_ : _) <- usedFields leader,
         length used <= sharedFieldLimit,
         all (shareable leader) used,
-        exprSize types (altRhs leader) > sharedSizeLimit,
+        not (exprSizeAtMost types sharedSizeLimit (altRhs leader)),
         members@(_ : _) <- [(other, correspondence) | other <- NE.toList alternatives, altCon other /= altCon leader, Just correspondence <- [matching leader used other]] =
           Just (leader, members, used)
       | otherwise = Nothing
@@ -1678,7 +1683,7 @@ joinEqualAlternatives types scrutinee binder alternatives
     joinGroup leader
       | null (altTypeBinders leader),
         uniformAlternative types leader,
-        exprSize types (altRhs leader) > joinSizeLimit,
+        not (exprSizeAtMost types joinSizeLimit (altRhs leader)),
         used <- usedFields leader,
         members@(_ : _) <- [(other, correspondence) | other <- NE.toList alternatives, altCon other /= altCon leader, Just correspondence <- [matching leader used other]] =
           Just (leader, members, used)
@@ -2947,9 +2952,11 @@ localCandidateEnv env binder rhs body
   where
     name = binderName binder
     mentioned = exprFreeNames rhs
+    -- The guidance walks the whole body for its size. Only a candidate
+    -- needs it, so the tests below do not read it.
     guidance = candidateGuidance (spEnv env) (spArity (spFixed env)) rhs
-    reducing = any (\parameter -> parameterScrutinised parameter || any (>= 1) (parameterCallArities parameter)) (guidanceParameters guidance)
-    tiny = exprSize (spEnv env) (underLambdas rhs) <= tinyLocalSize
+    reducing = any (\parameter -> parameterScrutinised parameter || any (>= 1) (parameterCallArities parameter)) (bodyParameters rhs)
+    tiny = exprSizeAtMost (spEnv env) tinyLocalSize (underLambdas rhs)
 
 -- | The largest body of a local function that is a candidate at each site.
 -- See 'localCandidateEnv'.
@@ -2968,13 +2975,12 @@ largeJoinPoint env name rhs body =
   case occurrences name body of
     Occurrences uses _ ->
       uses > 1
-        && size > joinSmallSize
+        && not (exprSizeAtMost (spEnv env) joinSmallSize (lambdaBody rhs))
         -- The test of the tail calls is a cheaper walk than the growth,
         -- which sizes the body again for each call.
         && onlyTailCalls name (functionArity rhs) body
         && joinCopyGrowth env name rhs body > joinCopyLimit
   where
-    size = exprSize (spEnv env) (lambdaBody rhs)
     lambdaBody expr =
       case expr of
         ExLam _ inner -> lambdaBody inner
@@ -5300,7 +5306,7 @@ data Sink = Sink
 -- A copy of the read at each use gives the same value. Any other call
 -- with a state token can have an effect, so the value is not accepted.
 repeatableValue :: Simpl -> Expr -> Bool
-repeatableValue env expr = exprSize (spEnv env) expr <= repeatableSize && go (spEnv env) expr
+repeatableValue env expr = exprSizeAtMost (spEnv env) repeatableSize expr && go (spEnv env) expr
   where
     go typeEnv value =
       case value of
