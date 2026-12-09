@@ -6388,10 +6388,23 @@ c2hsArguments config cInfo file output macrosPath importRoots = do
       options = HackageCabal.cCompileCcOptions cInfo <> HackageCabal.fileInfoCppOptions file
   pure
     ( ["--cpp=" <> compiler, "--cppopts=-E"]
-        <> map ("--cppopts=" <>) (cflags <> options <> hostPlatformMacros target <> ["-include", macrosPath] <> map ("-I" <>) includeDirs)
+        <> map ("--cppopts=" <>) (cflags <> c2hsDialectArguments target <> options <> hostPlatformMacros target <> ["-include", macrosPath] <> map ("-I" <>) includeDirs)
         <> map ("--include=" <>) (nub importRoots)
         <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output, input]
     )
+
+-- | The C preprocessor arguments that make the glibc headers give the GNU C
+-- dialect that c2hs parses. c2hs parses C as a GCC newer than version 7,
+-- where @_Float32@ and @_Float128@ are keywords. Clang tells the headers that
+-- it is GCC 4.2, and glibc also examines the Clang version. Thus glibc
+-- declares @typedef float _Float32;@ and @typedef __float128 _Float128;@,
+-- and c2hs stops with a syntax error. These arguments remove the Clang
+-- version and give a GCC version, as a GCC preprocessor does. @__clang__@
+-- stays: with it, glibc only selects declarations that c2hs can parse.
+c2hsDialectArguments :: NativeTarget -> [String]
+c2hsDialectArguments target
+  | fst (cabalPlatformForTarget target) == HackagePackage.Linux = ["-U__clang_major__", "-U__clang_minor__", "-fgnuc-version=13"]
+  | otherwise = []
 
 -- | Whether hsc2hs can read the constants of a target out of its assembly.
 -- Its parser reads the assembly of a native target. The assembly of
