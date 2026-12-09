@@ -2,12 +2,10 @@
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
-{-# LANGUAGE TypeAbstractions #-}
-{-# LANGUAGE TypeApplications, TypeFamilies #-}
+{-# LANGUAGE PolyKinds, TypeAbstractions, TypeApplications, TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 
 module Main (main) where
