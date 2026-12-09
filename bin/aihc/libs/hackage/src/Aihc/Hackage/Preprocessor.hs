@@ -16,9 +16,13 @@ module Aihc.Hackage.Preprocessor
     preprocessorToolName,
     preprocessorEnvironmentVariable,
     c2hsImports,
+    GhcPreprocessor (..),
+    sourceHeaderOptions,
+    ghcPreprocessor,
   )
 where
 
+import Data.List (stripPrefix)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -87,3 +91,73 @@ c2hsImports source =
       ["import", name] -> [name]
       _ -> []
   ]
+
+-- | A program that GHC runs on a Haskell source before it reads the
+-- source, as the @-F@ and @-pgmF@ options select it. An example is
+-- @hspec-discover@. GHC gives the program the name of the original source,
+-- the input file, the output file, and then each @-optF@ argument.
+data GhcPreprocessor = GhcPreprocessor
+  { ghcPreprocessorProgram :: !String,
+    ghcPreprocessorArguments :: ![String]
+  }
+  deriving (Eq, Show)
+
+-- | The preprocessor that GHC options select. GHC runs the program of
+-- @-pgmF@ only when @-F@ is also present. A @-pgmF@ or an @-optF@ takes
+-- its argument in the same word or in the next word, as in GHC. The last
+-- @-pgmF@ replaces each earlier one.
+ghcPreprocessor :: [String] -> Maybe GhcPreprocessor
+ghcPreprocessor = go False Nothing []
+  where
+    go enabled program arguments options =
+      case options of
+        [] | enabled -> (`GhcPreprocessor` reverse arguments) <$> program
+        [] -> Nothing
+        "-F" : rest -> go True program arguments rest
+        "-pgmF" : value : rest -> go enabled (Just value) arguments rest
+        "-optF" : value : rest -> go enabled program (value : arguments) rest
+        option : rest
+          | Just value <- stripPrefix "-pgmF" option, not (null value) -> go enabled (Just value) arguments rest
+          | Just value <- stripPrefix "-optF" option, not (null value) -> go enabled program (value : arguments) rest
+          | otherwise -> go enabled program arguments rest
+
+-- | The options of the @OPTIONS_GHC@ and @OPTIONS@ pragmas in the header of
+-- a Haskell source, in source order. The header is the part before the
+-- first token that is not a pragma or a comment. Each pragma gives the
+-- words of its body. A quoted option is not supported.
+sourceHeaderOptions :: Text -> [String]
+sourceHeaderOptions = go . T.dropWhile (== '\xFEFF')
+  where
+    go text
+      | Just pragma <- T.stripPrefix "{-#" input =
+          let (body, rest) = T.breakOn "#-}" pragma
+           in if T.null rest
+                then []
+                else pragmaOptions body <> go (T.drop 3 rest)
+      | Just comment <- T.stripPrefix "{-" input = maybe [] go (skipBlockComment (1 :: Int) comment)
+      | isLineComment input = go (T.dropWhile (/= '\n') input)
+      | Just line <- T.stripPrefix "#!" input = go (T.dropWhile (/= '\n') line)
+      | otherwise = []
+      where
+        input = T.stripStart text
+
+    pragmaOptions body =
+      case T.words body of
+        name : options | T.toUpper name `elem` ["OPTIONS_GHC", "OPTIONS"] -> map T.unpack options
+        _ -> []
+
+    -- Two or more dashes start a line comment only when no other symbol
+    -- character follows them. For example, @-->@ is an operator.
+    isLineComment input =
+      case T.uncons (T.dropWhile (== '-') input) of
+        _ | T.length (T.takeWhile (== '-') input) < 2 -> False
+        Nothing -> True
+        Just (next, _) -> next `notElem` ("!#$%&*+./<=>?@\\^|~:" :: String)
+
+    -- The text after the end of a block comment. Block comments nest.
+    skipBlockComment depth text
+      | depth == 0 = Just text
+      | Just rest <- T.stripPrefix "-}" text = skipBlockComment (depth - 1) rest
+      | Just rest <- T.stripPrefix "{-" text = skipBlockComment (depth + 1) rest
+      | Just (_, rest) <- T.uncons text = skipBlockComment depth rest
+      | otherwise = Nothing

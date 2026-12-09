@@ -65,7 +65,8 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, mkPackageName, unPackageName)
 import Aihc.Native (NativeTarget (..), PositionIndependence (..), nativeTargetStoreDirectory)
 import Aihc.PackagePlan
-  ( PackagePlan (..),
+  ( BuildTool (..),
+    PackagePlan (..),
     PlanOrigin (..),
     PlanRequest (..),
     PlannedPackages (..),
@@ -284,7 +285,7 @@ componentLocalRoots component =
           go
             (Set.insert key seen)
             (if readsSources plan then Set.insert (planSourcePath plan) roots else roots)
-            (planDependencyPlans plan <> concatMap toolPlans (planBuildTools plan) <> rest)
+            (planDependencyPlans plan <> concatMap toolPlans (planBuildTools plan <> planComponentBuildTools plan) <> rest)
       where
         key = (planName plan, planSourcePath plan)
     toolPlans tool = toolPlanRoot tool : Map.elems (toolPlanPackages tool)
@@ -422,6 +423,14 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
               componentWarnings = origin == PlanLocal,
               componentItem = item (T.pack name),
               componentRuntimeOptions = map T.pack (executableInfoRuntimeOptions executable),
+              -- The plan has the tools of the library and of the selected
+              -- programs of the root. A program builds the tools that it
+              -- names.
+              componentBuildTools =
+                [ tool
+                | tool <- nub (planBuildTools rootPlan <> planComponentBuildTools rootPlan),
+                  buildToolExecutable (toolPlanTool tool) `elem` executableInfoBuildTools executable
+                ],
               componentInputs = \packages -> do
                 -- The main module is the module that the @main-is@ file
                 -- declares, as MicroHs builds it. GHC instead needs
