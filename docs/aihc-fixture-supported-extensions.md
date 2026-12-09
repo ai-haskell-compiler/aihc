@@ -3,10 +3,10 @@
 ## Summary
 
 - Total Extensions: 91
-- Supported: 64
-- In Progress: 27
-- Fixtures (eval): 763
-- Fixtures (fc): 710
+- Supported: 68
+- In Progress: 23
+- Fixtures (eval): 775
+- Fixtures (fc): 712
 
 ## Extension Status
 
@@ -14,7 +14,7 @@
 |----------------------------|:------:|---------------|
 | AllowAmbiguousTypes        |   🟢    | 13/13         |
 | ApplicativeDo              |   🟢    | 2/2           |
-| Arrows                     |   🔴    | 0/1           |
+| Arrows                     |   🟢    | 2/2           |
 | BangPatterns               |   🟢    | 20/20         |
 | BlockArguments             |   🟢    | 2/2           |
 | CApiFFI                    |   🟢    | 4/4           |
@@ -27,7 +27,7 @@
 | DeriveFunctor              |   🟢    | 5/5           |
 | DeriveGeneric              |   🟢    | 11/11         |
 | DeriveTraversable          |   🟢    | 2/2           |
-| DerivingStrategies         |   🟡    | 47/49         |
+| DerivingStrategies         |   🟡    | 48/50         |
 | DerivingVia                |   🟡    | 22/24         |
 | DuplicateRecordFields      |   🟢    | 1/1           |
 | EmptyCase                  |   🟢    | 7/7           |
@@ -36,7 +36,7 @@
 | ExistentialQuantification  |   🟢    | 16/16         |
 | ExplicitForAll             |   🔴    | 17/19         |
 | ExplicitNamespaces         |   🟢    | 4/4           |
-| ExtendedDefaultRules       |   🔴    | 0/1           |
+| ExtendedDefaultRules       |   🟢    | 1/1           |
 | ExtendedLiterals           |   🟢    | 13/13         |
 | FlexibleContexts           |   🟢    | 41/41         |
 | FlexibleInstances          |   🟡    | 66/67         |
@@ -44,7 +44,7 @@
 | FunctionalDependencies     |   🟢    | 32/32         |
 | GADTs                      |   🟡    | 167/168       |
 | GADTSyntax                 |   🟢    | 2/2           |
-| GeneralizedNewtypeDeriving |   🟢    | 21/21         |
+| GeneralizedNewtypeDeriving |   🟢    | 22/22         |
 | GHCForeignImportPrim       |   🔴    | 7/9           |
 | ImplicitParams             |   🟢    | 6/6           |
 | ImportQualifiedPost        |   🟢    | 2/2           |
@@ -53,7 +53,7 @@
 | InterruptibleFFI           |   🟢    | 1/1           |
 | KindSignatures             |   🟢    | 104/104       |
 | LambdaCase                 |   🟢    | 6/6           |
-| MagicHash                  |   🟡    | 388/390       |
+| MagicHash                  |   🟡    | 389/391       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
@@ -76,7 +76,7 @@
 | QuantifiedConstraints      |   🟢    | 6/6           |
 | QuasiQuotes                |   🟢    | 1/1           |
 | RankNTypes                 |   🟡    | 69/70         |
-| RebindableSyntax           |   🟡    | 31/32         |
+| RebindableSyntax           |   🟢    | 32/32         |
 | RecordWildCards            |   🟢    | 2/2           |
 | RecursiveDo                |   🟢    | 17/17         |
 | RequiredTypeArguments      |   🔴    | 0/1           |
@@ -87,7 +87,7 @@
 | StarIsType                 |   🟢    | 4/4           |
 | StaticPointers             |   🟢    | 1/1           |
 | Strict                     |   🔴    | 2/3           |
-| StrictData                 |   🔴    | 0/1           |
+| StrictData                 |   🟢    | 1/1           |
 | TemplateHaskellQuotes      |   🟢    | 1/1           |
 | TransformListComp          |   🟢    | 3/3           |
 | TypeAbstractions           |   🔴    | 5/6           |
