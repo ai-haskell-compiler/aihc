@@ -84,6 +84,7 @@ main =
       testCase "parses constraint arguments" test_parsesConstraints,
       testCase "plans local packages and honours a lock" test_plansLocalPackages,
       testCase "plans the build tools of a library for the host" test_plansBuildTools,
+      testCase "refuses a plan with a package that has known defects" test_refusesKnownBadPackage,
       testCase "package lock fixtures" test_packageLockFixtures,
       testCase "parses a project file" test_parsesProjectFile,
       testCase "plans the packages and targets of a project" test_plansProject,
@@ -1045,6 +1046,51 @@ test_parsesConstraints = do
 -- the package of the tool with its executable, solved apart from the plan.
 -- A @build-tools@ entry that names no package and no known tool stays a
 -- plan error.
+-- A plan with cryptonite, at any version, is an error. The message gives
+-- the chain of dependencies to it and the option that accepts the plan.
+-- With the option, the same request gives a plan.
+test_refusesKnownBadPackage :: Assertion
+test_refusesKnownBadPackage =
+  withTempDir "aihc-package-plan" $ \directory -> do
+    let root = directory </> "root"
+        mid = directory </> "mid"
+        bad = directory </> "cryptonite"
+    mapM_ (createDirectoryIfMissing True) [root, mid, bad]
+    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, mid"])
+    writeFile (mid </> "mid.cabal") (cabalFile "mid" "1.0" [] ["build-depends: base, cryptonite"])
+    writeFile (bad </> "cryptonite.cabal") (cabalFile "cryptonite" "0.30" [] ["build-depends: base"])
+    let request =
+          PlanRequest
+            { requestRoots = [RootLocal root],
+              requestGoals = [],
+              requestExecutables = Nothing,
+              requestTestSuites = False,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Nothing,
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
+              requestPins = Map.empty,
+              requestLockFile = Nothing,
+              requestLockMode = LockNormal,
+              requestAllowKnownBad = False,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
+            }
+    refused <- try (planPackages request)
+    case refused of
+      Right _ -> assertFailure "the plan with cryptonite is not refused"
+      Left (problem :: IOException) -> do
+        let message = show problem
+        assertBool message ("cryptonite-0.30: it is no longer maintained" `isInfixOf` message)
+        assertBool message ("Dependency chain: root -> mid -> cryptonite" `isInfixOf` message)
+        assertBool message ("--unsafe-allow-known-bad-libraries" `isInfixOf` message)
+    allowed <- planPackages request {requestAllowKnownBad = True}
+    assertBool "the accepted plan has cryptonite" (Map.member (mkPackageName "cryptonite") (plannedPlans allowed))
+
 test_plansBuildTools :: Assertion
 test_plansBuildTools =
   withTempDir "aihc-package-plan" $ \directory -> do
@@ -1077,6 +1123,7 @@ test_plansBuildTools =
               requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
+              requestAllowKnownBad = False,
               requestPkgConfigModules = Nothing,
               requestVerbose = const (pure ())
             }
@@ -1147,6 +1194,7 @@ test_plansLocalPackages =
               requestPins = Map.empty,
               requestLockFile = Just lockFile,
               requestLockMode = mode,
+              requestAllowKnownBad = False,
               requestPkgConfigModules = Nothing,
               requestVerbose = const (pure ())
             }
@@ -1228,6 +1276,7 @@ test_packageLockFixtures =
                   RootLocal _ -> Just lockFile
                   RootHackage _ _ -> Nothing,
                 requestLockMode = mode,
+                requestAllowKnownBad = False,
                 requestPkgConfigModules = Nothing,
                 requestVerbose = const (pure ())
               }
@@ -1361,6 +1410,7 @@ checkHackageBootLibraryVersion directory queries = do
           requestPins = Map.empty,
           requestLockFile = Nothing,
           requestLockMode = LockNormal,
+          requestAllowKnownBad = False,
           requestPkgConfigModules = Nothing,
           requestVerbose = const (pure ())
         }
@@ -1406,6 +1456,7 @@ checkSolveWithoutArchives directory = do
           requestPins = Map.empty,
           requestLockFile = Nothing,
           requestLockMode = LockNormal,
+          requestAllowKnownBad = False,
           requestPkgConfigModules = Nothing,
           requestVerbose = const (pure ())
         }
@@ -1512,6 +1563,7 @@ test_plansProject =
               requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
+              requestAllowKnownBad = False,
               requestPkgConfigModules = Nothing,
               requestVerbose = const (pure ())
             }
@@ -1603,6 +1655,7 @@ test_plansWholeProjectDependency =
               requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
+              requestAllowKnownBad = False,
               requestPkgConfigModules = Nothing,
               requestVerbose = const (pure ())
             }
@@ -1638,6 +1691,7 @@ test_coreLibsMode =
               requestPins = Map.empty,
               requestLockFile = Nothing,
               requestLockMode = LockNormal,
+              requestAllowKnownBad = False,
               requestPkgConfigModules = Nothing,
               requestVerbose = const (pure ())
             }
@@ -1681,6 +1735,7 @@ writeWholeProjectFixture directory = do
         requestPins = Map.empty,
         requestLockFile = Nothing,
         requestLockMode = LockNormal,
+        requestAllowKnownBad = False,
         requestPkgConfigModules = Nothing,
         requestVerbose = const (pure ())
       }

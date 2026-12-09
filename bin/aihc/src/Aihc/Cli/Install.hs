@@ -1219,6 +1219,7 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
         requestPins = planPins options,
         requestLockFile = if planUseLock options then (</> lockFileName) <$> lockDirectory else Nothing,
         requestLockMode = lockMode,
+        requestAllowKnownBad = planAllowKnownBad options,
         requestPkgConfigModules = pkgConfigModules,
         requestVerbose = verbose
       }

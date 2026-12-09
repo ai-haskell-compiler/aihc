@@ -286,6 +286,9 @@ data PlanRequest = PlanRequest
     -- | The local lock file. Hackage targets have no lock file.
     requestLockFile :: !(Maybe FilePath),
     requestLockMode :: !LockMode,
+    -- | Accept a plan that has a package of 'knownBadPackages'. Without
+    -- it, such a plan is an error.
+    requestAllowKnownBad :: !Bool,
     requestVerbose :: String -> IO ()
   }
 
@@ -319,6 +322,54 @@ unsupportedPackages =
     [ (mkPackageName "ghc", "it is the GHC compiler as a library, and it needs the internals of GHC itself"),
       (mkPackageName "ghci", "it is the GHC interpreter library, and it needs the internals of GHC itself")
     ]
+
+-- | Packages that aihc can build but refuses by default, with the reason.
+-- Each of them has known defects. A plan that has one of them, at any
+-- version, fails. The option @--unsafe-allow-known-bad-libraries@ accepts
+-- such a plan.
+knownBadPackages :: Map PackageName String
+knownBadPackages =
+  Map.fromList
+    [ (mkPackageName "cryptonite", "it is no longer maintained and it has known bugs. Use crypton instead")
+    ]
+
+-- | Fail when a solution has a package of 'knownBadPackages', unless the
+-- request accepts them. The message gives a chain of dependencies from a
+-- root or goal to each bad package.
+checkKnownBad :: PlanRequest -> [PackageName] -> Solution -> IO ()
+checkKnownBad request starts solution
+  | requestAllowKnownBad request = pure ()
+  | otherwise =
+      case [(name, reason, assignment) | (name, reason) <- Map.toAscList knownBadPackages, Just assignment <- [Map.lookup name solution]] of
+        [] -> pure ()
+        bad ->
+          ioError . userError . intercalate "\n" $
+            "The plan has packages with known defects:"
+              : concat
+                [ [ "  " <> unPackageName name <> "-" <> showVersion (assignmentVersion assignment) <> ": " <> reason <> ".",
+                    case Map.lookup name paths of
+                      Just path@(_ : _ : _) -> "    Dependency chain: " <> intercalate " -> " (map unPackageName path)
+                      _ -> "    You asked for it directly."
+                  ]
+                | (name, reason, assignment) <- bad
+                ]
+              <> ["Remove the dependency, or give --unsafe-allow-known-bad-libraries to build the plan all the same."]
+  where
+    -- The shortest chain from a start to each package of the solution.
+    paths = breadthFirst (Map.fromList [(start, [start]) | start <- starts']) starts'
+    starts' = filter (`Map.member` solution) (map canonicalPackageName starts)
+    breadthFirst known [] = known
+    breadthFirst known frontier =
+      let next =
+            Map.fromList
+              [ (dependency, (known Map.! name) <> [dependency])
+              | name <- frontier,
+                Just assignment <- [Map.lookup name solution],
+                dependency <- Map.keys (assignmentDependencies assignment),
+                Map.notMember dependency known
+              ]
+          known' = Map.union known next
+       in breadthFirst known' (Map.keys next)
 
 -- | Parse a @--constraint@ argument: @NAME RANGE@, or @NAME@ followed by
 -- @+flag@ and @-flag@ words.
@@ -422,6 +473,7 @@ planWith toolPath finish request = do
     when (Map.member name packageAliases) $
       ioError (userError ("The package " <> unPackageName name <> " at " <> path <> " has the name of a boot library"))
   (solution, solved) <- solveWithLock request inputs config localDirectories
+  checkKnownBad request (map fst roots <> map fst (requestGoals request)) solution
   (toolPlans, componentToolPlans) <-
     if requestCheckBuildTools request
       then do
