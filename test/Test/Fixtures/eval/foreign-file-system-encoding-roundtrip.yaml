@@ -1,0 +1,34 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Word (Word8)
+    import Foreign.Marshal.Array (peekArray, withArrayLen)
+    import Foreign.Ptr (castPtr)
+    import qualified GHC.Foreign as GHC
+    import GHC.IO.Encoding (TextEncoding, getFileSystemEncoding, mkTextEncoding)
+
+    -- The byte 255 is not valid UTF-8.
+    roundtrip :: TextEncoding -> IO ()
+    roundtrip encoding = do
+      decoded <- withArrayLen [97, 255 :: Word8] $ \count pointer ->
+        GHC.peekCStringLen encoding (castPtr pointer, count)
+      print decoded
+      encoded <- GHC.withCStringLen encoding decoded $ \(pointer, count) ->
+        peekArray count (castPtr pointer) :: IO [Word8]
+      print encoded
+
+    main :: IO ()
+    main = do
+      getFileSystemEncoding >>= roundtrip
+      mkTextEncoding "UTF-8//ROUNDTRIP" >>= roundtrip
+expression: main
+stdout: |
+  "a\56575"
+  [97,255]
+  "a\56575"
+  [97,255]
+output: |
+  ()
+status: pass
+reason: The file system encoding and UTF-8//ROUNDTRIP decode a byte that is not valid UTF-8 to a surrogate escape and encode it back to the byte, as in base

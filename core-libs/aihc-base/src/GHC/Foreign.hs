@@ -10,6 +10,10 @@
 -- a byte order mark and then big-endian code units, as base does. When it
 -- reads, a byte order mark selects the byte order, and the default is
 -- big-endian.
+--
+-- The UTF-8 encoding with the suffix @//ROUNDTRIP@ escapes each byte that
+-- is not valid UTF-8 as a lone surrogate, as in base. The file system
+-- encoding is this encoding.
 module GHC.Foreign
   ( peekCString,
     peekCStringLen,
@@ -25,11 +29,12 @@ import Data.Word (Word8)
 import Foreign.C.String (CString, CStringLen)
 import Foreign.C.String qualified as C
 import Foreign.Marshal.Alloc (allocaBytes, mallocBytes)
-import Foreign.Marshal.Array (peekArray, pokeArray)
+import Foreign.Marshal.Array (peekArray, peekArray0, pokeArray)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import GHC.Char (chr)
 import GHC.IO.Encoding (TextEncoding, textEncodingName)
 import GHC.Internal.Base (ord)
+import GHC.Internal.Utf8 (decodeUtf8Roundtrip, encodeUtf8Roundtrip)
 import Prelude
 
 -- | The byte order of a code unit.
@@ -38,6 +43,8 @@ data ByteOrder = BigEndian | LittleEndian
 -- | The codec of an encoding.
 data Codec
   = Utf8
+  | -- | UTF-8 that escapes each invalid byte as a lone surrogate.
+    Utf8Roundtrip
   | -- | A codec with code units of a number of bytes: 2 for UTF-16 and 4
     -- for UTF-32. With no byte order, the codec has a byte order mark.
     Units Int (Maybe ByteOrder)
@@ -48,7 +55,15 @@ data Codec
 -- mode, such as @//IGNORE@.
 codecOf :: TextEncoding -> Codec
 codecOf encoding =
-  case takeWhile (/= '/') (textEncodingName encoding) of
+  case textEncodingName encoding of
+    "UTF-8//ROUNDTRIP" -> Utf8Roundtrip
+    "UTF8//ROUNDTRIP" -> Utf8Roundtrip
+    name -> codecOfBase (takeWhile (/= '/') name)
+
+-- | The codec of an encoding name with no failure mode.
+codecOfBase :: String -> Codec
+codecOfBase name =
+  case name of
     "UTF-8" -> Utf8
     "UTF-8BOM" -> Utf8
     "UTF8" -> Utf8
@@ -64,6 +79,7 @@ peekCString :: TextEncoding -> CString -> IO String
 peekCString encoding pointer =
   case codecOf encoding of
     Utf8 -> C.peekCString pointer
+    Utf8Roundtrip -> decodeRoundtrip <$> peekArray0 0 (castPtr pointer)
     Bytes -> C.peekCAString pointer
     Units size order -> do
       count <- unitCount size pointer 0
@@ -73,6 +89,7 @@ peekCStringLen :: TextEncoding -> CStringLen -> IO String
 peekCStringLen encoding (pointer, byteCount) =
   case codecOf encoding of
     Utf8 -> C.peekCStringLen (pointer, byteCount)
+    Utf8Roundtrip -> decodeRoundtrip <$> peekArray byteCount (castPtr pointer)
     Bytes -> C.peekCAStringLen (pointer, byteCount)
     Units size order -> decodeUnits size order <$> peekArray byteCount (castPtr pointer)
 
@@ -80,6 +97,7 @@ newCString :: TextEncoding -> String -> IO CString
 newCString encoding string =
   case codecOf encoding of
     Utf8 -> C.newCString string
+    Utf8Roundtrip -> newBytes0 (encodeRoundtrip string)
     Bytes -> C.newCAString string
     Units size order -> do
       let bytes = encodeUnits size order string ++ replicate size 0
@@ -91,6 +109,7 @@ newCStringLen :: TextEncoding -> String -> IO CStringLen
 newCStringLen encoding string =
   case codecOf encoding of
     Utf8 -> C.newCStringLen string
+    Utf8Roundtrip -> newBytes (encodeRoundtrip string)
     Bytes -> C.newCAStringLen string
     Units size order -> do
       let bytes = encodeUnits size order string
@@ -103,6 +122,7 @@ withCString :: TextEncoding -> String -> (CString -> IO a) -> IO a
 withCString encoding string action =
   case codecOf encoding of
     Utf8 -> C.withCString string action
+    Utf8Roundtrip -> withBytes0 (encodeRoundtrip string) action
     Bytes -> C.withCAString string action
     Units size order -> do
       let bytes = encodeUnits size order string ++ replicate size 0
@@ -114,11 +134,48 @@ withCStringLen :: TextEncoding -> String -> (CStringLen -> IO a) -> IO a
 withCStringLen encoding string action =
   case codecOf encoding of
     Utf8 -> C.withCStringLen string action
+    Utf8Roundtrip -> withBytes (encodeRoundtrip string) action
     Bytes -> C.withCAStringLen string action
     Units size order -> do
       let bytes = encodeUnits size order string
           byteCount = length bytes
       allocaBytes byteCount $ \pointer -> do
+        pokeArray pointer bytes
+        action (castPtr pointer, byteCount)
+
+decodeRoundtrip :: [Word8] -> String
+decodeRoundtrip bytes = decodeUtf8Roundtrip (map fromIntegral bytes)
+
+encodeRoundtrip :: String -> [Word8]
+encodeRoundtrip string = map fromIntegral (encodeUtf8Roundtrip string)
+
+-- | Copy bytes and a NUL terminator into fresh storage.
+newBytes0 :: [Word8] -> IO CString
+newBytes0 bytes = do
+  pointer <- mallocBytes (length bytes + 1)
+  pokeArray pointer (bytes ++ [0])
+  pure (castPtr pointer)
+
+-- | Copy bytes into fresh storage.
+newBytes :: [Word8] -> IO CStringLen
+newBytes bytes = do
+  let byteCount = length bytes
+  pointer <- mallocBytes byteCount
+  pokeArray pointer bytes
+  pure (castPtr pointer, byteCount)
+
+-- | Run an action on a temporary copy of bytes and a NUL terminator.
+withBytes0 :: [Word8] -> (CString -> IO a) -> IO a
+withBytes0 bytes action =
+  allocaBytes (length bytes + 1) $ \pointer -> do
+    pokeArray pointer (bytes ++ [0])
+    action (castPtr pointer)
+
+-- | Run an action on a temporary copy of bytes.
+withBytes :: [Word8] -> (CStringLen -> IO a) -> IO a
+withBytes bytes action =
+  let byteCount = length bytes
+   in allocaBytes byteCount $ \pointer -> do
         pokeArray pointer bytes
         action (castPtr pointer, byteCount)
 
