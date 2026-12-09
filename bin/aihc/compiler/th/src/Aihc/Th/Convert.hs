@@ -547,8 +547,14 @@ literal tree =
     TreeNode "WordPrimL" [TreeInteger number]
       | number >= 0 -> Right (EInt number TWordHash (T.pack (show number) <> "##"))
     TreeNode "CharPrimL" [TreeChar char] -> Right (ECharHash char (T.pack (show char) <> "#"))
+    TreeNode "FloatPrimL" [ratio] -> primitiveFractional TFloatHash "#" <$> rationalFromTree ratio
+    TreeNode "DoublePrimL" [ratio] -> primitiveFractional TDoubleHash "##" <$> rationalFromTree ratio
     _ -> unsupported "literal" tree
   where
+    -- A primitive fractional literal also has its sign in the literal, as
+    -- @-1.5##@ has.
+    primitiveFractional floatType suffix value =
+      EFloat value floatType ((if value < 0 then "-" else "") <> rationalText (abs value) <> suffix)
     integerLiteral number = EInt number TInteger (T.pack (show number))
     fractionalLiteral value = EFloat value TFractional (rationalText value)
 

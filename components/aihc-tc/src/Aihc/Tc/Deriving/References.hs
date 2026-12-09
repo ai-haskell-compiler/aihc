@@ -226,13 +226,21 @@ data UnliftedFieldReferences = UnliftedFieldReferences
     -- | The equality operator of the type, such as @eqAddr#@.
     unliftedFieldEq :: !DerivingReference,
     -- | The less-than operator of the type, such as @ltAddr#@.
-    unliftedFieldLt :: !DerivingReference
+    unliftedFieldLt :: !DerivingReference,
+    -- | How a derived @Show@ shows a field of the type: the constructor
+    -- that boxes the field, such as @C#@, and the suffix that follows the
+    -- boxed value, such as @#@. GHC shows @Int#@, @Word#@, @Char#@,
+    -- @Float#@, and @Double#@ fields in this way. 'Nothing' for a type
+    -- that a derived @Show@ cannot show, such as @Addr#@.
+    unliftedFieldShow :: !(Maybe (DerivingReference, Text))
   }
   deriving (Eq, Show)
 
 -- | Every name of one 'UnliftedFieldReferences'.
 unliftedFieldReferenceList :: UnliftedFieldReferences -> [DerivingReference]
-unliftedFieldReferenceList field = [unliftedFieldType field, unliftedFieldEq field, unliftedFieldLt field]
+unliftedFieldReferenceList field =
+  [unliftedFieldType field, unliftedFieldEq field, unliftedFieldLt field]
+    <> maybe [] ((: []) . fst) (unliftedFieldShow field)
 
 -- | The names of @Data.Data@ and @Data.Typeable@ that a derived @Data@
 -- instance mentions. All of them are terms, and a module that derives

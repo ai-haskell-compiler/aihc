@@ -187,12 +187,12 @@ primDerivingReferences prim =
       derivingIntPlus = term "GHC.Prim" NameVarSym "+#",
       derivingIntTimes = term "GHC.Prim" NameVarSym "*#",
       derivingUnliftedFields =
-        [ unliftedField "Int#" NameVarSym "==#" "<#",
-          unliftedField "Word#" NameVarId "eqWord#" "ltWord#",
-          unliftedField "Char#" NameVarId "eqChar#" "ltChar#",
-          unliftedField "Double#" NameVarSym "==##" "<##",
-          unliftedField "Float#" NameVarId "eqFloat#" "ltFloat#",
-          unliftedField "Addr#" NameVarId "eqAddr#" "ltAddr#"
+        [ unliftedField "Int#" NameVarSym "==#" "<#" (shown "I#" "#"),
+          unliftedField "Word#" NameVarId "eqWord#" "ltWord#" (shown "W#" "##"),
+          unliftedField "Char#" NameVarId "eqChar#" "ltChar#" (shown "C#" "#"),
+          unliftedField "Double#" NameVarSym "==##" "<##" (shown "D#" "##"),
+          unliftedField "Float#" NameVarId "eqFloat#" "ltFloat#" (shown "F#" "#"),
+          unliftedField "Addr#" NameVarId "eqAddr#" "ltAddr#" Nothing
         ],
       derivingGreaterOrEqual = term "GHC.Classes" NameVarSym ">=",
       derivingCons = term "GHC.Types" NameConSym ":",
@@ -232,8 +232,11 @@ primDerivingReferences prim =
       DerivingReference ReferencePrimPackage "GHC.Prim" name NameConId ResolutionNamespaceType
     -- The two comparison operators of one unlifted type share a spelling
     -- style: both symbolic, or both alphanumeric.
-    unliftedField typeName nameType equal less =
-      UnliftedFieldReferences (primType typeName) (term "GHC.Prim" nameType equal) (term "GHC.Prim" nameType less)
+    unliftedField typeName nameType equal less showing =
+      UnliftedFieldReferences (primType typeName) (term "GHC.Prim" nameType equal) (term "GHC.Prim" nameType less) showing
+    -- A derived Show boxes the field with the constructor of GHC.Types and
+    -- writes the suffix of the primitive literal after the boxed value.
+    shown constructor suffix = Just (term "GHC.Types" NameConId constructor, suffix)
     -- The Template Haskell helpers live beside the Lift class, in a package
     -- whose identity this table cannot name.
     classTerm moduleName nameType name =

@@ -116,6 +116,20 @@ convertTest = do
             ]
         )
     )
+  -- A derived Lift of a Float# or a Double# field gives these literals.
+  assertEqual
+    "a primitive float and a negative primitive double"
+    (Right (ETuple Boxed [Just (EFloat 1.5 TFloatHash "1.5#"), Just (EFloat (-2.5) TDoubleHash "-2.5##")]))
+    ( expressionFromTree
+        ( TreeNode
+            "TupE"
+            [ list
+                [ TreeNode "Just" [TreeNode "LitE" [TreeNode "FloatPrimL" [TreeNode ":%" [TreeInteger 3, TreeInteger 2]]]],
+                  TreeNode "Just" [TreeNode "LitE" [TreeNode "DoublePrimL" [TreeNode ":%" [TreeInteger (-5), TreeInteger 2]]]]
+                ]
+            ]
+        )
+    )
 
 typeTest :: IO ()
 typeTest =
