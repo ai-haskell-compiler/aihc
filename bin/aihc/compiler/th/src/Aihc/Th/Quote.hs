@@ -558,6 +558,10 @@ quotedType dynamic binders = go
         R.TFun R.ArrowUnrestricted argument result -> applied . applied (library "arrowT") <$> go argument <*> go result
         R.TList _ Unpromoted [element] -> applied (library "listT") <$> go element
         R.TTuple _ Boxed Unpromoted items -> foldl applied (call "tupleT" [integer (toInteger (length items))]) <$> mapM go items
+        -- GHC gives @*@ the form @StarT@, not the name of @Type@.
+        R.TStar _ -> pure (library "starK")
+        R.TTypeApp function argument -> (\function' argument' -> call "appKindT" [function', argument']) <$> go function <*> go argument
+        R.TKindSig inner kind -> (\inner' kind' -> call "sigT" [inner', kind']) <$> go inner <*> go kind
         R.TTypeLit (TypeLitInteger number _) -> pure (call "litT" [call "numTyLit" [integer number]])
         R.TTypeLit (TypeLitSymbol string _) -> pure (call "litT" [call "strTyLit" [stringLiteral string]])
         R.TContext constraints inner -> quantified [] constraints inner
@@ -565,26 +569,42 @@ quotedType dynamic binders = go
           case withoutTypeAnnotations inner of
             R.TContext constraints body -> quantified binders' constraints body
             body -> quantified binders' [] body
+        R.TForall (R.ForallTelescope ForallVisible binders') inner -> do
+          binders'' <- mapM visibleBinder binders'
+          inner' <- go inner
+          pure (call "forallVisT" [EList binders'', inner'])
         R.TSplice resolvedBody -> spliced dynamic binders resolvedBody
         _ -> lift Nothing
     applied function argument = call "appT" [function, argument]
     quantified tyVarBinders constraints body = do
-      binders' <- lift (mapM binder tyVarBinders)
+      binders' <- mapM (quotedInvisibleBinder dynamic binders) tyVarBinders
       constraints' <- mapM go constraints
       body' <- go body
       pure (call "forallT" [EList binders', call "cxt" [EList constraints'], body'])
-    binder tyVarBinder =
+    -- A binder of @forall k ->@ has the flag @()@ in GHC.
+    visibleBinder tyVarBinder =
       case R.tyVarBinderKind tyVarBinder of
-        Nothing -> Just (call "plainInvisTV" [dynamicName (R.tyVarBinderName tyVarBinder), libraryConstructor (specificity (R.tyVarBinderSpecificity tyVarBinder))])
-        Just _ -> Nothing
-    specificity flag =
-      case flag of
-        TyVarBInferred -> "InferredSpec"
-        TyVarBSpecified -> "SpecifiedSpec"
+        Nothing -> pure (call "plainTV" [dynamicName (R.tyVarBinderName tyVarBinder)])
+        Just kind -> (\kind' -> call "kindedTV" [dynamicName (R.tyVarBinderName tyVarBinder), kind']) <$> go kind
     withoutTypeAnnotations ty =
       case ty of
         R.TSourceSpan _ inner -> withoutTypeAnnotations inner
         _ -> ty
+
+-- | The syntax tree of a binder of an invisible forall, with its
+-- specificity and its kind.
+quotedInvisibleBinder :: Set Text -> Set Entity -> R.TyVarBinder -> StateT [Expr] Maybe Expr
+quotedInvisibleBinder dynamic binders tyVarBinder =
+  case R.tyVarBinderKind tyVarBinder of
+    Nothing -> pure (call "plainInvisTV" [name, specificity])
+    Just kind -> (\kind' -> call "kindedInvisTV" [name, specificity, kind']) <$> quotedType dynamic binders kind
+  where
+    name = dynamicName (R.tyVarBinderName tyVarBinder)
+    specificity =
+      libraryConstructor $
+        case R.tyVarBinderSpecificity tyVarBinder of
+          TyVarBInferred -> "InferredSpec"
+          TyVarBSpecified -> "SpecifiedSpec"
 
 -- | The body of each expression splice, typed expression splice, type
 -- splice, and pattern splice of a quote body, in source order. A splice in
@@ -925,22 +945,22 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
               instanceHead <- quotedType dynamic binders (R.standaloneDerivingHead derivingDecl)
               pure [call "standaloneDerivWithStrategyD" [maybeExpression strategy, call "cxt" [EList context], instanceHead]]
         R.DeclData dataDecl
-          | isNothing (R.dataDeclCTypePragma dataDecl),
-            isNothing (R.dataDeclKind dataDecl) -> do
-              (name, parameters) <- lift (typeHead (R.dataDeclHead dataDecl))
+          | isNothing (R.dataDeclCTypePragma dataDecl) -> do
               context <- mapM (quotedType dynamic binders) (R.dataDeclContext dataDecl)
+              (name, parameters) <- typeHead (R.dataDeclHead dataDecl)
+              kind <- traverse (quotedType dynamic binders) (R.dataDeclKind dataDecl)
               constructors <- mapM constructor (R.dataDeclConstructors dataDecl)
               clauses <- mapM derivingClause (R.dataDeclDeriving dataDecl)
-              pure [call "dataD" [call "cxt" [EList context], name, EList parameters, maybeConstructor "Nothing", EList constructors, EList clauses]]
+              pure [call "dataD" [call "cxt" [EList context], name, EList parameters, maybeExpression kind, EList constructors, EList clauses]]
         R.DeclNewtype newtypeDecl
           | isNothing (R.newtypeDeclCTypePragma newtypeDecl),
-            isNothing (R.newtypeDeclKind newtypeDecl),
             Just constructor' <- R.newtypeDeclConstructor newtypeDecl -> do
-              (name, parameters) <- lift (typeHead (R.newtypeDeclHead newtypeDecl))
               context <- mapM (quotedType dynamic binders) (R.newtypeDeclContext newtypeDecl)
+              (name, parameters) <- typeHead (R.newtypeDeclHead newtypeDecl)
+              kind <- traverse (quotedType dynamic binders) (R.newtypeDeclKind newtypeDecl)
               constructor'' <- constructor constructor'
               clauses <- mapM derivingClause (R.newtypeDeclDeriving newtypeDecl)
-              pure [call "newtypeD" [call "cxt" [EList context], name, EList parameters, maybeConstructor "Nothing", constructor'', EList clauses]]
+              pure [call "newtypeD" [call "cxt" [EList context], name, EList parameters, maybeExpression kind, constructor'', EList clauses]]
         R.DeclDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
         _ -> lift Nothing
     -- A data instance or a newtype instance. An explicit forall or an
@@ -970,18 +990,22 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.Overlapping -> "Overlapping"
         R.Overlaps -> "Overlaps"
         R.Incoherent -> "Incoherent"
-    -- The name and the parameters of a data type or a newtype. A parameter
-    -- with a kind or an invisible parameter is outside the subset.
+    -- The name and the parameters of a data type or a newtype. A
+    -- parameter can have a kind, and it can be invisible (@\@k@).
     typeHead binderHead =
       case binderHead of
         R.PrefixBinderHead name parameters -> (,) (binderName name) <$> mapM parameter parameters
         R.InfixBinderHead left name right [] -> (\left' right' -> (binderName name, [left', right'])) <$> parameter left <*> parameter right
-        _ -> Nothing
-    parameter tyVarBinder
-      | isNothing (R.tyVarBinderKind tyVarBinder),
-        R.tyVarBinderVisibility tyVarBinder == TyVarBVisible =
-          Just (call "plainBndrTV" [dynamicName (R.tyVarBinderName tyVarBinder), library "bndrReq"])
-      | otherwise = Nothing
+        _ -> lift Nothing
+    parameter tyVarBinder =
+      case R.tyVarBinderKind tyVarBinder of
+        Nothing -> pure (call "plainBndrTV" [name, visibility])
+        Just kind -> (\kind' -> call "kindedBndrTV" [name, visibility, kind']) <$> quotedType dynamic binders kind
+      where
+        name = dynamicName (R.tyVarBinderName tyVarBinder)
+        visibility
+          | R.tyVarBinderVisibility tyVarBinder == TyVarBVisible = library "bndrReq"
+          | otherwise = library "bndrInvis"
     -- A constructor with no forall and no context, or a GADT constructor.
     -- A GADT constructor with a linear field or a binder with a kind is
     -- outside the subset.
@@ -991,9 +1015,7 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
         R.PrefixCon [] [] name fields -> (\fields' -> call "normalC" [binderName name, EList fields']) <$> mapM field fields
         R.InfixCon [] [] left name right -> (\left' right' -> call "infixC" [left', binderName name, right']) <$> field left <*> field right
         R.RecordCon [] [] name fields -> (\fields' -> call "recC" [binderName name, EList (concat fields')]) <$> mapM recordField fields
-        R.GadtCon telescopes context names body -> do
-          inner <- gadtBody names body
-          gadtQuantified telescopes context inner
+        R.GadtCon telescopes context names body -> gadtQuantified telescopes context (gadtBody names body)
         _ -> lift Nothing
     gadtBody names body =
       case body of
@@ -1010,24 +1032,19 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
     -- GHC gives a GADT constructor with an explicit forall or a context
     -- the form @ForallC@. The variables that the signature binds
     -- implicitly are not in the result, as in GHC.
+    -- The binders and the context come before the body in the source.
+    -- Thus, the splices in them come first in the state.
     gadtQuantified telescopes context inner =
       case telescopes of
-        [] | null context -> pure inner
+        [] | null context -> inner
         [] -> quantifiedConstructor [] context inner
         [R.ForallTelescope ForallInvisible tyVarBinders] -> quantifiedConstructor tyVarBinders context inner
         _ -> lift Nothing
     quantifiedConstructor tyVarBinders context inner = do
-      binders' <- lift (mapM invisibleBinder tyVarBinders)
+      binders' <- mapM (quotedInvisibleBinder dynamic binders) tyVarBinders
       context' <- mapM (quotedType dynamic binders) context
-      pure (call "forallC" [EList binders', call "cxt" [EList context'], inner])
-    invisibleBinder tyVarBinder =
-      case R.tyVarBinderKind tyVarBinder of
-        Nothing -> Just (call "plainInvisTV" [dynamicName (R.tyVarBinderName tyVarBinder), libraryConstructor (specificity (R.tyVarBinderSpecificity tyVarBinder))])
-        Just _ -> Nothing
-    specificity flag =
-      case flag of
-        TyVarBInferred -> "InferredSpec"
-        TyVarBSpecified -> "SpecifiedSpec"
+      inner' <- inner
+      pure (call "forallC" [EList binders', call "cxt" [EList context'], inner'])
     -- One field for each name of a record field declaration, with the same
     -- type. A field with a multiplicity is outside the subset.
     recordField fieldDecl

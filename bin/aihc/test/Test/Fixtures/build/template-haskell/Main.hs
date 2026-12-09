@@ -2,9 +2,11 @@
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
+{-# LANGUAGE TypeAbstractions #-}
 {-# LANGUAGE TypeApplications, TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 
@@ -589,6 +591,29 @@ main = do
                      InstanceD Nothing [] _ [DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name []] []] -> "instance " <> nameBase family <> " " <> nameBase name
                      _ -> "other"
                lift (unwords (map form decls)))
+  -- A quote gives kinds as GHC does: a result kind with a star, a
+  -- parameter with a kind, an invisible parameter, a visible forall, a
+  -- binder with a kind, and a type application.
+  putStrLn $(do
+               decls <-
+                 [d|
+                   data Shelf a (f :: * -> *) :: * -> * where
+                     MkShelf :: forall a f (x :: *). f x -> Shelf a f x
+                   data Tagged @k (a :: k)
+                   data Visible :: forall k -> k -> Kind.Type
+                   |]
+               ty <- [t|Proxy @Bool True|]
+               let star = AppT (AppT ArrowT StarT) StarT
+                   form decl = case decl of
+                     DataD [] _ [PlainTV _ BndrReq, KindedTV _ BndrReq kind] (Just result) [ForallC [PlainTV _ SpecifiedSpec, PlainTV _ SpecifiedSpec, KindedTV _ SpecifiedSpec StarT] [] (GadtC _ [_] _)] []
+                       | kind == star && result == star -> "result"
+                     DataD [] _ [PlainTV _ BndrInvis, KindedTV _ BndrReq (VarT _)] Nothing [] [] -> "invisible"
+                     DataD [] _ [] (Just (ForallVisT [PlainTV _ ()] (AppT (AppT ArrowT (VarT _)) (ConT _)))) [] [] -> "visible"
+                     _ -> "other"
+                   typeForm = case ty of
+                     AppT (AppKindT (ConT _) (ConT _)) (PromotedT _) -> "application"
+                     _ -> "other"
+               lift (unwords (map form decls <> [typeForm])))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
