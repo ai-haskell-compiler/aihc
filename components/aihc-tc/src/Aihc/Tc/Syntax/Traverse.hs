@@ -214,7 +214,8 @@ walkRecStmt w (TcRecStmt tuple occurrences) =
 -- | The checked type of one node, if it has one.
 -- | The checked types of a @proc@ expression.
 walkProc :: (Applicative f) => Walk f -> TcProc -> f TcProc
-walkProc w (TcProc ty arrow) = TcProc <$> walkCheckedType w ty <*> walkCheckedType w arrow
+walkProc w (TcProc ty arrow unit pair) =
+  TcProc <$> walkCheckedType w ty <*> walkCheckedType w arrow <*> walkCheckedType w unit <*> pure pair
 
 walkCheckedTypeOf :: (Applicative f) => Walk f -> Maybe TcType -> f (Maybe TcType)
 walkCheckedTypeOf w = traverse (walkCheckedType w)
