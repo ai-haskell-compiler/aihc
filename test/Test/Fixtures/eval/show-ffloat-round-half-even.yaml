@@ -1,0 +1,23 @@
+modules:
+  - |
+    module Test where
+
+    import Numeric (showFFloat)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      -- Each value has the exact decimal digits up to a final 5. Thus the
+      -- rounding goes to the even digit, as in GHC.
+      putStrLn (showFFloat (Just 2) (3.435 :: Double) "")
+      putStrLn (showFFloat (Just 2) (0.125 :: Double) "")
+      putStrLn (showFFloat (Just 2) (0.375 :: Double) "")
+stdout: |
+  3.44
+  0.12
+  0.38
+output: |
+  ()
+expression: main
+status: pass
+reason: showFFloat rounds a digit sequence that ends in an exact half to an even last digit, as GHC does
