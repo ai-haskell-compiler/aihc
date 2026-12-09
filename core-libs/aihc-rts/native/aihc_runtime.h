@@ -562,9 +562,9 @@ struct AihcMachine {
      earliest deadline is first. The object lock guards the heap. The
      array is outside the heap, and the roots of the machine are its
      elements. See aihc_stm_expire_timers. */
-  AihcTransactionTimer **transaction_timers;
   uint64_t transaction_timer_count;
   uint64_t transaction_timer_capacity;
+  AihcTransactionTimer **transaction_timers;
   /* The transactions that wait in retry for a commit, and the count of
      those among them without a timer. stm_wait_lock guards both and takes
      no other lock. Each commit and each timer expiry increment
