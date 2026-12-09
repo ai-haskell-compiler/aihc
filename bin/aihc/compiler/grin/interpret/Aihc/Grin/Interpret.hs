@@ -3080,6 +3080,10 @@ callForeign foreignCall arguments
   | symbol == "aihc_capability_count",
     [] <- arguments =
       pure [RuntimeLit (GrinLitInt IntRep 1)]
+  -- The interpreter has no OS threads, so it has no bound threads.
+  | symbol == "aihc_rts_supports_bound_threads",
+    [] <- arguments =
+      pure [RuntimeLit (GrinLitInt IntRep 0)]
   -- The interpreter gives one processor, so that a result does not depend
   -- on the host machine.
   | symbol == "aihc_processor_count",
