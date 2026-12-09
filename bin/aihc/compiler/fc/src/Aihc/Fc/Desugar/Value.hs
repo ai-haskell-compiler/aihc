@@ -4619,11 +4619,30 @@ enumerationOf resultType =
                 arguments = typeApplicationArguments caseType
             Just (Enumeration (dfiiConstructors info) arguments caseType (Just (CoSym (CoAxiom (familyAxiomName info) arguments))))
       where
-        underInstanceForAll ty = peelBinders <$> convertCheckedType (foldr TcForAllTy ty (dfiiTyVars info))
+        underInstanceForAll ty = peelBinders <$> convertCheckedType (foldr TcForAllTy ty (instanceBinders (dfiiTyVars info)))
         peelBinders ty =
           case ty of
             TyForAll binder body -> let (binders, inner) = peelBinders body in (binder : binders, inner)
             _ -> ([], ty)
+
+-- | The variables of a data family instance and the variables of their
+-- kinds, with each kind variable before the variables whose kinds use it.
+-- The instance @Shape (a :: k)@ has the variable @a@ and the kind variable
+-- @k@.
+instanceBinders :: [TyVarId] -> [TyVarId]
+instanceBinders = foldl add []
+  where
+    add bound variable
+      | known bound variable = bound
+      | otherwise = foldl add bound (kindVariables (tvKind variable)) <> [variable]
+    known bound variable = tvUnique variable `elem` map tvUnique bound
+    kindVariables ty =
+      case ty of
+        TcTyVar variable -> [variable]
+        TcTyConApp _ kindArguments arguments -> concatMap kindVariables (kindArguments <> arguments)
+        TcFunTy argument result -> kindVariables argument <> kindVariables result
+        TcAppTy function argument -> kindVariables function <> kindVariables argument
+        _ -> []
 
 -- | Match a type with parameters against a type. Each parameter gets one
 -- type.
