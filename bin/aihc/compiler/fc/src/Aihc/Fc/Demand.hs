@@ -387,9 +387,39 @@ lambdaTypeBinders expr =
 -- A call counts because the callee gets a worker of its own. Before the
 -- inliner runs, a function on @Int@ often only gives its parameter to
 -- such calls, for example to @+@ of the @Num Int@ instance.
+--
+-- The test walks the expression two times. The first walk uses only the
+-- signatures that are in scope before the walk. It does not compute the
+-- signature of a local function of the expression. If the first walk
+-- finds no case or call that takes the variable apart, the second walk
+-- also computes these signatures. Each find of the first walk is also a
+-- find of the second walk. Thus, the result is the same as the result of
+-- the second walk alone.
+--
+-- A chain of local functions can give the variable from each function to
+-- the next function. Without the first walk, the analysis of each
+-- function then computes the signature of the next function two times:
+-- one time in 'strictIn', and one time here. The cost doubles at each
+-- function of the chain. A long chain of string comparisons gives such a
+-- chain of join points.
 takenApart :: Env -> Name -> Name -> Expr -> Bool
-takenApart env0 name con = go env0 (Set.singleton name)
+takenApart env name con expr = walk False || walk True
   where
+    walk local = takenApartWalk local con env (Set.singleton name) expr
+
+-- | One walk of 'takenApart'. If @local@ is False, the walk does not
+-- compute the signatures of the local functions of the expression. It
+-- removes their names from the signatures in scope, so that a call of a
+-- local function never gets the signature of another value.
+takenApartWalk :: Bool -> Name -> Env -> Set Name -> Expr -> Bool
+takenApartWalk local con = go
+  where
+    bindLet env binder rhs
+      | local = lazySignature env binder rhs
+      | otherwise = env {envSignatures = Map.delete (binderName binder) (envSignatures env)}
+    bindRec env binds
+      | local = lazyRecursiveSignatures env binds
+      | otherwise = env {envSignatures = List.foldl' (\current bind -> Map.delete (binderName (bindBinder bind)) current) (envSignatures env) binds}
     go env aliases expr =
       case expr of
         ExCase scrutinee binder (NE.toList -> alternatives) ->
@@ -400,9 +430,9 @@ takenApart env0 name con = go env0 (Set.singleton name)
                 || any (go env inner . altRhs) alternatives
         ExLam _ body -> go env aliases body
         ExTyLam _ body -> go env aliases body
-        ExLet (Bind binder rhs) body -> goRhs env aliases binder rhs || go (lazySignature env binder rhs) aliases body
+        ExLet (Bind binder rhs) body -> goRhs env aliases binder rhs || go (bindLet env binder rhs) aliases body
         ExRec binds body ->
-          let inner = lazyRecursiveSignatures env binds
+          let inner = bindRec env binds
            in any (\bind -> goRhs inner aliases (bindBinder bind) (bindRhs bind)) binds || go inner aliases body
         ExApp {} -> goCall env aliases expr
         ExTyApp {} -> goCall env aliases expr

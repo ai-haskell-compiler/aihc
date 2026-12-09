@@ -1,0 +1,377 @@
+---
+extensions: []
+modules:
+- |
+  module Test (f) where
+
+  import GHC.Types (Int)
+
+  data C = A | B
+
+  data P = P Int Int
+
+  use :: P -> Int
+  use (P a _) = a
+
+  sel :: Int -> Int -> Int
+  sel a _ = a
+
+  -- Each local function gives its parameter to the next local function
+  -- in the first alternative. The second alternative takes it apart.
+  f :: C -> P -> Int
+  f c p0 =
+    let { j1 p1 =
+    let { j2 p2 =
+    let { j3 p3 =
+    let { j4 p4 =
+    let { j5 p5 =
+    let { j6 p6 =
+    let { j7 p7 =
+    let { j8 p8 =
+    let { j9 p9 =
+    let { j10 p10 =
+    let { j11 p11 =
+    let { j12 p12 =
+    let { j13 p13 =
+    let { j14 p14 =
+    let { j15 p15 =
+    let { j16 p16 =
+    let { j17 p17 =
+    let { j18 p18 =
+    let { j19 p19 =
+    let { j20 p20 =
+    let { j21 p21 =
+    let { j22 p22 =
+    let { j23 p23 =
+    let { j24 p24 =
+    let { j25 p25 =
+    let { j26 p26 =
+    let { j27 p27 =
+    let { j28 p28 =
+    let { j29 p29 =
+    let { j30 p30 =
+    let { j31 p31 =
+    let { j32 p32 = use p32 }
+    in case c of { A -> j32 p31; B -> sel (use p31) (j32 p31) } }
+    in case c of { A -> j31 p30; B -> sel (use p30) (j31 p30) } }
+    in case c of { A -> j30 p29; B -> sel (use p29) (j30 p29) } }
+    in case c of { A -> j29 p28; B -> sel (use p28) (j29 p28) } }
+    in case c of { A -> j28 p27; B -> sel (use p27) (j28 p27) } }
+    in case c of { A -> j27 p26; B -> sel (use p26) (j27 p26) } }
+    in case c of { A -> j26 p25; B -> sel (use p25) (j26 p25) } }
+    in case c of { A -> j25 p24; B -> sel (use p24) (j25 p24) } }
+    in case c of { A -> j24 p23; B -> sel (use p23) (j24 p23) } }
+    in case c of { A -> j23 p22; B -> sel (use p22) (j23 p22) } }
+    in case c of { A -> j22 p21; B -> sel (use p21) (j22 p21) } }
+    in case c of { A -> j21 p20; B -> sel (use p20) (j21 p20) } }
+    in case c of { A -> j20 p19; B -> sel (use p19) (j20 p19) } }
+    in case c of { A -> j19 p18; B -> sel (use p18) (j19 p18) } }
+    in case c of { A -> j18 p17; B -> sel (use p17) (j18 p17) } }
+    in case c of { A -> j17 p16; B -> sel (use p16) (j17 p16) } }
+    in case c of { A -> j16 p15; B -> sel (use p15) (j16 p15) } }
+    in case c of { A -> j15 p14; B -> sel (use p14) (j15 p14) } }
+    in case c of { A -> j14 p13; B -> sel (use p13) (j14 p13) } }
+    in case c of { A -> j13 p12; B -> sel (use p12) (j13 p12) } }
+    in case c of { A -> j12 p11; B -> sel (use p11) (j12 p11) } }
+    in case c of { A -> j11 p10; B -> sel (use p10) (j11 p10) } }
+    in case c of { A -> j10 p9; B -> sel (use p9) (j10 p9) } }
+    in case c of { A -> j9 p8; B -> sel (use p8) (j9 p8) } }
+    in case c of { A -> j8 p7; B -> sel (use p7) (j8 p7) } }
+    in case c of { A -> j7 p6; B -> sel (use p6) (j7 p6) } }
+    in case c of { A -> j6 p5; B -> sel (use p5) (j6 p5) } }
+    in case c of { A -> j5 p4; B -> sel (use p4) (j5 p4) } }
+    in case c of { A -> j4 p3; B -> sel (use p3) (j4 p3) } }
+    in case c of { A -> j3 p2; B -> sel (use p2) (j3 p2) } }
+    in case c of { A -> j2 p1; B -> sel (use p1) (j2 p1) } }
+    in j1 p0
+passes:
+- demand: lets
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cI#] 2.tInt :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tC :: sType {
+    1.cA :: tC;
+    1.cB :: tC
+  }
+
+  type 1.tP :: sType {
+    pub 1.cP :: tInt → tInt → tP
+  }
+
+  val 1.vuse :: tP → tInt
+    = λ(x : tP).
+      let! cP (a : tInt) (unused _pat : tInt) = x;
+      a
+
+  val 1.vsel :: tInt → tInt → tInt
+    = λ(x : tInt) (unused y : tInt).
+      x
+
+  pub val 1.vf :: tC → tP → tInt
+    = λ(x : tC) (y : tP).
+      let j2 : tP → tInt =
+        λ(x{1} : tP).
+          let j3 : tP → tInt =
+            λ(x{2} : tP).
+              let j4 : tP → tInt =
+                λ(x{3} : tP).
+                  let j5 : tP → tInt =
+                    λ(x{4} : tP).
+                      let j6 : tP → tInt =
+                        λ(x{5} : tP).
+                          let j7 : tP → tInt =
+                            λ(x{6} : tP).
+                              let j8 : tP → tInt =
+                                λ(x{7} : tP).
+                                  let j9 : tP → tInt =
+                                    λ(x{8} : tP).
+                                      let j10 : tP → tInt =
+                                        λ(x{9} : tP).
+                                          let j11 : tP → tInt =
+                                            λ(x{10} : tP).
+                                              let j12 : tP → tInt =
+                                                λ(x{11} : tP).
+                                                  let j13 : tP → tInt =
+                                                    λ(x{12} : tP).
+                                                      let j14 : tP → tInt =
+                                                        λ(x{13} : tP).
+                                                          let j15 : tP → tInt =
+                                                            λ(x{14} : tP).
+                                                              let j16 : tP → tInt =
+                                                                λ(x{15} : tP).
+                                                                  let j17 : tP → tInt =
+                                                                    λ(x{16} : tP).
+                                                                      let j18 : tP → tInt =
+                                                                        λ(x{17} : tP).
+                                                                          let j19 : tP → tInt =
+                                                                            λ(x{18} : tP).
+                                                                              let j20 : tP → tInt =
+                                                                                λ(x{19} : tP).
+                                                                                  let j21 : tP → tInt =
+                                                                                    λ(x{20} : tP).
+                                                                                      let j22 : tP → tInt =
+                                                                                        λ(x{21} : tP).
+                                                                                          let j23 : tP → tInt =
+                                                                                            λ(x{22} : tP).
+                                                                                              let j24 : tP → tInt =
+                                                                                                λ(x{23} : tP).
+                                                                                                  let j25 : tP → tInt =
+                                                                                                    λ(x{24} : tP).
+                                                                                                      let j26 : tP → tInt =
+                                                                                                        λ(x{25} : tP).
+                                                                                                          let j27 : tP → tInt =
+                                                                                                            λ(x{26} : tP).
+                                                                                                              let j28 : tP → tInt =
+                                                                                                                λ(x{27} : tP).
+                                                                                                                  let j29 : tP → tInt =
+                                                                                                                    λ(x{28} : tP).
+                                                                                                                      let j30 : tP → tInt =
+                                                                                                                        λ(x{29} : tP).
+                                                                                                                          let j31 : tP → tInt =
+                                                                                                                            λ(x{30} : tP).
+                                                                                                                              let j32 : tP → tInt =
+                                                                                                                                λ(x{31} : tP).
+                                                                                                                                  vuse x{31};
+                                                                                                                              case x of {
+                                                                                                                                cA →
+                                                                                                                                  j32 x{30};
+                                                                                                                                cB →
+                                                                                                                                  vsel (vuse x{30}) (j32 x{30})
+                                                                                                                              };
+                                                                                                                          case x of {
+                                                                                                                            cA →
+                                                                                                                              j31 x{29};
+                                                                                                                            cB →
+                                                                                                                              vsel (vuse x{29}) (j31 x{29})
+                                                                                                                          };
+                                                                                                                      case x of {
+                                                                                                                        cA →
+                                                                                                                          j30 x{28};
+                                                                                                                        cB →
+                                                                                                                          vsel (vuse x{28}) (j30 x{28})
+                                                                                                                      };
+                                                                                                                  case x of {
+                                                                                                                    cA →
+                                                                                                                      j29 x{27};
+                                                                                                                    cB →
+                                                                                                                      vsel (vuse x{27}) (j29 x{27})
+                                                                                                                  };
+                                                                                                              case x of {
+                                                                                                                cA →
+                                                                                                                  j28 x{26};
+                                                                                                                cB →
+                                                                                                                  vsel (vuse x{26}) (j28 x{26})
+                                                                                                              };
+                                                                                                          case x of {
+                                                                                                            cA →
+                                                                                                              j27 x{25};
+                                                                                                            cB →
+                                                                                                              vsel (vuse x{25}) (j27 x{25})
+                                                                                                          };
+                                                                                                      case x of {
+                                                                                                        cA →
+                                                                                                          j26 x{24};
+                                                                                                        cB →
+                                                                                                          vsel (vuse x{24}) (j26 x{24})
+                                                                                                      };
+                                                                                                  case x of {
+                                                                                                    cA →
+                                                                                                      j25 x{23};
+                                                                                                    cB →
+                                                                                                      vsel (vuse x{23}) (j25 x{23})
+                                                                                                  };
+                                                                                              case x of {
+                                                                                                cA →
+                                                                                                  j24 x{22};
+                                                                                                cB →
+                                                                                                  vsel (vuse x{22}) (j24 x{22})
+                                                                                              };
+                                                                                          case x of {
+                                                                                            cA →
+                                                                                              j23 x{21};
+                                                                                            cB →
+                                                                                              vsel (vuse x{21}) (j23 x{21})
+                                                                                          };
+                                                                                      case x of {
+                                                                                        cA →
+                                                                                          j22 x{20};
+                                                                                        cB →
+                                                                                          vsel (vuse x{20}) (j22 x{20})
+                                                                                      };
+                                                                                  case x of {
+                                                                                    cA →
+                                                                                      j21 x{19};
+                                                                                    cB →
+                                                                                      vsel (vuse x{19}) (j21 x{19})
+                                                                                  };
+                                                                              case x of {
+                                                                                cA →
+                                                                                  j20 x{18};
+                                                                                cB →
+                                                                                  vsel (vuse x{18}) (j20 x{18})
+                                                                              };
+                                                                          case x of {
+                                                                            cA →
+                                                                              j19 x{17};
+                                                                            cB →
+                                                                              vsel (vuse x{17}) (j19 x{17})
+                                                                          };
+                                                                      case x of {
+                                                                        cA →
+                                                                          j18 x{16};
+                                                                        cB →
+                                                                          vsel (vuse x{16}) (j18 x{16})
+                                                                      };
+                                                                  case x of {
+                                                                    cA →
+                                                                      j17 x{15};
+                                                                    cB →
+                                                                      vsel (vuse x{15}) (j17 x{15})
+                                                                  };
+                                                              case x of {
+                                                                cA →
+                                                                  j16 x{14};
+                                                                cB →
+                                                                  vsel (vuse x{14}) (j16 x{14})
+                                                              };
+                                                          case x of {
+                                                            cA →
+                                                              j15 x{13};
+                                                            cB →
+                                                              vsel (vuse x{13}) (j15 x{13})
+                                                          };
+                                                      case x of {
+                                                        cA →
+                                                          j14 x{12};
+                                                        cB →
+                                                          vsel (vuse x{12}) (j14 x{12})
+                                                      };
+                                                  case x of {
+                                                    cA →
+                                                      j13 x{11};
+                                                    cB →
+                                                      vsel (vuse x{11}) (j13 x{11})
+                                                  };
+                                              case x of {
+                                                cA →
+                                                  j12 x{10};
+                                                cB →
+                                                  vsel (vuse x{10}) (j12 x{10})
+                                              };
+                                          case x of {
+                                            cA →
+                                              j11 x{9};
+                                            cB →
+                                              vsel (vuse x{9}) (j11 x{9})
+                                          };
+                                      case x of {
+                                        cA →
+                                          j10 x{8};
+                                        cB →
+                                          vsel (vuse x{8}) (j10 x{8})
+                                      };
+                                  case x of {
+                                    cA →
+                                      j9 x{7};
+                                    cB →
+                                      vsel (vuse x{7}) (j9 x{7})
+                                  };
+                              case x of {
+                                cA →
+                                  j8 x{6};
+                                cB →
+                                  vsel (vuse x{6}) (j8 x{6})
+                              };
+                          case x of {
+                            cA →
+                              j7 x{5};
+                            cB →
+                              vsel (vuse x{5}) (j7 x{5})
+                          };
+                      case x of {
+                        cA →
+                          j6 x{4};
+                        cB →
+                          vsel (vuse x{4}) (j6 x{4})
+                      };
+                  case x of {
+                    cA →
+                      j5 x{3};
+                    cB →
+                      vsel (vuse x{3}) (j5 x{3})
+                  };
+              case x of {
+                cA →
+                  j4 x{2};
+                cB →
+                  vsel (vuse x{2}) (j4 x{2})
+              };
+          case x of {
+            cA →
+              j3 x{1};
+            cB →
+              vsel (vuse x{1}) (j3 x{1})
+          };
+      case x of {
+        cA →
+          j2 y;
+        cB →
+          vsel (vuse y) (j2 y)
+      }
+status: pass
+reason: Each local function gives its parameter to the next local function, and 'use' takes the parameter apart in the other alternative. The parameter thus has the StrictProduct demand. 'use' has a known signature, so the test of a parameter does not compute the signature of the next local function again. Before this change, each local function computed the signature of the next one two times, and the pass did not end for 32 functions. The pass makes no strict let here, so the program does not change.
