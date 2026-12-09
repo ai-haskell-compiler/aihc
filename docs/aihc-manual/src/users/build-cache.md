@@ -1,0 +1,227 @@
+# Shared build cache
+
+The shared build cache lets two build roots use the same compiled units.
+For example, a project has a `main` checkout and a Git worktree.
+A build in the worktree uses the units that the build in `main` compiled.
+It does not compile them again, and on APFS, Btrfs, and XFS it does not make a second copy of their disk blocks.
+
+The cache can also use a remote store: a directory, an HTTP server, an S3 or R2 bucket, or an SSH host.
+The cache does not use a server process on the local machine.
+
+## What the cache keeps
+
+The store already keeps the installed dependencies, and all build roots share the store.
+The cache is for the local packages.
+Each build root compiles its local packages in its own `.aihc-target`.
+
+A local package compiles in units.
+A unit is a group of modules that import each other.
+Each unit writes two stamps in `.aihc-target/<target>/<package>/.units/`: a resolve stamp and a unit stamp.
+A stamp records the digests of the inputs of the unit and the SHA-256 digest of each artifact.
+A stamp records no time and no absolute path.
+Thus a stamp from one build root is correct in a different build root.
+
+The cache keeps each stamp with its artifacts.
+An artifact in the cache is a blob: a read-only file with its SHA-256 digest as its name.
+
+## Layout
+
+The cache root is the `cas` directory of the store: `~/.cache/aihc/store/cas` by default.
+A build with `--store DIR` uses `DIR/cas`.
+
+```text
+~/.cache/aihc/store/cas/
+  blobs/ab/ab12…       artifact bytes, by SHA-256, read-only
+  actions/3f/3f9c…/…   the entries of an action key, by the digest of the stamp
+  roots/<hash>         a file with the path of one build root
+  tmp/                 new files before their rename
+  gc.lock, gc.stamp    the lock and the time of the last collection
+  stats.log            the hits, misses, and new bytes of each build
+```
+
+AIHC writes each file in `tmp/` and then renames it to its final name.
+If two processes write the same entry, both write the same bytes.
+Thus a write needs no lock.
+
+## Keys
+
+The action key of a unit is the SHA-256 digest of these items:
+
+| Item | Source |
+| --- | --- |
+| Compiler and target | The digest of the `aihc` executable and the target |
+| Options | The frontend options, and for a unit stamp, the backend options and the kept outputs |
+| Package | The name and the version |
+| Unit | The path of the stamp in the package |
+| Inputs | The inputs of the stamp: the source digests, the scope and type digests of the imports, and the options |
+
+The backend of a unit can read the optimizer interfaces of other modules.
+These interfaces are not in the key.
+Thus a key can have more than one entry.
+AIHC tries the 8 most recently used entries of a key, and the stamp check accepts one or none of them.
+
+## Build procedure
+
+For each unit of a local package, AIHC does these steps:
+
+1. If the stamp in `.aihc-target` matches the inputs, use the artifacts in `.aihc-target`.
+2. If not, find the entries of the action key in the local cache.
+   If the local cache has none, get the entry and its blobs from the remote store.
+3. Put the blobs of an entry in `.aihc-target`, and write its stamp.
+   Then do the stamp check of step 1 again.
+   If the check accepts the artifacts, use them, and show the warnings of the unit again.
+4. If no entry passes the check, compile the unit.
+   Then put the stamp and the artifacts in the local cache.
+   If the remote store accepts writes, put them there too.
+
+A cache hit gives the same digests as a compile.
+Thus the units that import a unit from the cache also find their keys in the cache.
+
+Use `-v` to see each unit that comes from the cache and the count of hits and misses of the build.
+
+## Files without copies
+
+AIHC puts a blob in `.aihc-target` as a copy-on-write clone: `clonefile` on APFS, and `FICLONE` on Btrfs and XFS.
+The clone and the blob share their disk blocks.
+A write to one file does not change the other file.
+On a different file system, AIHC copies the blob.
+
+AIHC does not use hard links.
+A compiler step, such as the C compiler, can write into an output file in place.
+With a hard link, that write would change the blob.
+
+## Garbage collection
+
+### Safety rules
+
+Garbage collection can cause a cache miss.
+It cannot cause an incorrect build.
+These rules make this true:
+
+1. If an entry names a blob that is not in the cache, the lookup is a miss.
+   AIHC removes the entry and compiles the unit.
+2. The collector does not remove a file that is newer than the grace period.
+   The default grace period is 1 hour.
+   This rule keeps the files of a build that runs at the same time.
+3. A write of a blob that is already in the cache sets the modification time of the blob to now.
+   Thus a new entry does not name a blob that the collector is about to remove.
+
+### Live entries
+
+An entry stays for one of two reasons:
+
+- **A build root uses it.**
+  Each build root records its path in `roots/` when it first uses the cache.
+  The collector reads the stamps under each build root.
+  It keeps each entry whose stamp is the same as one of these stamps.
+  If a build root is not there, the collector removes its record.
+  Thus `git worktree remove` also releases the entries of the worktree.
+- **A build used it recently.**
+  The modification time of an entry is the time of its last use.
+  A hit updates this time when it is more than 1 hour old.
+  AIHC does not use the access time of the file system, because many systems do not update it.
+
+### Procedure
+
+1. Keep all entries that a build root uses.
+2. Add the other entries, the most recently used first, while the cache stays at or below its size limit.
+   The size of an entry is the size of its blobs.
+   A blob that two entries share counts one time.
+3. Keep each blob that a kept entry names.
+4. Remove the other entries and blobs that are older than the grace period.
+
+If the entries of the build roots are larger than the limit, the collector keeps them all.
+`aihc cache gc` then shows a warning.
+
+A cloned blob shares its blocks with a build root.
+Thus the size that the collector shows is a maximum.
+
+### When the collector runs
+
+There is no server process.
+At the end of each build that uses the cache, AIHC starts a collection if one of these conditions is true:
+
+- The builds added more than 10% of the size limit since the last collection.
+- The last collection was more than 24 hours ago.
+
+The collector takes `gc.lock` without a wait.
+If a different process has the lock, the collector does nothing.
+
+## Remote stores
+
+| URL | Store | Collection |
+| --- | --- | --- |
+| `file:///path` | A directory with the layout of a local cache, for example on a shared disk. | Run `aihc cache gc --dir /path`. It has no build roots, so it uses only the time of last use. |
+| `http://host/prefix`, `https://host/prefix` | A server with the HTTP cache protocol of Bazel: `GET`, `HEAD`, and `PUT` of `ac/KEY` and `cas/DIGEST`. An example is `bazel-remote`. | The server collects. For example, `bazel-remote` removes the least recently used files. |
+| `s3://bucket/prefix` | An S3 bucket. For R2 or a different S3 service, set `AWS_ENDPOINT_URL`. | AIHC writes below `prefix/gen/YYYY-MM/` and reads the current and the previous month. A file that it finds only in the previous month goes into the current month too. Add a lifecycle rule that removes files that are older than 60 days. |
+| `ssh://[user@]host[:port]/path` | The command `aihc cache serve --stdio --dir /path` on the host, through `ssh`. | `aihc cache serve` collects the directory when its 24 hours are over. |
+
+A remote store keeps one entry for each key: the last one that a build wrote.
+
+AIHC gets a blob from a remote store only if the SHA-256 digest of its bytes is the name of the blob.
+
+If the remote store fails, AIHC shows one warning and continues the build without the remote store.
+
+Uploads run in the background, four at a time.
+The build waits for them before it stops.
+
+## Configuration
+
+The configuration file is `~/.config/aihc/cache.toml`.
+All keys are optional.
+
+```toml
+[local]
+enabled = true
+path = "~/.cache/aihc/store/cas"  # default: the cas directory of the store
+max-size = "10GiB"
+grace-period = "1h"
+
+[remote]
+url = "s3://aihc-cache/team"
+write = false                     # true: builds put their units in the remote store
+```
+
+Sizes take the units `B`, `KiB`, `MiB`, `GiB`, `TiB`, `KB`, `MB`, `GB`, and `TB`.
+Durations take the units `s`, `m`, `h`, and `d`.
+
+| Environment variable | Effect |
+| --- | --- |
+| `AIHC_CACHE=off` | Do not use the cache. `AIHC_CACHE=on` uses it. |
+| `AIHC_CACHE_DIR=DIR` | Use `DIR` as the local cache root. |
+| `AIHC_CACHE_REMOTE=URL` | Use `URL` as the remote store. An empty value removes the remote store. |
+| `AIHC_CACHE_READONLY=1` | Do not write to the remote store. |
+| `AIHC_CACHE_SSH_COMMAND=CMD` | Run `CMD` instead of `aihc` on an SSH host. |
+
+For S3, AIHC reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN`.
+It reads the endpoint from `AWS_ENDPOINT_URL`, and the region from `AWS_REGION` or `AWS_DEFAULT_REGION`.
+Without a region, AIHC uses `auto` with an endpoint, and `us-east-1` without an endpoint.
+
+For SSH, AIHC uses the `ssh` command with `BatchMode=yes`.
+Thus it uses your SSH configuration and keys, and it does not ask for a password.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `aihc cache stats` | Show the size, the entries, the hits and misses, and the build roots. |
+| `aihc cache gc` | Collect now. |
+| `aihc cache gc --max-size 5GiB` | Collect to a different size limit. |
+| `aihc cache gc --keep-compilers 2` | Also remove the entries of all compilers except the 2 most recently used. |
+| `aihc cache gc --dry-run` | Show what the collector removes, and remove nothing. |
+| `aihc cache serve --stdio --dir DIR` | Serve the cache in `DIR` on the standard streams. The `ssh://` store uses this command. |
+
+Each command takes `--store DIR` for the cache of a different store and `--dir DIR` for a cache directory.
+
+## Limits
+
+- A remote store that all users can write to is not safe.
+  One user can put incorrect artifacts in the builds of a different user.
+  Let only CI write to a shared remote store.
+- The key has the inputs that the stamp check of a build root uses, and no other inputs.
+  For example, a Template Haskell splice can read a file with `runIO`.
+  If this file changes, the key does not change, as the stamp check of a build root does not see the change.
+- The cache keeps units only.
+  AIHC makes the archive of a package and links each executable again in each build root.
+- A lookup in a remote store costs one request for each unit, one after the other, through the import order.
+- AIHC for `wasm32-wasip3` cannot use the HTTP and S3 stores.

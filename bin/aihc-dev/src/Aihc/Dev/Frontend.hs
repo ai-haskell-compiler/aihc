@@ -219,6 +219,7 @@ runFrontend options = do
             compileVerbose = when (frontendVerbose options) . hPutStrLn stderr,
             compilePrintTimings = const (pure ()),
             compileTimingReport = Nothing,
+            compileCacheSettings = Nothing,
             compileUseColor = False,
             compileWarningOptions = defaultWarningOptions,
             compileProgress = quietProgress stderr,

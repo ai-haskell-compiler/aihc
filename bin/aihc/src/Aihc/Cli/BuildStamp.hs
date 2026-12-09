@@ -40,6 +40,7 @@ module Aihc.Cli.BuildStamp
     stampFiles,
     stampExternalFiles,
     filesMatchStamps,
+    rememberFileDigest,
   )
 where
 
@@ -465,6 +466,17 @@ fileDigest path = do
   evaluate (T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes))))
   where
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
+
+-- | Record the digest of a file of the build directory of the package,
+-- relative to that directory, as it is now. The build cache calls it for
+-- a file that it put in place, so the stamp check does not read the file
+-- again.
+rememberFileDigest :: StampRoots -> FilePath -> Text -> IO ()
+rememberFileDigest roots relative digest = do
+  let path = stampRootPackage roots </> relative
+  size <- getFileSize path
+  modified <- show <$> getModificationTime path
+  atomicModifyIORef' (stampRootsDigests roots) (\times -> (Map.insert path (FileTime size modified digest) times, ()))
 
 -- | Whether every file is the one the stamp recorded. A file whose size
 -- and modification time are those in the times file of the stamp has the
