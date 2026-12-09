@@ -36,6 +36,7 @@ import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
     ArithSeq (..),
     CaseAlt (..),
+    Cmd (..),
     CompStmt (..),
     Decl (..),
     DoBindMethods (..),
@@ -53,9 +54,12 @@ import Aihc.Tc.Syntax
     Pattern (..),
     PatternTc (..),
     Pragma,
+    ProcMethods (..),
     RecordField (..),
     Rhs (..),
     SourceSpan,
+    TcCmd (..),
+    TcProc (..),
     TupleFlavor (..),
     Type (..),
     UnqualifiedName (..),
@@ -222,6 +226,8 @@ inferExprAt ambient expr = case expr of
     inferArithSeq (exprSpan expr <|> ambient) arithSeq
   EDo _ stmts flavor ->
     inferDo (exprSpan expr <|> ambient) flavor stmts
+  EProc _ methods pat command ->
+    inferProc (exprSpan expr <|> ambient) methods pat command
   -- A Template Haskell quote or a quasi-quote compiles to a runtime
   -- error, so it has any type the context wants. The splices in an
   -- untyped quote must use the monad of the quote.
@@ -2997,6 +3003,193 @@ resolvedLiteralCts sp literalResolution argumentTy = do
     Just info -> do
       ev <- freshEvVar
       pure [mkWantedCt (EqPred argumentTy (TcTyCon (tciTyCon info) [])) ev (LitOrigin sp) sp]
+
+-- | The types that each command of one @proc@ expression uses.
+data CmdEnv = CmdEnv
+  { -- | The arrow type @a@ of the @proc@ expression.
+    cmdArrow :: !TcType,
+    -- | The unit type, which is the type of an empty argument stack.
+    cmdUnit :: !TcType,
+    -- | The kind @Type@ of the argument and the result of an arrow.
+    cmdTypeKind :: !TcType
+  }
+
+-- | The type @a b c@ of an arrow from @b@ to @c@.
+cmdArrowType :: CmdEnv -> TcType -> TcType -> TcType
+cmdArrowType env input = mkAppTy (mkAppTy (cmdArrow env) input)
+
+-- | Infer the type of @proc pat -> cmd@. For a fresh arrow type @a@, the
+-- pattern has a type @b@ and the command has a result type @c@. The
+-- expression then has the type @a b c@.
+--
+-- The command is not an expression: it has no type of its own. It has a
+-- result type and the type of its argument stack. See 'checkCmd'.
+inferProc :: Maybe SourceSpan -> Maybe ProcMethods -> Pattern -> Cmd -> TcM (Expr, TcType, [Ct])
+inferProc sp methods pat command = do
+  kinds <- getKinds
+  let star = typeKind kinds
+  arrowTy <- freshMetaTvOfKind (KFun star (KFun star star))
+  inputTy <- freshMetaTvOfKind star
+  outputTy <- freshMetaTvOfKind star
+  stackTy <- unitType
+  let env = CmdEnv {cmdArrow = arrowTy, cmdUnit = stackTy, cmdTypeKind = star}
+  (methods', methodCts) <-
+    case methods of
+      Just table -> Bifunctor.first Just <$> checkProcMethods sp env table
+      Nothing -> do
+        emitError sp (OtherError "a proc expression without its resolved methods")
+        pure (Nothing, [])
+  patCheck <- checkPattern sp pat inputTy
+  (command', commandCts) <- withPatternScope patCheck (checkCmd sp env stackTy outputTy command)
+  remainingCts <- solvePatternBranch sp patCheck outputTy commandCts
+  let pat' = annotateLambdaPattern (pcBindings patCheck) inputTy (checkedPattern patCheck)
+      procTy = cmdArrowType env inputTy outputTy
+  pure (atSpan sp (EProc (Just (TcProc procTy arrowTy)) methods' pat' command'), procTy, methodCts <> remainingCts)
+
+-- | Check the methods of a @proc@ expression against their polytypes for
+-- the arrow type of the expression. Each checked method abstracts over the
+-- type variables of its polytype, as a higher-rank argument does. Thus the
+-- desugarer can apply the method to the types of each environment that it
+-- makes. The type checker does not know these types.
+--
+-- The @|||@ and @loop@ methods stay without a check, because the type
+-- checker refuses the commands that use them.
+checkProcMethods :: Maybe SourceSpan -> CmdEnv -> ProcMethods -> TcM (ProcMethods, [Ct])
+checkProcMethods sp env (ProcMethods arr compose first app choice loop) = do
+  b <- freshSkolemTvOfKind "b" (cmdTypeKind env)
+  c <- freshSkolemTvOfKind "c" (cmdTypeKind env)
+  d <- freshSkolemTvOfKind "d" (cmdTypeKind env)
+  pairTyCon <- registeredWiredTyCon =<< wiredTupleTyCon Boxed 2
+  let tb = TcTyVar b
+      tc = TcTyVar c
+      td = TcTyVar d
+      arrow = cmdArrowType env
+      pair left right = TcTyCon pairTyCon [left, right]
+      forAll binders body = foldr TcForAllTy body binders
+      arrTy = forAll [b, c] (TcFunTy (TcFunTy tb tc) (arrow tb tc))
+      composeTy = forAll [b, c, d] (TcFunTy (arrow tb tc) (TcFunTy (arrow tc td) (arrow tb td)))
+      firstTy = forAll [b, c, d] (TcFunTy (arrow tb tc) (arrow (pair tb td) (pair tc td)))
+      appTy = forAll [b, c] (arrow (pair (arrow tb tc) tb) tc)
+  (arr', arrCts) <- checkHigherRankArgument sp arrTy arr
+  (compose', composeCts) <- checkHigherRankArgument sp composeTy compose
+  (first', firstCts) <- checkHigherRankArgument sp firstTy first
+  (app', appCts) <-
+    case app of
+      Nothing -> pure (Nothing, [])
+      Just method -> Bifunctor.first Just <$> checkHigherRankArgument sp appTy method
+  pure (ProcMethods arr' compose' first' app' choice loop, arrCts <> composeCts <> firstCts <> appCts)
+
+-- | Check an arrow command. A command of the arrow type @a@ has an
+-- argument stack of the type @stk@ and a result of the type @c@. With an
+-- environment of the type @env@, its desugaring is an arrow of the type
+-- @a (env, stk) c@. The type checker does not make the environment.
+--
+-- The checked command has a 'CmdTc' wrapper with the two types.
+checkCmd :: Maybe SourceSpan -> CmdEnv -> TcType -> TcType -> Cmd -> TcM (Cmd, [Ct])
+checkCmd ambient env stackTy resultTy command =
+  case command of
+    CmdSourceSpan ann inner -> do
+      (inner', cts) <- checkCmd (knownSourceSpan ann <|> ambient) env stackTy resultTy inner
+      pure (CmdSourceSpan ann inner', cts)
+    CmdTc _ inner -> checkCmd ambient env stackTy resultTy inner
+    CmdPar inner -> do
+      (inner', cts) <- checkCmd ambient env stackTy resultTy inner
+      pure (typed (CmdPar inner'), cts)
+    -- The arrow takes only the argument: it does not get the stack. The
+    -- two forms have the same types. The resolver gives them different
+    -- scopes, and the desugarer uses @app@ for @-\<\<@.
+    CmdArrApp arrow appType argument -> do
+      argumentTy <- freshMetaTvOfKind (cmdTypeKind env)
+      (arrow', arrowCts) <- checkCmdExpr ambient (cmdArrowType env argumentTy resultTy) arrow
+      (argument', argumentCts) <- checkCmdExpr ambient argumentTy argument
+      pure (typed (CmdArrApp arrow' appType argument'), arrowCts <> argumentCts)
+    CmdLet decls body -> do
+      (decls', body', _, cts) <-
+        inferLocalDecls inferExpr decls $ do
+          (body', bodyCts) <- checkCmd ambient env stackTy resultTy body
+          pure (body', resultTy, bodyCts)
+      pure (typed (CmdLet decls' body'), cts)
+    -- A do command takes no arguments.
+    CmdDo stmts -> do
+      stackEq <- wantedDoEq ambient stackTy (cmdUnit env)
+      (stmts', cts) <- checkCmdStmts ambient env resultTy stmts
+      pure (typed (CmdDo stmts'), stackEq : cts)
+    _ -> do
+      emitError ambient (OtherError ("the type checker does not support this arrow command: " <> cmdForm))
+      pure (command, [])
+  where
+    -- The parser gives no span to some commands. The checked command then
+    -- gets the span of the syntax around it, as a checked expression does.
+    typed = maybe id CmdSourceSpan ambient . CmdTc (TcCmd stackTy resultTy)
+    cmdForm =
+      case command of
+        CmdInfix {} -> "a control operator"
+        CmdIf {} -> "an if command"
+        CmdCase {} -> "a case command"
+        CmdLam {} -> "a command lambda"
+        CmdApp {} -> "a command application"
+        _ -> "an unknown command"
+
+-- | Check an expression of a command against its expected type. A given
+-- equality can be the only proof that the expression has that type, so the
+-- expression takes the cast of that proof.
+checkCmdExpr :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, [Ct])
+checkCmdExpr ambient expected expr = do
+  let sp = exprSpan expr <|> ambient
+  (expr', actual, cts) <- checkExpr expected expr
+  equality <- wantedDoEq sp expected actual
+  pure (annotateExprCast expected (ctEvVar equality) expr', cts <> [equality])
+
+-- | Check the statements of a do command. The last statement is a command
+-- that gives the result of the block.
+checkCmdStmts :: Maybe SourceSpan -> CmdEnv -> TcType -> [DoStmt Cmd] -> TcM ([DoStmt Cmd], [Ct])
+checkCmdStmts ambient env resultTy stmts =
+  case stmts of
+    [] -> do
+      emitError ambient (OtherError "a do command has no statements")
+      pure ([], [])
+    stmt : rest -> checkCmdStmt ambient env resultTy stmt rest
+
+-- | Check one statement of a do command and the statements after it. The
+-- binders of the statement are in scope in the statements after it.
+checkCmdStmt :: Maybe SourceSpan -> CmdEnv -> TcType -> DoStmt Cmd -> [DoStmt Cmd] -> TcM ([DoStmt Cmd], [Ct])
+checkCmdStmt ambient env resultTy stmt rest =
+  case stmt of
+    DoSourceSpan ann inner -> do
+      (stmts', cts) <- checkCmdStmt (knownSourceSpan ann <|> ambient) env resultTy inner rest
+      case stmts' of
+        inner' : rest' -> pure (DoSourceSpan ann inner' : rest', cts)
+        [] -> pure ([], cts)
+    DoExpr method body
+      | null rest -> do
+          (body', cts) <- checkCmd ambient env (cmdUnit env) resultTy body
+          pure ([DoExpr method body'], cts)
+      | otherwise -> do
+          itemTy <- freshMetaTvOfKind (cmdTypeKind env)
+          (body', bodyCts) <- checkCmd ambient env (cmdUnit env) itemTy body
+          (rest', restCts) <- checkCmdStmts ambient env resultTy rest
+          pure (DoExpr method body' : rest', bodyCts <> restCts)
+    _
+      | null rest -> do
+          emitError ambient (OtherError "the last statement of a do command must be a command")
+          pure ([stmt], [])
+    DoBind methods pat body -> do
+      itemTy <- freshMetaTvOfKind (cmdTypeKind env)
+      (body', bodyCts) <- checkCmd ambient env (cmdUnit env) itemTy body
+      patCheck <- checkPattern ambient pat itemTy
+      (rest', restCts) <- withPatternScope patCheck (checkCmdStmts ambient env resultTy rest)
+      remainingCts <- solvePatternBranch ambient patCheck resultTy restCts
+      let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
+      pure (DoBind methods pat' body' : rest', bodyCts <> remainingCts)
+    DoLetDecls decls -> do
+      (decls', rest', _, cts) <-
+        inferLocalDecls inferExpr decls $ do
+          (rest', restCts) <- checkCmdStmts ambient env resultTy rest
+          pure (rest', resultTy, restCts)
+      pure (DoLetDecls decls' : rest', cts)
+    _ -> do
+      emitError ambient (OtherError "the type checker does not support a rec statement in a do command")
+      pure (stmt : rest, [])
 
 -- | Instantiate the method that sequences a do statement and equate it with
 -- the expected type. The evidence of that equality is the cast the

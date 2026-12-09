@@ -106,7 +106,9 @@ module Aihc.Tc.Syntax
     mapArithSeqMethod,
     doBindMethodsNames,
     doRecMethodsNames,
-    procMethodsNames,
+    procMethodsExprs,
+    TcProc (..),
+    TcCmd (..),
     RoleAnnotation (..),
     TypeSynDecl (..),
     TypeFamilyDecl (..),
@@ -673,6 +675,7 @@ peelCmdSourceSpan :: Cmd -> Cmd
 peelCmdSourceSpan cmd =
   case cmd of
     CmdSourceSpan _ inner -> peelCmdSourceSpan inner
+    CmdTc _ inner -> peelCmdSourceSpan inner
     _ -> cmd
 
 -- | Remove the annotation and knot wrappers of a statement.
@@ -1673,7 +1676,7 @@ data Expr
 
     -- | @proc pat -> cmd@. The methods are 'Nothing' for an expression that
     -- the resolver did not resolve.
-    EProc (Maybe ProcMethods) Pattern Cmd
+    EProc (Maybe TcProc) (Maybe ProcMethods) Pattern Cmd
   | -- | @static e@ (StaticPointers extension). The name is the
     -- @staticForm@ syntax term. The type is the type of the static form.
     EStatic (Maybe TcType) Name Expr
@@ -1754,26 +1757,55 @@ doRecMethodsNames (DoRecMethods mfix return' bind) = [mfix, return', bind]
 -- | The methods of the desugaring of a @proc@ expression. One table
 -- applies to the whole command of the expression. A @proc@ expression in
 -- an expression of the command has its own table.
+--
+-- Each method is an expression, because the type checker checks it against
+-- a polytype for the arrow type @a@ of the @proc@ expression. The checked
+-- expression abstracts over the type variables of that polytype. Thus the
+-- desugarer can apply one method to different types.
 data ProcMethods = ProcMethods
-  { -- | The @arr@ method that makes an arrow from a function.
-    procArr :: Name,
-    -- | The @>>>@ method that composes two arrows.
-    procCompose :: Name,
-    -- | The @first@ method that keeps the environment beside an arrow.
-    procFirst :: Name,
-    -- | The @app@ method, when the command has an application with @-\<\<@.
-    procApp :: Maybe Name,
+  { -- | The @arr@ method that makes an arrow from a function. Its type is
+    -- @forall b c. (b -> c) -> a b c@.
+    procArr :: Expr,
+    -- | The @>>>@ method that composes two arrows. Its type is
+    -- @forall b c d. a b c -> a c d -> a b d@.
+    procCompose :: Expr,
+    -- | The @first@ method that keeps the environment beside an arrow. Its
+    -- type is @forall b c d. a b c -> a (b, d) (c, d)@.
+    procFirst :: Expr,
+    -- | The @app@ method, when the command has an application with
+    -- @-\<\<@. Its type is @forall b c. a (a b c, b) c@.
+    procApp :: Maybe Expr,
     -- | The @|||@ method, when the command has an @if@ or a @case@ command.
-    procChoice :: Maybe Name,
+    procChoice :: Maybe Expr,
     -- | The @loop@ method, when the command has a @rec@ statement.
-    procLoop :: Maybe Name
+    procLoop :: Maybe Expr
   }
   deriving (Eq, Show)
 
--- | The names of the methods of a @proc@ expression.
-procMethodsNames :: ProcMethods -> [Name]
-procMethodsNames (ProcMethods arr compose first app choice loop) =
+-- | The methods of a @proc@ expression.
+procMethodsExprs :: ProcMethods -> [Expr]
+procMethodsExprs (ProcMethods arr compose first app choice loop) =
   [arr, compose, first] <> catMaybes [app, choice, loop]
+
+-- | What the type checker found for a @proc@ expression.
+data TcProc = TcProc
+  { -- | The type of the expression: the arrow type applied to the type of
+    -- the pattern and to the result type of the command.
+    tcProcType :: !TcType,
+    -- | The arrow type @a@ of the expression.
+    tcProcArrow :: !TcType
+  }
+  deriving (Eq, Show)
+
+-- | What the type checker found for an arrow command.
+data TcCmd = TcCmd
+  { -- | The type of the argument stack of the command. It is the unit type
+    -- for a command with no arguments.
+    tcCmdStack :: !TcType,
+    -- | The result type of the command.
+    tcCmdResult :: !TcType
+  }
+  deriving (Eq, Show)
 
 -- | Arrow command type (used inside 'proc' expressions).
 -- Commands mirror expressions but live in a separate namespace so the
@@ -1781,6 +1813,8 @@ procMethodsNames (ProcMethods arr compose first app choice loop) =
 data Cmd
   = -- | Source span of the whole command.
     CmdSourceSpan SourceSpan Cmd
+  | -- | What the type checker found for the whole command.
+    CmdTc TcCmd Cmd
   | -- | @exp -\< exp@ or @exp -\<\< exp@
     CmdArrApp Expr ArrAppType Expr
   | -- | Command-level infix: @cmd1 op cmd2@
