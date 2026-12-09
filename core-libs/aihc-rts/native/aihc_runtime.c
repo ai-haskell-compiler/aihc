@@ -1075,6 +1075,259 @@ static void aihc_handover_wait_grant_locked(AihcCapability *capability) {
   --capability->spares_waiting;
 }
 
+/* Bound threads. See "Bound threads" in docs/multi-threaded-rts-design.md.
+   A bound thread runs only on the OS thread of its task. The capability
+   that runs the thread first keeps it: the thread does not move to another
+   capability after that. When the schedule of a capability selects a
+   thread that must run on a different OS thread, it gives the capability
+   to that OS thread, and the OS thread that gave it waits. */
+struct AihcBoundTask {
+  /* The link of the bound_tasks list of the machine. */
+  AihcBoundTask *next;
+  AihcMachine *machine;
+  /* The number of the bound thread. A thread record can move, and its
+     number does not change. */
+  uint64_t thread_id;
+  /* The capability of the thread, or null before its first schedule. */
+  AihcCapability *capability;
+  /* Not zero when a schedule gave the capability to this OS thread. */
+  uint8_t granted;
+  /* Not zero when the thread ended before it ran on this OS thread. */
+  uint8_t cancelled;
+};
+
+/* The task of this OS thread, or null on an OS thread that is not bound. */
+static _Thread_local AihcBoundTask *aihc_bound_task_current;
+/* Not zero on the OS thread of a bound thread that ended. Such an OS thread
+   ends when it would wait for a grant of a spare worker. */
+static _Thread_local int aihc_thread_retired;
+
+/* The task of a thread, or null when the thread is not bound. */
+static AihcBoundTask *aihc_bound_task_find(AihcMachine *machine,
+                                           uint64_t thread_id) {
+  if (__atomic_load_n(&machine->bound_count, __ATOMIC_ACQUIRE) == 0) {
+    return NULL;
+  }
+  aihc_host_lock_acquire(machine->bound_lock);
+  AihcBoundTask *task = machine->bound_tasks;
+  while (task != NULL && task->thread_id != thread_id) {
+    task = task->next;
+  }
+  aihc_host_lock_release(machine->bound_lock);
+  return task;
+}
+
+/* The task of a thread that the capability selects. A task that has no
+   capability yet takes this one. */
+static AihcBoundTask *aihc_bound_task_claim(AihcCapability *capability,
+                                            const AihcThread *thread) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&machine->bound_count, __ATOMIC_ACQUIRE) == 0) {
+    return NULL;
+  }
+  aihc_host_lock_acquire(machine->bound_lock);
+  AihcBoundTask *task = machine->bound_tasks;
+  while (task != NULL && task->thread_id != thread->id) {
+    task = task->next;
+  }
+  if (task != NULL && task->capability == NULL) {
+    task->capability = capability;
+  }
+  AihcCapability *owner = task == NULL ? NULL : task->capability;
+  aihc_host_lock_release(machine->bound_lock);
+  if (owner != NULL && owner != capability) {
+    aihc_fail("a bound thread moved to another capability");
+  }
+  return task;
+}
+
+/* Give the capability of a task to its OS thread. */
+static void aihc_bound_grant(AihcBoundTask *task) {
+  AihcMachine *machine = task->machine;
+  aihc_host_lock_acquire(machine->bound_lock);
+  task->granted = 1;
+  aihc_host_condition_broadcast(machine->bound_condition);
+  aihc_host_lock_release(machine->bound_lock);
+}
+
+/* Wait until a schedule gives the capability to the OS thread of a task.
+   The result is zero when the thread of the task ended on another OS
+   thread before it ran on this one. */
+static int aihc_bound_wait(AihcBoundTask *task) {
+  AihcMachine *machine = task->machine;
+  aihc_host_lock_acquire(machine->bound_lock);
+  while (!task->granted) {
+    aihc_host_condition_wait(machine->bound_condition, machine->bound_lock);
+  }
+  task->granted = 0;
+  int cancelled = task->cancelled;
+  aihc_host_lock_release(machine->bound_lock);
+  return !cancelled;
+}
+
+/* Give the capability to a spare worker, or start a worker when none
+   waits. The caller holds the capability. */
+static void aihc_spare_grant(AihcCapability *capability) {
+  if (!aihc_handover_prepare(capability)) {
+    aihc_fail("cannot give the capability to another OS thread");
+  }
+  int start = 0;
+  aihc_host_lock_acquire(capability->handover_lock);
+  ++capability->spare_grants;
+  if (capability->spare_grants >
+      capability->spares_waiting + capability->spares_starting) {
+    ++capability->spares_starting;
+    start = 1;
+  }
+  aihc_host_condition_broadcast(capability->handover_condition);
+  aihc_host_lock_release(capability->handover_lock);
+  if (start && !aihc_host_handover_worker_start(capability)) {
+    aihc_fail("cannot start a worker");
+  }
+}
+
+/* This OS thread gave the capability to another OS thread. Wait until it
+   gets the capability again: an OS thread of a bound thread waits for its
+   own grant, and another OS thread waits as a spare worker. The OS thread
+   of a bound thread that ended does not wait. It ends. The caller does not
+   hold the handover lock. */
+static void aihc_os_thread_wait(AihcCapability *capability) {
+  AihcBoundTask *own = aihc_bound_task_current;
+  if (own != NULL) {
+    if (!aihc_bound_wait(own)) {
+      aihc_fail("a bound thread ended on another OS thread");
+    }
+    return;
+  }
+  if (aihc_thread_retired) {
+    aihc_host_thread_exit();
+  }
+  aihc_host_lock_acquire(capability->handover_lock);
+  aihc_handover_wait_grant_locked(capability);
+  aihc_host_lock_release(capability->handover_lock);
+}
+
+/* The schedule of the capability selects the first thread of its run
+   queue. When that thread must run on another OS thread, give the
+   capability to that OS thread, and wait until this OS thread gets the
+   capability again. The result is zero when this OS thread runs the
+   thread. */
+static int aihc_bound_switch(AihcCapability *capability) {
+  AihcBoundTask *own = aihc_bound_task_current;
+  if (own == NULL &&
+      __atomic_load_n(&capability->machine->bound_count, __ATOMIC_ACQUIRE) ==
+          0) {
+    return 0;
+  }
+  AihcBoundTask *task =
+      aihc_bound_task_claim(capability, capability->run_queue_head);
+  if (task == own) {
+    return 0;
+  }
+  capability->current_thread = NULL;
+  capability->stack_next = NULL;
+  aihc_stack_set_limit(capability);
+  if (task != NULL) {
+    aihc_bound_grant(task);
+  } else {
+    aihc_spare_grant(capability);
+  }
+  aihc_os_thread_wait(capability);
+  return 1;
+}
+
+/* Remove the task of a thread that ended. The thread ended on the OS thread
+   of its task: that OS thread is not bound any more, and it runs other
+   threads until it would wait as a spare worker. A thread that ended
+   before it ran on the OS thread of its task ends that OS thread. */
+static void aihc_bound_thread_done(AihcMachine *machine, uint64_t thread_id) {
+  if (__atomic_load_n(&machine->bound_count, __ATOMIC_ACQUIRE) == 0) {
+    return;
+  }
+  aihc_host_lock_acquire(machine->bound_lock);
+  AihcBoundTask **link = &machine->bound_tasks;
+  while (*link != NULL && (*link)->thread_id != thread_id) {
+    link = &(*link)->next;
+  }
+  AihcBoundTask *task = *link;
+  if (task != NULL) {
+    *link = task->next;
+    __atomic_sub_fetch(&machine->bound_count, 1, __ATOMIC_RELEASE);
+    if (task != aihc_bound_task_current) {
+      task->cancelled = 1;
+      task->granted = 1;
+      aihc_host_condition_broadcast(machine->bound_condition);
+    }
+  }
+  aihc_host_lock_release(machine->bound_lock);
+  if (task != NULL && task == aihc_bound_task_current) {
+    aihc_bound_task_current = NULL;
+    aihc_thread_retired = 1;
+    free(task);
+  }
+}
+
+int64_t aihc_bind_thread(AihcCapability *capability, AihcThread *thread) {
+  AihcMachine *machine = capability->machine;
+  if (machine->bound_lock == NULL) {
+    return 0;
+  }
+  AihcBoundTask *task = calloc(1, sizeof(*task));
+  if (task == NULL) {
+    aihc_fail("out of memory");
+  }
+  task->machine = machine;
+  task->thread_id = thread->id;
+  /* The object lock guards the end of a thread. A thread that ended gets no
+     task. */
+  int add = 0;
+  aihc_object_lock(machine);
+  if (thread->blocked_kind != AIHC_BLOCKED_FINISHED) {
+    aihc_host_lock_acquire(machine->bound_lock);
+    AihcBoundTask *each = machine->bound_tasks;
+    while (each != NULL && each->thread_id != thread->id) {
+      each = each->next;
+    }
+    if (each == NULL) {
+      task->next = machine->bound_tasks;
+      machine->bound_tasks = task;
+      __atomic_add_fetch(&machine->bound_count, 1, __ATOMIC_RELEASE);
+      add = 1;
+    }
+    aihc_host_lock_release(machine->bound_lock);
+  }
+  aihc_object_unlock(machine);
+  if (!add) {
+    free(task);
+    return 1;
+  }
+  if (!aihc_host_bound_worker_start(task)) {
+    aihc_fail("cannot start a bound thread");
+  }
+  return 1;
+}
+
+int64_t aihc_thread_bound(AihcCapability *capability, AihcThread *thread) {
+  return aihc_bound_task_find(capability->machine, thread->id) != NULL;
+}
+
+AihcCapability *aihc_bound_worker_wait(AihcBoundTask *task) {
+  if (!aihc_bound_wait(task)) {
+    free(task);
+    return NULL;
+  }
+  aihc_bound_task_current = task;
+  /* The main thread can end on this OS thread after its bound thread
+     ended. Then the process ends, as on a worker. */
+  aihc_thread_is_handover_worker = 1;
+  return task->capability;
+}
+
+_Noreturn void aihc_bound_worker_run(AihcCapability *capability) {
+  aihc_lir_worker_enter(capability, aihc_schedule(capability));
+  aihc_fail("a bound thread returned");
+}
+
 /* The holder of the capability is at a safepoint of the scheduler, and its
    last thread is suspended. Give the capability to the oldest returned
    safe call. When none waits and idle is not zero, leave the capability
@@ -1100,6 +1353,11 @@ static void aihc_handover_yield(AihcCapability *capability, int idle) {
     call->granted = 1;
   } else {
     capability->handover_free = 1;
+  }
+  if (aihc_bound_task_current != NULL || aihc_thread_retired) {
+    aihc_host_lock_release(capability->handover_lock);
+    aihc_os_thread_wait(capability);
+    return;
   }
   aihc_handover_wait_grant_locked(capability);
   aihc_host_lock_release(capability->handover_lock);
@@ -2160,6 +2418,12 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
   }
   aihc_stack_set_limit(capability);
   capability->machine->program_started = 1;
+  /* The lock of the bound threads exists before the first forkOS, because
+     two capabilities can bind a thread at the same time. */
+  if (aihc_rts_supports_bound_threads()) {
+    capability->machine->bound_lock = aihc_host_lock_new();
+    capability->machine->bound_condition = aihc_host_condition_new();
+  }
   if (capability->machine->capability_count > 1) {
     aihc_workers_start(capability);
   }
@@ -2358,6 +2622,50 @@ static AihcThread *aihc_dequeue_last_thread(AihcCapability *capability) {
   return last;
 }
 
+/* Whether a thread can move to another capability. A bound thread stays on
+   its capability. */
+static int aihc_thread_movable(AihcMachine *machine, const AihcThread *thread) {
+  return aihc_bound_task_find(machine, thread->id) == NULL;
+}
+
+/* Take the last thread of the run queue that can move, or null when no
+   thread can move. */
+static AihcThread *aihc_dequeue_last_movable(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&machine->bound_count, __ATOMIC_ACQUIRE) == 0) {
+    return capability->run_queue_head == NULL
+               ? NULL
+               : aihc_dequeue_last_thread(capability);
+  }
+  AihcThread *last = NULL;
+  AihcThread *last_before = NULL;
+  AihcThread *before = NULL;
+  for (AihcThread *thread = capability->run_queue_head; thread != NULL;
+       before = thread, thread = thread->next) {
+    if (aihc_thread_movable(machine, thread)) {
+      last = thread;
+      last_before = before;
+    }
+  }
+  if (last == NULL) {
+    return NULL;
+  }
+  /* As in aihc_dequeue_last_thread, the links are deleted from old
+     records. */
+  if (last_before == NULL) {
+    capability->run_queue_head = last->next;
+  } else {
+    aihc_write_barrier(capability, (AihcValue *)last_before);
+    last_before->next = last->next;
+  }
+  if (capability->run_queue_tail == last) {
+    capability->run_queue_tail = last_before;
+  }
+  aihc_write_barrier(capability, (AihcValue *)last);
+  last->next = NULL;
+  return last;
+}
+
 /* Whether a capability waits in the idle wait with nothing to run. Only
    its own worker touches its run queue, which is empty in the idle wait. */
 static int aihc_capability_available(AihcCapability *capability) {
@@ -2444,7 +2752,7 @@ static void aihc_move_threads(AihcCapability *capability, uint64_t pushes) {
   uint64_t queued = 0;
   for (const AihcThread *thread = capability->run_queue_head; thread != NULL;
        thread = thread->next) {
-    ++queued;
+    queued += (uint64_t)aihc_thread_movable(machine, thread);
   }
   if (pushes > queued) {
     pushes = queued;
@@ -2452,8 +2760,8 @@ static void aihc_move_threads(AihcCapability *capability, uint64_t pushes) {
   if (pushes == 0) {
     return;
   }
-  /* The moved threads are the last ones of the queue. They stay on the
-     queue during the collection, which is a root of it. */
+  /* The moved threads are the last ones of the queue that can move. They
+     stay on the queue during the collection, which is a root of it. */
   AihcThread **promoted = malloc(pushes * sizeof(*promoted));
   if (promoted == NULL) {
     aihc_fail("out of memory");
@@ -2461,11 +2769,15 @@ static void aihc_move_threads(AihcCapability *capability, uint64_t pushes) {
   uint64_t promoted_count = 0;
   uint64_t position = 0;
   for (AihcThread *thread = capability->run_queue_head; thread != NULL;
-       thread = thread->next, ++position) {
+       thread = thread->next) {
+    if (!aihc_thread_movable(machine, thread)) {
+      continue;
+    }
     if (position >= queued - pushes &&
         !aihc_promote_unstarted_thread(capability, thread)) {
       promoted[promoted_count++] = thread;
     }
+    ++position;
   }
   if (promoted_count != 0) {
     aihc_promote_threads(capability, promoted, promoted_count);
@@ -2478,7 +2790,10 @@ static void aihc_move_threads(AihcCapability *capability, uint64_t pushes) {
     if (!aihc_capability_available(target)) {
       continue;
     }
-    AihcThread *thread = aihc_dequeue_last_thread(capability);
+    AihcThread *thread = aihc_dequeue_last_movable(capability);
+    if (thread == NULL) {
+      break;
+    }
     thread->capability = target->index;
     if (aihc_eventlog_scheduler_enabled) {
       aihc_eventlog_migrate_thread(capability, thread, target->index);
@@ -2890,6 +3205,11 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     if (capability->run_queue_head != NULL) {
       if (machine->workers_active) {
         aihc_push_threads(capability);
+      }
+      /* A bound thread runs only on its own OS thread, and the OS thread of
+         a bound thread runs only that thread. */
+      if (aihc_bound_switch(capability)) {
+        continue;
       }
       /* The thread runs on this OS thread now, with its own errno. A
          thread that continues without a schedule keeps errno as it is. */
@@ -5326,6 +5646,7 @@ const AihcResume *aihc_thread_done(AihcCapability *capability) {
   aihc_object_unlock(capability->machine);
   aihc_stack_release(capability, stack);
   capability->stack_next = NULL;
+  aihc_bound_thread_done(capability->machine, thread->id);
   return aihc_schedule(capability);
 }
 

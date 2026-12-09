@@ -1652,6 +1652,12 @@ evalPrimitive "aihcThreadStatus#" [thread] = do
         | thread `elem` [owner | ThreadAction owner _ _ <- Foldable.toList runnable] = 0
         | otherwise = 1
   pure [intRuntimeValue status]
+-- The interpreter has no OS threads, so it binds no thread. The result zero
+-- says so, as on a host without threads.
+evalPrimitive "aihcBindThread#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
+evalPrimitive "aihcThreadBound#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
 evalPrimitive "aihcThreadIdNumber#" [thread] = do
   threadId <- expectThreadPrimitiveArgument "aihcThreadIdNumber#" thread
   pure [RuntimeLit (GrinLitInt Word64Rep (toInteger threadId))]

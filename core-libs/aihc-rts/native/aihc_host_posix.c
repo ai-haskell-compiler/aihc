@@ -353,6 +353,37 @@ int aihc_host_handover_worker_start(AihcCapability *capability) {
   return 1;
 }
 
+static void *aihc_bound_worker_main(void *argument) {
+  AihcCapability *capability = aihc_bound_worker_wait(argument);
+  if (capability == NULL) {
+    aihc_host_thread_exit();
+  }
+  aihc_cost_profile_thread(capability);
+  aihc_bound_worker_run(capability);
+}
+
+int aihc_host_bound_worker_start(AihcBoundTask *task) {
+  pthread_attr_t attributes;
+  aihc_posix_check(pthread_attr_init(&attributes), "worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED),
+      "worker setup failed");
+  aihc_posix_check(
+      pthread_attr_setstacksize(&attributes, AIHC_WORKER_STACK_BYTES),
+      "worker setup failed");
+  pthread_t thread;
+  aihc_posix_check(
+      pthread_create(&thread, &attributes, aihc_bound_worker_main, task),
+      "cannot start a bound thread");
+  aihc_posix_check(pthread_attr_destroy(&attributes), "worker setup failed");
+  return 1;
+}
+
+/* rtsSupportsBoundThreads of base. */
+int64_t aihc_rts_supports_bound_threads(void) { return 1; }
+
+_Noreturn void aihc_host_thread_exit(void) { pthread_exit(NULL); }
+
 void aihc_host_workers_start(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   uint64_t count = machine->capability_count;
