@@ -59,6 +59,7 @@ Then, it runs each test suite in the directory of its package.
 The command writes `Test suite NAME: PASS` or `Test suite NAME: FAIL` for each test suite, and then the count of the test suites that passed.
 If a test suite fails, the command fails.
 With `all`, the command tests each package of the project that has a test suite.
+The command compiles the test suites and their dependencies at `-O1` by default, as `aihc run` does.
 
 | Option | Meaning |
 | --- | --- |

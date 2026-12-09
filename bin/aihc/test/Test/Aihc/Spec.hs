@@ -1844,7 +1844,8 @@ test_testSuites getStore =
     removeFile quietPath
 
 -- | The @test@ command takes its target, its test suites, and the
--- arguments of each test suite.
+-- arguments of each test suite. It builds at level 1 when no -O option is
+-- given, as @run@ does.
 test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
@@ -1852,6 +1853,7 @@ test_testCommandOptions =
       assertEqual "input" "all" (testInput options)
       assertEqual "test suites" ["spec"] (testSuites options)
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
+      assertEqual "default level" O1 (testOptimization options)
     other -> assertFailure ("the test command parses: " <> show other)
 
 -- | The @run@ command builds at level 1 when no -O option is given. The
