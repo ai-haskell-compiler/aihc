@@ -7,13 +7,8 @@ expected: |-
 
   pub global 1.value = (F1.$value_thunk)
 
-  1.$value_closure (seq_first :: BoxedRep Lifted) (seq_second :: BoxedRep Lifted) -> BoxedRep Lifted =
-    case_value :: BoxedRep Lifted <-
-      eval @(BoxedRep Lifted) (seq_first :: BoxedRep Lifted)
-    eval @(BoxedRep Lifted) (seq_second :: BoxedRep Lifted)
-
   1.$value_thunk -> BoxedRep Lifted =
-    call @(BoxedRep Lifted) 1.$value_closure global-ref 1.First global-ref 1.Second
+    constant global-ref 1.Second
 extensions: []
 source: |
   module Test where
@@ -22,5 +17,5 @@ source: |
   data Second = Second
   value :: Second
   value = seq First Second
-reason: lowers the System FC seq lambda through ordinary GRIN closure conversion
+reason: a saturated seq is a System FC case, and its scrutinee is a constructor, thus the GRIN result is the second argument
 status: pass
