@@ -117,10 +117,11 @@ mergeRounds keys groups users dirty done
       ]
     keys' = foldr (\(index, name, _, new) -> IntMap.insert index (name, new)) keysLeft changed
     groups'' =
-      foldr
-        (\(index, _, _, new) -> MonoidMap.adjust (IntSet.insert index) new)
-        (groups' `MonoidMap.monus` MonoidMap.fromList [(old, IntSet.singleton index) | (index, _, old, _) <- changed])
-        changed
+      groups' `MonoidMap.monus` MonoidMap.fromList [(old, IntSet.singleton index) | (index, _, old, _) <- changed]
+        <> moved
+    moved =
+      MonoidMap.fromList
+        [(new, IntSet.singleton index) | (index, _, _, new) <- changed]
     users' =
       MonoidMap.nullifyKeysIn (Map.keysSet merged) users
         <> MonoidMap.fromList
