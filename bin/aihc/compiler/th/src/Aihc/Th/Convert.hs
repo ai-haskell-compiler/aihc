@@ -1,5 +1,4 @@
 {-# LANGUAGE GADTs #-}
-{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
@@ -418,12 +417,9 @@ expression tree =
         (Nothing, Nothing) -> EVar name
     TreeNode "ParensE" [inner] -> EParen <$> expression inner
     TreeNode "LamE" [patterns, body] -> ELambdaPats <$> (list patterns >>= mapM patternFromTree) <*> expression body
-    -- As in GHC, a boxed tuple with one element is the element in
-    -- parentheses.
-    TreeNode "TupE" [fields] ->
-      list fields >>= \case
-        [TreeNode "Just" [element]] -> EParen <$> expression element
-        elements -> ETuple Boxed <$> mapM (optional expression) elements
+    -- 'Aihc.Th.Run.fromSplice' changes a tuple with one element to a
+    -- 'Solo'.
+    TreeNode "TupE" [fields] -> ETuple Boxed <$> (list fields >>= mapM (optional expression))
     TreeNode "CondE" [condition, whenTrue, whenFalse] -> EIf <$> expression condition <*> expression whenTrue <*> expression whenFalse
     TreeNode "ListE" [elements] -> EList <$> (list elements >>= mapM expression)
     TreeNode "CaseE" [scrutinee, matches] -> ECase <$> expression scrutinee <*> (list matches >>= mapM alternative)
@@ -603,10 +599,7 @@ patternFromTree tree =
         ([], Just special) -> specialPattern special fields'
         ([], Nothing) -> PCon <$> nameFromTree name <*> pure [] <*> pure fields'
         _ -> unsupported "pattern with type arguments" tree
-    TreeNode "TupP" [fields] ->
-      list fields >>= \case
-        [element] -> PParen <$> patternFromTree element
-        elements -> PTuple Boxed <$> mapM patternFromTree elements
+    TreeNode "TupP" [fields] -> PTuple Boxed <$> (list fields >>= mapM patternFromTree)
     TreeNode "InfixP" [left, name, right] -> PInfix <$> patternFromTree left <*> nameFromTree name <*> patternFromTree right
     TreeNode "ParensP" [inner] -> PParen <$> patternFromTree inner
     TreeNode "AsP" [name, inner] -> PAs <$> binderFromTree name <*> patternFromTree inner
