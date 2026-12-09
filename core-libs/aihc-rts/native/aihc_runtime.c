@@ -1214,9 +1214,8 @@ static void aihc_os_thread_wait(AihcCapability *capability) {
    thread. */
 static int aihc_bound_switch(AihcCapability *capability) {
   AihcBoundTask *own = aihc_bound_task_current;
-  if (own == NULL &&
-      __atomic_load_n(&capability->machine->bound_count, __ATOMIC_ACQUIRE) ==
-          0) {
+  if (own == NULL && __atomic_load_n(&capability->machine->bound_count,
+                                     __ATOMIC_ACQUIRE) == 0) {
     return 0;
   }
   AihcBoundTask *task =
