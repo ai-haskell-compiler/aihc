@@ -235,8 +235,16 @@ builtinConstructors =
 loudness :: (Loud a) => a -> Int
 loudness = loud
 
--- | An instance of 'Loud' that binds 'hushed'. The module of the splice
--- has no method of 'Loud' in scope.
+-- | An instance of 'Loud' that binds 'hushed' with a function and 'loud'
+-- with a value. The module of the splice has no method of 'Loud' in scope.
 quoteLoud :: Name -> Q [Dec]
 quoteLoud name =
-  pure [InstanceD Nothing [] (AppT (ConT ''Loud) (ConT name)) [FunD 'hushed [Clause [WildP] (NormalB (LitE (IntegerL 21))) []]]]
+  pure
+    [ InstanceD
+        Nothing
+        []
+        (AppT (ConT ''Loud) (ConT name))
+        [ FunD 'hushed [Clause [WildP] (NormalB (LitE (IntegerL 21))) []],
+          ValD (VarP 'loud) (NormalB (AppE (VarE 'const) (LitE (IntegerL 43)))) []
+        ]
+    ]

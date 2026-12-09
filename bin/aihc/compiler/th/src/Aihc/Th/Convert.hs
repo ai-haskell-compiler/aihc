@@ -140,6 +140,8 @@ declaration tree =
           member <- declaration item
           case (member, item) of
             (DeclValue (FunctionBind _ matches), TreeNode "FunD" [name, _]) -> (\binder -> [InstanceItemBind (FunctionBind binder matches)]) <$> methodBinder name
+            -- A value with a variable pattern is also a method binding.
+            (DeclValue (FunctionBind _ matches), TreeNode "ValD" [TreeNode "VarP" [name], _, _]) -> (\binder -> [InstanceItemBind (FunctionBind binder matches)]) <$> methodBinder name
             (DeclValue binding, _) -> Right [InstanceItemBind binding]
             _ -> unsupported "instance member" item
     -- The binder of a method keeps the package and the module of a bound
