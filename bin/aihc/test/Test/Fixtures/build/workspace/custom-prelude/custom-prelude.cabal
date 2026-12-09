@@ -1,0 +1,14 @@
+cabal-version: 3.0
+name: custom-prelude
+version: 1.0.0
+build-type: Simple
+
+library
+  exposed-modules:
+    CustomPrelude
+    CustomPrelude.Seven
+
+  reexported-modules: CustomPrelude as Prelude
+  hs-source-dirs: .
+  build-depends: base
+  default-language: Haskell2010

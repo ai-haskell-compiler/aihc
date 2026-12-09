@@ -141,6 +141,7 @@ tests =
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
+                       testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
@@ -1968,6 +1969,23 @@ test_buildTransitiveModuleName getStore =
     assertEqual "transitive exit status" ExitSuccess status
     assertEqual "transitive stdout" "7\n" stdout
     assertEqual "transitive stderr" "" stderr
+
+-- | An executable that does not name @base@ does not see the modules of
+-- @aihc-base@, as with Cabal. The entry module imports a module of
+-- @aihc-base@, but a dependency that reexports a module as @Prelude@ gives
+-- the only @Prelude@ of the executable.
+test_buildHiddenBase :: IO SeedStore -> Assertion
+test_buildHiddenBase getStore =
+  withBuildPackageSandbox getStore "aihc-build-hidden-base" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/hidden-base"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    assertEqual "built executables" [binDirectory </> "hidden-base"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "hidden-base") [] ""
+    assertEqual "hidden-base exit status" ExitSuccess status
+    assertEqual "hidden-base stdout" "7\n" stdout
+    assertEqual "hidden-base stderr" "" stderr
 
 -- | Two dependencies can define one C symbol in their @c-sources@, as
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.
