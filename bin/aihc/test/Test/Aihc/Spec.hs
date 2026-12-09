@@ -132,6 +132,7 @@ tests =
                        testCase "gives the exit code of the executable to run" test_runExitCode,
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
+                       testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
@@ -1774,6 +1775,23 @@ test_buildPackageImportSameName getStore =
     assertEqual "same-name exit status" ExitSuccess status
     assertEqual "same-name stdout" "41\n" stdout
     assertEqual "same-name stderr" "" stderr
+
+-- | The modules of an executable see only the packages that it names as
+-- dependencies. Thus a module of a package below a dependency does not
+-- make an import ambiguous, as @base-compat@ below @base-compat-batteries@
+-- does not make @Prelude.Compat@ ambiguous.
+test_buildTransitiveModuleName :: IO SeedStore -> Assertion
+test_buildTransitiveModuleName getStore =
+  withBuildPackageSandbox getStore "aihc-build-transitive-module-name" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/transitive-module-name"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    assertEqual "built executables" [binDirectory </> "transitive"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "transitive") [] ""
+    assertEqual "transitive exit status" ExitSuccess status
+    assertEqual "transitive stdout" "7\n" stdout
+    assertEqual "transitive stderr" "" stderr
 
 -- | Two dependencies can define one C symbol in their @c-sources@, as
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.
