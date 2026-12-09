@@ -122,10 +122,11 @@ mergeRounds keys groups users dirty done
         (foldr (\(index, _, old, _) -> MonoidMap.adjust (IntSet.delete index) old) groups' changed)
         changed
     users' =
-      Map.foldrWithKey
-        (\removed kept -> MonoidMap.adjust (IntSet.union (MonoidMap.get removed users)) kept)
-        (MonoidMap.nullifyKeysIn (Map.keysSet merged) users)
-        merged
+      MonoidMap.nullifyKeysIn (Map.keysSet merged) users
+        <> MonoidMap.fromList
+          [ (kept, MonoidMap.get removed users)
+          | (removed, kept) <- Map.toList merged
+          ]
     dirty' = Set.fromList [new | (_, _, _, new) <- changed]
 
 -- | The functions that a key refers to.
