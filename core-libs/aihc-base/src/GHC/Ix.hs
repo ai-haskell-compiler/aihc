@@ -5,6 +5,7 @@ module GHC.Ix
 where
 
 import GHC.Int (Int16, Int32, Int64, Int8)
+import GHC.Tuple (Solo (..))
 import GHC.Word (Word16, Word32, Word64, Word8)
 import Prelude
 
@@ -186,6 +187,11 @@ instance Ix () where
   unsafeIndex _ _ = 0
   inRange _ _ = True
   index _ _ = 0
+
+instance (Ix a) => Ix (Solo a) where
+  range (MkSolo lower, MkSolo upper) = [MkSolo value | value <- range (lower, upper)]
+  unsafeIndex (MkSolo lower, MkSolo upper) (MkSolo value) = unsafeIndex (lower, upper) value
+  inRange (MkSolo lower, MkSolo upper) (MkSolo value) = inRange (lower, upper) value
 
 instance (Ix a, Ix b, Ix c) => Ix (a, b, c) where
   range ((lowerA, lowerB, lowerC), (upperA, upperB, upperC)) =
