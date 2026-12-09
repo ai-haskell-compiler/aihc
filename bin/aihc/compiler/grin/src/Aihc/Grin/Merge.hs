@@ -128,7 +128,7 @@ mergeRounds keys groups users dirty done
           [ (kept, MonoidMap.get removed users)
           | (removed, kept) <- Map.toList merged
           ]
-    dirty' = Set.fromList [new | (_, _, _, new) <- changed]
+    dirty' = MonoidMap.nonNullKeys moved
 
 -- | The functions that a key refers to.
 keyFunctions :: Key -> [FunctionName]
