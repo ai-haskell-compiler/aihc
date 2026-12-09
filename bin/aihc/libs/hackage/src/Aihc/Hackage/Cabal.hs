@@ -534,10 +534,7 @@ data ExecutableInfo = ExecutableInfo
     executableInfoMainFile :: Maybe FileInfo,
     -- | The RTS options that the @-with-rtsopts@ option in the
     -- @ghc-options@ of the executable gives, one option in each element.
-    executableInfoRuntimeOptions :: [String],
-    -- | The names of the executables in the @build-tool-depends@ and
-    -- @build-tools@ fields of the executable.
-    executableInfoBuildTools :: [Text]
+    executableInfoRuntimeOptions :: [String]
   }
   deriving (Show)
 
@@ -583,8 +580,7 @@ programInfo context package packageRoot suffix exeName tree = do
           executableInfoDependencies = [mkPackageName (T.unpack (dependencyPackage dependency)) | dependency <- dependencies build],
           executableInfoCCompileInfo = cInfo,
           executableInfoMainFile = withPlatformCppOptions context package <$> listToMaybe mainFiles,
-          executableInfoRuntimeOptions = ghcOptionsRuntimeOptions (map T.unpack (ghcOptions build)),
-          executableInfoBuildTools = nub (map toolName (buildTools build))
+          executableInfoRuntimeOptions = ghcOptionsRuntimeOptions (map T.unpack (ghcOptions build))
         }
     | isBuildable build
     ]

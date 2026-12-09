@@ -7,7 +7,6 @@
 module Aihc.Cli.Test
   ( TestSuiteResult (..),
     buildTests,
-    buildTestsWith,
     runTestSuites,
     renderTestSummary,
     runTest,
@@ -24,6 +23,7 @@ import Aihc.PackagePlan.Project (Project (..), ProjectPackage (..), selectProjec
 import Control.Monad (forM, unless, when)
 import Data.Map.Strict qualified as Map
 import GHC.IO.Handle (hDuplicate)
+import System.Directory (makeAbsolute)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..), exitFailure)
 import System.IO (Handle, hFlush, hPutStrLn, stderr, stdout)
@@ -88,9 +88,12 @@ runTestSuites handle arguments programs =
     inherited <- getEnvironment
     let added = builtEnvironment program
         environment = added <> [entry | entry@(key, _) <- inherited, key `notElem` map fst added]
+    -- The test suite runs in another directory, so a relative path of the
+    -- program must not reach the process.
+    executable <- makeAbsolute (builtOutput program)
     (_, _, _, process) <-
       createProcess
-        (proc (builtOutput program) arguments)
+        (proc executable arguments)
           { cwd = Just (builtPackageRoot program),
             env = Just environment,
             std_out = out,

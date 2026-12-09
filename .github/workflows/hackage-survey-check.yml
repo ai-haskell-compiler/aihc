@@ -2,11 +2,11 @@ name: Hackage Survey Check
 
 # Make sure that docs/hackage-survey.md is still correct. Each day, the
 # workflow selects 10 packages at random from the table of packages that
-# compile with GHC. It compiles each package again at its recorded version,
-# with GHC and with aihc. It runs the test suites of the packages that have a
-# test result. A package that passed must still pass, and a package that
-# failed must still fail. If a result changed, the workflow opens a pull
-# request with the new survey file. A failure of the workflow opens a GitHub
+# compile with GHC. It compiles each package again with aihc at its recorded
+# version. It runs the test suites with aihc of the packages whose test suites
+# passed with GHC. A package that passed must still pass, and a package that
+# failed must still fail with the same error. If a result or an error changed,
+# the workflow opens a pull request with the new survey file. A failure of the workflow opens a GitHub
 # issue, or adds the report to the open issue.
 
 on:

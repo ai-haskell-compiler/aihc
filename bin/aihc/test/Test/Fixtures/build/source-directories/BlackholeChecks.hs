@@ -62,14 +62,9 @@ checkMiddle fails = do
   middleResult <- takeMVar middleDone
   one <- takeMVar waiterOne
   two <- takeMVar waiterTwo
-  -- An exception restores the thunk so that a later evaluation can retry it.
-  retried <- if fails
-    then do
-      forkIO (observe middle >>= putMVar middleDone)
-      takeMVar middleStarted
-      putMVar middleGate ()
-      takeMVar middleDone
-    else observe middle
+  -- As in GHC, the exception updates the thunk. A later evaluation gets the
+  -- same exception and does not run the thunk again.
+  retried <- observe middle
   putMVar firstGate ()
   firstResult <- takeMVar firstDone
   putMVar lastGate ()
@@ -78,10 +73,9 @@ checkMiddle fails = do
   middleRuns <- readIORef middleCount
   lastRuns <- readIORef lastCount
   let expected = if fails then -1 else 22
-      expectedRuns = if fails then 2 else 1
   pure (firstResult == 11 && lastResult == 33 && firstRuns == 1 && lastRuns == 1
     && middleResult == expected && one == expected && two == expected
-    && retried == expected && middleRuns == expectedRuns)
+    && retried == expected && middleRuns == 1)
 
 blackholeChecks :: IO Bool
 blackholeChecks = do

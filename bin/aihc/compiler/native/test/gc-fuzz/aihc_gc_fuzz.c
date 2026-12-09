@@ -190,6 +190,7 @@ static Entry *entries;
 static size_t entry_capacity;
 extern const AihcInfo aihc_lir_chunk_forward_info;
 extern const AihcInfo aihc_lir_restore_mask_info;
+extern const AihcInfo aihc_lir_ap_stack_info;
 
 static Frame *frames;
 static size_t frame_capacity;
@@ -683,7 +684,12 @@ static void print_pointer(AihcSlot slot) {
   tag = aihc_tag_of(followed);
   const AihcValue *object = aihc_untag(followed);
   if (is_object_start(object)) {
-    printf(" h%" PRIuPTR, aihc_value_info_table(object)->identity);
+    /* The AP_STACK thunk of the runtime has no identity: the model names
+       it as identity zero. */
+    printf(" h%" PRIuPTR,
+           aihc_value_info_table(object) == &aihc_lir_ap_stack_info
+               ? (uintptr_t)0
+               : aihc_value_info_table(object)->identity);
     print_tag(tag);
     return;
   }
@@ -807,9 +813,13 @@ static void print_object(AihcValue *object) {
   if (kind == AIHC_OBJECT_MVAR_WAITER || kind == AIHC_OBJECT_BLACKHOLE_WAITER ||
       kind == AIHC_OBJECT_STABLE_NAME || kind == AIHC_OBJECT_INDIRECTION ||
       kind == AIHC_OBJECT_BYTE_ARRAY || kind == AIHC_OBJECT_BLACKHOLE_QUEUE ||
-      is_indirection(object)) {
+      is_indirection(object) ||
+      aihc_value_info_table(object) == &aihc_lir_ap_stack_info) {
     /* Runtime records without an identity of their own. The owners of the
-       waiters report them, and an indirection reports only its age. */
+       waiters report them, and an indirection reports only its age. An
+       exception that unwinds the update frame of a claimed thunk makes an
+       AP_STACK thunk, which the model names only as the raise value of the
+       thunk. */
     return;
   }
   const AihcInfo *info = aihc_value_info_table(object);
@@ -2019,6 +2029,103 @@ static void set_stack_pointer(Frame *target) {
 
 static void apply_resume(const AihcResume *resume);
 
+/* Set when a raise of this command collected. */
+static int raise_collected;
+
+/* A promotion by a copy makes each copied thunk an indirection to its
+   copy. The driver then names each such thunk by its copy. */
+static void name_promoted_copies(void) {
+  for (size_t identity = 1; identity < entry_capacity; ++identity) {
+    Entry *entry = &entries[identity];
+    if (entry->defined && !entry->indirection && entry->address != NULL &&
+        entry->address->header == (AihcSlot)(uintptr_t)&aihc_indirection_info) {
+      entry->address = aihc_untag(entry->address->fields[0]);
+    }
+  }
+}
+
+/* Raise as compiled code does. An exception that unwinds the update frame
+   of a claimed thunk updates the thunk with an AP_STACK thunk, which takes
+   words from the reservation. With several capabilities, the update of a
+   global thunk can need an escape collection. Compiled code has no roots
+   but its frames at a raise, and the driver has its own roots, so a root
+   scope gives them to that collection. The report of the collection
+   follows the command, so it shows the state after the command. */
+static const AihcResume *raise_with_roots(AihcValue *exception,
+                                          AihcValue *continuation) {
+  const uint8_t *before = capability->heap_next;
+  uint64_t collections = capability->machine->gc_count;
+  size_t total = 0;
+  AihcSlot *roots = gather_roots(&total);
+  /* The thunks that the raise updates: each thunk that the raising thread
+     claimed, on an update frame above the first catch frame. The update
+     replaces the header, and a collection of the raise can move the
+     thunk, so the identities are read first. */
+  size_t found = 0;
+  for (const AihcValue *walk = continuation;
+       walk != NULL && aihc_region_kind(walk) == AIHC_REGION_STACK;
+       walk = (const AihcValue *)(uintptr_t)aihc_value_fields_const(walk)[0]) {
+    const AihcInfo *info = aihc_value_info_table(walk);
+    if (info->frame_kind == AIHC_FRAME_STOP ||
+        info->frame_kind == AIHC_FRAME_CATCH || info->field_count == 0) {
+      break;
+    }
+    if (info->frame_kind == AIHC_FRAME_UPDATE) {
+      ++found;
+    }
+  }
+  uintptr_t *updated = checked_calloc(found + 1, sizeof(*updated));
+  size_t updated_count = 0;
+  for (const AihcValue *walk = continuation;
+       walk != NULL && aihc_region_kind(walk) == AIHC_REGION_STACK;
+       walk = (const AihcValue *)(uintptr_t)aihc_value_fields_const(walk)[0]) {
+    const AihcInfo *info = aihc_value_info_table(walk);
+    if (info->frame_kind == AIHC_FRAME_STOP ||
+        info->frame_kind == AIHC_FRAME_CATCH || info->field_count == 0) {
+      break;
+    }
+    if (info->frame_kind != AIHC_FRAME_UPDATE) {
+      continue;
+    }
+    const AihcValue *thunk = aihc_untag(aihc_value_fields_const(walk)[1]);
+    if ((thunk->header & AIHC_HEADER_TAG_MASK) != AIHC_HEADER_EVALUATING ||
+        aihc_value_info_table(thunk)->object_kind != AIHC_OBJECT_THUNK) {
+      continue;
+    }
+    const AihcValue *word = aihc_untag(thunk->fields[0]);
+    AihcObjectKind kind = aihc_value_info_table(word)->object_kind;
+    const AihcThread *owner = kind == AIHC_OBJECT_THREAD
+                                  ? (const AihcThread *)word
+                              : kind == AIHC_OBJECT_BLACKHOLE_QUEUE
+                                  ? ((const AihcBlackholeQueue *)word)->owner
+                                  : NULL;
+    if (owner == capability->current_thread) {
+      updated[updated_count++] = aihc_value_info_table(thunk)->identity;
+    }
+  }
+  AihcRootFrame frame;
+  aihc_roots_enter(capability, &frame, total, roots);
+  const AihcResume *resume = aihc_raise(capability, exception, continuation);
+  aihc_roots_leave(capability, &frame);
+  scatter_roots(roots, total);
+  /* A thunk that the raise updated stands for its AP_STACK thunk now, as a
+     thunk that an update frame updated stands for its value. */
+  for (size_t index = 0; index < updated_count; ++index) {
+    if (updated[index] != 0 && updated[index] < entry_capacity) {
+      entries[updated[index]].indirection = 1;
+    }
+  }
+  free(updated);
+  if (capability->machine->gc_count == collections) {
+    consume_reservation(before);
+    /* The update of a global thunk can copy the exception into gen2. */
+    name_promoted_copies();
+  } else {
+    raise_collected = 1;
+  }
+  return resume;
+}
+
 typedef AihcValue *(*Update)(AihcCapability *, AihcValue *, AihcValue *);
 
 /* Run an update as compiled code does. With several capabilities, the
@@ -2141,7 +2248,7 @@ static void apply_resume(const AihcResume *resume) {
     return;
   }
   case AIHC_RESUME_RAISE:
-    apply_resume(aihc_raise(capability, function, continuation));
+    apply_resume(raise_with_roots(function, continuation));
     return;
   default:
     fail("invalid resumption");
@@ -2219,13 +2326,7 @@ static void command_promote(char **tokens, size_t count) {
     report_collection();
     return;
   }
-  for (size_t identity = 1; identity < entry_capacity; ++identity) {
-    Entry *entry = &entries[identity];
-    if (entry->defined && !entry->indirection && entry->address != NULL &&
-        entry->address->header == (AihcSlot)(uintptr_t)&aihc_indirection_info) {
-      entry->address = aihc_untag(entry->address->fields[0]);
-    }
-  }
+  name_promoted_copies();
 }
 
 static void run_command(char **tokens, size_t count) {
@@ -2428,7 +2529,7 @@ static void run_command(char **tokens, size_t count) {
     }
     AihcValue *continuation = running_continuation();
     AihcValue *exception = parse_object(tokens[1]);
-    apply_resume(aihc_raise(capability, exception, continuation));
+    apply_resume(raise_with_roots(exception, continuation));
   } else if (strcmp(name, "yield") == 0) {
     if (count != 1) {
       fail("yield expects no argument");
@@ -2553,7 +2654,11 @@ int main(int argc, char *const argv[]) {
       command_index = 0;
       continue;
     }
+    raise_collected = 0;
     run_command(tokens, count);
+    if (raise_collected) {
+      report_collection();
+    }
     ++command_index;
   }
   free(line);

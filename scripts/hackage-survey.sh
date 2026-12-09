@@ -30,8 +30,11 @@ Usage: scripts/hackage-survey.sh [OPTION]... [PACKAGE]...
                   table again at their recorded versions, where N is the
                   --count value. The script selects the packages at random.
                   PACKAGE arguments select the packages instead. The script
-                  runs the test suites only of the packages with a test
-                  result. A row changes only when a result changes.
+                  compiles them only with aihc, because GHC compiled them
+                  before. It runs the test suites only of the packages with
+                  a test result, and only with aihc. It does not run them
+                  when they failed with GHC. A row changes when a result or
+                  the error text changes.
   --changes FILE  With --recheck, write a Markdown list of the changed rows
                   to FILE
   --help          Show this message
@@ -62,6 +65,8 @@ compile_timeout="1800"
 run_tests="yes"
 tests_only="no"
 recheck="no"
+# With --recheck, the GHC test result of the old row: pass or fail.
+recheck_ghc_tests="pass"
 changes_file=""
 requested=()
 
@@ -408,22 +413,25 @@ installed_closure() {
 	echo "$seen"
 }
 
-pinned="$(installed_closure "$pinned_seed")"
-
-# The constraints that make cabal build each other library shipped with GHC
-# from its Hackage source, for example text, time and containers. Without
-# them, cabal prefers the installed copy, for example containers-0.7, even
-# when a package allows a newer one.
+# With --recheck, the script does not use GHC, so it needs no constraints.
 shipped_constraints=()
-while read -r name; do
-	case "$pinned" in
-	*" $name "*) continue ;;
-	esac
-	shipped_constraints+=("--constraint=any.$name source")
-done < <(ghc-pkg list --global --simple-output --names-only | tr ' ' '\n')
-if [ "${#shipped_constraints[@]}" -eq 0 ]; then
-	echo "Found no shipped libraries to build from source." >&2
-	exit 1
+if [ "$recheck" = "no" ]; then
+	pinned="$(installed_closure "$pinned_seed")"
+
+	# The constraints that make cabal build each other library shipped with GHC
+	# from its Hackage source, for example text, time and containers. Without
+	# them, cabal prefers the installed copy, for example containers-0.7, even
+	# when a package allows a newer one.
+	while read -r name; do
+		case "$pinned" in
+		*" $name "*) continue ;;
+		esac
+		shipped_constraints+=("--constraint=any.$name source")
+	done < <(ghc-pkg list --global --simple-output --names-only | tr ' ' '\n')
+	if [ "${#shipped_constraints[@]}" -eq 0 ]; then
+		echo "Found no shipped libraries to build from source." >&2
+		exit 1
+	fi
 fi
 
 # Put a row in the GHC table in place of the old row of the same package.
@@ -479,19 +487,28 @@ test_package() {
 	ghc_test_log="$log_dir/$name.ghc-test.log"
 	aihc_test_log="$log_dir/$name.aihc-test.log"
 
-	echo "Running the test suites of $name-$version with GHC"
-	status=0
-	(cd "$source_directory" && run_with_timeout cabal test -v1 \
-		--enable-tests --disable-benchmarks --disable-documentation \
-		"${shipped_constraints[@]}") \
-		>"$ghc_test_log" 2>&1 || status=$?
-	if [ "$status" -ne 0 ]; then
-		echo "  failed, last lines of the log:"
-		tail -n 10 "$ghc_test_log" | sed 's/^/  /'
-		tests="ghc fail"
-		return
+	# With --recheck, the old row gives the GHC test result.
+	if [ "$recheck" = "yes" ]; then
+		if [ "$recheck_ghc_tests" = "fail" ]; then
+			echo "  the test suites of $name-$version failed with GHC before, so aihc does not run them"
+			tests="ghc fail"
+			return
+		fi
+	else
+		echo "Running the test suites of $name-$version with GHC"
+		status=0
+		(cd "$source_directory" && run_with_timeout cabal test -v1 \
+			--enable-tests --disable-benchmarks --disable-documentation \
+			"${shipped_constraints[@]}") \
+			>"$ghc_test_log" 2>&1 || status=$?
+		if [ "$status" -ne 0 ]; then
+			echo "  failed, last lines of the log:"
+			tail -n 10 "$ghc_test_log" | sed 's/^/  /'
+			tests="ghc fail"
+			return
+		fi
+		echo "  ok"
 	fi
-	echo "  ok"
 
 	echo "Running the test suites of $name-$version with aihc"
 	status=0
@@ -546,20 +563,24 @@ survey_package() {
 		return
 	fi
 
-	echo "Compiling $name-$version with GHC"
-	status=0
-	(cd "$source_directory" && run_with_timeout cabal build -v1 \
-		--disable-tests --disable-benchmarks --disable-documentation \
-		"${shipped_constraints[@]}") \
-		>>"$ghc_log" 2>&1 || status=$?
-	if [ "$status" -ne 0 ]; then
-		echo "  failed, last lines of the log:"
-		tail -n 10 "$ghc_log" | sed 's/^/  /'
-		printf '%s\t%s\t%s\n' "$name" "$version" "$(failure_reason "$status" "$ghc_log")" >>"$no_ghc_rows"
-		rm -rf "$source_directory"
-		return
+	# With --recheck, the package is in the GHC table, so GHC compiled it
+	# before.
+	if [ "$recheck" = "no" ]; then
+		echo "Compiling $name-$version with GHC"
+		status=0
+		(cd "$source_directory" && run_with_timeout cabal build -v1 \
+			--disable-tests --disable-benchmarks --disable-documentation \
+			"${shipped_constraints[@]}") \
+			>>"$ghc_log" 2>&1 || status=$?
+		if [ "$status" -ne 0 ]; then
+			echo "  failed, last lines of the log:"
+			tail -n 10 "$ghc_log" | sed 's/^/  /'
+			printf '%s\t%s\t%s\n' "$name" "$version" "$(failure_reason "$status" "$ghc_log")" >>"$no_ghc_rows"
+			rm -rf "$source_directory"
+			return
+		fi
+		echo "  ok"
 	fi
-	echo "  ok"
 
 	echo "Compiling $name-$version with aihc"
 	status=0
@@ -659,36 +680,46 @@ row_of() {
 	awk -F'\t' -v name="$1" '$1 == name { print "no-ghc: " $0 }' "$no_ghc_rows"
 }
 
-# Compile one package of the GHC table again. The arguments are the columns
-# of its old row. The test suites run only when the old row has a test
-# result. When the table, the aihc result and the test result do not change,
-# the old row stays, so a new error text alone does not change the file.
+# Compile one package of the GHC table again with aihc. The arguments are the
+# columns of its old row. The package is in the GHC table, so GHC compiled it
+# before, and the script does not compile it with GHC again. The test suites
+# run only when the old row has a test result. They run only with aihc, and
+# only when they passed with GHC before. The new row replaces the old row.
+# A change of the aihc result, the test result or the error text is a change.
 recheck_package() {
 	local name="$1" version="$2" old_aihc="$3" old_tests="$4" old_error="$5"
-	local saved_run_tests="$run_tests" new_row same_prefix change new_aihc new_tests new_error
+	local saved_run_tests="$run_tests" new_row old_row change new_aihc new_tests new_error
 	awk -F'\t' -v name="$name" '$1 != name' "$ghc_rows" >"$ghc_rows.new"
 	mv "$ghc_rows.new" "$ghc_rows"
 	if [ "$old_tests" = "-" ]; then
 		run_tests="no"
 	fi
+	recheck_ghc_tests="pass"
+	if [ "$old_tests" = "ghc fail" ]; then
+		recheck_ghc_tests="fail"
+	fi
 	survey_package "$name-$version"
 	run_tests="$saved_run_tests"
 
 	new_row="$(row_of "$name")"
-	same_prefix="ghc: $(printf '%s\t%s\t%s\t%s\t' "$name" "$version" "$old_aihc" "$old_tests")"
-	if [[ "$new_row" == "$same_prefix"* ]]; then
-		set_ghc_row "$name" "$version" "$old_aihc" "$old_tests" "$old_error"
+	old_row="ghc: $(printf '%s\t%s\t%s\t%s\t%s' "$name" "$version" "$old_aihc" "$old_tests" "$old_error")"
+	if [ "$new_row" = "$old_row" ]; then
 		echo "  $name-$version: no change"
 		return
 	fi
 	case "$new_row" in
 	"ghc: "*)
 		IFS=$'\t' read -r _ _ new_aihc new_tests new_error <<<"${new_row#ghc: }"
-		change="aihc \`$old_aihc\` -> \`$new_aihc\`, tests \`$old_tests\` -> \`$new_tests\`"
+		if [ "$new_aihc" = "$old_aihc" ] && [ "$new_tests" = "$old_tests" ]; then
+			change="error \`$old_error\` -> \`$new_error\`"
+			new_error=""
+		else
+			change="aihc \`$old_aihc\` -> \`$new_aihc\`, tests \`$old_tests\` -> \`$new_tests\`"
+		fi
 		;;
 	"no-ghc: "*)
 		IFS=$'\t' read -r _ _ new_error <<<"${new_row#no-ghc: }"
-		change="GHC does not compile it now"
+		change="the package is in the table of packages that do not compile with GHC now"
 		;;
 	*)
 		new_error=""

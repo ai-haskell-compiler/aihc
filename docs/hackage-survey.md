@@ -52,7 +52,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | Yampa | 0.15.1 | pass | ghc fail |  |
 | acid-state | 0.17.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | ad | 4.5.6 | pass | ghc fail |  |
-| adjunctions | 4.4.4 | pass | fail | The plan needs build tools this compiler cannot run: |
+| adjunctions | 4.4.4 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | aeson | 2.3.3.0 | pass | pass |  |
 | aeson-pretty | 0.8.11 | pass | none |  |
 | aivika | 6.2 | pass | none |  |
@@ -261,11 +261,11 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | text-iso8601 | 0.2.0.0 | pass | pass |  |
 | th-abstraction | 0.7.2.0 | pass | fail | In unit-tests (test suite): FC generation failed: Types: unbound runtime-representation variable: rep314350 |
 | th-compat | 0.1.7 | pass | fail | The plan needs build tools this compiler cannot run: |
-| th-lift | 0.8.7 | pass | fail | t/Foo.hs:37:14: error: unsolved constraint Show Char# |
+| th-lift | 0.8.7 | pass | fail | In test (test suite): FC lint failed: |
 | th-orphans | 0.13.17 | pass | fail | The plan needs build tools this compiler cannot run: |
 | these | 1.2.1 | pass | none |  |
 | tidal | 1.10.3 | pass | pass |  |
-| time | 1.16.0.1 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package time-1.16.0.1. Pass --immutable to install both into the  |
+| time | 1.16.0.1 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package time-1.16.0.1. Pass --immutable to install both into the |
 | time-compat | 1.9.9 | pass | pass |  |
 | time-manager | 0.5.2 | pass | fail | test/Spec.hs:38:5: error: not exported: term name ‘getUncaughtExceptionHandler’ |
 | tls | 2.6.5 | pass | fail | The plan needs build tools this compiler cannot run: |
@@ -289,7 +289,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | wai | 3.2.5 | pass | fail | The plan needs build tools this compiler cannot run: |
 | wai-app-static | 3.2.1 | pass | pass |  |
 | wai-extra | 3.1.18 | pass | fail | The plan needs build tools this compiler cannot run: |
-| wai-logger | 2.5.1 | pass | fail | The plan needs build tools this compiler cannot run: |
+| wai-logger | 2.5.1 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | warp | 3.4.22 | pass | fail | The plan needs build tools this compiler cannot run: |
 | warp-tls | 3.4.19 | pass | pass |  |
 | websockets | 0.13.0.0 | pass | pass |  |

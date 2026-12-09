@@ -12,7 +12,6 @@
     root = ./.;
     core = import ./scripts/nix/core.nix {inherit nixpkgs;};
     sources = import ./scripts/nix/sources.nix {inherit root;};
-    docs = import ./scripts/nix/docs.nix {};
     mkWasiSysroot = import ./scripts/nix/wasi-sysroot.nix;
     mkEditorGrammars = import ./scripts/nix/editor-grammars.nix;
     mkLirExtension = import ./scripts/nix/vscode-lir.nix;
@@ -25,7 +24,6 @@
     };
     mkChecks = import ./scripts/nix/checks.nix {
       inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease mkAihcCompiler;
-      inherit (docs) mkManual;
     };
     # aihc-release.nix is the one place that gives the version of the
     # released aihc. The other Nix files get the release from here. CI keys

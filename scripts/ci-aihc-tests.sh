@@ -9,6 +9,7 @@
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh build [BUNDLE]
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh shard NAME BUNDLE
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh all
+#   nix develop .#ci --command scripts/ci-aihc-tests.sh manual SITE
 #
 # `build` builds aihc, aihc-dev, and the test suites of aihc, aihc-dev, and
 # aihc-play.
@@ -17,6 +18,7 @@
 # `shard` runs one part of the checks with the executables in BUNDLE.
 # The shards are the names in the list `shards` below.
 # `all` builds and then runs all shards, one after the other.
+# `manual` builds aihc-dev and then the manual in the directory SITE.
 #
 # AIHC_CI_CACHE is the directory of the aihc store, the build root, and the
 # aihc cache of Hackage releases. Keep this directory between runs. Then the
@@ -127,8 +129,9 @@ build_test_suites() {
   wc -l "$work/$package-tests.txt"
 }
 
-build() {
-  local bundle="${1:-}"
+# Set the cache and the options of the aihc commands that build with the
+# store and the build root in the cache.
+prepare_build() {
   mkdir -p "$cache"
   cache="$(cd "$cache" && pwd)"
   # The aihc cache keeps the Hackage releases of the lock.
@@ -138,7 +141,7 @@ build() {
   # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
   # compiler that this build makes, and at -O0 that compiler is 10 to 20
   # times slower than at -O1.
-  local aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
+  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
   # to each link command. Only the build uses lld: the shards link the
@@ -146,6 +149,11 @@ build() {
   if [ "$target" = linux-amd64 ]; then
     export NIX_CFLAGS_LINK="${NIX_CFLAGS_LINK:-} -fuse-ld=lld"
   fi
+}
+
+build() {
+  local bundle="${1:-}"
+  prepare_build
   summary_header "aihc build"
   local package
   for package in aihc aihc-dev; do
@@ -220,6 +228,26 @@ spec_pattern() {
   esac
 }
 
+# Build aihc-dev with the store and the build root in the cache, and then
+# build the manual with it in the directory SITE. The released aihc
+# compiles only the modules that changed after the build of the cache. The
+# documentation workflows use this command.
+manual() {
+  local site="$1"
+  prepare_build
+  summary_header "aihc manual"
+  step "Build aihc-dev" aihc build aihc-dev "${aihc_flags[@]}" --build-root "$(build_root)" || return 1
+  local aihc_dev
+  aihc_dev="$(component_path aihc-dev:exe:aihc-dev)"
+  # aihc-dev reads the data files of aihc and the core libraries from the
+  # source tree.
+  export aihc_datadir="$root/bin/aihc"
+  export AIHC_CORE_LIBS_ROOT="$root"
+  step "Build the manual" build_manual "$aihc_dev" || return 1
+  rm -rf "$site"
+  cp -R "$work/site" "$site"
+}
+
 shard() {
   local name="$1" bundle="$2"
   bundle="$(cd "$bundle" && pwd)"
@@ -269,6 +297,9 @@ build)
   ;;
 shard)
   shard "$2" "$3"
+  ;;
+manual)
+  manual "$2"
   ;;
 all)
   build "$work/bundle"

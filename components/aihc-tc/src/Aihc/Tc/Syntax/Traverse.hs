@@ -212,6 +212,11 @@ walkRecStmt w (TcRecStmt tuple occurrences) =
   TcRecStmt <$> walkAnn w tuple <*> traverse (\(key, occurrence) -> (key,) <$> walkAnn w occurrence) occurrences
 
 -- | The checked type of one node, if it has one.
+-- | The checked types of a @proc@ expression.
+walkProc :: (Applicative f) => Walk f -> TcProc -> f TcProc
+walkProc w (TcProc ty arrow unit pair) =
+  TcProc <$> walkCheckedType w ty <*> walkCheckedType w arrow <*> walkCheckedType w unit <*> pure pair
+
 walkCheckedTypeOf :: (Applicative f) => Walk f -> Maybe TcType -> f (Maybe TcType)
 walkCheckedTypeOf w = traverse (walkCheckedType w)
 
@@ -848,7 +853,8 @@ instance Walkable Expr where
       ETHTypeNameQuote tc ty -> ETHTypeNameQuote <$> walkCheckedTypeOf w tc <*> walk w ty
       ETHSplice inner -> ETHSplice <$> walk w inner
       ETHTypedSplice inner -> ETHTypedSplice <$> walk w inner
-      EProc methods pat command -> EProc <$> walk w methods <*> walk w pat <*> walk w command
+      EProc tc methods pat command ->
+        EProc <$> traverse (walkProc w) tc <*> walk w methods <*> walk w pat <*> walk w command
       EStatic tc method inner -> EStatic <$> walkCheckedTypeOf w tc <*> walk w method <*> walk w inner
       EPragma pragma inner -> EPragma pragma <$> walk w inner
 
@@ -884,6 +890,8 @@ instance Walkable ProcMethods where
 instance Walkable Cmd where
   walk w = walkCmd w $ \case
     CmdSourceSpan ann inner -> CmdSourceSpan <$> walkSourceSpan w ann <*> walk w inner
+    CmdTc (TcCmd stack result) inner ->
+      CmdTc <$> (TcCmd <$> walkCheckedType w stack <*> walkCheckedType w result) <*> walk w inner
     CmdArrApp function appType argument ->
       CmdArrApp <$> walk w function <*> pure appType <*> walk w argument
     CmdInfix lhs name rhs -> CmdInfix <$> walk w lhs <*> walk w name <*> walk w rhs

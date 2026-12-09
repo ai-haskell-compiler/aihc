@@ -1,0 +1,40 @@
+entry: $entry
+gc-stress: true
+source: |
+  module Test where
+  import GHC.Prim
+  data Int = I# Int#
+  data List = Nil | Cons Int# List
+  data Failure = Failure
+  data Result = Result Int#
+  build :: Int# -> List
+  build n = case n of
+    0# -> Nil
+    _ -> Cons n (build (n -# 1#))
+  count :: Int# -> List -> Int#
+  count acc list = case list of
+    Nil -> acc
+    Cons _ rest -> count (acc +# 1#) rest
+  bump :: MutVar# RealWorld Int -> Int#
+  bump counter = case runRW# (\s -> case readMutVar# counter s of
+      (# s1, I# n #) -> case writeMutVar# counter (I# (n +# 1#)) s1 of
+        s2 -> (# s2, n #)) of
+    (# _, n #) -> n
+  work :: MutVar# RealWorld Int -> Int
+  work counter = case bump counter of
+    _ -> case count 0# (build 200#) of
+      _ -> raise# Failure
+  force :: Int -> State# RealWorld -> (# State# RealWorld, Int #)
+  force t s = catch# (\s1 -> case t of
+      I# n -> (# s1, I# n #)) (\_ s1 -> (# s1, I# 0# #)) s
+  value = runRW# (\s0 -> case newMutVar# (I# 0#) s0 of
+    (# s1, counter #) -> let t = work counter
+      in case force t s1 of
+        (# s2, _ #) -> case force t s2 of
+          (# s3, _ #) -> case readMutVar# counter s3 of
+            (# _, I# n #) -> Result n)
+return: "@0"
+heap: |
+  @0 = CResult 1
+status: pass
+reason: A collection claims the thunk t, and then t raises a synchronous exception. As in GHC, the runtime updates t with a closure that raises the exception again. If the runtime put t back to its code, the second evaluation ran the work again, and the counter became 2.

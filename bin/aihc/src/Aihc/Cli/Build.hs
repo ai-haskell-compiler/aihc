@@ -65,8 +65,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, mkPackageName, unPackageName)
 import Aihc.Native (NativeTarget (..), PositionIndependence (..), nativeTargetStoreDirectory)
 import Aihc.PackagePlan
-  ( BuildTool (..),
-    PackagePlan (..),
+  ( PackagePlan (..),
     PlanOrigin (..),
     PlanRequest (..),
     PlannedPackages (..),
@@ -275,7 +274,7 @@ linkPrograms reporter options adjust targetsOf = do
 -- executable.
 componentLocalRoots :: ExecutableComponent -> [FilePath]
 componentLocalRoots component =
-  componentSourceRoot component : Set.toAscList (go Set.empty Set.empty (componentDependencies component))
+  componentSourceRoot component : Set.toAscList (go Set.empty Set.empty (componentDependencies component <> concatMap toolPlans (componentBuildTools component)))
   where
     -- The plans share their dependencies, so each plan is visited once.
     go _ roots [] = roots
@@ -285,7 +284,7 @@ componentLocalRoots component =
           go
             (Set.insert key seen)
             (if readsSources plan then Set.insert (planSourcePath plan) roots else roots)
-            (planDependencyPlans plan <> concatMap toolPlans (planBuildTools plan <> planComponentBuildTools plan) <> rest)
+            (planDependencyPlans plan <> concatMap toolPlans (planBuildTools plan) <> rest)
       where
         key = (planName plan, planSourcePath plan)
     toolPlans tool = toolPlanRoot tool : Map.elems (toolPlanPackages tool)
@@ -423,14 +422,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
               componentWarnings = origin == PlanLocal,
               componentItem = item (T.pack name),
               componentRuntimeOptions = map T.pack (executableInfoRuntimeOptions executable),
-              -- The plan has the tools of the library and of the selected
-              -- programs of the root. A program builds the tools that it
-              -- names.
-              componentBuildTools =
-                [ tool
-                | tool <- nub (planBuildTools rootPlan <> planComponentBuildTools rootPlan),
-                  buildToolExecutable (toolPlanTool tool) `elem` executableInfoBuildTools executable
-                ],
+              componentBuildTools = planComponentBuildTools rootPlan,
               componentInputs = \packages -> do
                 -- The main module is the module that the @main-is@ file
                 -- declares, as MicroHs builds it. GHC instead needs

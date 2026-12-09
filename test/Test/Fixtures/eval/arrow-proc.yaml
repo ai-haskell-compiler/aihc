@@ -27,5 +27,4 @@ output: |
   True
 expression: |
   result
-status: xfail
-reason: The type checker accepts an arrow proc expression.
+status: pass

@@ -78,10 +78,6 @@ extra-source-files:
   test/Test/Fixtures/build/stm-deadlock/stm-deadlock.cabal
   test/Test/Fixtures/build/stm-timer-wake/app/Main.hs
   test/Test/Fixtures/build/stm-timer-wake/stm-timer-wake.cabal
-  test/Test/Fixtures/build/test-suite-build-tools/discover/Main.hs
-  test/Test/Fixtures/build/test-suite-build-tools/discover/discover.cabal
-  test/Test/Fixtures/build/test-suite-build-tools/discovered/discovered.cabal
-  test/Test/Fixtures/build/test-suite-build-tools/discovered/test/Spec.hs
   test/Test/Fixtures/build/test-suites/cabal.project
   test/Test/Fixtures/build/test-suites/checks/checks.cabal
   test/Test/Fixtures/build/test-suites/checks/data/expected.txt
