@@ -37,7 +37,7 @@ where
 import Aihc.Native.Elf (writeAmd64Elf)
 import Aihc.Native.Object
 import Control.Monad.ST (ST)
-import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (bit, complement, shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -105,7 +105,16 @@ data Amd64Register
   | R13B
   | R14B
   | R15B
-  deriving (Eq, Ord, Show, Enum)
+  deriving (Show, Enum)
+
+-- The derived comparisons look at each constructor in turn. The position of
+-- the constructor gives the same order with one comparison, and the
+-- assembler compares registers often.
+instance Eq Amd64Register where
+  left == right = fromEnum left == fromEnum right
+
+instance Ord Amd64Register where
+  compare left right = compare (fromEnum left) (fromEnum right)
 
 -- | A memory operand: a base register and a displacement, or a base
 -- register, an index register shifted left by 0 to 3, and a displacement.
@@ -618,7 +627,7 @@ encodeMove destination source =
       -- 64-bit constant form needs 10 bytes.
       | registerWidth destinationRegister == 64,
         signed <- toInteger (fromIntegral immediate :: Int64),
-        signed >= -(2 ^ (31 :: Int)) && signed < 2 ^ (31 :: Int) ->
+        signed >= -(bit 31) && signed < bit 31 ->
           encodeGroup True [0xc7] 0 (RegisterOperand destinationRegister) (word32List (fromIntegral immediate))
       | otherwise ->
           let number = registerNumber destinationRegister

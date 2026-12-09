@@ -1068,7 +1068,7 @@ accessCounts encoded = do
     -- touches only a little is the first that the fast path keeps.
     let weight
           | encBlockCold encoded ! index == 1 = 0
-          | otherwise = 10 ^ min 3 depth
+          | otherwise = loopWeight depth
         add value = addTo counts value weight
     forRow (encBlockParameters encoded) index add
     forBlockInstructions encoded index $ \number _ -> do
@@ -1078,6 +1078,14 @@ accessCounts encoded = do
   -- A parameter arrives before the first block.
   forUpTo (lengthOf (encParameters encoded)) (\at -> addTo counts (encParameters encoded ! at) 1)
   pure counts
+
+-- | Ten to the power of the loop depth, at most a thousand.
+loopWeight :: Int -> Int
+loopWeight depth
+  | depth <= 0 = 1
+  | depth == 1 = 10
+  | depth == 2 = 100
+  | otherwise = 1000
 
 -- | How many loops enclose each block. An edge whose target does not come
 -- after its source closes a loop, and the target is its head. The body of

@@ -59,6 +59,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), get, modify, modify', put, runState, runStateT)
+import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
 import Data.Int (Int64)
@@ -700,7 +701,11 @@ releaseStatements backend statements = go IntMap.empty Nothing statements
 -- until the result does not change. A label that the walk does not settle
 -- on, and a label with no known path, gets nothing.
 labelSlots :: NativeBackend statement register error -> (statement -> Maybe ([Name], Bool)) -> [statement] -> Map Name (IntMap.IntMap Source)
-labelSlots backend targets statements = settle (8 :: Int) Map.empty
+labelSlots backend targets statements
+  -- The walk keeps a state only for a local label, so a function with no
+  -- local label needs no walk.
+  | Set.null local = Map.empty
+  | otherwise = settle (8 :: Int) Map.empty
   where
     local = Set.fromList [name | statement <- statements, Just name@LocalName {} <- [nbLabelName backend statement]]
     settle budget incoming
@@ -781,7 +786,11 @@ jumpArgumentInPlace ctx original instructions terminator =
 -- order. A block whose set changes puts its successors at the front of the
 -- list. The sets only shrink, so the list empties at the greatest solution.
 nonNullCode :: Function -> Map Label (Set Var)
-nonNullCode function = Map.mapMaybe id (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
+nonNullCode function
+  -- With no null test, or with only the entry block, each block knows no
+  -- value. A caller reads a missing block as one that knows no value.
+  | Map.null nullTests || length blocks < 2 = Map.empty
+  | otherwise = Map.mapMaybe id (solve (Map.fromList [(blockLabel block, Nothing) | block <- blocks]) (map blockLabel blocks))
   where
     blocks = functionBlocks function
     entryLabel = blockLabel <$> take 1 blocks
@@ -1361,8 +1370,8 @@ literalBits ty literal =
 
 canonicalInteger :: Type -> Integer -> Integer
 canonicalInteger ty value
-  | typeBits ty >= 64 = value `mod` (2 ^ (64 :: Int))
-  | otherwise = value `mod` (2 ^ typeBits ty)
+  | typeBits ty >= 64 = value `mod` Bits.bit 64
+  | otherwise = value `mod` Bits.bit (typeBits ty)
 
 tshow :: (Show value) => value -> Text
 tshow = T.pack . show
