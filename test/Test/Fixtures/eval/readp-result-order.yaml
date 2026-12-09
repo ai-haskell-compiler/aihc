@@ -1,0 +1,23 @@
+modules:
+  - |
+    module Test where
+
+    import Text.ParserCombinators.ReadP
+
+    longer :: ReadP Int
+    longer = string "ab" >> return 2
+
+    shorter :: ReadP Int
+    shorter = char 'a' >> return 1
+
+    result :: Bool
+    result =
+      readP_to_S (longer +++ shorter) "ab" == [(1, "b"), (2, "")]
+        && readP_to_S (shorter +++ longer) "ab" == [(1, "b"), (2, "")]
+        && readP_to_S (gather (many (char 'a'))) "aa"
+          == [(("", ""), "aa"), (("a", "a"), "a"), (("aa", "aa"), "")]
+expression: result
+output: |
+  True
+status: pass
+reason: GHC's readP_to_S gives the results in the order of their position in the input, thus a result that reads less input comes first.
