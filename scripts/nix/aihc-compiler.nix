@@ -78,20 +78,42 @@
       executables = [executable];
       oneDependencyBuild = true;
     };
+
+  # The data files of the aihc package. They are the WIT world of the
+  # wasm32-wasip3 link and the runtime of the wasm engine.
+  dataDirectory = "compiler/wasm/runtime";
+  dataSource = packageSource ["bin/aihc/${dataDirectory}"];
+
+  # The released aihc writes a Paths_aihc with the data directory under
+  # /usr/local. That directory does not exist in the Nix sandbox. Thus put
+  # the data files in "$out/share/aihc" and wrap the executable. The wrapper
+  # gives that directory in aihc_datadir.
+  withDataFiles = executable: package:
+    pkgs.runCommand "${executable}-with-data-files" {
+      nativeBuildInputs = [pkgs.makeWrapper];
+      meta.mainProgram = executable;
+    } ''
+      mkdir -p "$out/share/aihc/${dataDirectory}"
+      cp -R --no-preserve=mode ${dataSource}/bin/aihc/${dataDirectory}/. "$out/share/aihc/${dataDirectory}/"
+      test -f "$out/share/aihc/${dataDirectory}/wit/command.wit"
+      makeWrapper ${package}/bin/${executable} "$out/bin/${executable}" \
+        --set aihc_datadir "$out/share/aihc"
+    '';
 in
   if aihc == null
   then null
   else {
-    aihc = buildExecutable {
+    aihc = withDataFiles "aihc" (buildExecutable {
       directory = "bin/aihc";
       executable = "aihc";
-    };
-    aihc-dev = buildExecutable {
+    });
+    # aihc-dev links the aihc library, which reads the same data files.
+    aihc-dev = withDataFiles "aihc-dev" (buildExecutable {
       directory = "bin/aihc-dev";
       executable = "aihc-dev";
       # `aihc-dev explore` embeds the TextMate grammars.
       extraDirectories = ["editors/grammars/syntaxes"];
-    };
+    });
     # The report tools of scripts/update-generated-content.sh.
     resolve-extension-progress = buildExecutable {
       directory = "tooling/aihc-resolve-tooling-common";

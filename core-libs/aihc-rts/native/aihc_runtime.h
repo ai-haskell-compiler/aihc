@@ -1111,7 +1111,7 @@ uint64_t aihc_clock_monotonic_ns(void);
 void hs_free_stable_ptr(void *stable_ptr);
 /* Give one stable pointer that hs_free_stable_ptr recorded and remove it
    from the record. This gives 0 when the record is empty. */
-uintptr_t aihc_take_freed_stable_ptr(void);
+int64_t aihc_take_freed_stable_ptr(void);
 /* Keep the value of each CAF that a later evaluation updates. An engine
    guest calls it, because the engine loads code that can refer to an old
    CAF. */
