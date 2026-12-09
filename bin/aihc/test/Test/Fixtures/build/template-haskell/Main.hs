@@ -22,7 +22,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Lower (Fam (..), Holder (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile)
+import Lower (Fam (..), Holder (..), Holds (..), Index (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -614,6 +614,23 @@ main = do
                      AppT (AppKindT (ConT _) (ConT _)) (PromotedT _) -> "application"
                      _ -> "other"
                lift (unwords (map form decls <> [typeForm])))
+  -- Reify gives types as GHC does: the kind of a type constructor, a kind
+  -- signature on a constructor whose arguments do not give its kind, the
+  -- forms of the promoted list constructors, a type data declaration, and
+  -- the name of the constructor of an unboxed tuple.
+  putStrLn $(do
+               kind <- reifyType ''Maybe
+               TyConI (DataD _ _ _ _ [NormalC _ [(_, field)]] _) <- reify ''Holds
+               TyConI (TypeDataD _ [] Nothing [NormalC calm []]) <- reify ''Mood
+               DataConI _ (ConT parent) _ <- reify ''Calm
+               DataConI tuple _ _ <- reify (unboxedTupleDataName 2)
+               let kindForm = case kind of
+                     AppT (AppT ArrowT StarT) StarT -> "arrow"
+                     _ -> "other"
+                   fieldForm = case field of
+                     AppT (ConT _) (AppT (AppT PromotedConsT (PromotedT _)) (SigT PromotedNilT (AppT ListT (ConT _)))) -> "list"
+                     _ -> "other"
+               lift (unwords [kindForm, fieldForm, nameBase calm, nameBase parent, nameBase tuple]))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
