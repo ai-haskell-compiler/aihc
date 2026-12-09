@@ -228,6 +228,7 @@ static AihcValue *aihc_compact_owner(const AihcValue *value) {
 }
 
 static void aihc_mark_old(AihcCapability *capability, AihcValue *value);
+static int aihc_marks_object(const AihcValue *object);
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
                                 uint64_t first, uint64_t end);
@@ -2785,11 +2786,11 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (aihc_value_kind(object) == AIHC_OBJECT_BLACKHOLE) {
-      /* Field zero is the owner or the value. The free variables of a
-         claimed thunk and of an evaluated thunk are dead. See
-         aihc_drop_free_variables. */
+      int evaluated = aihc_thunk_is_evaluated(object);
       object->fields[0] = visitor(object->fields[0], context);
-      return;
+      if (evaluated) {
+        return;
+      }
     }
     for (uint64_t index = 0; index < info->field_count; ++index) {
       if (info->field_is_pointer != NULL && info->field_is_pointer[index]) {
@@ -2897,9 +2898,18 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
   }
   if (evaluated) {
     /* Nothing else to scan. */
-  } else if (kind == AIHC_OBJECT_BLACKHOLE) {
+  } else if (kind == AIHC_OBJECT_BLACKHOLE &&
+             !(aihc_marks_object(object) &&
+               (context->capability->machine->gen2_cycle_active ||
+                context->concurrent))) {
     /* A claimed thunk. Its code runs until the update, which deletes the
-       code, so the static objects of the code stay. */
+       code, so the static objects of the code stay. A thunk of gen2 keeps
+       its free variables in two cases. The marker of a gen2 cycle traces
+       them: its snapshot can be older than the claim, and the entry of the
+       thunk can have loaded a free variable after the snapshot. And a
+       collection without a stop runs beside the other capabilities: one
+       of them can have entered the global thunk before the claim, and not
+       yet loaded its free variables. */
     if (context->collected == 2) {
       aihc_walk_srt(aihc_object_srt(info, object));
     }
@@ -3955,13 +3965,9 @@ static int aihc_mark_plain_object(AihcCapability *capability,
       /* Field zero is the owner or the value. The code and the free
          variables of an evaluated thunk are dead. */
       aihc_mark_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
-      if (!aihc_thunk_is_evaluated(object)) {
-        /* A claimed thunk: its free variables are dead. See
-           aihc_drop_free_variables. The marker runs beside the mutator,
-           so it does not delete them. No reader follows them. */
-        aihc_walk_srt(aihc_object_srt(info, object));
+      if (aihc_thunk_is_evaluated(object)) {
+        return 1;
       }
-      return 1;
     }
     aihc_walk_srt(aihc_object_srt(info, object));
     const uint8_t *pointers = info->field_is_pointer;
@@ -4263,12 +4269,9 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
     /* The fields that aihc_mark_plain_object marks. */
     if (kind == AIHC_OBJECT_BLACKHOLE) {
       aihc_shade_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
-      if (!aihc_thunk_is_evaluated(object)) {
-        /* A claimed thunk: its free variables are dead, as in
-           aihc_mark_plain_object. */
-        aihc_shade_srt(capability, aihc_object_srt(info, object));
+      if (aihc_thunk_is_evaluated(object)) {
+        return;
       }
-      return;
     }
     /* A thunk update deletes the code of the thunk as well. The code
        reaches static objects through its table, and the objects that the

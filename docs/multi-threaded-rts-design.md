@@ -967,7 +967,12 @@ collector copies such a thunk whole, traces field zero as a pointer, and
 sets its free variables to zero. The entry code of the thunk reads the free
 variables only before its first pause, so they are dead after a claim, as
 in GHC. If the collector traced them, a claimed thunk kept alive what its
-evaluation consumes. Every thread pauses before a collection, and the
+evaluation consumes. A claimed thunk in gen2 keeps its free variables in
+two cases. During a gen2 cycle, the snapshot of the marker can be older
+than the claim, and the entry can have loaded a free variable after the
+snapshot. Thus the marker traces them. And a collection without a stop
+runs beside the other capabilities, so one of them can have entered the
+global thunk before the claim and not yet loaded its free variables. Every thread pauses before a collection, and the
 pause claims the thunks of its update frames. The rule above does not
 depend on that: an update frame can name a thunk in any state, and the
 collector keeps the object that the frame names in every state. A thunk in
@@ -1482,10 +1487,11 @@ The transitions are:
   that capability moves it.
 - **Abandon.** An exception unwinds an update frame. A thunk that the
   thread claimed is updated, as an update frame updates it. A synchronous
-  exception updates it with a frozen raise of the exception. An
+  exception updates it with a frozen raise of the exception, and the
+  update wakes the waiters with `Raise exception continuation`. An
   asynchronous exception updates it with an `AP_STACK` thunk of the frozen
-  frames. The update wakes the waiters with `Eval thunk continuation`. For a
-  thunk in the state Thunk, nothing is written. For a thunk that a
+  frames, and the update wakes the waiters with `Eval thunk continuation`.
+  For a thunk in the state Thunk, nothing is written. For a thunk that a
   duplicate evaluated, nothing is written either. Field zero keeps a stale
   owner, which no reader loads while bit zero is clear and the next claim
   overwrites.

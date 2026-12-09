@@ -3963,7 +3963,8 @@ AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
 /* The update of a thunk. The waiters of its queue get the value, or with
    AIHC_WAKE_EVAL, they evaluate the thunk again. A frozen evaluation uses
    that mode: the value is an AP_STACK thunk, not a value in weak head
-   normal form. */
+   normal form. With AIHC_WAKE_RAISE, the value is a frozen raise, and the
+   waiters get its exception, as an evaluation of the thunk gives it. */
 static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
                                              AihcValue *object,
                                              AihcValue *value,
@@ -4006,11 +4007,13 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
   }
   /* The promotion comes before the object lock, because it can collect. A
      frozen evaluation gives an AP_STACK thunk, whose frames can name a
-     thunk under evaluation, so it takes the general escape. */
+     thunk under evaluation, so it takes the general escape. A frozen raise
+     has no frames. Its exception is a value of the evaluation, as the
+     value of an update is, so it takes the escape of an update. */
   AihcSlot stored =
-      mode == AIHC_WAKE_VALUE
-          ? aihc_escape_update(capability, object, (AihcSlot)(uintptr_t)value)
-          : aihc_escape(capability, object, (AihcSlot)(uintptr_t)value);
+      mode == AIHC_WAKE_EVAL
+          ? aihc_escape(capability, object, (AihcSlot)(uintptr_t)value)
+          : aihc_escape_update(capability, object, (AihcSlot)(uintptr_t)value);
   if (stored == AIHC_ESCAPE_COLLECT) {
     return NULL;
   }
@@ -4070,10 +4073,14 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
        evaluation is a duplicate. The value stands, and the waiters get it
        now. */
     aihc_unlink_queue(capability, queue);
-    aihc_wake_queue(capability, queue,
-                    mode == AIHC_WAKE_EVAL ? (AihcSlot)(uintptr_t)object
-                                           : (AihcSlot)(uintptr_t)value,
-                    mode);
+    AihcSlot wake = (AihcSlot)(uintptr_t)value;
+    if (mode == AIHC_WAKE_EVAL) {
+      wake = (AihcSlot)(uintptr_t)object;
+    } else if (mode == AIHC_WAKE_RAISE) {
+      /* The value is a frozen raise. Field two is its exception. */
+      wake = aihc_value_fields_const(value)[2];
+    }
+    aihc_wake_queue(capability, queue, wake, mode);
   }
   aihc_object_unlock(machine);
   return value;
@@ -5128,7 +5135,7 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
                                          AihcValue *frame,
                                          AihcValue *exception) {
   AihcSlot root = (AihcSlot)(uintptr_t)exception;
-  aihc_gc_refill(capability, AIHC_AP_STACK_WORDS, 1, &root, NULL);
+  aihc_gc_ensure(capability, AIHC_AP_STACK_WORDS, 1, &root, NULL);
   exception = (AihcValue *)(uintptr_t)root;
   AihcValue *ap = aihc_build_ap_stack(capability, frame, frame,
                                       AIHC_RESUME_RAISE, exception, 0, 0,
@@ -5137,7 +5144,7 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
     AihcValue *thunk =
         (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
     AihcValue *stored =
-        aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_EVAL);
+        aihc_update_blackhole_mode(capability, thunk, ap, AIHC_WAKE_RAISE);
     if (stored != NULL) {
       /* An escape promotes the AP_STACK thunk and the exception that it
          names. The raise continues with the promoted exception. */

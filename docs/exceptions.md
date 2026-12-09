@@ -339,8 +339,9 @@ delivery waits for one of the places above.
 
 A synchronous exception that unwinds an update frame of a claimed thunk
 updates the thunk with a frozen raise of the exception, as GHC does. The
-thunk then raises the same exception at each evaluation. A synchronous
-exception does not change a thunk that no thread claimed.
+thunk then raises the same exception at each evaluation, and its waiters
+get the exception. A synchronous exception does not change a thunk that no
+thread claimed.
 
 ### Context switches
 
