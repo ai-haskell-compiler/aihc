@@ -1,0 +1,22 @@
+extensions:
+  - MagicHash
+modules:
+  - |
+    {-# LANGUAGE MagicHash #-}
+    module Test where
+
+    import GHC.Exts (Char#, Double#, Float#, Word#)
+
+    data Unboxed = Unboxed Char# Word# Float# Double# deriving Show
+
+    data Record = Record {primChar :: Char#, primDouble :: Double#} deriving Show
+
+    result :: Bool
+    result = show (Unboxed 'a'# 3## 1.5# 2.5##) == "Unboxed 'a'# 3## 1.5# 2.5##"
+      && showsPrec 11 (Unboxed 'b'# 0## -1.5# -2.5##) "!" == "(Unboxed 'b'# 0## -1.5# -2.5##)!"
+      && show (Record 'c'# 4.0##) == "Record {primChar = 'c'#, primDouble = 4.0##}"
+expression: result
+output: |
+  True
+status: pass
+reason: Derived Show must box Char#, Word#, Float#, and Double# fields and append the primitive suffix, as GHC does.
