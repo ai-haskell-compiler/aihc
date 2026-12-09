@@ -20,7 +20,7 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
-import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
+import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, recordFieldLabel, recordHeadNameSyntax, recordUpdateHeads, synthesizedRecordLocal)
@@ -54,6 +54,7 @@ import Aihc.Tc.Syntax
     Pattern (..),
     PatternTc (..),
     Pragma,
+    ProcChoice (..),
     ProcMethods (..),
     RecordField (..),
     Rhs (..),
@@ -3034,18 +3035,20 @@ inferProc sp methods pat command = do
   stackTy <- unitType
   let env = CmdEnv {cmdArrow = arrowTy, cmdUnit = stackTy, cmdTypeKind = star}
   pairTyCon <- registeredWiredTyCon =<< wiredTupleTyCon Boxed 2
-  (methods', methodCts) <-
+  (methods', eitherTyCon, methodCts) <-
     case methods of
-      Just table -> Bifunctor.first Just <$> checkProcMethods sp env pairTyCon table
+      Just table -> do
+        (table', eitherTyCon, cts) <- checkProcMethods sp env pairTyCon table
+        pure (Just table', eitherTyCon, cts)
       Nothing -> do
         emitError sp (OtherError "a proc expression without its resolved methods")
-        pure (Nothing, [])
+        pure (Nothing, Nothing, [])
   patCheck <- checkPattern sp pat inputTy
   (command', commandCts) <- withPatternScope patCheck (checkCmd sp env stackTy outputTy command)
   remainingCts <- solvePatternBranch sp patCheck outputTy commandCts
   let pat' = annotateLambdaPattern (pcBindings patCheck) inputTy (checkedPattern patCheck)
       procTy = cmdArrowType env inputTy outputTy
-  pure (atSpan sp (EProc (Just (TcProc procTy arrowTy stackTy pairTyCon)) methods' pat' command'), procTy, methodCts <> remainingCts)
+  pure (atSpan sp (EProc (Just (TcProc procTy arrowTy stackTy pairTyCon eitherTyCon)) methods' pat' command'), procTy, methodCts <> remainingCts)
 
 -- | Check the methods of a @proc@ expression against their polytypes for
 -- the arrow type of the expression. Each checked method abstracts over the
@@ -3053,9 +3056,12 @@ inferProc sp methods pat command = do
 -- desugarer can apply the method to the types of each environment that it
 -- makes. The type checker does not know these types.
 --
--- The @|||@ and @loop@ methods stay without a check, because the type
--- checker refuses the commands that use them.
-checkProcMethods :: Maybe SourceSpan -> CmdEnv -> TyCon -> ProcMethods -> TcM (ProcMethods, [Ct])
+-- The result also has the type constructor @Either@ of a choice. It comes
+-- from the type of the @Left@ constructor that the resolver gives.
+--
+-- The @loop@ method stays without a check, because the type checker
+-- refuses the commands that use it.
+checkProcMethods :: Maybe SourceSpan -> CmdEnv -> TyCon -> ProcMethods -> TcM (ProcMethods, Maybe TyCon, [Ct])
 checkProcMethods sp env pairTyCon (ProcMethods arr compose first app choice loop) = do
   b <- freshSkolemTvOfKind "b" (cmdTypeKind env)
   c <- freshSkolemTvOfKind "c" (cmdTypeKind env)
@@ -3077,7 +3083,26 @@ checkProcMethods sp env pairTyCon (ProcMethods arr compose first app choice loop
     case app of
       Nothing -> pure (Nothing, [])
       Just method -> Bifunctor.first Just <$> checkHigherRankArgument sp appTy method
-  pure (ProcMethods arr' compose' first' app' choice loop, arrCts <> composeCts <> firstCts <> appCts)
+  (choice', eitherTyCon, choiceCts) <-
+    case choice of
+      Nothing -> pure (Nothing, Nothing, [])
+      Just (ProcChoice method left right) -> do
+        (_, leftTy, _) <- inferExpr left
+        zonkedLeftTy <- zonkType leftTy
+        case zonkedLeftTy of
+          TcFunTy _ (TcTyCon eitherTyCon [_, _]) -> do
+            let sumTy l r = TcTyCon eitherTyCon [l, r]
+                choiceTy = forAll [b, c, d] (TcFunTy (arrow tb td) (TcFunTy (arrow tc td) (arrow (sumTy tb tc) td)))
+                leftSigma = forAll [b, c] (TcFunTy tb (sumTy tb tc))
+                rightSigma = forAll [b, c] (TcFunTy tc (sumTy tb tc))
+            (method', methodCts) <- checkHigherRankArgument sp choiceTy method
+            (left', leftCts) <- checkHigherRankArgument sp leftSigma left
+            (right', rightCts) <- checkHigherRankArgument sp rightSigma right
+            pure (Just (ProcChoice method' left' right'), Just eitherTyCon, methodCts <> leftCts <> rightCts)
+          _ -> do
+            emitError sp (OtherError "the Left constructor of a proc expression does not have the type b -> Either b c")
+            pure (choice, Nothing, [])
+  pure (ProcMethods arr' compose' first' app' choice' loop, eitherTyCon, arrCts <> composeCts <> firstCts <> appCts <> choiceCts)
 
 -- | Check an arrow command. A command of the arrow type @a@ has an
 -- argument stack of the type @stk@ and a result of the type @c@. With an
@@ -3114,6 +3139,18 @@ checkCmd ambient env stackTy resultTy command =
       stackEq <- wantedDoEq ambient stackTy (cmdUnit env)
       (stmts', cts) <- checkCmdStmts ambient env resultTy stmts
       pure (typed (CmdDo stmts'), stackEq : cts)
+    -- Each branch has the stack and the result of the command.
+    CmdIf condition thenCommand elseCommand -> do
+      boolTy <- boolType
+      (condition', conditionCts) <- checkCmdExpr ambient boolTy condition
+      (thenCommand', thenCts) <- checkCmd ambient env stackTy resultTy thenCommand
+      (elseCommand', elseCts) <- checkCmd ambient env stackTy resultTy elseCommand
+      pure (typed (CmdIf condition' thenCommand' elseCommand'), conditionCts <> thenCts <> elseCts)
+    CmdCase scrutinee alternatives -> do
+      (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
+      prepareScrutinee scrutineeCts
+      results <- mapM (checkCmdAlt ambient env stackTy resultTy scrutineeTy) alternatives
+      pure (typed (CmdCase scrutinee' (map fst results)), scrutineeCts <> concatMap snd results)
     _ -> do
       emitError ambient (OtherError ("the type checker does not support this arrow command: " <> cmdForm))
       pure (command, [])
@@ -3124,11 +3161,48 @@ checkCmd ambient env stackTy resultTy command =
     cmdForm =
       case command of
         CmdInfix {} -> "a control operator"
-        CmdIf {} -> "an if command"
-        CmdCase {} -> "a case command"
         CmdLam {} -> "a command lambda"
         CmdApp {} -> "a command application"
         _ -> "an unknown command"
+
+-- | Check one alternative of a case command. The pattern has the type of
+-- the scrutinee. Each command of the alternative has the stack and the
+-- result of the case command.
+checkCmdAlt :: Maybe SourceSpan -> CmdEnv -> TcType -> TcType -> TcType -> CaseAlt Cmd -> TcM (CaseAlt Cmd, [Ct])
+checkCmdAlt ambient env stackTy resultTy scrutineeTy (CaseAlt altAnns pat rhs) = do
+  let branchSp = knownSourceSpan altAnns <|> ambient
+      body = checkCmd branchSp env stackTy resultTy
+      withDecls maybeDecls action =
+        case maybeDecls of
+          Nothing -> do
+            (result, cts) <- action
+            pure (Nothing, result, cts)
+          Just decls -> do
+            (decls', result, _, cts) <-
+              inferLocalDecls inferExpr decls $ do
+                (result, cts) <- action
+                pure (result, resultTy, cts)
+            pure (Just decls', result, cts)
+      guarded guardedRhs = do
+        let sp = knownSourceSpan (guardedRhsSourceSpan guardedRhs) <|> branchSp
+        (qualifiers', body', cts) <- inferGuardQualifiers inferExpr sp resultTy (guardedRhsGuards guardedRhs) (body (guardedRhsBody guardedRhs))
+        pure (guardedRhs {guardedRhsGuards = qualifiers', guardedRhsBody = body'}, cts)
+      checkRhsCmd =
+        case rhs of
+          UnguardedRhs anns infos command maybeDecls -> do
+            (decls', command', cts) <- withDecls maybeDecls (body command)
+            pure (UnguardedRhs anns infos command' decls', cts)
+          GuardedRhss anns infos guardedRhss maybeDecls -> do
+            (decls', guardedRhss', cts) <-
+              withDecls maybeDecls $ do
+                results <- mapM guarded guardedRhss
+                pure (map fst results, concatMap snd results)
+            pure (GuardedRhss anns infos guardedRhss' decls', cts)
+  patCheck <- checkPattern branchSp pat scrutineeTy
+  (rhs', rhsCts) <- withPatternScope patCheck checkRhsCmd
+  remainingCts <- solvePatternBranch branchSp patCheck resultTy rhsCts
+  let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
+  pure (CaseAlt altAnns pat' rhs', remainingCts)
 
 -- | Check an expression of a command against its expected type. A given
 -- equality can be the only proof that the expression has that type, so the

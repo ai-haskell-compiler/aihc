@@ -179,6 +179,10 @@ data ValueState = ValueState
     -- calls one of its continuations once, in tail position, thus a tail
     -- of a continuation is a tail of the call.
     vsMatchers :: !(Set Name),
+    -- | The branches of the case commands that are being desugared. The
+    -- key is the name of the variable that stands for the branch in the
+    -- alternatives of the command. See 'desugarCmdCase'.
+    vsCmdBranches :: !(Map Text (TcType, ValueM Expr)),
     -- | The conversions of closed types: types with no type variable and
     -- no meta variable. The key is the expected kind, the form of the
     -- conversion, and the type. The conversion of such a type does not
@@ -485,6 +489,7 @@ desugarValues convertEnv typeEnv bindings interface moduleOrigin checked = do
             vsTypeEnv = typeEnv,
             vsJoinArgument = Nothing,
             vsMatchers = Set.empty,
+            vsCmdBranches = Map.empty,
             vsClosedTypes = Map.empty
           }
   fst <$> runStateT (desugarModuleValues checked) initialState
@@ -3895,6 +3900,10 @@ desugarExpr expression =
             Just _ -> desugarRebindableIf method condition thenExpression elseExpression
             Nothing -> failValue "rebindable if expression is missing its checked result type"
     Syn.ESourceSpan _ inner -> desugarExpr inner
+    Syn.EVar name
+      | Just key <- cmdBranchKey name -> do
+          branch <- Map.lookup key <$> gets vsCmdBranches
+          maybe (failValue "the branch of a case command is not in scope") snd branch
     Syn.EVar name -> desugarVariable (nameAnnotation name) name
     Syn.EApp function argument -> desugarApplication function argument
     Syn.EInfix left operator right -> do
@@ -5911,6 +5920,9 @@ data ArrowEnv = ArrowEnv
     arrowCompose :: !Expr,
     arrowFirst :: !Expr,
     arrowApp :: !(Maybe Expr),
+    -- | The @|||@ method, the @Left@ constructor, the @Right@ constructor,
+    -- and the type constructor @Either@.
+    arrowChoice :: !(Maybe (Expr, Expr, Expr, TyCon)),
     -- | The local variables in scope outside the @proc@ expression. The
     -- other local variables are the variables of the command.
     arrowOuterLocals :: !(Set Entity)
@@ -5942,6 +5954,11 @@ desugarProc checked methods pattern' command = do
   compose <- desugarExpr (Syn.procCompose methods)
   first <- desugarExpr (Syn.procFirst methods)
   app <- traverse desugarExpr (Syn.procApp methods)
+  choice <-
+    case (Syn.procChoice methods, Syn.tcProcEither checked) of
+      (Just (Syn.ProcChoice method left right), Just eitherTyCon) ->
+        Just <$> ((,,,eitherTyCon) <$> desugarExpr method <*> desugarExpr left <*> desugarExpr right)
+      _ -> pure Nothing
   let env =
         ArrowEnv
           { arrowType = Syn.tcProcArrow checked,
@@ -5951,6 +5968,7 @@ desugarProc checked methods pattern' command = do
             arrowCompose = compose,
             arrowFirst = first,
             arrowApp = app,
+            arrowChoice = choice,
             arrowOuterLocals = outer
           }
   inputType <- requiredPatternType pattern'
@@ -6126,7 +6144,160 @@ desugarCmd env command = do
     Syn.CmdLet declarations body ->
       desugarCmdLet env variables stackType resultType declarations (desugarCmd env body)
     Syn.CmdDo statements -> desugarCmdStatements env resultType statements
+    -- > arr (\input@(env, _) -> if condition then Left input else Right input) >>> (then' ||| else')
+    Syn.CmdIf condition thenCommand elseCommand -> do
+      thenCommand' <- desugarCmd env thenCommand
+      elseCommand' <- desugarCmd env elseCommand
+      (sumType, injections, branches) <- cmdChoice env resultType [(inputType, thenCommand'), (inputType, elseCommand')]
+      (injectThen, injectElse) <-
+        case injections of
+          [injectThen, injectElse] -> pure (injectThen, injectElse)
+          _ -> failValue "the choice of an if command does not have two branches"
+      function <-
+        cmdFunction env variables stackType sumType $ \input _ -> do
+          condition' <- desugarExpr condition
+          conditionType <- requiredExprType condition
+          binder <- freshBinder "_if" conditionType
+          sumType' <- convertCheckedType sumType
+          trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
+          falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
+          thenInput <- injectThen (ExVar (binderName input))
+          elseInput <- injectElse (ExVar (binderName input))
+          pure (caseFromList condition' (Just binder) sumType' [Alt (AltData trueName) [] [] thenInput, Alt (AltData falseName) [] [] elseInput])
+      choiceArrow <- arrowArrValue env inputType sumType function
+      arrowComposeValue env inputType sumType resultType choiceArrow branches
+    Syn.CmdCase scrutinee alternatives -> desugarCmdCase env variables stackType resultType scrutinee alternatives
     unsupported -> failValue ("unsupported System FC arrow command: " <> take 80 (show unsupported))
+
+-- | Join the arrows of the branches of a choice. Each branch has the type
+-- of its input and its arrow. The result has the type of the input of the
+-- joined arrow, the function that sends an input to each branch, and the
+-- joined arrow:
+--
+-- > branch1 ||| (branch2 ||| branch3)
+--
+-- The input of that arrow has the type @Either input1 (Either input2 input3)@.
+cmdChoice :: ArrowEnv -> TcType -> [(TcType, Expr)] -> ValueM (TcType, [Expr -> ValueM Expr], Expr)
+cmdChoice env resultType branches =
+  case branches of
+    [] -> failValue "the choice of an arrow command has no branch"
+    [(inputType, arrow)] -> pure (inputType, [pure], arrow)
+    (inputType, arrow) : rest -> do
+      (method, left, right, eitherTyCon) <-
+        maybe (failValue "arrow command with a choice does not have its checked choice method") pure (arrowChoice env)
+      (restType, restInjections, restArrow) <- cmdChoice env resultType rest
+      method' <- arrowMethod method [inputType, restType, resultType]
+      left' <- arrowMethod left [inputType, restType]
+      right' <- arrowMethod right [inputType, restType]
+      pure
+        ( TcTyCon eitherTyCon [inputType, restType],
+          (pure . ExApp left') : map (\inject value -> ExApp right' <$> inject value) restInjections,
+          ExApp (ExApp method' arrow) restArrow
+        )
+
+-- | Desugar a case command as
+--
+-- > arr (\(env, stk) -> case scrutinee of pat1 -> In1 (env1, stk); ..) >>> (cmd1 ||| ..)
+--
+-- Each command of the alternatives is one branch. The variables of the
+-- pattern, of the guards, and of the local declarations of a branch are
+-- in its environment. The function @In@ of a branch makes the value of
+-- the type @Either@ that selects the branch.
+--
+-- The match compiler makes the case expression. In the alternatives that
+-- it gets, a variable stands for each command. See 'vsCmdBranches'.
+desugarCmdCase :: ArrowEnv -> [CmdVariable] -> TcType -> TcType -> Syn.Expr -> [Syn.CaseAlt Syn.Cmd] -> ValueM Expr
+desugarCmdCase env variables stackType resultType scrutinee alternatives = do
+  results <- mapM alternativeBranches alternatives
+  let alternatives' = map fst results
+      leaves = concatMap snd results
+      inputType = cmdInputType env variables stackType
+  case leaves of
+    -- With no command, the case expression gives the result.
+    [] -> do
+      function <- cmdFunction env variables stackType resultType (\_ _ -> desugarCase resultType scrutinee alternatives')
+      arrowArrValue env inputType resultType function
+    _ -> do
+      branches <-
+        mapM
+          ( \(key, specs, command) ->
+              withCmdVariables specs $ do
+                branchVariables <- cmdVariables env
+                command' <- desugarCmd env command
+                pure (key, branchVariables, command')
+          )
+          leaves
+      (sumType, injections, joined) <-
+        cmdChoice env resultType [(cmdInputType env branchVariables stackType, command') | (_, branchVariables, command') <- branches]
+      function <-
+        cmdFunction env variables stackType sumType $ \_ stack -> do
+          let branchValue (_, branchVariables, _) inject = do
+                environment <- cmdEnvironmentValue env branchVariables
+                input <- arrowPairValue env (environment, cmdEnvironmentType env branchVariables) (ExVar (binderName stack), stackType)
+                inject input
+              additions = Map.fromList [(key, (sumType, branchValue branch inject)) | (branch@(key, _, _), inject) <- zip branches injections]
+          previous <- gets vsCmdBranches
+          modify' (\state -> state {vsCmdBranches = Map.union additions previous})
+          body <- desugarCase sumType scrutinee alternatives'
+          modify' (\state -> state {vsCmdBranches = previous})
+          pure body
+      choiceArrow <- arrowArrValue env inputType sumType function
+      arrowComposeValue env inputType sumType resultType choiceArrow joined
+  where
+    alternativeBranches (Syn.CaseAlt annotations pattern' rhs) = do
+      patternSpecs <- patternBinderSpecs pattern'
+      (rhs', leaves) <-
+        case rhs of
+          Syn.UnguardedRhs span' infos command maybeDecls -> do
+            declSpecs <- maybe (pure []) localDeclSpecs maybeDecls
+            (placeholder, leaf) <- branch (patternSpecs <> declSpecs) command
+            pure (Syn.UnguardedRhs span' infos placeholder maybeDecls, [leaf])
+          Syn.GuardedRhss span' infos guardedRhss maybeDecls -> do
+            declSpecs <- maybe (pure []) localDeclSpecs maybeDecls
+            guarded <-
+              mapM
+                ( \guardedRhs -> do
+                    guardSpecs <- concat <$> mapM guardQualifierSpecs (Syn.guardedRhsGuards guardedRhs)
+                    (placeholder, leaf) <- branch (patternSpecs <> declSpecs <> guardSpecs) (Syn.guardedRhsBody guardedRhs)
+                    pure (guardedRhs {Syn.guardedRhsBody = placeholder}, leaf)
+                )
+                guardedRhss
+            pure (Syn.GuardedRhss span' infos (map fst guarded) maybeDecls, map snd guarded)
+      pure (Syn.CaseAlt annotations pattern' rhs', leaves)
+    branch specs command = do
+      Unique unique <- freshUnique
+      let key = cmdBranchPrefix <> T.pack (show unique)
+      pure (Syn.EVar (Syn.Name Nothing Syn.NameVarId key noSourceSpan Nothing Nothing Nothing), (key, specs, command))
+    guardQualifierSpecs qualifier =
+      case qualifier of
+        Syn.GuardSourceSpan _ inner -> guardQualifierSpecs inner
+        Syn.GuardExpr _ -> pure []
+        Syn.GuardPat pattern' _ -> patternBinderSpecs pattern'
+        Syn.GuardLet declarations -> localDeclSpecs declarations
+
+-- | The prefix of the name of a variable that stands for the command of a
+-- branch of a case command. A source name cannot start with this prefix.
+cmdBranchPrefix :: Text
+cmdBranchPrefix = "$cmd_branch$"
+
+-- | The key of the branch of a case command, when a name stands for one.
+cmdBranchKey :: Syn.Name -> Maybe Text
+cmdBranchKey name
+  | isNothing (Syn.nameResolution name), cmdBranchPrefix `T.isPrefixOf` Syn.nameText name = Just (Syn.nameText name)
+  | otherwise = Nothing
+
+-- | The variables that local declarations bind.
+localDeclSpecs :: [Syn.Decl] -> ValueM [CmdVariable]
+localDeclSpecs declarations = do
+  groups <- groupLocalValues declarations
+  concat <$> mapM localGroupSpecs groups
+  where
+    localGroupSpecs group =
+      case group of
+        LocalNamedGroup named -> pure [(groupKey named, groupName named, groupType named)]
+        LocalForcedGroup named _ -> pure [(groupKey named, groupName named, groupType named)]
+        LocalPatternGroup pattern' _ _ _ -> patternBinderSchemes pattern'
+        LocalImplicitParamGroup {} -> pure []
 
 -- | Desugar local declarations before a command as
 --
@@ -6135,8 +6306,7 @@ desugarCmd env command = do
 -- where @env'@ also has the variables of the declarations.
 desugarCmdLet :: ArrowEnv -> [CmdVariable] -> TcType -> TcType -> [Syn.Decl] -> ValueM Expr -> ValueM Expr
 desugarCmdLet env variables stackType resultType declarations rest = do
-  groups <- groupLocalValues declarations
-  specs <- concat <$> mapM localGroupSpecs groups
+  specs <- localDeclSpecs declarations
   withCmdVariables specs $ do
     variables' <- cmdVariables env
     let inputType = cmdInputType env variables stackType
@@ -6149,13 +6319,6 @@ desugarCmdLet env variables stackType resultType declarations rest = do
     bindArrow <- arrowArrValue env inputType outputType function
     rest' <- rest
     arrowComposeValue env inputType outputType resultType bindArrow rest'
-  where
-    localGroupSpecs group =
-      case group of
-        LocalNamedGroup named -> pure [(groupKey named, groupName named, groupType named)]
-        LocalForcedGroup named _ -> pure [(groupKey named, groupName named, groupType named)]
-        LocalPatternGroup pattern' _ _ _ -> patternBinderSchemes pattern'
-        LocalImplicitParamGroup {} -> pure []
 
 -- | Desugar the statements of a do command. The stack of a do command is
 -- empty.
@@ -8054,6 +8217,10 @@ inferExprType expression =
     Syn.ETc (Syn.ExprCast (TcCastAnnotation _ target)) _ -> pure target
     Syn.ETc _ inner -> inferExprType inner
     Syn.ESourceSpan _ inner -> inferExprType inner
+    Syn.EVar name
+      | Just key <- cmdBranchKey name -> do
+          branch <- Map.lookup key <$> gets vsCmdBranches
+          maybe (failValue "the branch of a case command is not in scope") (pure . fst) branch
     Syn.EVar name -> lookupNamedBindingType name
     Syn.EApp function _ -> do
       functionType <- inferExprType function

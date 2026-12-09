@@ -239,7 +239,7 @@ fixtureLanguageEdition :: LanguageEdition
 fixtureLanguageEdition = Haskell2010Edition
 
 builtinModuleNames :: [Text]
-builtinModuleNames = ["Control.Arrow", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types"]
+builtinModuleNames = ["Control.Arrow", "Data.Either", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types"]
 
 listSupportModule :: Text
 listSupportModule =
@@ -393,7 +393,7 @@ exprSyntax expr =
     R.EGetField method record field -> (results [method], R.EGetField (unresolved method) record field)
     R.EProc (Just methods@(R.ProcMethods arr compose first app choice loop)) pat command ->
       ( results (R.procMethodsNames methods),
-        R.EProc (Just (R.ProcMethods (unresolved arr) (unresolved compose) (unresolved first) (unresolved <$> app) (unresolved <$> choice) (unresolved <$> loop))) pat command
+        R.EProc (Just (R.ProcMethods (unresolved arr) (unresolved compose) (unresolved first) (unresolved <$> app) (unresolvedChoice <$> choice) (unresolved <$> loop))) pat command
       )
     R.EGetFieldProjection method fields -> (results [method], R.EGetFieldProjection (unresolved method) fields)
     -- The conversion of an overloaded list goes before the list syntax.
@@ -403,6 +403,7 @@ exprSyntax expr =
   where
     results = mapMaybe R.nameResolution
     unresolved name = name {R.nameResolution = Nothing}
+    unresolvedChoice (R.ProcChoice method left right) = R.ProcChoice (unresolved method) (unresolved left) (unresolved right)
     unresolvedSyntax syntax =
       case syntax of
         R.LiteralSyntaxPrimitive ty -> R.LiteralSyntaxPrimitive (unresolved ty)

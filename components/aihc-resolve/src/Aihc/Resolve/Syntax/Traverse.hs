@@ -744,6 +744,9 @@ instance Walkable DoRecMethods where
   walk w (DoRecMethods mfix return' bind) =
     DoRecMethods <$> walk w mfix <*> walk w return' <*> walk w bind
 
+instance Walkable ProcChoice where
+  walk w (ProcChoice method left right) = ProcChoice <$> walk w method <*> walk w left <*> walk w right
+
 instance Walkable ProcMethods where
   walk w (ProcMethods arr compose first app choice loop) =
     ProcMethods <$> walk w arr <*> walk w compose <*> walk w first <*> walk w app <*> walk w choice <*> walk w loop

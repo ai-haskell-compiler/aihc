@@ -1,0 +1,87 @@
+extensions:
+- Arrows
+modules:
+- |
+  module Data.Either where
+  data Either a b = Left a | Right b
+- |
+  module Control.Arrow where
+  import Data.Either
+  class Arrow a where
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  class Arrow a => ArrowChoice a where
+    (|||) :: a b d -> a c d -> a (Either b c) d
+- |
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  import GHC.Types (Bool (..))
+  data T = A Bool | B
+  pick f g = proc (t, y) -> case t of
+    A x | x -> f -< y
+        | True -> if y then g -< x else f -< x
+    B -> g -< y
+annotated:
+- |-
+  module Control.Arrow where
+  import Data.Either
+  class Arrow a where
+  └─ class methods: arr ∷ ∀ a b c. (Arrow a) ⇒ (b → c) → a b c, >>> ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a c d → a b d, first ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a (b, d) (c, d)
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  class Arrow a => ArrowChoice a where
+  └─ class methods: ||| ∷ ∀ a b d c. (ArrowChoice a) ⇒ a b d → a c d → a (Either b c) d
+    (|||) :: a b d -> a c d -> a (Either b c) d
+- |-
+  module Data.Either where
+  data Either a b = Left a | Right b
+       │            │        └─ type: ∀ a b. b → Either a b
+       │            └─ type: ∀ a b. a → Either a b
+       └─ type: Type → Type → Type
+- |-
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  import GHC.Types (Bool (..))
+  data T = A Bool | B
+       │   │        └─ type: T
+       │   └─ type: GHC.Types.Bool → T
+       └─ type: Type
+  pick f g = proc (t, y) -> case t of
+  │    │ │   │││││││││││││    │││  │     └─ type: b
+  │    │ │   │││││││││││││    │││  └─ type: GHC.Types.Bool
+  │    │ │   │││││││││││││    │└─ type: T
+  │    │ │   │││││││││││││    └─ type: (T, GHC.Types.Bool)
+  │    │ │   │││││││││││││    └─ type: (T, GHC.Types.Bool)
+  │    │ │   └─ type: ∀ b c. c → Data.Either.Either b c
+  │    │ │   └─ type: (b → c) → a b c; type-args: a, b, c; evidence: given Arrow a
+  │    │ │   └─ type: ∀ b c. b → Data.Either.Either b c
+  │    │ │   └─ type: a (T, GHC.Types.Bool) b
+  │    │ │   └─ type: ∀ b c. (b → c) → a b c
+  │    │ │   └─ type: a b c → a (b, d) (c, d); type-args: a, b, c, d; evidence: given Arrow a
+  │    │ │   └─ type: ∀ b c d. a b d → a c d → a (Data.Either.Either b c) d
+  │    │ │   └─ type: a b c → a c d → a b d; type-args: a, b, c, d; evidence: given Arrow a
+  │    │ │   └─ type: ∀ b c d. a b c → a c d → a b d
+  │    │ │   └─ type: a b d → a c d → a (Data.Either.Either b c) d; type-args: a, b, d, c; evidence: given ArrowChoice a
+  │    │ │   └─ type: ∀ b c d. a b c → a (b, d) (c, d)
+  │    │ │   └─ type: b → Data.Either.Either b c; type-args: b, c
+  │    │ │   └─ type: c → Data.Either.Either b c; type-args: b, c
+  │    │ └─ type: a GHC.Types.Bool b
+  │    └─ type: a GHC.Types.Bool b
+  └─ type: ∀ a b. (Control.Arrow.ArrowChoice a, Control.Arrow.Arrow a) ⇒ a GHC.Types.Bool b → a GHC.Types.Bool b → a (T, GHC.Types.Bool) b
+    A x | x -> f -< y
+    ││ └─ type: GHC.Types.Bool
+    └─ type: b
+    └─ type: T
+        | True -> if y then g -< x else f -< x
+                  └─ type: b
+                  └─ type: b
+                  └─ type: b
+    B -> g -< y
+    └─ type: T
+    └─ type: b
+reason: An if command and a case command have the stack and the result of each branch, and the binding gets the ArrowChoice constraint of the choice method
+status: pass
