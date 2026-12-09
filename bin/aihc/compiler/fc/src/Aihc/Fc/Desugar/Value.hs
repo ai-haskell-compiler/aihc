@@ -4606,15 +4606,24 @@ enumerationOf resultType =
     familyInstance info
       | dfiiIsNewtype info || not (enumeration (dfiiConstructors info)) = pure Nothing
       | otherwise = do
-          template <- convertCheckedType (dfiiFamilyType info)
-          parameters <- mapM (convertCheckedType . TcTyVar) (dfiiTyVars info)
-          representation <- convertCheckedType (TcTyCon (dfiiRepresentationTyCon info) (map TcTyVar (dfiiTyVars info)))
-          let names = Set.fromList [parameter | TyVar parameter <- parameters]
+          -- The variables of the instance are not in scope here. Each
+          -- type is converted under a forall of the variables, and the
+          -- binders of the result are the parameters. A kind variable of
+          -- the instance, as @k@ of @P (a :: k) k@, thus has its binder.
+          (binders, template) <- underInstanceForAll (dfiiFamilyType info)
+          (_, representation) <- underInstanceForAll (TcTyCon (dfiiRepresentationTyCon info) (map TcTyVar (dfiiTyVars info)))
+          let names = Set.fromList (map binderName binders)
           pure $ do
             substitution <- matchParameters names template resultType
             let caseType = TypeOf.substTypes substitution representation
                 arguments = typeApplicationArguments caseType
             Just (Enumeration (dfiiConstructors info) arguments caseType (Just (CoSym (CoAxiom (familyAxiomName info) arguments))))
+      where
+        underInstanceForAll ty = peelBinders <$> convertCheckedType (foldr TcForAllTy ty (dfiiTyVars info))
+        peelBinders ty =
+          case ty of
+            TyForAll binder body -> let (binders, inner) = peelBinders body in (binder : binders, inner)
+            _ -> ([], ty)
 
 -- | Match a type with parameters against a type. Each parameter gets one
 -- type.
