@@ -404,7 +404,11 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
   forM executables $ \executable -> do
     let name = executableInfoName executable
         outputRoot = buildRoot </> artifactDirectory </> packageDirectory </> name
-    plans <- mapM lookupPlan (nub (executableInfoDependencies executable <> map mkPackageName ["aihc-base", "aihc-prim"]))
+    let named = executableInfoDependencies executable
+    plans <- mapM lookupPlan (nub (named <> map mkPackageName ["aihc-base", "aihc-prim"]))
+    -- The stanza can name @base@, and its plan is the plan of @aihc-base@.
+    namedPlans <- mapM lookupPlan named
+    let hidden = Set.fromList (map planName plans) `Set.difference` Set.fromList (map planName namedPlans)
     -- The plan finds the package being built by its name, which marks
     -- it local. What the user asked for decides instead: a directory is
     -- local, a Hackage release is not.
@@ -419,6 +423,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
               componentSourceRoot = root,
               componentOutputRoot = outputRoot,
               componentDependencies = rootedPlans,
+              componentHiddenDependencies = hidden,
               componentWarnings = origin == PlanLocal,
               componentItem = item (T.pack name),
               componentRuntimeOptions = map T.pack (executableInfoRuntimeOptions executable),

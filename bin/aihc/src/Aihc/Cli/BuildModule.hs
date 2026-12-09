@@ -12,6 +12,7 @@ where
 
 import Aihc.Cli.Install
   ( ExecutableComponent (..),
+    entryTopHandlerModule,
     InstalledPackage (..),
     planPackagesChecked,
   )
@@ -89,6 +90,8 @@ mainModuleExecutable reporter options sourceRoot outputRoot request = do
         componentSourceRoot = sourceRoot,
         componentOutputRoot = outputRoot,
         componentDependencies = plans,
+        -- A main module has no Cabal stanza. It sees the implicit packages.
+        componentHiddenDependencies = Set.empty,
         -- A main module is a file of the user.
         componentWarnings = True,
         -- The executable is named as its file is, with the extension of
@@ -181,7 +184,7 @@ entryModuleText mainModule =
     [ "{-# LANGUAGE NoImplicitPrelude #-}",
       "module Aihc.Entry where",
       "import qualified " <> mainModule,
-      "import GHC.TopHandler (runMainIO)",
+      "import " <> entryTopHandlerModule <> " (runMainIO)",
       "entry = runMainIO " <> mainModule <> ".main"
     ]
 

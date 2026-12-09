@@ -9,6 +9,7 @@ module Aihc.Cli.Install
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
+    entryTopHandlerModule,
     FcModule (..),
     CompileObservation (..),
     PhaseOutput (..),
@@ -809,6 +810,15 @@ data PhaseOutput = PhaseOutput
     phaseLirSettings :: !Lower.ModuleSettings
   }
 
+-- | The module of @aihc-base@ that the generated entry module imports.
+entryTopHandlerModule :: Text
+entryTopHandlerModule = "GHC.TopHandler"
+
+-- | The modules that the generated entry module imports from a package of
+-- 'componentHiddenDependencies'.
+entryModules :: Set.Set Text
+entryModules = Set.singleton entryTopHandlerModule
+
 -- | An executable that the install graph compiles beside the packages of
 -- the plan. Its modules are a package of their own, and its units start
 -- when the units they import are ready.
@@ -820,6 +830,12 @@ data ExecutableComponent = ExecutableComponent
     -- | Where the artifacts of the modules and the C objects are written.
     componentOutputRoot :: !FilePath,
     componentDependencies :: ![PackagePlan],
+    -- | The packages of 'componentDependencies' that the stanza of the
+    -- component does not name. The driver adds them for the entry
+    -- module. The modules of the component see only the entry modules of
+    -- these packages. Thus a test suite that names @rerebase@ and not
+    -- @base@ sees only the @Prelude@ of @rerebase@, as with Cabal.
+    componentHiddenDependencies :: !(Set.Set PackageName),
     -- | What the progress names the executable.
     componentItem :: !ProgressItem,
     -- | Keep and report the warnings of the modules. This is set for an
@@ -1711,6 +1727,12 @@ prepareExecutable shared graph slot = do
       closure = executableSlotClosure slot
       package = componentPackage component
       outputRoot = componentOutputRoot component
+      hidden = componentHiddenDependencies component
+      hiddenNames = Set.fromList [T.pack (unPackageName name) | name <- Set.toList hidden]
+      hideDependency dependency
+        | packageName (dependencyPackage dependency) `Set.member` hiddenNames =
+            dependency {dependencyExposed = Set.intersection entryModules (dependencyExposed dependency)}
+        | otherwise = dependency
   dependencies <- mapM (fmap preparedPackage . atomically . readTMVar . slotPrepared) closure
   (ownFiles, ownCInfo) <- componentInputs component dependencies
   storeHeaderDirs <- dependencyIncludeDirs dependencies
@@ -1759,7 +1781,7 @@ prepareExecutable shared graph slot = do
         moduleBuildFinishTask = executableSlotFinishTask slot,
         moduleBuildPartitionAfter = map slotPartitionTask closure,
         moduleBuildFinishAfter = map slotFinishTask closure,
-        moduleBuildDependencies = mapM slotDependency (executableSlotDependencies slot),
+        moduleBuildDependencies = mapM (fmap hideDependency . slotDependency) (executableSlotDependencies slot),
         moduleBuildQuoteLibrary = quoteLibraryOf (executableSlotDependencies slot) closure,
         moduleBuildPlanConstraints = planConstraintsOf closure,
         moduleBuildPlanPins = planPinsOf closure,
