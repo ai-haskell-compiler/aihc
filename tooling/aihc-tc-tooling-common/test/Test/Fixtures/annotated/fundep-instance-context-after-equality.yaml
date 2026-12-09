@@ -24,6 +24,6 @@ modules:
   used :: U
   used = len mapper
 status: pass
-reason: The instance context equality gives ys := h ': t. Then Conv U (Head
-  ys) reduces to Conv U h, and the dependency of Conv gives h := B, as in
-  GHC. The generics-sop test suite needs this for AllZip.
+reason: The equality of the instance context binds ys to a cons cell with the head h.
+  Then Conv U (Head ys) reduces to Conv U h, and the dependency of Conv sets
+  h to B, as in GHC. The AllZip class of sop-core needs this.

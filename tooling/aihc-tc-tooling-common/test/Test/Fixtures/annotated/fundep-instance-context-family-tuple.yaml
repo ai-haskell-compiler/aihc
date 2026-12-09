@@ -1,0 +1,28 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, FunctionalDependencies, KindSignatures, PolyKinds, TypeFamilies, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  data U = U
+  data B = B
+  data P (xs :: [Type]) = P
+  class Conv x y | x -> y
+  instance Conv U B
+  type family Pair (x :: Type) (y :: Type) :: Constraint where
+    Pair x y = (Conv x y, ())
+  class C x ys
+  instance (ys ~ '[y], Pair x y) => C x ys
+  class Len (xs :: [Type]) where
+    len :: P xs -> U
+  instance Len '[B] where
+    len _ = U
+  mapper :: C U ys => P ys
+  mapper = P
+  used :: U
+  used = len mapper
+status: pass
+reason: The family Pair reduces to a constraint tuple. Its component Conv U
+  y0 is an irreducible predicate of the tuple instance, and the dependency
+  of Conv must still set y0 to B, as in GHC. The AllZipF family of sop-core
+  reduces to such a tuple.
