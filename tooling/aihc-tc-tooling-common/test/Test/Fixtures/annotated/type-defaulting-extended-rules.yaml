@@ -1,5 +1,38 @@
 annotated:
-- placeholder
+- |-
+  {-# LANGUAGE ExtendedDefaultRules #-}
+  module Main where
+  import GHC.Types (Bool (..))
+  class Show a where
+  └─ class methods: display ∷ ∀ a. (Show a) ⇒ a → Bool
+    display :: a -> Bool
+  class Arbitrary a where
+  └─ class methods: arbitrary ∷ ∀ a. (Arbitrary a) ⇒ a
+    arbitrary :: a
+  data Box a = Box a
+       │       └─ type: ∀ a. a → Box a
+       └─ type: Type → Type
+  instance Show Bool where
+  └─ $fShowBool ∷ () ⇒ Show Bool
+    display _ = True
+    │       └─ type: GHC.Types.Bool
+    └─ display ∷ Bool → Bool
+  instance Show a => Show (Box a) where
+  └─ $fShowBoxa ∷ ∀ a. (Show a) ⇒ Show (Box a)
+    display _ = True
+    │       └─ type: Box a
+    └─ display ∷ Box a → Bool
+  instance Arbitrary Bool where
+  └─ $fArbitraryBool ∷ () ⇒ Arbitrary Bool
+    arbitrary = True
+    └─ arbitrary ∷ Bool
+  default (Bool)
+  result :: Bool
+  result = display (Box arbitrary)
+  │        │        │   └─ type: GHC.Types.Bool; type-args: Bool; evidence: $fArbitraryBool
+  │        │        └─ type: GHC.Types.Bool → Box GHC.Types.Bool; type-args: Bool
+  │        └─ type: Box GHC.Types.Bool → GHC.Types.Bool; type-args: Box Bool; evidence: $fShowBoxa @Bool ($fShowBool)
+  └─ type: GHC.Types.Bool
 extensions:
 - ExtendedDefaultRules
 modules:
