@@ -71,7 +71,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.FilePath (isRelative, joinPath, splitDirectories, takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openTempFile)
 import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
@@ -1812,6 +1812,18 @@ test_testSuites getStore =
       ]
       output
     assertEqual "summary" "1 of 2 test suites passed." (renderTestSummary results)
+    -- A relative path of a program is relative to the working directory of
+    -- the command, and not to the package directory where the test suite
+    -- runs.
+    relativePrograms <- forM (filter ((== "fail") . builtName) programs) $ \program -> do
+      relative <- relativeToCurrentDirectory (builtOutput program)
+      assertBool ("a relative path: " <> relative) (isRelative relative)
+      pure program {builtOutput = relative}
+    (relativePath, relativeHandle) <- openTempFile root "relative.txt"
+    relativeResults <- runTestSuites relativeHandle [] relativePrograms
+    hClose relativeHandle
+    assertEqual "results of a relative path" [TestSuiteResult "fail" (ExitFailure 3)] relativeResults
+    removeFile relativePath
     (quietPath, quietHandle) <- openTempFile root "quiet.txt"
     let quiet = quietProgress quietHandle
     -- A selected test suite builds alone, and so does a project target.
@@ -1842,6 +1854,15 @@ test_testSuites getStore =
       Right outputs -> assertFailure ("build made the test suite " <> show outputs)
     hClose quietHandle
     removeFile quietPath
+
+-- | The path from the working directory to the file, with @..@ for each
+-- directory to go up.
+relativeToCurrentDirectory :: FilePath -> IO FilePath
+relativeToCurrentDirectory path = do
+  from <- splitDirectories <$> (canonicalizePath =<< getCurrentDirectory)
+  to <- splitDirectories <$> canonicalizePath path
+  let common = length (takeWhile id (zipWith (==) from to))
+  pure (joinPath (replicate (length from - common) ".." <> drop common to))
 
 -- | The @test@ command takes its target, its test suites, and the
 -- arguments of each test suite.
