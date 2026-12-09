@@ -4,7 +4,10 @@ version: 1.0.0
 build-type: Simple
 
 library
-  exposed-modules: CustomPrelude
+  exposed-modules:
+    CustomPrelude
+    CustomPrelude.Seven
+
   reexported-modules: CustomPrelude as Prelude
   hs-source-dirs: .
   build-depends: base
