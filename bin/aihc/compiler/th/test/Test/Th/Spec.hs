@@ -31,6 +31,7 @@ tests =
       testCase "converts expressions to the surface syntax" convertTest,
       testCase "gives a package-bound name its term or its type" exactNameTest,
       testCase "converts a type to the surface syntax" typeTest,
+      testCase "gives a built-in constructor from mkName its special syntax" specialNameTest,
       testCase "converts declarations to the surface syntax" declarationsTest,
       testCase "converts an instance declaration to the surface syntax" instanceTest,
       testCase "converts a forall type and leaves out a pragma" forallTest,
@@ -122,6 +123,38 @@ typeTest =
     "a promoted constructor applied to a type-level literal"
     (Right (TApp (TCon "Just" Promoted) (TTypeLit (TypeLitInteger 255 "255"))))
     (typeResultFromTree (TreeNode "AppT" [TreeNode "PromotedT" [name "Just"], TreeNode "LitT" [TreeNode "NumTyLit" [TreeInteger 255]]]))
+
+-- | As in GHC, @mkName "()"@, @mkName "(,)"@, and @mkName "[]"@ are the
+-- built-in constructors. The library haskell-src-meta makes these names.
+-- The declarations are for:
+--
+-- > pair :: (,) Int ()
+-- > pair ((,) x ()) = (,) x []
+specialNameTest :: IO ()
+specialNameTest = do
+  let constructor text = TreeNode "ConT" [name text]
+      apply function argument = TreeNode "AppT" [function, argument]
+      pattern' text fields = TreeNode "ConP" [name text, list [], list fields]
+      tree =
+        list
+          [ TreeNode "SigD" [name "pair", apply (apply (constructor "(,)") (constructor "Int")) (constructor "()")],
+            TreeNode
+              "FunD"
+              [ name "pair",
+                list
+                  [ TreeNode
+                      "Clause"
+                      [ list [pattern' "(,)" [TreeNode "VarP" [name "x"], pattern' "()" []]],
+                        TreeNode "NormalB" [TreeNode "AppE" [TreeNode "AppE" [TreeNode "ConE" [name "(,)"], variable "x"], TreeNode "ConE" [name "[]"]]],
+                        list []
+                      ]
+                  ]
+              ]
+          ]
+  assertEqual
+    "a tuple constructor, the unit, and the empty list"
+    (Right "pair :: (,) Int () pair (x, ()) = (, ) x []")
+    (T.unwords . map render <$> declarationsFromTree tree)
 
 -- | The declarations for:
 --

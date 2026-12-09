@@ -24,6 +24,7 @@
 module Aihc.Fc.Size
   ( programSize,
     exprSize,
+    exprSizeAtMost,
     exprSizeWith,
     inlineSize,
     inlineSizeWith,
@@ -84,6 +85,59 @@ programSize primPackage program =
 -- let is strict.
 exprSize :: TypeEnv -> Expr -> Int
 exprSize env = exprSizeWith env Map.empty
+
+-- | Whether 'exprSize' of an expression is at most the given limit.
+-- The walk stops when the size is more than the limit, so its cost
+-- depends on the limit and not on the size of the expression. The size
+-- of an expression is at least the sum of the sizes of its parts, so a
+-- part that passes the rest of the limit makes the whole pass it too.
+exprSizeAtMost :: TypeEnv -> Int -> Expr -> Bool
+exprSizeAtMost env limit expr = isJust (boundedSize env limit expr)
+
+-- | 'exprSize' of an expression when it is at most the given limit, and
+-- Nothing when it is more. See 'exprSizeAtMost'.
+boundedSize :: TypeEnv -> Int -> Expr -> Maybe Int
+boundedSize env0 limit0 expr0 = go env0 limit0 expr0
+  where
+    go env limit expr
+      | limit < 0 = Nothing
+      | otherwise = node env limit expr >>= \size -> if size <= limit then Just size else Nothing
+    -- The sizes of the parts, each within what the parts before it leave
+    -- of the limit.
+    parts env limit = loop 0
+      where
+        loop !total pending =
+          case pending of
+            [] -> Just total
+            part : rest -> go env (limit - total) part >>= \size -> loop (total + size) rest
+    node env limit expr =
+      case expr of
+        ExVar {} -> Just 1
+        ExLit {} -> Just 1
+        ExCoercion {} -> Just 1
+        ExApp function argument -> (1 +) <$> parts env (limit - 1) [function, argument]
+        ExTyApp function _ -> go env limit function
+        ExLam _ body -> (1 +) <$> go env (limit - 1) body
+        ExTyLam binder body -> go (extendBinder env binder) limit body
+        ExLet bind body
+          | isStrictBinder env (bindBinder bind) -> do
+              rhsSize <- go env (limit - 1) (bindRhs bind)
+              bodySize <- go env (limit - 1 - rhsSize) body
+              Just (1 + rhsSize + saturatingProduct (tailLeaves env (bindRhs bind)) bodySize)
+          | otherwise -> (1 +) <$> parts env (limit - 1) [bindRhs bind, body]
+        ExRec binds body -> (1 +) <$> parts env (limit - 1) (map bindRhs binds <> [body])
+        ExCase scrutinee _ alternatives -> do
+          scrutineeSize <- go env limit scrutinee
+          let alternativeSize rest alternative = (1 +) <$> go (List.foldl' extendBinder env (altTypeBinders alternative)) (rest - 1) (altRhs alternative)
+              alternativesSize !total pending =
+                case pending of
+                  [] -> Just total
+                  alternative : rest -> alternativeSize (limit - scrutineeSize - total) alternative >>= \size -> alternativesSize (total + size) rest
+          continuationSize' <- alternativesSize 0 (NE.toList alternatives)
+          Just (scrutineeSize + saturatingProduct (tailLeaves env scrutinee) continuationSize')
+        ExAbsurd scrutinee _ -> (1 +) <$> go env (limit - 1) scrutinee
+        ExCast body _ -> go env limit body
+        ExForeignCall _ _ arguments -> (1 +) <$> parts env (limit - 1) arguments
 
 -- | The number of nodes of an expression in the lowered code, as the
 -- inliner counts them. The GRIN CPS conversion copies a small

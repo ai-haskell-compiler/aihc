@@ -54,6 +54,7 @@ import GHC.Prim.Read
     (+++),
   )
 import GHC.Real (Fractional (..), Integral (..), Ratio, Rational, (%), (^))
+import GHC.Tuple (Solo (..))
 import GHC.Types (Bool (..), Char, Ordering (..))
 import GHC.Word (Word, Word16, Word32, Word64, Word8)
 
@@ -315,6 +316,13 @@ instance (Read a) => Read (Maybe a) where
       ( choose [("Nothing", return Nothing)]
           +++ prec 10 (do expectP (Ident "Just"); value <- step readPrec; return (Just value))
       )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+-- | 'Solo' reads the form that its 'Show' instance writes, as in @base@.
+instance (Read a) => Read (Solo a) where
+  readPrec =
+    parens (prec 10 (do expectP (Ident "MkSolo"); value <- step readPrec; return (MkSolo value)))
   readListPrec = readListPrecDefault
   readList = readListDefault
 

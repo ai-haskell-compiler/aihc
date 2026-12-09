@@ -74,6 +74,8 @@ extra-source-files:
   test/Test/Fixtures/build/source-directories/SocketChecks.hs
   test/Test/Fixtures/build/source-directories/SumChecks.hs
   test/Test/Fixtures/build/source-directories/SumProducer.hs
+  test/Test/Fixtures/build/stm-deadlock/app/Main.hs
+  test/Test/Fixtures/build/stm-deadlock/stm-deadlock.cabal
   test/Test/Fixtures/build/stm-timer-wake/app/Main.hs
   test/Test/Fixtures/build/stm-timer-wake/stm-timer-wake.cabal
   test/Test/Fixtures/build/test-suites/cabal.project
@@ -85,12 +87,16 @@ extra-source-files:
   test/Test/Fixtures/build/test-suites/checks/test/Skipped.hs
   test/Test/Fixtures/build/test-suites/plain/plain.cabal
   test/Test/Fixtures/build/test-suites/plain/src/Plain.hs
+  test/Test/Fixtures/build/transitive-module-name/app/Main.hs
+  test/Test/Fixtures/build/transitive-module-name/transitive-module-name.cabal
   test/Test/Fixtures/build/workspace/duplicate/System/IO.hs
   test/Test/Fixtures/build/workspace/duplicate/duplicate.cabal
   test/Test/Fixtures/build/workspace/same-a/Shared/Types.hs
   test/Test/Fixtures/build/workspace/same-a/same-a.cabal
   test/Test/Fixtures/build/workspace/same-b/Shared/Types.hs
   test/Test/Fixtures/build/workspace/same-b/same-b.cabal
+  test/Test/Fixtures/build/workspace/same-wrap/Shared/Types.hs
+  test/Test/Fixtures/build/workspace/same-wrap/same-wrap.cabal
   test/Test/Fixtures/install/c-sources/cbits/helper.c
   test/Test/Fixtures/install/c-sources/demo.cabal
   test/Test/Fixtures/install/c-sources/src/Demo.hs

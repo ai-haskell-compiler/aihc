@@ -225,43 +225,54 @@ class (RealFrac a, Floating a) => RealFloat a where
 
 -- | Round a list of digits in the given base to the given number of digits.
 -- The result carries a leading one when the rounding overflows.
+--
+-- An exact half rounds to an even last digit, as in GHC. Thus @3.435@ with
+-- the digits @[3, 4, 3, 5]@ becomes @[3, 4, 4]@, and @0.125@ becomes
+-- @[1, 2]@. With no digit before the half, the half rounds down.
 roundTo :: Int -> Int -> [Int] -> (Int, [Int])
 roundTo base digitCount digits =
-  case roundDigits base digitCount digits of
+  case roundDigits base True digitCount digits of
     (0, rounded) -> (0, rounded)
     (_, rounded) -> (1, 1 : rounded)
 
-roundDigits :: Int -> Int -> [Int] -> (Int, [Int])
-roundDigits base remaining digits =
+-- | The second argument tells whether the digit before the digits is even.
+roundDigits :: Int -> Bool -> Int -> [Int] -> (Int, [Int])
+roundDigits base previousEven remaining digits =
   case remaining == 0 of
-    True -> (roundCarry base digits, [])
+    True -> (roundCarry base previousEven digits, [])
     False ->
       case digits of
         [] -> (0, replicateZero remaining)
         (digit : rest) ->
-          case roundDigits base (remaining - 1) rest of
+          case roundDigits base (even digit) (remaining - 1) rest of
             (carry, roundedRest) ->
               let total = digit + carry
                in case total == base of
                     True -> (1, 0 : roundedRest)
                     False -> (0, total : roundedRest)
 
-roundCarry :: Int -> [Int] -> Int
-roundCarry _ [] = 0
-roundCarry base (digit : rest) =
+roundCarry :: Int -> Bool -> [Int] -> Int
+roundCarry _ _ [] = 0
+roundCarry base previousEven (digit : rest) =
   let half = base `quot` 2
    in case digit > half of
         True -> 1
         False ->
           case digit == half of
-            True -> roundEven rest
+            True -> roundHalf previousEven rest
             False -> 0
 
-roundEven :: [Int] -> Int
-roundEven [] = 0
-roundEven (digit : rest) =
+-- | The carry of a half digit. A nonzero digit after it makes the value
+-- more than a half, so it rounds up. An exact half rounds up only after an
+-- odd digit.
+roundHalf :: Bool -> [Int] -> Int
+roundHalf previousEven [] =
+  case previousEven of
+    True -> 0
+    False -> 1
+roundHalf previousEven (digit : rest) =
   case digit == 0 of
-    True -> roundEven rest
+    True -> roundHalf previousEven rest
     False -> 1
 
 replicateZero :: Int -> [Int]

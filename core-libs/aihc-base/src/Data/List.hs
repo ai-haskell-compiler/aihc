@@ -372,10 +372,12 @@ nub = nubBy (==)
 nubBy :: (a -> a -> Bool) -> [a] -> [a]
 nubBy same = nubByFrom same []
 
+-- | As in GHC base, the predicate gets an earlier element as its first
+-- argument and the new element as its second argument.
 nubByFrom :: (a -> a -> Bool) -> [a] -> [a] -> [a]
 nubByFrom _ _ [] = []
 nubByFrom same seen (value : values) =
-  if any (same value) seen
+  if any (\earlier -> same earlier value) seen
     then nubByFrom same seen values
     else value : nubByFrom same (value : seen) values
 

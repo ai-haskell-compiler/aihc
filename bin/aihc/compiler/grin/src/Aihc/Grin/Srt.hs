@@ -160,7 +160,20 @@ programStaticReferences program =
             | name <- Set.toAscList reaching,
               let objects = MonoidMap.get name directObjects
             ]
+            <> externTables
         )
+    -- A closure or a thunk of an extern function is an object of this unit,
+    -- and its info table names the table of the function. The code of the
+    -- function can reach static objects of its own unit. The public value
+    -- of the function names the table of the function in that unit, so the
+    -- table of an extern function names that value. Without this table,
+    -- the collector does not mark the CAFs that the function can reach
+    -- while only such a closure keeps the function alive.
+    externTables =
+      Map.fromList
+        [ (grinExternName extern, StaticReferenceTable [grinExternGlobal extern] [])
+        | extern <- grinExternFunctions program
+        ]
     localObjects = programStaticObjects program
     tracedNames =
       Set.fromList [staticObjectName object | object <- localObjects, staticObjectTraced object]
