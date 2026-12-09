@@ -1039,9 +1039,9 @@ const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
                              AihcValue *continuation);
 /* Do a wait again that an asynchronous exception cancelled. The scheduler
    calls it for the resumption AIHC_RESUME_WAIT. */
-const AihcResume *aihc_wait_again(AihcCapability *capability,
-                                  AihcValue *object, AihcValue *continuation,
-                                  AihcSlot value, uint64_t wait);
+const AihcResume *aihc_wait_again(AihcCapability *capability, AihcValue *object,
+                                  AihcValue *continuation, AihcSlot value,
+                                  uint64_t wait);
 /* Asynchronous exceptions. See "Asynchronous exceptions" in
    docs/exceptions.md. The mask operations push a restore-mask frame and
    apply the action. These operations do not collect. */

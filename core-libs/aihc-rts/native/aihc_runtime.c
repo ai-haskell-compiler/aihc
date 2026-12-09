@@ -1593,8 +1593,7 @@ void aihc_visit_one_thread_roots(AihcMachine *machine, AihcThread *thread,
   thread->queues = aihc_visit_pointer(thread->queues, visitor, context);
   aihc_visit_value(&thread->resume_function, visitor, context);
   aihc_visit_value(&thread->resume_continuation, visitor, context);
-  if (aihc_resume_value_is_pointer(thread->resume_kind,
-                                   thread->resume_count)) {
+  if (aihc_resume_value_is_pointer(thread->resume_kind, thread->resume_count)) {
     thread->resume_value = visitor(thread->resume_value, context);
   }
   /* A global queue of the thread can name an older young queue of the
@@ -4836,17 +4835,16 @@ static const AihcResume *aihc_wait_io_again(AihcCapability *capability,
   aihc_stack_note_top(continuation);
   aihc_thread_pause(capability, continuation);
   aihc_object_lock(capability->machine);
-  aihc_thread_block(capability, current, AIHC_BLOCKED_IO,
-                    (AihcValue *)request);
+  aihc_thread_block(capability, current, AIHC_BLOCKED_IO, (AihcValue *)request);
   aihc_object_unlock(capability->machine);
   return aihc_schedule(capability);
 }
 
 /* Do a wait again that an asynchronous exception cancelled. See
    AIHC_RESUME_WAIT and aihc_cancel_wait_locked. */
-const AihcResume *aihc_wait_again(AihcCapability *capability,
-                                  AihcValue *object, AihcValue *continuation,
-                                  AihcSlot value, uint64_t wait) {
+const AihcResume *aihc_wait_again(AihcCapability *capability, AihcValue *object,
+                                  AihcValue *continuation, AihcSlot value,
+                                  uint64_t wait) {
   switch (wait) {
   case AIHC_WAIT_MVAR_TAKE:
     return aihc_mvar_take(capability, object, continuation);
@@ -4990,13 +4988,12 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
        variables. It always freezes. When the thread was about to raise a
        synchronous exception, the frozen work raises it again. */
     int claimed = aihc_thunk_claimed_by_current(capability, frozen);
-    if ((resumable && (claimed ||
-                       capability->machine->capability_count == 1 ||
+    if ((resumable && (claimed || capability->machine->capability_count == 1 ||
                        aihc_value_is_young(capability->machine, frozen))) ||
         (claimed && kind == AIHC_RESUME_RAISE)) {
       aihc_gc_refill(capability, aihc_segment_words(segment, frame),
-                     aihc_resume_value_is_pointer(kind, count) ? 2 : 1,
-                     roots, NULL);
+                     aihc_resume_value_is_pointer(kind, count) ? 2 : 1, roots,
+                     NULL);
       AihcValue *ap = aihc_build_ap_stack(capability, segment, frame, kind,
                                           (AihcValue *)(uintptr_t)roots[0],
                                           roots[1], count, mask);
@@ -5135,9 +5132,9 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
   AihcSlot root = (AihcSlot)(uintptr_t)exception;
   aihc_gc_refill(capability, AIHC_AP_STACK_WORDS, 1, &root, NULL);
   exception = (AihcValue *)(uintptr_t)root;
-  AihcValue *ap = aihc_build_ap_stack(
-      capability, frame, frame, AIHC_RESUME_RAISE, exception, 0, 0,
-      capability->current_thread->mask_state);
+  AihcValue *ap = aihc_build_ap_stack(capability, frame, frame,
+                                      AIHC_RESUME_RAISE, exception, 0, 0,
+                                      capability->current_thread->mask_state);
   for (;;) {
     AihcValue *thunk =
         (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
@@ -5147,8 +5144,7 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
       /* An escape promotes the AP_STACK thunk and the exception that it
          names. The raise continues with the promoted exception. */
       if (stored != ap) {
-        exception =
-            (AihcValue *)(uintptr_t)aihc_value_fields_const(stored)[2];
+        exception = (AihcValue *)(uintptr_t)aihc_value_fields_const(stored)[2];
       }
       return exception;
     }
