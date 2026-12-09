@@ -1,6 +1,9 @@
 module Aihc.Cli.Options
   ( Command (..),
     BuildOptions (..),
+    CacheAction (..),
+    CacheCollectOptions (..),
+    CacheOptions (..),
     InstallOptions (..),
     LinkExeOptions (..),
     PlanCommandOptions (..),
@@ -18,6 +21,7 @@ module Aihc.Cli.Options
   )
 where
 
+import Aihc.Cli.BuildCache (parseSize)
 import Aihc.Cli.Warning (WarningOptions (..), parseWarningSetting)
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
@@ -29,6 +33,7 @@ import Options.Applicative qualified as OA
 
 data Command
   = CmdBuild !SpliceOptions !WarningOptions !BuildOptions
+  | CmdCache !CacheOptions
   | CmdInstall !SpliceOptions !WarningOptions !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
@@ -249,6 +254,26 @@ data PlanOptions = PlanOptions
 defaultPlanOptions :: PlanOptions
 defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty CoreLibsFlexible
 
+-- | Show or collect the shared build cache.
+data CacheOptions = CacheOptions
+  { cacheStoreRoot :: !(Maybe FilePath),
+    cacheAction :: !CacheAction
+  }
+  deriving (Eq, Show)
+
+data CacheAction
+  = CacheShowStatistics
+  | CacheCollect !CacheCollectOptions
+  deriving (Eq, Show)
+
+data CacheCollectOptions = CacheCollectOptions
+  { -- | The size limit in bytes, instead of the configured limit.
+    cacheCollectMaxSize :: !(Maybe Integer),
+    cacheCollectKeepCompilers :: !(Maybe Int),
+    cacheCollectDryRun :: !Bool
+  }
+  deriving (Eq, Show)
+
 -- | Link an executable from a bundle that @build --no-link@ wrote.
 data LinkExeOptions = LinkExeOptions
   { linkExeBundle :: !FilePath,
@@ -317,6 +342,12 @@ commandParser =
             (OA.progDesc "Build one Haskell executable from a main module, or every executable of a Cabal package from a local directory or Hackage")
         )
         <> OA.command
+          "cache"
+          ( OA.info
+              (CmdCache <$> cacheOptionsParser OA.<**> OA.helper)
+              (OA.progDesc "Show or collect the shared build cache")
+          )
+        <> OA.command
           "install"
           ( OA.info
               (CmdInstall <$> spliceOptionsParser <*> warningOptionsParser <*> installOptionsParser OA.<**> OA.helper)
@@ -354,6 +385,49 @@ commandParser =
               (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, and run each of them")
           )
     )
+
+cacheOptionsParser :: OA.Parser CacheOptions
+cacheOptionsParser =
+  OA.subparser
+    ( OA.command
+        "stats"
+        ( OA.info
+            (CacheOptions <$> cacheStoreOption <*> pure CacheShowStatistics OA.<**> OA.helper)
+            (OA.progDesc "Show the size, the build roots, and the hits and misses of the cache")
+        )
+        <> OA.command
+          "gc"
+          ( OA.info
+              (CacheOptions <$> cacheStoreOption <*> (CacheCollect <$> cacheCollectOptionsParser) OA.<**> OA.helper)
+              (OA.progDesc "Remove the cache entries that no build root uses, the least recently used first, until the cache is at its size limit")
+          )
+    )
+  where
+    cacheStoreOption = storeRootOption "The store whose cache to use. The cache is the cas directory of the store, unless the configuration names a different directory"
+
+cacheCollectOptionsParser :: OA.Parser CacheCollectOptions
+cacheCollectOptionsParser =
+  CacheCollectOptions
+    <$> OA.optional
+      ( OA.option
+          (OA.eitherReader parseSize)
+          ( OA.long "max-size"
+              <> OA.metavar "SIZE"
+              <> OA.help "Use this size limit, such as 5GiB, instead of the configured limit"
+          )
+      )
+    <*> OA.optional
+      ( OA.option
+          OA.auto
+          ( OA.long "keep-compilers"
+              <> OA.metavar "N"
+              <> OA.help "Also remove the entries of all compilers except the N most recently used"
+          )
+      )
+    <*> OA.switch
+      ( OA.long "dry-run"
+          <> OA.help "Show what the collection removes, and remove nothing"
+      )
 
 replOptionsParser :: OA.Parser ReplOptions
 replOptionsParser =

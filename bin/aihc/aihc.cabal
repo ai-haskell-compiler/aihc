@@ -187,9 +187,11 @@ library
     Aihc.Cli.ArtifactCache
     Aihc.Cli.Backend
     Aihc.Cli.Build
+    Aihc.Cli.BuildCache
     Aihc.Cli.BuildModule
     Aihc.Cli.BuildStamp
     Aihc.Cli.BuildTool
+    Aihc.Cli.Cache
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Hackage
@@ -331,6 +333,7 @@ library
   autogen-modules:
     Paths_aihc
 
+  c-sources: cbits/aihc_clone.c
   hs-source-dirs:
     src
     prim-wiring
@@ -370,6 +373,7 @@ library
     process >=1.6 && <1.8,
     stm >=2.5 && <2.6,
     text >=2.1.4 && <2.2,
+    time >=1.9 && <1.15,
     transformers,
     unix >=2.7 && <2.9,
     vector >=0.13 && <0.14,

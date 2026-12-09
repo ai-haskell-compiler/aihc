@@ -4,6 +4,7 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.BuildCache (CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
@@ -125,6 +126,7 @@ tests =
                        testCase "parses the optimization level" test_buildModuleOptimizationOption,
                        testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
+                       testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
                        testCase "parses the test command" test_testCommandOptions,
                        testCase "parses the run command at level 1" test_runCommandOptions,
@@ -1592,6 +1594,55 @@ test_buildExecutables getStore =
       assertBool (name <> " bundle lists the main object") (any ("Main.o" `isSuffixOf`) (linkBundleArguments manifest))
     bundle <- either assertFailure pure =<< readLinkBundle (linkBundleManifestPath (bundles </> "greet"))
     assertBool "greet links the package library" (any ("libexecutables.a" `isSuffixOf`) (linkBundleArguments bundle))
+
+-- | Two build roots share one store, as two Git worktrees do. The second
+-- build takes each unit from the build cache of the store and has no
+-- misses. Its objects are the objects of the first build. Then the
+-- collector keeps the entries that a build root uses, and it removes the
+-- entries of a build root that is gone.
+test_buildCacheSharesUnits :: IO SeedStore -> Assertion
+test_buildCacheSharesUnits getStore =
+  withBuildPackageSandbox getStore "aihc-build-cache" $ \sandbox firstRoot options -> do
+    storeRoot <- maybe (assertFailure "the sandbox has no store") pure (buildStoreRoot options)
+    let secondRoot = sandboxRoot sandbox </> "second-build"
+        cacheRoot = defaultCacheRoot storeRoot
+        collectNow = collectGarbage cacheRoot CollectOptions {collectMaxSize = 0, collectGracePeriod = 0, collectKeepCompilers = Nothing, collectDryRun = False}
+    _ <- build options
+    first <- cacheStatistics cacheRoot
+    assertBool "the first build puts units in the cache" (statisticsEntries first > 0)
+    _ <- build options {buildBuildRoot = Just secondRoot}
+    second <- cacheStatistics cacheRoot
+    assertEqual "misses of the second build" (statisticsMisses first) (statisticsMisses second)
+    assertBool "the second build has hits" (statisticsHits second > statisticsHits first)
+    firstObjects <- objectFiles firstRoot
+    secondObjects <- objectFiles secondRoot
+    assertBool "the build has object files" (not (null firstObjects))
+    assertEqual "object files" firstObjects secondObjects
+    -- The second build root uses every entry, so a collection with a
+    -- size limit of zero keeps them.
+    removeDirectoryRecursive firstRoot
+    kept <- collectNow
+    assertEqual "removed build roots" 1 (reportRemovedRoots kept)
+    assertEqual "kept entries" (statisticsEntries second) (reportKeptEntries kept)
+    assertEqual "removed entries" 0 (reportRemovedEntries kept)
+    removeDirectoryRecursive secondRoot
+    removed <- collectNow
+    assertEqual "kept entries without build roots" 0 (reportKeptEntries removed)
+    final <- cacheStatistics cacheRoot
+    assertEqual "blobs without build roots" 0 (statisticsBlobs final)
+  where
+    objectFiles root = do
+      paths <- filesUnder root
+      sequence [(,) path <$> BS.readFile (root </> path) | path <- sort paths, takeExtension path == ".o"]
+    filesUnder root = do
+      entries <- listDirectory root
+      concat
+        <$> mapM
+          ( \entry -> do
+              isDirectory <- doesDirectoryExist (root </> entry)
+              if isDirectory then map (entry </>) <$> filesUnder (root </> entry) else pure [entry]
+          )
+          entries
 
 -- | The test suites of a package build as its executables do, and each one
 -- runs in the directory of its package with the given arguments. A test
