@@ -963,8 +963,11 @@ because the thunk is pure. The continuation of the second thread receives
 its own result. Refer to the blackholing section for the thunk states.
 
 A claimed thunk has a thread record or a blackhole queue in field zero. The
-collector copies such a thunk whole, with its free variables, and traces
-field zero as a pointer. Every thread pauses before a collection, and the
+collector copies such a thunk whole, traces field zero as a pointer, and
+sets its free variables to zero. The entry code of the thunk reads the free
+variables only before its first pause, so they are dead after a claim, as
+in GHC. If the collector traced them, a claimed thunk kept alive what its
+evaluation consumes. Every thread pauses before a collection, and the
 pause claims the thunks of its update frames. The rule above does not
 depend on that: an update frame can name a thunk in any state, and the
 collector keeps the object that the frame names in every state. A thunk in
@@ -1294,8 +1297,9 @@ We use option 3. The reasons are:
 - The entry stores nothing. This removes the bit store of the current
   entry, so the entry is cheaper than today.
 - The write barrier work of a claim happens at a pause, not at an entry.
-- An abandoned evaluation puts the thunk back, because the free variables
-  stay intact in the owner word layout.
+- An abandoned evaluation of a thunk that no thread claimed puts the thunk
+  back. A claimed thunk has no free variables after a collection, so an
+  abandoned evaluation freezes it into an `AP_STACK` thunk, as in GHC.
 
 The costs are the owner word and the claim walk at each pause. We lose the
 loop detection at the first re-entry: a self-re-entry is detected at the
@@ -1476,12 +1480,11 @@ The transitions are:
   sender. An owner on another capability forwards the message there. The
   owner cannot move while its capability reads the message, because only
   that capability moves it.
-- **Abandon.** An exception unwinds an update frame. For a thunk that the
-  thread claimed, the thread unlinks its queue. It stores the header with
-  bit zero clear with a release store. Then it wakes the waiters of the
-  queue. A
-  synchronous exception wakes them with `Raise exception continuation`. An
-  asynchronous exception wakes them with `Eval thunk continuation`. For a
+- **Abandon.** An exception unwinds an update frame. A thunk that the
+  thread claimed is updated, as an update frame updates it. A synchronous
+  exception updates it with a frozen raise of the exception. An
+  asynchronous exception updates it with an `AP_STACK` thunk of the frozen
+  frames. The update wakes the waiters with `Eval thunk continuation`. For a
   thunk in the state Thunk, nothing is written. For a thunk that a
   duplicate evaluated, nothing is written either. Field zero keeps a stale
   owner, which no reader loads while bit zero is clear and the next claim
@@ -1510,7 +1513,7 @@ that can be old or static. Each takes the write barriers of
 | Claim | A young thread record into field zero | When the thunk is outside the nursery | None. Field zero held no pointer. |
 | Attach | A young queue into field zero | When the thunk is outside the nursery | The thread record that the queue replaces |
 | Update | The value into field zero | When the thunk is outside the nursery, as today | Every pointer field of the thunk, as today, which includes the owner or the queue |
-| Abandon | Bit zero clear | None | The queue that field zero names, when the thunk is in gen2 and a cycle is active |
+| Abandon | The frozen raise or the `AP_STACK` thunk into field zero | When the thunk is outside the nursery, as an update | Every pointer field of the thunk, as an update |
 
 The claim and the attach happen at a pause, so their barrier cost is not on
 the entry path. The barrier fast path is the local nursery test, and a
@@ -2139,7 +2142,7 @@ capability.
 | Blackhole waiting | A message to the capability of the owner, `BLOCKING_QUEUE` as indirectee, `tso->bq` for recovery. | A message to the capability of the owner, a blackhole queue in field zero, the queue list of the owner for recovery. |
 | Update frame and indirection | `evacuate_BLACKHOLE` keeps the thunk. | The thunk field of an update frame is not shortened. |
 | `noDuplicate#` | Claims each update frame at `threadPaused`. | Claims each update frame at the pause walk. The same guarantee. |
-| Abandoned evaluation | `AP_STACK` object. | The thunk is put back, as today. |
+| Abandoned evaluation | `AP_STACK` object. | `AP_STACK` object for a claimed thunk. A thunk that no thread claimed is put back. |
 | `MVar` | Lock on the info pointer with `WHITEHOLE`. | Lock byte in the record. |
 | `STM` | Optimistic, per-`TVar` locks at commit, watch queues, validation at exceptions and context switches. | Optimistic, one commit lock, watch queues, validation at exceptions and safepoints. |
 | IO manager | Haskell event manager threads, `epoll`, `kqueue`, timer manager. | Poll in each capability, timers in each capability. |

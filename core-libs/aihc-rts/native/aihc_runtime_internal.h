@@ -90,8 +90,10 @@ struct AihcThread {
      thread names no waiter record: a dead thread in gen2 then keeps no
      young waiter and no frame of its wait alive. */
   uint32_t wait_epoch;
-  /* The IO request of an IO wait. The requests of the capability reach it
-     anyway. */
+  /* The object of the wait: the IO request of an IO wait, the MVar of an
+     MVar wait, the thunk of a blackhole wait, or the target of a throwTo.
+     A cancel of the wait reads it, to do the wait again later. See
+     aihc_cancel_wait_locked. */
   AihcValue *blocked_on;
   /* The queued throwTo messages, oldest first. Each is an MVar waiter
      record: the sending thread, its continuation, and the exception. A

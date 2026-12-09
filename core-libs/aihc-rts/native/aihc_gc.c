@@ -2220,6 +2220,28 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
   return aihc_value_info_table(value)->object_kind == AIHC_OBJECT_INDIRECTION;
 }
 
+/* Delete the free variables of a claimed thunk. The entry of the thunk
+   loaded them before any pause could claim it, and the evaluation keeps
+   what it still needs. An exception that interrupts the evaluation does not
+   put the thunk back to its code: see aihc_raise and aihc_raise_async. Thus
+   the free variables are dead, as GHC makes them dead when it blackholes a
+   thunk. If the collector traced them, a thunk under evaluation kept alive
+   all of its input, such as the head of a long lazy list that the
+   evaluation consumes. Field zero is the owner word, which the pointer map
+   of a thunk does not mark. The caller holds the heap with no mutator. */
+static void aihc_drop_free_variables(AihcValue *object) {
+  const AihcInfo *info = aihc_value_info_table(object);
+  const uint8_t *pointers = info->field_is_pointer;
+  if (pointers == NULL) {
+    return;
+  }
+  for (uint64_t index = 0; index < info->field_count; ++index) {
+    if (pointers[index]) {
+      object->fields[index] = 0;
+    }
+  }
+}
+
 /* The words of an object. The kinds that compiled code allocates are read
    from the info table here, and the runtime records go to
    aihc_value_words. The collector asks once for each copy and once for
@@ -2763,11 +2785,11 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (aihc_value_kind(object) == AIHC_OBJECT_BLACKHOLE) {
-      int evaluated = aihc_thunk_is_evaluated(object);
+      /* Field zero is the owner or the value. The free variables of a
+         claimed thunk and of an evaluated thunk are dead. See
+         aihc_drop_free_variables. */
       object->fields[0] = visitor(object->fields[0], context);
-      if (evaluated) {
-        return;
-      }
+      return;
     }
     for (uint64_t index = 0; index < info->field_count; ++index) {
       if (info->field_is_pointer != NULL && info->field_is_pointer[index]) {
@@ -2875,6 +2897,13 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
   }
   if (evaluated) {
     /* Nothing else to scan. */
+  } else if (kind == AIHC_OBJECT_BLACKHOLE) {
+    /* A claimed thunk. Its code runs until the update, which deletes the
+       code, so the static objects of the code stay. */
+    if (context->collected == 2) {
+      aihc_walk_srt(aihc_object_srt(info, object));
+    }
+    aihc_drop_free_variables(object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (context->collected == 2) {
@@ -3926,9 +3955,13 @@ static int aihc_mark_plain_object(AihcCapability *capability,
       /* Field zero is the owner or the value. The code and the free
          variables of an evaluated thunk are dead. */
       aihc_mark_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
-      if (aihc_thunk_is_evaluated(object)) {
-        return 1;
+      if (!aihc_thunk_is_evaluated(object)) {
+        /* A claimed thunk: its free variables are dead. See
+           aihc_drop_free_variables. The marker runs beside the mutator,
+           so it does not delete them. No reader follows them. */
+        aihc_walk_srt(aihc_object_srt(info, object));
       }
+      return 1;
     }
     aihc_walk_srt(aihc_object_srt(info, object));
     const uint8_t *pointers = info->field_is_pointer;
@@ -4230,9 +4263,12 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
     /* The fields that aihc_mark_plain_object marks. */
     if (kind == AIHC_OBJECT_BLACKHOLE) {
       aihc_shade_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
-      if (aihc_thunk_is_evaluated(object)) {
-        return;
+      if (!aihc_thunk_is_evaluated(object)) {
+        /* A claimed thunk: its free variables are dead, as in
+           aihc_mark_plain_object. */
+        aihc_shade_srt(capability, aihc_object_srt(info, object));
       }
+      return;
     }
     /* A thunk update deletes the code of the thunk as well. The code
        reaches static objects through its table, and the objects that the
