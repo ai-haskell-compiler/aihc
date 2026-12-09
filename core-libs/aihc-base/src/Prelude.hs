@@ -1295,8 +1295,9 @@ instance GHC.Base.MonadPlus List
 
 instance GHC.Base.MonadPlus Maybe
 
+-- | Match GHC: 'fail' throws an 'IOError' that 'isUserError' accepts.
 instance MonadFail IO where
-  fail = error
+  fail message = ioError (userError message)
 
 instance MonadFail List where
   fail _ = []
