@@ -635,6 +635,7 @@ firstMetaCoerced body =
                <|> firstJusts (map (firstMetaType . tvKind) (tcCoercedMethodTyVars method))
                <|> firstJusts (map firstMetaPred (tcCoercedMethodPredicates method))
                <|> firstJusts [firstMetaCoercion proof | Just proof <- tcCoercedMethodPredicateCasts method]
+               <|> firstJusts (map firstMetaType (concat (tcCoercedMethodSelectorTypes method)))
            | method <- tcCoercedMethods body
            ]
     )

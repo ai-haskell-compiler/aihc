@@ -124,7 +124,7 @@ import Aihc.Tc.Types
   )
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, mapAndUnzipM, mfilter, unless, when, zipWithM)
+import Control.Monad (filterM, foldM, forM, mapAndUnzipM, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, gets, modify', runStateT)
 import Data.Bifunctor qualified as Bifunctor
@@ -1500,19 +1500,19 @@ desugarInstance annotation instanceDecl = withTypeVariables (tcInstanceTyVars an
             (,[]) <$> withCoercion proof (\converted -> (`ExCast` converted) <$> desugarEvidence evidence)
       derived -> do
         superClasses <- mapM (desugarEvidence . snd) (tcInstanceSuperClasses annotation)
-        methodBodies <- case derived of
-          Nothing ->
-            mapM
-              (\name -> (name,) <$> desugarInstanceMethod annotation (instanceHeadSpan (Syn.instanceDeclHead instanceDecl)) contextDictionaries methods name)
-              (tcInstanceMethodOrder annotation)
-          Just body ->
-            mapM
-              (\method -> (tcCoercedMethodName method,) <$> desugarCoercedMethod annotation body method)
-              (tcCoercedMethods body)
-        (methodFields, workers) <- mapAndUnzipM (uncurry (hoistInstanceMethod annotation contextDictionaries (instanceInlineSpecs (Syn.instanceDeclItems instanceDecl)))) methodBodies
+        let specs = instanceInlineSpecs (Syn.instanceDeclItems instanceDecl)
+        (bindShared, methodFields, workers) <- case derived of
+          Nothing -> do
+            methodBodies <-
+              mapM
+                (\name -> (name,) <$> desugarInstanceMethod annotation (instanceHeadSpan (Syn.instanceDeclHead instanceDecl)) contextDictionaries methods name)
+                (tcInstanceMethodOrder annotation)
+            (fields, workers) <- mapAndUnzipM (uncurry (hoistInstanceMethod annotation contextDictionaries specs)) methodBodies
+            pure (id, fields, workers)
+          Just body -> desugarCoercedFields annotation contextDictionaries specs body
         headTypes <- convertTyConApplicationArguments (tcInstanceClassTyCon annotation) (tcInstanceHeadTypes annotation)
         let constructor = foldl ExTyApp (ExVar (classDictConName (tcInstanceClassTyCon annotation))) headTypes
-        pure (foldl ExApp constructor (superClasses <> methodFields), workers)
+        pure (bindShared (foldl ExApp constructor (superClasses <> methodFields)), workers)
   _ <- freshUnique
   _ <- freshUnique
   typeBinders <- convertTypeBinders (tcInstanceTyVars annotation)
@@ -1613,6 +1613,59 @@ instanceWorkerType dictType fieldType =
     TcForAllTy tyVar body -> TcForAllTy tyVar (instanceWorkerType body fieldType)
     TcQualTy predicates _ -> TcQualTy predicates fieldType
     _ -> fieldType
+
+-- | The method fields of an instance that coerces the methods of another
+-- instance, and the workers that some of them call.
+--
+-- When the class is in this module, a method without a context of its own
+-- needs no worker. Its field is the class method selector, applied to the
+-- reused dictionary. A cast changes it to the method type of the derived
+-- instance. All such fields share one binding of the reused dictionary.
+-- The binding is lazy. Thus the derived dictionary does not evaluate the
+-- reused dictionary before a method does.
+--
+-- Each other method gets a worker. A selector of another module can be
+-- private, because its module does not export the method. A selector
+-- takes the dictionaries of the context of its method after all its type
+-- arguments.
+desugarCoercedFields :: TcInstanceAnnotation -> [Dictionary] -> Map Text InlineSpec -> TcCoercedInstance -> ValueM (Expr -> Expr, [Expr], [Decl])
+desugarCoercedFields annotation contextDictionaries specs derived = do
+  (modulePackage, moduleName') <- gets vsModuleOrigin
+  let localClass = tcInstanceClassOrigin annotation == Just (packageIdText modulePackage, moduleName')
+      selectorOf method
+        | localClass = tcCoercedMethodSelectorTypes method
+        | otherwise = Nothing
+      methods = tcCoercedMethods derived
+  (bindShared, shared) <-
+    if any (isJust . selectorOf) methods
+      then do
+        evidence <- maybe (failValue "newtype method lacks representation evidence") desugarEvidence (tcCoercedEvidence derived)
+        case evidence of
+          ExVar _ -> pure (id, Just evidence)
+          _ -> do
+            binder <- freshEvidenceBinder (TcTyCon (tcInstanceClassTyCon annotation) (tcCoercedHeadTypes derived))
+            pure (ExLet (Bind binder evidence), Just (ExVar (binderName binder)))
+      else pure (id, Nothing)
+  results <-
+    forM methods $ \method ->
+      case (,) <$> selectorOf method <*> shared of
+        Just (selectorTypes, shared') -> do
+          field <- selectorField (topName (modulePackage, moduleName') (tcCoercedMethodName method)) selectorTypes shared' method
+          pure (field, Nothing)
+        Nothing -> do
+          body <- desugarCoercedMethod annotation derived method
+          (call, worker) <- hoistInstanceMethod annotation contextDictionaries specs (tcCoercedMethodName method) body
+          pure (call, Just worker)
+  pure (bindShared, map fst results, mapMaybe snd results)
+  where
+    selectorField selector selectorTypes shared method = withTypeVariables (tcCoercedMethodTyVars method) $ do
+      typeBinders <- convertTypeBinders (tcCoercedMethodTyVars method)
+      types <- mapM convertCheckedType selectorTypes
+      let applied = ExApp (foldl ExTyApp (ExVar selector) types) shared
+      -- The evidence bindings of the coercion can mention the type
+      -- variables of the method. Thus they go inside the type lambdas.
+      cast <- withCoercion (tcCoercedMethodCoercion method) (pure . ExCast applied)
+      pure (foldr ExTyLam cast typeBinders)
 
 -- | Select the field of the reused dictionary without a reference to a
 -- public method, and cast it to the derived instance's method type.

@@ -20,8 +20,8 @@ import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-checkCoercedInstance :: (Text, Text) -> (Text -> [Pred] -> Pred -> TcM EvTerm) -> (ClassInfo -> [TcType] -> Text -> TcM TypeScheme) -> TcDerivingPlan -> ClassInfo -> [Pred] -> TcInstanceAnnotation -> TcM TcInstanceAnnotation
-checkCoercedInstance origin solve methodScheme original info context annotation = do
+checkCoercedInstance :: (Text, Text) -> (Text -> [Pred] -> Pred -> TcM EvTerm) -> (ClassInfo -> [TcType] -> Text -> TcM TypeScheme) -> (ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])) -> TcDerivingPlan -> ClassInfo -> [Pred] -> TcInstanceAnnotation -> TcM TcInstanceAnnotation
+checkCoercedInstance origin solve methodScheme selectorTypes original info context annotation = do
   let substitution = Map.fromList [(tvUnique old, TcTyVar new) | old <- tcDerivingTyVars original, new <- tcInstanceTyVars annotation, tvName old == tvName new]
       plan = original {tcDerivingHeadTypes = tcInstanceHeadTypes annotation}
   case coercedSource plan of
@@ -70,7 +70,11 @@ checkCoercedInstance origin solve methodScheme original info context annotation 
         Just _ -> coercionBetween (tcInstanceAssociatedTypes annotation) source target
         Nothing -> pure Nothing
       case (proof, dictionaryProofs) of
-        (Just coercion, Just dictionaryCasts) -> pure (Just (TcCoercedMethod name index variables targetPredicates dictionaryCasts coercion))
+        (Just coercion, Just dictionaryCasts) -> do
+          -- A method without a context of its own uses the selector of
+          -- the class. Then the method needs no worker.
+          selector <- if null sourcePredicates then selectorTypes info headTypes name else pure Nothing
+          pure (Just (TcCoercedMethod name index variables targetPredicates dictionaryCasts coercion selector))
         _ -> reject (mechanism <> " cannot prove a safe coercion for method " <> T.unpack name) >> pure Nothing
     -- One cast for each predicate, from the target dictionary to the source
     -- dictionary. An equal predicate needs no cast.
