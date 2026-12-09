@@ -1,0 +1,22 @@
+modules:
+  - |
+    module Test where
+
+    import Prelude
+
+    -- A one-character string literal matches as a list of its characters.
+    -- The character of the literal and the character literal of the next
+    -- row are the same value, so the two rows share one alternative.
+    sign :: String -> Int
+    sign "-" = 1
+    sign ('-' : _) = 2
+    sign _ = 3
+
+    result :: [Int]
+    result = map sign ["-1", "-", "x"]
+output: |
+  (: (I# 2) (: (I# 1) (: (I# 3) [])))
+expression: |
+  result
+status: pass
+reason: a one-character string literal row and a character row for the same character share one alternative
