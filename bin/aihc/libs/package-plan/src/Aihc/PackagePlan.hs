@@ -142,7 +142,7 @@ data PackagePlan = PackagePlan
     planDependencyPlans :: ![PackagePlan],
     -- | The executables that the library runs while it builds, from its
     -- @build-tool-depends@. Each has a plan of its own for the build host.
-    planBuildTools :: ![ToolPlan]
+    planBuildTools :: ![ToolPlan],
     -- | The build tools of a root for the executables and the test suites
     -- that the request selects. These are the tools of each selected
     -- component, the library included. A package that is not a root has
