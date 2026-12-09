@@ -71,6 +71,7 @@ extra-source-files:
   test/Test/Fixtures/build/source-directories/Main.hs
   test/Test/Fixtures/build/source-directories/Message.hs
   test/Test/Fixtures/build/source-directories/PrimitiveChecks.hs
+  test/Test/Fixtures/build/source-directories/SocketChecks.hs
   test/Test/Fixtures/build/source-directories/SumChecks.hs
   test/Test/Fixtures/build/source-directories/SumProducer.hs
   test/Test/Fixtures/build/stm-deadlock/app/Main.hs

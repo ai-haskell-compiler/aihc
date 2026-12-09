@@ -12,6 +12,7 @@ import ReadyChecks (readyChecks)
 import RecordUpdateChecks (recordUpdateChecks)
 import ResponseFileChecks (responseFileChecks)
 import STMChecks (stmChecks)
+import SocketChecks (socketChecks)
 import UnpackChecks (unpackChecks)
 import SumChecks (sumChecks)
 import Message
@@ -30,6 +31,8 @@ main = do
   if ready then pure () else error "input ready check failed"
   blocking <- blockingChecks
   if blocking then pure () else error "blocking descriptor check failed"
+  sockets <- socketChecks
+  if sockets then pure () else error "socket handle check failed"
   blackholes <- blackholeChecks
   transactions <- stmChecks
   if blackholes && primitiveChecks && transactions && frozenChecks && familyBindChecks && kindOrderChecks && sumChecks && recordUpdateChecks && unpackChecks then run else error "primitive check failed"
