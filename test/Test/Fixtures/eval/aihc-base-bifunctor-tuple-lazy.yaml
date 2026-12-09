@@ -1,0 +1,18 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Bifunctor (bimap)
+
+    -- The tuple is undefined. The result does not demand it.
+    result :: (Int, Int)
+    result =
+      ( fst (bimap (const 1) id (undefined :: (Int, Int))),
+        case bimap id id (undefined :: (Int, Int, Int)) of
+          (_, _, _) -> 2
+      )
+expression: result
+output: |
+  (1,2)
+status: pass
+reason: The Bifunctor instances of the tuples match the tuple with a lazy pattern, as in base
