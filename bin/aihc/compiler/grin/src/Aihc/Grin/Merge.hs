@@ -106,7 +106,7 @@ mergeRounds keys groups users dirty done
     rename name = Map.findWithDefault name name merged
     done' = Map.union (Map.map rename done) merged
     keysLeft = IntMap.withoutKeys keys removedPositions
-    groups' = foldr (\(kept, _) -> MonoidMap.set (snd (keys IntMap.! kept)) (IntSet.singleton kept)) groups merges
+    groups' = foldr (\(kept, removed) -> MonoidMap.adjust (IntSet.\\ removed) (snd (keys IntMap.! kept))) groups merges
     affected =
       IntMap.restrictKeys
         keysLeft
