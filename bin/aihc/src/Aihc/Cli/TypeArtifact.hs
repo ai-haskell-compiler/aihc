@@ -710,11 +710,11 @@ getTypeSynonymInfo :: PartTable -> Get.Get TypeSynonymInfo
 getTypeSynonymInfo table = expectArray 2 >> (TypeSynonymInfo <$!> getList (getTyVar table) <*!> getMaybe (getType table))
 
 putDataTypeInfo :: PartIndex -> DataTypeInfo -> Builder.Builder
-putDataTypeInfo table info = cborArray 8 <> cborText (dtiName info) <> putTyCon table (dtiTyCon info) <> encodeList (putTyVar table) (dtiTyVars info) <> putType table (dtiResultKind info) <> putTyConFlavor (dtiFlavor info) <> encodeList (putDataConInfo table) (dtiConstructors info) <> encodeList putBool (dtiNominalRoles info) <> putMaybe putCType (dtiCType info)
+putDataTypeInfo table info = cborArray 9 <> cborText (dtiName info) <> putTyCon table (dtiTyCon info) <> encodeList (putTyVar table) (dtiTyVars info) <> putType table (dtiResultKind info) <> putTyConFlavor (dtiFlavor info) <> encodeList (putDataConInfo table) (dtiConstructors info) <> encodeList putBool (dtiNominalRoles info) <> putMaybe putCType (dtiCType info) <> putBool (dtiTypeData info)
 
 getDataTypeInfo :: PartTable -> Get.Get DataTypeInfo
 getDataTypeInfo table = do
-  expectArray 8
+  expectArray 9
   dtiName <- getText
   dtiTyCon <- getTyCon table
   dtiTyVars <- getList (getTyVar table)
@@ -723,7 +723,8 @@ getDataTypeInfo table = do
   dtiConstructors <- getList (getDataConInfo table)
   dtiNominalRoles <- getList getBool
   dtiCType <- getMaybe getCType
-  pure DataTypeInfo {dtiName, dtiTyCon, dtiTyVars, dtiResultKind, dtiFlavor, dtiConstructors, dtiNominalRoles, dtiCType}
+  dtiTypeData <- getBool
+  pure DataTypeInfo {dtiName, dtiTyCon, dtiTyVars, dtiResultKind, dtiFlavor, dtiConstructors, dtiNominalRoles, dtiCType, dtiTypeData}
 
 putDataConInfo :: PartIndex -> DataConInfo -> Builder.Builder
 putDataConInfo table info =

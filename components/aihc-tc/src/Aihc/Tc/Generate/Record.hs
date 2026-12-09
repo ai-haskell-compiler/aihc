@@ -109,7 +109,7 @@ recordUpdateHeads sp scrutineeType fields = do
   familyInstances <- getDataFamilyInstances
   kinds <- getKinds
   let familyTypes =
-        [ DataTypeInfo (dfiiFamilyName info) (dfiiRepresentationTyCon info) (dfiiTyVars info) (typeKind kinds) DataTyCon (dfiiConstructors info) [] Nothing
+        [ DataTypeInfo (dfiiFamilyName info) (dfiiRepresentationTyCon info) (dfiiTyVars info) (typeKind kinds) DataTyCon (dfiiConstructors info) [] Nothing False
         | info <- familyInstances
         ]
       dataTypes = ordinaryTypes <> familyTypes

@@ -52,6 +52,7 @@ declBindings wiring kinds origin decl =
       [ TcBindingResult (originTermKey origin (tcInstanceDictName instAnn)) (tcInstanceDictName instAnn) (tcInstanceDictType instAnn)
       | Just instAnn <- [instanceDeclTc instanceDecl]
       ]
+    DeclTypeData dataDecl -> declBindings wiring kinds origin (DeclData dataDecl)
     DeclData dataDecl ->
       concatMap (dataConBindings wiring origin) (dataDeclConstructors dataDecl)
         <> concatMap (recordSelectorBindings origin) (dataDeclConstructors dataDecl)
@@ -76,6 +77,7 @@ typeBindings origin declType decl =
       | binder <- patternBinderNames pat,
         let (name, displayName) = binderBindingName binder
       ]
+    DeclTypeData dataDecl -> typeBindings origin declType (DeclData dataDecl)
     DeclData dataDecl ->
       let name = unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))
        in [TcBindingResult (originTermKey origin name) name declType]
