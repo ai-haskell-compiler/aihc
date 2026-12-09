@@ -9,6 +9,7 @@
 module Aihc.Http
   ( httpGet,
     httpGetToFile,
+    httpRequest,
     retryCount,
     retryDelays,
   )
@@ -20,9 +21,11 @@ import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Maybe (fromMaybe)
+import Data.String (fromString)
 import Network.HTTP.Client
   ( HttpException (InvalidUrlException),
-    Request (responseTimeout),
+    Request (method, requestBody, requestHeaders, responseTimeout),
+    RequestBody (RequestBodyBS),
     brRead,
     httpLbs,
     parseRequest,
@@ -58,6 +61,28 @@ httpGet url = do
   pure $ case result of
     Left (err :: SomeException) -> Left (displayException err)
     Right answer -> answer
+
+-- | Make one request with a method, headers, and a body. The result is the
+-- status and the body of the answer. Any status is a result, not an error.
+-- A failure of the connection is an error, and the request is not made
+-- again. The build cache uses this call for its HTTP and S3 servers.
+httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
+httpRequest requestMethod url headers body = do
+  result <- try $ do
+    manager <- getGlobalManager
+    request <- parseRequest url
+    let full =
+          request
+            { method = requestMethod,
+              requestHeaders = [(fromString name, value) | (name, value) <- headers],
+              requestBody = RequestBodyBS body,
+              responseTimeout = responseTimeoutMicro (300 * 1000 * 1000)
+            }
+    response <- httpLbs full manager
+    pure (statusCode (responseStatus response), responseBody response)
+  pure $ case result of
+    Left (err :: SomeException) -> Left (displayException err)
+    Right answer -> Right answer
 
 -- | Get a URL and stream the body to a file, replacing the file. The body
 -- is never held in memory, so this is the call for a large download. The

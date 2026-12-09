@@ -22,7 +22,9 @@ import GHC.Prim (Addr#, MutableByteArray#, RealWorld, keepAlive#, mutableByteArr
 import GHC.Real (fromIntegral)
 
 -- | Marshal a 'String' to stable UTF-8 bytes. Embedded NUL and surrogate
--- code points are rejected before the action runs.
+-- code points are rejected before the action runs. The exception is a
+-- surrogate from U+DC80 to U+DCFF: it is the escape of one byte in the
+-- roundtrip file system encoding, and it encodes to that byte.
 openUtf8FilePath :: String -> Int -> IO (Either Int IOHandle)
 openUtf8FilePath path mode =
   case utf8Length path of
@@ -71,12 +73,18 @@ utf8Width codePoint =
           case codePoint <= 2047 of
             True -> Right 2
             False ->
-              case codePoint >= 55296 && codePoint <= 57343 of
-                True -> Left (fromIntegral cErrnoILSEQ)
-                False ->
-                  case codePoint <= 65535 of
-                    True -> Right 3
-                    False -> Right 4
+              case isEscapedByte codePoint of
+                True -> Right 1
+                False -> utf8WidthAbove2047 codePoint
+
+utf8WidthAbove2047 :: Int -> Either Int Int
+utf8WidthAbove2047 codePoint =
+  case codePoint >= 55296 && codePoint <= 57343 of
+    True -> Left (fromIntegral cErrnoILSEQ)
+    False ->
+      case codePoint <= 65535 of
+        True -> Right 3
+        False -> Right 4
 
 writeUtf8 :: Addr# -> Int -> String -> IO ()
 writeUtf8 _ _ [] = return ()
@@ -84,8 +92,21 @@ writeUtf8 address offset (character : rest) = do
   nextOffset <- writeCodePoint address offset (ord character)
   writeUtf8 address nextOffset rest
 
+-- | A surrogate from U+DC80 to U+DCFF, the escape of one byte that is not
+-- valid UTF-8.
+isEscapedByte :: Int -> Bool
+isEscapedByte codePoint = codePoint >= 56448 && codePoint <= 56575
+
 writeCodePoint :: Addr# -> Int -> Int -> IO Int
 writeCodePoint address offset codePoint =
+  case isEscapedByte codePoint of
+    True -> do
+      writeByte address offset (codePoint - 56320)
+      return (offset + 1)
+    False -> writeUnescaped address offset codePoint
+
+writeUnescaped :: Addr# -> Int -> Int -> IO Int
+writeUnescaped address offset codePoint =
   case codePoint <= 127 of
     True -> do
       writeByte address offset codePoint

@@ -78,6 +78,19 @@ int aihc_host_handover_worker_start(AihcCapability *capability) {
   return 0;
 }
 
+/* Without threads, no thread is bound to an OS thread. */
+int aihc_host_bound_worker_start(AihcBoundTask *task) {
+  (void)task;
+  return 0;
+}
+
+/* rtsSupportsBoundThreads of base. */
+int64_t aihc_rts_supports_bound_threads(void) { return 0; }
+
+_Noreturn void aihc_host_thread_exit(void) {
+  aihc_fail("this host has one capability");
+}
+
 /* WASI P3 has no threads, so no ticker interrupts a long computation. */
 void aihc_host_ticker_start(AihcMachine *machine) { (void)machine; }
 

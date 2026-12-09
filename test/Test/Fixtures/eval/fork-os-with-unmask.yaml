@@ -3,16 +3,16 @@ modules:
     module Test where
 
     import Control.Concurrent (forkOSWithUnmask)
-    import Control.Exception (ErrorCall, try)
+    import Control.Exception (IOException, try)
 
     main :: IO ()
     main = do
       result <- try (forkOSWithUnmask (\unmask -> unmask (putStrLn "child")))
-      putStrLn (either (\e -> "no bound threads: " ++ show (e :: ErrorCall)) (const "forked") result)
+      putStrLn (either (\e -> "no bound threads: " ++ show (e :: IOException)) (const "forked") result)
 expression: main
 stdout: |
-  no bound threads: forkOS: bound threads are not supported
+  no bound threads: user error (RTS doesn't support multiple OS threads (use ghc -threaded when linking))
 output: |
   ()
 status: pass
-reason: Control.Concurrent exports forkOSWithUnmask of base, and it fails as forkOS does because the runtime has no bound threads
+reason: Control.Concurrent exports forkOSWithUnmask of base, and it fails as forkOS does because the interpreter has no OS threads and thus no bound threads

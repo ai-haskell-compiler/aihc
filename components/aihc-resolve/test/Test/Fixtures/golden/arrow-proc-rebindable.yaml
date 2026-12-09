@@ -1,0 +1,46 @@
+extensions:
+- Arrows
+- RebindableSyntax
+modules:
+- |
+  {-# LANGUAGE Arrows, RebindableSyntax #-}
+  module Main where
+  arr f = f
+  f >>> g = g
+  first f = f
+  g = proc x -> arr -< x
+  h = proc x -> if x then arr -< x else arr -< x
+annotated:
+- |-
+  {-# LANGUAGE Arrows, RebindableSyntax #-}
+  module Main where
+  arr f = f
+  │   │   └─ v 0
+  │   └─ v 0
+  └─ v Main
+  f >>> g = g
+  │ │   │   └─ v 2
+  │ │   └─ v 2
+  │ └─ v Main
+  └─ v 1
+  first f = f
+  │     │   └─ v 3
+  │     └─ v 3
+  └─ v Main
+  g = proc x -> arr -< x
+  │   │││    │    │      └─ v 4
+  │   │││    │    └─ v Main
+  │   │││    └─ v 4
+  │   └─ v Main
+  │   └─ v Main
+  │   └─ v Main
+  └─ v Main
+  h = proc x -> if x then arr -< x else arr -< x
+  │   ││││    └─ v 5  └─ v 5 │      └─ v 5 │      └─ v 5
+  │   └─ v Main           └─ v Main     └─ v Main
+  │   └─ v Error unbound
+  │   └─ v Main
+  │   └─ v Main
+  └─ v Main
+status: pass
+reason: RebindableSyntax takes the methods of a proc expression from the lexical scope. A command without a choice needs no choice method, and an if command reports the unbound choice method

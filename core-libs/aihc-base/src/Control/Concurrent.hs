@@ -1,3 +1,4 @@
+{-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE UnboxedTuples #-}
@@ -40,13 +41,15 @@ import Control.Concurrent.MVar
 import Control.Concurrent.QSem
 import Control.Concurrent.QSemN
 import Control.Exception.Base (SomeException, mask, try)
+import Data.Int (Int64)
 import GHC.Conc.IO (threadDelay, threadWaitRead, threadWaitReadSTM, threadWaitWrite, threadWaitWriteSTM)
 import GHC.Conc.Sync (ThreadId (..), forkIO, getNumCapabilities, killThread, myThreadId, setNumCapabilities, threadCapability, throwTo, yield)
-import GHC.Exception (ErrorCall (..))
 import GHC.IO (IO (..), throwIO, unsafeUnmask)
-import GHC.Prim (mkWeakNoFinalizer#)
+import GHC.IO.Unsafe (unsafePerformIO)
+import GHC.Prim (Int#, RealWorld, State#, ThreadId#, mkWeakNoFinalizer#)
+import GHC.Types (Int (I#))
 import GHC.Weak (Weak (..))
-import Prelude (Bool (..), Either, Int, fail, return, ($), (>>=))
+import Prelude (Bool (..), Either, Eq (..), Int, either, ioError, otherwise, return, userError, ($), (>>), (>>=))
 
 -- | Run the action in a child thread. Give its result to the callback.
 forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId
@@ -68,32 +71,100 @@ forkOn _ = forkIO
 forkOnWithUnmask :: Int -> ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId
 forkOnWithUnmask _ = forkIOWithUnmask
 
--- | Bound threads are not supported. The stub does not run the action.
+-- | Run the action in a new bound thread. The thread runs only on its own
+-- OS thread. Thus each foreign call of the thread runs on that OS thread.
+-- The new thread starts with the masking state of its parent, as with
+-- 'forkIO'.
 forkOS :: IO () -> IO ThreadId
-forkOS _ = throwIO (ErrorCallWithLocation "forkOS: bound threads are not supported" "")
+forkOS action
+  | rtsSupportsBoundThreads = do
+      ready <- newEmptyMVar
+      -- The new thread waits until the runtime binds it. The yield then
+      -- gives it to the scheduler, which runs it on its own OS thread.
+      thread@(ThreadId threadId) <- forkIO (takeMVar ready >> yield >> action)
+      bound <- bindThread threadId
+      if bound
+        then do
+          putMVar ready ()
+          return thread
+        else do
+          killThread thread
+          failNonThreaded
+  | otherwise = failNonThreaded
 
--- | Bound threads are not supported. See 'forkOS' and 'forkIOWithUnmask'.
+-- | Run the action in a new bound thread. See 'forkOS' and
+-- 'forkIOWithUnmask'.
 forkOSWithUnmask :: ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId
 forkOSWithUnmask action = forkOS (action unsafeUnmask)
 
--- | The runtime does not support bound threads.
+-- | Whether the runtime supports bound threads. A host without threads,
+-- such as WebAssembly, does not.
 rtsSupportsBoundThreads :: Bool
-rtsSupportsBoundThreads = False
+rtsSupportsBoundThreads = unsafePerformIO supportsBoundThreads /= 0
+{-# NOINLINE rtsSupportsBoundThreads #-}
 
--- | No thread is bound, because the runtime does not support bound threads.
+foreign import ccall unsafe "aihc_rts_supports_bound_threads"
+  supportsBoundThreads :: IO Int64
+
+-- | Whether the current thread is bound. Only a thread of 'forkOS' is
+-- bound. GHC binds the main thread too, but the aihc runtime does not.
 isCurrentThreadBound :: IO Bool
-isCurrentThreadBound = return False
+isCurrentThreadBound = do
+  ThreadId threadId <- myThreadId
+  threadBound threadId
 
--- | Run the action in a bound thread. The runtime does not support bound
--- threads, so this function fails as in the non-threaded GHC runtime.
+-- | Run the action in a bound thread. A bound thread runs the action
+-- itself. Another thread runs the action in a new bound thread and waits
+-- for its result. An exception of the action goes to the caller.
 runInBoundThread :: IO a -> IO a
-runInBoundThread _ =
-  fail "RTS doesn't support multiple OS threads (use ghc -threaded when linking)"
+runInBoundThread action
+  | rtsSupportsBoundThreads = do
+      bound <- isCurrentThreadBound
+      if bound then action else runInNewThread forkOS action
+  | otherwise = failNonThreaded
 
--- | Run the action in an unbound thread. No thread is bound, so this
--- function runs the action in the current thread.
+-- | Run the action in an unbound thread. A thread that is not bound runs
+-- the action itself. A bound thread runs the action in a new thread and
+-- waits for its result. An exception of the action goes to the caller.
 runInUnboundThread :: IO a -> IO a
-runInUnboundThread action = action
+runInUnboundThread action = do
+  bound <- isCurrentThreadBound
+  if bound then runInNewThread forkIO action else action
+
+-- | Run the action in a thread of the fork function, and give its result.
+runInNewThread :: (IO () -> IO ThreadId) -> IO a -> IO a
+runInNewThread fork action = do
+  result <- newEmptyMVar
+  outcome <- mask $ \restore -> do
+    _ <- fork (try (restore action) >>= putMVar result)
+    takeMVar result
+  either (\exception -> throwIO (exception :: SomeException)) return outcome
+
+-- | As in GHC, the error is an 'IOError'.
+failNonThreaded :: IO a
+failNonThreaded =
+  ioError (userError "RTS doesn't support multiple OS threads (use ghc -threaded when linking)")
+
+bindThread :: ThreadId# -> IO Bool
+bindThread threadId =
+  IO
+    ( \state -> case aihcBindThread# threadId state of
+        (# nextState, result #) -> (# nextState, I# result /= 0 #)
+    )
+
+threadBound :: ThreadId# -> IO Bool
+threadBound threadId =
+  IO
+    ( \state -> case aihcThreadBound# threadId state of
+        (# nextState, result #) -> (# nextState, I# result /= 0 #)
+    )
+
+-- | Bind a thread to a new OS thread. The result is zero when the host has
+-- no threads.
+foreign import prim aihcBindThread# :: ThreadId# -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | One when a thread is bound, and zero otherwise.
+foreign import prim aihcThreadBound# :: ThreadId# -> State# RealWorld -> (# State# RealWorld, Int# #)
 
 -- | Make a weak pointer to a thread.
 mkWeakThreadId :: ThreadId -> IO (Weak ThreadId)

@@ -699,7 +699,7 @@ convertExpr hooks expr =
     P.ETHTypeNameQuote ty -> ETHTypeNameQuote <$> convertType hooks ty
     P.ETHSplice inner -> ETHSplice <$> hookExprSplice hooks inner
     P.ETHTypedSplice inner -> ETHTypedSplice <$> go inner
-    P.EProc pat cmd -> EProc <$> convertPattern hooks pat <*> convertCmd hooks cmd
+    P.EProc pat cmd -> EProc Nothing <$> convertPattern hooks pat <*> convertCmd hooks cmd
     P.EStatic inner -> EStatic (copiedName NameVarId "staticForm") <$> go inner
     P.EPragma pragma inner -> EPragma pragma <$> go inner
   where

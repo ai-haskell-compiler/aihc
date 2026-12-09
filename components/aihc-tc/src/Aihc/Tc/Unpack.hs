@@ -136,12 +136,13 @@ decideCon known info = do
 storedField :: DataConFieldInfo -> FieldRep
 storedField field = RepStored (dcfiType field) (dcfiStrict field)
 
--- | Whether the field has an UNPACK pragma and a bang. GHC ignores an
--- UNPACK pragma on a field without a bang.
+-- | Whether the field has an UNPACK pragma and is strict. GHC ignores an
+-- UNPACK pragma on a lazy field. With StrictData, a field without a tilde
+-- is strict.
 unpackRequested :: DataConFieldInfo -> Bool
 unpackRequested field = dcfiUnpack field == UnpackField && dcfiStrict field
 
--- | Whether the field can be unpacked: it has a bang and no NOUNPACK
+-- | Whether the field can be unpacked: it is strict and has no NOUNPACK
 -- pragma.
 unpackCandidate :: DataConFieldInfo -> Bool
 unpackCandidate field = dcfiStrict field && dcfiUnpack field /= NoUnpackField

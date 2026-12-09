@@ -1,0 +1,9 @@
+status: pass
+reason: |
+  c2hs parses the glibc headers that the C preprocessor of aihc gives it.
+  Clang tells glibc that it is Clang and GCC 4.2. Thus glibc declares
+  typedef __float128 _Float128, but c2hs parses _Float128 as a keyword.
+  Without the GNU C arguments for c2hs, each package with a .chs source that
+  includes stdlib.h fails on Linux. An example is bz2.
+expect-type-constructors:
+  - [Demo, [Answer]]

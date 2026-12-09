@@ -58,9 +58,13 @@ import Data.Bool (Bool (..))
 import Data.Foldable (elem)
 import Data.Maybe (Maybe (..))
 import Foreign.C.Error (Errno (..), eINVAL, errnoToIOError, throwErrnoIfMinus1Retry, throwErrnoIfMinus1Retry_, throwErrnoIfMinus1_)
-import Foreign.C.String (CString, CStringLen, newCString, peekCString, peekCStringLen, withCString)
+import Foreign.C.String (CString, CStringLen)
 import Foreign.C.Types (CInt (..), CTime (..))
 import Foreign.Ptr (Ptr)
+import GHC.Foreign qualified as Foreign
+import GHC.IO.Encoding.Failure (CodingFailureMode (..))
+import GHC.IO.Encoding.Types (TextEncoding)
+import GHC.IO.Encoding.UTF8 (mkUTF8)
 import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.Runtime (decodeError, descriptorMode)
 import GHC.Int (Int64 (..))
@@ -78,25 +82,29 @@ o_BINARY = 0
 
 -- | Run an action on the encoded form of a file path.
 --
--- The encoding is the file system encoding, which this library fixes as
--- UTF-8 ('GHC.IO.Encoding.getFileSystemEncoding' returns @utf8@ and nothing
--- can change it), so the path is encoded with the UTF-8 marshalling of
--- "Foreign.C.String" rather than by looking the encoding up first.
+-- The encoding is the file system encoding: UTF-8 with roundtrip escapes,
+-- as 'GHC.IO.Encoding.getFileSystemEncoding' gives. Thus a path that
+-- 'peekFilePath' decodes encodes back to the same bytes.
 withFilePath :: FilePath -> (CString -> IO a) -> IO a
-withFilePath path action = checkForInteriorNuls path >> withCString path action
+withFilePath path action = checkForInteriorNuls path >> Foreign.withCString fileSystemEncoding path action
 
 -- | Copy the encoded form of a file path into fresh storage, which the
 -- caller frees.
 newFilePath :: FilePath -> IO CString
-newFilePath path = checkForInteriorNuls path >> newCString path
+newFilePath path = checkForInteriorNuls path >> Foreign.newCString fileSystemEncoding path
 
 -- | Decode the NUL-terminated file path a POSIX call wrote.
 peekFilePath :: CString -> IO FilePath
-peekFilePath = peekCString
+peekFilePath pointer = Foreign.peekCString fileSystemEncoding pointer
 
 -- | Decode the file path of the given byte length.
 peekFilePathLen :: CStringLen -> IO FilePath
-peekFilePathLen = peekCStringLen
+peekFilePathLen pathAndLength = Foreign.peekCStringLen fileSystemEncoding pathAndLength
+
+-- | The encoding that 'GHC.IO.Encoding.getFileSystemEncoding' gives. Nothing
+-- can change it.
+fileSystemEncoding :: TextEncoding
+fileSystemEncoding = mkUTF8 RoundtripFailure
 
 -- | Reject a file path holding a NUL.
 --

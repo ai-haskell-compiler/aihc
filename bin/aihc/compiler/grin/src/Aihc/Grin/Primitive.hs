@@ -194,6 +194,10 @@ concurrencyPrimitives =
     -- aihcThreadStatus# only reads the wait fields of a thread record. It
     -- takes the machine for the object lock.
     "aihcThreadStatus#",
+    -- aihcBindThread# and aihcThreadBound# use the table of bound threads,
+    -- which is a field of the machine.
+    "aihcBindThread#",
+    "aihcThreadBound#",
     -- aihcSetSignalDispatch# keeps its argument as a root of the
     -- capability, which is a field of the machine.
     "aihcSetSignalDispatch#",

@@ -114,7 +114,11 @@ expandUserSplices session host package modu extensions
                 spliceEnvironmentPrimPackage = Just (sessionPrim session),
                 spliceEnvironmentFacts = \answer global -> pure (answer (sessionInterface session) global),
                 spliceEnvironmentFixity = pure . Right . importedFixity,
-                spliceEnvironmentWarn = \message -> hPutStrLn stderr ("warning: Template Haskell: " <> T.unpack message)
+                spliceEnvironmentWarn = \message -> hPutStrLn stderr ("warning: Template Haskell: " <> T.unpack message),
+                -- The playground has one module. The guest keeps the
+                -- documentation of that module.
+                spliceEnvironmentPutDoc = \_ _ -> pure (),
+                spliceEnvironmentGetDoc = \_ -> pure Nothing
               }
           -- The facts of a name of this module come from the declarations
           -- above the splice. The helper checks them one time for each

@@ -642,6 +642,15 @@ struct AihcMachine {
      cycle and the gen2 lock guard them. */
   uint64_t gc_marked_bytes;
   uint64_t gc_swept_free_bytes;
+  /* The bound threads. See "Bound threads" in
+     docs/multi-threaded-rts-design.md. The first forkOS makes the lock and
+     the condition. The lock guards the list and the fields of its records.
+     bound_count is the length of the list, which the schedule reads without
+     the lock. */
+  void *bound_lock;
+  void *bound_condition;
+  struct AihcBoundTask *bound_tasks;
+  uint64_t bound_count;
 };
 
 /* Compiled code calls the write barrier before a pointer store outside the
@@ -1054,6 +1063,12 @@ uint64_t rts_getThreadId(void *thread);
 /* The state of a thread, with the AIHC_BLOCKED_ values: zero for a thread
    that runs or can run. GHC.Conc.Sync.threadStatus decodes the value. */
 int64_t aihc_thread_status(AihcCapability *capability, AihcThread *thread);
+/* Bind a thread to a new OS thread, as forkOS does. The thread then runs
+   only on that OS thread. The result is zero when the host has no
+   threads. This operation allocates no heap object. */
+int64_t aihc_bind_thread(AihcCapability *capability, AihcThread *thread);
+/* One when a thread is bound to an OS thread, and zero otherwise. */
+int64_t aihc_thread_bound(AihcCapability *capability, AihcThread *thread);
 /* Keep the BlockedIndefinitelyOnMVar exception of base. When no thread can
    run, no IO request is open, and threads wait for MVars, the runtime
    raises this exception in each of these threads, as GHC does. The

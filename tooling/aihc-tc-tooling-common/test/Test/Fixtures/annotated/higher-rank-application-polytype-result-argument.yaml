@@ -1,0 +1,20 @@
+extensions: [RankNTypes]
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Test where
+  data Opt a = None | Some a
+  class C a where
+    cdef :: a
+  useB :: C a => (forall d. C d => d) -> a
+  useB x = x
+  mk :: (forall a. C a => Opt a) -> (forall b. C b => b)
+  mk _ = cdef
+  other :: C r => (forall a. C a => Opt a) -> r
+  other cust = useB (mk cust)
+typechecks: [true]
+status: pass
+reason: The argument mk cust has a polytype result and a qualified parameter.
+  The parameter of useB is a polytype. The quick look must not bind the
+  result variable of mk to that polytype. The check skolemizes the polytype
+  and then relates the result to its body.

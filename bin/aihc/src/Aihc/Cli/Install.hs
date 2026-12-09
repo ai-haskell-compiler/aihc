@@ -90,6 +90,7 @@ import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, executableIdentity, fileDigest, hashChunks, sourceFilesHash)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
+import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, restoreEntry)
 import Aihc.Cli.BuildStamp
   ( BackendStamp (..),
     FileStamp (..),
@@ -97,6 +98,7 @@ import Aihc.Cli.BuildStamp
     ModuleDigests (..),
     PackageDigests (..),
     ResolveStamp (..),
+    StampBase (..),
     StampRoots,
     UnitStamp (..),
     filesMatchStamps,
@@ -707,6 +709,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Write the stage report of the graph to this file when the graph
     -- ends. See "Aihc.Cli.StageReport".
     compileTimingReport :: !(Maybe FilePath),
+    -- | The settings of the shared build cache. Nothing reads them from the
+    -- configuration file and the environment.
+    compileCacheSettings :: !(Maybe CacheSettings),
     compileUseColor :: !Bool,
     -- | The warning flags of the command line. The report of a package
     -- applies them to the stored warnings. They are not a part of a key
@@ -891,6 +896,9 @@ data PackageTaskContext = PackageTaskContext
     taskCapiStubOptions :: !CapiStubOptions,
     -- | The roots of the paths in the stamps of the package.
     taskStampRoots :: !StampRoots,
+    -- | The shared build cache of a local package. A store package has
+    -- none: the store already shares it.
+    taskBuildCache :: !(Maybe BuildCache),
     taskBackendPhaseTimings :: !(IORef BackendPhaseTimings),
     -- | The splices of one module of the graph run while the task holds
     -- this lock. See 'sharedSpliceLock'.
@@ -985,6 +993,7 @@ installPlanned reporter options adjust plan = do
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
               compileTimingReport = installTimingReport options,
+              compileCacheSettings = Nothing,
               compileUseColor = useColor,
               compileProgress = reporter
             }
@@ -1032,6 +1041,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileVerbose = const (pure ()),
         compilePrintTimings = const (pure ()),
         compileTimingReport = Nothing,
+        compileCacheSettings = Nothing,
         compileUseColor = False,
         compileWarningOptions = defaultWarningOptions,
         compileProgress = quietProgress stdout,
@@ -1316,6 +1326,8 @@ data InstallShared = InstallShared
     -- | The digest of each file that a stamp of this install recorded, by
     -- path, size, and modification time. See 'StampRoots'.
     sharedFileDigests :: !(IORef (Map.Map FilePath FileTime)),
+    -- | The shared build cache, if it is on. See "Aihc.Cli.BuildCache".
+    sharedBuildCache :: !(Maybe BuildCache),
     -- | Held while the splices of one module run. Each run builds packages
     -- and starts an engine, so the modules take turns. The first run builds
     -- the packages of the engine image for @wasm32-wasip3@ and the next
@@ -1478,6 +1490,7 @@ installGraph config locations plans components = do
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
+  buildCache <- openBuildCache (compileCacheSettings config) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
           { sharedConfig = config,
@@ -1488,6 +1501,7 @@ installGraph config locations plans components = do
             sharedUnitTimes = unitTimesRef,
             sharedProviderCache = providerCache,
             sharedFileDigests = fileDigests,
+            sharedBuildCache = buildCache,
             sharedSpliceLock = spliceLock,
             sharedFinishedStaged = finishedStaged,
             sharedBuildTools = buildTools
@@ -1509,7 +1523,12 @@ installGraph config locations plans components = do
         forM_ (compileTimingReport config) $ \path -> do
           units <- sequence . reverse =<< readIORef unitTimesRef
           writeFile path (renderStageReport capabilities units)
-  outcome <- try (runTaskGraphWith (progressTaskObserver (compileProgress config)) (max 1 capabilities) seed `finally` writeTimingReport)
+  let finishCache =
+        forM_ buildCache $ \cache -> do
+          (hits, misses) <- finishBuild cache
+          when (hits + misses > 0) $
+            compileVerbose config ("Build cache: " <> show hits <> " hits, " <> show misses <> " misses")
+  outcome <- try (runTaskGraphWith (progressTaskObserver (compileProgress config)) (max 1 capabilities) seed `finally` writeTimingReport `finally` finishCache)
   timings <- case outcome of
     Right timings -> do
       publishFinished `finally` removeTemporaryRoots
@@ -2884,6 +2903,7 @@ partitionModules graph shared build sourceSlots = do
             taskModuleProvider = provider,
             taskCapiStubOptions = moduleBuildCapiOptions build,
             taskStampRoots = stampRoots,
+            taskBuildCache = if temporary then Nothing else sharedBuildCache shared,
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
             taskSpliceLock = sharedSpliceLock shared,
             taskFinishedStaged = sharedFinishedStaged shared,
@@ -4021,9 +4041,11 @@ runResolveUnit context runtimes runtime = do
   let expand =
         (if unitHasSplices then timeStage (runtimeClock runtime) StageSplice else id)
           (expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules)
+  let cacheKeyOfUnit = resolveCacheKey context unit inputs
+      reuseResolve = reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
   reused <-
     if parseSuccess && dependenciesSucceeded
-      then reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
+      then reuseResolve `orFromCache` reuseFromCache context cacheKeyOfUnit stampPath reuseResolve
       else pure Nothing
   (result, typeInput) <- case reused of
     Just (unitExports, scopeHashes) -> do
@@ -4059,6 +4081,7 @@ runResolveUnit context runtimes runtime = do
             digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage (storePath </> resolvePath source) source
             files <- stampFiles (taskStampRoots context) (map resolvePath sources)
             writeStamp (taskStampRoots context) stampPath ResolveStamp {resolveStampInputs = inputs, resolveStampScopes = Map.fromList digests, resolveStampFiles = files} files
+            publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
           else pure Map.empty
       pure
@@ -4617,9 +4640,10 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       checkReusedBoots = either (const Map.empty) (snd . typecheckImportedBoots (primTcConfig primIdentity) factsBelow)
       dependencySuccess = all typeUnitSuccess dependencyResults && all (typedModuleSuccess . snd) externalTyped
       resolveSuccess = resolveUnitSuccess resolvedOutput
+  let reuseType = reuseTypeUnit config (taskStampRoots context) stampPath inputs
   reused <-
     if resolveSuccess && dependencySuccess
-      then reuseTypeUnit config (taskStampRoots context) stampPath inputs
+      then reuseType `orFromCache` reuseFromCache context (unitCacheKey context unit inputs) stampPath reuseType
       else pure Nothing
   case reused of
     -- A unit only reaches the checker with a resolved tree and with the
@@ -4832,7 +4856,9 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             }
       when (compileNoCode config) $
         forM_ pendingStamp $
-          \pending -> writeUnitStamp (taskStampRoots context) pending Nothing
+          \pending -> do
+            files <- writeUnitStamp (taskStampRoots context) pending Nothing
+            publishToCache context (unitCacheKey context unit (pendingStampInputs pending)) (pendingStampPath pending) files
       atomically $ do
         putTMVar (runtimeTypeResult runtime) typeResult
         putTMVar (runtimeDesugarInput runtime) desugarUnit
@@ -4871,10 +4897,13 @@ reuseTypeUnit config roots stampPath inputs = do
       pure (if frontendCurrent && backendCurrent then Just recorded else Nothing)
     _ -> pure Nothing
 
-writeUnitStamp :: StampRoots -> PendingStamp -> Maybe (Text, [FilePath], [FileStamp]) -> IO ()
+-- | Write the stamp of a unit. The result is the files that the stamp
+-- names.
+writeUnitStamp :: StampRoots -> PendingStamp -> Maybe (Text, [FilePath], [FileStamp]) -> IO [FileStamp]
 writeUnitStamp roots pending backend = do
   files <- stampFiles roots (pendingStampFrontendFiles pending)
   backendStamp <- forM backend $ \(options, paths, headers) -> BackendStamp options <$> stampFiles roots paths <*> pure headers
+  let stamped = files <> concat [backendStampFiles stamp <> backendStampExternalFiles stamp | Just stamp <- [backendStamp]]
   writeStamp
     roots
     (pendingStampPath pending)
@@ -4885,7 +4914,78 @@ writeUnitStamp roots pending backend = do
         unitStampFiles = files,
         unitStampBackend = backendStamp
       }
-    (files <> concat [backendStampFiles stamp <> backendStampExternalFiles stamp | Just stamp <- [backendStamp]])
+    stamped
+  pure stamped
+
+-- | Use the first action. When it gives nothing, use the second.
+orFromCache :: IO (Maybe a) -> IO (Maybe a) -> IO (Maybe a)
+orFromCache first second = first >>= maybe second (pure . Just)
+
+-- | The action key of the resolve stamp of a unit. The inputs of the stamp
+-- do not name the compiler, so the key adds it.
+resolveCacheKey :: PackageTaskContext -> SourceUnit -> [(Text, Text)] -> Text
+resolveCacheKey context unit inputs =
+  cacheKey
+    ( [ "aihc-resolve-1",
+        T.pack (frontendOptionsKey config),
+        packageIdText (packageId (taskResolvePackage context)),
+        T.pack (unitResolveStampPath unit)
+      ]
+        <> concat [[name, value] | (name, value) <- inputs]
+    )
+  where
+    config = taskModuleCompileConfig context
+
+-- | The action key of the unit stamp of a unit. The stamp holds the backend
+-- options, and its artifacts depend on the outputs that the build keeps,
+-- so the key has both.
+unitCacheKey :: PackageTaskContext -> SourceUnit -> [(Text, Text)] -> Text
+unitCacheKey context unit inputs =
+  cacheKey
+    ( [ "aihc-unit-1",
+        T.pack (frontendOptionsKey config),
+        T.pack (backendOptionsKey config),
+        T.pack (show (compileNoCode config, compileModuleInterfaces config, taskWarnings context)),
+        packageIdText (packageId (taskResolvePackage context)),
+        T.pack (unitStampPath unit)
+      ]
+        <> concat [[name, value] | (name, value) <- inputs]
+    )
+  where
+    config = taskModuleCompileConfig context
+
+-- | Put the stamp of a unit and its artifacts in the build cache.
+publishToCache :: PackageTaskContext -> Text -> FilePath -> [FileStamp] -> IO ()
+publishToCache context key stampPath files =
+  forM_ (taskBuildCache context) $ \cache ->
+    publishEntry
+      cache
+      key
+      (T.pack (compileBuildIdentity (taskModuleCompileConfig context)))
+      (taskStorePath context)
+      stampPath
+      [CacheFile (fileStampPath file) (fileStampDigest file) (fileStampSize file) | file <- files, fileStampBase file == BasePackage]
+
+-- | Put the entries of a key from the build cache in place, one at a time,
+-- until the reuse check accepts one.
+reuseFromCache :: PackageTaskContext -> Text -> FilePath -> IO (Maybe a) -> IO (Maybe a)
+reuseFromCache context key stampPath reuse =
+  case taskBuildCache context of
+    Nothing -> pure Nothing
+    Just cache -> do
+      entries <- lookupEntries cache key
+      result <- tryEntries cache entries
+      maybe (recordMiss cache) (const (recordHit cache)) result
+      pure result
+  where
+    tryEntries _ [] = pure Nothing
+    tryEntries cache (entry : rest) = do
+      restored <- restoreEntry cache (taskStampRoots context) (taskStorePath context) stampPath entry
+      if restored
+        then do
+          compileVerbose (taskModuleCompileConfig context) ("Restore from the build cache: " <> stampPath)
+          reuse `orFromCache` tryEntries cache rest
+        else tryEntries cache rest
 
 runBackendUnit :: PackageTaskContext -> UnitRuntime -> IO ()
 runBackendUnit context runtime = do
@@ -4922,16 +5022,18 @@ runBackendUnit context runtime = do
       -- objects of the unit. A header of a capi wrapper does not change
       -- the objects of the unit, so 'compileCapiWrappers' records it.
       externalFiles <- stampExternalFiles (taskStampRoots context) (sortOn id (nub (map fst interfaces)))
-      forM_ (typeUnitPendingStamp result) $ \stamp ->
-        writeUnitStamp
-          (taskStampRoots context)
-          stamp
-          ( Just
-              ( T.pack (backendOptionsKey config),
-                unitBackendPaths config (runtimeUnit runtime) <> capiStubPaths (compileTarget config) capiOutputs,
-                externalFiles
-              )
-          )
+      forM_ (typeUnitPendingStamp result) $ \stamp -> do
+        files <-
+          writeUnitStamp
+            (taskStampRoots context)
+            stamp
+            ( Just
+                ( T.pack (backendOptionsKey config),
+                  unitBackendPaths config (runtimeUnit runtime) <> capiStubPaths (compileTarget config) capiOutputs,
+                  externalFiles
+                )
+            )
+        publishToCache context (unitCacheKey context (runtimeUnit runtime) (pendingStampInputs stamp)) (pendingStampPath stamp) files
       ended <- getMonotonicTimeNSec
       let unitPhases = withOtherTime started ended phaseTimings
           clock = runtimeClock runtime
@@ -6388,10 +6490,23 @@ c2hsArguments config cInfo file output macrosPath importRoots = do
       options = HackageCabal.cCompileCcOptions cInfo <> HackageCabal.fileInfoCppOptions file
   pure
     ( ["--cpp=" <> compiler, "--cppopts=-E"]
-        <> map ("--cppopts=" <>) (cflags <> options <> hostPlatformMacros target <> ["-include", macrosPath] <> map ("-I" <>) includeDirs)
+        <> map ("--cppopts=" <>) (cflags <> c2hsDialectArguments target <> options <> hostPlatformMacros target <> ["-include", macrosPath] <> map ("-I" <>) includeDirs)
         <> map ("--include=" <>) (nub importRoots)
         <> ["--output-dir=" <> takeDirectory output, "--output=" <> takeFileName output, input]
     )
+
+-- | The C preprocessor arguments that make the glibc headers give the GNU C
+-- dialect that c2hs parses. c2hs parses C as a GCC newer than version 7,
+-- where @_Float32@ and @_Float128@ are keywords. Clang tells the headers that
+-- it is GCC 4.2, and glibc also examines the Clang version. Thus glibc
+-- declares @typedef float _Float32;@ and @typedef __float128 _Float128;@,
+-- and c2hs stops with a syntax error. These arguments remove the Clang
+-- version and give a GCC version, as a GCC preprocessor does. @__clang__@
+-- stays: with it, glibc only selects declarations that c2hs can parse.
+c2hsDialectArguments :: NativeTarget -> [String]
+c2hsDialectArguments target
+  | fst (cabalPlatformForTarget target) == HackagePackage.Linux = ["-U__clang_major__", "-U__clang_minor__", "-fgnuc-version=13"]
+  | otherwise = []
 
 -- | Whether hsc2hs can read the constants of a target out of its assembly.
 -- Its parser reads the assembly of a native target. The assembly of

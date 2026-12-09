@@ -276,10 +276,6 @@ enum {
   AIHC_STM_WAIT_ABANDONED = 2
 };
 
-/* The offset of the request of a transaction that only lets the other
-   threads of its capability run once. See aihc_stm_wait_request. */
-enum { AIHC_STM_WAIT_YIELD = 1 };
-
 /* Sixteen slots include the two pinned metadata slots. */
 _Static_assert(sizeof(AihcIoRequest) <= 14 * sizeof(AihcSlot),
                "IO request exceeds the GRIN reservation");
@@ -1074,6 +1070,26 @@ _Noreturn void aihc_handover_worker_run(AihcCapability *capability);
 /* Start an OS thread that calls aihc_handover_worker_run. The result is
    zero when the host has no threads. */
 int aihc_host_handover_worker_start(AihcCapability *capability);
+/* Bound threads. See "Bound threads" in docs/multi-threaded-rts-design.md.
+   The task of a bound thread is the record of its OS thread. */
+typedef struct AihcBoundTask AihcBoundTask;
+/* Start the OS thread of a bound thread. The OS thread calls
+   aihc_bound_worker_wait and then aihc_bound_worker_run. The result is
+   zero when the host has no threads. */
+int aihc_host_bound_worker_start(AihcBoundTask *task);
+/* Wait until the schedule gives a capability to the OS thread of a bound
+   thread. The result is null when the thread ended before it ran. Then the
+   OS thread must end. */
+AihcCapability *aihc_bound_worker_wait(AihcBoundTask *task);
+/* Run the threads of the capability that aihc_bound_worker_wait gave. It
+   does not return. */
+_Noreturn void aihc_bound_worker_run(AihcCapability *capability);
+/* End the calling OS thread. Only an OS thread that holds no capability
+   calls this. */
+_Noreturn void aihc_host_thread_exit(void);
+/* One when the host can run bound threads, and zero otherwise. Base
+   calls it for rtsSupportsBoundThreads. */
+int64_t aihc_rts_supports_bound_threads(void);
 /* Make the wake-up descriptors of the capabilities, when they do not exist
    yet. The result is zero when the host has no threads. */
 int aihc_host_wake_prepare(AihcMachine *machine);

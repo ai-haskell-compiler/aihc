@@ -23,5 +23,5 @@ output: |
   False
 expression: |
   result
-status: xfail
+status: pass
 reason: StrictData makes an unmarked field strict.

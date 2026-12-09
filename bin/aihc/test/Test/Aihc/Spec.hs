@@ -4,6 +4,8 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
+import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
@@ -48,6 +50,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Data.Time (UTCTime (..), fromGregorian)
 import Data.Yaml qualified as Y
 import System.Directory
   ( canonicalizePath,
@@ -72,8 +75,9 @@ import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openTempFile)
 import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
+import System.IO.Temp (withSystemTempDirectory)
 import System.Info qualified
-import System.Process (readProcess, readProcessWithExitCode)
+import System.Process (createPipe, readProcess, readProcessWithExitCode)
 import System.Timeout (timeout)
 import Test.Aihc.SeedStore
   ( Sandbox (..),
@@ -125,6 +129,10 @@ tests =
                        testCase "parses the optimization level" test_buildModuleOptimizationOption,
                        testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
+                       testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
+                       testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
+                       testCase "serves a build cache on two streams" test_buildCacheStreams,
+                       testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
                        testCase "parses the test command" test_testCommandOptions,
                        testCase "parses the run command at level 1" test_runCommandOptions,
@@ -853,7 +861,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n42\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\nMain (408,28) (408,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n42\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -1595,6 +1603,149 @@ test_buildExecutables getStore =
     bundle <- either assertFailure pure =<< readLinkBundle (linkBundleManifestPath (bundles </> "greet"))
     assertBool "greet links the package library" (any ("libexecutables.a" `isSuffixOf`) (linkBundleArguments bundle))
 
+-- | Two build roots share one store, as two Git worktrees do. The second
+-- build takes each unit from the build cache of the store and has no
+-- misses. Its objects are the objects of the first build. Then the
+-- collector keeps the entries that a build root uses, and it removes the
+-- entries of a build root that is gone.
+test_buildCacheSharesUnits :: IO SeedStore -> Assertion
+test_buildCacheSharesUnits getStore =
+  withBuildPackageSandbox getStore "aihc-build-cache" $ \sandbox firstRoot options -> do
+    storeRoot <- maybe (assertFailure "the sandbox has no store") pure (buildStoreRoot options)
+    let secondRoot = sandboxRoot sandbox </> "second-build"
+        cacheRoot = defaultCacheRoot storeRoot
+        collectNow = collectGarbage cacheRoot CollectOptions {collectMaxSize = 0, collectGracePeriod = 0, collectKeepCompilers = Nothing, collectDryRun = False}
+    _ <- build options
+    first <- cacheStatistics cacheRoot
+    assertBool "the first build puts units in the cache" (statisticsEntries first > 0)
+    _ <- build options {buildBuildRoot = Just secondRoot}
+    second <- cacheStatistics cacheRoot
+    assertEqual "misses of the second build" (statisticsMisses first) (statisticsMisses second)
+    assertBool "the second build has hits" (statisticsHits second > statisticsHits first)
+    firstObjects <- objectFiles firstRoot
+    secondObjects <- objectFiles secondRoot
+    assertBool "the build has object files" (not (null firstObjects))
+    assertEqual "object files" firstObjects secondObjects
+    -- The second build root uses every entry, so a collection with a
+    -- size limit of zero keeps them.
+    removeDirectoryRecursive firstRoot
+    kept <- collectNow
+    assertEqual "removed build roots" 1 (reportRemovedRoots kept)
+    assertEqual "kept entries" (statisticsEntries second) (reportKeptEntries kept)
+    assertEqual "removed entries" 0 (reportRemovedEntries kept)
+    removeDirectoryRecursive secondRoot
+    removed <- collectNow
+    assertEqual "kept entries without build roots" 0 (reportKeptEntries removed)
+    final <- cacheStatistics cacheRoot
+    assertEqual "blobs without build roots" 0 (statisticsBlobs final)
+  where
+    objectFiles root = do
+      paths <- filesUnder root
+      sequence [(,) path <$> BS.readFile (root </> path) | path <- sort paths, takeExtension path == ".o"]
+    filesUnder root = do
+      entries <- listDirectory root
+      concat
+        <$> mapM
+          ( \entry -> do
+              isDirectory <- doesDirectoryExist (root </> entry)
+              if isDirectory then map (entry </>) <$> filesUnder (root </> entry) else pure [entry]
+          )
+          entries
+
+-- | Two stores share a remote build cache in a directory, as two machines
+-- do. The build with the first store puts its units in the remote cache.
+-- The build with the second store has an empty local cache. It gets each
+-- unit from the remote cache and has no misses. Its objects are the
+-- objects of the first build.
+test_buildCacheRemote :: IO SeedStore -> Assertion
+test_buildCacheRemote getStore =
+  withBuildPackageSandbox getStore "aihc-build-cache-remote" $ \sandbox firstRoot options -> do
+    let root = sandboxRoot sandbox
+        remote = root </> "remote"
+        secondRoot = root </> "second-build"
+        settings cacheRoot write =
+          CacheSettings
+            { settingsRoot = Just cacheRoot,
+              settingsMaxSize = 1024 * 1024 * 1024,
+              settingsGracePeriod = 3600,
+              settingsRemote = Just ("file://" <> remote),
+              settingsRemoteWrite = write
+            }
+        firstCache = root </> "first-cache"
+        secondCache = root </> "second-cache"
+    _ <- buildWithConfig (quietProgress SystemIO.stderr) options (\config -> config {compileCacheSettings = Just (settings firstCache True)})
+    secondStore <- sandboxStore sandbox "second-store"
+    _ <-
+      buildWithConfig
+        (quietProgress SystemIO.stderr)
+        options {buildBuildRoot = Just secondRoot, buildStoreRoot = Just secondStore}
+        (\config -> config {compileCacheSettings = Just (settings secondCache False)})
+    second <- cacheStatistics secondCache
+    assertBool "the second build has hits" (statisticsHits second > 0)
+    assertEqual "misses of the second build" 0 (statisticsMisses second)
+    firstObjects <- objectFiles firstRoot
+    secondObjects <- objectFiles secondRoot
+    assertBool "the build has object files" (not (null firstObjects))
+    assertEqual "object files" firstObjects secondObjects
+  where
+    objectFiles buildRoot = do
+      paths <- filesUnder buildRoot
+      sequence [(,) path <$> BS.readFile (buildRoot </> path) | path <- sort paths, takeExtension path == ".o"]
+    filesUnder directory = do
+      entries <- listDirectory directory
+      concat
+        <$> mapM
+          ( \entry -> do
+              isDirectory <- doesDirectoryExist (directory </> entry)
+              if isDirectory then map (entry </>) <$> filesUnder (directory </> entry) else pure [entry]
+          )
+          entries
+
+-- | A client and a server of the stream protocol of @ssh://@ caches. The
+-- server keeps what the client puts, gives it back, and answers with no
+-- value for a key or a digest that it does not have.
+test_buildCacheStreams :: Assertion
+test_buildCacheStreams =
+  withSystemTempDirectory "aihc-cache-streams" $ \directory -> do
+    (requestRead, requestWrite) <- createPipe
+    (answerRead, answerWrite) <- createPipe
+    server <- async (serveStream (directoryOperations directory) requestRead answerWrite >> SystemIO.hClose answerWrite)
+    remote <- streamRemote "test" answerRead requestWrite
+    let store = remoteOperations remote
+        digest = T.pack (replicate 64 'a')
+    assertEqual "an absent entry" Nothing =<< storeGetEntry store "key"
+    assertEqual "an absent blob" False =<< storeHasBlob store digest
+    storePutBlob store digest "blob bytes"
+    storePutEntry store "key" "entry bytes"
+    assertEqual "a present blob" True =<< storeHasBlob store digest
+    assertEqual "the blob" (Just "blob bytes") =<< storeGetBlob store digest
+    assertEqual "the entry" (Just "entry bytes") =<< storeGetEntry store "key"
+    SystemIO.hClose requestWrite
+    result <- waitCatch server
+    assertBool "the server stops at the end of the requests" (either (const False) (const True) result)
+
+-- | The signature of the GET example of the AWS Signature Version 4
+-- documentation for S3: a request with a Range header.
+test_buildCacheSignature :: Assertion
+test_buildCacheSignature = do
+  let time = UTCTime (fromGregorian 2013 5 24) 0
+      headers =
+        signV4
+          "AKIAIOSFODNN7EXAMPLE"
+          "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+          Nothing
+          "us-east-1"
+          time
+          "GET"
+          "examplebucket.s3.amazonaws.com"
+          "/test.txt"
+          [("Range", "bytes=0-9")]
+          ""
+  assertEqual
+    "authorization"
+    (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+    (lookup "Authorization" headers)
+
 -- | The test suites of a package build as its executables do, and each one
 -- runs in the directory of its package with the given arguments. A test
 -- suite that fails gives its exit code. The test suite @pass@ has a @.hsc@
@@ -1651,6 +1802,7 @@ test_testSuites getStore =
       "output"
       [ "Test suite pass: RUNNING...",
         "count 3 expected ok",
+        "plain data",
         "--flag",
         "two",
         "Test suite pass: PASS",
@@ -2071,8 +2223,13 @@ test_buildRuntimeOptions getStore = do
 -- capability, the program hangs when the call keeps the capability, so a
 -- time limit stops it. Then the main thread waits in a transaction that
 -- retries, while a forked thread is in a safe call. That thread commits
--- after the call, so the wait must not raise BlockedIndefinitelyOnSTM. The
--- program must also complete with two capabilities.
+-- after the call, so the wait must not raise BlockedIndefinitelyOnSTM.
+-- A transaction that retries must run again only after a commit, also with
+-- one capability. Before, such a wait ran its transaction again at each
+-- schedule and took time from the other threads. Two transactions that
+-- retry with no other work must raise BlockedIndefinitelyOnSTM. Before,
+-- they ran again for all time with one capability. The program must also
+-- complete with two capabilities.
 test_buildSafeCallHandover :: IO SeedStore -> Assertion
 test_buildSafeCallHandover getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/safe-call-handover"
@@ -2123,7 +2280,7 @@ test_buildSafeCallHandover getStore = do
         Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
         Just (status, stdout, stderr) -> do
           assertEqual "safe-call-handover exit status" ExitSuccess status
-          assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\n" stdout
+          assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\ntransaction runs at most two: True\ntransactions blocked: (True,True)\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
 
 -- An STM timer that fires writes its variable, as a commit does. The

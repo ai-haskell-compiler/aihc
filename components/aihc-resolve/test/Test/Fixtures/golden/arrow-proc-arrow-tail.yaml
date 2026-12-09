@@ -1,0 +1,71 @@
+extensions:
+- Arrows
+modules:
+- |
+  module Control.Arrow (arr, (>>>), first, app, (|||), loop) where
+  arr f = f
+  f >>> g = g
+  first f = f
+  app = app
+  f ||| g = f
+  loop f = f
+- |
+  {-# LANGUAGE Arrows #-}
+  module Main where
+  f x = proc y -> do
+    z <- x -< y
+    y -< z
+    (\y -> y) z -<< y
+annotated:
+- |-
+  module Control.Arrow (arr, (>>>), first, app, (|||), loop) where
+  arr f = f
+  │   │   └─ v 0
+  │   └─ v 0
+  └─ v Control.Arrow
+  f >>> g = g
+  │ │   │   └─ v 2
+  │ │   └─ v 2
+  │ └─ v Control.Arrow
+  └─ v 1
+  first f = f
+  │     │   └─ v 3
+  │     └─ v 3
+  └─ v Control.Arrow
+  app = app
+  │     └─ v Control.Arrow
+  └─ v Control.Arrow
+  f ||| g = f
+  │ │   │   └─ v 4
+  │ │   └─ v 5
+  │ └─ v Control.Arrow
+  └─ v 4
+  loop f = f
+  │    │   └─ v 6
+  │    └─ v 6
+  └─ v Control.Arrow
+- |-
+  {-# LANGUAGE Arrows #-}
+  module Main where
+  f x = proc y -> do
+  │ │   ││││    └─ v 8
+  │ │   └─ v Control.Arrow
+  │ │   └─ v Control.Arrow
+  │ │   └─ v Control.Arrow
+  │ │   └─ v Control.Arrow
+  │ └─ v 7
+  └─ v Main
+    z <- x -< y
+    │    │    └─ v 8
+    │    └─ v 7
+    └─ v 9
+    y -< z
+    │    └─ v 9
+    └─ v Error the arrow of a command cannot use the variable y, because the proc expression binds it
+    (\y -> y) z -<< y
+      │    │  │     └─ v 8
+      │    │  └─ v 9
+      │    └─ v 10
+      └─ v 10
+status: pass
+reason: The arrow before -< can use an outer variable and its own binders, but a use of a variable of the proc expression is an error. The arrow before -<< can use each variable

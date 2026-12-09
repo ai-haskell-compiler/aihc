@@ -3,6 +3,7 @@ module Main where
 import BlackholeChecks (blackholeChecks)
 import BlockingChecks (blockingChecks, isBlocking)
 import EnvironmentBlankChecks (environmentBlankChecks)
+import EnvironmentRaceChecks (environmentRaceChecks)
 import FamilyBindChecks (familyBindChecks)
 import FileInputChecks (fileInputChecks)
 import FrozenChecks (frozenChecks)
@@ -12,6 +13,7 @@ import ReadyChecks (readyChecks)
 import RecordUpdateChecks (recordUpdateChecks)
 import ResponseFileChecks (responseFileChecks)
 import STMChecks (stmChecks)
+import SocketChecks (socketChecks)
 import UnpackChecks (unpackChecks)
 import SumChecks (sumChecks)
 import Message
@@ -26,10 +28,14 @@ main = do
   if files then pure () else error "file input check failed"
   environment <- environmentBlankChecks
   if environment then pure () else error "blank environment check failed"
+  environmentRace <- environmentRaceChecks
+  if environmentRace then pure () else error "concurrent environment check failed"
   ready <- readyChecks
   if ready then pure () else error "input ready check failed"
   blocking <- blockingChecks
   if blocking then pure () else error "blocking descriptor check failed"
+  sockets <- socketChecks
+  if sockets then pure () else error "socket handle check failed"
   blackholes <- blackholeChecks
   transactions <- stmChecks
   if blackholes && primitiveChecks && transactions && frozenChecks && familyBindChecks && kindOrderChecks && sumChecks && recordUpdateChecks && unpackChecks then run else error "primitive check failed"

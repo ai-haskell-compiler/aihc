@@ -182,10 +182,16 @@ programStaticReferences program =
     definedNames = Set.fromList (map grinFunctionName (grinFunctions program))
     directObjects =
       MonoidMap.fromList
-        [ (grinFunctionName function, objects)
-        | function <- grinFunctions program,
-          let objects = sort (Set.toList (Set.fromList (functionDirectObjects untracedNames function <> externObjects function)))
-        ]
+        ( [ (grinFunctionName function, objects)
+          | function <- grinFunctions program,
+            let objects = sort (Set.toList (Set.fromList (functionDirectObjects untracedNames function <> externObjects function)))
+          ]
+            -- An object of this unit can have an extern function as its
+            -- entry, for example a frame that continues in the function.
+            -- The info table of such an object needs a table of this unit,
+            -- and that table names the public value of the function.
+            <> [(grinExternName extern, [grinExternGlobal extern]) | extern <- grinExternFunctions program]
+        )
     -- The table of an extern function is in its own unit. The public value
     -- of the function is a static object that names that table, so a call
     -- names the object instead.

@@ -21,6 +21,8 @@ module Aihc.Th.Run
     spliceAt,
     convertResult,
     resultTrees,
+    docsTree,
+    docsFromTree,
     renamePackageId,
     describeFailure,
   )
@@ -31,9 +33,10 @@ import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, patternResultFromTree, typeResultFromTree)
 import Aihc.Th.Reify (fixityTree, reifyConStrictness, reifyInfo, reifyRoles)
-import Aihc.Th.Request (Request (..), RequestName (..), extensionsReply, lookupNameReply, reportedFailure, requestFromTree)
+import Aihc.Th.Request (Request (..), RequestName (..), extensionsReply, globalNameTree, lookupNameReply, reportedFailure, requestFromTree, requestName)
 import Aihc.Th.Splices (FactsAnswer, LocalFacts, LocalFixity, NameLookup, ScopedName (..), Splice (..), SpliceRequest (..), SpliceResult (..))
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
+import Control.Applicative ((<|>))
 import Control.Exception (IOException, try)
 import Control.Monad (forM_, join)
 import Data.ByteString (ByteString)
@@ -43,7 +46,7 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (intercalate)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (isNothing, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.IO.Error (ioeGetErrorString, isUserError)
@@ -64,7 +67,13 @@ data SpliceEnvironment = SpliceEnvironment
     -- | The fixity of a name that the local fixities do not have.
     spliceEnvironmentFixity :: !(GlobalName -> IO (Either Text (Maybe OperatorFixity))),
     -- | Show a warning that a splice reported.
-    spliceEnvironmentWarn :: !(Text -> IO ())
+    spliceEnvironmentWarn :: !(Text -> IO ()),
+    -- | Keep the documentation that a splice added with @putDoc@. The tree
+    -- is the location, with the global name of the declaration.
+    spliceEnvironmentPutDoc :: !(Tree -> Text -> IO ()),
+    -- | The documentation that a splice of another module added at a
+    -- location, for @getDoc@. The tree is as for 'spliceEnvironmentPutDoc'.
+    spliceEnvironmentGetDoc :: !(Tree -> IO (Maybe Text))
   }
 
 -- | Run the closure of the splice at a position of the request. The first
@@ -80,7 +89,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
       fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
   requests <- newIORef []
   let location = spliceLocation request (join (lookup index (zip [0 ..] (spliceRequestSpans request))))
-  outcome <- try (runClosure (answerRequest fromGuest lookupName reify fixity request location requests))
+  outcome <- try (runClosure (answerRequest fromGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) request location requests))
   made <- reverse <$> readIORef requests
   forM_ [message | RequestReport False message <- made] (spliceEnvironmentWarn environment)
   -- A report of an error is the cause of a failure of the closure, so the
@@ -123,6 +132,23 @@ resultTrees tree =
       case value of
         TreeNode "Result" [TreeInteger index, result] -> Right (fromInteger index, result)
         _ -> Left "The file of splice results is not correct."
+
+-- | The tree of a file of documentation: the location of each entry, as
+-- 'spliceEnvironmentPutDoc' gets it, and its text.
+docsTree :: [(Tree, Text)] -> Tree
+docsTree entries = TreeNode "Docs" [TreeNode "Doc" [place, TreeString text] | (place, text) <- entries]
+
+-- | The entries of a file of documentation, as 'docsTree' gives them.
+docsFromTree :: Tree -> Either Text [(Tree, Text)]
+docsFromTree tree =
+  case tree of
+    TreeNode "Docs" entries -> mapM entry entries
+    _ -> Left "The file of documentation is not correct."
+  where
+    entry value =
+      case value of
+        TreeNode "Doc" [place, TreeString text] -> Right (place, text)
+        _ -> Left "The file of documentation is not correct."
 
 -- | Change the package id of the splice package to the package id of the
 -- original package, in each name of a tree from the splice. The first id
@@ -210,9 +236,10 @@ describeRequests made =
 -- find has no fixity declaration that the compiler knows, so it gives
 -- 'Nothing'. The reply to @location@ is the @Loc@ value of the splice.
 -- The reply to @extsEnabled@ is a @[String]@ value with the name of each
--- extension that is on in the module of the request.
-answerRequest :: (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
-answerRequest fromGuest lookupName reify fixity request location requests bytes =
+-- extension that is on in the module of the request. The reply to
+-- @putDoc@ has no bytes. The reply to @getDoc@ is a @Maybe String@ value.
+answerRequest :: (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
+answerRequest fromGuest lookupName reify fixity putDoc getDoc request location requests bytes =
   case decodeTree bytes >>= requestFromTree . fromGuest of
     Right made -> do
       modifyIORef' requests (made :)
@@ -232,8 +259,41 @@ answerRequest fromGuest lookupName reify fixity request location requests bytes 
           let namespace = if isType then ResolutionNamespaceType else ResolutionNamespaceTerm
            in pure (encodeTree (lookupNameReply scoped (lookupName namespace scoped)))
         RequestExtensions -> pure (encodeTree (extensionsReply (spliceRequestEnabledExtensions request)))
+        RequestPutDoc place text -> do
+          mapM_ (`putDoc` text) (docKey place)
+          pure BS.empty
+        RequestGetDoc place -> do
+          found <- maybe (pure Nothing) getDoc (docKey place)
+          pure (encodeTree (maybe (TreeNode "Nothing" []) (\text -> TreeNode "Just" [TreeString text]) found))
     Left message -> ioError (userError (T.unpack message))
   where
+    -- The location of documentation with the global name of its
+    -- declaration. The compiler keeps only the documentation of a
+    -- declaration and of an argument, because another module can only ask
+    -- for these.
+    docKey place =
+      case place of
+        TreeNode "DeclDoc" [name] -> (\global -> TreeNode "DeclDoc" [globalNameTree global]) <$> docName name
+        TreeNode "ArgDoc" [name, position] -> (\global -> TreeNode "ArgDoc" [globalNameTree global, position]) <$> docName name
+        _ -> Nothing
+    docName tree =
+      case tree of
+        TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], flavour] ->
+          case requestName occurrence flavour of
+            RequestGlobal global -> Just global
+            RequestScoped scoped -> scopedName occurrence scoped <|> ownName occurrence scoped
+            RequestUnknown -> Nothing
+        _ -> Nothing
+    -- A splice can add documentation to a declaration of its own result.
+    -- That declaration is not in scope at the splice. Thus, a name with no
+    -- module qualifier that is not in scope is a name of the module of the
+    -- splice.
+    ownName occurrence scoped =
+      case guessedNamespaces occurrence of
+        namespace : _
+          | isNothing (Syntax.nameQualifier scoped) ->
+              Just (GlobalName occurrence (PackageId (spliceRequestPackageId request)) (spliceRequestModule request) namespace)
+        _ -> Nothing
     facts question name requested =
       case requested of
         RequestGlobal global -> reply (reify question global)

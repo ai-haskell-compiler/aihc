@@ -9,11 +9,13 @@
 module GHC.Internal.Environment
   ( getFullArgs,
     getFullEnvironment,
+    modifyFullEnvironment,
     setFullArgs,
     setFullEnvironment,
   )
 where
 
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.Foldable (any, elem)
 import GHC.Char (chr)
 import GHC.IO (IO (..))
@@ -24,6 +26,7 @@ import GHC.Internal.Environment.Host (hostSetEnv, hostUnsetEnv)
 import GHC.Internal.Utf8 (decodeUtf8, encodeUtf8)
 import GHC.Prim (Addr#, ByteArray#, Int#, MutableByteArray#, RealWorld, State#, keepAlive#, mutableByteArrayContents#, newPinnedByteArray#, unsafeFreezeByteArray#)
 import System.IO.Error (mkIOError)
+import System.IO.Unsafe (unsafePerformIO)
 import Prelude
 
 data ArgumentBuffer = ArgumentBuffer (MutableByteArray# RealWorld)
@@ -77,8 +80,25 @@ setFullArgs = replaceStrings "setArgs" setProgramArguments#
 -- strings. The copy in the runtime changes, and then the C environment gets
 -- the same changes. A child process thus sees the new environment, as in GHC.
 setFullEnvironment :: [String] -> IO ()
-setFullEnvironment entries = do
-  previous <- getFullEnvironment
+setFullEnvironment entries = modifyFullEnvironment (const entries)
+
+-- | Apply a function to the environment entries of the process, and replace
+-- them with its result. One lock makes each change atomic. Without it, two
+-- threads can read the same entries, and the second write then removes the
+-- change of the first thread.
+modifyFullEnvironment :: ([String] -> [String]) -> IO ()
+modifyFullEnvironment change =
+  withMVar environmentLock $ \() -> do
+    previous <- getFullEnvironment
+    replaceEnvironment previous (change previous)
+
+-- | The lock of each change to the environment of the process.
+environmentLock :: MVar ()
+environmentLock = unsafePerformIO (newMVar ())
+{-# NOINLINE environmentLock #-}
+
+replaceEnvironment :: [String] -> [String] -> IO ()
+replaceEnvironment previous entries = do
   replaceStrings "setEnv" setProgramEnvironment# entries
   let previousPairs = map splitEntry previous
       pairs = map splitEntry entries

@@ -44,7 +44,8 @@ import GHC.IO.Encoding.Types
   )
 import GHC.IO.Encoding.UTF16 (utf16, utf16be, utf16le)
 import GHC.IO.Encoding.UTF32 (utf32, utf32be, utf32le)
-import GHC.IO.Encoding.UTF8 (utf8, utf8_bom)
+import GHC.IO.Encoding.Failure (CodingFailureMode (..))
+import GHC.IO.Encoding.UTF8 (mkUTF8, utf8, utf8_bom)
 import GHC.Internal.Base (Applicative (..), String)
 import GHC.Internal.IO.Encoding.Codec (nameOnlyEncoding)
 
@@ -54,8 +55,10 @@ char8 = latin1
 getLocaleEncoding :: IO TextEncoding
 getLocaleEncoding = pure utf8
 
+-- | The file system encoding is UTF-8 with roundtrip escapes, as in base.
+-- Thus each file path from the system encodes back to the same bytes.
 getFileSystemEncoding :: IO TextEncoding
-getFileSystemEncoding = pure utf8
+getFileSystemEncoding = pure (mkUTF8 RoundtripFailure)
 
 getForeignEncoding :: IO TextEncoding
 getForeignEncoding = pure utf8

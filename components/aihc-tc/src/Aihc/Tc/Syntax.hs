@@ -97,6 +97,7 @@ module Aihc.Tc.Syntax
     LiteralSyntax (..),
     DoBindMethods (..),
     DoRecMethods (..),
+    ProcMethods (..),
     literalMatchNames,
     nPlusKMatchNames,
     listMatchNames,
@@ -105,6 +106,7 @@ module Aihc.Tc.Syntax
     mapArithSeqMethod,
     doBindMethodsNames,
     doRecMethodsNames,
+    procMethodsNames,
     RoleAnnotation (..),
     TypeSynDecl (..),
     TypeFamilyDecl (..),
@@ -310,6 +312,7 @@ import Aihc.Tc.Evidence (EvVar)
 import Aihc.Tc.Types (TcType)
 import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 import Data.Text (Text)
 
 -- | What the type checker found for a whole expression.
@@ -1668,8 +1671,9 @@ data Expr
     ETHTypedSplice Expr
   | -- Arrow notation (Arrows extension)
 
-    -- | @proc pat -> cmd@
-    EProc Pattern Cmd
+    -- | @proc pat -> cmd@. The methods are 'Nothing' for an expression that
+    -- the resolver did not resolve.
+    EProc (Maybe ProcMethods) Pattern Cmd
   | -- | @static e@ (StaticPointers extension). The name is the
     -- @staticForm@ syntax term. The type is the type of the static form.
     EStatic (Maybe TcType) Name Expr
@@ -1746,6 +1750,30 @@ data DoRecMethods = DoRecMethods
 -- | The names of the methods of a @rec@ statement.
 doRecMethodsNames :: DoRecMethods -> [Name]
 doRecMethodsNames (DoRecMethods mfix return' bind) = [mfix, return', bind]
+
+-- | The methods of the desugaring of a @proc@ expression. One table
+-- applies to the whole command of the expression. A @proc@ expression in
+-- an expression of the command has its own table.
+data ProcMethods = ProcMethods
+  { -- | The @arr@ method that makes an arrow from a function.
+    procArr :: Name,
+    -- | The @>>>@ method that composes two arrows.
+    procCompose :: Name,
+    -- | The @first@ method that keeps the environment beside an arrow.
+    procFirst :: Name,
+    -- | The @app@ method, when the command has an application with @-\<\<@.
+    procApp :: Maybe Name,
+    -- | The @|||@ method, when the command has an @if@ or a @case@ command.
+    procChoice :: Maybe Name,
+    -- | The @loop@ method, when the command has a @rec@ statement.
+    procLoop :: Maybe Name
+  }
+  deriving (Eq, Show)
+
+-- | The names of the methods of a @proc@ expression.
+procMethodsNames :: ProcMethods -> [Name]
+procMethodsNames (ProcMethods arr compose first app choice loop) =
+  [arr, compose, first] <> catMaybes [app, choice, loop]
 
 -- | Arrow command type (used inside 'proc' expressions).
 -- Commands mirror expressions but live in a separate namespace so the

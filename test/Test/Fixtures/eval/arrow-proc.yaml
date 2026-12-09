@@ -28,4 +28,4 @@ output: |
 expression: |
   result
 status: xfail
-reason: Name resolution accepts an arrow proc expression.
+reason: The type checker accepts an arrow proc expression.

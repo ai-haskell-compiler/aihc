@@ -6,6 +6,7 @@ where
 
 import Aihc.Cli.Build (runBuildWith)
 import Aihc.Cli.BuildTool (withBuildTools)
+import Aihc.Cli.Cache (runCache)
 import Aihc.Cli.Install (ModuleCompileConfig (..), runInstallWith)
 import Aihc.Cli.Link (runLinkExe)
 import Aihc.Cli.Options (Command (..), NativeSplicePackage, SpliceOptions (..), parseCommandIO)
@@ -45,6 +46,7 @@ stopOnTerminate = do
 
 runCommand :: Command -> IO ()
 runCommand (CmdBuild splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdCache opts) = runCache opts
 runCommand (CmdInstall splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runInstallWith (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts

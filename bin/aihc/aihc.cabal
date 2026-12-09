@@ -71,6 +71,7 @@ extra-source-files:
   test/Test/Fixtures/build/source-directories/Main.hs
   test/Test/Fixtures/build/source-directories/Message.hs
   test/Test/Fixtures/build/source-directories/PrimitiveChecks.hs
+  test/Test/Fixtures/build/source-directories/SocketChecks.hs
   test/Test/Fixtures/build/source-directories/SumChecks.hs
   test/Test/Fixtures/build/source-directories/SumProducer.hs
   test/Test/Fixtures/build/stm-deadlock/app/Main.hs
@@ -85,6 +86,7 @@ extra-source-files:
   test/Test/Fixtures/build/test-suites/checks/test/Pass.hs
   test/Test/Fixtures/build/test-suites/checks/test/Skipped.hs
   test/Test/Fixtures/build/test-suites/plain/plain.cabal
+  test/Test/Fixtures/build/test-suites/plain/share/note.txt
   test/Test/Fixtures/build/test-suites/plain/src/Plain.hs
   test/Test/Fixtures/build/transitive-module-name/app/Main.hs
   test/Test/Fixtures/build/transitive-module-name/transitive-module-name.cabal
@@ -193,9 +195,13 @@ library
     Aihc.Cli.ArtifactCache
     Aihc.Cli.Backend
     Aihc.Cli.Build
+    Aihc.Cli.BuildCache
     Aihc.Cli.BuildModule
     Aihc.Cli.BuildStamp
     Aihc.Cli.BuildTool
+    Aihc.Cli.Cache
+    Aihc.Cli.CacheHttp
+    Aihc.Cli.CacheRemote
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Hackage
@@ -337,6 +343,7 @@ library
   autogen-modules:
     Paths_aihc
 
+  c-sources: cbits/aihc_clone.c
   hs-source-dirs:
     src
     prim-wiring
@@ -376,13 +383,16 @@ library
     process >=1.6 && <1.8,
     stm >=2.5 && <2.6,
     text >=2.1.4 && <2.2,
+    time >=1.9 && <1.15,
     transformers,
     unix >=2.7 && <2.9,
     vector >=0.13 && <0.14,
 
   if flag(hackage)
     hs-source-dirs: hackage/enabled
-    build-depends: aihc:hackage-fetch
+    build-depends:
+      aihc:hackage-fetch,
+      aihc:http,
   else
     hs-source-dirs: hackage/disabled
 

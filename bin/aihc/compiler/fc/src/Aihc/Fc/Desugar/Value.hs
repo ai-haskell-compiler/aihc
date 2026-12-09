@@ -134,6 +134,7 @@ import Data.Graph qualified as Graph
 import Data.List (maximumBy, minimumBy)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
+import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -3898,7 +3899,7 @@ desugarExpr expression =
     Syn.EApp function argument -> desugarApplication function argument
     Syn.EInfix left operator right -> do
       operator' <- desugarInfixOperator operator
-      (ExApp . ExApp operator' <$> desugarExpr left) <*> desugarExpr right
+      (applyDesugared . applyDesugared operator' <$> desugarExpr left) <*> desugarExpr right
     Syn.EParen inner -> desugarExpr inner
     -- The compiler ignores expression pragmas such as SCC.
     Syn.EPragma _ inner -> desugarExpr inner
@@ -4360,7 +4361,46 @@ sectionArgumentType annotation =
 desugarApplication :: Syn.Expr -> Syn.Expr -> ValueM Expr
 desugarApplication function argument = do
   argument' <- desugarExpr argument
-  ExApp <$> desugarExpr function <*> pure argument'
+  applyDesugared <$> desugarExpr function <*> pure argument'
+
+-- | Apply a desugared function to a desugared argument. As GHC does (see
+-- its Note [Desugaring seq]), two applications get a direct form:
+--
+-- * @f $ x@ becomes @f x@. The library @($)@ is @($) f = f@.
+--
+-- * A saturated @seq a b@ becomes @case a of _ -> b@.
+--
+-- Thus @seq a $ b@ also becomes @case a of _ -> b@. Without these forms,
+-- @b@ is the lazy argument of an unknown call. At -O0, no System FC pass
+-- removes the call. Then @b@ is a thunk, and its evaluation is not a tail
+-- call: each evaluation keeps an update frame on the stack. A loop in
+-- continuation-passing style, such as the token parser of @parsec@
+-- (@seq newpos $ seq newstate $ cok ...@), then uses stack in proportion to
+-- its input.
+applyDesugared :: Expr -> Expr -> Expr
+applyDesugared function argument =
+  case function of
+    ExApp operator left
+      | isLibraryDollar operator -> applyDesugared left argument
+    ExApp (ExLam first (ExLam second (ExCase (ExVar scrutinee) evaluated (Alt AltDefault [] [] (ExVar result) :| [])))) value
+      | scrutinee == binderName first,
+        result == binderName second,
+        nameText (binderName first) == "seq_first",
+        nameText (binderName second) == "seq_second" ->
+          ExCase value evaluated (Alt AltDefault [] [] argument :| [])
+    _ -> ExApp function argument
+
+-- | Whether the expression is a use of the library @($)@. Its type
+-- arguments do not change it.
+isLibraryDollar :: Expr -> Bool
+isLibraryDollar expr =
+  case expr of
+    ExTyApp inner _ -> isLibraryDollar inner
+    ExVar name
+      | nameText name == "$",
+        OriginTop _ moduleName' <- nameOrigin name ->
+          moduleName' `elem` ["GHC.Base", "GHC.Internal.Base"]
+    _ -> False
 
 desugarVariable :: Maybe TcAnnotation -> Syn.Name -> ValueM Expr
 desugarVariable maybeAnnotation name = do

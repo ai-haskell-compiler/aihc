@@ -397,6 +397,11 @@ instance FromResolved R.DoBindMethods where
   type ToTc R.DoBindMethods = DoBindMethods
   fromResolved (R.DoBindMethods x1 x2) = DoBindMethods (fromResolved x1) (fromResolved x2)
 
+instance FromResolved R.ProcMethods where
+  type ToTc R.ProcMethods = ProcMethods
+  fromResolved (R.ProcMethods x1 x2 x3 x4 x5 x6) =
+    ProcMethods (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5) (fromResolved x6)
+
 instance FromResolved R.DoRecMethods where
   type ToTc R.DoRecMethods = DoRecMethods
   fromResolved (R.DoRecMethods x1 x2 x3) = DoRecMethods (fromResolved x1) (fromResolved x2) (fromResolved x3)
@@ -699,7 +704,7 @@ instance FromResolved R.Expr where
       R.ETHTypeNameQuote x1 -> ETHTypeNameQuote Nothing (fromResolved x1)
       R.ETHSplice x1 -> ETHSplice (fromResolved x1)
       R.ETHTypedSplice x1 -> ETHTypedSplice (fromResolved x1)
-      R.EProc x1 x2 -> EProc (fromResolved x1) (fromResolved x2)
+      R.EProc x1 x2 x3 -> EProc (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.EStatic x1 x2 -> EStatic Nothing (fromResolved x1) (fromResolved x2)
       R.EPragma x1 x2 -> EPragma (fromResolved x1) (fromResolved x2)
 

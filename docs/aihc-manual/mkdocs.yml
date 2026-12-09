@@ -103,6 +103,7 @@ nav:
       - Getting started: users/getting-started.md
       - Command line: users/command-line.md
       - Warnings: users/warnings.md
+      - Shared build cache: users/build-cache.md
       - Foreign callbacks: users/callbacks.md
       - Performance:
           - Profiling: users/profiling.md

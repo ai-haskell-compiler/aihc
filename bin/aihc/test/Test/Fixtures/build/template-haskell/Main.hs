@@ -20,7 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Lower (Fam (..), Holder (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerFile)
+import Lower (Fam (..), Holder (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -403,6 +403,11 @@ main = do
   -- dollar sign. The directory of the file depends on the build, so the
   -- program only shows the file name.
   putStrLn $(do loc <- location; litE (stringL (unwords [reverse (takeWhile (/= '/') (reverse (loc_filename loc))), loc_module loc, show (loc_start loc), show (loc_end loc)])))
+  -- A splice in the body of a splice gets its location in this module, as
+  -- with GHC. The compiler runs it when it builds the splice module.
+  putStrLn $(litE (stringL $(do loc <- location; litE (stringL (unwords [loc_module loc, show (loc_start loc), show (loc_end loc)])))))
+  -- A splice gets the documentation that a splice of "Lower" added.
+  putStrLn $(getDoc (DeclDoc 'lowerDocumented) >>= litE . stringL . show)
   -- A splice reads the facts of an imported data family and of a
   -- constructor of its instance. The parent of the constructor is the
   -- family, and the family gives its instance.

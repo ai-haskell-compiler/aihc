@@ -936,7 +936,14 @@ solveNormalizedDictWith kindContext visited givens ct
     -- An equality of the context can also fix a meta variable through
     -- injectivity, read with the givens: the context @n ~ 1 + m0@ with the
     -- given @n ~ 1 + m@ gives @m0 ~ m@, as in GHC.
-    improveContext predicates = do
+    --
+    -- A constraint variable of the instance, as a component of a
+    -- constraint tuple, gives an irreducible predicate. The substitution
+    -- can make it a class predicate, as @Conv Int h@ in the tuple @(Conv
+    -- Int h, AllZip '[] '[])@ that the family @AllZipF@ of @sop-core@
+    -- reduces to. Thus such a predicate is reclassified first.
+    improveContext predicates0 = do
+      predicates <- mapM reclassify predicates0
       let dictionaries = [predicate | predicate@ClassPred {} <- predicates]
           equalities = [predicate | predicate@EqPred {} <- predicates]
       cts <- mapM (\predicate -> (\ev -> ct {ctPred = predicate, ctEvVar = ev}) <$> freshEvVar) dictionaries
@@ -948,6 +955,10 @@ solveNormalizedDictWith kindContext visited givens ct
               changed <- improveFunDeps givens cts
               injective <- if null equalities then pure False else improveInjectivity givens equalities
               when (changed || injective) (improveRounds (rounds - 1) cts equalities)
+        reclassify predicate =
+          case predicate of
+            IrredPred {} -> reclassifyIrreduciblePred =<< zonkPred predicate
+            _ -> pure predicate
 
     -- Solve equalities first, but retain the dictionary field order.
     --
@@ -957,13 +968,36 @@ solveNormalizedDictWith kindContext visited givens ct
     -- equality is tried again after the other equalities make progress,
     -- and once more after the dictionaries, as GHC solves the context in
     -- any order.
+    --
+    -- A solved constraint of the context can bind a meta variable of a
+    -- stuck dictionary. Then the stuck dictionaries improve each other
+    -- again, and the solver tries them again. In @(SameShapeAs xs ys, Conv
+    -- (Head xs) (Head ys)) => AllZip xs ys@, the family @SameShapeAs@
+    -- gives @ys := h ': t@. The dependency of @Conv@ can improve @h@ only
+    -- after @Head (h ': t)@ reduces to @h@.
     solveContext visited' predicates = do
       let (equalities, dictionaries) = partition (isEquality . snd) (zip [0 :: Int ..] predicates)
       (solvedEqualities, stuckEqualities) <- equalityRounds [] equalities
-      dictionaryResults <- mapM solveOne dictionaries
+      dictionaryResults <- dictionaryRounds (8 :: Int) [] dictionaries
       lateResults <- mapM solveOne stuckEqualities
       pure (traverse snd (sortOn fst (solvedEqualities <> dictionaryResults <> lateResults)))
       where
+        dictionaryRounds rounds solved pending = do
+          start <- mapM (zonkPred . snd) pending
+          results <- mapM (\entry -> (,) entry <$> solveOne entry) pending
+          let progress = [result | (_, result@(_, Just _)) <- results]
+              stuck = [entry | (entry, (_, Nothing)) <- results]
+              stuckStart = [predicate | (predicate, (_, (_, Nothing))) <- zip start results]
+              done = pure (solved <> map snd results)
+          if null stuck || rounds <= 0
+            then done
+            else do
+              reduced <- mapM (reducePredFamilies <=< zonkPred . snd) stuck
+              improveContext reduced
+              after <- mapM (zonkPred . snd) stuck
+              if after /= stuckStart
+                then dictionaryRounds (rounds - 1) (solved <> progress) stuck
+                else done
         solveOne (index, predicate) = do
           evidence <- solveSubPred visited' predicate
           pure (index, evidence)

@@ -1,6 +1,9 @@
 module Main (main) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (BlockedIndefinitelyOnSTM (..), try)
+import Control.Monad (replicateM_)
+import Data.IORef (modifyIORef, newIORef, readIORef)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..), CSize (..), CUInt (..))
 import Foreign.Marshal.Alloc (alloca)
@@ -8,7 +11,7 @@ import Foreign.Marshal.Array (allocaArray, peekArray)
 import Foreign.Marshal.Utils (with)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peek)
-import GHC.Conc (atomically, newTVarIO, readTVar, retry, writeTVar)
+import GHC.Conc (STM, TVar, atomically, newTVarIO, readTVar, retry, unsafeIOToSTM, writeTVar, yield)
 
 foreign import ccall unsafe "pipe" c_pipe :: Ptr CInt -> IO CInt
 
@@ -22,6 +25,8 @@ main :: IO ()
 main = do
   pipeRead
   transactionWait
+  waitRuns
+  transactionDeadlock
 
 -- The main thread reads a pipe in a safe call. Only the forked thread
 -- writes to the pipe, so the read returns only when that thread runs
@@ -48,3 +53,39 @@ transactionWait = do
   _ <- forkIO (c_usleep 200000 >> atomically (writeTVar done True))
   atomically (readTVar done >>= \ready -> if ready then pure () else retry)
   putStrLn "transaction done"
+
+-- The forked thread waits in a transaction that retries. The main thread
+-- yields 100 times, and then it commits. A wait runs the transaction again
+-- only after a commit, thus the transaction runs at most two times. A wait
+-- that runs the transaction again at each schedule takes time from the
+-- other threads, and it runs the transaction once for each yield.
+waitRuns :: IO ()
+waitRuns = do
+  ready <- newTVarIO False
+  runs <- newIORef (0 :: Int)
+  waited <- newEmptyMVar
+  _ <- forkIO $ do
+    atomically (unsafeIOToSTM (modifyIORef runs (+ 1)) >> waitFor ready)
+    putMVar waited ()
+  replicateM_ 100 yield
+  atomically (writeTVar ready True)
+  takeMVar waited
+  total <- readIORef runs
+  putStrLn ("transaction runs at most two: " <> show (total <= 2))
+
+-- Two threads wait in transactions that retry, and no thread can commit.
+-- Each transaction raises BlockedIndefinitelyOnSTM, as in GHC.
+transactionDeadlock :: IO ()
+transactionDeadlock = do
+  never <- newTVarIO False
+  other <- newEmptyMVar
+  _ <- forkIO (try (atomically (waitFor never)) >>= putMVar other . blocked)
+  own <- try (atomically (waitFor never))
+  forked <- takeMVar other
+  putStrLn ("transactions blocked: " <> show (blocked own, forked))
+  where
+    blocked :: Either BlockedIndefinitelyOnSTM () -> Bool
+    blocked = either (const True) (const False)
+
+waitFor :: TVar Bool -> STM ()
+waitFor variable = readTVar variable >>= \ready -> if ready then pure () else retry

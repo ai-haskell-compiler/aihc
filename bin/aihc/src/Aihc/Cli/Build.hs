@@ -59,6 +59,7 @@ import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..), quietProgress, withProgress)
 import Aihc.Cli.Store (defaultStoreRoot)
+import Aihc.Cabal qualified as Cabal
 import Aihc.Hackage.Cabal (ExecutableInfo (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, mkPackageName, unPackageName)
@@ -77,7 +78,7 @@ import Aihc.Resolve (Package (..), PackageId (..))
 import Control.Monad (forM, forM_, unless, when)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import System.Directory (canonicalizePath, doesFileExist, getCurrentDirectory, makeAbsolute)
@@ -114,7 +115,10 @@ build = buildWith (quietProgress stdout)
 data ExecutableTarget = ExecutableTarget
   { executableName :: !String,
     executableComponent :: !ExecutableComponent,
-    executableOutput :: !FilePath
+    executableOutput :: !FilePath,
+    -- | The environment variables that a run of the program adds. See
+    -- 'builtEnvironment'.
+    executableEnvironment :: ![(String, String)]
   }
 
 -- | One program that a build linked.
@@ -129,7 +133,11 @@ data BuiltProgram = BuiltProgram
     -- program reads: the package of the program, the local packages below
     -- it, and the local packages of its build tools. See
     -- 'componentLocalRoots'.
-    builtLocalRoots :: ![FilePath]
+    builtLocalRoots :: ![FilePath],
+    -- | The environment variables that a run of the program adds: the
+    -- @<name>_datadir@ variables of 'dataDirectoryVariables'. Thus the
+    -- @Paths_@ module of each package finds the data files of the package.
+    builtEnvironment :: ![(String, String)]
   }
   deriving (Eq, Show)
 
@@ -234,6 +242,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
               compileTimingReport = buildTimingReport options,
+              compileCacheSettings = Nothing,
               compileUseColor = progressColor reporter,
               compileProgress = reporter
             }
@@ -256,7 +265,7 @@ linkPrograms reporter options adjust targetsOf = do
           inProgressItem (componentItem component) $
             linkCompiledExecutable config (positionIndependence options) (buildWasmImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
           report (ProgressDone (componentItem component))
-          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component))
+          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component) (executableEnvironment executable))
 
 -- | The source directories of the local packages that a component reads.
 -- The source directory of the component is the first. A development build
@@ -297,7 +306,7 @@ mainModuleTarget options config storeTargetRoot = do
   component <- mainModuleExecutable (compileProgress config) options currentDirectory buildRoot request
   pure
     ( buildLocations storeTargetRoot buildRoot True,
-      [ExecutableTarget (takeFileName output) component output]
+      [ExecutableTarget (takeFileName output) component output []]
     )
 
 -- | Every executable or every test suite of the Cabal package the input
@@ -400,6 +409,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
     -- it local. What the user asked for decides instead: a directory is
     -- local, a Hackage release is not.
     rootedPlans <- mapM (markRootPlan canonicalRoot origin) plans
+    environment <- dataDirectoryVariables rootPlan {planSourcePath = canonicalRoot} rootedPlans
     let component =
           ExecutableComponent
             { -- The entry archive of the target refers to the entry of the
@@ -420,7 +430,31 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
                 entry <- writeEntryModule outputRoot mainModule (map (packageManifestName . installedManifest) packages)
                 pure (executableInfoFiles executable <> [entry], executableInfoCCompileInfo executable)
             }
-    pure (ExecutableTarget name component (outputDirectory </> executableFileName target name))
+    pure (ExecutableTarget name component (outputDirectory </> executableFileName target name) environment)
+
+-- | The @<name>_datadir@ variable of the package of a program and of each
+-- package below the program that has data files. Cabal gives the variable
+-- of the package to a test suite, and the other packages find their data
+-- files in their installation. The @Paths_@ module of a package of aihc
+-- names a directory under @/usr/local@, so the variable gives the
+-- @data-dir@ of each package in its source directory. The variable of the
+-- package of the program is first.
+dataDirectoryVariables :: PackagePlan -> [PackagePlan] -> IO [(String, String)]
+dataDirectoryVariables rootPlan plans = do
+  let below = Map.elems (go Map.empty plans)
+      go found pending =
+        case pending of
+          [] -> found
+          plan : rest
+            | Map.member (planName plan) found -> go found rest
+            | otherwise -> go (Map.insert (planName plan) plan found) (planDependencyPlans plan <> rest)
+      hasDataFiles plan = isJust (Cabal.packageFieldText (planDescription plan) "data-files")
+  forM (rootPlan : [plan | plan <- below, planName plan /= planName rootPlan, hasDataFiles plan]) $ \plan -> do
+    root <- makeAbsolute (planSourcePath plan)
+    let dataDirectory = maybe "" (T.unpack . T.strip) (Cabal.packageFieldText (planDescription plan) "data-dir")
+    pure (map underscore (unPackageName (planName plan)) <> "_datadir", root </> dataDirectory)
+  where
+    underscore character = if character == '-' then '_' else character
 
 -- | Build and link one executable of a package whose plan is already
 -- solved, and give the absolute path of the executable. The lookup gives

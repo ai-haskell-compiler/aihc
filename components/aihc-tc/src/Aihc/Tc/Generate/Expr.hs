@@ -1225,12 +1225,17 @@ applicationSpine expected ambient expr = do
             uncurry (quickLookUnify instantiationVariables)
     _ -> pure ()
   (steps, resultTy, spineVariables) <- planSpine (qualifiedBody <$> expected) instantiationVariables headTypeArgs headTy frames
+  -- An expected type with a quantifier gets no look. Its body mentions the
+  -- bound variables, and the result type must not get them. In @useB (mk
+  -- cust)@ with @mk :: (forall a. C a => Maybe a) -> (forall b. C b => b)@,
+  -- the look gave @b := forall d. C d => d@. The second pass skolemizes the
+  -- expected type, and then it relates the two types.
   case expected of
-    Just expectedTy -> do
+    Just expectedTy | not (isPolyType (qualifiedBody expectedTy)) -> do
       qualified <- anyM qualifiedArgument steps
       let guided = any guidedArgument steps
       when (qualified || (guided && not (isPolyType expectedTy))) (quickLookUnify spineVariables expectedTy resultTy)
-    Nothing -> pure ()
+    _ -> pure ()
   (expr', stepCts) <- checkSpineSteps headExpr steps
   -- An application with a polymorphic result, for example a record field
   -- of higher rank applied to its record, is instantiated like a variable.

@@ -2,9 +2,13 @@ cabal-version: 3.0
 name: plain
 version: 0.1.0.0
 build-type: Simple
+data-dir: share
+data-files: note.txt
 
 library
   exposed-modules: Plain
+  other-modules: Paths_plain
+  autogen-modules: Paths_plain
   hs-source-dirs: src
   build-depends: base
   default-language: Haskell2010
