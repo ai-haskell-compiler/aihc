@@ -141,6 +141,7 @@ tests =
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
+                       testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
@@ -2164,6 +2165,69 @@ test_buildStmTimerWake getStore = do
         assertEqual "stm-timer-wake stderr" "" stderr
         assertEqual "stm-timer-wake exit status" ExitSuccess status
         assertEqual "stm-timer-wake stdout" "done\n" stdout
+
+-- At a deadlock, the runtime raises an exception in the newest blocked
+-- thread. The fixture keeps its main thread with a stable pointer, as the
+-- thread pool of test-framework does. Before, each thread that waited for
+-- an MVar got BlockedIndefinitelyOnMVar, the main thread too. On one
+-- capability, a transaction that retried raised BlockedIndefinitelyOnSTM
+-- at once, before the thread that it waited for got its exception. Two
+-- transactions that retried let each other run for all time.
+test_buildStmDeadlock :: IO SeedStore -> Assertion
+test_buildStmDeadlock getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/stm-deadlock"
+  withSandbox getStore "aihc-build-stm-deadlock" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "stm-deadlock"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N2", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual "stm-deadlock stderr" "" stderr
+          assertEqual "stm-deadlock exit status" ExitSuccess status
+          assertEqual
+            "stm-deadlock stdout"
+            "Left thread blocked indefinitely in an MVar operation\n[\"blocked\",\"blocked\"]\n"
+            stdout
 
 -- | A build compiles a store package in a staging directory, and the
 -- modules of a local package that import it read its optimizer interfaces
