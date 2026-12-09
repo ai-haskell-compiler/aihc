@@ -25,11 +25,11 @@ int aihc_clone_file(const char *source, const char *destination) {
 #include <unistd.h>
 
 int aihc_clone_file(const char *source, const char *destination) {
-  int input = open(source, O_RDONLY | O_CLOEXEC);
+  int input = open(source, O_RDONLY);
   if (input < 0) {
     return 1;
   }
-  int output = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  int output = open(destination, O_WRONLY | O_CREAT | O_EXCL, 0644);
   if (output < 0) {
     close(input);
     return 1;
