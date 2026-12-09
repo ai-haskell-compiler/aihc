@@ -297,7 +297,10 @@ With several capabilities, the runtime freezes only a thunk of the local
 heap. A global thunk would make the AP_STACK thunk and everything that its
 frames name global. The work that continues later would then update global
 thunks with local values, and each update would be an escape. That costs
-more than the work again, so a global thunk goes back to its code.
+more than the work again. Thus a global thunk that no thread claimed goes
+back to its code. A claimed thunk cannot go back to its code, because the
+collector deletes the free variables of a claimed thunk. Thus the runtime
+freezes a claimed thunk always, also when it is global.
 
 An AP_STACK thunk holds the copies, the resumption at the top of the
 segment, and the masking state there. Its entry claims the thunk and clears
@@ -312,8 +315,10 @@ The resumption at the top can continue later in these places:
 - the entry check of the evaluation helpers, where the state is the value
   and its continuation;
 - a scheduler primitive and a suspended thread, where the state is the
-  resumption record. A cancelled wait has only its continuation, so its
-  thunk goes back to its code;
+  resumption record. A cancelled wait becomes a wait resumption. It holds
+  the wait object, the kind of the wait, and the value of a put or a
+  `throwTo`. When the thunk resumes, the thread does the wait again. A
+  cancelled blackhole wait becomes an evaluation of the blackhole;
 - a replay reservation, where the state is the code and the arguments of
   the function. The replay helper puts them into a replay closure. Field
   zero of the closure is the index of the continuation argument. Field one
@@ -328,7 +333,15 @@ The resumption at the top can continue later in these places:
 Another heap check cannot continue its computation later. At such a check,
 an interrupt waits for up to 64 heap checks for one of the places above.
 After that, the delivery starts at the highest live frame among the roots,
-and the thunk of the first update frame goes back to its code.
+but only when the thread did not claim the thunk of the first update frame.
+That thunk then goes back to its code. When the thread claimed it, the
+delivery waits for one of the places above.
+
+A synchronous exception that unwinds an update frame of a claimed thunk
+updates the thunk with a frozen raise of the exception, as GHC does. The
+thunk then raises the same exception at each evaluation, and its waiters
+get the exception. A synchronous exception does not change a thunk that no
+thread claimed.
 
 ### Context switches
 

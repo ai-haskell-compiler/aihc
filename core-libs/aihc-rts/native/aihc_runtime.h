@@ -107,7 +107,21 @@ enum {
      of a thunk that an asynchronous exception interrupted resume this way,
      and so does the top of a frozen evaluation. */
   AIHC_RESUME_EVAL,
+  /* Do a cancelled wait again, then continue. The function field is the
+     object of the wait, the value field is the value of a put or the
+     exception of a throwTo, and the count field is an AihcWaitKind. An
+     asynchronous exception cancels a wait, and the frozen evaluation of the
+     wait resumes this way. Then a later evaluation waits again, as the
+     block frames of GHC do. */
+  AIHC_RESUME_WAIT,
 };
+typedef enum {
+  AIHC_WAIT_MVAR_TAKE,
+  AIHC_WAIT_MVAR_READ,
+  AIHC_WAIT_MVAR_PUT,
+  AIHC_WAIT_THROW_TO,
+  AIHC_WAIT_IO,
+} AihcWaitKind;
 typedef uint64_t AihcResumeKind;
 
 typedef struct {
@@ -1032,6 +1046,11 @@ const AihcResume *aihc_continuation_resume(AihcCapability *capability,
                                            AihcValue *continuation);
 const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
                              AihcValue *continuation);
+/* Do a wait again that an asynchronous exception cancelled. The scheduler
+   calls it for the resumption AIHC_RESUME_WAIT. */
+const AihcResume *aihc_wait_again(AihcCapability *capability, AihcValue *object,
+                                  AihcValue *continuation, AihcSlot value,
+                                  uint64_t wait);
 /* Asynchronous exceptions. See "Asynchronous exceptions" in
    docs/exceptions.md. The mask operations push a restore-mask frame and
    apply the action. These operations do not collect. */
