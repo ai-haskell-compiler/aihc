@@ -28,9 +28,10 @@ import Aihc.Cli.Lto (compileLtoProgram, moduleCorePath)
 import Aihc.Cli.Options (LinkExeOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
+import Control.Concurrent (getNumCapabilities)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
@@ -46,6 +47,7 @@ import System.Directory
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
+    findExecutable,
     listDirectory,
     makeAbsolute,
     removeFile,
@@ -81,6 +83,11 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
   let linksCObjectsDirectly package =
         llvmLto target lto || packageManifestName (installedManifest package) == "aihc-rts"
   cObjects <- fmap concat (mapM packageCObjects (filter linksCObjectsDirectly orderedPackages))
+  -- The link generates the code of a link-time optimized program in one
+  -- partition for each capability of this process, when LLD is available;
+  -- see 'llvmLtoPartitionArguments'.
+  capabilities <- getNumCapabilities
+  lld <- isJust <$> findExecutable "ld.lld"
   -- A link-time optimized build of the LLVM target links no archive: the
   -- archive of each package holds bitcode without a symbol table, so the
   -- link takes the wrapper objects of the package as objects; see
@@ -123,7 +130,7 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
         LinkLibraries
           { linkCxxStdLib = cxxStdLib,
             linkArguments,
-            linkLtoArguments = llvmLtoLinkArguments target lto (compileOptimization compileConfig),
+            linkLtoArguments = llvmLtoLinkArguments target lto (compileOptimization compileConfig) <> llvmLtoPartitionArguments target lto lld capabilities,
             linkPositionIndependence = independence
           }
       -- A @--lto@ build compiles the System FC of the whole program at each
