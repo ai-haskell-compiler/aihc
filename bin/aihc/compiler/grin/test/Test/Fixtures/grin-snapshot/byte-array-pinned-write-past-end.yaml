@@ -7,7 +7,7 @@ program: |
 
   $loop (counter :: IntRep) -> IntRep =
     case (counter :: IntRep) as tested :: IntRep of
-      200 ->
+      2000 ->
         constant (counter :: IntRep)
       _ ->
         (schedule :: BoxedRep Unlifted) <- primitive-call @(BoxedRep Unlifted) newPinnedByteArray# (4168 :: IntRep)
@@ -18,7 +18,7 @@ program: |
 
   $entry -> IntRep =
     call @IntRep $loop (0 :: IntRep)
-return: "200"
+return: "2000"
 heap: "[]"
 status: pass
 reason: A write of one word past the end of a pinned byte array must not corrupt the C allocator. GHC lets this write occur, and the Blowfish key schedule of cryptonite does it.
