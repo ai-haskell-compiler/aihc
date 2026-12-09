@@ -14,6 +14,7 @@ import Data.Array.Byte (ByteArray)
 import qualified Data.Kind as Kind
 import qualified GHC.Exts as Exts
 import Data.Proxy (Proxy (..))
+import Data.Tuple (Solo (..))
 import Data.Word (Word8)
 import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
@@ -500,9 +501,9 @@ main = do
   -- The types of Template Haskell have Generic instances, as in GHC.
   putStrLn (datatypeName (from (mkName "x")))
   putStrLn (show (Wrapped 'w'))
-  -- A boxed tuple with one element is the element in parentheses, as in
-  -- GHC. The package store makes such tuples and tuple patterns.
-  print ($(lamE [tupP [varP (mkName "v")]] (tupE [[|v + 1|]])) (4 :: Int))
+  -- A boxed tuple with one element is a Solo, as in GHC. This is true for
+  -- an expression, a pattern, and a type. The package OneTuple uses this.
+  print ($(sigE (lamE [tupP [varP (mkName "v")]] (tupE [[|v + 1|]])) (appT (appT arrowT (appT (tupleT 1) [t|Int|])) (appT (tupleT 1) [t|Int|]))) (MkSolo 4))
   -- A quote with pattern splices.
   print $(patternSplices True)
   -- The package of a name of the program: from a name quote, from reify,

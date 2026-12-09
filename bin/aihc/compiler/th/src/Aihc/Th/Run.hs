@@ -157,30 +157,39 @@ docsFromTree tree =
 -- The library gives the package @ghc-prim@ to some built-in names, as GHC
 -- does. An example is the name that @tupleTypeName@ gives. The function
 -- changes that package to the given id of the @aihc-prim@ package, which
--- has these names. The kinds @StarT@ and @ConstraintT@ become the names of
--- @Type@ and @Constraint@ in @GHC.Types@ of @ghc-prim@ first.
+-- has these names. The built-in names of 'builtinNames' get the package
+-- @ghc-prim@ first.
 fromSplice :: (Text, Text) -> Maybe PackageId -> Tree -> Tree
 fromSplice (splice, original) prim =
-  maybe id (renamePackageId "ghc-prim" . packageIdText) prim . renamePackageId splice original . builtinKinds
+  maybe id (renamePackageId "ghc-prim" . packageIdText) prim . renamePackageId splice original . builtinNames
 
--- | Change the kinds @StarT@ and @ConstraintT@ to type constructors of
--- @GHC.Types@, in each type of a tree.
-builtinKinds :: Tree -> Tree
-builtinKinds tree =
+-- | Change the built-in syntax of a tree to names of @ghc-prim@:
+--
+-- * The kinds @StarT@ and @ConstraintT@ become the type constructors
+--   @Type@ and @Constraint@ of @GHC.Types@.
+-- * A boxed tuple with one element is a 'Solo' of @GHC.Tuple@, as in GHC.
+--   @TupE [Just e]@ becomes @MkSolo (e)@, @TupP [p]@ becomes
+--   @MkSolo (p)@, and @TupleT 1@ becomes @Solo@. The parentheses keep
+--   an operator chain in the element apart from the application.
+builtinNames :: Tree -> Tree
+builtinNames tree =
   case tree of
-    TreeNode "StarT" [] -> kind "Type"
-    TreeNode "ConstraintT" [] -> kind "Constraint"
-    TreeNode constructor fields -> TreeNode constructor (map builtinKinds fields)
+    TreeNode "StarT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Type"]
+    TreeNode "ConstraintT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Constraint"]
+    TreeNode "TupleT" [TreeInteger 1] -> TreeNode "ConT" [primName "TcClsName" "GHC.Tuple" "Solo"]
+    TreeNode "TupE" [TreeNode "(:)" [TreeNode "Just" [element], TreeNode "[]" []]] ->
+      TreeNode "AppE" [TreeNode "ConE" [mkSolo], TreeNode "ParensE" [builtinNames element]]
+    TreeNode "TupP" [TreeNode "(:)" [element, TreeNode "[]" []]] ->
+      TreeNode "ConP" [mkSolo, TreeNode "[]" [], TreeNode "(:)" [TreeNode "ParensP" [builtinNames element], TreeNode "[]" []]]
+    TreeNode constructor fields -> TreeNode constructor (map builtinNames fields)
     _ -> tree
   where
-    kind name =
+    mkSolo = primName "DataName" "GHC.Tuple" "MkSolo"
+    primName space home name =
       TreeNode
-        "ConT"
-        [ TreeNode
-            "Name"
-            [ TreeNode "OccName" [TreeString name],
-              TreeNode "NameG" [TreeNode "TcClsName" [], TreeNode "PkgName" [TreeString "ghc-prim"], TreeNode "ModName" [TreeString "GHC.Types"]]
-            ]
+        "Name"
+        [ TreeNode "OccName" [TreeString name],
+          TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString "ghc-prim"], TreeNode "ModName" [TreeString home]]
         ]
 
 -- | Change a package id to a different package id, in each name of a tree.

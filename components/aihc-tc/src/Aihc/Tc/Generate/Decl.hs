@@ -693,7 +693,7 @@ data PendingModule = PendingModule
 tcModuleBody :: [Extension] -> [GlobalName] -> Map Entity CheckedSig -> Module -> TcM PendingModule
 tcModuleBody extensions visibleTerms schemes m = withVisibleTerms (map EntityGlobal visibleTerms) $ do
   declaredDefaults <- moduleDefaultTypes (moduleDecls m)
-  localDefaultTypes (OverloadedStrings `elem` extensions) declaredDefaults (tcModuleBodyWithDefaults schemes m)
+  localDefaultTypes (OverloadedStrings `elem` extensions) (ExtendedDefaultRules `elem` extensions) declaredDefaults (tcModuleBodyWithDefaults schemes m)
 
 -- | The candidate types of the module @default@ declaration.
 --

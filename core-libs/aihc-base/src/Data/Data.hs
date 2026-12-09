@@ -68,6 +68,7 @@ import GHC.Prim.Real (Ratio (..))
 import GHC.Ptr (Ptr)
 import GHC.Read (Read)
 import GHC.Real (Integral (..), Rational, Real (..), fromIntegral, (%))
+import GHC.Tuple (Solo (..))
 import GHC.Show (Show (..))
 import GHC.Types (Bool (..), Char, Double, Float, Ordering (..), Type)
 import GHC.Word (Word, Word16, Word32, Word64, Word8)
@@ -520,6 +521,19 @@ instance Data Word8 where
 
 word8Type :: DataType
 word8Type = mkIntType "Data.Word.Word8"
+
+instance (Data a) => Data (Solo a) where
+  gfoldl f z (MkSolo a) = z MkSolo `f` a
+  gunfold k z _ = k (z MkSolo)
+  toConstr _ = soloConstr
+  dataTypeOf _ = soloDataType
+  dataCast1 f = gcast1 f
+
+soloConstr :: Constr
+soloConstr = mkConstr soloDataType "MkSolo" [] Prefix
+
+soloDataType :: DataType
+soloDataType = mkDataType "GHC.Tuple.Solo" [soloConstr]
 
 instance (Data a, Data b) => Data (a, b) where
   gfoldl f z (a, b) = z (,) `f` a `f` b

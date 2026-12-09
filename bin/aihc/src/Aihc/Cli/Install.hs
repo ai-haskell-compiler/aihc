@@ -1639,6 +1639,9 @@ slotsClosure slots = Map.elems (Map.fromList [(slotOrder below, below) | slot <-
 -- partition task, and a finish task, but nothing depends on it.
 data ExecutableSlot = ExecutableSlot
   { executableSlotComponent :: !ExecutableComponent,
+    -- | The packages that the executable names as its dependencies. Its
+    -- modules can import only the modules of these packages.
+    executableSlotDependencies :: ![PackageSlot],
     -- | Every package below the executable, each once.
     executableSlotClosure :: ![PackageSlot],
     executableSlotOrder :: !Int,
@@ -1658,7 +1661,7 @@ executableSlot shared graph order (component, dependencies) = do
   base <- allocateTaskIds graph 3
   compiled <- newEmptyTMVarIO
   let closure = slotsClosure dependencies
-      slot = ExecutableSlot component closure order (TaskId base) (TaskId (base + 1)) (TaskId (base + 2)) compiled
+      slot = ExecutableSlot component dependencies closure order (TaskId base) (TaskId (base + 1)) (TaskId (base + 2)) compiled
   forM_ closure $ \below -> atomically (modifyTVar' (slotReaders below) (+ 1))
   addTasks
     graph
@@ -1673,8 +1676,9 @@ executableSlot shared graph order (component, dependencies) = do
   pure slot
 
 -- | Find the sources of an executable and add its parse tasks and its
--- partition task. The modules of the executable see every package below
--- it, as the packages of an install see their dependencies.
+-- partition task. The modules of the executable see only the packages that
+-- it names as its dependencies, as the packages of an install see their
+-- dependencies. The executable links every package below it.
 prepareExecutable :: InstallShared -> TaskGraph -> ExecutableSlot -> IO ()
 prepareExecutable shared graph slot = do
   let component = executableSlotComponent slot
@@ -1736,8 +1740,8 @@ prepareExecutable shared graph slot = do
         moduleBuildFinishTask = executableSlotFinishTask slot,
         moduleBuildPartitionAfter = map slotPartitionTask closure,
         moduleBuildFinishAfter = map slotFinishTask closure,
-        moduleBuildDependencies = mapM slotDependency closure,
-        moduleBuildQuoteLibrary = quoteLibraryOf closure closure,
+        moduleBuildDependencies = mapM slotDependency (executableSlotDependencies slot),
+        moduleBuildQuoteLibrary = quoteLibraryOf (executableSlotDependencies slot) closure,
         moduleBuildPlanConstraints = planConstraintsOf closure,
         moduleBuildPlanPins = planPinsOf closure,
         moduleBuildPartitioned = const (pure ()),

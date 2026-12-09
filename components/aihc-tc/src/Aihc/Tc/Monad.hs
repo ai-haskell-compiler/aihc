@@ -53,6 +53,8 @@ module Aihc.Tc.Monad
     boolType,
     charType,
     stringType,
+    unitType,
+    listTyConType,
     listTyConOfWiring,
     TcEnv (..),
     TcBinder (..),
@@ -120,6 +122,7 @@ module Aihc.Tc.Monad
     localDefaultTypes,
     getDefaultTypes,
     getOverloadedStrings,
+    getExtendedDefaultRules,
     getUndecidableInstances,
     useFunDepFuel,
     resetFunDepFuel,
@@ -300,6 +303,9 @@ data TcEnv = TcEnv
     -- defaulting as GHC does: IsString counts as a numeric class, and
     -- String follows the standard default list.
     tcEnvOverloadedStrings :: !Bool,
+    -- | Whether ExtendedDefaultRules is on in the current module. It
+    -- relaxes the group test of defaulting as GHC does.
+    tcEnvExtendedDefaultRules :: !Bool,
     -- | Whether ScopedTypeVariables is on. Without it, no binding scopes
     -- its type variables over its body.
     tcEnvScopedTypeVariables :: !Bool,
@@ -473,6 +479,19 @@ stringType = do
   elementType <- charType
   pure (TcTyCon listTyCon [elementType])
 
+-- | The unit type @()@.
+unitType :: TcM TcType
+unitType = do
+  kinds <- getKinds
+  unitTyCon <- flip mkWiredTyCon (typeKind kinds) =<< wiredTupleTyCon Boxed 0
+  pure (TcTyCon unitTyCon [])
+
+-- | The list type constructor @[]@ with no argument.
+listTyConType :: TcM TcType
+listTyConType = do
+  listTyCon <- listTyConOfWiring
+  pure (TcTyCon listTyCon [])
+
 -- | The list type constructor, for a list literal or a comprehension.
 listTyConOfWiring :: TcM TyCon
 listTyConOfWiring = do
@@ -525,9 +544,7 @@ undeterminedTypeOfKind :: TcType -> TcM TcType
 undeterminedTypeOfKind kind = do
   kinds <- getKinds
   case kind of
-    KType -> do
-      unitTyCon <- flip mkWiredTyCon (typeKind kinds) =<< wiredTupleTyCon Boxed 0
-      pure (TcTyCon unitTyCon [])
+    KType -> unitType
     KRuntimeRep -> pure (liftedRep kinds)
     _ -> do
       anyTyCon <- anyTyConOfWiring
@@ -575,6 +592,7 @@ emptyTcEnv config =
       tcEnvMonomorphismRestriction = True,
       tcEnvDefaultTypes = Nothing,
       tcEnvOverloadedStrings = False,
+      tcEnvExtendedDefaultRules = False,
       tcEnvScopedTypeVariables = False,
       tcEnvUndecidableInstances = False,
       tcEnvPostfixOperators = False,
@@ -1706,10 +1724,16 @@ replaceMapEntry label key value entries
 
 -- | Run a computation with adjusted local type-checker options.
 -- | Run an action with the candidate types of a module @default@ declaration
--- and with the OverloadedStrings setting of that module.
-localDefaultTypes :: Bool -> Maybe [TcType] -> TcM a -> TcM a
-localDefaultTypes overloadedStrings types =
-  local $ \env -> env {tcEnvDefaultTypes = types, tcEnvOverloadedStrings = overloadedStrings}
+-- and with the OverloadedStrings and ExtendedDefaultRules settings of that
+-- module.
+localDefaultTypes :: Bool -> Bool -> Maybe [TcType] -> TcM a -> TcM a
+localDefaultTypes overloadedStrings extendedDefaultRules types =
+  local $ \env ->
+    env
+      { tcEnvDefaultTypes = types,
+        tcEnvOverloadedStrings = overloadedStrings,
+        tcEnvExtendedDefaultRules = extendedDefaultRules
+      }
 
 -- | The candidate types of the module @default@ declaration, if it has one.
 getDefaultTypes :: TcM (Maybe [TcType])
@@ -1718,6 +1742,10 @@ getDefaultTypes = asks tcEnvDefaultTypes
 -- | Whether OverloadedStrings is on in the current module.
 getOverloadedStrings :: TcM Bool
 getOverloadedStrings = asks tcEnvOverloadedStrings
+
+-- | Whether ExtendedDefaultRules is on in the current module.
+getExtendedDefaultRules :: TcM Bool
+getExtendedDefaultRules = asks tcEnvExtendedDefaultRules
 
 -- | Whether UndecidableInstances is on.
 getUndecidableInstances :: TcM Bool
