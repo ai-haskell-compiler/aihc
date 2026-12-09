@@ -22,6 +22,7 @@ where
 
 import Aihc.Grin.Gc (GcGrinProgram (..))
 import Aihc.Grin.Syntax
+import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
 import Data.ByteString (ByteString)
 import Data.IntMap.Strict (IntMap)
@@ -30,6 +31,10 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -60,24 +65,23 @@ mergeIdenticalFunctions gc
         | (index, function) <- zip [0 ..] (grinFunctions program),
           not (Set.member (grinFunctionName function) exported)
         ]
-    groups = Map.fromListWith IntSet.union [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
+    groups = positionsByKey candidates
     users =
-      Map.fromListWith
-        IntSet.union
+      MonoidMap.fromList
         [ (referenced, IntSet.singleton index)
         | (index, (_, key)) <- IntMap.toList candidates,
           referenced <- keyFunctions key
         ]
-    replacements = mergeRounds candidates groups users (Map.keys groups) Map.empty
+    replacements = mergeRounds candidates groups users (MonoidMap.nonNullKeys groups) Map.empty
 
 -- | The state of the merge rounds: the key of each remaining candidate by its
 -- position in the program, the candidates of each key, and the candidates
 -- whose keys refer to each function.
 mergeRounds ::
   IntMap (FunctionName, Key) ->
-  Map Key IntSet ->
-  Map FunctionName IntSet ->
-  [Key] ->
+  MonoidMap Key IntSet ->
+  MonoidMap FunctionName IntSet ->
+  Set Key ->
   Map FunctionName FunctionName ->
   Map FunctionName FunctionName
 mergeRounds keys groups users dirty done
@@ -86,13 +90,11 @@ mergeRounds keys groups users dirty done
   where
     -- The kept and removed positions of each group that has more than one
     -- function.
-    merges =
-      [ (kept, removed)
-      | key <- Set.toList (Set.fromList dirty),
-        Just members <- [Map.lookup key groups],
-        (kept, removed) <- maybe [] pure (IntSet.minView members),
-        not (IntSet.null removed)
-      ]
+    merges = mapMaybe merge (Set.toList dirty)
+    merge key = do
+      (kept, removed) <- IntSet.minView (MonoidMap.get key groups)
+      guard (not (IntSet.null removed))
+      pure (kept, removed)
     nameAt index = fst (keys IntMap.! index)
     merged =
       Map.fromList
@@ -104,31 +106,29 @@ mergeRounds keys groups users dirty done
     rename name = Map.findWithDefault name name merged
     done' = Map.union (Map.map rename done) merged
     keysLeft = IntMap.withoutKeys keys removedPositions
-    groups' = foldr (\(kept, _) -> Map.insert (snd (keys IntMap.! kept)) (IntSet.singleton kept)) groups merges
+    groups' = groups `MonoidMap.monus` positionsByKey (IntMap.restrictKeys keys removedPositions)
     affected =
-      IntSet.toList
-        ( IntSet.intersection
-            (IntMap.keysSet keysLeft)
-            (IntSet.unions [Map.findWithDefault IntSet.empty removed users | removed <- Map.keys merged])
-        )
-    changed =
-      [ (index, name, old, renameKey name rename old)
-      | index <- affected,
-        let (name, old) = keysLeft IntMap.! index
-      ]
-    keys' = foldr (\(index, name, _, new) -> IntMap.insert index (name, new)) keysLeft changed
-    groups'' =
-      foldr
-        (\(index, _, _, new) -> Map.insertWith IntSet.union new (IntSet.singleton index))
-        (foldr (\(index, _, old, _) -> Map.update (nonEmpty . IntSet.delete index) old) groups' changed)
-        changed
-    nonEmpty set = if IntSet.null set then Nothing else Just set
+      IntMap.restrictKeys
+        keysLeft
+        (foldMap (`MonoidMap.get` users) (Map.keysSet merged))
+    renamed =
+      IntMap.map (\(name, old) -> (name, renameKey name rename old)) affected
+    keys' = IntMap.union renamed keysLeft
+    groups'' = groups' `MonoidMap.monus` positionsByKey affected <> moved
+    moved = positionsByKey renamed
     users' =
-      Map.foldrWithKey
-        (\removed kept -> Map.insertWith IntSet.union kept (Map.findWithDefault IntSet.empty removed users))
-        (Map.withoutKeys users (Map.keysSet merged))
-        merged
-    dirty' = [new | (_, _, _, new) <- changed]
+      MonoidMap.nullifyKeysIn (Map.keysSet merged) users
+        <> MonoidMap.fromList
+          [ (kept, MonoidMap.get removed users)
+          | (removed, kept) <- Map.toList merged
+          ]
+    dirty' = MonoidMap.nonNullKeys moved
+
+-- | The positions of each key.
+positionsByKey :: IntMap (FunctionName, Key) -> MonoidMap Key IntSet
+positionsByKey m =
+  MonoidMap.fromList
+    [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList m]
 
 -- | The functions that a key refers to.
 keyFunctions :: Key -> [FunctionName]
