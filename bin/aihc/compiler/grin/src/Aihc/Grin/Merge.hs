@@ -30,6 +30,7 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -68,7 +69,7 @@ mergeIdenticalFunctions gc
         | (index, (_, key)) <- IntMap.toList candidates,
           referenced <- keyFunctions key
         ]
-    replacements = mergeRounds candidates groups users (Map.keys groups) Map.empty
+    replacements = mergeRounds candidates groups users (Map.keysSet groups) Map.empty
 
 -- | The state of the merge rounds: the key of each remaining candidate by its
 -- position in the program, the candidates of each key, and the candidates
@@ -77,7 +78,7 @@ mergeRounds ::
   IntMap (FunctionName, Key) ->
   Map Key IntSet ->
   Map FunctionName IntSet ->
-  [Key] ->
+  Set Key ->
   Map FunctionName FunctionName ->
   Map FunctionName FunctionName
 mergeRounds keys groups users dirty done
@@ -88,7 +89,7 @@ mergeRounds keys groups users dirty done
     -- function.
     merges =
       [ (kept, removed)
-      | key <- Set.toList (Set.fromList dirty),
+      | key <- Set.toList dirty,
         Just members <- [Map.lookup key groups],
         (kept, removed) <- maybe [] pure (IntSet.minView members),
         not (IntSet.null removed)
@@ -128,7 +129,7 @@ mergeRounds keys groups users dirty done
         (\removed kept -> Map.insertWith IntSet.union kept (Map.findWithDefault IntSet.empty removed users))
         (Map.withoutKeys users (Map.keysSet merged))
         merged
-    dirty' = [new | (_, _, _, new) <- changed]
+    dirty' = Set.fromList [new | (_, _, _, new) <- changed]
 
 -- | The functions that a key refers to.
 keyFunctions :: Key -> [FunctionName]
