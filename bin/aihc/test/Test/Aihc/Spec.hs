@@ -142,6 +142,7 @@ tests =
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
+                       testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
@@ -1986,6 +1987,24 @@ test_buildHiddenBase getStore =
     assertEqual "hidden-base exit status" ExitSuccess status
     assertEqual "hidden-base stdout" "7\n" stdout
     assertEqual "hidden-base stderr" "" stderr
+
+-- | A package that reexports one of its own modules gives the new name
+-- only to its dependents, as with Cabal. The package @own-prelude@
+-- reexports @OwnPrelude@ as @Prelude@. Its module @Eight@ uses the
+-- implicit Prelude import, which names the Prelude of @base@. Thus its own
+-- @seven@ is not ambiguous with the @seven@ of @OwnPrelude@.
+test_buildOwnReexport :: IO SeedStore -> Assertion
+test_buildOwnReexport getStore =
+  withBuildPackageSandbox getStore "aihc-build-own-reexport" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/own-reexport"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    assertEqual "built executables" [binDirectory </> "own-reexport"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "own-reexport") [] ""
+    assertEqual "own-reexport exit status" ExitSuccess status
+    assertEqual "own-reexport stdout" "(7,8)\n" stdout
+    assertEqual "own-reexport stderr" "" stderr
 
 -- | Two dependencies can define one C symbol in their @c-sources@, as
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.

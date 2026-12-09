@@ -5,7 +5,6 @@ module Aihc.Resolve
   ( -- * Resolving a unit
     PreparedUnit,
     prepareUnit,
-    prepareUnitWithAliases,
     prepareUnitWithBoots,
     preparedModules,
     preparedOwnExports,
@@ -145,30 +144,15 @@ prepareUnit dependencyExports = prepareUnitWithBoots dependencyExports []
 -- module. The real module can be in this unit or in a dependency.
 prepareUnitWithBoots :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareUnitWithBoots dependencyExports boots modules =
-  preparedWith id dependencyExports boots modules (collectUnitExports dependencyExports modules boots)
-
--- | Prepare a unit whose package also gives other names to some of its
--- modules. The function adds these aliases to a map of exports. The
--- exports of the unit and the aliases can refer to each other, thus the
--- preparation finds a fixed point. The own exports of the unit do not
--- include the aliases. The boot files are as in 'prepareUnitWithBoots'.
-prepareUnitWithAliases :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
-prepareUnitWithAliases aliases dependencyExports boots modules =
-  preparedWith aliases dependencyExports boots modules (close (mempty, Map.empty))
-  where
-    close previous@(previousOwn, _) =
-      let next = collectUnitExports (aliases (previousOwn <> dependencyExports)) modules boots
-       in if next == previous then next else close next
-
-preparedWith :: (ModuleExports -> ModuleExports) -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> (ModuleExports, Map.Map ModuleKey Scope) -> PreparedUnit
-preparedWith aliases dependencyExports boots modules (ownExports, bootScopes) =
   PreparedUnit
     { preparedModules = modules,
       preparedBoots = boots,
       preparedOwnExports = ownExports,
-      preparedVisibleExports = bootScopesOnly bootScopes <> aliases (ownExports <> dependencyExports),
+      preparedVisibleExports = bootScopesOnly bootScopes <> ownExports <> dependencyExports,
       preparedWarnings = False
     }
+  where
+    (ownExports, bootScopes) = collectUnitExports dependencyExports modules boots
 
 -- | Find the warnings of each module when the unit resolves. Each
 -- 'ResolvedModule' then has its warnings. Without this, the modules have no
