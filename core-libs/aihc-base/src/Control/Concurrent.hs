@@ -49,7 +49,7 @@ import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.Prim (Int#, RealWorld, State#, ThreadId#, mkWeakNoFinalizer#)
 import GHC.Types (Int (I#))
 import GHC.Weak (Weak (..))
-import Prelude (Bool (..), Either, Eq (..), Int, either, fail, otherwise, return, ($), (>>), (>>=))
+import Prelude (Bool (..), Either, Eq (..), Int, either, ioError, otherwise, return, userError, ($), (>>), (>>=))
 
 -- | Run the action in a child thread. Give its result to the callback.
 forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId
@@ -140,9 +140,10 @@ runInNewThread fork action = do
     takeMVar result
   either (\exception -> throwIO (exception :: SomeException)) return outcome
 
+-- | As in GHC, the error is an 'IOError'.
 failNonThreaded :: IO a
 failNonThreaded =
-  fail "RTS doesn't support multiple OS threads (use ghc -threaded when linking)"
+  ioError (userError "RTS doesn't support multiple OS threads (use ghc -threaded when linking)")
 
 bindThread :: ThreadId# -> IO Bool
 bindThread threadId =
