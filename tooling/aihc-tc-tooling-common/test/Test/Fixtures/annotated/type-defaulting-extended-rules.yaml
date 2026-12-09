@@ -1,0 +1,27 @@
+annotated:
+- placeholder
+extensions:
+- ExtendedDefaultRules
+modules:
+- |
+  {-# LANGUAGE ExtendedDefaultRules #-}
+  module Main where
+  import GHC.Types (Bool (..))
+  class Show a where
+    display :: a -> Bool
+  class Arbitrary a where
+    arbitrary :: a
+  data Box a = Box a
+  instance Show Bool where
+    display _ = True
+  instance Show a => Show (Box a) where
+    display _ = True
+  instance Arbitrary Bool where
+    arbitrary = True
+  default (Bool)
+  result :: Bool
+  result = display (Box arbitrary)
+reason: under ExtendedDefaultRules, the interactive class Show permits defaulting
+  of a group with a non-standard class, after Show (Box a) reduces to Show a, as
+  GHC does
+status: pass

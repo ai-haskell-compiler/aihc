@@ -27,6 +27,13 @@
 -- numeric class in the group test, and a module without a @default@
 -- declaration uses @(Integer, Double, String)@. Thus @const "x"@ with an
 -- otherwise unconstrained literal type gets the type @String@.
+--
+-- ExtendedDefaultRules relaxes the group test as GHC does. A group needs a
+-- numeric class or one of the interactive classes @Show@, @Eq@, @Ord@,
+-- @Foldable@, and @Traversable@. The classes of the group can be any
+-- single-parameter classes. A module without a @default@ declaration puts
+-- @()@ and the list type constructor before the standard list. Thus
+-- @print []@ defaults its element type to @()@.
 module Aihc.Tc.Solve.Defaulting
   ( defaultAmbiguousMetas,
     headNormalForm,
@@ -40,7 +47,7 @@ import Aihc.Tc.Constraint (Ct (..), CtOrigin (..), mkWantedCt)
 import Aihc.Tc.Env (InstanceInfo (..), TyConInfo (..))
 import Aihc.Tc.Generalize (predMetaVars)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshEvVar, getClassInstances, getDefaultTypes, getOverloadedStrings, lookupTyCon, stringType, tcSpeculate, writeMetaTv)
+import Aihc.Tc.Monad (TcM, freshEvVar, getClassInstances, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, stringType, tcSpeculate, unitType, writeMetaTv)
 import Aihc.Tc.Solve.Dict (DictResult (..), mostSpecificInstances, solveDict)
 import Aihc.Tc.Solve.Family (reducePredFamilies)
 import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), Unique, applySubstPred)
@@ -70,12 +77,12 @@ defaultAmbiguousMetas keep constraints = do
   case filter (`notElem` keep) (nub (concatMap predMetaVars reduced)) of
     [] -> pure False
     ambiguous -> do
-      overloadedStrings <- getOverloadedStrings
-      candidates <- defaultCandidateTypes overloadedStrings
+      rules <- DefaultingRules <$> getOverloadedStrings <*> getExtendedDefaultRules
+      candidates <- defaultCandidateTypes rules
       if null candidates
         then pure False
         else do
-          results <- mapM (defaultOneMeta overloadedStrings candidates reduced) ambiguous
+          results <- mapM (defaultOneMeta rules candidates reduced) ambiguous
           pure (or results)
 
 -- | The head normal form of a constraint, after the reduction of its type
@@ -113,10 +120,16 @@ reduceToHeadNormalForm depth predicate =
 reductionDepthLimit :: Int
 reductionDepthLimit = 32
 
+-- | The language extensions of the module that change defaulting.
+data DefaultingRules = DefaultingRules
+  { rulesOverloadedStrings :: !Bool,
+    rulesExtendedDefaultRules :: !Bool
+  }
+
 -- | Default one meta-variable, if its constraint group permits it.
-defaultOneMeta :: Bool -> [TcType] -> [Pred] -> Unique -> TcM Bool
-defaultOneMeta overloadedStrings candidates constraints unique =
-  case defaultableGroup overloadedStrings unique constraints of
+defaultOneMeta :: DefaultingRules -> [TcType] -> [Pred] -> Unique -> TcM Bool
+defaultOneMeta rules candidates constraints unique =
+  case defaultableGroup rules unique constraints of
     Nothing -> pure False
     Just classes -> do
       solution <- firstSatisfying candidates classes
@@ -135,18 +148,26 @@ defaultOneMeta overloadedStrings candidates constraints unique =
 -- it. Such a constraint, @C v w@, or an unsolved equality blocks
 -- defaulting, as does a non-standard class or a group without a numeric
 -- class. Under OverloadedStrings, @IsString@ counts as a numeric class.
-defaultableGroup :: Bool -> Unique -> [Pred] -> Maybe [TyCon]
-defaultableGroup overloadedStrings unique constraints = do
+-- Under ExtendedDefaultRules, an interactive class also permits the group,
+-- and the group can contain a non-standard class.
+defaultableGroup :: DefaultingRules -> Unique -> [Pred] -> Maybe [TyCon]
+defaultableGroup rules unique constraints = do
   classes <- traverse classOfConstraint mentioning
   let names = map tyConName classes
-  if any isNumericLike names && all isStandardClassName names
+  if any permitsDefaulting names && all isAllowedClass names
     then Just (nub classes)
     else Nothing
   where
     mentioning = [predicate | predicate <- constraints, unique `elem` predMetaVars predicate]
 
-    isNumericLike name =
-      isNumericClassName name || (overloadedStrings && name == "IsString")
+    extended = rulesExtendedDefaultRules rules
+
+    permitsDefaulting name =
+      isNumericClassName name
+        || (rulesOverloadedStrings rules && name == "IsString")
+        || (extended && isInteractiveClassName name)
+
+    isAllowedClass name = extended || isStandardClassName name
 
     classOfConstraint predicate =
       case predicate of
@@ -179,17 +200,25 @@ hasInstance ty className = tcSpeculate $ do
 -- | The candidate types that defaulting may choose from.
 --
 -- Under OverloadedStrings, a module without a @default@ declaration also
--- has @String@ after the standard list.
-defaultCandidateTypes :: Bool -> TcM [TcType]
-defaultCandidateTypes overloadedStrings = do
+-- has @String@ after the standard list. Under ExtendedDefaultRules, such a
+-- module has @()@ and @[]@ before the standard list. A @default@
+-- declaration replaces the full list in both cases, as in GHC.
+defaultCandidateTypes :: DefaultingRules -> TcM [TcType]
+defaultCandidateTypes rules = do
   declared <- getDefaultTypes
   case declared of
     Just types -> pure types
     Nothing -> do
       standard <- mapMaybe (fmap standardType) <$> mapM lookupTyCon standardDefaultTypeNames
-      if overloadedStrings
-        then (\string -> standard <> [string]) <$> stringType
-        else pure standard
+      prefix <-
+        if rulesExtendedDefaultRules rules
+          then sequence [unitType, listTyConType]
+          else pure []
+      suffix <-
+        if rulesOverloadedStrings rules
+          then pure <$> stringType
+          else pure []
+      pure (prefix <> standard <> suffix)
   where
     standardType info = TcTyCon (tciTyCon info) []
 
@@ -203,6 +232,12 @@ standardDefaultTypeNames = ["Integer", "Double"]
 isNumericClassName :: Text -> Bool
 isNumericClassName name =
   name `elem` ["Num", "Real", "Integral", "Fractional", "Floating", "RealFrac", "RealFloat"]
+
+-- | The interactive classes of GHC. Under ExtendedDefaultRules, one of them
+-- in a group permits defaulting as a numeric class does.
+isInteractiveClassName :: Text -> Bool
+isInteractiveClassName name =
+  name `elem` ["Show", "Eq", "Ord", "Foldable", "Traversable"]
 
 -- | The standard classes. Defaulting refuses a group that mentions a class
 -- outside this set, so a user class never gets a defaulted argument.
