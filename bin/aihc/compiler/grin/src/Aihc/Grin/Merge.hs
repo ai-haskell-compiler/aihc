@@ -113,7 +113,7 @@ mergeRounds keys groups users dirty done
         (foldMap (`MonoidMap.get` users) (Map.keysSet merged))
     renamed =
       IntMap.map (\(name, old) -> (name, renameKey name rename old)) affected
-    keys' = IntMap.foldrWithKey IntMap.insert keysLeft renamed
+    keys' = IntMap.union renamed keysLeft
     groups'' =
       groups' `MonoidMap.monus` MonoidMap.fromList [(old, IntSet.singleton index) | (index, (_, old)) <- IntMap.toList affected]
         <> moved
