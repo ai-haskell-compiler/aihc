@@ -3,6 +3,7 @@ module Main where
 import BlackholeChecks (blackholeChecks)
 import BlockingChecks (blockingChecks, isBlocking)
 import EnvironmentBlankChecks (environmentBlankChecks)
+import EnvironmentRaceChecks (environmentRaceChecks)
 import FamilyBindChecks (familyBindChecks)
 import FileInputChecks (fileInputChecks)
 import FrozenChecks (frozenChecks)
@@ -27,6 +28,8 @@ main = do
   if files then pure () else error "file input check failed"
   environment <- environmentBlankChecks
   if environment then pure () else error "blank environment check failed"
+  environmentRace <- environmentRaceChecks
+  if environmentRace then pure () else error "concurrent environment check failed"
   ready <- readyChecks
   if ready then pure () else error "input ready check failed"
   blocking <- blockingChecks

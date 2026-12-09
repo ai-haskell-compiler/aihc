@@ -17,7 +17,7 @@ where
 
 import Control.Exception.Base (onException)
 import GHC.IO.Exception (IOErrorType (..), ioError)
-import GHC.Internal.Environment (getFullArgs, getFullEnvironment, setFullArgs, setFullEnvironment)
+import GHC.Internal.Environment (getFullArgs, getFullEnvironment, modifyFullEnvironment, setFullArgs)
 import System.Environment.ExecutablePath (executablePath, getExecutablePath)
 import System.IO.Error (mkIOError)
 import Prelude
@@ -52,9 +52,7 @@ setEnv :: String -> String -> IO ()
 setEnv name value
   | invalidName key = ioError (mkIOError InvalidArgument "setEnv" Nothing Nothing)
   | null entryValue = unsetEnv key
-  | otherwise = do
-      entries <- getFullEnvironment
-      setFullEnvironment (removeName key entries ++ [key ++ "=" ++ entryValue])
+  | otherwise = modifyFullEnvironment (\entries -> removeName key entries ++ [key ++ "=" ++ entryValue])
   where
     key = takeWhile (/= '\NUL') name
     entryValue = takeWhile (/= '\NUL') value
@@ -64,9 +62,7 @@ setEnv name value
 unsetEnv :: String -> IO ()
 unsetEnv name
   | invalidName name = ioError (mkIOError InvalidArgument "unsetEnv" Nothing Nothing)
-  | otherwise = do
-      entries <- getFullEnvironment
-      setFullEnvironment (removeName name entries)
+  | otherwise = modifyFullEnvironment (removeName name)
 
 invalidName :: String -> Bool
 invalidName name = null name || '=' `elem` name
