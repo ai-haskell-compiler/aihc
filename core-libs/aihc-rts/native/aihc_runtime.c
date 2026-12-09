@@ -2599,6 +2599,43 @@ static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode) {
   aihc_stm_waiters_unlock(machine);
 }
 
+/* End the wait of the newest transaction that waits in retry, if its
+   thread is newer than the thread after. The transaction raises
+   BlockedIndefinitelyOnSTM. See aihc_deadlock_raise. The result is zero
+   when no such waiter has a thread. */
+static int aihc_stm_abandon_newest(AihcMachine *machine,
+                                   const AihcThread *after) {
+  aihc_stm_waiters_lock(machine);
+  AihcStmWaiter **newest = NULL;
+  for (AihcStmWaiter **link = &machine->stm_waiters; *link != NULL;
+       link = &(*link)->next) {
+    const AihcThread *thread = (*link)->request->thread;
+    if (thread != NULL && (after == NULL || thread->id > after->id) &&
+        (newest == NULL || thread->id > (*newest)->request->thread->id)) {
+      newest = link;
+    }
+  }
+  if (newest == NULL) {
+    aihc_stm_waiters_unlock(machine);
+    return 0;
+  }
+  AihcStmWaiter *waiter = *newest;
+  AihcIoRequest *request = waiter->request;
+  *newest = waiter->next;
+  if (request->deadline == UINT64_MAX) {
+    --machine->stm_forever_count;
+  }
+  __atomic_store_n(&request->mode, AIHC_STM_WAIT_ABANDONED, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
+  AihcCapability *owner = request->capability;
+  if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
+    aihc_host_wake(owner);
+  }
+  free(waiter);
+  aihc_stm_waiters_unlock(machine);
+  return 1;
+}
+
 /* Whether each IO request of a capability without workers is a
    transaction that waits in retry without a timer. */
 static int aihc_stm_only_forever_waits(AihcCapability *capability) {
@@ -2645,6 +2682,21 @@ static int aihc_machine_work(AihcMachine *machine) {
   return requests == forever ? AIHC_MACHINE_STM_DEADLOCK : AIHC_MACHINE_WORK;
 }
 
+/* The newest thread that waits for an MVar and has no exception to raise,
+   or null. A thread that forks a thread has a smaller id than it. */
+static AihcThread *aihc_deadlock_newest_mvar(AihcMachine *machine) {
+  AihcThread *newest = NULL;
+  for (AihcStack *stack = machine->stacks; stack != NULL; stack = stack->next) {
+    AihcThread *thread = stack->thread;
+    if (thread->blocked_kind == AIHC_BLOCKED_MVAR &&
+        thread->async_exception == NULL &&
+        (newest == NULL || thread->id > newest->id)) {
+      newest = thread;
+    }
+  }
+  return newest;
+}
+
 /* Start the raise of BlockedIndefinitelyOnMVar after a deadlock test found
    no work. The caller is the only capability that runs, thus no other
    capability changes the wait fields of a thread. The deadlock capability
@@ -2654,17 +2706,7 @@ static int aihc_machine_work(AihcMachine *machine) {
 static int aihc_deadlock_begin(AihcMachine *machine) {
   AihcCapability *owner =
       __atomic_load_n(&machine->deadlock_capability, __ATOMIC_SEQ_CST);
-  if (owner == NULL) {
-    return 0;
-  }
-  int waits = 0;
-  for (AihcStack *stack = machine->stacks; stack != NULL; stack = stack->next) {
-    if (stack->thread->blocked_kind == AIHC_BLOCKED_MVAR) {
-      waits = 1;
-      break;
-    }
-  }
-  if (!waits) {
+  if (owner == NULL || aihc_deadlock_newest_mvar(machine) == NULL) {
     return 0;
   }
   /* The flag is work, thus the next deadlock test does not start the raise
@@ -2678,12 +2720,18 @@ static int aihc_deadlock_begin(AihcMachine *machine) {
   return 1;
 }
 
-/* Raise BlockedIndefinitelyOnMVar in each thread that waits for an MVar.
-   GHC raises it in each blocked thread that a collection does not reach
-   from a root. A deadlock leaves no root that reaches a waiting thread,
-   thus each waiting thread gets the exception. As in GHC, the masking
-   state does not stop the raise. The caller is the scheduler of the
-   deadlock capability, which is a safepoint. */
+/* Raise BlockedIndefinitelyOnMVar in the newest thread that waits for an
+   MVar. GHC raises it in each blocked thread that a collection does not
+   reach from a root. The runtime does not find these roots. A program can
+   keep a thread with a root, for example with a stable pointer, and the
+   older threads often wait for the result of a newer thread. Thus the
+   runtime raises the exception in one thread at each deadlock: the newest
+   blocked thread. Its handler can then end the wait of an older thread.
+   When the deadlock stays, the next deadlock test raises an exception in
+   the next thread. As in GHC, the masking state does not stop the raise.
+   The caller is the scheduler of the deadlock capability, which is a
+   safepoint. No other capability runs between the deadlock test and the
+   raise, thus the newest thread is the same. */
 static void aihc_deadlock_raise(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   /* A thread of another capability cannot keep a value of the local heap
@@ -2696,12 +2744,8 @@ static void aihc_deadlock_raise(AihcCapability *capability) {
     capability->deadlock_exception = exception;
   }
   aihc_object_lock(machine);
-  for (AihcStack *stack = machine->stacks; stack != NULL; stack = stack->next) {
-    AihcThread *thread = stack->thread;
-    if (thread->blocked_kind != AIHC_BLOCKED_MVAR ||
-        thread->async_exception != NULL) {
-      continue;
-    }
+  AihcThread *thread = aihc_deadlock_newest_mvar(machine);
+  if (thread != NULL) {
     aihc_write_barrier(capability, (AihcValue *)thread);
     thread->async_exception = exception;
     aihc_cancel_wait_locked(capability, thread);
@@ -2714,9 +2758,10 @@ static void aihc_deadlock_raise(AihcCapability *capability) {
 }
 
 /* Enter the idle wait. The last running capability tests for a deadlock:
-   no capability runs, and no capability has work. Then each thread that
-   waits for an MVar raises BlockedIndefinitelyOnMVar, and each transaction
-   that waits in retry raises BlockedIndefinitelyOnSTM, as in GHC. */
+   no capability runs, and no capability has work. Then the newest blocked
+   thread raises an exception: BlockedIndefinitelyOnMVar when it waits for
+   an MVar, and BlockedIndefinitelyOnSTM when its transaction waits in
+   retry. See aihc_deadlock_raise. */
 void aihc_idle_enter(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   aihc_host_lock_acquire(machine->stop_lock);
@@ -2730,7 +2775,12 @@ void aihc_idle_enter(AihcCapability *capability) {
       aihc_host_lock_release(machine->stop_lock);
       aihc_fail("no runnable threads");
     case AIHC_MACHINE_STM_DEADLOCK:
-      (void)aihc_deadlock_begin(machine);
+      if (aihc_stm_abandon_newest(machine,
+                                  aihc_deadlock_newest_mvar(machine)) ||
+          aihc_deadlock_begin(machine)) {
+        break;
+      }
+      /* No waiter names a thread: each wait ends. */
       aihc_stm_wake_waiters(machine, AIHC_STM_WAIT_ABANDONED);
       break;
     default:
@@ -2933,13 +2983,17 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     }
     /* Without workers, only this capability can commit. If each of its
        requests is a transaction that waits in retry without a timer, and
-       no safe call can return, no wait can end. Then each thread that waits
-       for an MVar raises BlockedIndefinitelyOnMVar, and each transaction
-       that waits raises BlockedIndefinitelyOnSTM, as in aihc_idle_enter. */
+       no safe call can return, no wait can end. Then the newest blocked
+       thread raises an exception, as in aihc_idle_enter. */
     if (capability->io_request_count != 0 && capability->safe_calls == NULL &&
+        !__atomic_load_n(&machine->deadlock_pending, __ATOMIC_SEQ_CST) &&
         aihc_stm_only_forever_waits(capability)) {
-      (void)aihc_deadlock_begin(machine);
-      aihc_stm_wake_waiters(machine, AIHC_STM_WAIT_ABANDONED);
+      if (!aihc_stm_abandon_newest(machine,
+                                   aihc_deadlock_newest_mvar(machine)) &&
+          !aihc_deadlock_begin(machine)) {
+        /* No waiter names a thread: each wait ends. */
+        aihc_stm_wake_waiters(machine, AIHC_STM_WAIT_ABANDONED);
+      }
       continue;
     }
     if (capability->io_request_count != 0) {
@@ -3490,8 +3544,7 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
   if (request->state != AIHC_IO_SUBMITTED) {
     aihc_fail("attempted to await an IO request more than once");
   }
-
-  AihcSlot roots[] = {(AihcSlot)(uintptr_t)request,
+    AihcSlot roots[] = {(AihcSlot)(uintptr_t)request,
                       (AihcSlot)(uintptr_t)continuation};
   AihcRootFrame frame;
   aihc_roots_enter(capability, &frame, 2, roots);
@@ -5726,15 +5779,13 @@ AihcSlot aihc_tvar_read_io(AihcCapability *capability, AihcValue *variable) {
 
 /* The request of a transaction that retries. A commit after the reads of
    the transaction ends the wait at once. Otherwise the request waits for
-   the next commit or the earliest STM timer. Without workers, a thread in a
-   safe call of the capability can commit when the call returns. Thus the
-   request also waits for the end of a safe call. Without workers, the
-   request does not run the transaction again before one of these events,
-   as in GHC: a waiting thread does not take time from the other threads.
-   Without workers, if the capability has no other work, no thread can
-   commit. Then the request ends at once and gives zero, and the
-   transaction raises BlockedIndefinitelyOnSTM. If only other waits remain
-   later, aihc_schedule abandons all of the waits. */
+   the next commit or the earliest STM timer, also without workers. Without
+   workers, a thread in a safe call of the capability can commit when the
+   call returns, and another thread of the capability can commit while this
+   thread waits. As in GHC, the transaction does not run again before one
+   of these events, thus a waiting thread does not take time from the other
+   threads. When only such waits remain, the machine has a deadlock. See
+   aihc_idle_enter and aihc_schedule. */
 void *aihc_stm_wait_request(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
   AihcIoRequest *request = aihc_io_request_new(capability);
@@ -5757,28 +5808,20 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
     request->result = 1;
     return request;
   }
-  if (machine->workers_active || request->deadline != UINT64_MAX ||
-      capability->safe_calls != NULL || capability->run_queue_head != NULL ||
-      capability->io_request_count != 0) {
-    AihcStmWaiter *waiter = malloc(sizeof(*waiter));
-    if (waiter == NULL) {
-      aihc_fail("out of memory");
-    }
-    waiter->request = request;
-    aihc_stm_waiters_lock(machine);
-    waiter->next = machine->stm_waiters;
-    machine->stm_waiters = waiter;
-    if (request->deadline == UINT64_MAX) {
-      ++machine->stm_forever_count;
-    }
-    aihc_stm_waiters_unlock(machine);
-    aihc_object_unlock(machine);
-    request->state = AIHC_IO_SUBMITTED;
-    return request;
+  AihcStmWaiter *waiter = malloc(sizeof(*waiter));
+  if (waiter == NULL) {
+    aihc_fail("out of memory");
   }
+  waiter->request = request;
+  aihc_stm_waiters_lock(machine);
+  waiter->next = machine->stm_waiters;
+  machine->stm_waiters = waiter;
+  if (request->deadline == UINT64_MAX) {
+    ++machine->stm_forever_count;
+  }
+  aihc_stm_waiters_unlock(machine);
   aihc_object_unlock(machine);
-  request->state = AIHC_IO_COMPLETED;
-  request->result = 0;
+  request->state = AIHC_IO_SUBMITTED;
   return request;
 }
 

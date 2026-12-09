@@ -62,7 +62,7 @@ module Aihc.Grin.Simplify
 where
 
 import Aihc.Grin.Allocation (placeGrinAllocations)
-import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique, minimumProgramVarUnique)
 import Aihc.Grin.Gc (substituteExpr)
 import Aihc.Grin.Primitive (primitiveAllocates, primitiveInitializes)
 import Aihc.Grin.Syntax
@@ -105,7 +105,11 @@ data Env = Env
     -- field. See 'boxWorkers'.
     envBoxWorkers :: !(Map FunctionName BoxWorker),
     -- | The functions that never return. See 'divergingFunctions'.
-    envDiverging :: !(Set FunctionName)
+    envDiverging :: !(Set FunctionName),
+    -- | The amount that 'unboxedCall' and 'fieldTails' add to the unique
+    -- of a variable, to give a new variable a unique of its own. The sum
+    -- is larger than each unique of the program.
+    envUniqueOffset :: !Int
   }
 
 -- | Simplify every function body of a program.
@@ -144,7 +148,8 @@ simplifyGrinProgram program00 =
           envPointers = Map.empty,
           envPointerVars = Set.empty,
           envBoxWorkers = workers,
-          envDiverging = divergingFunctions program
+          envDiverging = divergingFunctions program,
+          envUniqueOffset = 1 + maximumProgramVarUnique program - minimumProgramVarUnique program
         }
     simplifyFunction function =
       function {grinFunctionBody = fst (simplifyExpr env (grinFunctionBody function))}
@@ -339,15 +344,22 @@ data BoxWorker = BoxWorker
 -- | A direct call of a function that returns a box, bound to a variable,
 -- as a call of the worker that returns the field and a store of the box.
 -- A fetch of the box then reads the field, and a box that nothing uses
--- goes. The field variable takes the unique of the bound variable, with
--- its own name, so that it is as unique as that binder.
+-- goes. The field variable takes the name of the bound variable with a
+-- suffix, and the unique of the bound variable plus 'envUniqueOffset'.
+--
+-- The unique of the bound variable alone is not sufficient. The tidy pass
+-- numbers the variables of each name from 0, so an earlier round can leave
+-- a variable with the same name and unique as the new field variable. Then
+-- the two binders are the same variable, and a use of the field can get
+-- the value of the other binder. A copy of a text decoder in @-Os@ code
+-- lost the binder of a byte in this way.
 unboxedCall :: Env -> [GrinVar] -> GrinExpr -> GrinExpr -> Maybe GrinExpr
 unboxedCall env vars value body =
   case (vars, value) of
     ([var], GrinCall resultRep name arguments)
       | resultRep == liftedResultRep,
         Just worker <- Map.lookup name (envBoxWorkers env) ->
-          let field = GrinVar (grinVarName var <> "_field") (grinVarUnique var) (boxWorkerFieldRep worker)
+          let field = GrinVar (grinVarName var <> "_field") (grinVarUnique var + envUniqueOffset env) (boxWorkerFieldRep worker)
               box = GrinStore (GrinNode (GrinConstructor (boxWorkerConstructor worker) 0) [GrinVarValue field])
            in Just (GrinBind [field] (GrinCall (ResultRep (boxWorkerFieldRep worker)) (grinFunctionName (boxWorkerFunction worker)) arguments) (GrinBind [var] box body))
     _ -> Nothing
@@ -385,14 +397,14 @@ unboxedCase env vars value body =
 -- | The tails of an expression with the field of each box in place of the
 -- box, when each tail gives a box of the constructor or does not return. A
 -- tail that does not return reads the field of its result, which it never
--- gets. The result of each such tail gets the unique of the given variable
--- with a name of its own.
+-- gets. The result of each such tail gets a name of its own and the unique
+-- of the given variable plus 'envUniqueOffset', as in 'unboxedCall'.
 fieldTails :: Env -> Text -> GrinVar -> GrinExpr -> Maybe GrinExpr
 fieldTails env constructor var expression0 = fst <$> go (envKnown env) (0 :: Int) expression0
   where
     go known next expression
       | doesNotReturn (envDiverging env) expression =
-          let diverged = GrinVar (grinVarName var <> "_diverged" <> Text.pack (show next)) (grinVarUnique var) liftedGrinRep
+          let diverged = GrinVar (grinVarName var <> "_diverged" <> Text.pack (show next)) (grinVarUnique var + envUniqueOffset env) liftedGrinRep
            in Just (GrinBind [diverged] expression (GrinFetch (GrinConstructor constructor 0) (GrinVarValue diverged)), next + 1)
       | otherwise =
           case expression of

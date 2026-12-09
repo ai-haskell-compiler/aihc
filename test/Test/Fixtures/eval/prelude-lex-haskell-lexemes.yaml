@@ -1,0 +1,20 @@
+modules:
+  - |
+    module Test where
+
+    data Results = Results Bool Bool Bool Bool Bool Bool Bool
+
+    result :: Results
+    result =
+      Results
+        (lex " `op` x" == [("`", "op` x")])
+        (lex "\"a b\" c" == [("\"a b\"", " c")])
+        (lex "'x' y" == [("'x'", " y")])
+        (lex "f.g" == [("f", ".g")])
+        (lex "<+>x" == [("<+>", "x")])
+        (lex "1.5e3)" == [("1.5e3", ")")])
+        (lex "   " == [("", "")])
+expression: result
+output: Results True True True True True True True
+status: pass
+reason: Prelude lex reads one Haskell lexeme. A backquote, a string, a character, an operator, and a number are each one lexeme.

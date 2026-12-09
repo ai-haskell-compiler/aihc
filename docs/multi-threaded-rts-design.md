@@ -135,13 +135,19 @@ A transaction that retries waits in a timer request until the next commit or the
 This first version does not keep a watcher list on each `TVar`: each commit with writes ends every wait, and each woken transaction runs again.
 The abort of a valid transaction records the commit count in the thread, so a commit between the abort and the wait ends the wait at once.
 The count is not a field of the capability: a context switch can run another thread between the abort and the wait, and an abort of that thread must not change the count.
-When the only work of the machine is waits without a timer, each waiting transaction raises `BlockedIndefinitelyOnSTM`.
-At a deadlock, each thread that waits for an MVar raises `BlockedIndefinitelyOnMVar`.
+When the only work of the machine is waits without a timer, the machine has a deadlock.
+At a deadlock, only the newest blocked thread raises an exception.
+It raises `BlockedIndefinitelyOnMVar` when it waits for an MVar, and `BlockedIndefinitelyOnSTM` when its transaction waits in retry.
+GHC raises the exception in each blocked thread that no root reaches.
+The runtime does not find these roots, and a program can keep a thread with a root, for example with a stable pointer.
+An older thread often waits for the result of a newer thread, and the handler of the newer thread can end that wait.
+When the deadlock stays, the next deadlock test raises the exception in the next thread.
 `GHC.TopHandler.runMainIO` gives the exception value to the runtime, and the value is a root of the capability that gets it.
 The deadlock test sets a flag and wakes that capability, and its scheduler raises the exception, because a promotion of the value can collect.
 With one capability, a transaction that retries also waits until the next commit or the earliest STM timer.
 Another thread of the capability can make that commit while the transaction waits.
-With one capability and no STM timer, a transaction that retries lets the other threads run when they have work.
+As in GHC, the transaction does not run again before such an event, thus a waiting thread does not take time from the other threads.
+With one capability, the scheduler finds the deadlock before its blocking poll: each IO request is a wait without a timer, and no `safe` call can return.
 As in GHC, `forkIO` catches an exception that the action does not catch, writes it to the standard error, and ends only that thread.
 A local collection does not stop the other capabilities.
 It holds the heap lock, which is also the object lock, only while it visits its roots and while it sweeps.
@@ -605,7 +611,7 @@ deadlock when four conditions hold. Every capability is idle. No IO request
 is pending. No timer is active. No thread is in a `safe` foreign call. The count of threads
 in `safe` foreign calls is an atomic counter of the machine. A thread in a
 foreign call can return and run, so it is not blocked. When the test finds
-a deadlock, each thread that waits for an MVar raises
+a deadlock, the newest thread that waits for an MVar raises
 `BlockedIndefinitelyOnMVar`. When no thread waits for an MVar, the runtime
 reports the deadlock and stops.
 
@@ -2141,7 +2147,7 @@ capability.
 | Bound threads | `forkOS`, bound main thread. | Later. |
 | Sparks | Spark pool deque for each capability. | Later. |
 | Thread movement | Push to idle capabilities. | Push to idle capabilities. A woken thread goes back to its own capability. |
-| Deadlock | `BlockedIndefinitelyOnMVar` after a collection. | `BlockedIndefinitelyOnMVar` in each thread that waits for an MVar when every capability is idle and no foreign call is in flight. |
+| Deadlock | `BlockedIndefinitelyOnMVar` after a collection. | `BlockedIndefinitelyOnMVar` or `BlockedIndefinitelyOnSTM` in the newest blocked thread when every capability is idle and no foreign call is in flight. |
 | Memory model | Release and acquire barriers since GHC 9.2. | Atomic accesses with explicit orders at every shared location, dependency loads. |
 | Non-allocating loops | Not preemptible without `-fno-omit-yields`. | Not preemptible. Loops that allocate but do not evaluate are not preemptible either. |
 

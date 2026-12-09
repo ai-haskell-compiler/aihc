@@ -3475,8 +3475,23 @@ patternKey pattern' =
     Syn.PTuple _ fields -> "(" <> T.replicate (max 0 (length fields - 1)) "," <> ")"
     Syn.PLit _ literal
       | isBoxedCharacterLiteral literal -> "C#"
-      | otherwise -> T.pack (show (Syn.peelLiteralSourceSpan literal))
+      | otherwise -> T.pack (show (literalValueKey (Syn.peelLiteralSourceSpan literal)))
     _ -> "_"
+
+-- | A literal without its source text. Two spellings of the same value, for
+-- example the character of the string literal @"-"@ and the character
+-- literal @'-'@, must have the same key. Otherwise each spelling gets its
+-- own alternative, and the rows of the second alternative never match.
+literalValueKey :: Syn.Literal -> Syn.Literal
+literalValueKey literal =
+  case literal of
+    Syn.LitInt value numericType _ -> Syn.LitInt value numericType T.empty
+    Syn.LitFloat value floatType _ -> Syn.LitFloat value floatType T.empty
+    Syn.LitChar value _ -> Syn.LitChar value T.empty
+    Syn.LitCharHash value _ -> Syn.LitCharHash value T.empty
+    Syn.LitString value _ -> Syn.LitString value T.empty
+    Syn.LitStringHash value _ -> Syn.LitStringHash value T.empty
+    _ -> literal
 
 firstPatternIsDefault :: Syn.Match -> Bool
 firstPatternIsDefault match =

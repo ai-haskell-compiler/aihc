@@ -345,6 +345,14 @@ instance Eq1 Solo where
 instance Ord1 Solo where
   liftCompare comp (MkSolo a) (MkSolo b) = comp a b
 
+instance Read1 Solo where
+  liftReadPrec rp _ = readData (readUnaryWith rp "MkSolo" MkSolo)
+  liftReadListPrec = liftReadListPrecDefault
+  liftReadList = liftReadListDefault
+
+instance Show1 Solo where
+  liftShowsPrec sp _ d (MkSolo x) = showsUnaryWith sp "MkSolo" d x
+
 instance (Eq a, Eq b) => Eq1 ((,,) a b) where
   liftEq = liftEq2 (==)
 

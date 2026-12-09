@@ -4,6 +4,7 @@ module Aihc.Grin.Analysis
     freeNodeVars,
     freeValueVars,
     maximumProgramVarUnique,
+    minimumProgramVarUnique,
   )
 where
 
@@ -71,13 +72,18 @@ freeNodeVars :: GrinNode -> Set GrinVar
 freeNodeVars = foldMap freeValueVars . grinNodeFields
 
 maximumProgramVarUnique :: GrinProgram -> Int
-maximumProgramVarUnique program =
-  maximum
-    ( 0
-        : map (grinVarUnique . fst) (grinPrimitives program)
-          <> concatMap staticUniques (grinGlobals program)
-          <> concatMap functionUniques (grinFunctions program)
-    )
+maximumProgramVarUnique program = maximum (0 : programVarUniques program)
+
+-- | The smallest unique of a variable of a program, or 0 when it is larger.
+-- The lowering counts some uniques down from 0. See 'maximumProgramVarUnique'.
+minimumProgramVarUnique :: GrinProgram -> Int
+minimumProgramVarUnique program = minimum (0 : programVarUniques program)
+
+programVarUniques :: GrinProgram -> [Int]
+programVarUniques program =
+  map (grinVarUnique . fst) (grinPrimitives program)
+    <> concatMap staticUniques (grinGlobals program)
+    <> concatMap functionUniques (grinFunctions program)
   where
     staticUniques global = concatMap valueUnique (grinNodeFields (grinGlobalNode global))
     functionUniques function = map grinVarUnique (grinFunctionParameters function) <> exprUniques (grinFunctionBody function)

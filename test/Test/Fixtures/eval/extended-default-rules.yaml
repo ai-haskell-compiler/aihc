@@ -13,5 +13,5 @@ output: |
   True
 expression: |
   result
-status: xfail
-reason: ExtendedDefaultRules defaults show of an empty list.
+status: pass
+reason: ExtendedDefaultRules defaults the element type of the empty list to (), as GHC does

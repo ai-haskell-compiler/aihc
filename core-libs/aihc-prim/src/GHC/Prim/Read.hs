@@ -42,6 +42,7 @@ module GHC.Prim.Read
     Digits,
     numberDigitsValue,
     lexP,
+    lexSpelling,
     expectP,
     lexDigits,
     digitsToInteger,
@@ -237,6 +238,18 @@ lexP =
           [] -> []
           (token, rest) : _ -> [(token, rest)]
     )
+
+-- | Skip white space and read one Haskell lexeme, as the @lex@ of the
+-- Prelude does. Give the text of the lexeme. At the end of the input, give
+-- the empty string.
+lexSpelling :: ReadS String
+lexSpelling input =
+  case skipReadSpaces input of
+    [] -> [([], [])]
+    rest ->
+      case lexTokenWithSpelling rest of
+        [] -> []
+        (spelling, _, remaining) : _ -> [(spelling, remaining)]
 
 expectP :: Lexeme -> ReadPrec ()
 expectP expected = do

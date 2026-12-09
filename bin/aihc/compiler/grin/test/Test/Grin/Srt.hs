@@ -116,7 +116,12 @@ tests =
             "usesImported",
             "usesImportedByVar"
           ]
-          (map unFunctionName (Map.keys (staticReferenceTables (programStaticReferences program))))
+          (map unFunctionName (Map.keys (staticReferenceTables (programStaticReferences program)))),
+      testCase "a closure of an extern function names the public value of the function" $
+        assertEqual
+          "externEntry"
+          (Just (StaticReferenceTable ["externValue"] []))
+          (lookupStaticReferenceTable (programStaticReferences externProgram) (FunctionName "externEntry"))
     ]
   where
     tableOf name = lookupStaticReferenceTable (programStaticReferences program) (FunctionName name)
@@ -172,3 +177,24 @@ program =
 
 boxed :: Text -> GrinVar
 boxed name = GrinVar name 0 liftedGrinRep
+
+-- | A function stores a closure of the public entry of a function in
+-- another unit. The code of that function can reach a CAF of its own unit.
+-- Only the closure keeps the function alive after the store returns.
+externProgram :: GrinProgram
+externProgram =
+  GrinProgram
+    { grinConstructors = [],
+      grinPrimitives = [],
+      grinExternFunctions = [GrinExternFunction (FunctionName "externEntry") [liftedGrinRep, liftedGrinRep] liftedResultRep "externValue"],
+      grinExportedFunctions = [],
+      grinForeignCalls = [],
+      grinGlobals = [],
+      grinFunctions =
+        [ GrinFunction
+            (FunctionName "storesExternClosure")
+            [boxed "argument"]
+            liftedResultRep
+            (GrinStore (GrinNode (GrinClosure (FunctionName "externEntry") [[liftedGrinRep]]) [GrinVarValue (boxed "argument")]))
+        ]
+    }
