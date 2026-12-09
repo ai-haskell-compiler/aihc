@@ -2,14 +2,15 @@
 
 ## Summary
 
-- Total Extensions: 34
-- Supported: 34
+- Total Extensions: 35
+- Supported: 35
 - In Progress: 0
 
 ## Extension Status
 
 | Extension                 | Status | Tests Passing |
 |---------------------------|:------:|---------------|
+| Arrows                    |   🟢    | 3/3           |
 | DataKinds                 |   🟢    | 5/5           |
 | DeriveAnyClass            |   🟢    | 1/1           |
 | DerivingStrategies        |   🟢    | 2/2           |
@@ -30,7 +31,7 @@
 | PackageImports            |   🟢    | 2/2           |
 | PatternSynonyms           |   🟢    | 11/11         |
 | QuasiQuotes               |   🟢    | 1/1           |
-| RebindableSyntax          |   🟢    | 2/2           |
+| RebindableSyntax          |   🟢    | 3/3           |
 | RecordWildCards           |   🟢    | 6/6           |
 | RoleAnnotations           |   🟢    | 1/1           |
 | ScopedTypeVariables       |   🟢    | 2/2           |
