@@ -76,6 +76,7 @@ module Aihc.PackagePlan.Solver
     BuildTool (..),
     BuildToolNeed (..),
     buildToolNeeds,
+    programBuildToolNeeds,
   )
 where
 
@@ -1532,14 +1533,20 @@ contributingBuildInfos :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stan
 contributingBuildInfos (os, arch) flags demanded root gpd =
   filter
     isBuildable
-    ( map (merged . snd) (installedLibraryTrees evalCond demanded gpd)
-        <> concat
-          [ map merged (selectedExecutableTrees stanzas gpd)
-              <> [merged tree | stanzasTests stanzas, tree <- testSuiteTrees gpd]
-              <> [merged tree | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
-          | Just stanzas <- [root]
-          ]
+    ( map (collectMergedBuildInfo evalCond . snd) (installedLibraryTrees evalCond demanded gpd)
+        <> concat [programBuildInfos (os, arch) flags demanded stanzas gpd | Just stanzas <- [root]]
     )
+  where
+    evalCond = conditionEvaluatorIn (BuildContext os arch flags demanded) gpd
+
+-- | The build infos of the programs of a root package that the stanzas
+-- select: its executables, and its test suites and benchmarks if requested.
+-- The list includes programs that are not buildable.
+programBuildInfos :: (OS, Arch) -> FlagAssignment -> Set Text -> Stanzas -> Package -> [BuildInfo]
+programBuildInfos (os, arch) flags demanded stanzas gpd =
+  map merged (selectedExecutableTrees stanzas gpd)
+    <> [merged tree | stanzasTests stanzas, tree <- testSuiteTrees gpd]
+    <> [merged tree | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
   where
     evalCond = conditionEvaluatorIn (BuildContext os arch flags demanded) gpd
     merged = collectMergedBuildInfo evalCond
@@ -1651,9 +1658,22 @@ data BuildToolNeed
 -- executable of the package itself is not a tool that aihc can build.
 buildToolNeeds :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> [(Text, BuildToolNeed)]
 buildToolNeeds platform flags demanded root gpd =
+  toolNeedsOf gpd (contributingBuildInfos platform flags demanded root gpd)
+
+-- | The build tools of the buildable programs of a root package that the
+-- stanzas select. The libraries of the package are not in this list, so a
+-- tool that only a test suite runs is not built for the library.
+programBuildToolNeeds :: (OS, Arch) -> FlagAssignment -> Set Text -> Stanzas -> Package -> [(Text, BuildToolNeed)]
+programBuildToolNeeds platform flags demanded stanzas gpd =
+  toolNeedsOf gpd (filter isBuildable (programBuildInfos platform flags demanded stanzas gpd))
+
+-- | The build tools of some build infos of a package, each with what it
+-- needs.
+toolNeedsOf :: Package -> [BuildInfo] -> [(Text, BuildToolNeed)]
+toolNeedsOf gpd builds =
   nub
     [ (toolName dependency, need dependency)
-    | build <- contributingBuildInfos platform flags demanded root gpd,
+    | build <- builds,
       dependency <- buildTools build
     ]
   where

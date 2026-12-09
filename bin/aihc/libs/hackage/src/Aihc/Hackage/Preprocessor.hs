@@ -16,9 +16,13 @@ module Aihc.Hackage.Preprocessor
     preprocessorToolName,
     preprocessorEnvironmentVariable,
     c2hsImports,
+    SourceFilter (..),
+    sourceFilter,
   )
 where
 
+import Data.Char (isSpace, toUpper)
+import Data.List (stripPrefix)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -87,3 +91,74 @@ c2hsImports source =
       ["import", name] -> [name]
       _ -> []
   ]
+
+-- | A custom preprocessor that a source file selects with the @-F@ and
+-- @-pgmF@ options of GHC, for example @hspec-discover@. GHC runs it as
+-- @program original input output options@, where the options are the
+-- @-optF@ options.
+data SourceFilter = SourceFilter
+  { sourceFilterProgram :: FilePath,
+    sourceFilterOptions :: [String]
+  }
+  deriving (Eq, Show)
+
+-- | The custom preprocessor that the @OPTIONS_GHC@ and @OPTIONS@ pragmas of
+-- the header of a source select. GHC runs the program only when the options
+-- have @-F@ and @-pgmF@. The last @-pgmF@ option selects the program, and
+-- each @-optF@ option adds an option in sequence.
+sourceFilter :: Text -> Maybe SourceFilter
+sourceFilter source =
+  case program of
+    Just name | enabled -> Just (SourceFilter name options)
+    _ -> Nothing
+  where
+    arguments = concatMap (words . T.unpack) (headerOptions source)
+    (enabled, program, options) = go (False, Nothing, []) arguments
+    go state@(isEnabled, selected, collected) remaining =
+      case remaining of
+        [] -> (isEnabled, selected, reverse collected)
+        "-F" : rest -> go (True, selected, collected) rest
+        "-pgmF" : value : rest -> go (isEnabled, Just value, collected) rest
+        "-optF" : value : rest -> go (isEnabled, selected, value : collected) rest
+        argument : rest
+          | Just value <- stripPrefix "-pgmF" argument, not (null value) -> go (isEnabled, Just value, collected) rest
+          | Just value <- stripPrefix "-optF" argument, not (null value) -> go (isEnabled, selected, value : collected) rest
+          | otherwise -> go state rest
+
+-- | The text of each @OPTIONS_GHC@ and @OPTIONS@ pragma in the header of a
+-- source. The header is the part before the first token that is not a
+-- pragma, a comment, or white space. A first line that starts with @#!@ is
+-- part of the header.
+headerOptions :: Text -> [Text]
+headerOptions source = go (skipShebang source)
+  where
+    skipShebang text
+      | "#!" `T.isPrefixOf` text = T.dropWhile (/= '\n') text
+      | otherwise = text
+    go text =
+      let rest = T.dropWhile isSpace text
+       in case () of
+            _
+              | "{-#" `T.isPrefixOf` rest ->
+                  let (body, after) = T.breakOn "#-}" (T.drop 3 rest)
+                      (name, value) = T.break isSpace (T.stripStart body)
+                      found = [value | T.map toUpper name `elem` ["OPTIONS_GHC", "OPTIONS"]]
+                   in if T.null after then found else found <> go (T.drop 3 after)
+              | "{-" `T.isPrefixOf` rest -> maybe [] go (skipBlockComment (T.drop 2 rest))
+              | isLineComment rest -> go (T.dropWhile (/= '\n') rest)
+              | otherwise -> []
+    -- A line comment starts with two or more dashes that are not part of
+    -- an operator symbol.
+    isLineComment text =
+      let (dashes, after) = T.span (== '-') text
+       in T.length dashes >= 2 && maybe True (not . isSymbolCharacter . fst) (T.uncons after)
+    isSymbolCharacter character = character `elem` ("!#$%&*+./<=>?@\\^|-~:" :: String)
+    -- The text after a nested block comment, if the comment ends.
+    skipBlockComment :: Text -> Maybe Text
+    skipBlockComment = skip (1 :: Int)
+      where
+        skip depth text
+          | T.null text = Nothing
+          | "-}" `T.isPrefixOf` text = if depth == 1 then Just (T.drop 2 text) else skip (depth - 1) (T.drop 2 text)
+          | "{-" `T.isPrefixOf` text = skip (depth + 1) (T.drop 2 text)
+          | otherwise = skip depth (T.drop 1 text)

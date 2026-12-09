@@ -6,6 +6,7 @@ import Aihc.Hackage.Cabal qualified as HC
 import Aihc.Hackage.Cpp (builtinCppMacros, cabalMacrosHeader, cppMacrosFromOptions, injectSyntheticCppMacros)
 import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts)
 import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, mkFlagName, mkPackageName, osName, parsePackageDescription)
+import Aihc.Hackage.Preprocessor (SourceFilter (..), sourceFilter)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
 import Control.Exception (bracket)
 import Data.ByteString qualified as BS
@@ -40,6 +41,7 @@ main =
       testCase "detects packages that default to Haskell98" test_detectsHaskell98DefaultLanguage,
       testCase "ignores inactive Haskell98 default-language branches" test_ignoresInactiveHaskell98DefaultLanguage,
       testCase "detects active custom preprocessor options" test_detectsCustomPreprocessorOptions,
+      testCase "reads the custom preprocessor of a source header" test_sourceFilter,
       testCase "collects C sources and compile options from library cabal files" test_collectsCSources,
       testCase "turns text's simdutf flag off for wasm32" test_wasmTextSimdutfOverride,
       testCase "reads the Configure build type and merges a configure buildinfo" test_configureBuildInfo,
@@ -821,3 +823,14 @@ withTempDir prefix action = do
     (pure tempFile)
     removeDirectoryRecursive
     action
+
+-- GHC runs the program of -pgmF only with -F. The pragmas can follow
+-- comments, and a pragma after the module header does not count.
+test_sourceFilter :: Assertion
+test_sourceFilter = do
+  assertEqual
+    "hspec-discover after a comment"
+    (Just (SourceFilter "hspec-discover" ["--module-name=Spec"]))
+    (sourceFilter (T.unlines (map T.pack ["-- | The spec.", "{- a {- nested -} comment -}", "{-# OPTIONS_GHC -F -pgmF hspec-discover -optF --module-name=Spec #-}"])))
+  assertEqual "-pgmF without -F" Nothing (sourceFilter (T.pack "{-# OPTIONS_GHC -pgmF hspec-discover #-}\nmodule Main where\n"))
+  assertEqual "a pragma after the header" Nothing (sourceFilter (T.pack "module Main where\n{-# OPTIONS_GHC -F -pgmF hspec-discover #-}\n"))

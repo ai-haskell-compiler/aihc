@@ -274,7 +274,7 @@ linkPrograms reporter options adjust targetsOf = do
 -- executable.
 componentLocalRoots :: ExecutableComponent -> [FilePath]
 componentLocalRoots component =
-  componentSourceRoot component : Set.toAscList (go Set.empty Set.empty (componentDependencies component))
+  componentSourceRoot component : Set.toAscList (go Set.empty Set.empty (componentDependencies component <> concatMap toolPlans (componentBuildTools component)))
   where
     -- The plans share their dependencies, so each plan is visited once.
     go _ roots [] = roots
@@ -419,6 +419,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
               componentSourceRoot = root,
               componentOutputRoot = outputRoot,
               componentDependencies = rootedPlans,
+              componentBuildTools = planProgramBuildTools rootPlan,
               componentWarnings = origin == PlanLocal,
               componentItem = item (T.pack name),
               componentRuntimeOptions = map T.pack (executableInfoRuntimeOptions executable),

@@ -84,6 +84,7 @@ main =
       testCase "parses constraint arguments" test_parsesConstraints,
       testCase "plans local packages and honours a lock" test_plansLocalPackages,
       testCase "plans the build tools of a library for the host" test_plansBuildTools,
+      testCase "plans the build tools of a test suite of a root" test_plansTestSuiteBuildTools,
       testCase "package lock fixtures" test_packageLockFixtures,
       testCase "parses a project file" test_parsesProjectFile,
       testCase "plans the packages and targets of a project" test_plansProject,
@@ -1099,6 +1100,58 @@ test_plansBuildTools =
     case unknown of
       Right _ -> assertFailure "a build-tools entry without a package must stay a plan error"
       Left err -> assertBool (show err) ("frobnicate" `isInfixOf` show (err :: IOException))
+
+-- A test suite of a root that runs a tool while it builds gets a plan of
+-- the tool, as a test suite that uses @hspec-discover@ does. The library of
+-- the root does not build the tool.
+test_plansTestSuiteBuildTools :: Assertion
+test_plansTestSuiteBuildTools =
+  withTempDir "aihc-package-plan" $ \directory -> do
+    let root = directory </> "root"
+        gen = directory </> "gen"
+    mapM_ (createDirectoryIfMissing True) [root, gen]
+    writeFile
+      (root </> "root.cabal")
+      ( cabalFile "root" "0.1" [] ["build-depends: base"]
+          <> unlines ["test-suite spec", "  type: exitcode-stdio-1.0", "  default-language: Haskell2010", "  main-is: Spec.hs", "  build-depends: base", "  build-tool-depends: gen:gen-exe"]
+      )
+    writeFile
+      (gen </> "gen.cabal")
+      ( cabalFile "gen" "2.0" [] ["build-depends: base"]
+          <> unlines ["executable gen-exe", "  default-language: Haskell2010", "  main-is: Main.hs", "  build-depends: base"]
+      )
+    queries <- newHackageQueries offlineQueries
+    let request =
+          PlanRequest
+            { requestRoots = [RootLocal root],
+              requestGoals = [],
+              requestExecutables = Nothing,
+              requestTestSuites = True,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Just (hackageSourceFor queries),
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
+              requestPins = Map.empty,
+              requestLockFile = Nothing,
+              requestLockMode = LockNormal,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
+            }
+    planned <- planPackages request
+    rootPlan <- case plannedRoots planned of
+      [plan] -> pure plan
+      plans -> assertFailure ("expected one root, got " <> show (length plans))
+    assertEqual
+      "the test suite runs the executable of gen"
+      [("gen", "gen-exe")]
+      [ (unPackageName (planName (toolPlanRoot toolPlan)), T.unpack (buildToolExecutable (toolPlanTool toolPlan)))
+      | toolPlan <- planProgramBuildTools rootPlan
+      ]
+    assertEqual "the library of the root has no tools" [] [planName (toolPlanRoot toolPlan) | toolPlan <- planBuildTools rootPlan]
 
 -- A root beside a sibling package plans without asking Hackage: the
 -- siblings and the core libraries are the only candidates. The plan is the

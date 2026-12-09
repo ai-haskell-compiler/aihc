@@ -89,6 +89,8 @@ mainModuleExecutable reporter options sourceRoot outputRoot request = do
         componentSourceRoot = sourceRoot,
         componentOutputRoot = outputRoot,
         componentDependencies = plans,
+        -- A main module has no Cabal stanza, thus it has no build tools.
+        componentBuildTools = [],
         -- A main module is a file of the user.
         componentWarnings = True,
         -- The executable is named as its file is, with the extension of
