@@ -823,7 +823,7 @@ selectTypeWithMembers :: Text -> Scope -> [Text] -> Scope
 selectTypeWithMembers name scope members =
   selectType name scope
     `unionScope` emptyScope
-      { scopeTerms = Map.unions [ownedSelectors, selectorNames, Map.restrictKeys (scopeTerms scope) memberSet],
+      { scopeTerms = Map.unions [ownedSelectors, selectorNames, Map.restrictKeys (scopeTerms scope) (memberSet `Set.difference` fieldOnlyLabels)],
         scopeTypes = Map.restrictKeys (scopeTypes scope) (Set.fromList bundledAssociatedTypes),
         scopeConstructors = bundledConstructors,
         scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) memberSet,
@@ -848,13 +848,19 @@ selectTypeWithMembers name scope members =
     selectorNames = Map.fromList ([(selector, entity) | (_, selector, entity) <- fieldSelectors] <> fieldOnlyEntries)
     -- A field without a selector function keeps its own name, and its label
     -- stays out of the term namespace.
-    fieldOnlyEntries =
-      [ (selector, entity)
+    fieldOnlyFields =
+      [ (member, selector, entity)
       | member <- List.nub members,
         constructor <- existingConstructors,
         let selector = fieldOnlyName member constructor,
         Just entity <- [Map.lookup selector (scopeTerms scope)]
       ]
+    fieldOnlyEntries = [(selector, entity) | (_, selector, entity) <- fieldOnlyFields]
+    -- The label of a field without a selector function is not a term of
+    -- the type. A term with the same label in the scope is a different
+    -- entity, for example an imported class method, and the item does not
+    -- give it.
+    fieldOnlyLabels = Set.fromList [member | (member, _, _) <- fieldOnlyFields]
     bundledAssociatedTypes =
       [member | member <- associatedTypeMembers name scope, member `Set.member` memberSet]
     knownMembers =
