@@ -91,7 +91,8 @@ import Aihc.Parser.Syntax ( noSourceSpan,mergeSourceSpans)
 import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Syntax.Traverse (sourceSpanList)
 import Aihc.Tc.Types
-  ( Pred (..),
+  ( Exact (..),
+    Pred (..),
     TcKinds,
     TcType (..),
     TyCon,
@@ -156,7 +157,7 @@ data ValueState = ValueState
     -- | The facts of the unit and of the imported modules.
     vsFacts :: !ValueFacts,
     vsLocals :: !(Map Entity (Binder, TcType)),
-    vsDictionaries :: !(Map Text Binder),
+    vsDictionaries :: !(Map DictionaryKey Binder),
     -- | The equalities that the dictionary scope gives, with the binder of
     -- the proof. A lookup by key needs the two types, thus the shape of a
     -- given equality is only visible here.
@@ -8046,33 +8047,34 @@ withDictionaries additions action = do
     insertDictionary kinds dictionary =
       Map.insert (predicateKey kinds (dictionaryPredicate dictionary)) (dictionaryBinder dictionary)
 
-predicateKey :: TcKinds -> Pred -> Text
+-- | The key of a given dictionary or equality in the scope. Two keys are
+-- equal when their types are equal with all kind arguments ('Exact').
+-- An implicit parameter is identified by its name alone.
+data DictionaryKey
+  = -- | The package, the module, and the name of the class, then its
+    -- arguments.
+    DictionaryClass !PackageId !Text !Text ![Exact TcType]
+  | DictionaryEquality !(Exact TcType) !(Exact TcType)
+  | DictionaryQuantified !(Exact Pred)
+  | DictionaryImplicit !Text
+  | DictionaryIrreducible !(Exact TcType)
+  deriving (Eq, Ord)
+
+predicateKey :: TcKinds -> Pred -> DictionaryKey
 predicateKey kinds predicate =
   case predicate of
     -- The class constraint @IP "x" a@ is the implicit parameter @?x :: a@.
     ClassPred classTyCon arguments
       | Just implicitParam <- Tc.implicitParamClassPred kinds classTyCon arguments -> predicateKey kinds implicitParam
-    ClassPred classTyCon arguments -> dictionaryKey classTyCon arguments
-    EqPred left right -> typeKey left <> "~" <> typeKey right
-    QuantifiedPred {} -> "quantified:" <> T.pack (show predicate)
+    ClassPred classTyCon arguments -> DictionaryClass (tyConPackageId classTyCon) (tyConModuleName classTyCon) (tyConName classTyCon) (map Exact arguments)
+    EqPred left right -> DictionaryEquality (Exact left) (Exact right)
+    QuantifiedPred {} -> DictionaryQuantified (Exact predicate)
     -- The name alone identifies an implicit parameter.
-    IParamPred name _ -> "implicit:" <> name
+    IParamPred name _ -> DictionaryImplicit name
     -- A stuck constraint is identified by the whole constraint type: its
     -- head names a family, not a class, so two of them differ exactly when
     -- their arguments do.
-    IrredPred constraint -> "irreducible:" <> typeKey constraint
-
-dictionaryKey :: TyCon -> [TcType] -> Text
-dictionaryKey classTyCon arguments =
-  packageIdText (tyConPackageId classTyCon)
-    <> ":"
-    <> tyConModuleName classTyCon
-    <> ":"
-    <> tyConName classTyCon
-    <> T.concat (map ((":" <>) . typeKey) arguments)
-
-typeKey :: TcType -> Text
-typeKey ty = T.pack (show ty)
+    IrredPred constraint -> DictionaryIrreducible (Exact constraint)
 
 peelForAlls :: TcType -> ([TyVarId], TcType)
 peelForAlls ty =
