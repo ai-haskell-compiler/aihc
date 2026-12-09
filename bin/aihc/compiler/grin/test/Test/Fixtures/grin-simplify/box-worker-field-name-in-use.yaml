@@ -1,0 +1,58 @@
+program: |
+  constructor Box [IntRep]
+
+  primitive +# :: IntRep/2
+  primitive -# :: IntRep/2
+
+  $fail (exception :: BoxedRep Lifted) -> BoxedRep Lifted =
+    throw (exception :: BoxedRep Lifted)
+
+  $box (index :: IntRep) (exception :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (index :: IntRep) as checked :: IntRep of
+      (0 :: IntRep) ->
+        call @(BoxedRep Lifted) $fail (exception :: BoxedRep Lifted)
+      _ ->
+        store (CBox (index :: IntRep))
+
+  $entry (index :: IntRep) (exception :: BoxedRep Lifted) -> IntRep =
+    boxed :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $box (index :: IntRep) (exception :: BoxedRep Lifted)
+    value :: IntRep <-
+      fetch (CBox) (boxed :: BoxedRep Lifted)
+    boxed_field :: IntRep <-
+      primitive-call @IntRep +# (index :: IntRep) (1 :: IntRep)
+    primitive-call @IntRep -# (value :: IntRep) (boxed_field :: IntRep)
+expected: |-
+  constructor Box [IntRep]
+
+  primitive +# :: IntRep/2
+
+  primitive -# :: IntRep/2
+
+  $fail (exception :: BoxedRep Lifted) -> BoxedRep Lifted =
+    throw (exception :: BoxedRep Lifted)
+
+  $box (index :: IntRep) (exception :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (index :: IntRep) as checked :: IntRep of
+      (0 :: IntRep) ->
+        call @(BoxedRep Lifted) $fail (exception :: BoxedRep Lifted)
+      _ ->
+        store (CBox (index :: IntRep))
+
+  $entry (index :: IntRep) (exception :: BoxedRep Lifted) -> IntRep =
+    boxed_field%2 :: IntRep <-
+      call @IntRep $box_unboxed (index :: IntRep) (exception :: BoxedRep Lifted)
+    boxed_field :: IntRep <-
+      primitive-call @IntRep +# (index :: IntRep) (1 :: IntRep)
+    primitive-call @IntRep -# (boxed_field%2 :: IntRep) (boxed_field :: IntRep)
+
+  $box_unboxed (index :: IntRep) (exception :: BoxedRep Lifted) -> IntRep =
+    case (index :: IntRep) as checked :: IntRep of
+      (0 :: IntRep) ->
+        diverged%1 :: BoxedRep Lifted <-
+          call @(BoxedRep Lifted) $fail (exception :: BoxedRep Lifted)
+        fetch (CBox) (diverged%1 :: BoxedRep Lifted)
+      _ ->
+        constant (index :: IntRep)
+status: pass
+reason: the program has a variable with the name and the unique that the field of a box call would get, so the field gets a new unique and the program keeps the binder of each value
