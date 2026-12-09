@@ -605,6 +605,10 @@ main = do
                      ForallT binders context _ -> show (length binders, length context)
                      _ -> "plain"
                lift (unwords ([shape signature | SigD name signature <- declarations, name == '(==)] <> [shape methodType])))
+  -- The binder of a forall in a type quote has a name from newName, as in
+  -- GHC. Thus it does not capture a variable with the same occurrence
+  -- name in a reified signature that a splice puts the result into.
+  putStrLn $(do ForallT [PlainTV binder _] _ _ <- [t|forall a. a|]; lift (show (nameBase binder, binder == mkName "a")))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)

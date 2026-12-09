@@ -58,6 +58,8 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, execState, modify', state)
 import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -296,7 +298,7 @@ desugarQuotes dynamic outerBinders parsed resolved
           (_, ResolvedNameQuote expr) -> quotedName dynamic expr
           (_, ResolvedTypeNameQuote ty) -> quotedTypeName ty
           (TypeQuote parsedBody, ResolvedTypeQuote resolvedBody) ->
-            evalStateT (quotedType dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
+            evalStateT (quotedTypeQuote dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
           (PatternQuote parsedBody, ResolvedPatternQuote resolvedBody) ->
             evalStateT (quotedPattern dynamic outerBinders resolvedBody) (quoteSplices parsedBody)
           (DeclarationQuote parsedBody, ResolvedDeclarationQuote resolvedBody) ->
@@ -529,12 +531,34 @@ resolvedBuiltinTypeName ty =
 --
 -- The sets and the state are the same as for 'quoted'.
 quotedType :: Set Text -> Set Entity -> R.Type -> StateT [Expr] Maybe Expr
-quotedType dynamic binders = go
+quotedType = quotedTypeWith False
+
+-- | The expression that builds the syntax tree of the body of a type
+-- quote. As in GHC, each binder of a forall gets a name from @newName@.
+-- Thus, a binder of the quote does not capture a variable with the same
+-- occurrence name in a type that a splice puts the result into. For
+-- example, the deriveVia of deriving-compat puts the instance variable of
+-- @[t| forall a. Functor (MyEither a) |]@ into the reified signature
+-- @forall a b. (a -> b) -> f a -> f b@.
+--
+-- A forall in a signature of an expression quote or of a declaration
+-- quote keeps names with no module, because its variables can scope over
+-- the body of a binding.
+quotedTypeQuote :: Set Text -> Set Entity -> R.Type -> StateT [Expr] Maybe Expr
+quotedTypeQuote = quotedTypeWith True
+
+-- | The expression that builds the syntax tree of a type. When the flag
+-- is true, each binder of a forall gets a name from @newName@.
+quotedTypeWith :: Bool -> Set Text -> Set Entity -> R.Type -> StateT [Expr] Maybe Expr
+quotedTypeWith fresh dynamic binders = go Map.empty
   where
-    go ty =
+    -- The scope has the variables of the new expression that hold the
+    -- names of the binders of the foralls around the type.
+    go :: Map Text Expr -> R.Type -> StateT [Expr] Maybe Expr
+    go scope ty =
       case ty of
-        R.TSourceSpan _ inner -> go inner
-        R.TParen inner -> go inner
+        R.TSourceSpan _ inner -> go scope inner
+        R.TParen inner -> go scope inner
         -- The namespace of the resolution decides the form, not the tick: with
         -- DataKinds, a data constructor with no tick is also promoted.
         R.TCon name _ ->
@@ -547,35 +571,41 @@ quotedType dynamic binders = go
             Just entity@(EntityLocal _)
               | entity `Set.member` binders -> pure (call "conT" [dynamicName (R.nameText name)])
             _ -> lift Nothing
-        R.TVar name -> pure (call "varT" [dynamicName (R.unqualifiedNameText name)])
-        R.TApp function argument -> applied <$> go function <*> go argument
+        R.TVar name -> pure (call "varT" [variableName scope (R.unqualifiedNameText name)])
+        R.TApp function argument -> applied <$> go scope function <*> go scope argument
         -- GHC gives an application of the operator, not an infix type.
         R.TInfix left operator promotion right -> do
-          operator' <- go (R.TCon operator promotion)
-          left' <- go left
-          right' <- go right
+          operator' <- go scope (R.TCon operator promotion)
+          left' <- go scope left
+          right' <- go scope right
           pure (applied (applied operator' left') right')
-        R.TFun R.ArrowUnrestricted argument result -> applied . applied (library "arrowT") <$> go argument <*> go result
-        R.TList _ Unpromoted [element] -> applied (library "listT") <$> go element
-        R.TTuple _ Boxed Unpromoted items -> foldl applied (call "tupleT" [integer (toInteger (length items))]) <$> mapM go items
+        R.TFun R.ArrowUnrestricted argument result -> applied . applied (library "arrowT") <$> go scope argument <*> go scope result
+        R.TList _ Unpromoted [element] -> applied (library "listT") <$> go scope element
+        R.TTuple _ Boxed Unpromoted items -> foldl applied (call "tupleT" [integer (toInteger (length items))]) <$> mapM (go scope) items
         R.TTypeLit (TypeLitInteger number _) -> pure (call "litT" [call "numTyLit" [integer number]])
         R.TTypeLit (TypeLitSymbol string _) -> pure (call "litT" [call "strTyLit" [stringLiteral string]])
-        R.TContext constraints inner -> quantified [] constraints inner
+        R.TContext constraints inner -> quantified scope [] constraints inner
         R.TForall (R.ForallTelescope ForallInvisible binders') inner ->
           case withoutTypeAnnotations inner of
-            R.TContext constraints body -> quantified binders' constraints body
-            body -> quantified binders' [] body
+            R.TContext constraints body -> quantified scope binders' constraints body
+            body -> quantified scope binders' [] body
         R.TSplice resolvedBody -> spliced dynamic binders resolvedBody
         _ -> lift Nothing
     applied function argument = call "appT" [function, argument]
-    quantified tyVarBinders constraints body = do
-      binders' <- lift (mapM binder tyVarBinders)
-      constraints' <- mapM go constraints
-      body' <- go body
-      pure (call "forallT" [EList binders', call "cxt" [EList constraints'], body'])
-    binder tyVarBinder =
+    quantified scope tyVarBinders constraints body = do
+      let -- Each new variable has a different text from the variables of
+          -- the foralls around it, because the scope grows at each forall.
+          variables
+            | fresh = [(R.tyVarBinderName tyVarBinder, "aihcQuoteTyVar" <> T.pack (show index)) | (index, tyVarBinder) <- zip [Map.size scope ..] tyVarBinders]
+            | otherwise = []
+          inner = Map.union (Map.fromList [(name, EVar (mkName Nothing NameVarId variable)) | (name, variable) <- variables]) scope
+      binders' <- lift (mapM (binder inner) tyVarBinders)
+      constraints' <- mapM (go inner) constraints
+      body' <- go inner body
+      pure (foldr bindFreshName (call "forallT" [EList binders', call "cxt" [EList constraints'], body']) variables)
+    binder scope tyVarBinder =
       case R.tyVarBinderKind tyVarBinder of
-        Nothing -> Just (call "plainInvisTV" [dynamicName (R.tyVarBinderName tyVarBinder), libraryConstructor (specificity (R.tyVarBinderSpecificity tyVarBinder))])
+        Nothing -> Just (call "plainInvisTV" [variableName scope (R.tyVarBinderName tyVarBinder), libraryConstructor (specificity (R.tyVarBinderSpecificity tyVarBinder))])
         Just _ -> Nothing
     specificity flag =
       case flag of
@@ -585,6 +615,12 @@ quotedType dynamic binders = go
       case ty of
         R.TSourceSpan _ inner -> withoutTypeAnnotations inner
         _ -> ty
+    variableName scope text = maybe (dynamicName text) id (Map.lookup text scope)
+    -- @newName "a" >>= \variable -> rest@
+    bindFreshName (name, variable) rest =
+      EApp
+        (EApp (EVar (mkName (Just quoteBaseAlias) NameVarSym ">>=")) (EParen (call "newName" [stringLiteral name])))
+        (EParen (ELambdaPats [PVar (mkUnqualifiedName NameVarId variable)] rest))
 
 -- | The body of each expression splice, typed expression splice, type
 -- splice, and pattern splice of a quote body, in source order. A splice in
