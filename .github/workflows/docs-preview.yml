@@ -34,8 +34,8 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     # Without a cache entry, the released aihc builds aihc-dev from the
-    # start. That takes more than one hour.
-    timeout-minutes: 120
+    # start. In Nix, that took about 20 minutes on this runner.
+    timeout-minutes: 45
     env:
       AIHC_CI_CACHE: /home/runner/aihc-ci
     steps:
