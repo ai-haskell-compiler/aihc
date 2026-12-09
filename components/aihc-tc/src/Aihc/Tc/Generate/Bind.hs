@@ -120,7 +120,7 @@ inferLocalDecls inferExpr decls body = do
       -- still uses that binding, so every signature of the group is in
       -- scope for all of them. The component that owns such a binder then
       -- leaves it alone, since this binding already gives it its scheme.
-      signatureBinders <- localSignatureBinders decls
+      signatureBinders <- localSchemeBinders decls
       signatureKeys <- Set.fromList <$> traverse (resolvedLocalTermKey . fst) signatureBinders
       (annotated, result, ty, cts) <- withLocalBinders signatureBinders (inferComponents signatureKeys components)
       pure (Map.elems (Map.fromList annotated), result, ty, cts)
@@ -139,8 +139,8 @@ inferLocalDecls inferExpr decls body = do
 
 -- | The binders of a local group that have a type signature, with the
 -- scheme that signature gives them.
-localSignatureBinders :: [Decl] -> TcM [(UnqualifiedName, TcBinder)]
-localSignatureBinders decls = do
+localSchemeBinders :: [Decl] -> TcM [(UnqualifiedName, TcBinder)]
+localSchemeBinders decls = do
   binderKeys <- Set.fromList . concat <$> mapM declaredBinderKeys decls
   concat <$> mapM (extract binderKeys) decls
   where
@@ -150,8 +150,21 @@ localSignatureBinders decls = do
           | not (hasWildcardType ty) -> do
               scheme <- localSigToScheme ty
               keyed <- mapM (\name -> (,name) <$> resolvedUnqualifiedTermKey name) names
-              pure [(name, TcIdBinder scheme Closed) | (key, name) <- keyed, Set.member key binderKeys]
+              pure [(name, localSchemeBinder scheme) | (key, name) <- keyed, Set.member key binderKeys]
         _ -> pure []
+
+-- | The binder of a local binding with a scheme, from a signature or from
+-- generalization. As in GHC, the binder is closed only when its type has no
+-- free type variable. In @f :: forall a. ... where t :: T a@, the type of
+-- @t@ has the type variable @a@ of @f@. Thus a binding that uses @t@ is not
+-- closed, and MonoLocalBinds does not generalize it.
+localSchemeBinder :: TypeScheme -> TcBinder
+localSchemeBinder scheme@(ForAll tyVars predicates body)
+  | Set.null (Set.difference free bound) = TcIdBinder scheme Closed
+  | otherwise = TcIdBinder scheme NotClosed
+  where
+    bound = Set.fromList (map tvUnique tyVars)
+    free = Set.unions (typeFreeTyVars body : map predFreeTyVars predicates)
 
 -- | Convert a local signature to a type scheme. The signature is complete
 -- after its check, thus the kind meta-variables that it leaves open are
@@ -630,7 +643,7 @@ monomorphicBinder sigs placeholders name =
   do
     key <- resolvedLocalTermKey name
     case Map.lookup key sigs of
-      Just scheme -> pure (name, TcIdBinder scheme Closed)
+      Just scheme -> pure (name, localSchemeBinder scheme)
       Nothing -> do
         ty <- maybe freshMetaTv zonkType (Map.lookup key placeholders)
         pure (name, TcMonoIdBinder ty)
@@ -757,7 +770,7 @@ placeholderFor sigs shapes name = do
 withLocalPlaceholders :: Map Entity TypeScheme -> [(UnqualifiedName, Entity, TcType)] -> TcM a -> TcM a
 withLocalPlaceholders sigs placeholders =
   withLocalBinders
-    [ (name, maybe (TcMonoIdBinder ty) (`TcIdBinder` Closed) (Map.lookup key sigs))
+    [ (name, maybe (TcMonoIdBinder ty) localSchemeBinder (Map.lookup key sigs))
     | (name, key, ty) <- placeholders
     ]
 
@@ -785,7 +798,7 @@ generalizedBinders quantification sigs ignored placeholders residuals binders = 
       key <- resolvedLocalTermKey name
       case Map.lookup key sigs of
         Just scheme ->
-          pure (Left (name, TcIdBinder scheme Closed))
+          pure (Left (name, localSchemeBinder scheme))
         Nothing ->
           case Map.lookup key placeholders of
             Nothing -> do
@@ -797,7 +810,7 @@ generalizedBinders quantification sigs ignored placeholders residuals binders = 
       case (classified, schemes) of
         ([], _) -> []
         (Left fixed : rest, _) -> fixed : assemble rest schemes
-        (Right (name, _, _) : rest, scheme : moreSchemes) -> (name, TcIdBinder scheme Closed) : assemble rest moreSchemes
+        (Right (name, _, _) : rest, scheme : moreSchemes) -> (name, localSchemeBinder scheme) : assemble rest moreSchemes
         (Right (name, ty, _) : rest, []) -> (name, TcMonoIdBinder ty) : assemble rest []
 
 -- | Residual constraints of a local binding group after the group solve.
@@ -1978,3 +1991,34 @@ hasPartialTypeSig decl =
   case peelDeclSourceSpan decl of
     DeclTypeSig _ ty -> hasWildcardType ty
     _ -> False
+
+-- | The uniques of the type variables of a type that no forall of the type
+-- binds.
+typeFreeTyVars :: TcType -> Set.Set Unique
+typeFreeTyVars ty =
+  case ty of
+    TcTyVar tyVar -> Set.insert (tvUnique tyVar) (typeFreeTyVars (tvKind tyVar))
+    TcMetaTv {} -> Set.empty
+    TcArrowTy -> Set.empty
+    TcTyLit {} -> Set.empty
+    TcKindedTyCon _ kindArguments -> Set.unions (map typeFreeTyVars kindArguments)
+    TcTyConApp _ kindArguments arguments -> Set.unions (map typeFreeTyVars (kindArguments <> arguments))
+    TcFunTy argument result -> typeFreeTyVars argument <> typeFreeTyVars result
+    TcForAllTy tyVar body -> Set.delete (tvUnique tyVar) (typeFreeTyVars body)
+    TcQualTy predicates body -> Set.unions (typeFreeTyVars body : map predFreeTyVars predicates)
+    TcAppTy function argument -> typeFreeTyVars function <> typeFreeTyVars argument
+
+-- | The uniques of the type variables of a predicate that no quantifier of
+-- the predicate binds.
+predFreeTyVars :: Pred -> Set.Set Unique
+predFreeTyVars predicate =
+  case predicate of
+    ClassPred _ arguments -> Set.unions (map typeFreeTyVars arguments)
+    EqPred left right -> typeFreeTyVars left <> typeFreeTyVars right
+    IParamPred _ payload -> typeFreeTyVars payload
+    IrredPred constraint -> typeFreeTyVars constraint
+    QuantifiedPred variables antecedents consequent ->
+      foldr
+        (Set.delete . tvUnique)
+        (Set.unions (predFreeTyVars consequent : map predFreeTyVars antecedents))
+        variables
