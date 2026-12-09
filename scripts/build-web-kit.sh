@@ -136,8 +136,8 @@ JS
 "$aihc" build "$work/source/Main.hs" \
   -i "$work/source" \
   -p aihc-parser -p aihc-resolve -p aihc-tc \
-  -p array -p base -p binary -p bytestring -p containers -p directory -p filepath -p text -p transformers \
-  -p megaparsec -p prettyprinter -p primitive -p process -p vector \
+  -p array -p base -p binary -p bytestring -p containers -p deepseq -p directory -p filepath -p text -p transformers \
+  -p megaparsec -p monoidmap -p prettyprinter -p primitive -p process -p vector \
   --workspace "$work/workspace" \
   --target wasm32-wasip3 \
   --store "$store" \
