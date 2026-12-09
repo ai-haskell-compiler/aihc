@@ -1,0 +1,31 @@
+extensions:
+- ExtendedDefaultRules
+- FlexibleContexts
+- FlexibleInstances
+modules:
+- |
+  {-# LANGUAGE ExtendedDefaultRules, FlexibleContexts, FlexibleInstances #-}
+  module Main where
+  import GHC.Types (Bool (..))
+  class Show a where
+    display :: a -> Bool
+  class Arbitrary a where
+    arbitrary :: a
+  class Arg a where
+    arg :: a -> Bool
+  instance Show Bool where
+    display _ = True
+  instance Arbitrary Bool where
+    arbitrary = True
+  instance Arg [Bool] where
+    arg _ = True
+  default (Bool)
+  check :: (Show a, Arg [a]) => [a] -> Bool
+  check _ = True
+  result :: Bool
+  result = check [arbitrary]
+typechecks: [true]
+reason: under ExtendedDefaultRules, the constraint Arg [a] does not stop the
+  defaulting of a, as GHC does. Only the constraints of the form C a are in the
+  group
+status: pass
