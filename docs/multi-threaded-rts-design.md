@@ -131,8 +131,16 @@ After the call, the capability waits for the end of a stop before it runs again.
 A callback takes the capability back for the time that it runs.
 The OS thread of the call keeps the capability, so a thread that the call wakes on that capability waits for the end of the call.
 `getNumCapabilities` gives the count that `-N` sets.
-A transaction that retries waits in a timer request until the next commit or the earliest STM timer.
+A transaction that retries waits in a timer request until the next commit or the earliest deadline of the STM timers that it read.
+The variable of `registerDelay` is an array of two elements: its value and its timer.
+Thus a read of the variable finds the deadline of the timer.
+The capability keeps the earliest deadline of the reads of the top transaction that began last on it, with the number of its thread.
+The scheduler clears this value when a thread stops.
+If another thread used the capability between the begin and the retry, the retry waits until the earliest deadline of all the timers.
 This first version does not keep a watcher list on each `TVar`: each commit with writes ends every wait, and each woken transaction runs again.
+A timer expiry ends no wait: the deadline of each waiter that read the variable is not after the expiry.
+Thus a thread in `threadDelay` does not run again when the timer of another thread expires.
+The machine keeps the pending timers in a binary heap that the deadlines order.
 The abort of a valid transaction records the commit count in the thread, so a commit between the abort and the wait ends the wait at once.
 The count is not a field of the capability: a context switch can run another thread between the abort and the wait, and an abort of that thread must not change the count.
 When the only work of the machine is waits without a timer, the machine has a deadlock.
@@ -144,7 +152,7 @@ An older thread often waits for the result of a newer thread, and the handler of
 When the deadlock stays, the next deadlock test raises the exception in the next thread.
 `GHC.TopHandler.runMainIO` gives the exception value to the runtime, and the value is a root of the capability that gets it.
 The deadlock test sets a flag and wakes that capability, and its scheduler raises the exception, because a promotion of the value can collect.
-With one capability, a transaction that retries also waits until the next commit or the earliest STM timer.
+With one capability, a transaction that retries also waits until the next commit or the earliest deadline of the STM timers that it read.
 Another thread of the capability can make that commit while the transaction waits.
 As in GHC, the transaction does not run again before such an event, thus a waiting thread does not take time from the other threads.
 With one capability, the scheduler finds the deadlock before its blocking poll: each IO request is a wait without a timer, and no `safe` call can return.
@@ -675,7 +683,7 @@ in the list while it holds a later one.
 | --- | --- | --- |
 | 1 | The machine sync lock | The stop leader |
 | 2 | The capability locks, in capability index order | The stop leader, a released capability, a worker that takes a capability |
-| 3 | The object locks: the `MVar` byte, the STM commit lock, the timer list | One at a time for each worker |
+| 3 | The object locks: the `MVar` byte, the STM commit lock, the timer heap | One at a time for each worker |
 | 4 | The idle list lock | The push, the idle wait |
 | 5 | The inbox locks | The push, a wake, a message |
 | 6 | The allocator locks: the region table, the gen1 blocks, the gen2 segments, the large objects, the pinned list, the stack regions, the stable names, the callback slots | A large or pinned allocation, a stack growth, a collection worker |
@@ -1037,7 +1045,7 @@ reservation that the compiler emits and keeps, as it does for heap:
   to its heap bound. The bound counts the entries and card runs the
   primitive records while it holds a lock. The bound is a constant for the
   `MVar` operations, the thread handoffs, the blackhole attach, and the
-  timer list. The largest constant is the reserve, eight entries at most.
+  timer heap. The largest constant is the reserve, eight entries at most.
   A primitive without a heap bound, such as `tryPutMVar#`, has a barrier
   bound all the same.
 - The GC-GRIN pass gives `ensure-heap` a second operand, the barrier
@@ -1800,7 +1808,7 @@ state would not produce. The rules are:
   the owner of the thunk can commit. The blocked transaction validates at
   its resume, as at a safepoint.
 
-Delay variables keep their timer list. The list is global under the commit
+Delay variables keep their timer heap. The heap is global under the commit
 lock. The capability that polls a timer applies its expiry as a transaction
 that writes the variable.
 
