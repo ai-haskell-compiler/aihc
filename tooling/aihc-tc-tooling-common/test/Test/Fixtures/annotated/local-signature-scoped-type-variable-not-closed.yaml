@@ -1,0 +1,25 @@
+extensions: [GADTs, ScopedTypeVariables]
+modules:
+- |
+  {-# LANGUAGE GADTs, ScopedTypeVariables #-}
+  module Test where
+  data Maybe a = Nothing | Just a
+  data a :~: b where
+    Refl :: a :~: a
+  data T a where
+    TI :: T ()
+  same :: T a -> T b -> Maybe (a :~: b)
+  same TI TI = Just Refl
+  f :: forall a b. T a -> T b -> [a -> b]
+  f x y = rest
+    where
+      rest
+        | Just Refl <- same t1 t2 = [\v -> v]
+        | Nothing <- same t1 t2 = []
+      t1 :: T a
+      t1 = x
+      t2 :: T b
+      t2 = y
+typechecks: [true]
+status: pass
+reason: The signature of t1 has the type variable a of f. Thus t1 is not closed, and MonoLocalBinds does not generalize rest. The use of rest then fixes its type, and the given a ~ b proves the guard alternative, as in GHC.
