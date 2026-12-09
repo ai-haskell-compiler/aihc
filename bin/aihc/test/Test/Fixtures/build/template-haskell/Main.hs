@@ -20,7 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Lower (Fam (..), Holder (..), Index (..), Mode (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
+import Lower (Fam (..), Holder (..), Index (..), Keeper (..), Mode (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -613,8 +613,8 @@ main = do
   -- parameter of the family has the name of the class variable. The
   -- deriveVia of deriving-compat uses this name in a family instance.
   putStrLn $(do
-               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ declarations) _ <- reify ''Holder
-               lift (show [(nameBase family, map (\(KindedTV variable _ _) -> variable == classVariable) familyBinders) | DataFamilyD family familyBinders _ <- declarations]))
+               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ declarations) _ <- reify ''Keeper
+               lift (show [(nameBase family, map (\(KindedTV variable _ _) -> variable == classVariable) familyBinders) | OpenTypeFamilyD (TypeFamilyHead family familyBinders _ _) <- declarations]))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
