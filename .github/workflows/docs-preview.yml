@@ -16,7 +16,7 @@ on:
       - bin/aihc-dev/src/Aihc/Dev/PipelineExamples.hs
       - scripts/nix/apps.nix
       - scripts/nix/checks.nix
-      - scripts/nix/docs.nix
+      - scripts/ci-aihc-tests.sh
       - scripts/nix/editor-grammars.nix
       - scripts/nix/packages.nix
 
@@ -33,6 +33,11 @@ jobs:
   preview:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
+    # Without a cache entry, the released aihc builds aihc-dev from the
+    # start. That takes more than one hour.
+    timeout-minutes: 120
+    env:
+      AIHC_CI_CACHE: /home/runner/aihc-ci
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -46,12 +51,26 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
+      # The aihc build job of the CI workflow saves the store and the build
+      # root of each push to main. The released aihc compiles only the
+      # modules that changed after that build. Use the same keys as that
+      # job. This workflow only reads the cache.
+      - name: Restore the aihc build
+        if: github.event.action != 'closed'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.AIHC_CI_CACHE }}/store
+            ${{ env.AIHC_CI_CACHE }}/build
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
+          key: aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
+          restore-keys: |
+            aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
+            aihc-tests-${{ runner.os }}-
+
       - name: Build the manual
         if: github.event.action != 'closed'
-        run: |
-          nix build .#manual --out-link manual-result
-          cp -rL manual-result manual-preview
-          chmod -R u+w manual-preview
+        run: nix develop .#ci --command scripts/ci-aihc-tests.sh manual manual-preview
 
       - name: Publish preview
         uses: rossjrw/pr-preview-action@873417d2df72380da1f3978378fb58560bcde976 # v1.8.2
