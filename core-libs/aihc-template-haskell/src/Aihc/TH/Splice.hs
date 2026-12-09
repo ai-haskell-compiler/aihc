@@ -155,6 +155,9 @@ data Request
     -- an @Either String (Maybe Fixity)@ value. A name with no fixity
     -- declaration gives 'Nothing'.
     ReifyFixity Name
+  | -- | Give the type of a value or the kind of a type constructor. The
+    -- reply is an @Either String Type@ value.
+    ReifyType Name
   | -- | Give the source location of the splice. The reply is a 'Loc'
     -- value.
     Location
@@ -280,7 +283,7 @@ instance Quasi Splice where
           fail "Template Haskell failure"
   qReify name = Splice (askFacts "reify" (Reify name) :: IO Info)
   qReifyFixity name = Splice (askFacts "reifyFixity" (ReifyFixity name) :: IO (Maybe Fixity))
-  qReifyType _ = unsupported "reifyType"
+  qReifyType name = Splice (askFacts "reifyType" (ReifyType name) :: IO Type)
   qReifyInstances name types =
     Splice $ do
       info <- askFacts "reifyInstances" (Reify name)

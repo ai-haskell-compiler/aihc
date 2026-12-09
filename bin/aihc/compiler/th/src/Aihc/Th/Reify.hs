@@ -32,6 +32,7 @@ module Aihc.Th.Reify
   ( reifyInfo,
     reifyConStrictness,
     reifyRoles,
+    reifyType,
     exportedFixity,
     fixityTree,
   )
@@ -94,6 +95,31 @@ reifyInfo interface global =
     ResolutionNamespaceType -> typeInfo interface global
     ResolutionNamespaceTerm -> termInfo interface global
     ResolutionNamespaceModule -> Left ("The compiler cannot give the facts of the module " <> globalNameText global <> ".")
+
+-- | The type of a value or the kind of a type constructor, as a @Type@
+-- tree. The kind has the quantified kind variables of the type
+-- constructor, as in GHC. The type of a value is the type in its @Info@.
+reifyType :: TcInterface -> GlobalName -> Either Text Tree
+reifyType interface global =
+  case globalNameNamespace global of
+    ResolutionNamespaceType
+      | Just tyCon <- Map.lookup global (tcInterfaceTyConMap interface) -> schemeTree kinds (tciKindScheme tyCon)
+      | otherwise -> Left (notDeclared global)
+    ResolutionNamespaceTerm -> do
+      info <- termInfo interface global
+      case info of
+        TreeNode _ (_ : ty : _) -> Right ty
+        _ -> Left ("The compiler cannot give the type of " <> globalNameText global <> ".")
+    ResolutionNamespaceModule -> Left ("The name " <> globalNameText global <> " is the name of a module, so it has no type.")
+  where
+    kinds = interfaceKinds interface
+
+-- | The kind of each type constructor of the type facts. A type
+-- constructor that is not in the facts has no kind.
+type Kinds = GlobalName -> Maybe TypeScheme
+
+interfaceKinds :: TcInterface -> Kinds
+interfaceKinds interface global = tciKindScheme <$> Map.lookup global (tcInterfaceTyConMap interface)
 
 -- | The roles of the parameters of a type constructor, as a list of
 -- @Role@ trees. The roles of a data type come from the role rules of the
@@ -162,18 +188,19 @@ typeInfo interface global
   | Just dataType <- Map.lookup global (tcInterfaceDataTypeMap interface),
     primitiveDataType dataType =
       Right (primitive (tyConArity (dtiTyCon dataType)))
-  | Just dataType <- Map.lookup global (tcInterfaceDataTypeMap interface) = node "TyConI" . pure <$> dataDeclaration dataType
-  | Just classInfo <- Map.lookup global (tcInterfaceClassMap interface) = classDeclaration global classInfo (classInstances interface global)
+  | Just dataType <- Map.lookup global (tcInterfaceDataTypeMap interface) = node "TyConI" . pure <$> dataDeclaration kinds dataType
+  | Just classInfo <- Map.lookup global (tcInterfaceClassMap interface) = classDeclaration kinds global classInfo (classInstances interface global)
   | Just tyCon <- Map.lookup global (tcInterfaceTyConMap interface) =
       case (tciFlavor tyCon, tciTypeSynonym tyCon) of
-        (_, Just synonym) -> node "TyConI" . pure <$> synonymDeclaration global synonym
+        (_, Just synonym) -> node "TyConI" . pure <$> synonymDeclaration kinds global synonym
         (DataTyCon, Nothing) -> Right (primitive (tciArity tyCon))
         (NewtypeTyCon, Nothing) -> Right (primitive (tciArity tyCon))
-        (DataFamilyTyCon, Nothing) -> familyInfo global tyCon (familyInstances interface global)
-        (TypeFamilyTyCon, Nothing) -> typeFamilyInfo global tyCon (typeFamilyEquations interface global)
+        (DataFamilyTyCon, Nothing) -> familyInfo kinds global tyCon (familyInstances interface global)
+        (TypeFamilyTyCon, Nothing) -> typeFamilyInfo kinds global tyCon (typeFamilyEquations interface global)
         (flavor, Nothing) -> Left ("The compiler cannot give the facts of " <> describe flavor <> " " <> globalNameText global <> ".")
   | otherwise = Left (notDeclared global)
   where
+    kinds = interfaceKinds interface
     -- The core library declares the primitive types of GHC, such as
     -- @Int#@ and @RealWorld@, as data types with no constructors in
     -- @GHC.Prim@. GHC gives them as primitive type constructors.
@@ -191,20 +218,21 @@ typeInfo interface global
 termInfo :: TcInterface -> GlobalName -> Either Text Tree
 termInfo interface global
   | Just (dataType, constructor) <- dataConstructor = do
-      constructorType <- dataConstructorType constructor
+      constructorType <- dataConstructorType kinds constructor
       Right (node "DataConI" [globalNameTree "DataName" global, constructorType, tyConName dataType])
   | Just (instanceInfo, constructor) <- familyConstructor,
     Just family <- familyTyCon instanceInfo = do
-      constructorType <- dataConstructorType constructor
+      constructorType <- dataConstructorType kinds constructor
       Right (node "DataConI" [globalNameTree "DataName" global, constructorType, tyConNameTree family])
   | Just (classInfo, scheme) <- classMethod = do
-      methodType <- classMethodType classInfo scheme
+      methodType <- classMethodType kinds classInfo scheme
       Right (node "ClassOpI" [globalNameTree "VarName" global, methodType, tyConNameTree (ciTyCon classInfo)])
   | Just scheme <- Map.lookup (EntityGlobal global) (tcInterfaceTermMap interface) = do
-      variableType <- schemeTree scheme
+      variableType <- schemeTree kinds scheme
       Right (node "VarI" [globalNameTree "VarName" global, variableType, node "Nothing" []])
   | otherwise = Left (notDeclared global)
   where
+    kinds = interfaceKinds interface
     dataConstructor = dataConstructorWithType interface global
     familyConstructor = familyConstructorWithInstance interface global
     classMethod =
@@ -227,10 +255,10 @@ notDeclared global =
 -- Haskell 98 constructor. Its variables become the variables of the
 -- declaration. A different constructor gets the form of a GADT
 -- constructor.
-dataDeclaration :: DataTypeInfo -> Either Text Tree
-dataDeclaration dataType = do
-  constructors <- mapM (constructorTree (dataTypeRenaming (dtiTyCon dataType) parameters)) (dtiConstructors dataType)
-  binders <- mapM (binderTree "BndrReq") parameters
+dataDeclaration :: Kinds -> DataTypeInfo -> Either Text Tree
+dataDeclaration kinds dataType = do
+  constructors <- mapM (constructorTree kinds (dataTypeRenaming (dtiTyCon dataType) parameters)) (dtiConstructors dataType)
+  binders <- mapM (binderTree kinds "BndrReq") parameters
   let common = [list [], tyConNameTree (dtiTyCon dataType), list binders, node "Nothing" []]
   case (dtiFlavor dataType, constructors) of
     (NewtypeTyCon, [constructor]) -> Right (node "NewtypeD" (common <> [constructor, list []]))
@@ -250,21 +278,21 @@ visibleParameters dataType =
 -- the variables of the constructor with the variables of the declaration.
 -- A constructor in GADT syntax or with no renaming gets the form of a GADT
 -- constructor, as in GHC.
-constructorTree :: (DataConInfo -> Maybe (Map (Unique, Text) TyVarId)) -> DataConInfo -> Either Text Tree
-constructorTree renamingOf given =
+constructorTree :: Kinds -> (DataConInfo -> Maybe (Map (Unique, Text) TyVarId)) -> DataConInfo -> Either Text Tree
+constructorTree kinds renamingOf given =
   case if dciGadtSyntax constructor then Nothing else renamingOf constructor of
     Just renaming -> do
       let fields = map (substituteField renaming) (dciFields constructor)
           theta = map (substitutePred renaming) (dciTheta constructor)
       body <- plainConstructor fields
-      quantified (dciExTyVars constructor) theta body
+      quantified kinds (dciExTyVars constructor) theta body
     Nothing -> do
       fields <- mapM fieldTree (dciFields constructor)
-      result <- typeTree (dciResTy constructor)
+      result <- typeTree kinds (dciResTy constructor)
       let body
             | dciSourceForm constructor == RecordDataCon = node "RecGadtC" [list [name], list fields, result]
             | otherwise = node "GadtC" [list [name], list (map dropLabel fields), result]
-      quantified (dciUnivTyVars constructor <> dciExTyVars constructor) (dciTheta constructor) body
+      quantified kinds (dciUnivTyVars constructor <> dciExTyVars constructor) (dciTheta constructor) body
   where
     constructor = writtenForm given
     name = globalNameTree "DataName" (constructorGlobal constructor)
@@ -279,7 +307,7 @@ constructorTree renamingOf given =
     -- A field with a label is a @VarBangType@, and a field with no label is
     -- a @BangType@.
     fieldTree field = do
-      fieldType <- typeTree (dcfiType field)
+      fieldType <- typeTree kinds (dcfiType field)
       let bang = node "Bang" [unpackedness (dcfiUnpack field), strictness field]
       Right $ case dcfiLabel field of
         Just label -> node "(,,)" [globalNameTree "VarName" (labelGlobal label), bang, fieldType]
@@ -313,10 +341,10 @@ familyTyCon instanceInfo =
 
 -- | @FamilyI@ of a data family. The kind of the family gives the kinds of
 -- its parameters and its result kind.
-familyInfo :: GlobalName -> TyConInfo -> [DataFamilyInstanceInfo] -> Either Text Tree
-familyInfo global tyCon instances = do
-  (binders, resultKind) <- familyHeadParts tyCon
-  instances' <- mapM (dataInstanceTree tyCon) instances
+familyInfo :: Kinds -> GlobalName -> TyConInfo -> [DataFamilyInstanceInfo] -> Either Text Tree
+familyInfo kinds global tyCon instances = do
+  (binders, resultKind) <- familyHeadParts kinds tyCon
+  instances' <- mapM (dataInstanceTree kinds tyCon) instances
   let declaration = node "DataFamilyD" [globalNameTree "TcClsName" global, list binders, node "Just" [resultKind]]
   Right (node "FamilyI" [declaration, list instances'])
 
@@ -324,9 +352,9 @@ familyInfo global tyCon instances = do
 -- @ClosedTypeFamilyD@ and no instances. An open family gives
 -- @OpenTypeFamilyD@ and one @TySynInstD@ for each instance. The head
 -- gives the result kind and no injectivity annotation.
-typeFamilyInfo :: GlobalName -> TyConInfo -> [TypeFamilyInstanceInfo] -> Either Text Tree
-typeFamilyInfo global tyCon equations = do
-  (binders, resultKind) <- familyHeadParts tyCon
+typeFamilyInfo :: Kinds -> GlobalName -> TyConInfo -> [TypeFamilyInstanceInfo] -> Either Text Tree
+typeFamilyInfo kinds global tyCon equations = do
+  (binders, resultKind) <- familyHeadParts kinds tyCon
   equations' <- mapM equationTree equations
   let familyHead = node "TypeFamilyHead" [globalNameTree "TcClsName" global, list binders, node "KindSig" [resultKind], node "Nothing" []]
   if any tfiiClosed equations
@@ -334,8 +362,8 @@ typeFamilyInfo global tyCon equations = do
     else Right (node "FamilyI" [node "OpenTypeFamilyD" [familyHead], list [node "TySynInstD" [equation] | equation <- equations']])
   where
     equationTree equation = do
-      left <- typeTree (tfiiLeft equation)
-      right <- typeTree (tfiiRight equation)
+      left <- typeTree kinds (tfiiLeft equation)
+      right <- typeTree kinds (tfiiRight equation)
       Right (node "TySynEqn" [node "Nothing" [], left, right])
 
 -- | The equations of a type family, in the order of their axioms. The
@@ -362,25 +390,25 @@ typeFamilyEquations interface global =
         _ -> 0
 
 -- | The binders and the result kind of the head of a family.
-familyHeadParts :: TyConInfo -> Either Text ([Tree], Tree)
-familyHeadParts tyCon = do
+familyHeadParts :: Kinds -> TyConInfo -> Either Text ([Tree], Tree)
+familyHeadParts kinds tyCon = do
   let Scheme _ _ _ kind = tciKindScheme tyCon
       (parameterKinds, resultKind) = splitKind (tciArity tyCon) kind
   binders <- mapM binder (zip [1 :: Int ..] parameterKinds)
-  resultKind' <- typeTree resultKind
+  resultKind' <- typeTree kinds resultKind
   Right (binders, resultKind')
   where
     binder (position, parameterKind) = do
-      parameterKind' <- typeTree parameterKind
+      parameterKind' <- typeTree kinds parameterKind
       Right (node "KindedTV" [node "Name" [node "OccName" [TreeString ("t" <> T.pack (show position))], node "NameS" []], node "BndrReq" [], parameterKind'])
 
 -- | @DataInstD@ or @NewtypeInstD@ of a data family instance, as the
 -- @reify@ of GHC gives it in @FamilyI@. The constructors get their
 -- fields from the variables of the instance head.
-dataInstanceTree :: TyConInfo -> DataFamilyInstanceInfo -> Either Text Tree
-dataInstanceTree family instanceInfo = do
-  left <- instanceHeadTree family (dfiiFamilyType instanceInfo)
-  constructors <- mapM (constructorTree (instanceRenaming instanceInfo)) (dfiiConstructors instanceInfo)
+dataInstanceTree :: Kinds -> TyConInfo -> DataFamilyInstanceInfo -> Either Text Tree
+dataInstanceTree kinds family instanceInfo = do
+  left <- instanceHeadTree kinds family (dfiiFamilyType instanceInfo)
+  constructors <- mapM (constructorTree kinds (instanceRenaming instanceInfo)) (dfiiConstructors instanceInfo)
   let common = [list [], node "Nothing" [], left, node "Nothing" []]
   case (dfiiIsNewtype instanceInfo, constructors) of
     (True, [constructor]) -> Right (node "NewtypeInstD" (common <> [constructor, list []]))
@@ -397,17 +425,17 @@ dataInstanceTree family instanceInfo = do
 -- The kind arguments of the head give the kind variables of the family.
 -- When the head has no kind arguments, the kinds of the variables of the
 -- head give them. An argument whose kind stays unknown gets no signature.
-instanceHeadTree :: TyConInfo -> TcType -> Either Text Tree
-instanceHeadTree family ty =
+instanceHeadTree :: Kinds -> TyConInfo -> TcType -> Either Text Tree
+instanceHeadTree kinds family ty =
   case ty of
     TcTyConApp tyCon kindArguments arguments -> do
       let substitution
             | length kindArguments == length variables = Map.fromList (zip familyVariables kindArguments)
             | otherwise = Map.fromList (concat (zipWith variableKinds parameterKinds arguments))
       arguments' <- zipWithM (annotated substitution) (map Just parameterKinds <> repeat Nothing) arguments
-      head' <- typeTree (TcTyConApp tyCon kindArguments [])
+      head' <- typeTree kinds (TcTyCon tyCon [])
       Right (foldl (\function argument -> node "AppT" [function, argument]) head' arguments')
-    _ -> typeTree ty
+    _ -> typeTree kinds ty
   where
     Scheme inferred specified _ kind = tciKindScheme family
     variables = inferred <> specified
@@ -422,13 +450,13 @@ instanceHeadTree family ty =
           | tvUnique kindVariable `elem` familyVariables -> [(tvUnique kindVariable, tvKind variable)]
         _ -> []
     annotated substitution parameterKind argument = do
-      argument' <- typeTree argument
+      argument' <- typeTree kinds argument
       case parameterKind of
         Just parameterKind'
           | hasFamilyVariable parameterKind',
             let argumentKind = TcTypes.applySubst substitution parameterKind',
             not (hasFamilyVariable argumentKind) -> do
-              argumentKind' <- typeTree argumentKind
+              argumentKind' <- typeTree kinds argumentKind
               Right (node "SigT" [argument', argumentKind'])
         _ -> Right argument'
     hasFamilyVariable = any (`elem` familyVariables) . kindVariables
@@ -498,11 +526,11 @@ matchVariables instanceHead ty =
       | otherwise -> Nothing
 
 -- | @ForallC@ around a constructor when it has variables or a context.
-quantified :: [TyVarId] -> [Pred] -> Tree -> Either Text Tree
-quantified [] [] body = Right body
-quantified variables theta body = do
-  binders <- mapM (binderTree "SpecifiedSpec") variables
-  context <- mapM predTree theta
+quantified :: Kinds -> [TyVarId] -> [Pred] -> Tree -> Either Text Tree
+quantified _ [] [] body = Right body
+quantified kinds variables theta body = do
+  binders <- mapM (binderTree kinds "SpecifiedSpec") variables
+  context <- mapM (predTree kinds) theta
   Right (node "ForallC" [list binders, list context, body])
 
 constructorGlobal :: DataConInfo -> GlobalName
@@ -512,10 +540,10 @@ constructorGlobal constructor =
 
 -- | The type of a data constructor:
 -- @forall univ ex. theta => fields -> result@.
-dataConstructorType :: DataConInfo -> Either Text Tree
-dataConstructorType given =
+dataConstructorType :: Kinds -> DataConInfo -> Either Text Tree
+dataConstructorType kinds given =
   let constructor = writtenForm given
-   in schemeTree
+   in schemeTree kinds
         ( Scheme
             []
             (dciUnivTyVars constructor <> dciExTyVars constructor)
@@ -569,9 +597,9 @@ writtenForm constructor =
 
 -- | The type of a class method, with the class variables and the class
 -- constraint in front of the type of its signature.
-classMethodType :: ClassInfo -> TypeScheme -> Either Text Tree
-classMethodType classInfo (Scheme inferred specified predicates body) =
-  schemeTree
+classMethodType :: Kinds -> ClassInfo -> TypeScheme -> Either Text Tree
+classMethodType kinds classInfo (Scheme inferred specified predicates body) =
+  schemeTree kinds
     ( Scheme
         inferred
         (ciTyVars classInfo <> specified)
@@ -586,12 +614,12 @@ classInstances :: TcInterface -> GlobalName -> [InstanceInfo]
 classInstances interface global =
   [instanceInfo | instanceInfo <- tcInterfaceInstances interface, tyConKey (iiClass instanceInfo) == global]
 
-classDeclaration :: GlobalName -> ClassInfo -> [InstanceInfo] -> Either Text Tree
-classDeclaration global classInfo instances = do
-  binders <- mapM (binderTree "BndrReq") (ciTyVars classInfo)
-  superClasses <- mapM typeTree (ciSuperClassTypes classInfo)
+classDeclaration :: Kinds -> GlobalName -> ClassInfo -> [InstanceInfo] -> Either Text Tree
+classDeclaration kinds global classInfo instances = do
+  binders <- mapM (binderTree kinds "BndrReq") (ciTyVars classInfo)
+  superClasses <- mapM (typeTree kinds) (ciSuperClassTypes classInfo)
   methods <- mapM method (ciMethods classInfo)
-  instances' <- mapM instanceTree instances
+  instances' <- mapM (instanceTree kinds) instances
   let declaration =
         node
           "ClassD"
@@ -604,7 +632,7 @@ classDeclaration global classInfo instances = do
   Right (node "ClassI" [declaration, list instances'])
   where
     method (name, scheme) = do
-      methodType <- schemeTree scheme
+      methodType <- schemeTree kinds scheme
       Right (node "SigD" [globalNameTree "VarName" global {globalNameText = name, globalNameNamespace = ResolutionNamespaceTerm}, methodType])
     funDep dependency =
       node "FunDep" [list (map parameter (fdDeterminers dependency)), list (map parameter (fdDetermined dependency))]
@@ -612,53 +640,61 @@ classDeclaration global classInfo instances = do
 
 -- | An instance as an @InstanceD@ with no declarations, as the @reify@ of
 -- GHC gives it. The variables of the instance are free in its type.
-instanceTree :: InstanceInfo -> Either Text Tree
-instanceTree instanceInfo = do
-  context <- mapM predTree (iiContext instanceInfo)
-  instanceHead <- predTree (ClassPred (iiClass instanceInfo) (iiHead instanceInfo))
+instanceTree :: Kinds -> InstanceInfo -> Either Text Tree
+instanceTree kinds instanceInfo = do
+  context <- mapM (predTree kinds) (iiContext instanceInfo)
+  instanceHead <- predTree kinds (ClassPred (iiClass instanceInfo) (iiHead instanceInfo))
   Right (node "InstanceD" [overlap, list context, instanceHead, list []])
   where
     overlap
       | iiIncoherent instanceInfo = node "Just" [node "Incoherent" []]
       | otherwise = node "Nothing" []
 
-synonymDeclaration :: GlobalName -> TypeSynonymInfo -> Either Text Tree
-synonymDeclaration global synonym =
+synonymDeclaration :: Kinds -> GlobalName -> TypeSynonymInfo -> Either Text Tree
+synonymDeclaration kinds global synonym =
   case tsiBody synonym of
     Nothing -> Left ("The compiler does not know the right side of the type synonym " <> globalNameText global <> ".")
     Just body -> do
-      binders <- mapM (binderTree "BndrReq") (tsiParams synonym)
-      right <- typeTree body
+      binders <- mapM (binderTree kinds "BndrReq") (tsiParams synonym)
+      right <- typeTree kinds body
       Right (node "TySynD" [globalNameTree "TcClsName" global, list binders, right])
 
 -- | A type scheme as a type. A scheme with no variables and no context is
 -- its body.
-schemeTree :: TypeScheme -> Either Text Tree
-schemeTree (Scheme inferred specified predicates body)
-  | null inferred && null specified && null predicates = typeTree body
+schemeTree :: Kinds -> TypeScheme -> Either Text Tree
+schemeTree kinds (Scheme inferred specified predicates body)
+  | null inferred && null specified && null predicates = typeTree kinds body
   | otherwise = do
-      inferred' <- mapM (binderTree "InferredSpec") inferred
-      specified' <- mapM (binderTree "SpecifiedSpec") specified
-      context <- mapM predTree predicates
-      body' <- typeTree body
+      inferred' <- mapM (binderTree kinds "InferredSpec") inferred
+      specified' <- mapM (binderTree kinds "SpecifiedSpec") specified
+      context <- mapM (predTree kinds) predicates
+      body' <- typeTree kinds body
       Right (node "ForallT" [list (inferred' <> specified'), list context, body'])
 
-binderTree :: Text -> TyVarId -> Either Text Tree
-binderTree flag variable = do
-  kind <- typeTree (tvKind variable)
+binderTree :: Kinds -> Text -> TyVarId -> Either Text Tree
+binderTree kinds flag variable = do
+  kind <- typeTree kinds (tvKind variable)
   Right (node "KindedTV" [variableName variable, node flag [], kind])
 
 -- | The Template Haskell type of a type. The list type, the tuple types,
 -- the function arrow, @Type@, and @Constraint@ get their special forms, as
 -- the @reify@ of GHC gives them. The type facts mark no constructor as a
 -- list or a tuple, so the names of the constructors tell them.
-typeTree :: TcType -> Either Text Tree
-typeTree ty =
+typeTree :: Kinds -> TcType -> Either Text Tree
+typeTree kinds ty =
   case ty of
     KType -> Right (node "StarT" [])
     KConstraint -> Right (node "ConstraintT" [])
     TcTyVar variable -> Right (node "VarT" [variableName variable])
     TcMetaTv _ -> Left "A type in the type facts has a type variable that is not solved."
+    -- The visible arguments do not give the kind arguments. GHC then gives
+    -- the kind of the application in a kind signature, as in
+    -- @(Any :: TYPE r)@.
+    TcTyConApp tyCon kindArguments@(_ : _) arguments
+      | Just kind <- applicationKind tyCon kindArguments (length arguments) -> do
+          application <- applied (constructor tyCon) arguments
+          kind' <- typeTree kinds kind
+          Right (node "SigT" [application, kind'])
     TcTyCon tyCon arguments -> applied (constructor tyCon) arguments
     TcKindedTyCon tyCon _ -> Right (constructor tyCon)
     TcArrowTy -> Right (node "ArrowT" [])
@@ -666,17 +702,17 @@ typeTree ty =
     TcForAllTy {} -> do
       let (variables, inner) = forAlls ty
           (predicates, body) = qualified inner
-      binders <- mapM (binderTree "SpecifiedSpec") variables
-      context <- mapM predTree predicates
-      body' <- typeTree body
+      binders <- mapM (binderTree kinds "SpecifiedSpec") variables
+      context <- mapM (predTree kinds) predicates
+      body' <- typeTree kinds body
       Right (node "ForallT" [list binders, list context, body'])
     TcQualTy predicates body -> do
-      context <- mapM predTree predicates
-      body' <- typeTree body
+      context <- mapM (predTree kinds) predicates
+      body' <- typeTree kinds body
       Right (node "ForallT" [list [], list context, body'])
     TcAppTy function argument -> do
-      function' <- typeTree function
-      argument' <- typeTree argument
+      function' <- typeTree kinds function
+      argument' <- typeTree kinds argument
       Right (node "AppT" [function', argument'])
     TcTyLit literal ->
       Right . node "LitT" . pure $ case literal of
@@ -684,12 +720,28 @@ typeTree ty =
         TyLitSymbol symbol -> node "StrTyLit" [TreeString symbol]
         TyLitChar char -> node "CharTyLit" [TreeChar char]
   where
+    -- The result kind of a type constructor at these kind arguments, with
+    -- this number of visible arguments.
+    applicationKind tyCon kindArguments arity = do
+      Scheme inferred specified _ kind <- kinds (tyConKey tyCon)
+      let variables = inferred <> specified
+      if length variables == length kindArguments
+        then Just (snd (splitKind arity (TcTypes.applySubst (Map.fromList (zip (map tvUnique variables) kindArguments)) kind)))
+        else Nothing
     applied function arguments = do
-      arguments' <- mapM typeTree arguments
+      arguments' <- mapM (typeTree kinds) arguments
       Right (foldl (\left right -> node "AppT" [left, right]) function arguments')
     constructor tyCon
       | globalNameNamespace key == ResolutionNamespaceType && globalNameText key == "[]" = node "ListT" []
       | Just arity <- tupleArity key = node "TupleT" [TreeInteger (fromIntegral arity)]
+      -- GHC gives the promoted list and tuple constructors their special
+      -- forms. Only the core library can declare these names.
+      | globalNameNamespace key == ResolutionNamespaceTerm && globalNameText key == "[]" = node "PromotedNilT" []
+      | globalNameNamespace key == ResolutionNamespaceTerm && globalNameText key == ":" = node "PromotedConsT" []
+      | globalNameNamespace key == ResolutionNamespaceTerm,
+        Just commas <- T.stripSuffix ")" =<< T.stripPrefix "(" (globalNameText key),
+        T.all (== ',') commas =
+          node "PromotedTupleT" [TreeInteger (fromIntegral (if T.null commas then 0 else T.length commas + 1))]
       | globalNameNamespace key == ResolutionNamespaceTerm = node "PromotedT" [globalNameTree "DataName" key]
       | otherwise = node "ConT" [globalNameTree "TcClsName" key]
       where
@@ -716,23 +768,23 @@ typeTree ty =
         TcQualTy predicates body -> (predicates, body)
         _ -> ([], current)
 
-predTree :: Pred -> Either Text Tree
-predTree predicate =
+predTree :: Kinds -> Pred -> Either Text Tree
+predTree kinds predicate =
   case predicate of
-    ClassPred tyCon arguments -> typeTree (TcTyCon tyCon arguments)
+    ClassPred tyCon arguments -> typeTree kinds (TcTyCon tyCon arguments)
     EqPred left right -> do
-      left' <- typeTree left
-      right' <- typeTree right
+      left' <- typeTree kinds left
+      right' <- typeTree kinds right
       Right (node "AppT" [node "AppT" [node "EqualityT" [], left'], right'])
     QuantifiedPred variables predicates inner -> do
-      binders <- mapM (binderTree "SpecifiedSpec") variables
-      context <- mapM predTree predicates
-      inner' <- predTree inner
+      binders <- mapM (binderTree kinds "SpecifiedSpec") variables
+      context <- mapM (predTree kinds) predicates
+      inner' <- predTree kinds inner
       Right (node "ForallT" [list binders, list context, inner'])
     IParamPred name payload -> do
-      payload' <- typeTree payload
+      payload' <- typeTree kinds payload
       Right (node "ImplicitParamT" [TreeString (fromMaybe name (T.stripPrefix "?" name)), payload'])
-    IrredPred constraint -> typeTree constraint
+    IrredPred constraint -> typeTree kinds constraint
 
 -- | The name of a type variable. Two variables of the type facts can have
 -- one text, so the name has the unique of the variable, as a name of
@@ -782,9 +834,21 @@ globalNameTree :: Text -> GlobalName -> Tree
 globalNameTree space global =
   node
     "Name"
-    [ node "OccName" [TreeString (globalNameText global)],
+    [ node "OccName" [TreeString (occurrence (globalNameText global))],
       node "NameG" [node space [], node "PkgName" [TreeString (packageIdText (globalNamePackage global))], node "ModName" [TreeString (globalNameModule global)]]
     ]
+
+  where
+    -- The core library gives the constructor of an unboxed tuple the name
+    -- of its type, such as @Tuple2#@. GHC gives it the name @(#,#)@.
+    occurrence text
+      | globalNameNamespace global == ResolutionNamespaceTerm,
+        globalNameModule global == "GHC.Types",
+        Just digits <- T.stripSuffix "#" =<< T.stripPrefix "Tuple" text,
+        [(arity, "")] <- reads (T.unpack digits),
+        arity >= (2 :: Int) =
+          "(#" <> T.replicate (arity - 1) "," <> "#)"
+      | otherwise = text
 
 node :: Text -> [Tree] -> Tree
 node = TreeNode

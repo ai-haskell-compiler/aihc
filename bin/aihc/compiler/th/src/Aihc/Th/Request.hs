@@ -42,6 +42,9 @@ data Request
   | -- | Give the fixity that a declaration gives to a name, with the name
     -- as for 'RequestReify'.
     RequestReifyFixity !Text !RequestName
+  | -- | Give the type of a value or the kind of a type constructor, with
+    -- the name as for 'RequestReify'.
+    RequestReifyType !Text !RequestName
   | -- | Give the source location of the splice.
     RequestLocation
   | -- | Find a name in the scope of the splice, for @lookupTypeName@
@@ -81,6 +84,8 @@ requestFromTree tree =
       Right (RequestReifyConStrictness occurrence (requestName occurrence flavour))
     TreeNode "ReifyFixity" [TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], flavour]] ->
       Right (RequestReifyFixity occurrence (requestName occurrence flavour))
+    TreeNode "ReifyType" [TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], flavour]] ->
+      Right (RequestReifyType occurrence (requestName occurrence flavour))
     TreeNode "Location" [] -> Right RequestLocation
     TreeNode "LookupName" [TreeNode "True" [], name] -> RequestLookupName True <$> nameFromTree name
     TreeNode "LookupName" [TreeNode "False" [], name] -> RequestLookupName False <$> nameFromTree name
