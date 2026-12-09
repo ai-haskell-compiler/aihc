@@ -44,6 +44,7 @@ module Aihc.Th.Splices
     splicePackageVersion,
     splicePackageId,
     spliceResultsPath,
+    spliceDocsPath,
     spliceClosureName,
     spliceModuleText,
   )
@@ -74,7 +75,7 @@ import Data.Text qualified as T
 import Data.Typeable (eqT, (:~:) (Refl))
 import Prettyprinter (LayoutOptions (..), PageWidth (..), hardline, indent, layoutPretty, pretty, vsep)
 import Prettyprinter.Render.Text (renderStrict)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 
 -- | What the compiler needs to run the splices of one module.
 data SpliceRequest = SpliceRequest
@@ -573,6 +574,12 @@ splicePackageId request = splicePackageName request <> "-" <> splicePackageVersi
 -- | The file with the results of the splices of the module of a request.
 spliceResultsPath :: SpliceRequest -> FilePath
 spliceResultsPath request = spliceRequestBuildRoot request </> "results.tree"
+
+-- | The file with the documentation that the splices of a module of the
+-- package of a request added with @putDoc@. The build root of a request is
+-- the directory of its module in the directory of the package.
+spliceDocsPath :: SpliceRequest -> Text -> FilePath
+spliceDocsPath request moduleName = takeDirectory (spliceRequestBuildRoot request) </> T.unpack moduleName </> "docs.tree"
 
 -- | The name of the splice module. The package of the splice module is
 -- different for each original module, so one name is sufficient.

@@ -175,6 +175,12 @@ data Request
     -- reply is a @[String]@ value with the names of the constructors of
     -- 'Extension'.
     Extensions
+  | -- | Keep the documentation that a splice added at a location. Another
+    -- module of the package can get it with 'GetDoc'. The reply is empty.
+    PutDoc DocLoc String
+  | -- | Give the documentation that a splice of another module of the
+    -- package added at a location. The reply is a @Maybe String@ value.
+    GetDoc DocLoc
   deriving (Data)
 
 -- | Send a request and give the bytes of the reply.
@@ -203,7 +209,8 @@ userState = unsafePerformIO (newIORef [])
 
 -- | The documentation that the splices added with 'qPutDoc', by its
 -- location. The instance runs the splices of one module, so it is the
--- documentation of that module.
+-- documentation of that module. The compiler also keeps it for the other
+-- modules of the package.
 spliceDocs :: IORef [(DocLoc, String)]
 spliceDocs = unsafePerformIO (newIORef [])
 {-# NOINLINE spliceDocs #-}
@@ -348,9 +355,25 @@ instance Quasi Splice where
 
   -- The compiler does not keep the documentation of the source, as GHC
   -- without @-haddock@. Thus, a splice only finds the documentation that a
-  -- splice of the same module added.
-  qPutDoc location text = Splice (modifyIORef' spliceDocs (((location, text) :) . filter ((/= location) . fst)))
-  qGetDoc location = Splice (lookup location <$> readIORef spliceDocs)
+  -- splice added. The documentation from a splice of this module is in
+  -- the instance. The compiler keeps the documentation from the splices of
+  -- the other modules of the package, as GHC keeps it in an interface file.
+  qPutDoc location text =
+    Splice $ do
+      modifyIORef' spliceDocs (((location, text) :) . filter ((/= location) . fst))
+      void (sendRequest (PutDoc location text))
+  qGetDoc location =
+    Splice $ do
+      local <- lookup location <$> readIORef spliceDocs
+      case local of
+        Just text -> pure (Just text)
+        Nothing -> do
+          reply <- sendRequest (GetDoc location)
+          case decodeValue reply of
+            Just found -> pure (found :: Maybe String)
+            Nothing -> do
+              report (Report True "The reply of the compiler to `getDoc' is not valid.")
+              fail "Template Haskell failure"
 
 -- | True when the head of an instance unifies with the types of a
 -- 'qReifyInstances' request, as with GHC. The facts of a class from
