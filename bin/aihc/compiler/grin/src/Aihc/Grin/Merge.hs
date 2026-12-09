@@ -65,10 +65,9 @@ mergeIdenticalFunctions gc
         | (index, function) <- zip [0 ..] (grinFunctions program),
           not (Set.member (grinFunctionName function) exported)
         ]
-    groups = MonoidMap.fromListWith IntSet.union [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
+    groups = MonoidMap.fromList [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
     users =
-      MonoidMap.fromListWith
-        IntSet.union
+      MonoidMap.fromList
         [ (referenced, IntSet.singleton index)
         | (index, (_, key)) <- IntMap.toList candidates,
           referenced <- keyFunctions key
