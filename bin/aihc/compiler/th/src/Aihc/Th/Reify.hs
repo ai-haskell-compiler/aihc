@@ -198,7 +198,7 @@ termInfo interface global
       constructorType <- dataConstructorType constructor
       Right (node "DataConI" [globalNameTree "DataName" global, constructorType, tyConNameTree family])
   | Just (classInfo, scheme) <- classMethod = do
-      methodType <- classMethodType classInfo scheme
+      methodType <- classMethodType scheme
       Right (node "ClassOpI" [globalNameTree "VarName" global, methodType, tyConNameTree (ciTyCon classInfo)])
   | Just scheme <- Map.lookup (EntityGlobal global) (tcInterfaceTermMap interface) = do
       variableType <- schemeTree scheme
@@ -568,16 +568,32 @@ writtenForm constructor =
         span' keep items = (filter keep items, filter (not . keep) items)
 
 -- | The type of a class method, with the class variables and the class
--- constraint in front of the type of its signature.
-classMethodType :: ClassInfo -> TypeScheme -> Either Text Tree
-classMethodType classInfo (Scheme inferred specified predicates body) =
-  schemeTree
-    ( Scheme
-        inferred
-        (ciTyVars classInfo <> specified)
-        (ClassPred (ciTyCon classInfo) (map TcTyVar (ciTyVars classInfo)) : predicates)
-        body
-    )
+-- constraint in front of the type of its signature. The scheme of a method
+-- in the type facts is the type of its selector, and it has them already.
+classMethodType :: TypeScheme -> Either Text Tree
+classMethodType = schemeTree
+
+-- | The type of a method signature in a class declaration. The scheme of
+-- the method has the class variables and the class constraint in front of
+-- the type of its signature. As in GHC, this type does not have them.
+-- Thus, a substitution for the free class variables changes the type, as
+-- the deriveVia of deriving-compat does.
+classSignatureType :: ClassInfo -> TypeScheme -> Either Text Tree
+classSignatureType classInfo (Scheme inferred specified predicates body) =
+  schemeTree (Scheme (filter notClassVariable inferred) (filter notClassVariable specified) (withoutClassPredicate predicates) body)
+  where
+    classVariables = map tvUnique (ciKindTyVars classInfo <> ciTyVars classInfo)
+    notClassVariable variable = tvUnique variable `notElem` classVariables
+    -- Only the first predicate on the class is the class constraint. A
+    -- method signature can have the class constraint again.
+    withoutClassPredicate items =
+      case break isClassPredicate items of
+        (before, _ : after) -> before <> after
+        (before, []) -> before
+    isClassPredicate predicate =
+      case predicate of
+        ClassPred className _ -> tyConKey className == tyConKey (ciTyCon classInfo)
+        _ -> False
 
 -- | The instances of a class in the type facts. GHC gives the instances
 -- that the module of the splice can see. The facts of the imports of that
@@ -604,7 +620,7 @@ classDeclaration global classInfo instances = do
   Right (node "ClassI" [declaration, list instances'])
   where
     method (name, scheme) = do
-      methodType <- schemeTree scheme
+      methodType <- classSignatureType classInfo scheme
       Right (node "SigD" [globalNameTree "VarName" global {globalNameText = name, globalNameNamespace = ResolutionNamespaceTerm}, methodType])
     funDep dependency =
       node "FunDep" [list (map parameter (fdDeterminers dependency)), list (map parameter (fdDetermined dependency))]

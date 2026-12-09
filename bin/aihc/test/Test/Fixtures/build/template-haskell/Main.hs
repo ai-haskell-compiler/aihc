@@ -594,6 +594,17 @@ main = do
                      InstanceD Nothing [] _ [DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name []] []] -> "instance " <> nameBase family <> " " <> nameBase name
                      _ -> "other"
                lift (unwords (map form decls)))
+  -- The reify of a class gives each method signature with no class
+  -- variables and no class constraint, as GHC does. The deriveVia of
+  -- deriving-compat uses these signatures in instances. The reify of a
+  -- method gives the class variable and the class constraint one time.
+  putStrLn $(do
+               ClassI (ClassD _ _ _ _ declarations) _ <- reify ''Eq
+               ClassOpI _ methodType _ <- reify '(==)
+               let shape ty = case ty of
+                     ForallT binders context _ -> show (length binders, length context)
+                     _ -> "plain"
+               lift (unwords ([shape signature | SigD name signature <- declarations, name == '(==)] <> [shape methodType])))
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
