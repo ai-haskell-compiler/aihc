@@ -3,7 +3,6 @@
   mkWasiSysroot,
   mkEditorGrammars,
   mkLirExtension,
-  mkManual,
   mkAihcRelease,
   mkAihcCompiler,
 }: pkgs: let
@@ -782,25 +781,7 @@
     backends)
   coreExampleNames;
 
-  # The manual shows the intermediate programs of its pipeline examples.
-  # `aihc-dev pipeline-examples` compiles them in memory with the compiler
-  # libraries of this commit, so the manual always agrees with the compiler.
-  # A compiler change that cannot compile an example breaks this derivation
-  # and thus the manual build.
-  # The released aihc builds aihc-dev, as in the aihc-tests job of CI.
-  pipelineExamplesAihcDev = pkgs.lib.getExe' aihcCompiler.aihc-dev "aihc-dev";
-  pipelineExamples = pkgs.runCommand "aihc-manual-pipeline-examples" {} ''
-    export LANG=C.UTF-8
-    export LC_ALL=C.UTF-8
-    export AIHC_PRIM_SRC=${sources.primSrc pkgs}
-    ${pipelineExamplesAihcDev} pipeline-examples \
-      ${../../docs/aihc-manual/pipeline-examples} \
-      --output "$out"
-  '';
-
   editorGrammars = mkEditorGrammars pkgs;
-
-  manual = mkManual pkgs pipelineExamples editorGrammars;
 
   # Every example uses LLVM and the available host-native backend. Nix
   # schedules independent examples in parallel against the immutable shared
@@ -942,7 +923,7 @@
 in {
   # GHC does not build aihc in Nix. The aihc-tests job of the CI workflow
   # builds aihc incrementally with the released aihc, and it does the work
-  # of core-libraries-install and manual. See scripts/ci-aihc-tests.sh.
+  # of core-libraries-install and the manual. See scripts/ci-aihc-tests.sh.
   # These derivations stay packages. They do not exist on a system without
   # a release of aihc.
   checks =
@@ -962,13 +943,10 @@ in {
     };
   packages =
     pkgs.lib.optionalAttrs (aihcCompiler != null) {
-      inherit manual pipelineExamples;
       core-libraries-install = coreLibrariesInstall;
       hackage-checks = hackageChecks;
       examples-tests = examplesTests;
       wasip3-example-test = wasip3ExampleTest;
-      docs = manual;
-      default = manual;
       cross-examples-apple-arm64 = crossExampleBundlesFor "apple-arm64";
     }
     // aihcTestSuites;
