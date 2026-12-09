@@ -108,15 +108,12 @@ mergeRounds keys groups users dirty done
     keysLeft = IntMap.withoutKeys keys removedPositions
     groups' = foldr (\(kept, _) -> Map.insert (snd (keys IntMap.! kept)) (IntSet.singleton kept)) groups merges
     affected =
-      IntSet.toList
-        ( IntSet.intersection
-            (IntMap.keysSet keysLeft)
-            (IntSet.unions [Map.findWithDefault IntSet.empty removed users | removed <- Map.keys merged])
-        )
+      IntMap.restrictKeys
+        keysLeft
+        (IntSet.unions [Map.findWithDefault IntSet.empty removed users | removed <- Map.keys merged])
     changed =
       [ (index, name, old, renameKey name rename old)
-      | index <- affected,
-        let (name, old) = keysLeft IntMap.! index
+      | (index, (name, old)) <- IntMap.toList affected
       ]
     keys' = foldr (\(index, name, _, new) -> IntMap.insert index (name, new)) keysLeft changed
     groups'' =
