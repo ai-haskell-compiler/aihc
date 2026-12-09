@@ -221,7 +221,7 @@ WASM keeps one capability until WASI supports the required thread operations.
   marker needs that. A bounded evacuation of sparse segments is a later
   option.
 - A read barrier. Compiled code loads pointers without a test.
-- Bound threads and `forkOS` in the first version.
+- The bound main thread of GHC in the first version.
 - Sparks and `par#` in the first version.
 - Asynchronous exceptions. They are not in the current RTS. The design makes
   room for them, but a different document gives their design.
@@ -1970,7 +1970,7 @@ of it that is in a `safe` call. The suspended list has no order
 requirement. A stop takes the capability lock, so the list cannot change
 during a collection.
 
-`rtsSupportsBoundThreads` stays zero until bound threads exist.
+`rtsSupportsBoundThreads` is one on a host with threads.
 
 ### Safe calls
 
@@ -2025,11 +2025,32 @@ the callback can block. We keep this as a later step with bound threads.
 
 ### Bound threads
 
-`forkOS` and the bound main thread of GHC are not in the first version. A
-bound thread runs only on its own OS thread, and the capability moves to
-that OS thread when the scheduler selects the thread. The design has room
-for it: the worker that owns the thread parks on a condition variable, and
-the scheduler hands the capability to it.
+`forkOS` makes a bound thread. A bound thread runs only on its own OS
+thread, and that OS thread runs only the bound thread. Thus each foreign
+call of a bound thread runs on the same OS thread. The bound main thread
+of GHC is not in the first version: the main thread is not bound.
+
+1. `forkOS` forks a thread with `fork#`. Then `aihcBindThread#` makes the
+   task of the thread and starts its OS thread. The task is in a list of
+   the machine, which the thread number identifies, because a thread
+   record can move. The new thread waits for an MVar that `forkOS` fills
+   after the bind, and then it yields. Thus it runs its action only after
+   a schedule that knows the bind.
+2. The first schedule that selects the thread gives its capability to the
+   task. The thread then stays on that capability: a push does not move a
+   bound thread.
+3. When the schedule selects a thread that must run on a different OS
+   thread, it gives the capability to that OS thread. For a bound thread,
+   that is the OS thread of its task. For another thread, that is a spare
+   worker, as for a safe call. Then the OS thread that gave the capability
+   waits. The OS thread of a bound thread waits for a grant of its own
+   task. Another OS thread waits as a spare worker.
+4. A safe call of a bound thread hands the capability over as other safe
+   calls do. The call returns on the OS thread of the task, and the thread
+   continues there.
+5. When a bound thread ends, its OS thread is not bound any more. It runs
+   the threads of the capability until it would wait as a spare worker.
+   Then it ends.
 
 ## Threads, thread identifiers, and other global state
 
@@ -2144,7 +2165,7 @@ capability.
 | IO manager | Haskell event manager threads, `epoll`, `kqueue`, timer manager. | Poll in each capability, timers in each capability. |
 | `safe` FFI | Releases the capability, `suspended_ccalls` list for each capability. | Same, the suspended list of the capability. |
 | Callbacks | New bound thread, nested scheduler, can block. | On the caller stack, cannot block. |
-| Bound threads | `forkOS`, bound main thread. | Later. |
+| Bound threads | `forkOS`, bound main thread. | `forkOS`. The main thread is not bound. |
 | Sparks | Spark pool deque for each capability. | Later. |
 | Thread movement | Push to idle capabilities. | Push to idle capabilities. A woken thread goes back to its own capability. |
 | Deadlock | `BlockedIndefinitelyOnMVar` after a collection. | `BlockedIndefinitelyOnMVar` or `BlockedIndefinitelyOnSTM` in the newest blocked thread when every capability is idle and no foreign call is in flight. |
@@ -2210,7 +2231,7 @@ end state removes.
 8. **FFI.** Add `safe` calls that release the capability, the suspended
    frame lists, the worker pool, the deadlock rule, and callbacks from
    foreign OS threads.
-9. **Later.** Bound threads, blocking callbacks, sparks, a second marker
+9. **Later.** A bound main thread, blocking callbacks, sparks, a second marker
    worker, and the bounded evacuation of sparse gen2 segments.
 
 Each step leaves the compiler shippable and is its own PR series. Steps 2

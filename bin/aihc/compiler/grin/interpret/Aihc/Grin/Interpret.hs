@@ -1652,6 +1652,12 @@ evalPrimitive "aihcThreadStatus#" [thread] = do
         | thread `elem` [owner | ThreadAction owner _ _ <- Foldable.toList runnable] = 0
         | otherwise = 1
   pure [intRuntimeValue status]
+-- The interpreter has no OS threads, so it binds no thread. The result zero
+-- says so, as on a host without threads.
+evalPrimitive "aihcBindThread#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
+evalPrimitive "aihcThreadBound#" [_] =
+  pure [RuntimeLit (GrinLitInt IntRep 0)]
 evalPrimitive "aihcThreadIdNumber#" [thread] = do
   threadId <- expectThreadPrimitiveArgument "aihcThreadIdNumber#" thread
   pure [RuntimeLit (GrinLitInt Word64Rep (toInteger threadId))]
@@ -3074,6 +3080,11 @@ callForeign foreignCall arguments
   | symbol == "aihc_capability_count",
     [] <- arguments =
       pure [RuntimeLit (GrinLitInt IntRep 1)]
+  -- The interpreter has no OS threads, so it has no bound threads.
+  -- Base reads the result as an Int64.
+  | symbol == "aihc_rts_supports_bound_threads",
+    [] <- arguments =
+      pure [RuntimeLit (GrinLitInt Int64Rep 0)]
   -- The interpreter gives one processor, so that a result does not depend
   -- on the host machine.
   | symbol == "aihc_processor_count",
