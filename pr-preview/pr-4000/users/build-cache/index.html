@@ -711,19 +711,19 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#remote-caches" class="md-nav__link">
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#remote-stores" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Remote caches
+        Remote stores
       
     </span>
   </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -754,17 +754,6 @@
     <span class="md-ellipsis">
       
         Limits
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#implementation-order" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Implementation order
       
     </span>
   </a>
@@ -1496,19 +1485,19 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#remote-caches" class="md-nav__link">
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#remote-stores" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Remote caches
+        Remote stores
       
     </span>
   </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -1545,17 +1534,6 @@
   
 </li>
       
-        <li class="md-nav__item">
-  <a href="#implementation-order" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Implementation order
-      
-    </span>
-  </a>
-  
-</li>
-      
     </ul>
   
 </nav>
@@ -1582,47 +1560,38 @@
 
 
 <h1 id="shared-build-cache">Shared build cache<a class="headerlink" href="#shared-build-cache" title="Permanent link">&para;</a></h1>
-<div class="admonition warning">
-<p class="admonition-title">Design</p>
-<p>This page is a design.
-AIHC does not have the shared build cache yet.
-The commands and the configuration on this page do not work yet.</p>
-</div>
 <p>The shared build cache lets two build roots use the same compiled units.
-For example, a project has a <code>main</code> checkout and a worktree.
+For example, a project has a <code>main</code> checkout and a Git worktree.
 A build in the worktree uses the units that the build in <code>main</code> compiled.
-It does not compile them again, and it does not make a second copy of their files.</p>
-<p>The cache can also use a remote store: a directory, an HTTP server, S3 or R2, or an SSH host.
+It does not compile them again, and on APFS, Btrfs, and XFS it does not make a second copy of their disk blocks.</p>
+<p>The cache can also use a remote store: a directory, an HTTP server, an S3 or R2 bucket, or an SSH host.
 The cache does not use a server process on the local machine.</p>
 <h2 id="what-the-cache-keeps">What the cache keeps<a class="headerlink" href="#what-the-cache-keeps" title="Permanent link">&para;</a></h2>
-<p>The store already keeps the installed dependencies, and all build roots share it.
-The gap is the local packages.
+<p>The store already keeps the installed dependencies, and all build roots share the store.
+The cache is for the local packages.
 Each build root compiles its local packages in its own <code>.aihc-target</code>.</p>
 <p>A local package compiles in units.
 A unit is a group of modules that import each other.
-Each unit writes a stamp in <code>.aihc-target/&lt;package&gt;/.units/</code>.
-The stamp records these items:</p>
-<ul>
-<li>the digests of the inputs: the sources, the scope of each import, and the options</li>
-<li>the size and the SHA-256 digest of each artifact</li>
-<li>for the backend, the digests of the interfaces that the backend read</li>
-</ul>
-<p>A stamp records no time and no absolute path.
-Thus a stamp from one build root is correct in a different build root.
-The cache keeps the stamps and the artifacts in one location, where all build roots can find them.</p>
+Each unit writes two stamps in <code>.aihc-target/&lt;target&gt;/&lt;package&gt;/.units/</code>: a resolve stamp and a unit stamp.
+A stamp records the digests of the inputs of the unit and the SHA-256 digest of each artifact.
+A stamp records no time and no absolute path.
+Thus a stamp from one build root is correct in a different build root.</p>
+<p>The cache keeps each stamp with its artifacts.
+An artifact in the cache is a blob: a read-only file with its SHA-256 digest as its name.</p>
 <h2 id="layout">Layout<a class="headerlink" href="#layout" title="Permanent link">&para;</a></h2>
-<p>The default cache root is <code>~/.cache/aihc/cas</code>.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>~/.cache/aihc/cas/
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  blobs/ab/ab12…     artifact bytes, by SHA-256, read-only
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  actions/3f/3f9c…   action key -&gt; unit stamp (CBOR)
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  roots/&lt;hash&gt;       symbolic link to a build root
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  tmp/               new files before the rename
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>  gc.lock            lock of the garbage collector
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>  stats.log          bytes added by each build
+<p>The cache root is the <code>cas</code> directory of the store: <code>~/.cache/aihc/store/cas</code> by default.
+A build with <code>--store DIR</code> uses <code>DIR/cas</code>.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>~/.cache/aihc/store/cas/
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  blobs/ab/ab12…       artifact bytes, by SHA-256, read-only
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  actions/3f/3f9c…/…   the entries of an action key, by the digest of the stamp
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  roots/&lt;hash&gt;         a file with the path of one build root
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  tmp/                 new files before their rename
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>  gc.lock, gc.stamp    the lock and the time of the last collection
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>  stats.log            the hits, misses, and new bytes of each build
 </code></pre></div>
-<p>A process writes each file in <code>tmp/</code> and then renames it to its final name.
+<p>AIHC writes each file in <code>tmp/</code> and then renames it to its final name.
 If two processes write the same entry, both write the same bytes.
-Thus the cache needs no lock for a write.</p>
+Thus a write needs no lock.</p>
 <h2 id="keys">Keys<a class="headerlink" href="#keys" title="Permanent link">&para;</a></h2>
 <p>The action key of a unit is the SHA-256 digest of these items:</p>
 <table>
@@ -1634,154 +1603,157 @@ Thus the cache needs no lock for a write.</p>
 </thead>
 <tbody>
 <tr>
-<td>Compiler identity</td>
-<td>The digest of the <code>aihc</code> executable, or <code>AIHC_COMPILER_IDENTITY</code></td>
+<td>Compiler and target</td>
+<td>The digest of the <code>aihc</code> executable and the target</td>
 </tr>
 <tr>
-<td>Artifact format</td>
-<td><code>packageArtifactFormatVersion</code></td>
+<td>Options</td>
+<td>The frontend options, and for a unit stamp, the backend options and the kept outputs</td>
 </tr>
 <tr>
 <td>Package</td>
-<td>The name, the version, the flags, and the target</td>
+<td>The name and the version</td>
 </tr>
 <tr>
-<td>Unit inputs</td>
-<td>The sorted inputs of the unit stamp</td>
+<td>Unit</td>
+<td>The path of the stamp in the package</td>
+</tr>
+<tr>
+<td>Inputs</td>
+<td>The inputs of the stamp: the source digests, the scope and type digests of the imports, and the options</td>
 </tr>
 </tbody>
 </table>
-<p>The backend reads interfaces that it finds while it compiles.
-Thus the full key of the backend is not known before the compile.
-The cache uses two steps for the backend:</p>
-<ol>
-<li>Key 1 is the digest of the frontend inputs and the backend options.
-   Key 1 gives a list of candidates.</li>
-<li>Each candidate is a set of interface digests and a result key.
-   The first candidate whose interface digests are the current digests gives the result.</li>
-</ol>
-<p>A package manifest makes a package with no change fast.
-Its key is the digest of all source digests of the package and the identities of its dependencies.
-Its value is the list of all unit stamps of the package.
-Thus one lookup gives the full package.</p>
+<p>The backend of a unit can read the optimizer interfaces of other modules.
+These interfaces are not in the key.
+Thus a key can have more than one entry.
+AIHC tries the 8 most recently used entries of a key, and the stamp check accepts one or none of them.</p>
 <h2 id="build-procedure">Build procedure<a class="headerlink" href="#build-procedure" title="Permanent link">&para;</a></h2>
-<p>For each unit, AIHC does these steps:</p>
+<p>For each unit of a local package, AIHC does these steps:</p>
 <ol>
-<li>If the stamp in <code>.aihc-target</code> matches, use the artifacts in <code>.aihc-target</code>.
-   AIHC does this now.</li>
-<li>Find the action key in the local cache, and then in each remote cache.</li>
-<li>If the cache has the key, put the artifacts in <code>.aihc-target</code>.
-   Then write the stamp, and show the warnings of the unit again.</li>
-<li>If the cache does not have the key, compile the unit.
+<li>If the stamp in <code>.aihc-target</code> matches the inputs, use the artifacts in <code>.aihc-target</code>.</li>
+<li>If not, find the entries of the action key in the local cache.
+   If the local cache has none, get the entry and its blobs from the remote store.</li>
+<li>Put the blobs of an entry in <code>.aihc-target</code>, and write its stamp.
+   Then do the stamp check of step 1 again.
+   If the check accepts the artifacts, use them, and show the warnings of the unit again.</li>
+<li>If no entry passes the check, compile the unit.
    Then put the stamp and the artifacts in the local cache.
-   If the remote cache accepts writes, put them there too.</li>
+   If the remote store accepts writes, put them there too.</li>
 </ol>
-<p>A remote hit also goes into the local cache.</p>
 <p>A cache hit gives the same digests as a compile.
 Thus the units that import a unit from the cache also find their keys in the cache.</p>
+<p>Use <code>-v</code> to see each unit that comes from the cache and the count of hits and misses of the build.</p>
 <h2 id="files-without-copies">Files without copies<a class="headerlink" href="#files-without-copies" title="Permanent link">&para;</a></h2>
-<p>AIHC puts an artifact in <code>.aihc-target</code> with the first method that works:</p>
-<ol>
-<li>A clone: <code>clonefile</code> on APFS, or <code>FICLONE</code> on Btrfs and XFS.
-   The two files share their disk blocks, and a write to one file does not change the other file.</li>
-<li>A hard link.
-   AIHC uses a hard link only on the same file system.
-   The cache file is read-only, and AIHC always writes a new file and renames it.
-   Thus no build can write into a cache file.</li>
-<li>A copy.</li>
-</ol>
-<p>A later version can read the artifacts directly from <code>blobs/</code>.
-Then <code>.aihc-target</code> keeps only the stamps and the outputs that the user asks for.</p>
+<p>AIHC puts a blob in <code>.aihc-target</code> as a copy-on-write clone: <code>clonefile</code> on APFS, and <code>FICLONE</code> on Btrfs and XFS.
+The clone and the blob share their disk blocks.
+A write to one file does not change the other file.
+On a different file system, AIHC copies the blob.</p>
+<p>AIHC does not use hard links.
+A compiler step, such as the C compiler, can write into an output file in place.
+With a hard link, that write would change the blob.</p>
 <h2 id="garbage-collection">Garbage collection<a class="headerlink" href="#garbage-collection" title="Permanent link">&para;</a></h2>
 <h3 id="safety-rules">Safety rules<a class="headerlink" href="#safety-rules" title="Permanent link">&para;</a></h3>
-<p>Garbage collection can make a cache miss.
-It must not make an incorrect build.
+<p>Garbage collection can cause a cache miss.
+It cannot cause an incorrect build.
 These rules make this true:</p>
 <ol>
-<li>If an action names a blob that is not in the cache, the lookup is a miss.
-   AIHC removes the action and compiles the unit.</li>
+<li>If an entry names a blob that is not in the cache, the lookup is a miss.
+   AIHC removes the entry and compiles the unit.</li>
 <li>The collector does not remove a file that is newer than the grace period.
    The default grace period is 1 hour.
-   This rule keeps the files of a build that runs now.</li>
-<li>A write of a blob that is already in the cache sets the modification time of the blob to the current time.
-   Thus a new action does not name a blob that the collector is about to remove.</li>
+   This rule keeps the files of a build that runs at the same time.</li>
+<li>A write of a blob that is already in the cache sets the modification time of the blob to now.
+   Thus a new entry does not name a blob that the collector is about to remove.</li>
 </ol>
 <h3 id="live-entries">Live entries<a class="headerlink" href="#live-entries" title="Permanent link">&para;</a></h3>
 <p>An entry stays for one of two reasons:</p>
 <ul>
 <li><strong>A build root uses it.</strong>
-  Each build root makes a link in <code>roots/</code> one time.
-  The collector reads the unit stamps under each root, and it keeps all actions and blobs that they name.
-  If a root is not there, the collector removes its link.
+  Each build root records its path in <code>roots/</code> when it first uses the cache.
+  The collector reads the stamps under each build root.
+  It keeps each entry whose stamp is the same as one of these stamps.
+  If a build root is not there, the collector removes its record.
   Thus <code>git worktree remove</code> also releases the entries of the worktree.</li>
 <li><strong>A build used it recently.</strong>
-  Each action records the time of its last use.
-  A cache hit updates this time only when the time is older than 1 day.
-  AIHC does not use the access time of the file system, because it is not reliable.</li>
+  The modification time of an entry is the time of its last use.
+  A hit updates this time when it is more than 1 hour old.
+  AIHC does not use the access time of the file system, because many systems do not update it.</li>
 </ul>
 <h3 id="procedure">Procedure<a class="headerlink" href="#procedure" title="Permanent link">&para;</a></h3>
 <ol>
-<li>Keep all actions that a root names.</li>
-<li>Add the other actions, the most recent first, until the cache size is at the limit.
-   The size of an action is the sum of its blobs.
-   A blob that two actions share counts one time.</li>
-<li>Keep each blob that a kept action names.</li>
-<li>Remove the other actions, and then the other blobs.
-   Do not remove a file that is newer than the grace period.</li>
+<li>Keep all entries that a build root uses.</li>
+<li>Add the other entries, the most recently used first, while the cache stays at or below its size limit.
+   The size of an entry is the size of its blobs.
+   A blob that two entries share counts one time.</li>
+<li>Keep each blob that a kept entry names.</li>
+<li>Remove the other entries and blobs that are older than the grace period.</li>
 </ol>
-<p>If the roots alone are larger than the limit, the collector keeps them and shows a warning.</p>
-<p>A blob with more than one hard link is in a build root.
-The collector does not count its size, because a removal does not release the space.
-A cloned blob shares its blocks with a build root.
+<p>If the entries of the build roots are larger than the limit, the collector keeps them all.
+<code>aihc cache gc</code> then shows a warning.</p>
+<p>A cloned blob shares its blocks with a build root.
 Thus the size that the collector shows is a maximum.</p>
 <h3 id="when-the-collector-runs">When the collector runs<a class="headerlink" href="#when-the-collector-runs" title="Permanent link">&para;</a></h3>
 <p>There is no server process.
-A build starts the collector after the build ends, in a separate process, when one of these conditions is true:</p>
+At the end of each build that uses the cache, AIHC starts a collection if one of these conditions is true:</p>
 <ul>
 <li>The builds added more than 10% of the size limit since the last collection.</li>
 <li>The last collection was more than 24 hours ago.</li>
 </ul>
 <p>The collector takes <code>gc.lock</code> without a wait.
-If a different process has the lock, the collector stops.</p>
-<h3 id="remote-caches">Remote caches<a class="headerlink" href="#remote-caches" title="Permanent link">&para;</a></h3>
+If a different process has the lock, the collector does nothing.</p>
+<h2 id="remote-stores">Remote stores<a class="headerlink" href="#remote-stores" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
-<th>Backend</th>
+<th>URL</th>
+<th>Store</th>
 <th>Collection</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>ssh://</code></td>
-<td>The remote <code>aihc cache serve --stdio</code> collects its own cache. It has no roots. It uses only the time of last use.</td>
+<td><code>file:///path</code></td>
+<td>A directory with the layout of a local cache, for example on a shared disk.</td>
+<td>Run <code>aihc cache gc --dir /path</code>. It has no build roots, so it uses only the time of last use.</td>
 </tr>
 <tr>
-<td><code>https://</code></td>
-<td>The server collects. For example, <code>bazel-remote</code> removes the least recently used entries.</td>
+<td><code>http://host/prefix</code>, <code>https://host/prefix</code></td>
+<td>A server with the HTTP cache protocol of Bazel: <code>GET</code>, <code>HEAD</code>, and <code>PUT</code> of <code>ac/KEY</code> and <code>cas/DIGEST</code>. An example is <code>bazel-remote</code>.</td>
+<td>The server collects. For example, <code>bazel-remote</code> removes the least recently used files.</td>
 </tr>
 <tr>
-<td><code>s3://</code>, R2</td>
-<td>AIHC writes to a prefix for each month, for example <code>gen/2026-12/</code>. It reads the current and the previous prefix. A hit in the previous prefix is copied to the current prefix. A lifecycle rule removes prefixes that are older than 60 days.</td>
+<td><code>s3://bucket/prefix</code></td>
+<td>An S3 bucket. For R2 or a different S3 service, set <code>AWS_ENDPOINT_URL</code>.</td>
+<td>AIHC writes below <code>prefix/gen/YYYY-MM/</code> and reads the current and the previous month. A file that it finds only in the previous month goes into the current month too. Add a lifecycle rule that removes files that are older than 60 days.</td>
+</tr>
+<tr>
+<td><code>ssh://[user@]host[:port]/path</code></td>
+<td>The command <code>aihc cache serve --stdio --dir /path</code> on the host, through <code>ssh</code>.</td>
+<td><code>aihc cache serve</code> collects the directory when its 24 hours are over.</td>
 </tr>
 </tbody>
 </table>
-<p>Rule 1 makes an action without its blobs safe in all backends.</p>
+<p>A remote store keeps one entry for each key: the last one that a build wrote.</p>
+<p>AIHC gets a blob from a remote store only if the SHA-256 digest of its bytes is the name of the blob.</p>
+<p>If the remote store fails, AIHC shows one warning and continues the build without the remote store.</p>
+<p>Uploads run in the background, four at a time.
+The build waits for them before it stops.</p>
 <h2 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h2>
-<p>The configuration file is <code>~/.config/aihc/cache.toml</code>.</p>
+<p>The configuration file is <code>~/.config/aihc/cache.toml</code>.
+All keys are optional.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">[local]</span>
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">path</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;~/.cache/aihc/cas&quot;</span>
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">max-size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;10GiB&quot;</span>
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">grace-period</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;1h&quot;</span>
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>
-<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="k">[[remote]]</span>
-<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;s3://aihc-cache/team&quot;</span><span class="w">   </span><span class="c1"># also r2://, https://, ssh://, file://</span>
-<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="n">write</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span><span class="w">                  </span><span class="c1"># read-only: only CI writes</span>
-<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>
-<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="k">[[remote]]</span>
-<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;ssh://build-host/var/cache/aihc&quot;</span>
-<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="n">write</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">path</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;~/.cache/aihc/store/cas&quot;</span><span class="w">  </span><span class="c1"># default: the cas directory of the store</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">max-size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;10GiB&quot;</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="n">grace-period</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;1h&quot;</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="k">[remote]</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;s3://aihc-cache/team&quot;</span>
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="n">write</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span><span class="w">                     </span><span class="c1"># true: builds put their units in the remote store</span>
 </code></pre></div>
+<p>Sizes take the units <code>B</code>, <code>KiB</code>, <code>MiB</code>, <code>GiB</code>, <code>TiB</code>, <code>KB</code>, <code>MB</code>, <code>GB</code>, and <code>TB</code>.
+Durations take the units <code>s</code>, <code>m</code>, <code>h</code>, and <code>d</code>.</p>
 <table>
 <thead>
 <tr>
@@ -1792,20 +1764,31 @@ If a different process has the lock, the collector stops.</p>
 <tbody>
 <tr>
 <td><code>AIHC_CACHE=off</code></td>
-<td>Do not use the shared cache.</td>
-</tr>
-<tr>
-<td><code>AIHC_CACHE_READONLY=1</code></td>
-<td>Do not write to a remote cache.</td>
+<td>Do not use the cache. <code>AIHC_CACHE=on</code> uses it.</td>
 </tr>
 <tr>
 <td><code>AIHC_CACHE_DIR=DIR</code></td>
 <td>Use <code>DIR</code> as the local cache root.</td>
 </tr>
+<tr>
+<td><code>AIHC_CACHE_REMOTE=URL</code></td>
+<td>Use <code>URL</code> as the remote store. An empty value removes the remote store.</td>
+</tr>
+<tr>
+<td><code>AIHC_CACHE_READONLY=1</code></td>
+<td>Do not write to the remote store.</td>
+</tr>
+<tr>
+<td><code>AIHC_CACHE_SSH_COMMAND=CMD</code></td>
+<td>Run <code>CMD</code> instead of <code>aihc</code> on an SSH host.</td>
+</tr>
 </tbody>
 </table>
-<p>For S3 and R2, AIHC reads the usual <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>, and <code>AWS_ENDPOINT_URL</code> variables.
-For SSH, AIHC uses the <code>ssh</code> command, so it uses your SSH configuration and keys.</p>
+<p>For S3, AIHC reads <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>, and <code>AWS_SESSION_TOKEN</code>.
+It reads the endpoint from <code>AWS_ENDPOINT_URL</code>, and the region from <code>AWS_REGION</code> or <code>AWS_DEFAULT_REGION</code>.
+Without a region, AIHC uses <code>auto</code> with an endpoint, and <code>us-east-1</code> without an endpoint.</p>
+<p>For SSH, AIHC uses the <code>ssh</code> command with <code>BatchMode=yes</code>.
+Thus it uses your SSH configuration and keys, and it does not ask for a password.</p>
 <h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1817,7 +1800,7 @@ For SSH, AIHC uses the <code>ssh</code> command, so it uses your SSH configurati
 <tbody>
 <tr>
 <td><code>aihc cache stats</code></td>
-<td>Show the size, the roots, and the hits and misses of recent builds.</td>
+<td>Show the size, the entries, the hits and misses, and the build roots.</td>
 </tr>
 <tr>
 <td><code>aihc cache gc</code></td>
@@ -1829,44 +1812,32 @@ For SSH, AIHC uses the <code>ssh</code> command, so it uses your SSH configurati
 </tr>
 <tr>
 <td><code>aihc cache gc --keep-compilers 2</code></td>
-<td>Also remove the actions of all compilers except the 2 most recent.</td>
+<td>Also remove the entries of all compilers except the 2 most recently used.</td>
 </tr>
 <tr>
 <td><code>aihc cache gc --dry-run</code></td>
 <td>Show what the collector removes, and remove nothing.</td>
 </tr>
 <tr>
-<td><code>aihc cache serve --stdio</code></td>
-<td>Serve the cache on standard input and output. The <code>ssh://</code> backend uses this command.</td>
+<td><code>aihc cache serve --stdio --dir DIR</code></td>
+<td>Serve the cache in <code>DIR</code> on the standard streams. The <code>ssh://</code> store uses this command.</td>
 </tr>
 </tbody>
 </table>
+<p>Each command takes <code>--store DIR</code> for the cache of a different store and <code>--dir DIR</code> for a cache directory.</p>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
-<li>A remote cache that all users can write to is not safe.
-  One user can put incorrect artifacts in the build of a different user.
-  Let only CI write to a shared remote cache.</li>
-<li>A Template Haskell splice that calls <code>runIO</code> can read a file or the environment.
-  These inputs are not in the key.
-  AIHC does not put a unit with such a splice in the cache.
-  A file from <code>addDependentFile</code> goes into the key.</li>
-<li>A local package that is not a core library gets a store entry from its plan only.
-  An edit does not make a new entry.
-  The shared cache must use the source digests for these packages too.</li>
-<li>Two machines can make different bytes from the same inputs.
-  The build is still correct.
-  But the units that import such a unit do not find their keys.
-  The <code>build/reproducible</code> test protects against this.</li>
+<li>A remote store that all users can write to is not safe.
+  One user can put incorrect artifacts in the builds of a different user.
+  Let only CI write to a shared remote store.</li>
+<li>The key has the inputs that the stamp check of a build root uses, and no other inputs.
+  For example, a Template Haskell splice can read a file with <code>runIO</code>.
+  If this file changes, the key does not change, as the stamp check of a build root does not see the change.</li>
+<li>The cache keeps units only.
+  AIHC makes the archive of a package and links each executable again in each build root.</li>
+<li>A lookup in a remote store costs one request for each unit, one after the other, through the import order.</li>
+<li>AIHC for <code>wasm32-wasip3</code> cannot use the HTTP and S3 stores.</li>
 </ul>
-<h2 id="implementation-order">Implementation order<a class="headerlink" href="#implementation-order" title="Permanent link">&para;</a></h2>
-<ol>
-<li>The local cache at unit level, with clones, hard links, and copies.
-   Also roots, the grace period, the update of blob times, and the removal of a bad action.</li>
-<li>The two-step backend key and the package manifest.</li>
-<li><code>aihc cache stats</code>, <code>aihc cache gc</code>, and the start of the collector after a build.</li>
-<li>The remote backends: HTTP, then S3 and R2, then SSH.</li>
-<li>Read the artifacts directly from <code>blobs/</code>, without files in <code>.aihc-target</code>.</li>
-</ol>
 
 
 
