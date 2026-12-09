@@ -32,6 +32,8 @@ import Data.IntSet qualified as IntSet
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -65,7 +67,7 @@ mergeIdenticalFunctions gc
         ]
     groups = Map.fromListWith IntSet.union [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
     users =
-      Map.fromListWith
+      MonoidMap.fromListWith
         IntSet.union
         [ (referenced, IntSet.singleton index)
         | (index, (_, key)) <- IntMap.toList candidates,
@@ -79,7 +81,7 @@ mergeIdenticalFunctions gc
 mergeRounds ::
   IntMap (FunctionName, Key) ->
   Map Key IntSet ->
-  Map FunctionName IntSet ->
+  MonoidMap FunctionName IntSet ->
   Set Key ->
   Map FunctionName FunctionName ->
   Map FunctionName FunctionName
@@ -110,7 +112,7 @@ mergeRounds keys groups users dirty done
     affected =
       IntMap.restrictKeys
         keysLeft
-        (IntSet.unions [Map.findWithDefault IntSet.empty removed users | removed <- Map.keys merged])
+        (IntSet.unions [MonoidMap.get removed users | removed <- Map.keys merged])
     changed =
       [ (index, name, old, renameKey name rename old)
       | (index, (name, old)) <- IntMap.toList affected
@@ -124,8 +126,8 @@ mergeRounds keys groups users dirty done
     nonEmpty set = if IntSet.null set then Nothing else Just set
     users' =
       Map.foldrWithKey
-        (\removed kept -> Map.insertWith IntSet.union kept (Map.findWithDefault IntSet.empty removed users))
-        (Map.withoutKeys users (Map.keysSet merged))
+        (\removed kept -> MonoidMap.adjust (IntSet.union (MonoidMap.get removed users)) kept)
+        (MonoidMap.nullifyKeysIn (Map.keysSet merged) users)
         merged
     dirty' = Set.fromList [new | (_, _, _, new) <- changed]
 
