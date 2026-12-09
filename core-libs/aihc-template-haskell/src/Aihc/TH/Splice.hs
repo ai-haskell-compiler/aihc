@@ -50,6 +50,13 @@ module Aihc.TH.Splice
     -- @unTypeCode e@. The splice module refers to the function through
     -- this module.
     unTypeCode,
+
+    -- * Splices in a splice body
+
+    -- | The compiler builds the body of a splice as a module of its own.
+    -- A splice in that body gets the location in the original module
+    -- through 'locatedSplice'.
+    locatedSplice,
   )
 where
 
@@ -71,7 +78,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (Ptr, plusPtr)
 import Language.Haskell.TH.Quote (QuasiQuoter (..))
-import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc, Name, Pat, Q, Quasi (..), Role, Type (..), mkName, nameBase, nameModule, runQ, unTypeCode)
+import Language.Haskell.TH.Syntax (Bytes (..), Dec (..), DecidedStrictness, DocLoc, Exp, Extension, Fixity, Info (..), Loc (..), Name, Pat, Q, Quasi (..), Role, Type (..), mkName, nameBase, nameModule, runIO, runQ, unTypeCode)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
@@ -94,6 +101,7 @@ type SpliceClosure = IO ()
 -- | Run a splice and send its result to the host.
 runSplice :: (Data a) => Q a -> IO ()
 runSplice splice = do
+  writeIORef locatedLocation Nothing
   result <- spliceAction (runQ splice)
   spliceAction runModFinalizers
   withArrayLen (encodeTree result []) (flip engineSend)
@@ -200,6 +208,26 @@ spliceDocs :: IORef [(DocLoc, String)]
 spliceDocs = unsafePerformIO (newIORef [])
 {-# NOINLINE spliceDocs #-}
 
+-- | The location that 'locatedSplice' gave to the running splice. When
+-- it is 'Nothing', the compiler gives the location of the splice.
+locatedLocation :: IORef (Maybe Loc)
+locatedLocation = unsafePerformIO (newIORef Nothing)
+{-# NOINLINE locatedLocation #-}
+
+-- | Run the body of a splice with a location: the file, the package, the
+-- module, and the start and the end of the splice.
+--
+-- The compiler writes the body of a splice into a module of a splice
+-- package. A splice in that body runs when the compiler builds that
+-- module. GHC gives such a splice its location in the original module.
+-- Thus, the compiler writes such a splice @$(e)@ as
+-- @$(locatedSplice file package module startLine startColumn endLine
+-- endColumn e)@, and 'qLocation' gives this location.
+locatedSplice :: String -> String -> String -> Int -> Int -> Int -> Int -> Q a -> Q a
+locatedSplice file package moduleName startLine startColumn endLine endColumn body = do
+  runIO (writeIORef locatedLocation (Just (Loc file package moduleName (startLine, startColumn) (endLine, endColumn))))
+  body
+
 -- | The actions that the running splice added with 'qAddModFinalizer',
 -- with the last one first.
 modFinalizers :: IORef [Q ()]
@@ -295,13 +323,15 @@ instance Quasi Splice where
   qReifyConStrictness name =
     Splice (askFacts "reifyConStrictness" (ReifyConStrictness name) :: IO [DecidedStrictness])
   qLocation =
-    Splice $ do
-      reply <- sendRequest Location
-      case decodeValue reply of
-        Just location -> pure (location :: Loc)
-        Nothing -> do
-          report (Report True "The reply of the compiler to `location' is not valid.")
-          fail "Template Haskell failure"
+    Splice $ readIORef locatedLocation >>= maybe askLocation pure
+    where
+      askLocation = do
+        reply <- sendRequest Location
+        case decodeValue reply of
+          Just location -> pure (location :: Loc)
+          Nothing -> do
+            report (Report True "The reply of the compiler to `location' is not valid.")
+            fail "Template Haskell failure"
   qGetPackageRoot = unsupported "getPackageRoot"
 
   -- The build does not record the file as a dependency of the module. A

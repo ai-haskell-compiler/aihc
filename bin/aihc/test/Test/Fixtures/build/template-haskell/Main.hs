@@ -402,6 +402,9 @@ main = do
   -- dollar sign. The directory of the file depends on the build, so the
   -- program only shows the file name.
   putStrLn $(do loc <- location; litE (stringL (unwords [reverse (takeWhile (/= '/') (reverse (loc_filename loc))), loc_module loc, show (loc_start loc), show (loc_end loc)])))
+  -- A splice in the body of a splice gets its location in this module, as
+  -- with GHC. The compiler runs it when it builds the splice module.
+  putStrLn $(litE (stringL $(do loc <- location; litE (stringL (unwords [loc_module loc, show (loc_start loc), show (loc_end loc)]))))))
   -- A splice reads the facts of an imported data family and of a
   -- constructor of its instance. The parent of the constructor is the
   -- family, and the family gives its instance.

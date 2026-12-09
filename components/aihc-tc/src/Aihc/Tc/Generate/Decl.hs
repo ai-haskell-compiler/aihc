@@ -5617,7 +5617,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               extendTyConEnvPermanent representationInfo
               -- The constructors belong to the module of the instance, which
               -- the representation type constructor names.
-              constructors <- concat <$> mapM (checkedDataConInfos representationTyCon) (dataFamilyInstConstructors familyInst)
+              constructors <- concat <$> mapM (checkedDataConInfos (dataFamilyInstIsNewtype familyInst) representationTyCon) (dataFamilyInstConstructors familyInst)
               addDataFamilyInstance
                 DataFamilyInstanceInfo
                   { dfiiFamilyName = familyName,
@@ -6436,7 +6436,7 @@ registerDataConstructors origin dataDecl = do
       let implicitParamInfos = [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
           tyVars = writtenTyVars <> implicitTyVars
       bindings <- mapM (registerDataCon (tciTyCon info) kindParams (paramInfos <> implicitParamInfos)) (dataDeclConstructors dataDecl)
-      constructors <- concat <$> mapM (checkedDataConInfos (tciTyCon info)) (dataDeclConstructors dataDecl)
+      constructors <- concat <$> mapM (checkedDataConInfos False (tciTyCon info)) (dataDeclConstructors dataDecl)
       mapM_ registerTypeLevelDataCon constructors
       selectorBindings <- registerRecordSelectors origin (dataDeclConstructors dataDecl) constructors
       addDataType
@@ -6538,7 +6538,7 @@ registerNewtypeConstructor origin newtypeDecl = do
       aligned <- mapM (alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars) registered
       let constructor = fst <$> aligned
           tyVars = maybe writtenTyVars snd aligned
-      constructors <- maybe (pure []) (checkedDataConInfos (tciTyCon info)) (newtypeDeclConstructor newtypeDecl)
+      constructors <- maybe (pure []) (checkedDataConInfos True (tciTyCon info)) (newtypeDeclConstructor newtypeDecl)
       mapM_ registerTypeLevelDataCon constructors
       selectorBindings <- registerRecordSelectors origin (maybeToList (newtypeDeclConstructor newtypeDecl)) constructors
       -- The newtype and its field have one representation, so they have one
@@ -7363,18 +7363,21 @@ gadtBodyArgTypes (GadtRecordBody fields _) = map bangType (recordBangFields fiel
 recordBangFields :: [FieldDecl] -> [BangType]
 recordBangFields = concatMap $ \field -> replicate (length (fieldNames field)) (fieldType field)
 
-checkedDataConInfos :: TyCon -> DataConDecl -> TcM [DataConInfo]
-checkedDataConInfos tyCon declaration = do
+-- | The first argument is True for the constructor of a newtype.
+-- StrictData has no effect on the field of a newtype.
+checkedDataConInfos :: Bool -> TyCon -> DataConDecl -> TcM [DataConInfo]
+checkedDataConInfos isNewtype tyCon declaration = do
+  strictData <- (&& not isNewtype) <$> tcStrictData
   let (sourceForm, sourceFields, _) = dataConSourceLayout declaration
       origin = (tyConPackageId tyCon, tyConModuleName tyCon)
       gadtSyntax = case peelDataConSourceSpan declaration of
         GadtCon {} -> True
         _ -> False
   constructorNames <- dataConNames declaration
-  mapM (checkedDataConInfo origin sourceForm gadtSyntax sourceFields) constructorNames
+  mapM (checkedDataConInfo strictData origin sourceForm gadtSyntax sourceFields) constructorNames
 
-checkedDataConInfo :: (PackageId, Text) -> DataConSourceForm -> Bool -> [(Maybe Text, BangType)] -> Text -> TcM DataConInfo
-checkedDataConInfo origin@(originPackage, originModule) sourceForm gadtSyntax sourceFields constructorName = do
+checkedDataConInfo :: Bool -> (PackageId, Text) -> DataConSourceForm -> Bool -> [(Maybe Text, BangType)] -> Text -> TcM DataConInfo
+checkedDataConInfo strictData origin@(originPackage, originModule) sourceForm gadtSyntax sourceFields constructorName = do
   maybeBinder <- lookupTermKey (GlobalTerm originPackage originModule constructorName)
   case maybeBinder of
     Just (TcIdBinder (ForAll tyVars predicates constructorType) _) -> do
@@ -7392,7 +7395,7 @@ checkedDataConInfo origin@(originPackage, originModule) sourceForm gadtSyntax so
                 dciExTyVars = existentialTyVars,
                 dciVisibleTyVars = visibleTyVars,
                 dciTheta = predicates,
-                dciFields = zipWith checkedFieldInfo sourceFields argumentTypes,
+                dciFields = zipWith (checkedFieldInfo strictData) sourceFields argumentTypes,
                 dciResTy = resultType,
                 dciSourceForm = sourceForm,
                 dciGadtSyntax = gadtSyntax
@@ -7402,16 +7405,21 @@ checkedDataConInfo origin@(originPackage, originModule) sourceForm gadtSyntax so
     Nothing ->
       missingTypeInfo ("data constructor " <> T.unpack constructorName)
 
-checkedFieldInfo :: (Maybe Text, BangType) -> TcType -> DataConFieldInfo
-checkedFieldInfo (label, bang) fieldType' =
+-- | The first argument is True when StrictData applies to the field. Then
+-- a field without a tilde is strict, as if it has a bang.
+checkedFieldInfo :: Bool -> (Maybe Text, BangType) -> TcType -> DataConFieldInfo
+checkedFieldInfo strictData (label, bang) fieldType' =
   DataConFieldInfo
     { dcfiLabel = label,
       dcfiType = fieldType',
-      dcfiStrict = bangStrict bang,
+      dcfiStrict = strict,
+      dcfiBang = bangStrict bang,
       dcfiLazy = bangLazy bang,
       dcfiUnpack = fieldUnpack bang,
-      dcfiRep = RepStored fieldType' (bangStrict bang)
+      dcfiRep = RepStored fieldType' strict
     }
+  where
+    strict = bangStrict bang || (strictData && not (bangLazy bang))
 
 fieldUnpack :: BangType -> DataConFieldUnpack
 fieldUnpack bang =
