@@ -41,7 +41,8 @@ import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (ExportEntry (..), Exports, OperatorFixity (..), exportsEntries)
 import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Tc.Env
-  ( ClassInfo (..),
+  ( AssociatedTypeInfo (..),
+    ClassInfo (..),
     DataConFieldInfo (..),
     DataConFieldUnpack (..),
     DataConInfo (..),
