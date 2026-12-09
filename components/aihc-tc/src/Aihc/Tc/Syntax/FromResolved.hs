@@ -400,7 +400,10 @@ instance FromResolved R.DoBindMethods where
 instance FromResolved R.ProcMethods where
   type ToTc R.ProcMethods = ProcMethods
   fromResolved (R.ProcMethods x1 x2 x3 x4 x5 x6) =
-    ProcMethods (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4) (fromResolved x5) (fromResolved x6)
+    ProcMethods (method x1) (method x2) (method x3) (method <$> x4) (method <$> x5) (method <$> x6)
+    where
+      -- The type checker checks each method as an expression.
+      method = EVar . fromResolved
 
 instance FromResolved R.DoRecMethods where
   type ToTc R.DoRecMethods = DoRecMethods
@@ -704,7 +707,7 @@ instance FromResolved R.Expr where
       R.ETHTypeNameQuote x1 -> ETHTypeNameQuote Nothing (fromResolved x1)
       R.ETHSplice x1 -> ETHSplice (fromResolved x1)
       R.ETHTypedSplice x1 -> ETHTypedSplice (fromResolved x1)
-      R.EProc x1 x2 x3 -> EProc (fromResolved x1) (fromResolved x2) (fromResolved x3)
+      R.EProc x1 x2 x3 -> EProc Nothing (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.EStatic x1 x2 -> EStatic Nothing (fromResolved x1) (fromResolved x2)
       R.EPragma x1 x2 -> EPragma (fromResolved x1) (fromResolved x2)
 
