@@ -3544,7 +3544,7 @@ const AihcResume *aihc_await_io(AihcCapability *capability,
   if (request->state != AIHC_IO_SUBMITTED) {
     aihc_fail("attempted to await an IO request more than once");
   }
-    AihcSlot roots[] = {(AihcSlot)(uintptr_t)request,
+  AihcSlot roots[] = {(AihcSlot)(uintptr_t)request,
                       (AihcSlot)(uintptr_t)continuation};
   AihcRootFrame frame;
   aihc_roots_enter(capability, &frame, 2, roots);
