@@ -15,7 +15,7 @@ modules:
     result :: [Int]
     result = map sign ["-1", "-", "x"]
 output: |
-  (: (I# 2) (: (I# 1) (: (I# 3) [])))
+  : (I# 2) (: (I# 1) (: (I# 3) []))
 expression: |
   result
 status: pass
