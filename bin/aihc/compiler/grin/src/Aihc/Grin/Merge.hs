@@ -65,7 +65,7 @@ mergeIdenticalFunctions gc
         | (index, function) <- zip [0 ..] (grinFunctions program),
           not (Set.member (grinFunctionName function) exported)
         ]
-    groups = Map.fromListWith IntSet.union [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
+    groups = MonoidMap.fromListWith IntSet.union [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
     users =
       MonoidMap.fromListWith
         IntSet.union
@@ -73,14 +73,14 @@ mergeIdenticalFunctions gc
         | (index, (_, key)) <- IntMap.toList candidates,
           referenced <- keyFunctions key
         ]
-    replacements = mergeRounds candidates groups users (Map.keysSet groups) Map.empty
+    replacements = mergeRounds candidates groups users (MonoidMap.nonNullKeys groups) Map.empty
 
 -- | The state of the merge rounds: the key of each remaining candidate by its
 -- position in the program, the candidates of each key, and the candidates
 -- whose keys refer to each function.
 mergeRounds ::
   IntMap (FunctionName, Key) ->
-  Map Key IntSet ->
+  MonoidMap Key IntSet ->
   MonoidMap FunctionName IntSet ->
   Set Key ->
   Map FunctionName FunctionName ->
@@ -93,8 +93,7 @@ mergeRounds keys groups users dirty done
     -- function.
     merges = mapMaybe merge (Set.toList dirty)
     merge key = do
-      members <- Map.lookup key groups
-      (kept, removed) <- IntSet.minView members
+      (kept, removed) <- IntSet.minView (MonoidMap.get key groups)
       guard (not (IntSet.null removed))
       pure (kept, removed)
     nameAt index = fst (keys IntMap.! index)
@@ -108,7 +107,7 @@ mergeRounds keys groups users dirty done
     rename name = Map.findWithDefault name name merged
     done' = Map.union (Map.map rename done) merged
     keysLeft = IntMap.withoutKeys keys removedPositions
-    groups' = foldr (\(kept, _) -> Map.insert (snd (keys IntMap.! kept)) (IntSet.singleton kept)) groups merges
+    groups' = foldr (\(kept, _) -> MonoidMap.set (snd (keys IntMap.! kept)) (IntSet.singleton kept)) groups merges
     affected =
       IntMap.restrictKeys
         keysLeft
@@ -120,10 +119,9 @@ mergeRounds keys groups users dirty done
     keys' = foldr (\(index, name, _, new) -> IntMap.insert index (name, new)) keysLeft changed
     groups'' =
       foldr
-        (\(index, _, _, new) -> Map.insertWith IntSet.union new (IntSet.singleton index))
-        (foldr (\(index, _, old, _) -> Map.update (nonEmpty . IntSet.delete index) old) groups' changed)
+        (\(index, _, _, new) -> MonoidMap.adjust (IntSet.insert index) new)
+        (foldr (\(index, _, old, _) -> MonoidMap.adjust (IntSet.delete index) old) groups' changed)
         changed
-    nonEmpty set = if IntSet.null set then Nothing else Just set
     users' =
       Map.foldrWithKey
         (\removed kept -> MonoidMap.adjust (IntSet.union (MonoidMap.get removed users)) kept)
