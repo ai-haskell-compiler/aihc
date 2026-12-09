@@ -82,6 +82,7 @@ module Aihc.Resolve.Syntax
     LiteralSyntax (..),
     DoBindMethods (..),
     DoRecMethods (..),
+    ProcChoice (..),
     ProcMethods (..),
     literalMatchNames,
     nPlusKMatchNames,
@@ -1545,8 +1546,9 @@ data ProcMethods = ProcMethods
     procFirst :: Name,
     -- | The @app@ method, when the command has an application with @-\<\<@.
     procApp :: Maybe Name,
-    -- | The @|||@ method, when the command has an @if@ or a @case@ command.
-    procChoice :: Maybe Name,
+    -- | The names of a choice, when the command has an @if@ or a @case@
+    -- command.
+    procChoice :: Maybe ProcChoice,
     -- | The @loop@ method, when the command has a @rec@ statement.
     procLoop :: Maybe Name
   }
@@ -1555,7 +1557,24 @@ data ProcMethods = ProcMethods
 -- | The names of the methods of a @proc@ expression.
 procMethodsNames :: ProcMethods -> [Name]
 procMethodsNames (ProcMethods arr compose first app choice loop) =
-  [arr, compose, first] <> catMaybes [app, choice, loop]
+  [arr, compose, first] <> catMaybes [app] <> maybe [] procChoiceNames choice <> catMaybes [loop]
+
+-- | The names that the desugaring of an @if@ or a @case@ command uses. The
+-- desugaring sends the input of the command to one branch. The value of
+-- the type @Either@ says which branch gets the input.
+data ProcChoice = ProcChoice
+  { -- | The @|||@ method that joins the arrows of two branches.
+    choiceMethod :: Name,
+    -- | The @Left@ constructor. RebindableSyntax does not change it.
+    choiceLeft :: Name,
+    -- | The @Right@ constructor. RebindableSyntax does not change it.
+    choiceRight :: Name
+  }
+  deriving (Eq, Show, Generic)
+
+-- | The names of a choice.
+procChoiceNames :: ProcChoice -> [Name]
+procChoiceNames (ProcChoice method left right) = [method, left, right]
 
 -- | Arrow command type (used inside 'proc' expressions).
 -- Commands mirror expressions but live in a separate namespace so the
@@ -1697,6 +1716,8 @@ instance NFData LiteralSyntax
 instance NFData DoBindMethods
 
 instance NFData DoRecMethods
+
+instance NFData ProcChoice
 
 instance NFData ProcMethods
 
