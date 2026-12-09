@@ -65,7 +65,7 @@ mergeIdenticalFunctions gc
         | (index, function) <- zip [0 ..] (grinFunctions program),
           not (Set.member (grinFunctionName function) exported)
         ]
-    groups = MonoidMap.fromList [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList candidates]
+    groups = positionsByKey candidates
     users =
       MonoidMap.fromList
         [ (referenced, IntSet.singleton index)
@@ -114,12 +114,8 @@ mergeRounds keys groups users dirty done
     renamed =
       IntMap.map (\(name, old) -> (name, renameKey name rename old)) affected
     keys' = IntMap.union renamed keysLeft
-    groups'' =
-      groups' `MonoidMap.monus` MonoidMap.fromList [(old, IntSet.singleton index) | (index, (_, old)) <- IntMap.toList affected]
-        <> moved
-    moved =
-      MonoidMap.fromList
-        [(new, IntSet.singleton index) | (index, (_, new)) <- IntMap.toList renamed]
+    groups'' = groups' `MonoidMap.monus` positionsByKey affected <> moved
+    moved = positionsByKey renamed
     users' =
       MonoidMap.nullifyKeysIn (Map.keysSet merged) users
         <> MonoidMap.fromList
@@ -127,6 +123,12 @@ mergeRounds keys groups users dirty done
           | (removed, kept) <- Map.toList merged
           ]
     dirty' = MonoidMap.nonNullKeys moved
+
+-- | The positions of each key.
+positionsByKey :: IntMap (FunctionName, Key) -> MonoidMap Key IntSet
+positionsByKey m =
+  MonoidMap.fromList
+    [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList m]
 
 -- | The functions that a key refers to.
 keyFunctions :: Key -> [FunctionName]
