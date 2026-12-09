@@ -33,8 +33,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The queue above keeps each pending run, so a run can start after newer
+  # commits are on main. Such a run does not build or deploy, because the
+  # run of the newest commit deploys main as it is. A pull request or a
+  # manual run always builds.
+  latest:
+    runs-on: ubuntu-24.04
+    outputs:
+      current: ${{ steps.check.outputs.current }}
+    steps:
+      - name: Compare the commit with the head of main
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          current=true
+          if [[ "$EVENT" == "push" ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [[ "$head" != "$GITHUB_SHA" ]]; then
+              echo "A newer commit ($head) is on main. Its run deploys the manual."
+              current=false
+            fi
+          fi
+          echo "current=$current" >>"$GITHUB_OUTPUT"
+
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: latest
+    if: >-
+      needs.latest.outputs.current == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
