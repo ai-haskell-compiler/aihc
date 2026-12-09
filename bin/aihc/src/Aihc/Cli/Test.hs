@@ -7,6 +7,7 @@
 module Aihc.Cli.Test
   ( TestSuiteResult (..),
     buildTests,
+    buildTestsWith,
     runTestSuites,
     renderTestSummary,
     runTest,

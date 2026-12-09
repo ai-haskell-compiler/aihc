@@ -4,6 +4,7 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
@@ -17,7 +18,7 @@ import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
-import Aihc.Cli.Test (TestSuiteResult (..), buildTests, renderTestSummary, runTestSuites)
+import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
@@ -196,6 +197,7 @@ tests =
                              testCase "evaluates the inputs of a session in one instance" (test_replSession engineStore)
                            ],
                        testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
+                       testCase "runs the -F -pgmF build tool of a test suite" (test_testSuiteBuildTools coreStore),
                        testCase "compiles and archives capi wrappers" (test_installCapi primStore),
                        testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
                        testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
@@ -902,6 +904,47 @@ test_testSuiteSplices getStore getEngineStore = do
       output <- lines <$> readFile outputPath
       assertEqual "results" [TestSuiteResult "check" ExitSuccess] results
       assertBool ("the result of the splice: " <> unlines output) ("42" `elem` output)
+
+-- | A test suite can name a build tool in its @build-tool-depends@, and its
+-- main module can give the tool as a source preprocessor with @-F -pgmF@,
+-- as @hspec-discover@ is given. The tool is an executable of a sibling
+-- package. Before, the plan had no tools for a test suite, and the build
+-- read the main module without the preprocessor. Then the name resolution
+-- of the entry module failed, because the module had no @main@.
+test_testSuiteBuildTools :: IO SeedStore -> Assertion
+test_testSuiteBuildTools getStore =
+  withBuildModuleSandbox getStore "aihc-test-build-tools" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/test-suite-build-tools"
+    let testOptions =
+          TestOptions
+            { testInput = fixtureRoot </> "discovered",
+              testTarget = buildTarget options,
+              testStoreRoot = buildStoreRoot options,
+              testBuildRoot = buildBuildRoot options,
+              testWorkspace = Nothing,
+              testKeepCore = False,
+              testRemarks = False,
+              testKeepGrin = False,
+              testKeepLir = False,
+              testKeepNative = False,
+              testLint = False,
+              testCheckPrimBounds = False,
+              testLto = False,
+              testOptimization = O0,
+              testVerbose = False,
+              testSuites = [],
+              testArguments = [],
+              testPlanOptions = defaultPlanOptions
+            }
+    programs <- buildTestsWith (quietProgress SystemIO.stdout) (withBuildTools withSplices) testOptions
+    (outputPath, outputHandle) <- openTempFile (sandboxRoot sandbox) "output.txt"
+    results <- runTestSuites outputHandle [] programs
+    hClose outputHandle
+    output <- lines <$> readFile outputPath
+    assertEqual "results" [TestSuiteResult "check" ExitSuccess] results
+    -- The tool gets the source, the input, the output, and the -optF
+    -- argument. The source has one line.
+    assertBool ("the output of the preprocessed module: " <> unlines output) ("test/Spec.hs extra 1" `elem` output)
 
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the
