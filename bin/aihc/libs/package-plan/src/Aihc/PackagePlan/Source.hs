@@ -19,7 +19,7 @@ where
 
 import Aihc.Cpp qualified as Cpp
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Hackage.Cpp (DependencyVersions, cppMacrosFromOptions, injectSyntheticCppMacros)
+import Aihc.Hackage.Cpp (DependencyVersions, cabalMacrosHeader, cppMacrosFromOptions, injectSyntheticCppMacros)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.PackagePlan.Diagnostic (Diagnostic (..), DiagnosticSourceMap, diagnosticSourceMap)
 import Aihc.Parser (ParserConfig (..), ParserWarning, defaultConfig, parseModuleWithWarnings)
@@ -242,6 +242,8 @@ preprocessInterfaceSource headerDir packageRoot versions fileInfo source = do
     name = HackageCabal.fileInfoName fileInfo
     cppOptions = HackageCabal.fileInfoCppOptions fileInfo
     injectedSource = injectSyntheticCppMacros name cppOptions versions (HackageCabal.fileInfoDependencies fileInfo) source
+    cabalMacrosName = "cabal_macros.h"
+    cabalMacros = TE.encodeUtf8 (cabalMacrosHeader cppOptions versions (HackageCabal.fileInfoDependencies fileInfo))
     cppConfig =
       Cpp.defaultConfig
         { Cpp.configInputFile = name,
@@ -252,6 +254,12 @@ preprocessInterfaceSource headerDir packageRoot versions fileInfo source = do
       case step of
         Cpp.Done result ->
           pure (TE.decodeUtf8With lenientDecode (Cpp.resultOutput result), map CppDiagnostic (Cpp.resultDiagnostics result), includes)
+        -- Cabal puts its autogen directory first in the include path, and
+        -- the @cabal_macros.h@ file of that directory has the macros of the
+        -- package and its dependencies.
+        Cpp.NeedInclude req k
+          | normalise (Cpp.includePath req) == cabalMacrosName ->
+              drive environmentDirs includes (k (Just (namedInclude req cabalMacrosName cabalMacros)))
         Cpp.NeedInclude req k -> do
           resolved <- resolveInclude headerDir environmentDirs packageRoot (HackageCabal.fileInfoIncludeDirs fileInfo) path req
           case resolved of
