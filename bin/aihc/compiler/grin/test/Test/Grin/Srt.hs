@@ -41,6 +41,11 @@ tests =
           "usesImportedByVar"
           (Just (StaticReferenceTable ["importedByVar"] []))
           (tableOf "usesImportedByVar"),
+      testCase "an extern function gets a table that names its public value" $
+        assertEqual
+          "externEntry"
+          (Just (StaticReferenceTable ["externValue"] []))
+          (tableOf "externEntry"),
       testCase "a mentioned traced object enters the table" $
         assertEqual
           "usesCaf"
@@ -112,6 +117,7 @@ tests =
         assertEqual
           "table names"
           [ "callsTwo",
+            "externEntry",
             "mutualB",
             "usesImported",
             "usesImportedByVar"
@@ -128,7 +134,7 @@ program =
   GrinProgram
     { grinConstructors = [pubConstructor "Unit" 0 [], pubConstructor "Box" 0 [[liftedGrinRep]], pubConstructor "Counter" 0 [[IntRep]]],
       grinPrimitives = [],
-      grinExternFunctions = [],
+      grinExternFunctions = [GrinExternFunction (FunctionName "externEntry") [] liftedResultRep "externValue"],
       grinExportedFunctions = [],
       grinForeignCalls = [],
       grinGlobals =
