@@ -311,7 +311,7 @@ import Aihc.Tc.Annotations
 import Aihc.Tc.Env (DataFamilyInstanceInfo, TypeFamilyInstanceInfo)
 import Aihc.Tc.Error (TcDiagnostic)
 import Aihc.Tc.Evidence (EvVar)
-import Aihc.Tc.Types (TcType)
+import Aihc.Tc.Types (TcType, TyCon)
 import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
@@ -1793,7 +1793,13 @@ data TcProc = TcProc
     -- the pattern and to the result type of the command.
     tcProcType :: !TcType,
     -- | The arrow type @a@ of the expression.
-    tcProcArrow :: !TcType
+    tcProcArrow :: !TcType,
+    -- | The unit type. The desugarer uses it for an empty environment and
+    -- for an empty argument stack.
+    tcProcUnit :: !TcType,
+    -- | The type constructor of a pair. The desugarer uses it for the
+    -- environment of a command and for the input of its arrow.
+    tcProcPair :: !TyCon
   }
   deriving (Eq, Show)
 

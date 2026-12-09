@@ -3033,9 +3033,10 @@ inferProc sp methods pat command = do
   outputTy <- freshMetaTvOfKind star
   stackTy <- unitType
   let env = CmdEnv {cmdArrow = arrowTy, cmdUnit = stackTy, cmdTypeKind = star}
+  pairTyCon <- registeredWiredTyCon =<< wiredTupleTyCon Boxed 2
   (methods', methodCts) <-
     case methods of
-      Just table -> Bifunctor.first Just <$> checkProcMethods sp env table
+      Just table -> Bifunctor.first Just <$> checkProcMethods sp env pairTyCon table
       Nothing -> do
         emitError sp (OtherError "a proc expression without its resolved methods")
         pure (Nothing, [])
@@ -3044,7 +3045,7 @@ inferProc sp methods pat command = do
   remainingCts <- solvePatternBranch sp patCheck outputTy commandCts
   let pat' = annotateLambdaPattern (pcBindings patCheck) inputTy (checkedPattern patCheck)
       procTy = cmdArrowType env inputTy outputTy
-  pure (atSpan sp (EProc (Just (TcProc procTy arrowTy)) methods' pat' command'), procTy, methodCts <> remainingCts)
+  pure (atSpan sp (EProc (Just (TcProc procTy arrowTy stackTy pairTyCon)) methods' pat' command'), procTy, methodCts <> remainingCts)
 
 -- | Check the methods of a @proc@ expression against their polytypes for
 -- the arrow type of the expression. Each checked method abstracts over the
@@ -3054,12 +3055,11 @@ inferProc sp methods pat command = do
 --
 -- The @|||@ and @loop@ methods stay without a check, because the type
 -- checker refuses the commands that use them.
-checkProcMethods :: Maybe SourceSpan -> CmdEnv -> ProcMethods -> TcM (ProcMethods, [Ct])
-checkProcMethods sp env (ProcMethods arr compose first app choice loop) = do
+checkProcMethods :: Maybe SourceSpan -> CmdEnv -> TyCon -> ProcMethods -> TcM (ProcMethods, [Ct])
+checkProcMethods sp env pairTyCon (ProcMethods arr compose first app choice loop) = do
   b <- freshSkolemTvOfKind "b" (cmdTypeKind env)
   c <- freshSkolemTvOfKind "c" (cmdTypeKind env)
   d <- freshSkolemTvOfKind "d" (cmdTypeKind env)
-  pairTyCon <- registeredWiredTyCon =<< wiredTupleTyCon Boxed 2
   let tb = TcTyVar b
       tc = TcTyVar c
       td = TcTyVar d
