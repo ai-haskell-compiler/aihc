@@ -95,6 +95,8 @@ mainModuleExecutable reporter options sourceRoot outputRoot request = do
         -- the main module removed.
         -- A main module has no Cabal stanza, thus it has no default RTS options.
         componentRuntimeOptions = [],
+        -- A main module has no Cabal stanza, thus it has no build tools.
+        componentBuildTools = [],
         componentItem = ItemExecutable (T.pack (takeFileName (fromMaybe (dropExtension (buildInput options)) (buildOutput options)))),
         componentInputs = \packages -> do
           let moduleIndex = buildInstalledModuleIndex packages
