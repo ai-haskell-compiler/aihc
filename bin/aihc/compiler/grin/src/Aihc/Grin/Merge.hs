@@ -22,6 +22,7 @@ where
 
 import Aihc.Grin.Gc (GcGrinProgram (..))
 import Aihc.Grin.Syntax
+import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
 import Data.ByteString (ByteString)
 import Data.IntMap.Strict (IntMap)
@@ -30,6 +31,7 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -87,13 +89,12 @@ mergeRounds keys groups users dirty done
   where
     -- The kept and removed positions of each group that has more than one
     -- function.
-    merges =
-      [ (kept, removed)
-      | key <- Set.toList dirty,
-        Just members <- [Map.lookup key groups],
-        (kept, removed) <- maybe [] pure (IntSet.minView members),
-        not (IntSet.null removed)
-      ]
+    merges = mapMaybe merge (Set.toList dirty)
+    merge key = do
+      members <- Map.lookup key groups
+      (kept, removed) <- IntSet.minView members
+      guard (not (IntSet.null removed))
+      pure (kept, removed)
     nameAt index = fst (keys IntMap.! index)
     merged =
       Map.fromList
