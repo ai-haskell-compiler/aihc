@@ -85,6 +85,7 @@ tests =
           testCase "keeps a thread that a thunk update wakes in a cycle" (checkScript getDriver wokenWaiterScript),
           testCase "scans the frames of a kept thread whose MVar dies" (checkScript getDriver deadMVarScript),
           testCase "keeps what a stale static thunk names at a cycle snapshot" (checkScript getDriver staleStaticSnapshotScript),
+          testCase "keeps the MVar of a blocked thread that a claimed thunk keeps" (checkScript getDriver claimedOwnerMVarScript),
           testCase "drops a freed object from the remembered set of another capability" (checkScript getDriver remotePurgeScript),
           testCase "promotes a global object that names a young thunk without a collection" (checkScript getDriver globalPromotionScript),
           testCase "grows the nursery after a local collection beside a young large array" (checkScript getDriver localGrowthScript),
@@ -403,6 +404,30 @@ staleStaticSnapshotScript =
     CCollect,
     CCollect,
     CCollect
+  ]
+
+-- | The initial thread claims a thunk and then blocks on an MVar. Only a
+-- global names the MVar, and the script then clears the global. A root
+-- still names the claimed thunk, and the thunk names the thread as its
+-- owner. The collector visits the wait of each thread record that it
+-- keeps, so a full collection keeps the MVar too.
+claimedOwnerMVarScript :: [Command]
+claimedOwnerMVarScript =
+  [ CMachine 1 1 512 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 32,
+    CNew 2 KClosure [] Nothing,
+    CNew 3 KThunk [] Nothing,
+    CMVar 4,
+    CGlobal 0 (VHeap 4),
+    CRoot 0 (VHeap 3),
+    CPush 2 (FSUpdate 3),
+    CPush 3 (FSNormal [] Nothing []),
+    CFork 5 4 (VHeap 2),
+    CTake 4,
+    CGlobal 0 VNull,
+    CCollectGeneration 2
   ]
 
 -- | Run one fixed script and compare the driver's reports with the model.
@@ -1331,16 +1356,29 @@ livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set
       VRaise inner -> fromValue inner
       _ -> []
     fromSrt = maybe [] (pure . ISrt)
-    children object = case object of
+    children identity object = case object of
       Object _ _ _ _ (Just owner) | not claimedFields -> [VHeap owner]
+      Thread _ -> objectChildren object <> Map.findWithDefault [] identity waits
       _ -> objectChildren object
+    -- The collector visits the wait of each thread record that it keeps.
+    -- Thus a kept thread keeps the MVar or the thunk that it waits on,
+    -- also when nothing else names that MVar.
+    waits =
+      Map.fromListWith
+        (<>)
+        ( [ (wThread waiter, [VHeap mvar])
+          | (mvar, MVar (MVarState _ readers takers putters)) <- Map.toList (mHeap model),
+            waiter <- readers <> takers <> putters
+          ]
+            <> [(wThread waiter, [VHeap thunk]) | (thunk, waiters) <- Map.toList (mBlackholes model), waiter <- waiters]
+        )
     go [] live _ = live
     go (item : rest) live seenSrts = case item of
       IHeap identity
         | Set.member identity (liveHeap live) || Set.member identity (liveInds live) -> go rest live seenSrts
         | otherwise -> case Map.lookup identity (mHeap model) of
             Just (Ind target) -> go (fromValue target <> rest) live {liveInds = Set.insert identity (liveInds live)} seenSrts
-            Just object -> go (concatMap fromValue (children object) <> fromSrt (objectSrt object) <> rest) live {liveHeap = Set.insert identity (liveHeap live)} seenSrts
+            Just object -> go (concatMap fromValue (children identity object) <> fromSrt (objectSrt object) <> rest) live {liveHeap = Set.insert identity (liveHeap live)} seenSrts
             Nothing -> error ("live object " <> show identity <> " is not in the model")
       IFrame fid
         | Set.member fid (liveFrames live) -> go rest live seenSrts
