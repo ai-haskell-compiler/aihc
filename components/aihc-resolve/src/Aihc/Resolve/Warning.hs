@@ -26,7 +26,6 @@ import Aihc.Parser.Syntax
     ImportSpec (..),
     Name (..),
     SourceSpan,
-    UnqualifiedName (..),
     pattern SourceSpan,
   )
 import Aihc.Resolve.Scope
