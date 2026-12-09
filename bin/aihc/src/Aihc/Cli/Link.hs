@@ -83,11 +83,6 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
   let linksCObjectsDirectly package =
         llvmLto target lto || packageManifestName (installedManifest package) == "aihc-rts"
   cObjects <- fmap concat (mapM packageCObjects (filter linksCObjectsDirectly orderedPackages))
-  -- The link generates the code of a link-time optimized program in one
-  -- partition for each capability of this process, when LLD is available;
-  -- see 'llvmLtoPartitionArguments'.
-  capabilities <- getNumCapabilities
-  lld <- isJust <$> findExecutable "ld.lld"
   -- A link-time optimized build of the LLVM target links no archive: the
   -- archive of each package holds bitcode without a symbol table, so the
   -- link takes the wrapper objects of the package as objects; see
@@ -130,7 +125,7 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
         LinkLibraries
           { linkCxxStdLib = cxxStdLib,
             linkArguments,
-            linkLtoArguments = llvmLtoLinkArguments target lto (compileOptimization compileConfig) <> llvmLtoPartitionArguments target lto lld capabilities,
+            linkLtoArguments = llvmLtoLinkArguments target lto (compileOptimization compileConfig),
             linkPositionIndependence = independence
           }
       -- A @--lto@ build compiles the System FC of the whole program at each
@@ -446,7 +441,14 @@ linkExecutable Wasm32Wasip3 output LinkLibraries {linkCxxStdLib, linkArguments} 
 linkExecutable target output libraries objects archives = do
   (compiler, hostArguments) <- backendCompiler target
   arguments <- either (ioError . userError) pure (nativeLinkArguments target libraries (objects <> archives))
-  runTool compiler (hostArguments <> arguments <> ["-o", output])
+  -- The link generates the code of a link-time optimized program in one
+  -- partition for each capability of this process, when LLD is available;
+  -- see 'llvmLtoPartitionArguments'. A link bundle does not record these
+  -- arguments, because they depend on the machine that links.
+  capabilities <- getNumCapabilities
+  lld <- isJust <$> findExecutable "ld.lld"
+  let partitions = llvmLtoPartitionArguments target (not (null (linkLtoArguments libraries))) lld capabilities
+  runTool compiler (hostArguments <> arguments <> partitions <> ["-o", output])
 
 -- | Keep input order. System libraries follow all objects and archives.
 nativeLinkArguments :: NativeTarget -> LinkLibraries -> [FilePath] -> Either String [String]
