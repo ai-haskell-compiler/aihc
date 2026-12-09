@@ -70,7 +70,8 @@ genInterface = do
   secondTerm <- optionalEntry (GlobalTerm packageId moduleName "another", Scheme [] [] [] ty)
   let tcInterfaceTerms = firstTerm <> secondTerm
   tcInterfaceTyCons <- optionalEntry (TyConInfo "T" 0 tyCon (Scheme [] [] [] testTypeKind) DataTyCon Nothing Nothing)
-  tcInterfaceDataTypes <- optionalEntry (DataTypeInfo "T" tyCon [] testTypeKind DataTyCon [] [] Nothing)
+  typeData <- Gen.bool
+  tcInterfaceDataTypes <- optionalEntry (DataTypeInfo "T" tyCon [] testTypeKind DataTyCon [] [] Nothing typeData)
   tcInterfaceClasses <- optionalEntry (ClassInfo "C" classTyCon (Just ("pkg", moduleName)) [] [] [] [] [] [] [] [FunDep [0] [1]] [True])
   incoherent <- Gen.bool
   tcInterfaceInstances <- optionalEntry (InstanceInfo classTyCon "$fC" ("pkg", moduleName) ty [] [] [] incoherent)
