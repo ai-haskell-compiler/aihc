@@ -64,7 +64,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, retry)
 import Aihc.PackagePlan.Toml (Value (..), parseToml)
-import Control.Exception (IOException, SomeException, bracket, bracket_, displayException, evaluate, finally, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, bracket, bracket_, displayException, evaluate, finally, fromException, throwIO, try)
 import Control.Monad (filterM, foldM, forM, forM_, join, unless, void, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
@@ -342,7 +342,7 @@ recordMiss cache = atomicModifyIORef' (cacheMisses cache) (\count -> (count + 1,
 lookupEntries :: BuildCache -> Text -> IO [CacheEntry]
 lookupEntries cache key = do
   let directory = actionDirectory (cacheRoot cache) key
-  result <- try $ do
+  result <- trySync $ do
     exists <- doesDirectoryExist directory
     if not exists
       then pure []
@@ -416,7 +416,7 @@ withRemote :: BuildCache -> (Remote -> IO a) -> IO (Maybe a)
 withRemote cache action = do
   state <- modifyMVar (cacheRemote cache) $ \current -> case current of
     RemoteClosed url -> do
-      opened <- try (openRemote url)
+      opened <- trySync (openRemote url)
       case opened of
         Right remote -> pure (RemoteOpen remote, RemoteOpen remote)
         Left (failure :: SomeException) -> do
@@ -425,7 +425,7 @@ withRemote cache action = do
     other -> pure (other, other)
   case state of
     RemoteOpen remote -> do
-      result <- try (action remote)
+      result <- trySync (action remote)
       case result of
         Right value -> pure (Just value)
         Left (failure :: SomeException) -> do
@@ -449,7 +449,7 @@ warnRemote url failure =
 restoreEntry :: BuildCache -> StampRoots -> FilePath -> FilePath -> CacheEntry -> IO Bool
 restoreEntry cache roots packageDirectory stampPath entry = do
   registerBuildRoot cache
-  result <- try $ do
+  result <- trySync $ do
     present <- allM (doesFileExist . blobPath (cacheRoot cache) . cacheFileDigest) (entryFiles entry)
     if not present
       then do
@@ -561,7 +561,18 @@ freshen path = ignoreErrors $ do
   when (diffUTCTime now modified > 3600) (setModificationTime path now)
 
 ignoreErrors :: IO () -> IO ()
-ignoreErrors action = void (try action :: IO (Either SomeException ()))
+ignoreErrors action = void (trySync action)
+
+-- | Catch the exceptions of an action, except an asynchronous exception.
+-- A cache error must not stop a build. But the task graph stops the other
+-- workers with an asynchronous exception when one task fails, and a worker
+-- that ignored it would wait for tasks that never complete.
+trySync :: IO a -> IO (Either SomeException a)
+trySync action = do
+  result <- try action
+  case result of
+    Left failure | Just (_ :: SomeAsyncException) <- fromException failure -> throwIO failure
+    _ -> pure result
 
 -- | Record the counts of this process, and collect the garbage when the
 -- cache grew by more than a tenth of its limit or when the last collection
