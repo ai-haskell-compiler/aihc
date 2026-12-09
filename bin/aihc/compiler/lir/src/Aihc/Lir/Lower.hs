@@ -2839,12 +2839,23 @@ smallByteArraySet to byte bytes = do
 callRuntime :: Text -> [Type] -> [Type] -> [Operand] -> LowerM Operand
 callRuntime name parameters results arguments = do
   let symbol = Symbol name
+      signature = Signature parameters results CConvention
   requireExtern symbol parameters results
+  -- A unit declares a symbol with one signature. Two foreign imports can
+  -- give one C function different types: base declares memset with no
+  -- result, and regex-posix uses its result. A call with a different
+  -- signature goes through the address of the symbol with its own
+  -- signature. A direct call would use the signature of the extern, and
+  -- the backend would then not write the result.
+  declared <- gets (Map.lookup symbol . stateCallSignatures)
+  let operation
+        | declared == Just signature = Call symbol arguments
+        | otherwise = CallIndirect (OperandLiteral (LitSymbol symbol)) arguments signature
   case results of
-    [ty] -> typedOperand <$> emitValue "result" ty (Call symbol arguments)
+    [ty] -> typedOperand <$> emitValue "result" ty operation
     _ -> do
       vars <- mapM (const (fresh "result")) results
-      emit vars (Call symbol arguments)
+      emit vars operation
       pure (OperandLiteral LitNull)
 
 -- | Give values to a continuation frame. The usual frame has an entry and is
