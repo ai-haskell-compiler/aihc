@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | JSON encoders.
 --
 -- The encoders write the members of an object in their order in the value.

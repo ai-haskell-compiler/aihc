@@ -1,4 +1,6 @@
--- | The JSON value type of aihc-json.
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The JSON value type of the json library of aihc.
 --
 -- An object keeps its members in source order. The parsers reject an object
 -- that has the same key two times, thus each key of an 'Object' is unique.
