@@ -16,7 +16,7 @@ import Aihc.Cli.Install
     InstalledPackage (..),
     planPackagesChecked,
   )
-import Aihc.Cli.Options (BuildOptions (..))
+import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Cli.Progress (ProgressItem (..), ProgressReporter)
 import Aihc.Hackage.Cabal qualified as HackageCabal
@@ -82,7 +82,7 @@ mainModuleExecutable reporter options sourceRoot outputRoot request = do
         | constraint <- constraints <> map implicitConstraint ["aihc-base", "aihc-prim"]
         ]
       sourceDirectories = case buildSourceDirectories options of [] -> ["."]; values -> values
-  planned <- planPackagesChecked reporter request {requestGoals = goals}
+  planned <- planPackagesChecked (planKeepIncompatible (buildPlanOptions options)) reporter request {requestGoals = goals}
   plans <- mapM (plannedPackage planned . fst) goals
   pure
     ExecutableComponent

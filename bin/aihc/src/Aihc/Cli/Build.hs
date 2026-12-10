@@ -338,6 +338,7 @@ packageTargets kind options config storeTargetRoot = do
   request <- planRequestFor hackageSource (buildPlanOptions options) platform project (maybe [] pure (buildWorkspace options)) lockDirectory (compileVerbose config)
   planned <-
     planPackagesChecked
+      (planKeepIncompatible (buildPlanOptions options))
       (compileProgress config)
       request
         { requestRoots = [rootPackage],

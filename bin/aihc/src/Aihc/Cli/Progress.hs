@@ -19,7 +19,7 @@ import Aihc.Cli.TaskGraph (TaskKind (..), TaskObserver (..))
 import Aihc.Cli.Terminal (liveTerminal, terminalSize)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar)
 import Control.DeepSeq (force)
 import Control.Exception (SomeException, evaluate, mask, throwIO, try)
 import Control.Monad (forever, unless, void)
@@ -37,7 +37,7 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showFFloat)
 import System.Environment (lookupEnv)
-import System.IO (BufferMode (..), Handle, hFlush, hGetBuffering, hIsTerminalDevice, hPutStr, hPutStrLn, hSetBuffering, stdout)
+import System.IO (BufferMode (..), Handle, hFlush, hGetBuffering, hPutStr, hPutStrLn, hSetBuffering)
 
 -- | What the progress is about: a package of the plan, named with its
 -- version, or an executable, named as its Cabal file names it.
@@ -86,19 +86,13 @@ data ProgressEvent
 data ProgressReporter = ProgressReporter
   { progressReport :: ProgressEvent -> IO (),
     -- | Whether the lines the reporter shows can carry colors.
-    progressColor :: Bool,
-    -- | Whether the command can ask the user a question. This is true
-    -- only when stdout is a terminal.
-    progressInteractive :: Bool,
-    -- | Run an action, such as a question to the user, while no frame is
-    -- on the screen.
-    progressPause :: forall a. IO a -> IO a
+    progressColor :: Bool
   }
 
 -- | A reporter that writes the log lines to the handle and drops the rest.
 -- A library caller, such as a test, uses it.
 quietProgress :: Handle -> ProgressReporter
-quietProgress handle = ProgressReporter {progressReport = report, progressColor = False, progressInteractive = False, progressPause = id}
+quietProgress handle = ProgressReporter {progressReport = report, progressColor = False}
   where
     report event =
       case event of
@@ -113,10 +107,9 @@ withProgress :: Handle -> (ProgressReporter -> IO a) -> IO a
 withProgress handle action = do
   live <- liveTerminal handle
   noColor <- lookupEnv "NO_COLOR"
-  interactive <- hIsTerminalDevice stdout
   if live
-    then withLiveProgress handle (isNothing noColor) interactive action
-    else withPlainProgress handle interactive action
+    then withLiveProgress handle (isNothing noColor) action
+    else withPlainProgress handle action
 
 -- | Count the workers and the running tasks of a graph for the reporter.
 progressTaskObserver :: ProgressReporter -> TaskObserver
@@ -222,8 +215,8 @@ isWaiting value = value == ItemWaiting
 -- | One line for each event that changes what a reader of a log wants to
 -- know: the plan, and each item that the store holds, builds, links, or
 -- completes.
-withPlainProgress :: Handle -> Bool -> (ProgressReporter -> IO a) -> IO a
-withPlainProgress handle interactive action = do
+withPlainProgress :: Handle -> (ProgressReporter -> IO a) -> IO a
+withPlainProgress handle action = do
   now <- getMonotonicTimeNSec
   stateVar <- newMVar (initialState now)
   -- The events come from every worker thread, and the handle is not
@@ -240,7 +233,7 @@ withPlainProgress handle interactive action = do
             hPutStr handle (concatMap (<> "\n") lines')
             hFlush handle
           pure after
-  action ProgressReporter {progressReport = report, progressColor = False, progressInteractive = interactive, progressPause = id}
+  action ProgressReporter {progressReport = report, progressColor = False}
 
 -- | Evaluate the text of a log line before a reporter takes its lock.
 -- The text can be lazy: the line of a System FC pass gives the size of the
@@ -316,8 +309,8 @@ data LiveState = LiveState
 -- | A frame at the bottom of the terminal that redraws ten times a second,
 -- below the lines that stay. The frame shows the items that build, with
 -- a bar each, how many wait, and how busy the workers are.
-withLiveProgress :: Handle -> Bool -> Bool -> (ProgressReporter -> IO a) -> IO a
-withLiveProgress handle color interactive action = do
+withLiveProgress :: Handle -> Bool -> (ProgressReporter -> IO a) -> IO a
+withLiveProgress handle color action = do
   now <- getMonotonicTimeNSec
   liveVar <- newMVar (LiveState (initialState now) [] 0 0)
   let report event = do
@@ -332,18 +325,7 @@ withLiveProgress handle color interactive action = do
               { liveProgress = after,
                 livePending = reverse (liveLines color width before after event) <> livePending live
               }
-      -- The lock stops the redraws while the action runs.
-      pause :: IO b -> IO b
-      pause inner = do
-        result <- modifyMVar liveVar $ \live -> do
-          hPutStr handle (eraseFrame (liveFrameLines live) <> concatMap (<> "\n") (reverse (livePending live)) <> showCursor)
-          hFlush handle
-          result <- try inner
-          hPutStr handle hideCursor
-          hFlush handle
-          pure (live {livePending = [], liveFrameLines = 0}, result)
-        either (throwIO :: SomeException -> IO b) pure result
-      reporter = ProgressReporter {progressReport = report, progressColor = color, progressInteractive = interactive, progressPause = pause}
+      reporter = ProgressReporter {progressReport = report, progressColor = color}
       setup = do
         buffering <- hGetBuffering handle
         hSetBuffering handle (BlockBuffering Nothing)

@@ -267,6 +267,19 @@ message gives the package, the reason, and a chain of dependencies from a
 root to the package. To accept the plan, give
 `--unsafe-allow-known-bad-libraries`.
 
+### Known incompatibilities
+
+Some releases do not work with new versions of a dependency, and their
+cabal files do not show this. An example is `recaptcha ==0.1.*`, which
+needs `xhtml <3000.3`. When a solved plan has a known incompatibility,
+aihc adds the constraint that corrects it and solves the plan again. A
+message gives the incompatibility and the added constraint.
+
+To keep the plan, give `--keep-incompatible-constraints`. Then the
+message tells that the build will likely fail, and it gives the
+`--constraint` options that correct the plan. A plan from the lock file
+with `--locked` cannot change, so it only gets this message.
+
 ## Lock file
 
 The lock file records a solved plan so that later builds reuse it instead of
