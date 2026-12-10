@@ -19,7 +19,7 @@ import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), buildRuntimeArchive, runtimeSourceRoot, withFixtureRuntimeUnits)
 import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgram)
 import Aihc.Wasm (wasip3WorldPath)
-import Aihc.Wasm.Engine (EngineValue (..), callFunction, engineNodeCommand, linkImage, linkSharedModule, loadSharedModule, withEngine)
+import Aihc.Wasm.Engine (EngineValue (..), callFunction, engineNodeCommand, linkImage, linkSharedModule, loadSharedModule, runIndexedClosure, withEngine, withNativeEngine)
 import Aihc.Wasm.Lir (CodeModel (..), compileLirModule, compileLirModuleFor)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (forM_, unless)
@@ -33,7 +33,7 @@ import Data.Word (Word64)
 import Data.Yaml qualified as Y
 import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GrinGolden qualified
-import System.Directory (createDirectory, findExecutable, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectory, findExecutable, getPermissions, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile, setOwnerExecutable, setPermissions)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeExtension, (</>))
@@ -86,6 +86,7 @@ tests = do
           testCase "an engine loads shared modules into a live image" (sharedModuleTest tools),
           testCase "an image links an object that uses a thread function of the libc" (imageThreadTest tools),
           testCase "an image that reads the environment gets only an empty PATH" (imageEnvironmentTest tools),
+          testCase "an engine reads a line that starts at the end of a full read buffer" bufferEndTest,
           testGroup
             "programs through Lir"
             [ testCase "runs fork# and yield# with FIFO scheduling" (programTest tools "PCAB" schedulerProgram),
@@ -285,6 +286,22 @@ imageEnvironmentTest tools = do
           callFunction engine "image_environment" []
         assertEqual "an environment with only an empty PATH" (Just 1) result
     _ -> pure ()
+
+-- | The lines of a native engine fill the 8192 bytes of the read buffer of
+-- the compiler exactly: the 3 bytes of the first "ok" and the 8189 bytes of
+-- a request. The reply of the closure then starts at the end of a full
+-- buffer. The hIsEOF of an older aihc-base reads zero bytes there, and the
+-- compiler then stops the engine before its reply.
+bufferEndTest :: IO ()
+bufferEndTest = do
+  temporary <- getTemporaryDirectory
+  bracket (openTempFile temporary "aihc-engine.sh") (removeFile . fst) $ \(program, handle) -> do
+    hClose handle
+    writeFile program ("#!/bin/sh\necho ok\nread command\necho 'request " <> replicate 8180 '0' <> "'\nread reply\necho ok\n")
+    permissions <- getPermissions program
+    setPermissions program (setOwnerExecutable True permissions)
+    messages <- withNativeEngine Nothing program $ \engine -> runIndexedClosure engine (\_ -> pure mempty) 0
+    assertEqual "the messages of the closure" [] messages
 
 wordScaledModule :: Address -> Alignment -> Module
 wordScaledModule address alignment =

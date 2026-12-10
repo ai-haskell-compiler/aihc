@@ -48,13 +48,14 @@ where
 import Aihc.DataFiles (getDataFileName)
 import Aihc.Native (readWasmClangProcessWithExitCode, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm.Engine.Protocol
-import Control.Exception (bracket, onException)
+import Control.Exception (bracket, onException, throwIO, try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
 import Data.Maybe (fromMaybe, isJust)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.IO (BufferMode (..), Handle, hClose, hGetLine, hIsEOF, hPutStrLn, hSetBuffering)
+import System.IO (BufferMode (..), Handle, hClose, hGetLine, hPutStrLn, hSetBuffering)
+import System.IO.Error (isEOFError)
 import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, proc, readProcessWithExitCode, waitForProcess)
 
 -- | The driver script that the Node.js process runs.
@@ -197,6 +198,15 @@ withEngineProcess engineStreams command action = bracket start stop (\(_, engine
       hClose input'
       void (waitForProcess process)
       hClose output'
+    -- The end of the input is the EOF error of hGetLine. The function does
+    -- not use hIsEOF. The hIsEOF of an older aihc-base reads zero bytes
+    -- when the free space at the end of the buffer is zero. It then gives
+    -- True before the end of the input. An aihc that an older release
+    -- builds has that aihc-base.
     readLine handle = do
-      end <- hIsEOF handle
-      if end then pure Nothing else Just <$> hGetLine handle
+      line <- try (hGetLine handle)
+      case line of
+        Right text -> pure (Just text)
+        Left failure
+          | isEOFError failure -> pure Nothing
+          | otherwise -> throwIO failure
