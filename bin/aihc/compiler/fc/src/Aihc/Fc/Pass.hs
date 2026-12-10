@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The System FC passes, as data.
@@ -223,8 +224,33 @@ passName pass =
 data Unfoldings
   = -- | No pass that makes the program larger ran yet.
     UnfoldingsLater
-  | Unfoldings !(Map Name Expr)
+  | Unfoldings !(Map Name Unfolding)
   deriving (Eq, Show)
+
+-- | An unfolding, with the facts that the passes read from it after each
+-- pass. An unfolding changes only in an inliner pass or when the body of
+-- its value replaces it, so the facts stay valid until then, and a pass
+-- does not compute them again.
+data Unfolding = Unfolding
+  { unfoldingExpr :: !Expr,
+    -- | The 'inlineSize' of the unfolding, when a refresh measured it.
+    -- The size reads only the types of the program. A pass adds or
+    -- removes values and adds imports, but it does not remove a type, so
+    -- a later refresh gives the same size. See 'refreshUnfoldings'.
+    unfoldingSize :: !(Maybe Int),
+    -- | The 'exprValueNames' of the unfolding. The field is lazy: only a
+    -- pass that removes a value reads it.
+    unfoldingNames :: Set Name
+  }
+  deriving (Eq, Show)
+
+-- | An unfolding with no measured size.
+newUnfolding :: Expr -> Unfolding
+newUnfolding expr = Unfolding expr Nothing (exprValueNames expr)
+
+-- | The expression of each unfolding, as the inliner takes them.
+unfoldingExprs :: Map Name Unfolding -> Map Name Expr
+unfoldingExprs = Map.map unfoldingExpr
 
 -- | A program in the passes, with its unfoldings.
 data PassState = PassState
@@ -262,7 +288,7 @@ runPass env pass state@(PassState program UnfoldingsLater known) =
   case pass of
     PassInline policy _ _
       | policySiteLimit policy > 0 ->
-          runPass env pass state {passUnfoldings = Unfoldings (captureUnfoldings program)}
+          runPass env pass state {passUnfoldings = Unfoldings (Map.map newUnfolding (captureUnfoldings program))}
     _ ->
       let (program', report) = runProgramPass env pass before after program
           after = programSize (envPrimPackage env) program'
@@ -273,9 +299,9 @@ runPass env pass (PassState program (Unfoldings unfoldings) known) =
   case pass of
     PassInline policy rounds phase ->
       let config = InlineConfig {inlinePolicy = policy, inlineRoots = envRoots env, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase, inlineRemarks = envRemarks env}
-          (inlined, unfoldings', report) = inlineProgramWith (envPrimPackage env) config unfoldings program
+          (inlined, unfoldings', report) = inlineProgramWith (envPrimPackage env) config (unfoldingExprs unfoldings) program
           after = programSize (envPrimPackage env) inlined
-       in ( PassState inlined (refreshUnfoldings (envPrimPackage env) inlined (keepUnfoldings program inlined unfoldings')) (Just after),
+       in ( PassState inlined (refreshUnfoldings (envPrimPackage env) inlined (keepUnfoldings program inlined (Map.map newUnfolding unfoldings'))) (Just after),
             inlineReport pass before after report
           )
     PassWorkerWrapper scope ->
@@ -312,7 +338,7 @@ inlineReport pass before after report =
 
 -- | The unfoldings that stay valid after a pass: those of the values that
 -- stay, when they name no value that the pass removed.
-keepUnfoldings :: Program -> Program -> Map Name Expr -> Unfoldings
+keepUnfoldings :: Program -> Program -> Map Name Unfolding -> Unfoldings
 keepUnfoldings before after unfoldings =
   Unfoldings (Map.filterWithKey keep unfoldings)
   where
@@ -321,7 +347,7 @@ keepUnfoldings before after unfoldings =
     removed = values before `Set.difference` remaining
     keep name unfolding =
       Set.member name remaining
-        && (Set.null removed || Set.disjoint removed (exprValueNames unfolding))
+        && (Set.null removed || Set.disjoint removed (unfoldingNames unfolding))
 
 -- | Take the body of a value as its unfolding when the body is not larger
 -- than the unfolding. GHC simplifies a stable unfolding gently: it puts
@@ -329,6 +355,10 @@ keepUnfoldings before after unfoldings =
 -- no copy that grows it. A pass that makes a body smaller does such work,
 -- and a pass that makes it larger copies values that the unfolding must
 -- not get: those copies would go to each site of the value.
+--
+-- A refresh that measures an unfolding keeps its size, so a later refresh
+-- does not measure it again. The size is kept only when it is evaluated,
+-- so an unfolding keeps no type environment of an earlier pass.
 refreshUnfoldings :: PackageId -> Program -> Unfoldings -> Unfoldings
 refreshUnfoldings primPackage program unfoldings0 =
   case unfoldings0 of
@@ -337,13 +367,16 @@ refreshUnfoldings primPackage program unfoldings0 =
   where
     env = typeEnvFromProgram primPackage program
     bodies = Map.fromList [(valName declaration, valBody declaration) | DeclVal declaration <- programDecls program]
-    refresh name unfolding =
+    refresh name current@(Unfolding unfolding known _) =
       case Map.lookup name bodies of
         Just body
-          | body /= unfolding,
-            inlineSize env body <= inlineSize env unfolding ->
-              body
-        _ -> unfolding
+          | body /= unfolding ->
+              let !bodySize = inlineSize env body
+                  !size = fromMaybe (inlineSize env unfolding) known
+               in if bodySize <= size
+                    then Unfolding body (Just bodySize) (exprValueNames body)
+                    else current {unfoldingSize = Just size}
+        _ -> current
 
 -- | Run one pass that does not read the unfoldings.
 -- The report takes the given sizes of the program before and after the
