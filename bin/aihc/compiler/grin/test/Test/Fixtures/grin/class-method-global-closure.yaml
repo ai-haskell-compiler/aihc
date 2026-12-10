@@ -9,16 +9,10 @@ expected: |-
 
   pub constructor 1.Result []
 
-  pub constructor 1.$Dict$Read [BoxedRep Lifted]
-
   pub global 1.reads = (P1.$reads/1)
 
   1.$reads ($dRead :: BoxedRep Lifted) -> BoxedRep Lifted =
-    case_value :: BoxedRep Lifted <-
-      eval @(BoxedRep Lifted) ($dRead :: BoxedRep Lifted)
-    $creads :: BoxedRep Lifted <-
-      fetch (C1.$Dict$Read) (case_value :: BoxedRep Lifted)
-    eval @(BoxedRep Lifted) ($creads :: BoxedRep Lifted)
+    eval @(BoxedRep Lifted) ($dRead :: BoxedRep Lifted)
 
   pub 1.$reads$p_p$p (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
     apply @(BoxedRep Lifted) global-ref 1.reads (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted)

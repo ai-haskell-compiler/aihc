@@ -3652,6 +3652,11 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
       schemes <- generalizeGroupAndCommitIgnoring QuantifyOwnVariables ignored monoMetas ((rhsTy, []) : [(ty, []) | (_, _, ty, _) <- placeholders])
       case schemes of
         [] -> abortTc "pattern binding lost its generalized right-hand side"
+        -- A pattern binding that binds no name, such as @_ = e@, is only
+        -- type-checked, as GHC does. No program can use its value, so the
+        -- module does not keep the declaration.
+        _
+          | null placeholders -> pure (TcDeclGroupResult groupId [] (Just []))
         rhsScheme@(ForAll rhsTyVars _ _) : binderSchemes -> do
           results <- forM (zip placeholders binderSchemes) $ \((binder, key, ty, maybeSig), scheme) -> do
             let name = unqualifiedNameText binder

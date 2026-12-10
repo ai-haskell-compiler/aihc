@@ -41,9 +41,9 @@ expected: |-
     pub 1.cBag :: tNat → tBag
   }
 
-  pub type 1.t$Dict$Container (c : sType) :: sType {
-    pub 1.c$Dict$Container :: ∀(c : sType). (c → tNat) → t$Dict$Container c
-  }
+  pub type 1.t$Dict$Container (c : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Container (c : sType) : t$Dict$Container c ~R c → tNat
 
   pub type 1.tElem (c : sType) :: sType @N {}
 
@@ -53,11 +53,10 @@ expected: |-
 
   pub val 1.vsize :: ∀(c : sType). t$Dict$Container c → c → tNat
     = Λ(c : sType). λ($dContainer : t$Dict$Container c).
-      let! c$Dict$Container ($csize : c → tNat) = $dContainer;
-      $csize
+      $dContainer ▷ axiom-co $ax$Dict$Container @c
 
   pub val 1.v$fContainerBag :: t$Dict$Container tBag
-    = c$Dict$Container @tBag v$fContainerBag$csize
+    = v$fContainerBag$csize ▷ sym (axiom-co $ax$Dict$Container @tBag)
 
   val 1.v$fContainerBag$csize :: tBag → tNat
     = λ(x : tBag).
@@ -66,7 +65,7 @@ expected: |-
 
   pub val 1.v$fContainerList :: ∀(a : sType). t$Dict$Container (t[] a)
     = Λ(a : sType).
-      c$Dict$Container @(t[] a) (v$fContainerList$csize @a)
+      (v$fContainerList$csize @a) ▷ sym (axiom-co $ax$Dict$Container @(t[] a))
 
   val 1.v$fContainerList$csize :: ∀(a : sType). t[] a → tNat
     = Λ(a : sType). λ(unused x : t[] a).

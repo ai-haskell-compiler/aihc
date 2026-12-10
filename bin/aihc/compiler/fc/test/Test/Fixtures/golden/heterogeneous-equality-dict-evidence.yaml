@@ -75,18 +75,17 @@ expected: |-
     pub 2.cDict :: ∀(c : sType). c → tDict c
   }
 
-  pub type 2.t$Dict$HasDict (c : sType) (e : sType) :: sType {
-    pub 2.c$Dict$HasDict :: ∀(c : sType) (e : sType). (e → tDict c) → t$Dict$HasDict c e
-  }
+  pub type 2.t$Dict$HasDict (c : sType) (e : sType) :: sType {}
+
+  axiom 2.$ax$Dict$HasDict (c : sType) (e : sType) : t$Dict$HasDict c e ~R e → tDict c
 
   pub val 2.vevidence :: ∀(c : sType) (e : sType). t$Dict$HasDict c e → e → tDict c
     = Λ(c : sType) (e : sType). λ($dHasDict : t$Dict$HasDict c e).
-      let! c$Dict$HasDict ($cevidence : e → tDict c) = $dHasDict;
-      $cevidence
+      $dHasDict ▷ axiom-co $ax$Dict$HasDict @c @e
 
   pub val 2.v$fHasDict~~ab:~~:ab :: ∀(k0 : sType) (k1 : sType) (a : k0) (b : k1). t$Dict$HasDict (t$Dict$~~ k0 k1 a b) (t:~~: k0 k1 a b)
     = Λ(k0 : sType) (k1 : sType) (a : k0) (b : k1).
-      c$Dict$HasDict @(t$Dict$~~ k0 k1 a b) @(t:~~: k0 k1 a b) (v$fHasDict~~ab:~~:ab$cevidence @k0 @k1 @a @b)
+      (v$fHasDict~~ab:~~:ab$cevidence @k0 @k1 @a @b) ▷ sym (axiom-co $ax$Dict$HasDict @(t$Dict$~~ k0 k1 a b) @(t:~~: k0 k1 a b))
 
   val 2.v$fHasDict~~ab:~~:ab$cevidence :: ∀(k0 : sType) (k1 : sType) (a : k0) (b : k1). t:~~: k0 k1 a b → tDict (t$Dict$~~ k0 k1 a b)
     = Λ(k0 : sType) (k1 : sType) (a : k0) (b : k1). λ(x : t:~~: k0 k1 a b).

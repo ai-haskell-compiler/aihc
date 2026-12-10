@@ -40,14 +40,13 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$C (a : sType) :: sType {
-    pub 1.c$Dict$C :: ∀(a : sType). (a → a) → t$Dict$C a
-  }
+  pub type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → a
 
   pub val 1.vop :: ∀(a : sType). t$Dict$C a → a → a
     = Λ(a : sType). λ($dC : t$Dict$C a).
-      let! c$Dict$C ($cop : a → a) = $dC;
-      $cop
+      $dC ▷ axiom-co $ax$Dict$C @a
 
   pub val 1.vtwice :: ∀(a : sType). t$Dict$C a → a → a
     = Λ(a : sType). λ($dC : t$Dict$C a) (x : a).
@@ -57,13 +56,12 @@ expected: |-
   scope 3 = "aihc-prim" GHC.Types
 
   import headers
-    constructors [1.c$Dict$C] 1.t$Dict$C :: ∀(a : sType). sType;
+    1.t$Dict$C :: ∀(a : sType). sType;
     constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
     3.sLiftedRep :: tRuntimeRep;
     constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
     3.sType :: sType;
-    1.c$Dict$C :: ∀(a : sType). (a → a) → t$Dict$C a;
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cLifted :: tLevity
 
@@ -71,13 +69,16 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
+  import axioms
+    1.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → a
+
   type 2.tNat :: sType {
     2.cZ :: tNat;
     pub 2.cS :: tNat → tNat
   }
 
   pub val 2.v$fCNat :: t$Dict$C tNat
-    = c$Dict$C @tNat v$fCNat$cop
+    = v$fCNat$cop ▷ sym (axiom-co $ax$Dict$C @tNat)
 
   val 2.v$fCNat$cop :: tNat → tNat
     = cS
@@ -91,7 +92,6 @@ expected: |-
       v$sop_0$x4f5dd24e9763d404 (v$sop_0$x4f5dd24e9763d404 x)
 
   val 2.v$sop_0$x4f5dd24e9763d404 :: tNat → tNat
-    = let! c$Dict$C ($cop : tNat → tNat) = v$fCNat;
-    $cop
+    = v$fCNat ▷ axiom-co $ax$Dict$C @tNat
 status: pass
 reason: The interface of Lib offers the body of an overloaded value, so a module below Lib makes its own copy of that value for the instance it gives. The copy is a value of Test, and its name says so, because two modules that each make a copy must not make one name.

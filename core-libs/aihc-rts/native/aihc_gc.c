@@ -2232,16 +2232,20 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
    evaluation consumes. Field zero is the owner word, which the pointer map
    of a thunk does not mark. The caller holds the heap with no mutator. */
 static void aihc_drop_free_variables(AihcCapability *capability,
-                                     AihcValue *object) {
+                                     unsigned collected, AihcValue *object) {
   const AihcInfo *info = aihc_value_info_table(object);
   const uint8_t *pointers = info->field_is_pointer;
   if (pointers == NULL) {
     return;
   }
   /* The drop deletes pointers of an old object, so it takes the deletion
-     barrier of a gen2 cycle: the snapshot can be older than the claim. */
-  int shade =
-      capability->machine->gen2_cycle_active && aihc_marks_object(object);
+     barrier of an incremental gen2 cycle: the snapshot can be older than
+     the claim. A full collection does not take it. Its cycle starts in
+     this pause and marks only what the copy phase reaches. A shade would
+     keep a dead object that the copy phase did not scan, and the fields of
+     that object can name young objects that the collection moved. */
+  int shade = collected < 2 && capability->machine->gen2_cycle_active &&
+              aihc_marks_object(object);
   for (uint64_t index = 0; index < info->field_count; ++index) {
     if (pointers[index]) {
       if (shade) {
@@ -2600,6 +2604,34 @@ static AihcSlot aihc_evacuate_root(AihcSlot root, void *opaque_context) {
   return aihc_evacuate_at(opaque_context, root, 0, &where);
 }
 
+/* Update the wait objects of the threads of a capability in a collection
+   without a stop. A thread record is global, but its wait can name an
+   object of the local heap: aihc_mvar_new makes a young MVar, and a wait
+   on it does not promote it. The write barrier of the wait puts the record
+   into the remembered set. But a collection without a stop drops each
+   global entry of the set (see aihc_scan_remembered_of). Thus the
+   collection moved the object and left the record with a stale pointer.
+   The gen2 marker and a cancel of the wait then read a freed address. The
+   record goes back into the set while its wait names a young object, so
+   that the next collection with a stop updates the wait too. The caller
+   holds the heap lock, which guards the wait fields. */
+static void aihc_update_local_waits(AihcGcContext *context,
+                                    const AihcCapability *owner) {
+  for (AihcStack *stack = owner->machine->stacks; stack != NULL;
+       stack = stack->next) {
+    AihcThread *thread = stack->thread;
+    if (thread->capability != owner->index || thread->blocked_on == NULL) {
+      continue;
+    }
+    unsigned where = 2;
+    thread->blocked_on = (AihcValue *)(uintptr_t)aihc_evacuate_at(
+        context, (AihcSlot)(uintptr_t)thread->blocked_on, 0, &where);
+    if (where < 2) {
+      aihc_gc_keep(context, (AihcValue *)thread);
+    }
+  }
+}
+
 static inline __attribute__((always_inline)) AihcSlot
 aihc_scan_slot(AihcSlot slot, void *opaque_context) {
   AihcScanContext *scan = opaque_context;
@@ -2919,7 +2951,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
     if (context->collected == 2) {
       aihc_walk_srt(aihc_object_srt(info, object));
     }
-    aihc_drop_free_variables(context->capability, object);
+    aihc_drop_free_variables(context->capability, context->collected, object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (context->collected == 2) {
@@ -5103,6 +5135,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   if (context.concurrent) {
     aihc_visit_local_roots(capability, root_count, roots, aihc_evacuate_root,
                            &context);
+    aihc_update_local_waits(&context, only);
   } else {
     aihc_visit_roots(capability, root_count, roots, aihc_evacuate_root,
                      &context);

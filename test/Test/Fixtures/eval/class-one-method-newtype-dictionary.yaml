@@ -1,0 +1,32 @@
+extensions:
+  - RankNTypes
+  - ScopedTypeVariables
+modules:
+  - |
+    {-# LANGUAGE RankNTypes #-}
+    {-# LANGUAGE ScopedTypeVariables #-}
+    module Test where
+
+    import Unsafe.Coerce (unsafeCoerce)
+
+    -- The class Given and the function give of the package reflection.
+    class Given a where
+      given :: a
+
+    newtype Gift a r = Gift (Given a => r)
+
+    give :: forall a r. a -> (Given a => r) -> r
+    give a k = unsafeCoerce (Gift k :: Gift a r) a
+
+    data Style = Normal | ViaShow
+
+    pick :: Given Style => Int
+    pick = case given of
+      Normal -> 1
+      ViaShow -> 2
+output: |
+  I# 21
+expression: |
+  give Normal pick + 10 * give ViaShow pick
+status: pass
+reason: The dictionary of a class with one method and no superclass is the method itself, as in GHC, so give can coerce a value into a dictionary

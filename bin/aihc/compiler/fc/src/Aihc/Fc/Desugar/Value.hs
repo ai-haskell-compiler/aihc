@@ -1449,12 +1449,7 @@ desugarSelector classTyCon classTyVars fieldTypes superClassCount method = do
             ExApp
             (foldl ExTyApp (ExVar (binderName selected)) extraTypes)
             (map (ExVar . binderName) extraDictionaries)
-        selection =
-          caseFromList
-            (ExVar (binderName classDictionary))
-            (Just caseBinder)
-            resultType'
-            [Alt (AltData (classDictConName classTyCon)) [] fields selectedExpr]
+    selection <- matchDictionary classTyCon (ExVar (binderName classDictionary)) caseBinder resultType' fields selectedExpr
     typeBinders <- convertTypeBinders typeVariables
     methodType' <- convertCheckedType (tcClassMethodType method)
     moduleOrigin <- gets vsModuleOrigin
@@ -1535,8 +1530,8 @@ desugarInstance annotation instanceDecl = withTypeVariables (tcInstanceTyVars an
             pure (id, fields, workers)
           Just body -> desugarCoercedFields annotation contextDictionaries specs body
         headTypes <- convertTyConApplicationArguments (tcInstanceClassTyCon annotation) (tcInstanceHeadTypes annotation)
-        let constructor = foldl ExTyApp (ExVar (classDictConName (tcInstanceClassTyCon annotation))) headTypes
-        pure (bindShared (foldl ExApp constructor (superClasses <> methodFields)), workers)
+        dictionary <- buildDictionary (tcInstanceClassTyCon annotation) headTypes (superClasses <> methodFields)
+        pure (bindShared dictionary, workers)
   _ <- freshUnique
   _ <- freshUnique
   typeBinders <- convertTypeBinders (tcInstanceTyVars annotation)
@@ -1705,8 +1700,8 @@ desugarCoercedMethod annotation derived method = withTypeVariables (tcCoercedMet
   selected <- case drop (tcCoercedMethodIndex method) fields of
     field : _ -> pure field
     [] -> failValue "newtype method index is outside the dictionary layout"
-  let projection = caseFromList evidence (Just sourceBinder) (binderType selected) [Alt (AltData (classDictConName classTyCon)) [] fields (ExVar (binderName selected))]
-      instantiated = foldl ExTyApp projection extraTypes
+  projection <- matchDictionary classTyCon evidence sourceBinder (binderType selected) fields (ExVar (binderName selected))
+  let instantiated = foldl ExTyApp projection extraTypes
   -- A dictionary of the derived method can have a different type from the
   -- dictionary that the reused method needs. Then the type checker gives a
   -- cast between the two types.
@@ -4088,13 +4083,30 @@ desugarAbstractedExpr abstraction inner = do
 -- | Desugar an expression that the type checker eta expanded: @\x1 ... xn
 -- -> e (x1 \@ts1 ds1) ... (xn \@tsn dsn)@. Each binder has its polytype,
 -- and the body applies it to its type arguments and its evidence.
+--
+-- An argument can be abstracted over the type variables and the givens of
+-- the polytype that the expression takes: @/\as. \gs -> xi \@tsi dsi@.
+-- Then the evidence @dsi@ can use the givens @gs@.
 desugarEtaExpandedExpr :: TcEtaExpansion -> Syn.Expr -> ValueM Expr
 desugarEtaExpandedExpr expansion inner = do
   inner' <- desugarExpr inner
   binders <- mapM (freshBinder "eta" . tcEtaBinderType) (tcEtaArguments expansion)
-  arguments <- zipWithM instantiate binders (tcEtaArguments expansion)
+  arguments <- zipWithM abstracted binders (tcEtaArguments expansion)
   pure (foldr ExLam (foldl ExApp inner' arguments) binders)
   where
+    abstracted binder argument = do
+      let evidencePredicates = [predicate | Ev.EvGiven predicate <- tcEtaEvidenceBinders argument]
+          typeBinders = tcEtaTypeBinders argument
+      evidenceBinders <- mapM freshDictionaryBinder evidencePredicates
+      if null typeBinders && null evidenceBinders
+        then instantiate binder argument
+        else do
+          body <-
+            withTypeVariables typeBinders $
+              withAlternativeScope (not (null typeBinders)) (zipWith Dictionary evidencePredicates evidenceBinders) $
+                instantiate binder argument
+          typeBinders' <- convertTypeBinders typeBinders
+          pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders')
     instantiate binder argument = do
       types <- mapM convertCheckedType (tcEtaTypeArgs argument)
       evidence <- mapM desugarEvidence (tcEtaEvidence argument)
@@ -4300,28 +4312,11 @@ desugarInfixOperator operator =
       withCoercion proof (pure . ExCast operator')
     Nothing -> desugarUncastInfixOperator operator
 
+-- | An infix operator is a variable or a constructor. Thus it has the same
+-- desugaring as a prefix occurrence. A data-family constructor then gets
+-- the cast from its representation type to the family type.
 desugarUncastInfixOperator :: Syn.Name -> ValueM Expr
-desugarUncastInfixOperator operator = do
-  let maybeAnnotation = nameAnnotation operator
-  maybeInfo <- constructorForName operator
-  needsWrapper <- maybe (pure False) constructorNeedsWrapper maybeInfo
-  case (needsWrapper, maybeInfo, maybeAnnotation) of
-    (True, Just info, Just annotation) ->
-      desugarUnpackConstructor operator annotation info Nothing
-    (True, Just info, Nothing) -> do
-      constructorType <- lookupBindingType =<< requiredNameTermKey operator
-      let annotation = typeAnnotation constructorType
-      desugarUnpackConstructor operator annotation info Nothing
-    (True, Nothing, _) ->
-      failValue ("constructor " <> T.unpack (Syn.nameText operator) <> " has no constructor information")
-    (False, _, Just annotation) -> do
-      variable <- patSynBuilderName =<< resolvedTermName operator
-      types <- convertOccurrenceTypeArguments operator (tcAnnTypeArgs annotation)
-      evidence <- mapM desugarEvidence (tcAnnEvidenceTerms annotation)
-      desugarTermReference variable types evidence (seqTermArgumentTypes annotation)
-    (False, _, Nothing) -> do
-      variable <- patSynBuilderName =<< resolvedTermName operator
-      desugarTermReference variable [] [] []
+desugarUncastInfixOperator operator = desugarVariable (nameAnnotation operator) operator
 
 -- | The type checker records no argument type for a PostfixOperators
 -- section. That section is the application of the operator to the operand.
@@ -6011,6 +6006,7 @@ data ArrowEnv = ArrowEnv
     arrowCompose :: !Expr,
     arrowFirst :: !Expr,
     arrowApp :: !(Maybe Expr),
+    arrowLoop :: !(Maybe Expr),
     -- | The @|||@ method, the @Left@ constructor, the @Right@ constructor,
     -- and the type constructor @Either@.
     arrowChoice :: !(Maybe (Expr, Expr, Expr, TyCon)),
@@ -6065,6 +6061,7 @@ arrowEnv outer arrowTy unitTy pairTyCon eitherTyCon methods = do
   compose <- desugarExpr (Syn.procCompose methods)
   first <- desugarExpr (Syn.procFirst methods)
   app <- traverse desugarExpr (Syn.procApp methods)
+  loop <- traverse desugarExpr (Syn.procLoop methods)
   choice <-
     case (Syn.procChoice methods, eitherTyCon) of
       (Just (Syn.ProcChoice method left right), Just tyCon) ->
@@ -6079,6 +6076,7 @@ arrowEnv outer arrowTy unitTy pairTyCon eitherTyCon methods = do
         arrowCompose = compose,
         arrowFirst = first,
         arrowApp = app,
+        arrowLoop = loop,
         arrowChoice = choice,
         arrowOuterLocals = outer
       }
@@ -6250,7 +6248,7 @@ desugarCheckedCmd env command = do
       arrowComposeValue env inputType pairType resultType pairArrow app'
     Syn.CmdLet declarations body ->
       desugarCmdLet env variables stackType resultType declarations (desugarCmd env body)
-    Syn.CmdDo statements -> desugarCmdStatements env resultType statements
+    Syn.CmdDo statements -> desugarCmdStatements env resultType Nothing statements
     -- > arr (\input@(env, _) -> if condition then Left input else Right input) >>> (then' ||| else')
     Syn.CmdIf condition thenCommand elseCommand -> do
       thenCommand' <- desugarCmd env thenCommand
@@ -6482,22 +6480,107 @@ desugarCmdLet env variables stackType resultType declarations rest = do
 
 -- | Desugar the statements of a do command. The stack of a do command is
 -- empty.
-desugarCmdStatements :: ArrowEnv -> TcType -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
-desugarCmdStatements env resultType statements =
-  case statements of
-    [] -> failValue "do command has no statements"
-    [statement] ->
+--
+-- Without an end, the last statement gives the result. With an end, the
+-- end gives the arrow that comes after the last statement. Its input has
+-- the environment of that point. A @rec@ statement uses the end.
+desugarCmdStatements :: ArrowEnv -> TcType -> Maybe (ValueM Expr) -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
+desugarCmdStatements env resultType end statements =
+  case (statements, end) of
+    ([], Just finish) -> finish
+    ([], Nothing) -> failValue "do command has no statements"
+    ([statement], Nothing) ->
       case peelDoStatement statement of
         Syn.DoExpr _ body -> desugarCmd env body
         other -> failValue ("invalid final statement of a do command: " <> take 80 (show other))
-    statement : rest ->
+    (statement : rest, _) -> do
+      let continue = desugarCmdStatements env resultType end rest
       case peelDoStatement statement of
         Syn.DoLetDecls declarations -> do
           variables <- cmdVariables env
-          desugarCmdLet env variables (arrowUnitType env) resultType declarations (desugarCmdStatements env resultType rest)
-        Syn.DoExpr _ body -> desugarCmdBind env resultType Nothing body rest
-        Syn.DoBind _ pattern' body -> desugarCmdBind env resultType (Just pattern') body rest
+          desugarCmdLet env variables (arrowUnitType env) resultType declarations continue
+        Syn.DoExpr _ body -> desugarCmdBind env resultType Nothing body continue
+        Syn.DoBind _ pattern' body -> desugarCmdBind env resultType (Just pattern') body continue
+        Syn.DoRecStmt _ _ inner -> desugarCmdRec env resultType inner continue
         other -> failValue ("unsupported statement of a do command: " <> take 80 (show other))
+
+-- | Desugar a @rec@ statement of a do command as
+--
+-- > loop (arr (\((env, ()), ~knot) -> (env', ())) >>> stmts' >>> arr (\input@(env', ()) -> (input, knot))) >>> rest
+--
+-- The environment @env'@ also has the variables of the group. The value
+-- @knot@ has the variables of the group. The @loop@ method gives the knot
+-- of the end back to the start. The first arrow takes each variable from
+-- the knot through a lazy binding, so it does not force the knot.
+desugarCmdRec :: ArrowEnv -> TcType -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr -> ValueM Expr
+desugarCmdRec env resultType inner rest = do
+  loop <- maybe (failValue "rec statement of a do command does not have its checked loop method") pure (arrowLoop env)
+  variables <- cmdVariables env
+  specs <- List.nubBy (\(left, _, _) (right, _, _) -> left == right) <$> cmdRecSpecs inner
+  let unitType = arrowUnitType env
+      environmentType = cmdEnvironmentType env variables
+      inputType = cmdInputType env variables unitType
+      groupKeys = Set.fromList [key | (key, _, _) <- specs]
+  withCmdVariables specs $ do
+    groupVariables <- cmdVariables env
+    let knotVariables = [variable | variable@(key, _, _) <- groupVariables, Set.member key groupKeys]
+        knotType = cmdEnvironmentType env knotVariables
+        groupInput = cmdInputType env groupVariables unitType
+        loopInput = arrowPairType env inputType knotType
+        loopOutput = arrowPairType env groupInput knotType
+        groupInputValue = do
+          environment <- cmdEnvironmentValue env groupVariables
+          unit <- arrowUnitValue env
+          arrowPairValue env (environment, cmdEnvironmentType env groupVariables) (unit, unitType)
+    entry <- do
+      loopBinder <- freshBinder "_rec_input" loopInput
+      matched <-
+        arrowPairMatch env loopBinder ("_cmd_input", inputType) ("_rec_knot", knotType) groupInput $ \input knot ->
+          arrowPairMatch env input ("_cmd_env", environmentType) ("_cmd_stack", unitType) groupInput $ \environment _ ->
+            withCmdEnvironment env variables environment groupInput $ do
+              (binds, locals) <- cmdKnotSelections env knot knotVariables
+              value <- withLocals locals groupInputValue
+              pure (foldr ExLet value binds)
+      pure (ExLam loopBinder matched)
+    entryArrow <- arrowArrValue env loopInput groupInput entry
+    let finish = do
+          function <-
+            cmdFunction env groupVariables unitType loopOutput $ \input _ -> do
+              knot <- cmdEnvironmentValue env knotVariables
+              arrowPairValue env (ExVar (binderName input), groupInput) (knot, knotType)
+          arrowArrValue env groupInput loopOutput function
+    body <- desugarCmdStatements env loopOutput (Just finish) inner
+    looped <- arrowComposeValue env loopInput groupInput loopOutput entryArrow body
+    loop' <- arrowMethod loop [inputType, groupInput, knotType]
+    rest' <- rest
+    arrowComposeValue env inputType groupInput resultType (ExApp loop' looped) rest'
+
+-- | The variables that the statements of a @rec@ statement bind.
+cmdRecSpecs :: [Syn.DoStmt Syn.Cmd] -> ValueM [CmdVariable]
+cmdRecSpecs statements = concat <$> mapM statementSpecs statements
+  where
+    statementSpecs statement =
+      case peelDoStatement statement of
+        Syn.DoBind _ pattern' _ -> patternBinderSpecs pattern'
+        Syn.DoLetDecls declarations -> localDeclSpecs declarations
+        Syn.DoRecStmt _ _ inner -> cmdRecSpecs inner
+        _ -> pure []
+
+-- | Bind each variable of a knot lazily to its field of the knot value.
+-- The knot value has the type of an environment of the variables.
+cmdKnotSelections :: ArrowEnv -> Binder -> [CmdVariable] -> ValueM ([Bind], [(Entity, (Binder, TcType))])
+cmdKnotSelections env knot variables =
+  case variables of
+    [] -> pure ([], [])
+    (key, name, ty) : rest -> do
+      let restType = cmdEnvironmentType env rest
+          select resultType field = arrowPairMatch env knot (name, ty) ("_rec_knot", restType) resultType (\value restKnot -> pure (ExVar (binderName (field value restKnot))))
+      variable <- freshBinder name ty
+      restKnot <- freshBinder "_rec_knot" restType
+      variableValue <- select ty const
+      restValue <- select restType (\_ second -> second)
+      (binds, locals) <- cmdKnotSelections env restKnot rest
+      pure (Bind variable variableValue : Bind restKnot restValue : binds, (key, (variable, ty)) : locals)
 
 -- | Desugar a bind statement or an expression statement of a do command as
 --
@@ -6509,7 +6592,7 @@ desugarCmdStatements env resultType statements =
 -- The first arrow keeps a copy of the environment beside the input of the
 -- command. The third arrow binds the pattern and makes the environment
 -- @env'@, which also has the variables of the pattern.
-desugarCmdBind :: ArrowEnv -> TcType -> Maybe Syn.Pattern -> Syn.Cmd -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
+desugarCmdBind :: ArrowEnv -> TcType -> Maybe Syn.Pattern -> Syn.Cmd -> ValueM Expr -> ValueM Expr
 desugarCmdBind env resultType pattern' body rest = do
   variables <- cmdVariables env
   itemType <- cmdResultType body
@@ -6545,7 +6628,7 @@ desugarCmdBind env resultType pattern' body rest = do
               Nothing -> output
       pure (ExLam bound matched)
     bindArrow <- arrowArrValue env boundType outputType bind
-    rest' <- desugarCmdStatements env resultType rest
+    rest' <- rest
     afterBody <- arrowComposeValue env boundType outputType resultType bindArrow rest'
     afterKeep <- arrowComposeValue env keptType boundType resultType bodyArrow afterBody
     arrowComposeValue env inputType keptType resultType keepArrow afterKeep
@@ -7373,11 +7456,11 @@ desugarEvidence evidence =
           [value, continuation] -> do
             targetTypes <- convertTyConApplicationArguments target targetArguments
             valueExpression <- withCoercion proof (pure . ExCast (ExVar (binderName value)))
-            let dictionary = ExApp (foldl ExTyApp (ExVar (classDictConName target)) targetTypes) valueExpression
-                body = ExApp (ExVar (binderName continuation)) dictionary
+            dictionary <- buildDictionary target targetTypes [valueExpression]
+            let body = ExApp (ExVar (binderName continuation)) dictionary
                 method = foldr ExTyLam (foldr ExLam body binders) typeBinders
             adapterTypes <- convertTyConApplicationArguments adapter arguments
-            pure (ExApp (foldl ExTyApp (ExVar (classDictConName adapter)) adapterTypes) method)
+            buildDictionary adapter adapterTypes [method]
           _ -> failValue "invalid checked dictionary adapter type"
     Ev.EvEqualityDict constructor left right proof -> do
       arguments <- convertTyConApplicationArguments constructor [left, right]
@@ -7420,7 +7503,7 @@ desugarEvidence evidence =
       argument <- freshBinder "$record" recordType
       selection <- desugarRecordSelection label recordType fieldType argument constructors
       classTypes <- convertTyConApplicationArguments classTyCon classArguments
-      pure (ExApp (foldl ExTyApp (ExVar (classDictConName classTyCon)) classTypes) (ExLam argument selection))
+      buildDictionary classTyCon classTypes [ExLam argument selection]
     Ev.EvRecursive predicate dictionaryType body -> withoutEvidenceScope $ do
       -- The body names the dictionary as a given of its own predicate.
       binder <- freshEvidenceBinder dictionaryType
@@ -7500,6 +7583,53 @@ dictionaryFieldTypes classTyCon fieldTypes = do
               Right converted -> pure converted
       convert _ fieldType = convertCheckedType fieldType
   zipWithM convert (map Just declared <> repeat Nothing) fieldTypes
+
+-- | Whether the dictionary of a class is a newtype of its one method. See
+-- 'classHasNewtypeDictionary'. The facts of the class must be known: a
+-- wrong guess makes a dictionary that the other modules read wrongly.
+dictionaryIsNewtype :: TyCon -> ValueM Bool
+dictionaryIsNewtype classTyCon = do
+  facts <- gets vsFacts
+  kinds <- valueKinds
+  let key = Tc.tyConKey classTyCon
+  case factOf preparedClassMethods (globalOrigin key) key facts of
+    Just methods -> pure (classHasNewtypeDictionary kinds classTyCon (length (classSuperClassesOf key facts)) (length methods))
+    Nothing -> failValue ("missing class facts for the dictionary of " <> T.unpack (Tc.tyConName classTyCon))
+
+-- | Build a class dictionary from the type arguments of the class and the
+-- fields. A newtype dictionary is its one field, cast to the dictionary
+-- type.
+buildDictionary :: TyCon -> [Type] -> [Expr] -> ValueM Expr
+buildDictionary classTyCon typeArguments fields = do
+  isNewtype <- dictionaryIsNewtype classTyCon
+  pure $ case fields of
+    [field]
+      | isNewtype -> ExCast field (CoSym (CoAxiom (classDictAxiomName classTyCon) typeArguments))
+    _ -> foldl ExApp (foldl ExTyApp (ExVar (classDictConName classTyCon)) typeArguments) fields
+
+-- | Bind the fields of a class dictionary in the body. The case binder has
+-- the dictionary type. A newtype dictionary is not evaluated: its field is
+-- the dictionary, cast to the field type, as in GHC.
+matchDictionary :: TyCon -> Expr -> Binder -> Type -> [Binder] -> Expr -> ValueM Expr
+matchDictionary classTyCon scrutinee caseBinder resultType fields body = do
+  isNewtype <- dictionaryIsNewtype classTyCon
+  case fields of
+    [field]
+      | isNewtype ->
+          case dictionaryTypeArguments (binderType caseBinder) of
+            Just typeArguments ->
+              pure (ExLet (Bind field (ExCast scrutinee (CoAxiom (classDictAxiomName classTyCon) typeArguments))) body)
+            Nothing -> failValue ("the dictionary of " <> T.unpack (Tc.tyConName classTyCon) <> " does not have its class type")
+    _ -> pure (caseFromList scrutinee (Just caseBinder) resultType [Alt (AltData (classDictConName classTyCon)) [] fields body])
+  where
+    dictionaryTypeArguments = go []
+      where
+        go arguments ty =
+          case ty of
+            TyApp function argument -> go (argument : arguments) function
+            TyCon name
+              | name == classDictTypeName classTyCon -> Just arguments
+            _ -> Nothing
 
 -- | One entry of the call stack of an occurrence with @HasCallStack@.
 desugarCallStackPush :: (Text, Text) -> Text -> Ev.CallSite -> Ev.EvTerm -> ValueM Expr
@@ -7679,21 +7809,19 @@ desugarTypeLitEvidence origin ty literal = do
       Just (packageName, moduleName') -> pure (PackageId packageName, moduleName')
       Nothing -> failValue ("type-literal evidence has no origin for " <> T.unpack className)
   let (package, moduleName') = classOrigin
-      named name sort = Name name sort (OriginTop package moduleName')
-  typeArguments <-
-    convertTyConApplicationArguments (mkTyConWithOrigin package moduleName' className 1) [ty]
-  pure (ExApp (foldl ExTyApp (ExVar (named ("$Dict$" <> className) SortDataConstructor)) typeArguments) value)
+      classTyCon = mkTyConWithOrigin package moduleName' className 1
+  typeArguments <- convertTyConApplicationArguments classTyCon [ty]
+  buildDictionary classTyCon typeArguments [value]
 
 desugarTypeableLiteral :: Maybe (Text, Text) -> TcType -> Text -> Ev.EvTerm -> ValueM Expr
 desugarTypeableLiteral origin ty helper evidence = do
   singleton <- desugarEvidence evidence
   function <- typeableName origin "Type.Reflection.Literal" helper SortValue
   argument <- convertCheckedType ty
-  dictionaryConstructor <- typeableName origin "Type.Reflection" "$Dict$Typeable" SortDataConstructor
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   typeArguments <- typeableTypeArguments className ty
   let representation = ExApp (ExTyApp (ExVar function) argument) singleton
-  pure (ExApp (foldl ExTyApp (ExVar dictionaryConstructor) typeArguments) representation)
+  typeableDictionary className typeArguments representation
 
 -- | The representation of @f x@ is @mkTrApp@ of the representations of
 -- @f@ and @x@.
@@ -7702,7 +7830,6 @@ desugarTypeableApp origin function argument functionEvidence argumentEvidence = 
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   selector <- typeableName origin "Type.Reflection" "typeRep#" SortValue
   application <- typeableName origin "Type.Reflection" "mkTrApp" SortValue
-  dictionaryConstructor <- typeableName origin "Type.Reflection" "$Dict$Typeable" SortDataConstructor
   let ty = Tc.mkAppTy function argument
   functionArguments <- typeableTypeArguments className function
   argumentArguments <- typeableTypeArguments className argument
@@ -7715,7 +7842,7 @@ desugarTypeableApp origin function argument functionEvidence argumentEvidence = 
           argumentRep = ExApp (foldl ExTyApp (ExVar selector) argumentArguments) argumentDictionary
           representation =
             ExApp (ExApp (foldl ExTyApp (ExVar application) [argumentKind, resultKind, functionType, argumentType]) functionRep) argumentRep
-      pure (ExApp (foldl ExTyApp (ExVar dictionaryConstructor) resultArguments) representation)
+      typeableDictionary className resultArguments representation
     _ -> failValue "Typeable evidence for an application has no kind arguments"
 
 desugarTypeableEvidence :: Maybe (Text, Text) -> TcType -> Ev.TypeableTyCon -> [(TcType, Ev.EvTerm)] -> [Ev.EvTerm] -> ValueM Expr
@@ -7726,10 +7853,9 @@ desugarTypeableEvidence origin rawTy constructor kindArguments argumentEvidence 
   argumentRepresentations <- zipWithM (desugarTypeableArgument origin) argumentTypes argumentEvidence
   kindRepresentations <- mapM (uncurry (desugarTypeableArgument origin)) kindArguments
   representation <- desugarTypeRepresentation origin ty constructor kindRepresentations argumentRepresentations
-  dictionaryConstructor <- typeableName origin "Type.Reflection" "$Dict$Typeable" SortDataConstructor
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   typeArguments <- typeableTypeArguments className ty
-  pure (ExApp (foldl ExTyApp (ExVar dictionaryConstructor) typeArguments) representation)
+  typeableDictionary className typeArguments representation
 
 desugarTypeableArgument :: Maybe (Text, Text) -> TcType -> Ev.EvTerm -> ValueM Expr
 desugarTypeableArgument origin rawTy evidence = do
@@ -7865,6 +7991,13 @@ typeableName origin fallbackModule name sort =
       let selectedModule = if fallbackModule == "Type.Reflection" then moduleName' else fallbackModule
        in pure (Name name sort (OriginTop (PackageId packageName) selectedModule))
     Nothing -> failValue ("Typeable evidence has no origin for " <> T.unpack name)
+
+-- | The @Typeable@ dictionary of a type representation.
+typeableDictionary :: Name -> [Type] -> Expr -> ValueM Expr
+typeableDictionary className typeArguments representation = case nameOrigin className of
+  OriginTop package moduleName' ->
+    buildDictionary (mkTyConWithOrigin package moduleName' (nameText className) 1) typeArguments [representation]
+  _ -> failValue "Typeable class has no module origin"
 
 -- | Use the checked kind scheme of a Typeable support type.
 typeableTypeArguments :: Name -> TcType -> ValueM [Type]

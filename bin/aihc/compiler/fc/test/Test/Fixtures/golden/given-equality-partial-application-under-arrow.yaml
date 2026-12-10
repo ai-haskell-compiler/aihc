@@ -56,17 +56,16 @@ expected: |-
 
   pub type 1.tRep (a : sType) :: sType → sType @N {}
 
-  pub type 1.t$Dict$Functor (f : sType → sType) :: sType {
-    pub 1.c$Dict$Functor :: ∀(f : sType → sType). (∀(a : sType) (b : sType). (a → b) → f a → f b) → t$Dict$Functor f
-  }
+  pub type 1.t$Dict$Functor (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Functor (f : sType → sType) : t$Dict$Functor f ~R ∀(a : sType) (b : sType). (a → b) → f a → f b
 
   pub type 1.sIso (s : sType) (t : sType) (a : sType) (b : sType) :: sType =
     ∀(f : sType → sType). t$Dict$Functor f → (a → f b) → s → f t
 
   pub val 1.vfmap :: ∀(f : sType → sType) (a : sType) (b : sType). t$Dict$Functor f → (a → b) → f a → f b
     = Λ(f : sType → sType) (a : sType) (b : sType). λ($dFunctor : t$Dict$Functor f).
-      let! c$Dict$Functor ($cfmap : ∀(a{1} : sType) (b{1} : sType). (a{1} → b{1}) → f a{1} → f b{1}) = $dFunctor;
-      $cfmap @a @b
+      ($dFunctor ▷ axiom-co $ax$Dict$Functor @f) @a @b
 
   pub val 1.vfrom :: ∀(a : sType) (x : sType). a → tRep a x
     = Λ(a : sType) (x : sType).

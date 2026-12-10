@@ -60,12 +60,12 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Weight (a : sType) :: sType {
-    1.c$Dict$Weight :: ∀(a : sType). (a → tInt) → t$Dict$Weight a
-  }
+  type 1.t$Dict$Weight (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Weight (a : sType) : t$Dict$Weight a ~R a → tInt
 
   pub val 1.v$fWeightBool :: t$Dict$Weight tBool
-    = c$Dict$Weight @tBool v$fWeightBool$cweight
+    = v$fWeightBool$cweight ▷ sym (axiom-co $ax$Dict$Weight @tBool)
 
   val 1.v$fWeightBool$cweight :: tBool → tInt
     = λ(x : tBool).

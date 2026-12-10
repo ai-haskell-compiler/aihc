@@ -2,7 +2,6 @@
 
 module Test.Tc.Interface (tcInterfaceTests) where
 
-import Aihc.Prim.Wiring (primTcWiring)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc
 import Aihc.Tc.Types (mkTyConWithOrigin)
@@ -11,6 +10,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
+import Test.Tc.Wiring (primTcWiring)
 
 tcInterfaceTests :: TestTree
 tcInterfaceTests =

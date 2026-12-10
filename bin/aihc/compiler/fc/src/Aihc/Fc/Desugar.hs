@@ -474,7 +474,8 @@ headerIndex convertEnv interface =
     classFacts =
       concat
         [ [ (classDictTypeName (ciTyCon info), HeaderClass info),
-            (classDictConName (ciTyCon info), HeaderClass info)
+            (classDictConName (ciTyCon info), HeaderClass info),
+            (classDictAxiomName (ciTyCon info), HeaderClass info)
           ]
         | info <- tcInterfaceClasses interface
         ]
@@ -557,7 +558,7 @@ convertHeader convertEnv bindings source =
     HeaderDataType info ->
       declsEnv convertEnv . (: []) =<< convertDataType convertEnv info
     HeaderClass info ->
-      declsEnv convertEnv . (: []) =<< convertClass convertEnv info
+      declsEnv convertEnv =<< convertClass convertEnv info
     HeaderDataCon info -> do
       constructor <- convertConstructor convertEnv info
       let headers = headerOnly (cePrimPackage convertEnv) (conName constructor) (conType constructor)
@@ -684,7 +685,7 @@ dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bind
           -- Its dictionary type still exists: it is what @a ~ b@ denotes
           -- inside a type, such as the right-hand side of a
           -- constraint-kinded family equation.
-          classDecls <- (: []) <$> convertClass env info
+          classDecls <- convertClass env info
           -- Each associated type family of the class is an empty family
           -- type, the same as a top-level family declaration.
           families <-
@@ -789,7 +790,7 @@ familyHeadName ty =
     Syn.TTypeApp function _ -> familyHeadName function
     _ -> Nothing
 
-convertClass :: ConvertEnv -> ClassInfo -> Either String Decl
+convertClass :: ConvertEnv -> ClassInfo -> Either String [Decl]
 convertClass env info = do
   let tyVars = ciKindTyVars info <> ciTyVars info
       bindersEnv = withTyVars tyVars env
@@ -810,17 +811,32 @@ convertClass env info = do
       -- export list mentions. Any module that can write the class solves its
       -- constraints, so both follow the class itself.
       vis = exportedVis env ResolutionNamespaceType (ciName info)
-  pure
-    ( DeclType
-        TypeDecl
-          { typeVis = vis,
-            typeName = dictName,
-            typeBinders = binders,
-            typeResult = result,
-            typeRoles = replicate (length binders) Representational,
-            typeCons = [ConDecl vis (classDictConName (ciTyCon info)) constructorType HeapConstructor []]
-          }
-    )
+      typeDecl constructors =
+        DeclType
+          TypeDecl
+            { typeVis = vis,
+              typeName = dictName,
+              typeBinders = binders,
+              typeResult = result,
+              typeRoles = replicate (length binders) Representational,
+              typeCons = constructors
+            }
+  case superFields <> methodFields of
+    [methodField]
+      | classHasNewtypeDictionary (ceKinds env) (ciTyCon info) (length superFields) (length methodFields) ->
+          pure
+            [ typeDecl [],
+              DeclAxiom
+                AxiomDecl
+                  { axiomVis = Private,
+                    axiomName = classDictAxiomName (ciTyCon info),
+                    axiomBinders = binders,
+                    axiomRole = Representational,
+                    axiomLeft = dictApp,
+                    axiomRight = methodField
+                  }
+            ]
+    _ -> pure [typeDecl [ConDecl vis (classDictConName (ciTyCon info)) constructorType HeapConstructor []]]
 
 convertMethodField :: ConvertEnv -> Text -> [TyVarId] -> (Text, TypeScheme) -> Either String Type
 convertMethodField env className classTyVars (_methodName, scheme) = do

@@ -71,9 +71,9 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Eq (a : sType) :: sType {
-    1.c$Dict$Eq :: ∀(a : sType). (a → a → tBool) → t$Dict$Eq a
-  }
+  type 1.t$Dict$Eq (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Eq (a : sType) : t$Dict$Eq a ~R a → a → tBool
 
   type 1.tInt32 :: sType {
     pub 1.cI32# :: FUN @cInt32Rep @sLiftedRep tInt32# tInt32
@@ -88,7 +88,7 @@ expected: |-
   axiom 1.$ax$Errno : tErrno ~R tCInt
 
   pub val 1.v$fEqInt32 :: t$Dict$Eq tInt32
-    = c$Dict$Eq @tInt32 v$fEqInt32$c==
+    = v$fEqInt32$c== ▷ sym (axiom-co $ax$Dict$Eq @tInt32)
 
   val 1.v$fEqInt32$c== :: tInt32 → tInt32 → tBool
     = λ(x : tInt32) (y : tInt32).
@@ -102,10 +102,10 @@ expected: |-
       }
 
   pub val 1.v$fEqCInt :: t$Dict$Eq tCInt
-    = v$fEqInt32 ▷ tycon-co t$Dict$Eq (sym (axiom-co $ax$CInt))
+    = v$fEqInt32$c== ▷ trans (sym (axiom-co $ax$Dict$Eq @tInt32)) (tycon-co t$Dict$Eq (sym (axiom-co $ax$CInt)))
 
   pub val 1.v$fEqErrno :: t$Dict$Eq tErrno
-    = v$fEqInt32 ▷ trans (tycon-co t$Dict$Eq (sym (axiom-co $ax$CInt))) (tycon-co t$Dict$Eq (sym (axiom-co $ax$Errno)))
+    = v$fEqInt32$c== ▷ trans (sym (axiom-co $ax$Dict$Eq @tInt32)) (trans (tycon-co t$Dict$Eq (sym (axiom-co $ax$CInt))) (tycon-co t$Dict$Eq (sym (axiom-co $ax$Errno))))
 
   pub val 1.vclassify :: tErrno → tInt
     = λ(x : tErrno).

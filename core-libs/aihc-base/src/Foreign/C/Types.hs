@@ -47,11 +47,12 @@ import Foreign.C.Types.Repr
   )
 import Foreign.Storable (Storable)
 import GHC.Enum (Bounded (..), Enum (..))
-import GHC.Float (Floating, RealFloat)
+import GHC.Float (Floating, RealFloat, double2Float, float2Double)
+import GHC.Internal.Base (id)
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Num (Num (..))
 import GHC.Read (Read)
-import GHC.Real (Fractional, Integral (..), Real (..), RealFrac)
+import GHC.Real (Fractional, Integral (..), Real (..), RealFrac, realToFrac)
 import GHC.Show (Show)
 import GHC.Types (Double, Float)
 
@@ -71,6 +72,24 @@ data CFile = CFile
 
 newtype CFloat = CFloat Float
   deriving newtype (Eq, Ord, Show, Read, Enum, Num, Real, Fractional, Floating, RealFrac, RealFloat, Storable)
+
+-- 'realToFrac' goes through 'Rational', and a 'Rational' has no NaN,
+-- infinity, or negative zero. Thus, these rules convert a C floating point
+-- value directly, as GHC does. Then a NaN stays a NaN when it goes to C.
+{-# RULES
+"realToFrac/Double->CDouble" realToFrac = CDouble
+"realToFrac/Float->CDouble" realToFrac = \value -> CDouble (float2Double value)
+"realToFrac/CDouble->Double" realToFrac = \(CDouble value) -> value
+"realToFrac/CDouble->Float" realToFrac = \(CDouble value) -> double2Float value
+"realToFrac/CDouble->CDouble" realToFrac = id :: CDouble -> CDouble
+"realToFrac/CDouble->CFloat" realToFrac = \(CDouble value) -> CFloat (double2Float value)
+"realToFrac/Float->CFloat" realToFrac = CFloat
+"realToFrac/Double->CFloat" realToFrac = \value -> CFloat (double2Float value)
+"realToFrac/CFloat->Float" realToFrac = \(CFloat value) -> value
+"realToFrac/CFloat->Double" realToFrac = \(CFloat value) -> float2Double value
+"realToFrac/CFloat->CFloat" realToFrac = id :: CFloat -> CFloat
+"realToFrac/CFloat->CDouble" realToFrac = \(CFloat value) -> CDouble (float2Double value)
+  #-}
 
 data CFpos = CFpos
 

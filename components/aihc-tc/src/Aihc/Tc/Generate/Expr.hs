@@ -15,7 +15,7 @@ module Aihc.Tc.Generate.Expr
 where
 
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
-import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcEtaArgument (..), TcEtaExpansion (..), TcOccurrence (..), TcRecStmt (..), pendingAnnotation, pendingTypeLambdaAnnotation)
+import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcEtaArgument (..), TcEtaExpansion (..), TcOccurrence (..), TcRecStmt (..), pendingAnnotation, pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -752,9 +752,17 @@ checkExpr expected expression = case expression of
 -- with a wanted @Data d0@. The 'ExprEta' wrapper holds the binders and
 -- their instantiations, and the desugarer makes the lambda.
 --
--- An argument whose actual type is a polytype or a meta variable gets no
--- instantiation. The equality of the two function types then relates
--- that argument as before.
+-- An argument whose actual type is a meta variable gets no instantiation.
+-- The equality of the two function types then relates that argument as
+-- before. So does an actual polytype that is the expected polytype.
+--
+-- An actual polytype can have a different context, with the same type
+-- variables and the same body. In @withC \@ShowOrd@ with @withC :: (forall
+-- a. c a => Proxy a -> r) -> r@ and @class (Show a, Ord a) => ShowOrd a@,
+-- the expected argument type can be @forall a. (Show a, Ord a) => Proxy a
+-- -> r@. The binder is then instantiated under the skolems and the givens
+-- of the actual polytype, as an argument of a higher-rank application is.
+-- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
 etaExpandToExpected :: Maybe SourceSpan -> TcType -> (Expr, TcType, [Ct]) -> TcM (Expr, TcType, [Ct])
 etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
   expectedZonked <- zonkType expected
@@ -763,21 +771,38 @@ etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
     then pure result
     else do
       actualZonked <- zonkType actualTy
-      let instantiates (expectedArg, actualArg) = isPolyType expectedArg && not (isPolyType actualArg) && not (isMetaType actualArg)
-          positions = [index | (index, pair) <- zip [1 :: Int ..] (zip expectedArgs (arrowArguments actualZonked)), instantiates pair]
+      let pairs = zip expectedArgs (arrowArguments actualZonked)
+          instantiates (expectedArg, actualArg) = isPolyType expectedArg && not (isPolyType actualArg) && not (isMetaType actualArg)
+          positions = [index | (index, pair) <- zip [1 :: Int ..] pairs, instantiates pair || otherContext pair]
       case positions of
         [] -> pure result
         _ -> do
           let count = maximum positions
               binderTys = take count expectedArgs
               restTy = dropArrows count expectedZonked
-          arguments <- forM (zip [1 :: Int ..] binderTys) $ \(index, binderTy) ->
-            if index `elem` positions
+          arguments <- forM (zip3 [1 :: Int ..] binderTys (map snd pairs)) $ \(index, binderTy, actualArg) ->
+            if index `elem` positions && isPolyType actualArg
               then do
-                (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-                predicateCts <- mapM (predToCt sp "<eta>") predicates
-                pure (instanceTy, TcEtaArgument binderTy typeArgs (map (EvVarTerm . ctEvVar) predicateCts), predicateCts)
-              else pure (binderTy, TcEtaArgument binderTy [] [], [])
+                  boundary <- getUniqueBoundary
+                  skolemized <- skolemizeSigmaType actualArg
+                  (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
+                  predicateCts <- mapM (predToCt sp "<eta>") predicates
+                  (abstracted, residual) <- finishHigherRankArgument sp boundary actualArg skolemized etaPlaceholder instanceTy predicateCts
+                  case peelSourceSpan abstracted of
+                    ETc (ExprAbs abstraction) inner
+                      | isEtaPlaceholder inner ->
+                          pure (actualArg, TcEtaArgument binderTy (tcAbsTypeBinders abstraction) typeArgs (map (EvVarTerm . ctEvVar) predicateCts) (tcAbsEvidenceBinders abstraction), residual)
+                    -- A cast under the givens has no place in an eta
+                    -- argument. The equality of the function types then
+                    -- relates the argument as before.
+                    _ -> pure (binderTy, TcEtaArgument binderTy [] [] [] [], [])
+              else
+                if index `elem` positions
+                  then do
+                    (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
+                    predicateCts <- mapM (predToCt sp "<eta>") predicates
+                    pure (instanceTy, TcEtaArgument binderTy [] typeArgs (map (EvVarTerm . ctEvVar) predicateCts) [], predicateCts)
+                  else pure (binderTy, TcEtaArgument binderTy [] [] [] [], [])
           let targetTy = foldr (\(instanceTy, _, _) rest -> TcFunTy instanceTy rest) restTy arguments
           equality <- wantedDoEq sp targetTy actualTy
           let expansion = TcEtaExpansion expectedZonked [argument | (_, argument, _) <- arguments]
@@ -793,6 +818,29 @@ etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
     isMetaType ty = case ty of
       TcMetaTv {} -> True
       _ -> False
+    -- The two polytypes have the same type variables and the same body,
+    -- but not the same context.
+    otherContext (expectedArg, actualArg) =
+      case (sigmaParts expectedArg, sigmaParts actualArg) of
+        ((expectedBinders, expectedPredicates, expectedBody), (actualBinders, actualPredicates, actualBody)) ->
+          let renaming = Map.fromList [(tvUnique actualBinder, TcTyVar expectedBinder) | (expectedBinder, actualBinder) <- zip expectedBinders actualBinders]
+              rename = applySubst renaming
+           in isPolyType expectedArg
+                && isPolyType actualArg
+                && length expectedBinders == length actualBinders
+                && rename actualBody == expectedBody
+                && rename (TcQualTy actualPredicates actualBody) /= TcQualTy expectedPredicates expectedBody
+    sigmaParts ty = case ty of
+      TcForAllTy binder body -> let (binders, predicates, inner) = sigmaParts body in (binder : binders, predicates, inner)
+      TcQualTy predicates body -> let (binders, more, inner) = sigmaParts body in (binders, predicates <> more, inner)
+      _ -> ([], [], ty)
+    peelSourceSpan inner = case inner of
+      ESourceSpan _ rest -> peelSourceSpan rest
+      _ -> inner
+    -- The argument of 'finishHigherRankArgument' only carries its
+    -- abstraction back. The desugarer never sees it.
+    etaPlaceholder = EQuasiQuote Nothing "" "<eta>"
+    isEtaPlaceholder inner = inner == etaPlaceholder
 
 -- | Give lambda parameters their expected types before the body check.
 checkLambda :: TcType -> Maybe SourceSpan -> [Pattern] -> Expr -> TcM (Expr, TcType, [Ct])
@@ -3083,9 +3131,6 @@ inferProc sp methods pat command = do
 --
 -- The result also has the type constructor @Either@ of a choice. It comes
 -- from the type of the @Left@ constructor that the resolver gives.
---
--- The @loop@ method stays without a check, because the type checker
--- refuses the commands that use it.
 checkProcMethods :: Maybe SourceSpan -> CmdEnv -> TyCon -> ProcMethods -> TcM (ProcMethods, Maybe TyCon, [Ct])
 checkProcMethods sp env pairTyCon (ProcMethods arr compose first app choice loop) = do
   b <- freshSkolemTvOfKind "b" (cmdTypeKind env)
@@ -3101,6 +3146,7 @@ checkProcMethods sp env pairTyCon (ProcMethods arr compose first app choice loop
       composeTy = forAll [b, c, d] (TcFunTy (arrow tb tc) (TcFunTy (arrow tc td) (arrow tb td)))
       firstTy = forAll [b, c, d] (TcFunTy (arrow tb tc) (arrow (pair tb td) (pair tc td)))
       appTy = forAll [b, c] (arrow (pair (arrow tb tc) tb) tc)
+      loopTy = forAll [b, c, d] (TcFunTy (arrow (pair tb td) (pair tc td)) (arrow tb tc))
   (arr', arrCts) <- checkHigherRankArgument sp arrTy arr
   (compose', composeCts) <- checkHigherRankArgument sp composeTy compose
   (first', firstCts) <- checkHigherRankArgument sp firstTy first
@@ -3127,7 +3173,11 @@ checkProcMethods sp env pairTyCon (ProcMethods arr compose first app choice loop
           _ -> do
             emitError sp (OtherError "the Left constructor of a proc expression does not have the type b -> Either b c")
             pure (choice, Nothing, [])
-  pure (ProcMethods arr' compose' first' app' choice' loop, eitherTyCon, arrCts <> composeCts <> firstCts <> appCts <> choiceCts)
+  (loop', loopCts) <-
+    case loop of
+      Nothing -> pure (Nothing, [])
+      Just method -> Bifunctor.first Just <$> checkHigherRankArgument sp loopTy method
+  pure (ProcMethods arr' compose' first' app' choice' loop', eitherTyCon, arrCts <> composeCts <> firstCts <> appCts <> choiceCts <> loopCts)
 
 -- | Check an arrow command. A command of the arrow type @a@ has an
 -- argument stack of the type @stk@ and a result of the type @c@. With an
@@ -3163,7 +3213,7 @@ checkCmd ambient env stackTy resultTy command =
     -- A do command takes no arguments.
     CmdDo stmts -> do
       stackEq <- wantedDoEq ambient stackTy (cmdUnit env)
-      (stmts', cts) <- checkCmdStmts ambient env resultTy stmts
+      (stmts', cts) <- checkCmdStmts ambient env resultTy Nothing stmts
       pure (typed (CmdDo stmts'), stackEq : cts)
     -- Each branch has the stack and the result of the command.
     CmdIf condition thenCommand elseCommand -> do
@@ -3288,56 +3338,98 @@ checkCmdExpr ambient expected expr = do
   equality <- wantedDoEq sp expected actual
   pure (annotateExprCast expected (ctEvVar equality) expr', cts <> [equality])
 
--- | Check the statements of a do command. The last statement is a command
--- that gives the result of the block.
-checkCmdStmts :: Maybe SourceSpan -> CmdEnv -> TcType -> [DoStmt Cmd] -> TcM ([DoStmt Cmd], [Ct])
-checkCmdStmts ambient env resultTy stmts =
+-- | What comes after the last statement of a list of command statements.
+-- A do command has nothing: its last statement gives the result. A @rec@
+-- statement has an action that gives more constraints.
+type CmdEnd = Maybe (TcM [Ct])
+
+-- | Check the statements of a do command. Without an end action, the last
+-- statement is a command that gives the result of the block.
+checkCmdStmts :: Maybe SourceSpan -> CmdEnv -> TcType -> CmdEnd -> [DoStmt Cmd] -> TcM ([DoStmt Cmd], [Ct])
+checkCmdStmts ambient env resultTy end stmts =
   case stmts of
-    [] -> do
-      emitError ambient (OtherError "a do command has no statements")
-      pure ([], [])
-    stmt : rest -> checkCmdStmt ambient env resultTy stmt rest
+    [] ->
+      case end of
+        Just finish -> ([],) <$> finish
+        Nothing -> do
+          emitError ambient (OtherError "a do command has no statements")
+          pure ([], [])
+    stmt : rest -> checkCmdStmt ambient env resultTy end stmt rest
 
 -- | Check one statement of a do command and the statements after it. The
 -- binders of the statement are in scope in the statements after it.
-checkCmdStmt :: Maybe SourceSpan -> CmdEnv -> TcType -> DoStmt Cmd -> [DoStmt Cmd] -> TcM ([DoStmt Cmd], [Ct])
-checkCmdStmt ambient env resultTy stmt rest =
+checkCmdStmt :: Maybe SourceSpan -> CmdEnv -> TcType -> CmdEnd -> DoStmt Cmd -> [DoStmt Cmd] -> TcM ([DoStmt Cmd], [Ct])
+checkCmdStmt ambient env resultTy end stmt rest =
   case stmt of
     DoSourceSpan ann inner -> do
-      (stmts', cts) <- checkCmdStmt (knownSourceSpan ann <|> ambient) env resultTy inner rest
+      (stmts', cts) <- checkCmdStmt (knownSourceSpan ann <|> ambient) env resultTy end inner rest
       case stmts' of
         inner' : rest' -> pure (DoSourceSpan ann inner' : rest', cts)
         [] -> pure ([], cts)
+    DoRecKnot ann inner -> do
+      (stmts', cts) <- checkCmdStmt ambient env resultTy end inner rest
+      case stmts' of
+        inner' : rest' -> pure (DoRecKnot ann inner' : rest', cts)
+        [] -> pure ([], cts)
     DoExpr method body
-      | null rest -> do
+      | isLast -> do
           (body', cts) <- checkCmd ambient env (cmdUnit env) resultTy body
           pure ([DoExpr method body'], cts)
       | otherwise -> do
           itemTy <- freshMetaTvOfKind (cmdTypeKind env)
           (body', bodyCts) <- checkCmd ambient env (cmdUnit env) itemTy body
-          (rest', restCts) <- checkCmdStmts ambient env resultTy rest
+          (rest', restCts) <- checkCmdStmts ambient env resultTy end rest
           pure (DoExpr method body' : rest', bodyCts <> restCts)
     _
-      | null rest -> do
+      | isLast -> do
           emitError ambient (OtherError "the last statement of a do command must be a command")
           pure ([stmt], [])
     DoBind methods pat body -> do
       itemTy <- freshMetaTvOfKind (cmdTypeKind env)
       (body', bodyCts) <- checkCmd ambient env (cmdUnit env) itemTy body
       patCheck <- checkPattern ambient pat itemTy
-      (rest', restCts) <- withPatternScope patCheck (checkCmdStmts ambient env resultTy rest)
+      (rest', restCts) <- withPatternScope patCheck (checkCmdStmts ambient env resultTy end rest)
       remainingCts <- solvePatternBranch ambient patCheck resultTy restCts
       let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
       pure (DoBind methods pat' body' : rest', bodyCts <> remainingCts)
     DoLetDecls decls -> do
       (decls', rest', _, cts) <-
         inferLocalDecls inferExpr decls $ do
-          (rest', restCts) <- checkCmdStmts ambient env resultTy rest
+          (rest', restCts) <- checkCmdStmts ambient env resultTy end rest
           pure (rest', resultTy, restCts)
       pure (DoLetDecls decls' : rest', cts)
-    _ -> do
-      emitError ambient (OtherError "the type checker does not support a rec statement in a do command")
-      pure (stmt : rest, [])
+    -- Each variable of the group has one type in all the statements of the
+    -- group. The statements of the group see the variables before their
+    -- binders. The @loop@ method gives their values back to the group.
+    DoRecStmt checked methods inner -> do
+      keys <- mapM resolvedUnqualifiedTermKey (recStmtBinderNames inner)
+      binderTys <- mapM (const (freshMetaTvOfKind (cmdTypeKind env))) keys
+      let binders = zip keys binderTys
+      (inner', innerCts) <-
+        withRecBinders binders $
+          checkCmdStmts ambient env (cmdUnit env) (Just (finishCmdRecGroup ambient binders)) inner
+      (rest', restCts) <-
+        foldr (\(key, ty) -> extendTermEnv key (TcMonoIdBinder ty)) (checkCmdStmts ambient env resultTy end rest) binders
+      pure (DoRecStmt checked methods inner' : rest', innerCts <> restCts)
+  where
+    isLast = null rest && isNothing end
+
+-- | After the last statement of a recursive group of a do command, equate
+-- the type of each group variable that the statements bound with its type
+-- in the group. The desugarer puts the variables in one value for the
+-- @loop@ method, so a variable cannot have a polytype.
+finishCmdRecGroup :: Maybe SourceSpan -> [(Entity, TcType)] -> TcM [Ct]
+finishCmdRecGroup sp binders = concat <$> mapM equate binders
+  where
+    equate (key, groupTy) = do
+      binder <- lookupTermKey key
+      case binder of
+        Just (TcMonoIdBinder boundTy) -> pure <$> wantedDoEq sp boundTy groupTy
+        Just (TcIdBinder (ForAll [] [] boundTy) _) -> pure <$> wantedDoEq sp boundTy groupTy
+        Just _ -> do
+          emitError sp (OtherError "a rec statement of a do command cannot bind a variable with a polytype")
+          pure []
+        Nothing -> pure []
 
 -- | Instantiate the method that sequences a do statement and equate it with
 -- the expected type. The evidence of that equality is the cast the

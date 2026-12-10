@@ -30,17 +30,16 @@ expected: |-
     pub 1.cBox :: ∀(a : sType). a → tBox a
   }
 
-  pub type 1.t$Dict$Map (f : sType → sType) :: sType {
-    pub 1.c$Dict$Map :: ∀(f : sType → sType). (∀(a : sType). f a → f a) → t$Dict$Map f
-  }
+  pub type 1.t$Dict$Map (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Map (f : sType → sType) : t$Dict$Map f ~R ∀(a : sType). f a → f a
 
   pub val 1.vmapValue :: ∀(f : sType → sType) (a : sType). t$Dict$Map f → f a → f a
     = Λ(f : sType → sType) (a : sType). λ($dMap : t$Dict$Map f).
-      let! c$Dict$Map ($cmapValue : ∀(a{1} : sType). f a{1} → f a{1}) = $dMap;
-      $cmapValue @a
+      ($dMap ▷ axiom-co $ax$Dict$Map @f) @a
 
   pub val 1.v$fMapBox :: t$Dict$Map tBox
-    = c$Dict$Map @tBox v$fMapBox$cmapValue
+    = v$fMapBox$cmapValue ▷ sym (axiom-co $ax$Dict$Map @tBox)
 
   val 1.v$fMapBox$cmapValue :: ∀(a : sType). tBox a → tBox a
     = Λ(a : sType). λ(x : tBox a).

@@ -13,7 +13,6 @@
 module Test.Tc.StockClass (tcStockClassTests) where
 
 import Aihc.Parser.Syntax (NameType (..))
-import Aihc.Prim.Wiring (primDerivingReferences)
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..))
 import Aihc.Tc.Deriving.References
   ( DerivingReference (..),
@@ -29,6 +28,7 @@ import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertEqual, testCase)
+import Test.Tc.Wiring (primDerivingReferences)
 
 tcStockClassTests :: TestTree
 tcStockClassTests = testGroup "stock deriving" [tableTests, referenceTests]

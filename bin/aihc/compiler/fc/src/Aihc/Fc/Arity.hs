@@ -289,6 +289,12 @@ arityType env expr =
     ExAbsurd {} -> topArityType
     ExCoercion {} -> topArityType
     ExForeignCall {} -> topArityType
+    -- A newtype dictionary is a dictionary, as a constructor application
+    -- is, and its method is not expanded into it. Otherwise a call in the
+    -- method becomes saturated, and the inliner copies its callee into
+    -- each dictionary.
+    ExCast _ (CoSym (CoAxiom axiom _))
+      | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> topArityType
     -- A coercion has no run-time content, so it hides no lambda.
     ExCast body _ -> arityType env body
     ExTyApp function _ -> arityType env function

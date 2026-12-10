@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-12-08T09:54:58Z"
+index-state = "2026-12-10T10:46:59Z"
 
 [platforms]
 linux-x86_64 = [
@@ -14,10 +14,9 @@ linux-x86_64 = [
   {name = "aihc-parser", version = "8.0.1.0", source = "hackage", revision = 0, sha256 = "81cc7acd1749dc2e80204afdab1522edebe66ee7a35ffd06c1515f7b4307663f", cabal-sha256 = "c57f2eb32eb6aadea9cb0f0a330ff9778b08142e8cd578917576a09bdeb3424d", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "monoidmap", "text"]},
-  {name = "aihc-resolve-tooling-common", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "aihc-testing", "bytestring", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
+  {name = "aihc-resolve-tooling-common", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
-  {name = "aihc-testing", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
   {name = "array", version = "0.5.8.0", source = "hackage", revision = 2, sha256 = "3a022dd6ac608d678f404db0b44fc9849c67dea19702eb3b82f358744f65e66b", cabal-sha256 = "ccbcfb49801de128caf8404bcbad99cd55ccb1b65907bb53910da3d61ec0c39b", depends = ["aihc-base", "aihc-prim"]},
   {name = "assoc", version = "1.1.1", source = "hackage", revision = 2, sha256 = "231149b7fef09f5dd95af51228615e3b296dbd0faadeca053e0644a4b13b0ff6", cabal-sha256 = "766b1040eda5255bfcf10e1a9859c06d0ed6ad0e2ac87ed915bb035574d10ae4", depends = ["aihc-base", "aihc-prim"]},
   {name = "attoparsec", version = "0.14.4", source = "hackage", revision = 6, sha256 = "3f337fe58624565de12426f607c23e60c7b09c86b4e3adfc827ca188c9979e6c", cabal-sha256 = "35129d0ab1741f000f1a7d2fc839544919ee6fbb8f2d6e7f0a629c41f91035f3", depends = ["aihc-base", "aihc-prim", "array", "bytestring", "containers", "deepseq", "scientific", "text", "transformers"]},
@@ -104,10 +103,9 @@ osx-aarch64 = [
   {name = "aihc-parser", version = "8.0.1.0", source = "hackage", revision = 0, sha256 = "81cc7acd1749dc2e80204afdab1522edebe66ee7a35ffd06c1515f7b4307663f", cabal-sha256 = "c57f2eb32eb6aadea9cb0f0a330ff9778b08142e8cd578917576a09bdeb3424d", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "monoidmap", "text"]},
-  {name = "aihc-resolve-tooling-common", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "aihc-testing", "bytestring", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
+  {name = "aihc-resolve-tooling-common", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
-  {name = "aihc-testing", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
   {name = "array", version = "0.5.8.0", source = "hackage", revision = 2, sha256 = "3a022dd6ac608d678f404db0b44fc9849c67dea19702eb3b82f358744f65e66b", cabal-sha256 = "ccbcfb49801de128caf8404bcbad99cd55ccb1b65907bb53910da3d61ec0c39b", depends = ["aihc-base", "aihc-prim"]},
   {name = "assoc", version = "1.1.1", source = "hackage", revision = 2, sha256 = "231149b7fef09f5dd95af51228615e3b296dbd0faadeca053e0644a4b13b0ff6", cabal-sha256 = "766b1040eda5255bfcf10e1a9859c06d0ed6ad0e2ac87ed915bb035574d10ae4", depends = ["aihc-base", "aihc-prim"]},
   {name = "attoparsec", version = "0.14.4", source = "hackage", revision = 6, sha256 = "3f337fe58624565de12426f607c23e60c7b09c86b4e3adfc827ca188c9979e6c", cabal-sha256 = "35129d0ab1741f000f1a7d2fc839544919ee6fbb8f2d6e7f0a629c41f91035f3", depends = ["aihc-base", "aihc-prim", "array", "bytestring", "containers", "deepseq", "scientific", "text", "transformers"]},

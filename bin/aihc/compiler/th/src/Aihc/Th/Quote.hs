@@ -581,6 +581,12 @@ quotedTypeWith fresh dynamic binders = go Map.empty
           pure (applied (applied operator' left') right')
         R.TFun R.ArrowUnrestricted argument result -> applied . applied (library "arrowT") <$> go scope argument <*> go scope result
         R.TList _ Unpromoted [element] -> applied (library "listT") <$> go scope element
+        -- GHC gives @[]@ the form @ListT@, @(,)@ the form @TupleT 2@, and
+        -- @(->)@ the form @ArrowT@.
+        R.TList _ Unpromoted [] -> pure (library "listT")
+        R.TBuiltinCon BuiltinList Unpromoted -> pure (library "listT")
+        R.TBuiltinCon (BuiltinTuple Boxed size) Unpromoted -> pure (call "tupleT" [integer (toInteger size)])
+        R.TBuiltinCon BuiltinArrow Unpromoted -> pure (library "arrowT")
         R.TTuple _ Boxed Unpromoted items -> foldl applied (call "tupleT" [integer (toInteger (length items))]) <$> mapM (go scope) items
         -- GHC gives @*@ the form @StarT@, not the name of @Type@.
         R.TStar _ -> pure (library "starK")

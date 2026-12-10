@@ -53,14 +53,13 @@ expected: |-
 
   axiom 1.$ax$Mutable$Vector : tMutable tVector ~N tMVector
 
-  pub type 1.t$Dict$Vec (v : sType → sType) (a : sType) :: sType {
-    pub 1.c$Dict$Vec :: ∀(v : sType → sType) (a : sType). (∀(s : sType). tMutable v s a → v a) → t$Dict$Vec v a
-  }
+  pub type 1.t$Dict$Vec (v : sType → sType) (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Vec (v : sType → sType) (a : sType) : t$Dict$Vec v a ~R ∀(s : sType). tMutable v s a → v a
 
   pub val 1.vfreeze :: ∀(v : sType → sType) (a : sType) (s : sType). t$Dict$Vec v a → tMutable v s a → v a
     = Λ(v : sType → sType) (a : sType) (s : sType). λ($dVec : t$Dict$Vec v a).
-      let! c$Dict$Vec ($cfreeze : ∀(s{1} : sType). tMutable v s{1} a → v a) = $dVec;
-      $cfreeze @s
+      ($dVec ▷ axiom-co $ax$Dict$Vec @v @a) @s
 
   pub val 1.v$WMVector :: ∀(s : sType) (a : sType). tRef s → a → tMVector s a
     = Λ(s : sType) (a : sType). λ(_strict_field : tRef s) (_field : a).
@@ -69,7 +68,7 @@ expected: |-
 
   pub val 1.v$fVecVectora :: ∀(a : sType). t$Dict$Vec tVector a
     = Λ(a : sType).
-      c$Dict$Vec @tVector @a (v$fVecVectora$cfreeze @a)
+      (v$fVecVectora$cfreeze @a) ▷ sym (axiom-co $ax$Dict$Vec @tVector @a)
 
   val 1.v$fVecVectora$cfreeze :: ∀(a : sType) (s : sType). tMutable tVector s a → tVector a
     = Λ(a : sType) (s : sType). λ(x : tMutable tVector s a).

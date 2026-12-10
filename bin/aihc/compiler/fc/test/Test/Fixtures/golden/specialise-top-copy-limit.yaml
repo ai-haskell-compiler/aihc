@@ -53,9 +53,9 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Flag (a : sType) :: sType {
-    1.c$Dict$Flag :: ∀(a : sType). (a → tBool) → t$Dict$Flag a
-  }
+  type 1.t$Dict$Flag (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Flag (a : sType) : t$Dict$Flag a ~R a → tBool
 
   type 1.tResults :: sType {
     pub 1.cResults :: tBool → tBool → tBool → tBool → tBool → tResults
@@ -63,39 +63,38 @@ expected: |-
 
   val 1.vflag :: ∀(a : sType). t$Dict$Flag a → a → tBool
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a).
-      let! c$Dict$Flag ($cflag : a → tBool) = $dFlag;
-      $cflag
+      $dFlag ▷ axiom-co $ax$Dict$Flag @a
 
   pub val 1.v$fFlagBool :: t$Dict$Flag tBool
-    = c$Dict$Flag @tBool v$fFlagBool$cflag
+    = v$fFlagBool$cflag ▷ sym (axiom-co $ax$Dict$Flag @tBool)
 
   val 1.v$fFlagBool$cflag :: tBool → tBool
     = λ(unused x : tBool).
       cTrue
 
   pub val 1.v$fFlagInt :: t$Dict$Flag tInt
-    = c$Dict$Flag @tInt v$fFlagInt$cflag
+    = v$fFlagInt$cflag ▷ sym (axiom-co $ax$Dict$Flag @tInt)
 
   val 1.v$fFlagInt$cflag :: tInt → tBool
     = λ(unused x : tInt).
       cTrue
 
   pub val 1.v$fFlagChar :: t$Dict$Flag tChar
-    = c$Dict$Flag @tChar v$fFlagChar$cflag
+    = v$fFlagChar$cflag ▷ sym (axiom-co $ax$Dict$Flag @tChar)
 
   val 1.v$fFlagChar$cflag :: tChar → tBool
     = λ(unused x : tChar).
       cTrue
 
   pub val 1.v$fFlagOrdering :: t$Dict$Flag tOrdering
-    = c$Dict$Flag @tOrdering v$fFlagOrdering$cflag
+    = v$fFlagOrdering$cflag ▷ sym (axiom-co $ax$Dict$Flag @tOrdering)
 
   val 1.v$fFlagOrdering$cflag :: tOrdering → tBool
     = λ(unused x : tOrdering).
       cTrue
 
   pub val 1.v$fFlagUnit :: t$Dict$Flag tUnit
-    = c$Dict$Flag @tUnit v$fFlagUnit$cflag
+    = v$fFlagUnit$cflag ▷ sym (axiom-co $ax$Dict$Flag @tUnit)
 
   val 1.v$fFlagUnit$cflag :: tUnit → tBool
     = λ(unused x : tUnit).
@@ -115,7 +114,7 @@ expected: |-
 
   val 1.v$scheck_1 :: tChar → tBool
     = λ(x : tChar).
-      vflag @tChar v$fFlagChar x
+      v$sflag_1 x
 
   val 1.v$scheck_2 :: tInt → tBool
     = λ(x : tInt).
@@ -126,7 +125,9 @@ expected: |-
       vflag @tOrdering v$fFlagOrdering x
 
   val 1.v$sflag_0 :: tBool → tBool
-    = let! c$Dict$Flag ($cflag : tBool → tBool) = v$fFlagBool;
-    $cflag
+    = v$fFlagBool ▷ axiom-co $ax$Dict$Flag @tBool
+
+  val 1.v$sflag_1 :: tChar → tBool
+    = v$fFlagChar ▷ axiom-co $ax$Dict$Flag @tChar
 status: pass
 reason: Five dictionary keys produce at most four copies of one function. The remaining key uses the generic function.

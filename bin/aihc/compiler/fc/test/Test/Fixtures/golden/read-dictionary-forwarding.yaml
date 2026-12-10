@@ -32,14 +32,13 @@ expected: |-
     pub 1.cResult :: tResult
   }
 
-  pub type 1.t$Dict$Read (a : sType) :: sType {
-    pub 1.c$Dict$Read :: ∀(a : sType). (tResult → a) → t$Dict$Read a
-  }
+  pub type 1.t$Dict$Read (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Read (a : sType) : t$Dict$Read a ~R tResult → a
 
   pub val 1.vreads :: ∀(a : sType). t$Dict$Read a → tResult → a
     = Λ(a : sType). λ($dRead : t$Dict$Read a).
-      let! c$Dict$Read ($creads : tResult → a) = $dRead;
-      $creads
+      $dRead ▷ axiom-co $ax$Dict$Read @a
 
   pub val 1.vparse :: ∀(a : sType). t$Dict$Read a → tResult → a
     = Λ(a : sType). λ($dRead : t$Dict$Read a).

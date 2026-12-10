@@ -48,18 +48,17 @@ expected: |-
 
   axiom 1.$ax$Sing$WrappedSing$a (k0 : sType) (a : k0) : tSing (tWrappedSing k0 a) ~N tSWrappedSing k0 a
 
-  pub type 1.t$Dict$SingI (k0 : sType) (a : k0) :: sType {
-    pub 1.c$Dict$SingI :: ∀(k0 : sType) (a : k0). tSing k0 a → t$Dict$SingI k0 a
-  }
+  pub type 1.t$Dict$SingI (k0 : sType) (a : k0) :: sType {}
+
+  axiom 1.$ax$Dict$SingI (k0 : sType) (a : k0) : t$Dict$SingI k0 a ~R tSing k0 a
 
   pub val 1.vsing :: ∀(k0 : sType) (a : k0). t$Dict$SingI k0 a → tSing k0 a
     = Λ(k0 : sType) (a : k0). λ($dSingI : t$Dict$SingI k0 a).
-      let! c$Dict$SingI ($csing : tSing k0 a) = $dSingI;
-      $csing
+      $dSingI ▷ axiom-co $ax$Dict$SingI @k0 @a
 
   pub val 1.v$fSingIWrapSings :: ∀(k0 : sType) (a : k0) (s : tSing k0 a). t$Dict$SingI k0 a → t$Dict$SingI (tWrappedSing k0 a) (cWrapSing k0 a s)
     = Λ(k0 : sType) (a : k0) (s : tSing k0 a). λ($dSingI : t$Dict$SingI k0 a).
-      c$Dict$SingI @(tWrappedSing k0 a) @(cWrapSing k0 a s) (v$fSingIWrapSings$csing @k0 @a @s $dSingI)
+      (v$fSingIWrapSings$csing @k0 @a @s $dSingI) ▷ sym (axiom-co $ax$Dict$SingI @(tWrappedSing k0 a) @(cWrapSing k0 a s))
 
   val 1.v$fSingIWrapSings$csing :: ∀(k0 : sType) (a : k0) (s : tSing k0 a). t$Dict$SingI k0 a → tSing (tWrappedSing k0 a) (cWrapSing k0 a s)
     = Λ(k0 : sType) (a : k0) (s : tSing k0 a). λ($dSingI : t$Dict$SingI k0 a).
