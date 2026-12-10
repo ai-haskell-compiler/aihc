@@ -1,0 +1,22 @@
+extensions: [GADTs, ScopedTypeVariables, TypeApplications, AllowAmbiguousTypes]
+modules:
+- |
+  {-# LANGUAGE GADTs, ScopedTypeVariables, TypeApplications, AllowAmbiguousTypes #-}
+  module Test where
+  data Text = Text
+  data Maybe a = Nothing | Just a
+  data Eql a b where
+    Refl :: Eql a a
+  class IsText a where
+    isText :: Maybe (Eql a Text)
+  class Sh a where
+    sh :: a -> Text
+  render :: forall a. (IsText a, Sh a) => a -> Text
+  render v =
+    let showText x = case isText @a of
+          Just Refl -> x
+          Nothing -> sh x
+     in showText v
+typechecks: [true]
+status: pass
+reason: The branch Just Refl leaves the equality t ~ Text for the type t of x, because the branch has the given a ~ Text. The group of showText is not generalized, as in GHC. The use showText v fixes t to a, and the given then proves the branch.

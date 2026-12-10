@@ -451,7 +451,21 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = do
         -- field type, as a binder with a signature keeps its signature.
         patternSchemes = Map.unions [schemes | (_, _, schemes) <- groupInferences]
         binderSchemes = Map.union sigs patternSchemes
-    if shouldGen
+        -- An equality that left a match with a given equality waits for
+        -- the enclosing scope (see 'solvePatternBranch'). A generalization
+        -- would solve it now and fix the meta variables of the binders
+        -- through the givens. GHC does not quantify over such a meta
+        -- variable. In @let showText x = case testEquality (typeRep \@a)
+        -- (typeRep \@Text) of Just Refl -> x; Nothing -> pack (show x)@,
+        -- the first branch leaves @t ~ Text@ for the type @t@ of @x@. The
+        -- use @showText v@ with @v :: a@ fixes @t := a@, and the given
+        -- @a ~ Text@ then proves the equality. Thus the group stays
+        -- monomorphic.
+        leftBranchEquality = any branchEquality bindingCts
+        branchEquality ct = case ctPred ct of
+          EqPred {} -> not (null (ctBranchGivens ct))
+          _ -> False
+    if shouldGen && not leftBranchEquality
       then do
         solveResult <- solveConstraints bindingCts
         residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
