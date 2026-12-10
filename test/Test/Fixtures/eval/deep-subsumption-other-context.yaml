@@ -1,0 +1,29 @@
+extensions:
+  - RankNTypes
+  - ConstraintKinds
+  - ScopedTypeVariables
+  - TypeApplications
+  - FlexibleInstances
+  - UndecidableInstances
+modules:
+  - |
+    module Test where
+
+    import Prelude
+
+    class (Show a, Ord a) => ShowOrd a
+    instance (Show a, Ord a) => ShowOrd a
+
+    withC :: forall c. c Int => (forall a. c a => a -> a -> String) -> String
+    withC k = k (3 :: Int) 4
+
+    withShowOrd :: (forall a. (Show a, Ord a) => a -> a -> String) -> String
+    withShowOrd = withC @ShowOrd
+
+    answer :: Bool
+    answer = withShowOrd (\x y -> show x ++ show (x < y)) == "3True"
+expression: answer
+output: |
+  True
+status: pass
+reason: Deep subsumption, as in GHC with Haskell2010. The argument of withC @ShowOrd has the context ShowOrd a, and the expected argument has the context (Show a, Ord a). The givens ShowOrd a prove Show a and Ord a.
