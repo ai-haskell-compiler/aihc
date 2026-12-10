@@ -131,6 +131,7 @@ tests =
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
+                       testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
@@ -1701,6 +1702,57 @@ test_buildCacheRemote getStore =
               if isDirectory then map (entry </>) <$> filesUnder (directory </> entry) else pure [entry]
           )
           entries
+
+-- | A unit that comes from the build cache replaces the object of the unit.
+-- The archive of the package must then contain the new object. The library
+-- module changes from the first text to the second text, and then back to
+-- the first text. The third build takes the library unit from the cache.
+-- The executable links the archive, so its output shows the archive.
+test_buildCacheRestoredArchive :: IO SeedStore -> Assertion
+test_buildCacheRestoredArchive getStore =
+  withBuildPackageSandbox getStore "aihc-build-cache-archive" $ \sandbox buildRoot options -> do
+    let source = sandboxRoot sandbox </> "package"
+        binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+        writeGreeting text =
+          writeFile
+            (source </> "src" </> "Words.hs")
+            ("module Words (greeting) where\n\ngreeting :: String\ngreeting = " <> show text <> "\n")
+        buildAndRun label = do
+          _ <- build options {buildInput = source}
+          (status, stdout, _) <- readProcessWithExitCode (binDirectory </> "greet") [] ""
+          assertEqual (label <> ": exit status") ExitSuccess status
+          pure stdout
+    createDirectoryIfMissing True (source </> "src")
+    createDirectoryIfMissing True (source </> "app")
+    writeFile
+      (source </> "greet.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: greet",
+            "version: 0.1.0.0",
+            "build-type: Simple",
+            "library",
+            "  exposed-modules: Words",
+            "  hs-source-dirs: src",
+            "  build-depends: base",
+            "  default-language: Haskell2010",
+            "executable greet",
+            "  main-is: Greet.hs",
+            "  hs-source-dirs: app",
+            "  build-depends: base, greet",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (source </> "app" </> "Greet.hs") "module Main (main) where\n\nimport Words (greeting)\n\nmain :: IO ()\nmain = putStrLn greeting\n"
+    writeGreeting "first"
+    first <- buildAndRun "first build"
+    assertEqual "first build: output" "first\n" first
+    writeGreeting "second"
+    second <- buildAndRun "second build"
+    assertEqual "second build: output" "second\n" second
+    writeGreeting "first"
+    restored <- buildAndRun "third build"
+    assertEqual "third build: output" "first\n" restored
 
 -- | A client and a server of the stream protocol of @ssh://@ caches. The
 -- server keeps what the client puts, gives it back, and answers with no
