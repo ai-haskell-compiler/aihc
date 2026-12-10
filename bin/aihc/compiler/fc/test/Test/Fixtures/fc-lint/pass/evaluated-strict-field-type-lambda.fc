@@ -1,0 +1,26 @@
+scope 1 = "" Test
+scope 2 = "aihc-prim" GHC.Types
+
+import headers
+  2.tLevity :: 2.sType;
+  2.sLiftedRep :: 2.tRuntimeRep;
+  2.tRuntimeRep :: 2.sType;
+  2.tTYPE :: ∀(rep : 2.tRuntimeRep). 2.sType;
+  2.sType :: 2.sType;
+  2.cBoxedRep :: 2.tLevity 2.→ 2.tRuntimeRep;
+  2.cLifted :: 2.tLevity
+
+import synonyms
+  2.sLiftedRep = 2.cBoxedRep 2.cLifted;
+  2.sType = 2.tTYPE 2.sLiftedRep
+
+pub type 1.tIface :: 2.sType {
+    pub strict [0] 1.cIface :: (∀(x : 2.sType). x 2.→ x) 2.→ 1.tIface
+}
+
+val 1.vwrap :: (∀(a : 2.sType). a 2.→ a) 2.→ 1.tIface
+ = λ(f : ∀(a : 2.sType). a 2.→ a).
+  case (Λ(x : 2.sType). f @x) of {
+      _ →
+          1.cIface (Λ(x : 2.sType). f @x)
+  }
