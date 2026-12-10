@@ -31,7 +31,7 @@
   supported = builtins.elem system ["aarch64-darwin" "x86_64-linux"] && aihc != null;
 
   # The C libraries that the packages of the plans link: libffi for
-  # aihc-testing, zlib for zlib, and curses for terminfo.
+  # the aihc tests, zlib for zlib, and curses for terminfo.
   systemLibraries = [pkgs.libffi pkgs.zlib pkgs.ncurses];
 
   lockPackages = import ./aihc-lock.nix {

@@ -26,7 +26,7 @@
   lockPackages = import ./aihc-lock.nix {
     inherit pkgs aihc;
     # The C libraries that the packages of the plans link: libffi for
-    # aihc-testing, zlib for zlib, and curses for terminfo.
+    # the aihc tests, zlib for zlib, and curses for terminfo.
     systemLibraries = [pkgs.libffi pkgs.zlib pkgs.ncurses];
     # The compiler runs the tests and the Hackage builds. At -O0, the
     # compiler is 10 to 20 times slower than at -O1.

@@ -49,6 +49,7 @@ executable aihc-dev
     Aihc.Grin.Fuzz
     Aihc.Json.Decode
     Aihc.Json.Value
+    Aihc.Testing.Extensions
     Aihc.Testing.RuntimeArchive
     Aihc.Yaml
     GrinGolden
@@ -66,7 +67,6 @@ executable aihc-dev
     aihc-resolve,
     aihc-tc,
     aihc-tc-tooling-common,
-    aihc-testing,
     async,
     base >=4.16 && <5,
     brick >=2.9 && <2.14,

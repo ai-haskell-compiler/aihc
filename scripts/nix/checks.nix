@@ -61,7 +61,7 @@
       "-Wextra"
       "-Wpedantic"
       "-Icore-libs/aihc-rts/native"
-      # tooling/aihc-testing/cbits/foreign_call.c includes ffi.h.
+      # bin/aihc/test-support/cbits/foreign_call.c includes ffi.h.
       "-isystem"
       "${pkgs.libffi.dev}/include"
     ]

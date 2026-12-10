@@ -1,10 +1,10 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-12-10T13:33:40Z"
+index-state = "2026-12-10T14:11:08Z"
 
 [platforms]
 linux-x86_64 = [
-  {name = "aihc", version = "0.3.6", source = "local", flags = {embed-core-libs = false}, depends = ["aihc-base", "aihc-cabal-syntax", "aihc-cpp", "aihc-parser", "aihc-prim", "aihc-resolve", "aihc-tc", "aihc-testing", "array", "async", "binary", "bytestring", "containers", "cryptohash-sha256", "crypton-x509-system", "deepseq", "directory", "filepath", "hedgehog", "http-client", "http-client-tls", "http-types", "megaparsec", "monoidmap", "optparse-applicative", "prettyprinter", "primitive", "process", "stm", "tar", "tasty", "tasty-hedgehog", "tasty-hunit", "temporary", "terminal-size", "text", "time", "transformers", "unix", "vector", "zlib"]},
+  {name = "aihc", version = "0.3.6", source = "local", flags = {embed-core-libs = false}, depends = ["aihc-base", "aihc-cabal-syntax", "aihc-cpp", "aihc-parser", "aihc-prim", "aihc-resolve", "aihc-tc", "array", "async", "binary", "bytestring", "containers", "cryptohash-sha256", "crypton-x509-system", "deepseq", "directory", "filepath", "hedgehog", "http-client", "http-client-tls", "http-types", "megaparsec", "monoidmap", "optparse-applicative", "prettyprinter", "primitive", "process", "stm", "tar", "tasty", "tasty-hedgehog", "tasty-hunit", "temporary", "terminal-size", "text", "time", "transformers", "unix", "vector", "zlib"]},
   {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-prim"]},
   {name = "aihc-bignum", version = "1.3", source = "core", depends = ["aihc-base", "aihc-prim"]},
   {name = "aihc-cabal-syntax", version = "2.0.0.0", source = "hackage", revision = 0, sha256 = "e4b4ab8054ee542913b271f724d8b64ffa5685bd6a8c897876c1d9878550157d", cabal-sha256 = "025357cfda4dbfa9e35b3813304b3fa95f791ab8c83e7552aaf89872baebed7f", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "megaparsec", "parser-combinators", "text"]},
@@ -16,7 +16,6 @@ linux-x86_64 = [
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
   {name = "aihc-tc", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "aihc-resolve", "containers", "deepseq", "monoidmap", "text", "transformers"]},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
-  {name = "aihc-testing", version = "0.1.0.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "bytestring", "containers", "directory", "filepath", "prettyprinter", "text"]},
   {name = "ansi-terminal", version = "1.1.5", source = "hackage", revision = 0, sha256 = "9cf083cef2e2ba88a425f132c8a82bfa931eb4b0c38232b2017f8fcea2e23073", cabal-sha256 = "408d9232e5304efead718f96138d6d7eb2da608c6121c5c0dc6a71a833b14320", depends = ["aihc-base", "aihc-prim", "ansi-terminal-types", "colour"]},
   {name = "ansi-terminal-types", version = "1.1.3", source = "hackage", revision = 0, sha256 = "9fc9ce2157f1889bd99a4d22c9f1c64589590be0f797c3efe71c8fa17a11a689", cabal-sha256 = "1d6061eceaf35a9ed269b81177dd4c8c60403a499526f7f68fdffa4ec7842e7f", depends = ["aihc-base", "aihc-prim", "colour"]},
   {name = "appar", version = "0.1.8", source = "hackage", revision = 0, sha256 = "c4ceeddc26525b58d82c41b6d3e32141371a200a6794aae185b6266ccc81631f", cabal-sha256 = "a5d529bacbb74d566e4c5f9479af0637eac5957705f6db4d2670517489795de8", depends = ["aihc-base", "aihc-prim", "bytestring"]},

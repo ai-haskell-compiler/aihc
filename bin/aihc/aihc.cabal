@@ -620,6 +620,8 @@ test-suite spec
     Aihc.Lir.Interpret
     Aihc.Testing.EvalFixture
     Aihc.Testing.ExceptionProgram
+    Aihc.Testing.Extensions
+    Aihc.Testing.ForeignCall
     Aihc.Testing.RuntimeArchive
     Aihc.Testing.SchedulerProgram
     FcGolden
@@ -657,6 +659,9 @@ test-suite spec
     Test.Th.Spec
     Test.Wasm.Spec
 
+  -- The system libffi makes the calls of Aihc.Testing.ForeignCall.
+  c-sources: test-support/cbits/foreign_call.c
+  extra-libraries: ffi
   build-depends:
     aihc,
     aihc:hackage,
@@ -665,7 +670,6 @@ test-suite spec
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-tc,
-    aihc-testing,
     async,
     base >=4.16 && <5,
     bytestring,
