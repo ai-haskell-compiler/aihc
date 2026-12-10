@@ -92,7 +92,8 @@ tests =
           testCase "updates a gen2 referrer of a bridge survivor in a later local collection" (checkScript getDriver bridgeSurvivorScript),
           testCase "keeps what a frame names when a pop passes the frame in a cycle" (checkScript getDriver passedFrameScript),
           testCase "promotes gen1 at a bridge collection with several capabilities" (checkScript getDriver bridgeGen1Script),
-          testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript)
+          testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript),
+          testCase "drops the stable name of a thunk that raised when its raise closure dies" (checkScript getDriver deadRaiseStableScript)
         ]
 
 -- | Evaluate a static thunk into a heap object that only the thunk keeps
@@ -243,6 +244,28 @@ globalUpdateScript =
     CNew 3 KThunk [] Nothing,
     CEnter 3 (Just (VHeap 3)),
     CCollect
+  ]
+
+-- | A collection claims thunk 2, and a raise then makes the thunk an
+-- indirection to a raise closure. A stable name names the thunk, and the
+-- name resolves to the raise closure. Nothing else reaches the thunk at
+-- the full collection, so the collection must clear the name.
+deadRaiseStableScript :: [Command]
+deadRaiseStableScript =
+  [ CMachine 0 1 128 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 8,
+    CNew 2 KThunk [] Nothing,
+    CRoot 0 (VHeap 2),
+    CPush 2 (FSCatch Nothing (VHeap 2)),
+    CPush 3 (FSUpdate 2),
+    CStable (VHeap 2),
+    CCollect,
+    CReserve 8,
+    CRaise (VHeap 2),
+    CRoot 0 VNull,
+    CCollectGeneration 2
   ]
 
 -- | The second capability stores into a gen2 object, which then dies. A
@@ -1880,7 +1903,22 @@ checkReport scope model report =
       VHeap _ | full -> actual == RNull
       VHeap identity -> actual == RNull || actual == RHeap identity
       VStatic slot | full || rFinish report -> actual == RNull || actual == RStatic slot
+      -- A raise closure has no identity. Only the indirection that the
+      -- raise made names it, so the closure is live when that indirection
+      -- is live.
+      VRaise _ | Just identity <- raiseIndirection value -> case () of
+        _
+          | Set.member identity (liveInds live) -> actual == RHeap 0
+          | Set.member identity (liveInds possible) -> actual == RNull || actual == RHeap 0
+          | full -> actual == RNull
+          | otherwise -> actual == RNull || actual == RHeap 0
       other -> matchesValue other actual
+    -- The last indirection of a chain, when it goes to a raise closure.
+    raiseIndirection value = case untagValue value of
+      VHeap identity | Just (Ind target) <- Map.lookup identity (mHeap model) -> case target of
+        VRaise _ -> Just identity
+        _ -> raiseIndirection target
+      _ -> Nothing
     blackholeProblems =
       concat
         [ case Map.lookup thunk (rBlackholes report) of
