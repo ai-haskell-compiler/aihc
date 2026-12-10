@@ -37,6 +37,16 @@ triple = [|\x -> (x, 'c', "s")|]
 withUnit :: (() -> IO a) -> IO a
 withUnit action = action ()
 
+-- A declaration quote gives a data family and its newtype instance, and a
+-- splice declares them, as the declareWrapped of lens does.
+$([d|
+  data family Boxed b
+  newtype instance Boxed b = MkBoxed b
+  |])
+
+unboxed :: Boxed b -> b
+unboxed (MkBoxed value) = value
+
 -- The program builds the syntax tree of the quote when it runs.
 showTriple :: IO ()
 showTriple =
@@ -658,6 +668,8 @@ main = do
   -- A type quote with the built-in type constructors @[]@, @(,)@, and
   -- @(->)@ with no arguments. GHC gives ListT, TupleT 2, and ArrowT.
   runQ builtinQuote >>= print . builtinQuoteForm
+  -- The data family and its instance from the quote at the top.
+  print (unboxed (MkBoxed (31 :: Int)))
 
 -- | A type quote with built-in type constructors that have no arguments.
 builtinQuote :: Q Type
