@@ -25,12 +25,12 @@ packages with the Tests value `-`, give the option `--tests-only`.
 
 ## Summary
 
-- Packages that compile with GHC: 262
-- Packages that compile with aihc: 255
-- Packages that do not compile with GHC: 398
-- Packages whose test suites pass with aihc: 64
-- Packages whose test suites fail with aihc: 91
-- Packages whose test suites fail with GHC: 44
+- Packages that compile with GHC: 359
+- Packages that compile with aihc: 339
+- Packages that do not compile with GHC: 401
+- Packages whose test suites pass with aihc: 109
+- Packages whose test suites fail with aihc: 94
+- Packages whose test suites fail with GHC: 52
 
 ## Packages that compile with GHC
 
@@ -38,13 +38,19 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | ------- | ------- | ---- | ----- | ----- |
 | BNFC | 2.9.6.3 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | Cabal | 3.18.2.0 | pass | none |  |
+| Chart-diagrams | 1.9.5.1 | pass | none |  |
+| Diff | 2.0.1 | pass | pass |  |
 | GLFW-b | 3.3.9.1 | pass | ghc fail |  |
+| GLUT | 2.7.0.16 | pass | none |  |
 | Glob | 0.10.2 | pass | fail | Test suite glob-tests: FAIL (exit code 1) |
 | HTTP | 4000.5.0 | pass | fail | timed out after 600 seconds |
+| HUnit | 1.6.2.0 | pass | pass |  |
 | HaXml | 1.25.14 | pass | none |  |
 | HsOpenSSL | 0.11.7.11 | pass | pass |  |
 | JuicyPixels | 3.3.10 | pass | fail | Test suite imageTest: FAIL (exit code -6) |
-| ListLike | 4.7.8.4 | pass | fail | Test suite listlike-tests: FAIL (exit code -6) |
+| ListLike | 4.7.8.4 | pass | pass |  |
+| MissingH | 1.6.0.3 | pass | pass |  |
+| MonadRandom | 0.6.2.1 | pass | none |  |
 | OneTuple | 0.4.3 | pass | fail | test/instances.hs:48:56: error: unsolved constraint Enum (Solo Char) |
 | QuickCheck | 2.19.0.0 | pass | ghc fail |  |
 | SHA | 1.6.4.4 | pass | fail | src/Test.hs:6:8: error: module ‘Data.Digest.Pure.SHA’ not found |
@@ -58,8 +64,10 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | aivika | 6.2 | pass | none |  |
 | alex | 3.5.4.2 | pass | ghc fail |  |
 | ansi-terminal | 1.1.5 | pass | none |  |
+| ansi-terminal-game | 1.9.4.0 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | ansi-wl-pprint | 1.1.1 | pass | none |  |
 | arbtt | 0.12.0.3 | pass | fail | The plan needs build tools this compiler cannot run: |
+| assoc | 1.1.1 | pass | none |  |
 | async | 2.2.6 | pass | fail | timed out after 1800 seconds |
 | attoparsec | 0.14.4 | pass | pass |  |
 | auto-update | 0.2.8 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
@@ -67,6 +75,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | base-compat | 0.15.0 | pass | none |  |
 | base-compat-batteries | 0.15.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | base-orphans | 0.9.4 | pass | fail | The plan needs build tools this compiler cannot run: |
+| base-unicode-symbols | 0.2.4.2 | pass | none |  |
 | base16 | 2.0 | pass | fail | Test suite base16-tests: FAIL (exit code 1) |
 | base16-bytestring | 1.0.2.0 | pass | pass |  |
 | base64 | 2.1 | pass | pass |  |
@@ -74,48 +83,70 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | basement | 0.0.16 | pass | none |  |
 | bifunctors | 5.6.3 | pass | fail | The plan needs build tools this compiler cannot run: |
 | binary | 0.8.9.3 | pass | ghc fail |  |
+| binary-orphans | 1.0.6 | pass | pass |  |
+| bitvec | 1.1.6.0 | pass | pass |  |
 | blaze-builder | 0.4.4.1 | pass | pass |  |
 | blaze-html | 0.9.2.0 | pass | pass |  |
 | blaze-markup | 0.8.3.0 | pass | pass |  |
 | bloodhound | 1.0.0.0 | pass | ghc fail |  |
 | brick | 3.1 | pass | fail | timed out after 1800 seconds |
+| bv-sized | 1.0.8 | pass | pass |  |
 | bytestring | 0.12.2.0 | pass | fail | In filepath-1.4.301.0: The package filepath-1.4.301.0 is installed into the store but depends on the local package bytestring-0.12.2.0. Pass --immutable to inst |
-| cabal-debian | 5.5.1 | fail | - | src/Debian/Debianize/Optparse.hs:58:58: error: unsolved constraint Profunctor p |
+| c2hs | 0.28.8 | pass | ghc fail |  |
+| cabal-debian | 5.5.1 | pass | - |  |
 | cabal-doctest | 1.0.13 | pass | none |  |
 | cabal-rpm | 2.3.2 | pass | none |  |
 | cabal2nix | 2.21.3 | pass | fail | The plan needs build tools this compiler cannot run: |
 | call-alloy | 0.6.0.3 | pass | ghc fail |  |
+| call-stack | 0.4.0 | pass | ghc fail |  |
 | case-insensitive | 1.2.2.0 | pass | pass |  |
 | cassava | 0.5.4.1 | pass | pass |  |
+| cborg | 0.2.10.0 | pass | pass |  |
 | cereal | 0.5.8.3 | pass | pass |  |
 | cgrep | 9.2.3 | pass | none |  |
+| charset | 0.3.12 | pass | none |  |
+| chronos | 1.1.7.0 | fail | - | src/Data/Bytes.hs:358:23: error: could not match ByteArrayN t0 with Bytes |
+| citeproc | 0.14.2 | pass | pass |  |
+| classy-prelude | 1.5.0.3 | pass | pass |  |
+| clay | 0.16.1 | fail | - | build  clay-0.16.1 (32 modules) |
 | clock | 0.8.4 | pass | ghc fail |  |
+| cmark | 0.6.1 | pass | pass |  |
 | cmdargs | 0.10.22 | pass | none |  |
 | cndict | 0.10.0 | pass | none |  |
+| cobot-io | 0.1.5.8 | fail | - | src/Bio/Chain/Alignment/Scoring.hs:6:5: error: unbound type name ‘BLOSUM62’ |
 | colour | 2.3.7 | pass | fail | In ansi-terminal-types-1.1.3: The package ansi-terminal-types-1.1.3 is installed into the store but depends on the local package colour-2.3.7. Pass --immutable |
+| combinat | 0.2.10.1 | pass | ghc fail |  |
 | commonmark-extensions | 0.2.8 | pass | pass |  |
 | comonad | 5.0.10 | pass | none |  |
 | concurrent-output | 1.10.21 | pass | none |  |
 | conduit | 1.3.6.1 | pass | pass |  |
+| conduit-combinators | 1.3.0 | pass | none |  |
 | conduit-extra | 1.3.8 | pass | fail | The plan needs build tools this compiler cannot run: |
 | constraints | 0.14.4 | pass | fail | The plan needs build tools this compiler cannot run: |
+| constraints-extras | 0.4.0.2 | pass | none |  |
 | containers | 0.8.1 | pass | none |  |
 | contravariant | 1.5.6 | pass | none |  |
 | cookie | 0.5.1 | pass | pass |  |
 | copilot | 4.8.2 | fail | - | src/What4/Expr/Builder.hs:3360:5: error: could not match IO (Expr t ('BaseArrayType ('::> idx itp) 'BaseRealType)) with IO (Expr t ('BaseArrayType ('::> idx itp |
 | copilot-c99 | 4.8.2 | pass | fail | tests/Test/Copilot/Compile/C99.hs:371:1: error: could not match b with a |
-| cql-io | 2.0.0 | fail | - | In cql-io-2.0.0: Template Haskell failed in module Database.CQL.IO.Cluster.Discovery: splice 1 (after reify of Peer): the engine stopped) |
+| copilot-core | 4.8.2 | pass | pass |  |
+| cpphs | 1.20.10 | pass | none |  |
+| cql-io | 2.0.0 | pass | - |  |
 | criterion | 1.6.5.0 | pass | fail | tests/Properties.hs:9:8: error: ambiguous: module name ‘Prelude.Compat’ |
 | crypto-api | 0.13.3 | pass | none |  |
 | crypton | 2.3.1 | pass | fail | The plan needs build tools this compiler cannot run: |
 | crypton-x509 | 1.11.1 | pass | pass |  |
 | crypton-x509-store | 1.10.2 | pass | pass |  |
-| cryptonite | 0.30 | pass | pass |  |
+| crypton-x509-validation | 1.11.0 | pass | pass |  |
+| cryptonite | 0.30 | pass | fail | Test suite test-cryptonite: FAIL (exit code 1) |
+| data-accessor | 0.2.3.1 | pass | none |  |
 | data-default | 0.8.0.2 | pass | pass |  |
+| data-default-class | 0.2.0.0 | pass | none |  |
 | data-fix | 0.3.4 | pass | none |  |
-| dataframe | 3.8.0.0 | fail | - | The plan needs build tools this compiler cannot run: |
+| dataframe | 3.8.0.0 | fail | - | In dataframe-operations-2.7.0.0: FC generation failed: DataFrame.Operations.Subset: missing given dictionary for ClassPred (TyConInternal "Show" (PackageId {pac |
 | deepseq | 1.5.2.0 | pass | pass |  |
-| deferred-folds | 0.9.18.10 | pass | fail | test/Main.hs:3:18: error: ambiguous: module name ‘Data.Text’ |
+| deferred-folds | 0.9.18.10 | pass | pass |  |
+| dependent-sum | 0.7.2.0 | pass | none |  |
 | deriving-compat | 0.6.8 | pass | fail | In spec (test suite): FC generation failed: BoundedEnumIxSpec: GHC.Prim.tagToEnum# needs an enumeration result type |
 | dhall | 1.42.3 | pass | ghc fail |  |
 | diagrams-contrib | 1.4.8 | pass | pass |  |
@@ -126,69 +157,97 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | direct-sqlite | 2.3.29 | pass | fail | Test suite test: FAIL (exit code 1) |
 | directory | 1.3.11.0 | pass | pass |  |
 | distributed-process | 0.7.10 | pass | none |  |
-| distributive | 0.6.3 | pass | fail | The plan needs build tools this compiler cannot run: |
+| distributive | 0.6.3 | pass | pass |  |
 | dlist | 1.0 | pass | ghc fail |  |
+| dns | 4.2.1 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | dotenv | 0.12.0.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| double-conversion | 2.0.5.0 | pass | fail | Test suite tests: FAIL (exit code 1) |
 | either | 5.0.3 | pass | pass |  |
 | entropy | 0.4.1.11 | pass | none |  |
+| ersatz | 0.6 | pass | ghc fail |  |
 | esqueleto | 3.6.0.3 | pass | ghc fail |  |
-| exceptions | 0.10.12 | pass | fail | store  binary-0.8aihc: user error (In filepath-1.4.301.0: The package filepath-1.4.301.0 is installed into the store but depends on the local package exceptions |
+| exception-transformers | 0.4.0.12 | pass | pass |  |
+| exceptions | 0.10.12 | pass | fail | In filepath-1.4.301.0: The package filepath-1.4.301.0 is installed into the store but depends on the local package exceptions-0.10.12. Pass --immutable to insta |
 | extra | 1.8.1 | pass | fail | test/TestGen.hs:31:77: error: unsolved constraint Eq (IO t0) |
 | fast-logger | 3.3.0 | pass | ghc fail |  |
+| fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
+| filepath | 1.5.5.0 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package filepath-1.5.5.0. Pass --immutable to install both into t |
 | fingertree | 0.1.6.3 | pass | fail | tests/ft-properties.hs:7:8: error: module ‘Data.FingerTree’ not found |
 | foldl | 1.4.18 | pass | ghc fail |  |
 | force-layout | 0.4.1 | pass | none |  |
 | formatting | 7.2.0 | pass | pass |  |
 | free | 5.2 | pass | none |  |
-| generic-deriving | 1.14.7 | pass | fail | The plan needs build tools this compiler cannot run: |
+| free-functors | 1.3 | fail | - | src/Data/Functor/HCofree.hs:95:19: error: unsolved constraint Comonad (HCofree Comonad g) |
+| fused-effects | 1.1.2.7 | pass | ghc fail |  |
+| generic-deriving | 1.14.7 | pass | fail | In spec (test suite): Template Haskell failed in module ExampleSpec: The compiler does not support the type ListT in a splice result.) |
 | generics-sop | 0.5.1.4 | pass | fail | test/Example.hs:240:3: error: unsolved constraint Show (NS I t0) |
 | ghc-events | 0.21.0.0 | pass | pass |  |
+| ginger | 0.10.6.0 | pass | pass |  |
 | github | 0.30.0.2 | pass | fail | The plan needs build tools this compiler cannot run: |
 | gloss | 1.13.2.2 | pass | none |  |
+| gnuplot | 0.5.7 | pass | none |  |
+| grammatical-parsers | 0.7.2.1 | fail | - | src/Text/Grampa/Internal/LeftRecursive.hs:194:87: error: unsolved constraint GrammarFunctor (p g s) ~ t0 s |
 | graphviz | 2999.20.2.1 | pass | ghc fail |  |
 | h-raylib | 6.1.0.0 | pass | none |  |
+| haddock-library | 1.11.0 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | hakyll | 4.17.0.0 | pass | pass |  |
 | half | 0.3.3 | pass | pass |  |
 | happstack-server | 7.9.5 | pass | pass |  |
 | happy | 2.2 | pass | ghc fail |  |
+| happy-lib | 2.2 | pass | none |  |
 | hashable | 1.5.1.0 | pass | pass |  |
 | hashtables | 1.4.2 | pass | fail | Test suite testsuite: FAIL (exit code 1) |
 | haskeline | 0.8.5.0 | pass | ghc fail |  |
 | haskell-src-exts | 1.24.0 | pass | fail | Test suite test: FAIL (exit code 1) |
 | haskell-src-meta | 0.8.16 | pass | fail | error: unbound type name ‘()’ |
-| haskoin-store-data | 4.0.0 | fail | - | src/Haskoin/Network/Protocol/BitcoinCashNode/State.hs:551:8: error: ambiguous: it can name Data.Binary.Class.get or Control.Monad.State.Class.get: term name ‘ge |
+| haskoin-store-data | 4.0.0 | pass | - |  |
 | hasql | 2.2.0.0 | pass | ghc fail |  |
 | hasql-pool | 1.7.0.0 | pass | ghc fail |  |
 | hedgehog | 1.7 | pass | pass |  |
 | hedis | 0.16.4 | pass | ghc fail |  |
 | hjsmin | 0.2.1 | pass | ghc fail |  |
 | hledger | 2.0 | pass | pass |  |
-| hledger-ui | 2.0 | fail | - | timed out after 600 seconds |
-| hledger-web | 2.0 | fail | - | In hledger-lib-2.0: Template Haskell failed in module Hledger.Utils.I18n: splice 1: the engine stopped) |
+| hledger-ui | 2.0 | pass | - |  |
+| hledger-web | 2.0 | fail | - | In hledger-web-2.0: Template Haskell failed in module Hledger.Web.App: The compiler does not support the pattern ViewP in a splice result.) |
 | hmatrix | 0.20.2 | pass | none |  |
 | hoauth2 | 2.15.2 | pass | fail | The plan needs build tools this compiler cannot run: |
 | hpack | 0.39.6 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| hsc2hs | 0.68.10 | pass | pass |  |
+| hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
 | hspec-core | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | hspec-discover | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
+| hspec-expectations | 0.8.4 | pass | pass |  |
 | http-api-data | 0.7 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http-client | 0.7.19 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http-client-tls | 0.4.0 | pass | pass |  |
 | http-conduit | 2.3.9.1 | pass | ghc fail |  |
+| http-date | 0.0.13 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | http-types | 0.12.6 | pass | ghc fail |  |
 | http2 | 5.4.14 | pass | fail | The plan needs build tools this compiler cannot run: |
-| http3 | 0.1.12 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| http3 | 0.1.12 | pass | pass |  |
+| hvega | 0.12.0.7 | pass | pass |  |
+| hyphenation | 0.8.3 | pass | none |  |
 | indexed-traversable | 0.1.5 | pass | none |  |
+| indexed-traversable-instances | 0.1.2.1 | pass | pass |  |
 | integer-logarithms | 1.0.5 | pass | pass |  |
-| invariant | 0.6.5 | pass | fail | The plan needs build tools this compiler cannot run: |
+| invariant | 0.6.5 | pass | fail | <unknown location in >: error: could not match ∀ c. c → b with t0 → b |
 | io-streams | 1.5.2.2 | pass | pass |  |
 | iproute | 1.8.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | kan-extensions | 5.2.8 | pass | none |  |
+| katip | 0.8.8.4 | pass | pass |  |
 | keter | 2.5.0 | pass | pass |  |
 | lens | 5.3.6 | pass | fail | <unknown location in >: error: The constructor Bigger has more than 255 fields. |
+| libarchive | 3.0.6.0 | fail | - | src/Codec/Archive/Foreign/Archive/Macros.chs:44:8: error: module ‘Codec.Archive.Types’ not found |
 | lifted-async | 0.11.0 | pass | pass |  |
+| linear | 1.23.3 | pass | pass |  |
+| liquid-fixpoint | 0.9.6.3.8 | fail | - | src/Language/REST/SMT.hs:55:24: error: not exported: term name ‘dataToTag#’ |
+| logict | 0.8.2.0 | pass | pass |  |
+| lsp | 2.8.0.0 | fail | - | In lsp-types-2.4.0.0: Template Haskell failed in module Language.LSP.Protocol.Types.Lens: splice 0 (after reify of ImplementationParams, Maybe, ProgressToken, M |
 | lsp-test | 0.18.0.0 | pass | ghc fail |  |
+| lsp-types | 2.4.0.0 | fail | - | In lsp-types-2.4.0.0: Template Haskell failed in module Language.LSP.Protocol.Types.Lens: splice 0 (after reify of ImplementationParams, Maybe, ProgressToken, M |
+| math-functions | 0.3.4.4 | pass | fail | Test suite math-function-tests: FAIL (exit code 1) |
 | megaparsec | 9.8.3 | pass | none |  |
 | memory | 0.18.0 | pass | pass |  |
 | microlens | 0.5.0.0 | pass | none |  |
@@ -197,35 +256,58 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | mmorph | 1.2.2 | pass | none |  |
 | monad-control | 1.0.3.1 | pass | none |  |
 | monad-logger | 0.3.42 | pass | none |  |
-| mongoDB | 2.7.1.4 | pass | ghc fail |  |
+| mongoDB | 2.7.1.4 | fail | - | The plan has packages with known defects: |
 | mono-traversable | 1.0.21.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| msgpack | 1.0.1.0 | pass | pass |  |
+| mtl | 2.3.2 | pass | none |  |
 | mwc-random | 0.15.3.0 | pass | ghc fail |  |
 | network | 3.2.16.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| network-byte-order | 0.1.10 | pass | none |  |
 | network-uri | 2.6.4.2 | pass | pass |  |
+| ngx-export | 1.7.11.1 | pass | none |  |
 | optparse-applicative | 0.19.0.0 | pass | fail | tests/Examples/Cabal.hs:44:17: error: unhandled syntax: term name ‘EProc’ |
 | os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
 | pandoc | 3.14 | pass | ghc fail |  |
+| pandoc-crossref | 0.3.26 | fail | - | lib-internal/Text/Pandoc/CrossRef/Util/Generic.hs:98:1: error: could not match [t0] → WS [t0] with b |
+| pandoc-plot | 1.9.2 | fail | - | In pandoc-types-1.23.1.2: Template Haskell failed in module Text.Pandoc.Definition: splice 0 (after reify of MetaValue, MetaValue, Map, Text, MetaValue, Map, Me |
 | pandoc-types | 1.23.1.2 | pass | fail | clang: error: linker command failed with exit code 1 (use -v to see invocation) |
+| parallel | 3.3.0.0 | pass | none |  |
 | parsec | 3.1.18.0 | pass | fail | Test suite parsec-issue171: FAIL (exit code 1) |
-| persistent | 2.18.1.0 | pass | fail | <unknown location in >: error: could not match Int with User → Int |
+| parser-combinators | 1.4.0 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| parsers | 0.12.12 | pass | pass |  |
+| patat | 0.15.2.0 | fail | - | In pandoc-types-1.23.1.2: Template Haskell failed in module Text.Pandoc.Definition: splice 0 (after reify of MetaValue, MetaValue, Map, Text, MetaValue, Map, Me |
+| persistent | 2.18.1.0 | pass | pass |  |
+| persistent-mongoDB | 2.13.1.0 | fail | - | The plan has packages with known defects: |
 | persistent-postgresql | 2.14.3.0 | pass | ghc fail |  |
 | persistent-sqlite | 2.13.3.1 | pass | fail | src/Init.hs:87:8: error: module ‘Control.Monad.Logger’ not found |
 | persistent-template | 2.12.0.0 | pass | none |  |
 | phino | 0.0.173 | pass | ghc fail |  |
+| pontarius-xmpp | 0.5.7.2 | fail | - | source/Network/Xmpp/Tls.hs:125:1: error: could not match CertificateStore with CertificateStore |
+| postgresql-binary | 0.15.0.1 | pass | ghc fail |  |
+| postgresql-libpq | 0.11.0.0 | pass | pass |  |
+| postgresql-simple | 0.7.0.1 | pass | ghc fail |  |
 | pretty-simple | 4.1.4.0 | pass | none |  |
 | prettyprinter | 1.7.2 | pass | ghc fail |  |
+| prettyprinter-ansi-terminal | 1.1.4 | pass | ghc fail |  |
 | primitive | 0.9.1.0 | pass | pass |  |
 | process | 1.6.30.0 | pass | none |  |
 | profunctors | 5.6.3 | pass | none |  |
+| propellor | 5.18 | fail | - | src/Propellor/Property.hs:302:1: error: unsolved constraint t0 MetaType ~ DemoteRep 'KProxy |
+| protolude | 0.3.5 | pass | none |  |
 | psqueues | 0.2.8.3 | pass | pass |  |
+| quic | 0.3.27 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | quickcheck-instances | 0.4 | pass | pass |  |
 | random | 1.3.1 | pass | fail | test/Spec.hs:285:45: error: unsolved constraint StatefulGen g m |
 | rattletrap | 14.1.4 | pass | ghc fail |  |
 | reactive-banana | 1.3.2.0 | pass | fail | Test suite unit: FAIL (exit code 1) |
-| reflection | 2.1.9 | pass | fail | The plan needs build tools this compiler cannot run: |
+| recursion-schemes | 5.2.3 | pass | pass |  |
+| reflection | 2.1.9 | pass | fail | Test suite spec: FAIL (exit code -11) |
 | regex-base | 0.94.0.3 | pass | none |  |
+| regex-posix | 0.96.0.2 | pass | none |  |
 | regex-tdfa | 1.3.2.7 | pass | fail | Could not resolve dependencies. The plan needs packages that aihc cannot build: |
 | resourcet | 1.3.0 | pass | pass |  |
+| retry | 0.9.3.1 | pass | pass |  |
+| safe | 0.3.21 | pass | pass |  |
 | sbv | 14.9 | pass | ghc fail |  |
 | scientific | 0.3.10.0 | pass | fail | Test suite test-scientific: FAIL (exit code 1) |
 | semialign | 1.4 | pass | none |  |
@@ -234,40 +316,49 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | servant | 0.20.3.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | servant-client | 0.20.3.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | servant-docs | 0.13.1 | pass | fail | test/Servant/DocsSpec.hs:82:15: error: unsolved constraint Or (IsIn (:> (ReqBody' (': Required (': Strict '[])) (': JSON '[]) [Char]) (Verb 'POST 200 (': JSON ' |
-| servant-server | 0.20.3.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| servant-lucid | 0.9.0.6 | pass | pass |  |
+| servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
 | servant-swagger | 1.2.3 | pass | ghc fail |  |
 | shake | 0.19.9 | pass | ghc fail |  |
 | shakespeare | 2.2.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | shelly | 1.12.1.1 | pass | fail | test/src/LiftedSpec.hs:20:32: error: unsolved constraint ToFilePath t0 |
-| simple-sendfile | 0.2.34 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| simple-sendfile | 0.2.34 | pass | fail | timed out after 1800 seconds |
 | skylighting | 0.15.0.1 | pass | none |  |
 | skylighting-core | 0.15.0.1 | pass | pass |  |
-| snap | 1.1.3.3 | pass | pass |  |
+| snap | 1.1.3.3 | fail | - | The plan has packages with known defects: |
 | snap-core | 1.0.5.1 | pass | pass |  |
 | snap-server | 1.1.2.1 | pass | fail | Test suite testsuite: FAIL (exit code -13) |
+| some | 1.1 | pass | pass |  |
 | split | 0.2.5.1 | pass | pass |  |
 | splitmix | 0.1.3.2 | pass | pass |  |
 | statistics | 0.16.5.0 | pass | ghc fail |  |
+| stm | 2.5.3.1 | pass | none |  |
 | stratosphere | 1.0.1 | pass | ghc fail |  |
-| streaming-commons | 0.2.3.1 | pass | fail | The plan needs build tools this compiler cannot run: |
+| streaming-commons | 0.2.3.1 | pass | pass |  |
 | strict | 0.5.1 | pass | none |  |
 | swagger2 | 2.9.2 | pass | ghc fail |  |
-| syb | 0.7.4 | pass | fail | tests/Reify.hs:344:54: error: unsolved constraint Data (∀ d. (Data d) ⇒ d) |
+| syb | 0.7.4 | pass | pass |  |
 | tagged | 0.9 | pass | none |  |
+| tar | 0.7.2.0 | pass | fail | In properties (test suite): FC lint failed: |
 | tasty | 1.5.5 | pass | none |  |
+| tasty-hunit | 0.10.2 | pass | none |  |
 | tasty-quickcheck | 0.11.1 | pass | pass |  |
+| temporary | 1.3 | pass | pass |  |
 | texmath | 0.13.3.5 | pass | fail | Data/Aeson/Types/Internal.hs:130:5: error: not a method of the class Monad: term name ‘fail’ |
 | text | 2.1.5 | pass | ghc fail |  |
 | text-iso8601 | 0.2.0.0 | pass | pass |  |
+| text-short | 0.1.6.1 | pass | fail | timed out after 1800 seconds |
 | th-abstraction | 0.7.2.0 | pass | fail | In unit-tests (test suite): FC generation failed: Types: unbound runtime-representation variable: rep314350 |
 | th-compat | 0.1.7 | pass | fail | The plan needs build tools this compiler cannot run: |
+| th-expand-syns | 0.4.12.0 | pass | fail | In test-th-expand-syns (test suite): Template Haskell failed in module Main: splice 0: the engine failed: The compiler does not support a part of the quote [t\| |
 | th-lift | 0.8.7 | pass | fail | In test (test suite): FC lint failed: |
-| th-orphans | 0.13.17 | pass | fail | The plan needs build tools this compiler cannot run: |
+| th-lift-instances | 0.1.20 | pass | pass |  |
+| th-orphans | 0.13.17 | pass | fail | In test (test suite): Template Haskell failed in module Main: In aihc-splice-test-0: Template Haskell failed in module AihcSplice: splice 0: the engine failed:  |
 | these | 1.2.1 | pass | none |  |
 | tidal | 1.10.3 | pass | pass |  |
 | time | 1.16.0.1 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package time-1.16.0.1. Pass --immutable to install both into the |
 | time-compat | 1.9.9 | pass | pass |  |
-| time-manager | 0.5.2 | pass | fail | test/Spec.hs:38:5: error: not exported: term name ‘getUncaughtExceptionHandler’ |
+| time-manager | 0.5.2 | pass | pass |  |
 | tls | 2.6.5 | pass | fail | The plan needs build tools this compiler cannot run: |
 | transformers | 0.6.3.0 | pass | none |  |
 | transformers-base | 0.4.6.1 | pass | none |  |
@@ -276,28 +367,34 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | turtle | 1.6.2 | pass | ghc fail |  |
 | typed-process | 0.2.13.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | typst | 0.12.1 | pass | fail | Test suite typst-test: FAIL (exit code -6) |
+| unix | 2.8.8.0 | pass | ghc fail |  |
 | unix-compat | 0.7.4.1 | pass | pass |  |
 | unix-time | 0.6.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | unliftio | 0.2.25.1 | pass | ghc fail |  |
 | unordered-containers | 0.2.21.1 | pass | fail | 0 of 1 test suite passed. |
 | uuagc | 0.9.57 | pass | none |  |
+| uuid | 1.3.16.1 | pass | pass |  |
 | uuid-types | 1.0.6.1 | pass | pass |  |
 | vault | 0.3.2.0 | pass | pass |  |
 | vector | 0.13.2.0 | pass | ghc fail |  |
 | vector-algorithms | 0.9.1.1 | pass | fail | timed out after 1800 seconds |
+| versions | 6.0.9 | pass | pass |  |
+| void | 0.7.4 | pass | none |  |
 | vty | 6.7 | pass | none |  |
 | wai | 3.2.5 | pass | fail | The plan needs build tools this compiler cannot run: |
 | wai-app-static | 3.2.1 | pass | pass |  |
 | wai-extra | 3.1.18 | pass | fail | The plan needs build tools this compiler cannot run: |
-| wai-logger | 2.5.1 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| wai-logger | 2.5.1 | pass | pass |  |
 | warp | 3.4.22 | pass | fail | The plan needs build tools this compiler cannot run: |
 | warp-tls | 3.4.19 | pass | pass |  |
+| web-routes | 0.27.17 | pass | pass |  |
 | websockets | 0.13.0.0 | pass | pass |  |
 | witherable | 0.5 | pass | pass |  |
+| x509 | 1.7.7 | pass | pass |  |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
 | zip-archive | 0.5 | pass | pass |  |
-| zlib | 0.7.1.1 | pass | fail | Test suite tests: FAIL (exit code -6) |
+| zlib | 0.7.1.1 | pass | pass |  |
 
 ## Packages that do not compile with GHC
 
@@ -438,6 +535,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | composite-base | 0.8.3.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: composite-base => template-haskell>=2.11.1.0 && <2.22) |
 | composite-ekg | 0.8.2.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: composite-ekg => text>=1.2.2.2 && <1.3) |
 | concraft | 0.14.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: concraft => zlib>=0.5 && <0.7) |
+| configuration-tools | 0.7.1 | src/Configuration/Utils/Setup.hs:199:37: error: [GHC-83865] • Couldn't match expected type ‘Distribution.Verbosity.Verbosity’ |
 | control-monad-exception | 0.11.4 | Control/Monad/Loc/Transformers.hs:11:1: error: [GHC-61948] Could not find module ‘Control.Monad.Trans.Error’. |
 | couchdb-conduit | 0.10.6 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: couchdb-conduit => transformers>=0.2 && <0.4) |
 | cpsa | 4.4.9 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: cpsa => deepseq>=1.4.8 && <1.5, bytestring => deepseq==1.5.1.0/installed-e519) |
@@ -478,6 +576,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | fltkhs | 0.8.0.3 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: fltkhs => fltkhs:setup.base>=4.5 && <4.14) |
 | freckle-app | 1.27.0.3 | Error: [Cabal-7107] Could not resolve dependencies: |
 | free-game | 1.2 | Codec/Picture/RGBA8.hs:80:86: error: [GHC-88464] Variable not in scope: wordToInteger :: Word# -> a0 |
+| fsnotify | 0.4.4.0 | src/lib/Data/String/Interpolate/Conversion/TextSink.hs:69:20: error: [GHC-87543] Ambiguous occurrence ‘LT.fromString’. |
 | futhark | 0.29.1 | timed out after 900 seconds |
 | gf | 3.12 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: gf => ghc-prim>=0.5.0 && <=0.10.0, base => ghc-prim==0.13.0/installed-b8c9) |
 | ghc-exactprint | 1.14.3.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: ghc-exactprint => base>=4.22 && <4.23) |
@@ -577,6 +676,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | husk-scheme | 3.20 | hs-src/Language/Scheme/Plugins/CPUTime.hs:28:8: error: [GHC-88464] Variable not in scope: |
 | idris | 1.3.4 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: idris => vector<0.13) |
 | ihaskell | 0.13.0.0 | Error: [Cabal-7107] Could not resolve dependencies: |
+| imm | 2.1.3.0 | src/main/Database/SQLite.hs:146:27: error: [GHC-18872] • Couldn't match type: Database.Beam.Backend.SQL.SQL92.Sql92ExpressionSelectSyntax |
 | influxdb | 1.9.3.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: influxdb => base>=4.11 && <4.21) |
 | intero | 0.1.40 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: intero => ghc>=7.8 && <=8.6.5) |
 | irc-client | 1.1.2.3 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: irc-client => tls>=1.3 && <1.6) |
