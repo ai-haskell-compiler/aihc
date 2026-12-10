@@ -61,7 +61,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
-import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reportUnsolvedDict, solveDict, solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reclassifyIrreduciblePred)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
@@ -2690,12 +2690,60 @@ solveInstanceDefaultSignature className givens predicates = do
 
 solveInstanceSuperClass :: Text -> [Pred] -> Pred -> TcM EvTerm
 solveInstanceSuperClass className givens predicate = do
-  result <- attemptInstanceConstraint className givens predicate
+  fromInstance <- superClassFromInstance className givens predicate
+  result <- maybe (attemptInstanceConstraint className givens predicate) (pure . Right) fromInstance
   case result of
     Right term -> pure term
     Left (stuck, evidenceVariable) -> do
       reportUnsolvedDict stuck
       pure (EvVarTerm evidenceVariable)
+
+-- | Solve a superclass of an instance through the single instance that
+-- matches it. Only the instance context uses the givens.
+--
+-- A superclass of a given can be the dictionary that the instance
+-- defines. In @instance (Alt p, Inp (Fx p)) => Pars (Fx p)@ with @class
+-- Pars m => Look m@ and @class Look m => Inp m@, the given @Inp (Fx p)@
+-- gives @Pars (Fx p)@, and its superclass @Alt (Fx p)@. If the superclass
+-- of the dictionary comes from that path, the dictionary refers to itself
+-- and the program does not end. GHC does not use such a path. The instance
+-- @Alt p => Alt (Fx p)@ gives the superclass without a loop.
+--
+-- When the instance cannot solve the superclass, the state goes back, and
+-- the usual solution applies.
+superClassFromInstance :: Text -> [Pred] -> Pred -> TcM (Maybe EvTerm)
+superClassFromInstance className givens predicate =
+  case predicate of
+    -- Without a given, the usual solution uses only instances, and it
+    -- shares the dictionaries of an instance cycle.
+    ClassPred {} | not (null givens) -> do
+      saved <- saveTcSnapshot
+      evidenceVariable <- freshEvVar
+      let constraint = mkWantedCt predicate evidenceVariable (InstOrigin className) Nothing
+      reduced <- reduceByInstance constraint
+      solved <- case reduced of
+        Just parts -> all isSolved <$> mapM (solveDictWithGivens givens) parts
+        Nothing -> pure False
+      evidence <- if solved then lookupEvidence evidenceVariable >>= traverse expand else pure Nothing
+      case evidence of
+        Just term -> pure (Just term)
+        Nothing -> do
+          restoreTcSnapshot saved
+          pure Nothing
+    _ -> pure Nothing
+  where
+    isSolved result =
+      case result of
+        DictSolved -> True
+        DictStuck _ -> False
+    expand term =
+      case term of
+        EvDict origin name types arguments -> EvDict origin name types <$> mapM expandArgument arguments
+        _ -> pure term
+    expandArgument argument =
+      case argument of
+        EvVarTerm variable -> fromMaybe argument <$> lookupEvidence variable
+        _ -> pure argument
 
 -- | Try to solve one instance constraint. A stuck constraint gives no error.
 -- The stuck result keeps the evidence variable of the attempt.

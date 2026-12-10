@@ -1,0 +1,45 @@
+extensions: [FlexibleContexts, FlexibleInstances, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Test where
+  class Alt f where
+    name :: f a -> f a
+  class Alt m => Pars m
+  class Pars m => Look m
+  class Look m => Inp m
+  newtype Fx p a = Fx (p a)
+  instance Alt p => Alt (Fx p) where
+    name x = x
+  instance (Alt p, Inp (Fx p)) => Pars (Fx p)
+  instance (Alt p, Inp (Fx p)) => Look (Fx p)
+  instance Alt p => Inp (Fx p)
+status: pass
+reason: The superclass of an instance comes from the matching instance, not from a superclass of a given of the context. That path gives a dictionary that refers to itself, and the program does not end.
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Test where
+  class Alt f where
+  └─ class methods: name ∷ ∀ f a. (Alt f) ⇒ f a → f a
+    name :: f a -> f a
+  class Alt m => Pars m
+  └─ class methods:
+  class Pars m => Look m
+  └─ class methods:
+  class Look m => Inp m
+  └─ class methods:
+  newtype Fx p a = Fx (p a)
+          │        └─ type: ∀ p a. p a → Fx p a
+          └─ type: (Type → Type) → Type → Type
+  instance Alt p => Alt (Fx p) where
+  └─ $fAltFxp ∷ ∀ p. (Alt p) ⇒ Alt (Fx p)
+    name x = x
+    │    └─ type: Fx p a
+    └─ name ∷ ∀ a. Fx p a → Fx p a
+  instance (Alt p, Inp (Fx p)) => Pars (Fx p)
+  └─ $fParsFxp ∷ ∀ p. (Alt p, Inp (Fx p)) ⇒ Pars (Fx p) [superclasses: $fAltFxp @p (given Alt p)]
+  instance (Alt p, Inp (Fx p)) => Look (Fx p)
+  └─ $fLookFxp ∷ ∀ p. (Alt p, Inp (Fx p)) ⇒ Look (Fx p) [superclasses: $fParsFxp @p (given Alt p, given Inp Fx p)]
+  instance Alt p => Inp (Fx p)
+  └─ $fInpFxp ∷ ∀ p. (Alt p) ⇒ Inp (Fx p) [superclasses: $fLookFxp @p (given Alt p, $fInpFxp @p (given Alt p))]
