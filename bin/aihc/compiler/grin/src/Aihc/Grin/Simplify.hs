@@ -62,7 +62,7 @@ module Aihc.Grin.Simplify
 where
 
 import Aihc.Grin.Allocation (placeGrinAllocations)
-import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique, minimumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique, programVarUniqueRange)
 import Aihc.Grin.Gc (substituteExpr)
 import Aihc.Grin.Primitive (primitiveAllocates, primitiveInitializes)
 import Aihc.Grin.Syntax
@@ -149,8 +149,9 @@ simplifyGrinProgram program00 =
           envPointerVars = Set.empty,
           envBoxWorkers = workers,
           envDiverging = divergingFunctions program,
-          envUniqueOffset = 1 + maximumProgramVarUnique program - minimumProgramVarUnique program
+          envUniqueOffset = 1 + largestUnique - smallestUnique
         }
+    (smallestUnique, largestUnique) = programVarUniqueRange program
     simplifyFunction function =
       function {grinFunctionBody = fst (simplifyExpr env (grinFunctionBody function))}
 
@@ -476,11 +477,13 @@ boxWorkers program =
                   function
                     { grinFunctionName = workerName function,
                       grinFunctionResultRep = ResultRep fieldRep,
-                      grinFunctionBody = unboxTails constructor (maximumProgramVarUnique program + 1) (grinFunctionBody function)
+                      grinFunctionBody = unboxTails constructor nextUnique (grinFunctionBody function)
                     }
               }
     ]
   where
+    -- One walk of the program gives the first free unique of all workers.
+    nextUnique = maximumProgramVarUnique program + 1
     names = Set.fromList (map grinFunctionName (grinFunctions program))
     -- A candidate name is the name of the function, then "_unboxed", and
     -- then a number or nothing. Thus two workers do not get the same name.

@@ -574,17 +574,23 @@ addLocations solver node locations = do
   addPending solver node locations
 
 -- | Add locations to the pending set of a set node.
+--
+-- A queued set node takes the locations without a check: 'solve' removes
+-- the locations that the node holds when it takes the node. Another set
+-- node goes on the worklist only when a location is new to it.
 addPending :: Solver s -> Int -> IntSet -> ST s ()
 addPending solver node locations = do
-  current <- readAt (solverSets solver) node
-  let new = locations `IntSet.difference` current
-  unless (IntSet.null new) $ do
-    modifyAt (solverDeltas solver) node (<> new)
-    queued <- readSTRef (solverQueued solver)
-    already <- MU.read queued node
-    unless already $ do
-      MU.write queued node True
-      modifySTRef' (solverWorklist solver) (node :)
+  queued <- readSTRef (solverQueued solver)
+  already <- MU.read queued node
+  if already
+    then modifyAt (solverDeltas solver) node (<> locations)
+    else do
+      current <- readAt (solverSets solver) node
+      let new = locations `IntSet.difference` current
+      unless (IntSet.null new) $ do
+        writeAt (solverDeltas solver) node new
+        MU.write queued node True
+        modifySTRef' (solverWorklist solver) (node :)
 
 addLocation :: Solver s -> Int -> Int -> ST s ()
 addLocation solver node location = addLocations solver node (IntSet.singleton location)
@@ -595,7 +601,7 @@ addEdge solver from to =
   unless (from == to) $ do
     successors <- readAt (solverSuccessors solver) from
     unless (IntSet.member to successors) $ do
-      writeAt (solverSuccessors solver) from (IntSet.insert to successors)
+      modifyAt (solverSuccessors solver) from (const (IntSet.insert to successors))
       counts <- readSTRef (solverPredecessorCount solver)
       MU.modify counts (+ 1) to
       predecessors <- readSTRef (solverPredecessor solver)
@@ -611,7 +617,7 @@ addTrigger :: Solver s -> Int -> Trigger -> ST s ()
 addTrigger solver node trigger = do
   modifyAt (solverTriggers solver) node (trigger :)
   current <- readAt (solverSets solver) node
-  forM_ (IntSet.toList current) (seeLocation solver trigger)
+  forSet_ current (seeLocation solver trigger)
 
 -- | The set nodes of the fields of the node that a location holds. The
 -- node gets its set nodes when the location is made, and a location holds
@@ -651,14 +657,20 @@ solve solver = do
             if node /= escapeNode && size > solverWidenLimit solver
               then widen solver node merged
               else do
-                writeAt (solverSets solver) node merged
+                modifyAt (solverSets solver) node (const merged)
                 sizes <- readSTRef (solverSetSizes solver)
                 MU.write sizes node size
                 successors <- readAt (solverSuccessors solver) node
-                forM_ (IntSet.toList successors) $ \successor -> addPending solver successor new
+                forSet_ successors $ \successor -> addPending solver successor new
                 triggers <- readAt (solverTriggers solver) node
-                forM_ triggers $ \trigger -> forM_ (IntSet.toList new) (seeLocation solver trigger)
+                forM_ triggers $ \trigger -> forSet_ new (seeLocation solver trigger)
       solve solver
+
+-- | Do an action for each member of a set, from the smallest. A left fold
+-- of an 'IntSet' does not reverse the bits of each word, as a right fold
+-- does.
+forSet_ :: IntSet -> (Int -> ST s ()) -> ST s ()
+forSet_ set action = IntSet.foldl' (\rest member -> rest >> action member) (pure ()) set
 
 -- | The set of a set node after it gets new locations.
 --
@@ -699,7 +711,7 @@ widen solver node locations = do
   MU.write sizes node 1
   escapeLocations solver locations
   successors <- readAt (solverSuccessors solver) node
-  forM_ (IntSet.toList successors) $ \successor -> addLocation solver successor unknownLocation
+  forSet_ successors $ \successor -> addLocation solver successor unknownLocation
   triggers <- readAt (solverTriggers solver) node
   forM_ triggers (fireUnknown solver)
 
@@ -1152,7 +1164,7 @@ sharedLocations ::
   IntSet ->
   IntSet
 sharedLocations sets locationNodes functions evalNodes variables uses statics =
-  close IntSet.empty (IntSet.toList seeds)
+  close IntSet.empty seeds
   where
     setOf node = fromMaybe IntSet.empty (sets V.!? node)
     seeds =
@@ -1178,28 +1190,26 @@ sharedLocations sets locationNodes functions evalNodes variables uses statics =
                 Just node <- [Map.lookup var nodes]
               ]
         )
-    close shared pending =
-      case pending of
-        [] -> shared
-        location : rest
-          | IntSet.member location shared || isUnknownLocation location -> close shared rest
-          | otherwise ->
-              let nodes = fromMaybe Map.empty (locationNodes V.!? location)
-                  reached =
-                    concat
-                      [ concatMap (IntSet.toList . setOf) fields
-                          <> thunkResults tag
-                      | (tag, fields) <- Map.toList nodes
-                      ]
-               in close (IntSet.insert location shared) (reached <> rest)
+    -- The closure goes in steps. Each step adds the locations that are new
+    -- and gets the locations that they reach.
+    close shared frontier
+      | IntSet.null new = shared
+      | otherwise = close (shared `IntSet.union` new) (IntSet.unions (map reach (IntSet.toList new)))
+      where
+        new = IntSet.filter (not . isUnknownLocation) (frontier `IntSet.difference` shared)
+    reach location =
+      IntSet.unions
+        [ IntSet.unions (map setOf fields) `IntSet.union` thunkResults tag
+        | (tag, fields) <- Map.toList (fromMaybe Map.empty (locationNodes V.!? location))
+        ]
     -- A shared thunk keeps its result after its update, so the result has
     -- a reference from the thunk and one from each evaluation.
     thunkResults tag =
       case tag of
         GrinThunk functionName ->
-          maybe [] (IntSet.toList . setOf) (Map.lookup functionName evalNodes)
-            <> maybe [] (concatMap (IntSet.toList . setOf) . resultNodes . functionResults) (Map.lookup functionName functions)
-        _ -> []
+          maybe IntSet.empty setOf (Map.lookup functionName evalNodes)
+            `IntSet.union` maybe IntSet.empty (IntSet.unions . map setOf . resultNodes . functionResults) (Map.lookup functionName functions)
+        _ -> IntSet.empty
 
 resultNodes :: Results -> [Int]
 resultNodes results =
