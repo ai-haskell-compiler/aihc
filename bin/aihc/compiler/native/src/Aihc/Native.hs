@@ -27,6 +27,7 @@ module Aihc.Native
     llvmLto,
     llvmLtoArguments,
     llvmLtoLinkArguments,
+    llvmLtoPartitionArguments,
     nativeTargetTriple,
     nativeTargetStoreDirectory,
     nativeCpsPrimitiveCall,
@@ -337,6 +338,30 @@ llvmLtoLinkArguments target lto level =
   case llvmLtoArguments target lto of
     [] -> []
     arguments -> arguments <> [optimizationArgument level] <> llvmLinkCodeGenerationArguments <> ["-Wl,-x" | level == Os]
+
+-- | The arguments that let the link of a link-time optimized build
+-- generate the code of the whole program in parallel partitions; see
+-- 'llvmLto'. The link first optimizes the program as one module. Then the
+-- code generator of LLVM runs on one thread, unless the module is split
+-- into partitions. For the 192 MB of bitcode of @aihc-tc-bench@ at @-O2@,
+-- that code generation took approximately 5 minutes on one thread.
+--
+-- Only LLD links the partitions correctly. With GNU ld and the LLVM gold
+-- plugin, a partition refers to a thread-local variable of another
+-- partition as an ordinary symbol, and the link fails with "TLS definition
+-- mismatches non-TLS reference". LLVM 18 and LLVM 21 both do this, also
+-- for a small C program. The runtime has thread-local variables. Thus a
+-- link uses partitions only when LLD is available, and then it links with
+-- LLD.
+--
+-- The arguments are the count of partitions and whether LLD is available.
+-- A count of 1 gives no argument. The partitions change the layout of the
+-- code, so the executable depends on the count. The linker of macOS takes
+-- no partition count, so a link there gives no argument.
+llvmLtoPartitionArguments :: NativeTarget -> Bool -> Bool -> Int -> [String]
+llvmLtoPartitionArguments target lto lld count
+  | llvmLto target lto && System.os /= "darwin" && lld && count > 1 = ["-fuse-ld=lld", "-Wl,--lto-partitions=" <> show count]
+  | otherwise = []
 
 -- | The LLVM code generator options of the @llvm@ target.
 --

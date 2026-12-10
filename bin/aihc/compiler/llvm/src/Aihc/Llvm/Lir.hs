@@ -237,8 +237,15 @@ declareExtern external =
     signature = externFunctionSignature external
 
 -- | The name of the constant that holds one trap message.
+--
+-- The name must not start with @.L@. An assembler keeps such a name as a
+-- temporary label, which only its own object can use. The LTO link of an
+-- @-O2@ build can generate the code of the program in parallel partitions,
+-- and a partition then refers to a constant in another partition by its
+-- name. Without partitions, LLVM still writes a private value with a
+-- temporary label, so the name does not go into the symbol table.
 trapMessageName :: Int -> Text
-trapMessageName index = ".Llir_trap_" <> tshow index
+trapMessageName index = "aihc_lir_trap_" <> tshow index
 
 -- | The attribute groups of the module. Every function definition and
 -- declaration carries 'functionAttributes', and the trap blocks call
@@ -566,8 +573,11 @@ hasStackArguments signature =
   where
     (floats, integers) = partition isFloatType (signatureParameters signature)
 
+-- | The name of a call shim. As for 'trapMessageName', the name must not
+-- start with @.L@, because a partition of the LTO link can call a shim that
+-- another partition defines.
 callShimName :: Int -> Text
-callShimName index = "@" <> quote (".Llir_call_" <> tshow index)
+callShimName index = "@" <> quote ("aihc_lir_call_" <> tshow index)
 
 -- | A @tailcc@ callee removes its stack arguments, and the caller then moves
 -- the stack pointer back. At -O0, LLVM for AArch64 can put a spill reload
