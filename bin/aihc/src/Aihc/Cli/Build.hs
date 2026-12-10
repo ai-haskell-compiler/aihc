@@ -69,12 +69,9 @@ import Aihc.PackagePlan
     PlanOrigin (..),
     PlanRequest (..),
     PlannedPackages (..),
-    SkippedTestSuites (..),
     ToolPlan (..),
     coreLibsEmbedded,
     planBuildContext,
-    renderSkippedReasons,
-    renderSkippedTestSuites,
   )
 import Aihc.PackagePlan.Project (ProjectComponent (..))
 import Aihc.Resolve (Package (..), PackageId (..))
@@ -362,10 +359,7 @@ packageTargets kind options config storeTargetRoot = do
           (if origin == PlanLocal then defaultBuildRoot root else currentDirectory </> ".aihc-target")
           (buildBuildRoot options)
       buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
-  let skipped = Map.lookup (planName rootPlan) (plannedSkippedTestSuites planned)
-  forM_ skipped $ \suites ->
-    mapM_ (progressReport (compileProgress config) . ProgressLog) (renderSkippedTestSuites (planName rootPlan) suites)
-  targets <- programTargets kind config (plannedPackage planned) rootPlan origin buildRoot (buildOutput options) selection skipped
+  targets <- programTargets kind config (plannedPackage planned) rootPlan origin buildRoot (buildOutput options) selection
   pure (buildLocations storeTargetRoot buildRoot False, targets)
 
 -- | The executables or the test suites of a planned package, or the ones
@@ -373,11 +367,9 @@ packageTargets kind options config storeTargetRoot = do
 -- of a program. The origin is what the user asked for: a directory is
 -- local, a Hackage release is not. The artifacts go under the build root,
 -- and the programs go into the output directory, or else under the build
--- root. The plan can leave out test suites that need a package that aihc
--- cannot build. Such a test suite is not a target, and a selection that
--- names it is an error.
-programTargets :: ProgramKind -> ModuleCompileConfig -> (PackageName -> IO PackagePlan) -> PackagePlan -> PlanOrigin -> FilePath -> Maybe FilePath -> Maybe [String] -> Maybe SkippedTestSuites -> IO [ExecutableTarget]
-programTargets kind config lookupPlan rootPlan origin buildRoot output selection skipped = do
+-- root.
+programTargets :: ProgramKind -> ModuleCompileConfig -> (PackageName -> IO PackagePlan) -> PackagePlan -> PlanOrigin -> FilePath -> Maybe FilePath -> Maybe [String] -> IO [ExecutableTarget]
+programTargets kind config lookupPlan rootPlan origin buildRoot output selection = do
   let target = compileTarget config
       platform = cabalPlatformForTarget target
       root = planSourcePath rootPlan
@@ -396,11 +388,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
       collect = case kind of
         ProgramExecutable -> HackageCabal.collectExecutablesIn
         ProgramTestSuite -> HackageCabal.collectTestSuitesIn
-  let skippedNames = maybe [] (map T.unpack . skippedTestSuiteNames) skipped
-  forM_ (fromMaybe [] selection) $ \name ->
-    when (name `elem` skippedNames) $
-      ioError (userError ("The test suite " <> name <> " of " <> unPackageName (planName rootPlan) <> " cannot build. " <> maybe "" renderSkippedReasons skipped))
-  buildable <- filter ((`notElem` skippedNames) . executableInfoName) <$> collect (planBuildContext platform rootPlan) gpd root
+  buildable <- collect (planBuildContext platform rootPlan) gpd root
   -- A package without a test suite has nothing to test, and the command
   -- that tests a project passes over it.
   when (null buildable && kind == ProgramExecutable) $
@@ -481,7 +469,7 @@ dataDirectoryVariables rootPlan plans = do
 -- the @bin@ directory of the build root of the locations.
 buildPlannedExecutable :: ModuleCompileConfig -> InstallLocations -> (PackageName -> IO PackagePlan) -> PackagePlan -> String -> IO FilePath
 buildPlannedExecutable config locations lookupPlan rootPlan name = do
-  targets <- programTargets ProgramExecutable config lookupPlan rootPlan (planOrigin rootPlan) (locationBuildRoot locations) Nothing (Just [name]) Nothing
+  targets <- programTargets ProgramExecutable config lookupPlan rootPlan (planOrigin rootPlan) (locationBuildRoot locations) Nothing (Just [name])
   compiled <- installExecutables config locations (map executableComponent targets)
   case zip targets compiled of
     [(executable, compiledExecutable)] -> do

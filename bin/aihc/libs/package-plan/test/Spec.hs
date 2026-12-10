@@ -84,7 +84,6 @@ main =
       testCase "parses constraint arguments" test_parsesConstraints,
       testCase "plans local packages and honours a lock" test_plansLocalPackages,
       testCase "plans the build tools of a library for the host" test_plansBuildTools,
-      testCase "skips a test suite that needs a package that aihc cannot build" test_skipsUnsupportedTestSuite,
       testCase "refuses a plan with a package that has known defects" test_refusesKnownBadPackage,
       testCase "package lock fixtures" test_packageLockFixtures,
       testCase "parses a project file" test_parsesProjectFile,
@@ -915,7 +914,7 @@ test_searchableFlags = do
                 ]
           )
   assertEqual "only the automatic flag guarding library deps" ["deps"] (map unFlagName (searchableFlags (Linux, X86_64) Nothing gpd))
-  assertEqual "a root with tests also searches the test flag" ["deps", "tests"] (map unFlagName (searchableFlags (Linux, X86_64) (Just (Stanzas True False Nothing Set.empty)) gpd))
+  assertEqual "a root with tests also searches the test flag" ["deps", "tests"] (map unFlagName (searchableFlags (Linux, X86_64) (Just (Stanzas True False Nothing)) gpd))
   assertEqual
     "the library dependencies under the defaults"
     ["y", "z"]
@@ -923,7 +922,7 @@ test_searchableFlags = do
   assertEqual
     "the dependencies with tests requested"
     ["hspec", "y", "z"]
-    (map unPackageName (Map.keys (candidateDependencies (Linux, X86_64) Map.empty Set.empty (mkFlagAssignment []) Set.empty (Just (Stanzas True False Nothing Set.empty)) gpd)))
+    (map unPackageName (Map.keys (candidateDependencies (Linux, X86_64) Map.empty Set.empty (mkFlagAssignment []) Set.empty (Just (Stanzas True False Nothing)) gpd)))
 
 test_lockRoundTrip :: Assertion
 test_lockRoundTrip = do
@@ -1161,57 +1160,6 @@ test_plansBuildTools =
     case unknown of
       Right _ -> assertFailure "a build-tools entry without a package must stay a plan error"
       Left err -> assertBool (show err) ("frobnicate" `isInfixOf` show (err :: IOException))
-
--- A test suite that needs a package that aihc cannot build does not stop
--- the plan of the other test suites. The doctests suite of a Hackage
--- package needs doctest, and doctest needs ghc. A test suite that the
--- plan leaves out contributes no dependencies.
-test_skipsUnsupportedTestSuite :: Assertion
-test_skipsUnsupportedTestSuite =
-  withTempDir "aihc-package-plan" $ \directory -> do
-    let root = directory </> "root"
-        docs = directory </> "docs"
-        testSuite name dependencies = ["test-suite " <> name, "  type: exitcode-stdio-1.0", "  default-language: Haskell2010", "  main-is: Main.hs", "  build-depends: " <> dependencies]
-    mapM_ (createDirectoryIfMissing True) [root, docs]
-    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base"] <> unlines (testSuite "doctests" "base, root, docs" <> testSuite "spec" "base, root"))
-    writeFile (docs </> "docs.cabal") (cabalFile "docs" "1.0" [] ["build-depends: base, ghc"])
-    queries <- newHackageQueries offlineQueries
-    let request =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Just [],
-              requestTestSuites = True,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Just (hackageSourceFor queries),
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
-            }
-    planned <- planPackages request
-    assertEqual
-      "the plan skips the doctests suite"
-      [("root", ["doctests"], [["root", "docs", "ghc"]])]
-      [ (unPackageName name, map T.unpack (skippedTestSuiteNames skipped), map (map unPackageName . unsupportedPath) (skippedTestSuiteReasons skipped))
-      | (name, skipped) <- Map.toList (plannedSkippedTestSuites planned)
-      ]
-    assertBool "the plan does not have docs" (Map.notMember (mkPackageName "docs") (plannedPlans planned))
-    -- When the library needs the package, no test suite can help, and the
-    -- plan fails.
-    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, docs"] <> unlines (testSuite "spec" "base, root, docs"))
-    failed <- try (planPackages request)
-    case failed of
-      Right _ -> assertFailure "a library that needs ghc must stay a plan error"
-      Left err -> assertBool (show err) ("Dependency chain: root -> docs -> ghc" `isInfixOf` show (err :: IOException))
 
 -- A root beside a sibling package plans without asking Hackage: the
 -- siblings and the core libraries are the only candidates. The plan is the
