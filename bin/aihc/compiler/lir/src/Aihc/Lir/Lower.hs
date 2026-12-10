@@ -188,10 +188,12 @@ data LowerOptions = LowerOptions
     -- stores its continuation. The info table of each function object also
     -- names the descriptor, so the cost-centre profiler of the runtime can
     -- name each continuation frame on the stack. A continuation counts as
-    -- the function that it continues. The stores do not change the other
-    -- code, so a unit with cost centres keeps the code of an optimized
-    -- unit. Each unit holds its own descriptors, so the units do not need
-    -- a whole-program build.
+    -- the function that it continues. The table of a saturated constructor
+    -- names a descriptor with the name of the constructor, so the heap
+    -- profile by info table can name constructor objects. The stores do
+    -- not change the other code, so a unit with cost centres keeps the
+    -- code of an optimized unit. Each unit holds its own descriptors, so
+    -- the units do not need a whole-program build.
     lowerProfileCostCentres :: !Bool,
     -- | Copy small continuations into the functions that call them by
     -- tail calls. See 'copiedContinuations'. The copies make the code
@@ -363,8 +365,8 @@ data RuntimeInfo = RuntimeInfo
     -- | The index of a constructor in its data declaration, and zero for
     -- every other object.
     infoConstructorIndex :: !Int,
-    -- | The function whose cost centre the table names when the unit has
-    -- cost centres. See 'lowerProfileCostCentres'.
+    -- | The function or constructor whose cost centre the table names when
+    -- the unit has cost centres. See 'lowerProfileCostCentres'.
     infoCostCentre :: !(Maybe FunctionName)
   }
 
@@ -787,7 +789,11 @@ lowerEnvironment options gcProgram =
               infoObjectKind = runtimeInfoKeyObjectKind key,
               infoSrt = Nothing,
               infoConstructorIndex = Map.findWithDefault 0 name constructorIndices,
-              infoCostCentre = Nothing
+              -- With cost centres, the saturated table names a descriptor
+              -- with the name of the constructor, so a heap profile by info
+              -- table can name its objects. The partial table has its next
+              -- stage in that word.
+              infoCostCentre = if stage == SaturatedConstructor then Just (FunctionName name) else Nothing
             }
         )
       | (name, layouts) <- constructorLayouts,

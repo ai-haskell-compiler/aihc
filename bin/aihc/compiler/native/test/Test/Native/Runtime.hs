@@ -82,7 +82,9 @@ tests =
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the capability halts" True EndsWithReturn,
       runtimeStatisticsTest "no statistics file is written without AIHC_RTS_STATS" False EndsWithProcessExit,
       allocationProfileTest,
-      tickyReportTest
+      tickyReportTest,
+      heapProfileTest "-hT gives each object kind a band of live bytes" "-hT",
+      heapProfileTest "-hi gives each info table a band of live bytes" "-hi"
     ]
 
 -- | Compile one C program against the selected runtime with a 64-byte initial
@@ -1295,6 +1297,101 @@ dynamicAllocationSource =
       "  large->header = (AihcSlot)(uintptr_t)&info;",
       "  large->fields[0] = 99;",
       "  if ((AihcSlot)(uintptr_t)large == root || ((AihcValue *)(uintptr_t)root)->fields[0] != 17) return 3;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | The heap profile of the RTS options -hT and -hi.
+--
+-- The program keeps three objects live through one full collection and
+-- drops them before the next one. With -i0, each full collection takes a
+-- census. The program writes the band and the bytes of each object to
+-- @expected@, and each band must lose exactly those bytes between the two
+-- censuses. The exit adds an empty sample. The two censuses see the same
+-- other objects, so the test does not depend on the objects of the
+-- runtime itself.
+heapProfileTest :: String -> String -> TestTree
+heapProfileTest name option =
+  runtimeProgramTestWith name ["+RTS", option, "-i0", "-poheap", "-RTS"] environment heapProfileSource check
+  where
+    environment directory = [("AIHC_HEAP_TEST_DIRECTORY", directory)]
+    check directory = do
+      profile <- readFile (directory </> "heap.hp")
+      expected <- readFile (directory </> "expected")
+      let samples = heapSamples (lines profile)
+      (live, dropped) <- case drop (length samples - 3) samples of
+        [kept, freed, final] | final == Map.empty -> pure (kept, freed)
+        _ -> assertFailure ("two censuses and an empty last sample:\n" <> profile)
+      let bands = [(band, read bytes) | line <- lines expected, [band, bytes] <- [words line]] :: [(String, Integer)]
+      assertEqual "the program wrote three bands" 3 (length bands)
+      mapM_
+        ( \(band, bytes) ->
+            assertEqual
+              ("the bytes that band " <> band <> " lost:\n" <> profile)
+              bytes
+              (Map.findWithDefault 0 band live - Map.findWithDefault 0 band dropped)
+        )
+        bands
+
+-- | The samples of a profile in the GHC .hp format: the bands between each
+-- BEGIN_SAMPLE line and its END_SAMPLE line.
+heapSamples :: [String] -> [Map String Integer]
+heapSamples rows =
+  case dropWhile (not . isBegin) rows of
+    [] -> []
+    _ : rest ->
+      let (sample, after) = break isEnd rest
+       in Map.fromList [(band, read bytes) | row <- sample, [band, bytes] <- [words row]] : heapSamples (drop 1 after)
+  where
+    isBegin row = take 1 (words row) == ["BEGIN_SAMPLE"]
+    isEnd row = take 1 (words row) == ["END_SAMPLE"]
+
+-- | Keep a boxed array, a byte array, and a constructor whose info table
+-- names a cost-centre descriptor, as a unit built with --profile does.
+-- Write the band of each in the mode that the options selected.
+heapProfileSource :: String
+heapProfileSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <inttypes.h>",
+      "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include <unistd.h>",
+      "static const uint8_t leaf_is_pointer[] = {0};",
+      "static const AihcCostCentre leaf_centre = {AIHC_COST_CENTRE_MAGIC, \"Leaf\", \"Test.Heap\", \"heap-test\"};",
+      "static const struct { AihcInfo info; const AihcCostCentre *centre; } leaf = {",
+      "  {.identity = 1, .field_is_pointer = leaf_is_pointer, .field_count = 1, .object_kind = AIHC_OBJECT_NODE}, &leaf_centre};",
+      "static void band(FILE *file, const char *kind, const AihcValue *object, const char *named) {",
+      "  uint64_t bytes = sizeof(AihcSlot) * aihc_value_words(object);",
+      "  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_TYPE) fprintf(file, \"%s %\" PRIu64 \"\\n\", kind, bytes);",
+      "  else if (named != NULL) fprintf(file, \"%s %\" PRIu64 \"\\n\", named, bytes);",
+      "  else fprintf(file, \"%s@0x%\" PRIxPTR \" %\" PRIu64 \"\\n\", kind, (uintptr_t)aihc_value_info_table(object), bytes);",
+      "}",
+      "int main(int argc, char *const argv[]) {",
+      "  if (chdir(getenv(\"AIHC_HEAP_TEST_DIRECTORY\")) != 0) return 1;",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_NONE) return 2;",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcSlot roots[3];",
+      "  aihc_ensure_heap(capability, aihc_array_words(100), 0, NULL, NULL);",
+      "  roots[0] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 100, 0);",
+      "  aihc_ensure_heap(capability, aihc_byte_array_words(1000, 0, 1), 1, roots, NULL);",
+      "  roots[1] = (AihcSlot)(uintptr_t)aihc_byte_array_new(capability, 1000);",
+      "  aihc_ensure_heap(capability, 2, 2, roots, NULL);",
+      "  AihcValue *node = aihc_gc_allocate(capability, 2);",
+      "  node->header = (AihcSlot)(uintptr_t)&leaf.info;",
+      "  node->fields[0] = 5;",
+      "  roots[2] = (AihcSlot)(uintptr_t)node;",
+      "  aihc_gc_collect_generation(capability, 2, 3, roots, NULL);",
+      "  FILE *expected = fopen(\"expected\", \"w\");",
+      "  if (expected == NULL) return 3;",
+      "  band(expected, \"MUT_ARR_PTRS\", aihc_untag(roots[0]), NULL);",
+      "  band(expected, \"ARR_WORDS\", aihc_untag(roots[1]), NULL);",
+      "  band(expected, \"CONSTR\", aihc_untag(roots[2]), \"CONSTR:heap-test:Test.Heap:Leaf\");",
+      "  if (fclose(expected) != 0) return 4;",
+      "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
+      "  aihc_runtime_statistics_report();",
       "  return 0;",
       "}"
     ]

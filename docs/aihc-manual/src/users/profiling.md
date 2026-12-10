@@ -280,3 +280,73 @@ On the compiler itself, at `-N12`, a profiled build had these costs compared wit
 
 The time includes the write of the report.
 A long run can give a large report.
+
+## Heap profile
+
+Use a heap profile to find the objects that use the most memory over time.
+The heap profile is similar to a GHC heap profile from `+RTS -hT` or `+RTS -hi`.
+
+Each program can write a heap profile.
+You do not need `--profile` for `-hT`.
+Give the RTS options when you run the program:
+
+```bash
+./count +RTS -hT -RTS
+```
+
+The program writes the file `count.hp` in the current directory.
+The file has the format of a GHC `.hp` file.
+Use hp2ps or eventlog2html to show it as a graph:
+
+```bash
+nix shell nixpkgs#haskellPackages.eventlog2html -c eventlog2html count.hp
+```
+
+### Select the bands
+
+A profile has a sample at each census.
+A sample gives the live bytes of each band.
+
+| Option | Band |
+| --- | --- |
+| `-hT` | The kind of the object: `CONSTR`, `FUN`, `THUNK`, `MUT_ARR_PTRS`, `ARR_WORDS`, and others. |
+| `-hi` | The info table of the object: one band for each constructor, function, or thunk. |
+
+With `-hi`, build the program with `--profile` to get the names of the bands.
+A name has the kind, the package, the module, and the name of the constructor or the function:
+
+```text
+CONSTR:containers-0.7:Data.Map.Internal:Bin    1843200
+THUNK:exe:Main:countWords_thunk                  96000
+```
+
+Without `--profile`, a band has the kind and the address of the info table, for example `CONSTR@0x104f2c3a8`.
+The names of functions and thunks are the same as the names of the cost centres.
+Refer to "Names of the cost centres" above.
+
+### Change the settings
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `-i<seconds>` | `0.1` | The time between two censuses. With `-i0`, each full collection makes a census. |
+| `-po<stem>` | The program name | The file of the profile: the stem with `.hp` added. |
+
+For example, this command writes a census each 0.5 seconds to `/tmp/run.hp`:
+
+```bash
+./count +RTS -hi -i0.5 -po/tmp/run -RTS
+```
+
+### How the census works
+
+The collector makes a census at the end of a full collection.
+When the time between two censuses ends, the next collection is a full collection.
+Thus, a program with a heap profile makes more full collections, and it runs more slowly.
+A smaller interval gives more samples and more full collections.
+
+A census counts the live objects of the heap.
+It does not count the thread stacks or the static objects.
+The bytes of an object are the words of the object.
+
+The heap profile is available only on POSIX targets.
+The `wasm32-wasip3` target stops a program that gives `-h`, `-i`, or `-po`.
