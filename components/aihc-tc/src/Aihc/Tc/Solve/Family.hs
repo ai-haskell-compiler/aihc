@@ -478,9 +478,6 @@ familyEquations tyCon = inOrder . Map.elems <$> getTypeFamilyEquations tyCon
       | any tfiiClosed equations = sortOn (typeFamilyAxiomIndex . tfiiAxiomName) equations
       | otherwise = equations
 
--- | The right-hand side of the first equation that matches. In a closed
--- family, an earlier equation that could still match after the meta
--- variables are solved blocks the later equations.
 -- | The first equation that matches the arguments. In a closed family, an
 -- earlier equation that does not match but is not apart from the
 -- arguments either can still match once a stuck family application or a
