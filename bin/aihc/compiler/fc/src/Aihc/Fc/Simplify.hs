@@ -1871,12 +1871,14 @@ impliedSizeLimit = 60
 -- | Whether an expression is a constructor application or a lambda,
 -- under casts and type applications. Such an expression is a value, and
 -- it is not a variable. A constructor application is a value only when
--- 'constructorArgumentsReady' holds for its arguments.
+-- 'constructorArgumentsReady' holds for its arguments. A type lambda has
+-- no code, so it is a value only when its body is a value. For example,
+-- @Λb. x \@b@ evaluates @x@.
 isHeadNormal :: TypeEnv -> Expr -> Bool
 isHeadNormal types expr =
   case fst (peelCasts expr) of
     ExLam {} -> True
-    ExTyLam {} -> True
+    ExTyLam _ body -> isHeadNormal types body
     core ->
       case collectSpine core of
         (ExVar name, arguments@(_ : _)) -> isConstructorName name && constructorArgumentsReady types arguments
