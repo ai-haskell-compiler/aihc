@@ -2923,8 +2923,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
     if (context->collected == 2) {
       aihc_walk_srt(aihc_object_srt(info, object));
     }
-    aihc_drop_free_variables(context->capability, context->collected,
-                             object);
+    aihc_drop_free_variables(context->capability, context->collected, object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (context->collected == 2) {
