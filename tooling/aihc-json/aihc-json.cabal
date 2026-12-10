@@ -1,0 +1,58 @@
+cabal-version: 3.8
+name: aihc-json
+version: 0.1.0.0
+build-type: Simple
+license: Unlicense
+license-file: LICENSE
+author: David Himmelstrup
+maintainer: lemmih@gmail.com
+category: Text
+synopsis: A small and strict JSON and YAML-subset library for aihc
+description:
+  A small JSON library for the aihc tools and tests.
+  It has a strict JSON parser, a JSON encoder, decoders with error paths,
+  and a reader for the YAML subset of the test fixtures.
+  It depends only on the core libraries, bytestring, containers, and text.
+
+library
+  hs-source-dirs: src
+  exposed-modules:
+    Aihc.Json
+    Aihc.Json.Decode
+    Aihc.Json.Encode
+    Aihc.Json.Parse
+    Aihc.Json.Value
+    Aihc.Yaml
+
+  build-depends:
+    base >=4.16 && <5,
+    bytestring >=0.10.8 && <0.13,
+    containers >=0.5 && <0.9,
+    text >=2.0 && <2.2,
+
+  default-extensions: OverloadedStrings
+  ghc-options: -Wall
+  default-language: GHC2021
+
+test-suite spec
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Spec.hs
+  build-depends:
+    aihc-json,
+    base >=4.16 && <5,
+    bytestring,
+    hedgehog,
+    tasty,
+    tasty-hedgehog,
+    tasty-hunit,
+    text,
+
+  default-extensions: OverloadedStrings
+  ghc-options:
+    -Wall
+    -threaded
+    -rtsopts
+    "-with-rtsopts=-N -M10G"
+
+  default-language: GHC2021

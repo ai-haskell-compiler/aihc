@@ -23,7 +23,7 @@ library
   c-sources: cbits/foreign_call.c
   extra-libraries: ffi
   build-depends:
-    aeson,
+    aihc-json,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     base >=4.16 && <5,
     containers,
@@ -31,7 +31,6 @@ library
     filepath,
     prettyprinter,
     text >=1.2,
-    yaml,
 
   ghc-options: -Wall
   default-language: GHC2021
@@ -54,6 +53,7 @@ test-suite spec
   hs-source-dirs: test
   main-is: Spec.hs
   build-depends:
+    aihc-json,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-testing,
     base >=4.16 && <5,
@@ -63,7 +63,6 @@ test-suite spec
     tasty-hedgehog,
     tasty-hunit,
     text,
-    yaml,
 
   ghc-options:
     -Wall
