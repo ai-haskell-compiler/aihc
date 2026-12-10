@@ -1449,12 +1449,7 @@ desugarSelector classTyCon classTyVars fieldTypes superClassCount method = do
             ExApp
             (foldl ExTyApp (ExVar (binderName selected)) extraTypes)
             (map (ExVar . binderName) extraDictionaries)
-        selection =
-          caseFromList
-            (ExVar (binderName classDictionary))
-            (Just caseBinder)
-            resultType'
-            [Alt (AltData (classDictConName classTyCon)) [] fields selectedExpr]
+    selection <- matchDictionary classTyCon (ExVar (binderName classDictionary)) caseBinder resultType' fields selectedExpr
     typeBinders <- convertTypeBinders typeVariables
     methodType' <- convertCheckedType (tcClassMethodType method)
     moduleOrigin <- gets vsModuleOrigin
@@ -1535,8 +1530,8 @@ desugarInstance annotation instanceDecl = withTypeVariables (tcInstanceTyVars an
             pure (id, fields, workers)
           Just body -> desugarCoercedFields annotation contextDictionaries specs body
         headTypes <- convertTyConApplicationArguments (tcInstanceClassTyCon annotation) (tcInstanceHeadTypes annotation)
-        let constructor = foldl ExTyApp (ExVar (classDictConName (tcInstanceClassTyCon annotation))) headTypes
-        pure (bindShared (foldl ExApp constructor (superClasses <> methodFields)), workers)
+        dictionary <- buildDictionary (tcInstanceClassTyCon annotation) headTypes (superClasses <> methodFields)
+        pure (bindShared dictionary, workers)
   _ <- freshUnique
   _ <- freshUnique
   typeBinders <- convertTypeBinders (tcInstanceTyVars annotation)
@@ -1705,8 +1700,8 @@ desugarCoercedMethod annotation derived method = withTypeVariables (tcCoercedMet
   selected <- case drop (tcCoercedMethodIndex method) fields of
     field : _ -> pure field
     [] -> failValue "newtype method index is outside the dictionary layout"
-  let projection = caseFromList evidence (Just sourceBinder) (binderType selected) [Alt (AltData (classDictConName classTyCon)) [] fields (ExVar (binderName selected))]
-      instantiated = foldl ExTyApp projection extraTypes
+  projection <- matchDictionary classTyCon evidence sourceBinder (binderType selected) fields (ExVar (binderName selected))
+  let instantiated = foldl ExTyApp projection extraTypes
   -- A dictionary of the derived method can have a different type from the
   -- dictionary that the reused method needs. Then the type checker gives a
   -- cast between the two types.
@@ -7461,11 +7456,11 @@ desugarEvidence evidence =
           [value, continuation] -> do
             targetTypes <- convertTyConApplicationArguments target targetArguments
             valueExpression <- withCoercion proof (pure . ExCast (ExVar (binderName value)))
-            let dictionary = ExApp (foldl ExTyApp (ExVar (classDictConName target)) targetTypes) valueExpression
-                body = ExApp (ExVar (binderName continuation)) dictionary
+            dictionary <- buildDictionary target targetTypes [valueExpression]
+            let body = ExApp (ExVar (binderName continuation)) dictionary
                 method = foldr ExTyLam (foldr ExLam body binders) typeBinders
             adapterTypes <- convertTyConApplicationArguments adapter arguments
-            pure (ExApp (foldl ExTyApp (ExVar (classDictConName adapter)) adapterTypes) method)
+            buildDictionary adapter adapterTypes [method]
           _ -> failValue "invalid checked dictionary adapter type"
     Ev.EvEqualityDict constructor left right proof -> do
       arguments <- convertTyConApplicationArguments constructor [left, right]
@@ -7508,7 +7503,7 @@ desugarEvidence evidence =
       argument <- freshBinder "$record" recordType
       selection <- desugarRecordSelection label recordType fieldType argument constructors
       classTypes <- convertTyConApplicationArguments classTyCon classArguments
-      pure (ExApp (foldl ExTyApp (ExVar (classDictConName classTyCon)) classTypes) (ExLam argument selection))
+      buildDictionary classTyCon classTypes [ExLam argument selection]
     Ev.EvRecursive predicate dictionaryType body -> withoutEvidenceScope $ do
       -- The body names the dictionary as a given of its own predicate.
       binder <- freshEvidenceBinder dictionaryType
@@ -7588,6 +7583,53 @@ dictionaryFieldTypes classTyCon fieldTypes = do
               Right converted -> pure converted
       convert _ fieldType = convertCheckedType fieldType
   zipWithM convert (map Just declared <> repeat Nothing) fieldTypes
+
+-- | Whether the dictionary of a class is a newtype of its one method. See
+-- 'classHasNewtypeDictionary'. The facts of the class must be known: a
+-- wrong guess makes a dictionary that the other modules read wrongly.
+dictionaryIsNewtype :: TyCon -> ValueM Bool
+dictionaryIsNewtype classTyCon = do
+  facts <- gets vsFacts
+  kinds <- valueKinds
+  let key = Tc.tyConKey classTyCon
+  case factOf preparedClassMethods (globalOrigin key) key facts of
+    Just methods -> pure (classHasNewtypeDictionary kinds classTyCon (length (classSuperClassesOf key facts)) (length methods))
+    Nothing -> failValue ("missing class facts for the dictionary of " <> T.unpack (Tc.tyConName classTyCon))
+
+-- | Build a class dictionary from the type arguments of the class and the
+-- fields. A newtype dictionary is its one field, cast to the dictionary
+-- type.
+buildDictionary :: TyCon -> [Type] -> [Expr] -> ValueM Expr
+buildDictionary classTyCon typeArguments fields = do
+  isNewtype <- dictionaryIsNewtype classTyCon
+  pure $ case fields of
+    [field]
+      | isNewtype -> ExCast field (CoSym (CoAxiom (classDictAxiomName classTyCon) typeArguments))
+    _ -> foldl ExApp (foldl ExTyApp (ExVar (classDictConName classTyCon)) typeArguments) fields
+
+-- | Bind the fields of a class dictionary in the body. The case binder has
+-- the dictionary type. A newtype dictionary is not evaluated: its field is
+-- the dictionary, cast to the field type, as in GHC.
+matchDictionary :: TyCon -> Expr -> Binder -> Type -> [Binder] -> Expr -> ValueM Expr
+matchDictionary classTyCon scrutinee caseBinder resultType fields body = do
+  isNewtype <- dictionaryIsNewtype classTyCon
+  case fields of
+    [field]
+      | isNewtype ->
+          case dictionaryTypeArguments (binderType caseBinder) of
+            Just typeArguments ->
+              pure (ExLet (Bind field (ExCast scrutinee (CoAxiom (classDictAxiomName classTyCon) typeArguments))) body)
+            Nothing -> failValue ("the dictionary of " <> T.unpack (Tc.tyConName classTyCon) <> " does not have its class type")
+    _ -> pure (caseFromList scrutinee (Just caseBinder) resultType [Alt (AltData (classDictConName classTyCon)) [] fields body])
+  where
+    dictionaryTypeArguments = go []
+      where
+        go arguments ty =
+          case ty of
+            TyApp function argument -> go (argument : arguments) function
+            TyCon name
+              | name == classDictTypeName classTyCon -> Just arguments
+            _ -> Nothing
 
 -- | One entry of the call stack of an occurrence with @HasCallStack@.
 desugarCallStackPush :: (Text, Text) -> Text -> Ev.CallSite -> Ev.EvTerm -> ValueM Expr
@@ -7767,21 +7809,19 @@ desugarTypeLitEvidence origin ty literal = do
       Just (packageName, moduleName') -> pure (PackageId packageName, moduleName')
       Nothing -> failValue ("type-literal evidence has no origin for " <> T.unpack className)
   let (package, moduleName') = classOrigin
-      named name sort = Name name sort (OriginTop package moduleName')
-  typeArguments <-
-    convertTyConApplicationArguments (mkTyConWithOrigin package moduleName' className 1) [ty]
-  pure (ExApp (foldl ExTyApp (ExVar (named ("$Dict$" <> className) SortDataConstructor)) typeArguments) value)
+      classTyCon = mkTyConWithOrigin package moduleName' className 1
+  typeArguments <- convertTyConApplicationArguments classTyCon [ty]
+  buildDictionary classTyCon typeArguments [value]
 
 desugarTypeableLiteral :: Maybe (Text, Text) -> TcType -> Text -> Ev.EvTerm -> ValueM Expr
 desugarTypeableLiteral origin ty helper evidence = do
   singleton <- desugarEvidence evidence
   function <- typeableName origin "Type.Reflection.Literal" helper SortValue
   argument <- convertCheckedType ty
-  dictionaryConstructor <- typeableName origin "Type.Reflection" "$Dict$Typeable" SortDataConstructor
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   typeArguments <- typeableTypeArguments className ty
   let representation = ExApp (ExTyApp (ExVar function) argument) singleton
-  pure (ExApp (foldl ExTyApp (ExVar dictionaryConstructor) typeArguments) representation)
+  typeableDictionary className typeArguments representation
 
 -- | The representation of @f x@ is @mkTrApp@ of the representations of
 -- @f@ and @x@.
@@ -7790,7 +7830,6 @@ desugarTypeableApp origin function argument functionEvidence argumentEvidence = 
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   selector <- typeableName origin "Type.Reflection" "typeRep#" SortValue
   application <- typeableName origin "Type.Reflection" "mkTrApp" SortValue
-  dictionaryConstructor <- typeableName origin "Type.Reflection" "$Dict$Typeable" SortDataConstructor
   let ty = Tc.mkAppTy function argument
   functionArguments <- typeableTypeArguments className function
   argumentArguments <- typeableTypeArguments className argument
@@ -7803,7 +7842,7 @@ desugarTypeableApp origin function argument functionEvidence argumentEvidence = 
           argumentRep = ExApp (foldl ExTyApp (ExVar selector) argumentArguments) argumentDictionary
           representation =
             ExApp (ExApp (foldl ExTyApp (ExVar application) [argumentKind, resultKind, functionType, argumentType]) functionRep) argumentRep
-      pure (ExApp (foldl ExTyApp (ExVar dictionaryConstructor) resultArguments) representation)
+      typeableDictionary className resultArguments representation
     _ -> failValue "Typeable evidence for an application has no kind arguments"
 
 desugarTypeableEvidence :: Maybe (Text, Text) -> TcType -> Ev.TypeableTyCon -> [(TcType, Ev.EvTerm)] -> [Ev.EvTerm] -> ValueM Expr
@@ -7814,10 +7853,9 @@ desugarTypeableEvidence origin rawTy constructor kindArguments argumentEvidence 
   argumentRepresentations <- zipWithM (desugarTypeableArgument origin) argumentTypes argumentEvidence
   kindRepresentations <- mapM (uncurry (desugarTypeableArgument origin)) kindArguments
   representation <- desugarTypeRepresentation origin ty constructor kindRepresentations argumentRepresentations
-  dictionaryConstructor <- typeableName origin "Type.Reflection" "$Dict$Typeable" SortDataConstructor
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   typeArguments <- typeableTypeArguments className ty
-  pure (ExApp (foldl ExTyApp (ExVar dictionaryConstructor) typeArguments) representation)
+  typeableDictionary className typeArguments representation
 
 desugarTypeableArgument :: Maybe (Text, Text) -> TcType -> Ev.EvTerm -> ValueM Expr
 desugarTypeableArgument origin rawTy evidence = do
@@ -7953,6 +7991,13 @@ typeableName origin fallbackModule name sort =
       let selectedModule = if fallbackModule == "Type.Reflection" then moduleName' else fallbackModule
        in pure (Name name sort (OriginTop (PackageId packageName) selectedModule))
     Nothing -> failValue ("Typeable evidence has no origin for " <> T.unpack name)
+
+-- | The @Typeable@ dictionary of a type representation.
+typeableDictionary :: Name -> [Type] -> Expr -> ValueM Expr
+typeableDictionary className typeArguments representation = case nameOrigin className of
+  OriginTop package moduleName' ->
+    buildDictionary (mkTyConWithOrigin package moduleName' (nameText className) 1) typeArguments [representation]
+  _ -> failValue "Typeable class has no module origin"
 
 -- | Use the checked kind scheme of a Typeable support type.
 typeableTypeArguments :: Name -> TcType -> ValueM [Type]

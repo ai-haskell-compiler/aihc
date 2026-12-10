@@ -41,9 +41,9 @@ expected: |-
   pub type 1.s:-> (k0 : sType) (k1 : sType) (p : k0 → k1 → sType) (q : k0 → k1 → sType) :: sType =
     ∀(a : k0) (b : k1). p a b → q a b
 
-  pub type 1.t$Dict$BifunctorFunctor (k0 : sType) (k1 : sType) (k2 : sType) (k3 : sType) (t : (k0 → k1 → sType) → k2 → k3 → sType) :: sType {
-    pub 1.c$Dict$BifunctorFunctor :: ∀(k0 : sType) (k1 : sType) (k2 : sType) (k3 : sType) (t : (k0 → k1 → sType) → k2 → k3 → sType). (∀(p : k0 → k1 → sType) (q : k0 → k1 → sType) (a : k2) (b : k3). (∀(a{1} : k0) (b{1} : k1). p a{1} b{1} → q a{1} b{1}) → t p a b → t q a b) → t$Dict$BifunctorFunctor k0 k1 k2 k3 t
-  }
+  pub type 1.t$Dict$BifunctorFunctor (k0 : sType) (k1 : sType) (k2 : sType) (k3 : sType) (t : (k0 → k1 → sType) → k2 → k3 → sType) :: sType {}
+
+  axiom 1.$ax$Dict$BifunctorFunctor (k0 : sType) (k1 : sType) (k2 : sType) (k3 : sType) (t : (k0 → k1 → sType) → k2 → k3 → sType) : t$Dict$BifunctorFunctor k0 k1 k2 k3 t ~R ∀(p : k0 → k1 → sType) (q : k0 → k1 → sType) (a : k2) (b : k3). (∀(a{1} : k0) (b{1} : k1). p a{1} b{1} → q a{1} b{1}) → t p a b → t q a b
 
   pub type 1.tFlip (k0 : sType) (k1 : sType) (p : k0 → k1 → sType) (a : k1) (b : k0) :: sType {}
 
@@ -52,13 +52,11 @@ expected: |-
   pub val 1.vbifmap :: ∀(k0 : sType) (k1 : sType) (k2 : sType) (k3 : sType) (t : (k0 → k1 → sType) → k2 → k3 → sType) (p : k0 → k1 → sType) (q : k0 → k1 → sType) (a : k2) (b : k3). t$Dict$BifunctorFunctor k0 k1 k2 k3 t → (∀(a{1} : k0) (b{1} : k1). p a{1} b{1} → q a{1} b{1}) → t p a b → t q a b
     = Λ(k0 : sType) (k1 : sType) (k2 : sType) (k3 : sType) (t : (k0 → k1 → sType) → k2 → k3 → sType) (p : k0 → k1 → sType)
     (q : k0 → k1 → sType) (a : k2) (b : k3). λ($dBifunctorFunctor : t$Dict$BifunctorFunctor k0 k1 k2 k3 t).
-      let! c$Dict$BifunctorFunctor ($cbifmap : ∀(p{1} : k0 → k1 → sType) (q{1} : k0 → k1 → sType) (a{1} : k2) (b{1} : k3). (∀(a{2} : k0) (b{2} : k1). p{1} a{2} b{2} → q{1} a{2} b{2}) → t p{1} a{1} b{1} → t q{1} a{1} b{1}) =
-        $dBifunctorFunctor;
-      $cbifmap @p @q @a @b
+      ($dBifunctorFunctor ▷ axiom-co $ax$Dict$BifunctorFunctor @k0 @k1 @k2 @k3 @t) @p @q @a @b
 
   pub val 1.v$fBifunctorFunctorFlip :: ∀(k0 : sType) (k1 : sType). t$Dict$BifunctorFunctor k0 k1 k1 k0 (tFlip k0 k1)
     = Λ(k0 : sType) (k1 : sType).
-      c$Dict$BifunctorFunctor @k0 @k1 @k1 @k0 @(tFlip k0 k1) (v$fBifunctorFunctorFlip$cbifmap @k0 @k1)
+      (v$fBifunctorFunctorFlip$cbifmap @k0 @k1) ▷ sym (axiom-co $ax$Dict$BifunctorFunctor @k0 @k1 @k1 @k0 @(tFlip k0 k1))
 
   val 1.v$fBifunctorFunctorFlip$cbifmap :: ∀(k0 : sType) (k1 : sType) (p : k0 → k1 → sType) (q : k0 → k1 → sType) (a : k1) (b : k0). (∀(a{1} : k0) (b{1} : k1). p a{1} b{1} → q a{1} b{1}) → tFlip k0 k1 p a b → tFlip k0 k1 q a b
     = Λ(k0 : sType) (k1 : sType) (p : k0 → k1 → sType) (q : k0 → k1 → sType) (a : k1) (b : k0).

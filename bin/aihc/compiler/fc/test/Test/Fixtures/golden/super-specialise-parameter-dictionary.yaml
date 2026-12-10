@@ -37,18 +37,17 @@ expected: |-
     pub 1.cBox :: ∀(a : sType). a → tBox a
   }
 
-  type 1.t$Dict$Base (a : sType) :: sType {
-    1.c$Dict$Base :: ∀(a : sType). (a → a) → t$Dict$Base a
-  }
+  type 1.t$Dict$Base (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Base (a : sType) : t$Dict$Base a ~R a → a
 
   val 1.vbase :: ∀(a : sType). t$Dict$Base a → a → a
     = Λ(a : sType). λ($dBase : t$Dict$Base a).
-      let! c$Dict$Base ($cbase : a → a) = $dBase;
-      $cbase
+      $dBase ▷ axiom-co $ax$Dict$Base @a
 
   pub val 1.v$fBaseBoxa :: ∀(a : sType). t$Dict$Base a → t$Dict$Base (tBox a)
     = Λ(a : sType). λ($dBase : t$Dict$Base a).
-      c$Dict$Base @(tBox a) (v$fBaseBoxa$cbase @a $dBase)
+      (v$fBaseBoxa$cbase @a $dBase) ▷ sym (axiom-co $ax$Dict$Base @(tBox a))
 
   val 1.v$fBaseBoxa$cbase :: ∀(a : sType). t$Dict$Base a → tBox a → tBox a
     = Λ(a : sType). λ($dBase : t$Dict$Base a) (x : tBox a).

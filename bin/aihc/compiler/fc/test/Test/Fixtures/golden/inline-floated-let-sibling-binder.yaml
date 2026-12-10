@@ -89,12 +89,12 @@ expected: |-
 
   axiom 1.$ax$Eff (a : sType) : tEff a ~R FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tState# tRealWorld) a
 
-  type 1.t$Dict$Guard (f : sType → sType) :: sType {
-    1.c$Dict$Guard :: ∀(f : sType → sType). (tInt → tInt → tInt → f tInt) → t$Dict$Guard f
-  }
+  type 1.t$Dict$Guard (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Guard (f : sType → sType) : t$Dict$Guard f ~R tInt → tInt → tInt → f tInt
 
   pub val 1.v$fGuardEff :: t$Dict$Guard tEff
-    = c$Dict$Guard @tEff v$fGuardEff$cguard
+    = v$fGuardEff$cguard ▷ sym (axiom-co $ax$Dict$Guard @tEff)
 
   val 1.v$fGuardEff$cguard inline [1] :: tInt → tInt → tInt → tEff tInt
     = λ(x : tInt) (y : tInt) (z : tInt).

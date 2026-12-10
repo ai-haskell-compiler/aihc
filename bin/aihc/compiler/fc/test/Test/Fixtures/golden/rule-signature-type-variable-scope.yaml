@@ -37,17 +37,17 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$Trav (p : sType → sType) :: sType {
-    pub 1.c$Dict$Trav :: ∀(p : sType → sType). (∀(a : sType) (f : sType → sType). p a → p (f a)) → t$Dict$Trav p
-  }
+  pub type 1.t$Dict$Trav (p : sType → sType) :: sType {}
 
-  pub type 1.t$Dict$Ap (g : sType → sType) :: sType {
-    pub 1.c$Dict$Ap :: ∀(g : sType → sType). (∀(a : sType). a → g a) → t$Dict$Ap g
-  }
+  axiom 1.$ax$Dict$Trav (p : sType → sType) : t$Dict$Trav p ~R ∀(a : sType) (f : sType → sType). p a → p (f a)
 
-  pub type 1.t$Dict$Cont (f : sType → sType) :: sType {
-    pub 1.c$Dict$Cont :: ∀(f : sType → sType). (∀(a : sType). f a → f a) → t$Dict$Cont f
-  }
+  pub type 1.t$Dict$Ap (g : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Ap (g : sType → sType) : t$Dict$Ap g ~R ∀(a : sType). a → g a
+
+  pub type 1.t$Dict$Cont (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Cont (f : sType → sType) : t$Dict$Cont f ~R ∀(a : sType). f a → f a
 
   pub type 1.tStar (g : sType → sType) (a : sType) :: sType {}
 
@@ -55,22 +55,19 @@ expected: |-
 
   pub val 1.vwander :: ∀(p : sType → sType) (a : sType) (f : sType → sType). t$Dict$Trav p → p a → p (f a)
     = Λ(p : sType → sType) (a : sType) (f : sType → sType). λ($dTrav : t$Dict$Trav p).
-      let! c$Dict$Trav ($cwander : ∀(a{1} : sType) (f{1} : sType → sType). p a{1} → p (f{1} a{1})) = $dTrav;
-      $cwander @a @f
+      ($dTrav ▷ axiom-co $ax$Dict$Trav @p) @a @f
 
   pub val 1.vpureA :: ∀(g : sType → sType) (a : sType). t$Dict$Ap g → a → g a
     = Λ(g : sType → sType) (a : sType). λ($dAp : t$Dict$Ap g).
-      let! c$Dict$Ap ($cpureA : ∀(a{1} : sType). a{1} → g a{1}) = $dAp;
-      $cpureA @a
+      ($dAp ▷ axiom-co $ax$Dict$Ap @g) @a
 
   pub val 1.vsize :: ∀(f : sType → sType) (a : sType). t$Dict$Cont f → f a → f a
     = Λ(f : sType → sType) (a : sType). λ($dCont : t$Dict$Cont f).
-      let! c$Dict$Cont ($csize : ∀(a{1} : sType). f a{1} → f a{1}) = $dCont;
-      $csize @a
+      ($dCont ▷ axiom-co $ax$Dict$Cont @f) @a
 
   pub val 1.v$fTravStarg :: ∀(g : sType → sType). t$Dict$Ap g → t$Dict$Trav (tStar g)
     = Λ(g : sType → sType). λ($dAp : t$Dict$Ap g).
-      c$Dict$Trav @(tStar g) (v$fTravStarg$cwander @g $dAp)
+      (v$fTravStarg$cwander @g $dAp) ▷ sym (axiom-co $ax$Dict$Trav @(tStar g))
 
   val 1.v$fTravStarg$cwander :: ∀(g : sType → sType). t$Dict$Ap g → (∀(a : sType) (f : sType → sType). tStar g a → tStar g (f a))
     = Λ(g : sType → sType). λ($dAp : t$Dict$Ap g). Λ(a : sType) (f : sType → sType). λ(unused x : tStar g a).

@@ -39,9 +39,9 @@ expected: |-
     pub 1.cTuple2 :: ∀(a : sType) (b : sType). a → b → 1.tTuple2 a b
   }
 
-  pub type 1.t$Dict$Firstable (a : sType) :: sType {
-    pub 1.c$Dict$Firstable :: ∀(a : sType). (a → tProductFirst a) → t$Dict$Firstable a
-  }
+  pub type 1.t$Dict$Firstable (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Firstable (a : sType) : t$Dict$Firstable a ~R a → tProductFirst a
 
   pub type 1.tProductFirst (a : sType) :: sType @N {}
 
@@ -51,12 +51,11 @@ expected: |-
 
   pub val 1.vfirst :: ∀(a : sType). t$Dict$Firstable a → a → tProductFirst a
     = Λ(a : sType). λ($dFirstable : t$Dict$Firstable a).
-      let! c$Dict$Firstable ($cfirst : a → tProductFirst a) = $dFirstable;
-      $cfirst
+      $dFirstable ▷ axiom-co $ax$Dict$Firstable @a
 
   pub val 1.v$fFirstableTuple2ab :: ∀(a : sType) (b : sType). t$Dict$Firstable (2.tTuple2 a b)
     = Λ(a : sType) (b : sType).
-      c$Dict$Firstable @(2.tTuple2 a b) (v$fFirstableTuple2ab$cfirst @a @b)
+      (v$fFirstableTuple2ab$cfirst @a @b) ▷ sym (axiom-co $ax$Dict$Firstable @(2.tTuple2 a b))
 
   val 1.v$fFirstableTuple2ab$cfirst :: ∀(a : sType) (b : sType). 2.tTuple2 a b → tProductFirst (2.tTuple2 a b)
     = Λ(a : sType) (b : sType). λ(x : 2.tTuple2 a b).
@@ -65,7 +64,7 @@ expected: |-
 
   pub val 1.v$fFirstableTuple2ab$Test :: ∀(a : sType) (b : sType). t$Dict$Firstable (1.tTuple2 a b)
     = Λ(a : sType) (b : sType).
-      c$Dict$Firstable @(1.tTuple2 a b) (v$fFirstableTuple2ab$Test$cfirst @a @b)
+      (v$fFirstableTuple2ab$Test$cfirst @a @b) ▷ sym (axiom-co $ax$Dict$Firstable @(1.tTuple2 a b))
 
   val 1.v$fFirstableTuple2ab$Test$cfirst :: ∀(a : sType) (b : sType). 1.tTuple2 a b → tProductFirst (1.tTuple2 a b)
     = Λ(a : sType) (b : sType). λ(x : 1.tTuple2 a b).

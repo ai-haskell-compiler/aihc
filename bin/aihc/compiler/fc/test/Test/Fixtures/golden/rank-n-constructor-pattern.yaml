@@ -33,9 +33,9 @@ expected: |-
     pub 1.cOn :: tFlag
   }
 
-  pub type 1.t$Dict$C (b : sType) :: sType {
-    pub 1.c$Dict$C :: ∀(b : sType). (b → tFlag) → t$Dict$C b
-  }
+  pub type 1.t$Dict$C (b : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (b : sType) : t$Dict$C b ~R b → tFlag
 
   pub type 1.tBox (b : sType) (a : sType) :: sType {
     pub 1.cBox :: ∀(b : sType) (a : sType). b → a → tBox b a
@@ -43,11 +43,10 @@ expected: |-
 
   pub val 1.vpick :: ∀(b : sType). t$Dict$C b → b → tFlag
     = Λ(b : sType). λ($dC : t$Dict$C b).
-      let! c$Dict$C ($cpick : b → tFlag) = $dC;
-      $cpick
+      $dC ▷ axiom-co $ax$Dict$C @b
 
   pub val 1.v$fCFlag :: t$Dict$C tFlag
-    = c$Dict$C @tFlag v$fCFlag$cpick
+    = v$fCFlag$cpick ▷ sym (axiom-co $ax$Dict$C @tFlag)
 
   val 1.v$fCFlag$cpick :: tFlag → tFlag
     = λ(x : tFlag).

@@ -46,17 +46,16 @@ expected: |-
 
   axiom 1.$ax$Color$XYZ (k0 : sType) (i : k0) (e : sType) : tColor (tXYZ k0 i) e ~R t$R$Color$XYZ k0 i e
 
-  pub type 1.t$Dict$Same (a : sType) :: sType {
-    pub 1.c$Dict$Same :: ∀(a : sType). (a → a → tUnit) → t$Dict$Same a
-  }
+  pub type 1.t$Dict$Same (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Same (a : sType) : t$Dict$Same a ~R a → a → tUnit
 
   pub val 1.vsame :: ∀(a : sType). t$Dict$Same a → a → a → tUnit
     = Λ(a : sType). λ($dSame : t$Dict$Same a).
-      let! c$Dict$Same ($csame : a → a → tUnit) = $dSame;
-      $csame
+      $dSame ▷ axiom-co $ax$Dict$Same @a
 
   pub val 1.v$fSameUnit :: t$Dict$Same tUnit
-    = c$Dict$Same @tUnit v$fSameUnit$csame
+    = v$fSameUnit$csame ▷ sym (axiom-co $ax$Dict$Same @tUnit)
 
   val 1.v$fSameUnit$csame :: tUnit → tUnit → tUnit
     = λ(unused x : tUnit) (unused y : tUnit).

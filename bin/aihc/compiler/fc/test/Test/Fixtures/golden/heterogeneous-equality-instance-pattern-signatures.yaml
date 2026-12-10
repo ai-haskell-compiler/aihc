@@ -50,18 +50,17 @@ expected: |-
     pub 1.cJust :: ∀(a : sType). a → tMaybe a
   }
 
-  pub type 1.t$Dict$C (k0 : sType) (f : k0 → sType) :: sType {
-    pub 1.c$Dict$C :: ∀(k0 : sType) (f : k0 → sType). (∀(a : k0) (b : k0). f a → f b → tMaybe (t:~: k0 a b)) → t$Dict$C k0 f
-  }
+  pub type 1.t$Dict$C (k0 : sType) (f : k0 → sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (k0 : sType) (f : k0 → sType) : t$Dict$C k0 f ~R ∀(a : k0) (b : k0). f a → f b → tMaybe (t:~: k0 a b)
 
   pub val 1.vm :: ∀(k0 : sType) (f : k0 → sType) (a : k0) (b : k0). t$Dict$C k0 f → f a → f b → tMaybe (t:~: k0 a b)
     = Λ(k0 : sType) (f : k0 → sType) (a : k0) (b : k0). λ($dC : t$Dict$C k0 f).
-      let! c$Dict$C ($cm : ∀(a{1} : k0) (b{1} : k0). f a{1} → f b{1} → tMaybe (t:~: k0 a{1} b{1})) = $dC;
-      $cm @a @b
+      ($dC ▷ axiom-co $ax$Dict$C @k0 @f) @a @b
 
   pub val 1.v$fC:~~:a :: ∀(k0 : sType) (k1 : sType) (a : k0). t$Dict$C k1 (t:~~: k0 k1 a)
     = Λ(k0 : sType) (k1 : sType) (a : k0).
-      c$Dict$C @k1 @(t:~~: k0 k1 a) (v$fC:~~:a$cm @k0 @k1 @a)
+      (v$fC:~~:a$cm @k0 @k1 @a) ▷ sym (axiom-co $ax$Dict$C @k1 @(t:~~: k0 k1 a))
 
   val 1.v$fC:~~:a$cm :: ∀(k0 : sType) (k1 : sType) (a : k0) (a{1} : k1) (b : k1). t:~~: k0 k1 a a{1} → t:~~: k0 k1 a b → tMaybe (t:~: k1 a{1} b)
     = Λ(k0 : sType) (k1 : sType) (a : k0) (a{1} : k1) (b : k1). λ(x : t:~~: k0 k1 a a{1}) (y : t:~~: k0 k1 a b).

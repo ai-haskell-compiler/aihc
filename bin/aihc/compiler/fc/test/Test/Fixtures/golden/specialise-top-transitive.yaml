@@ -46,14 +46,13 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$Flag (a : sType) :: sType {
-    pub 1.c$Dict$Flag :: ∀(a : sType). (a → tBool) → t$Dict$Flag a
-  }
+  pub type 1.t$Dict$Flag (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Flag (a : sType) : t$Dict$Flag a ~R a → tBool
 
   pub val 1.vflag :: ∀(a : sType). t$Dict$Flag a → a → tBool
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a).
-      let! c$Dict$Flag ($cflag : a → tBool) = $dFlag;
-      $cflag
+      $dFlag ▷ axiom-co $ax$Dict$Flag @a
 
   val 1.vinner :: ∀(a : sType). t$Dict$Flag a → a → tBool
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a) (x : a).
@@ -64,7 +63,7 @@ expected: |-
       vinner @a $dFlag x
 
   pub val 2.v$fFlagBool :: t$Dict$Flag tBool
-    = c$Dict$Flag @tBool v$fFlagBool$cflag
+    = v$fFlagBool$cflag ▷ sym (axiom-co $ax$Dict$Flag @tBool)
 
   val 2.v$fFlagBool$cflag :: tBool → tBool
     = λ(x : tBool).
@@ -83,7 +82,6 @@ expected: |-
       v$sflag_0 x
 
   val 1.v$sflag_0 :: tBool → tBool
-    = let! c$Dict$Flag ($cflag : tBool → tBool) = v$fFlagBool;
-    $cflag
+    = v$fFlagBool ▷ axiom-co $ax$Dict$Flag @tBool
 status: pass
 reason: A specialized copy exposes a static dictionary call to another module. The next round specializes that call.

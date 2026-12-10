@@ -85,17 +85,16 @@ expected: |-
     pub 1.cUnit :: tUnit
   }
 
-  pub type 1.t$Dict$Has (a : sType) :: sType {
-    pub 1.c$Dict$Has :: ∀(a : sType). (a → tBool) → t$Dict$Has a
-  }
+  pub type 1.t$Dict$Has (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Has (a : sType) : t$Dict$Has a ~R a → tBool
 
   pub val 1.vhas :: ∀(a : sType). t$Dict$Has a → a → tBool
     = Λ(a : sType). λ($dHas : t$Dict$Has a).
-      let! c$Dict$Has ($chas : a → tBool) = $dHas;
-      $chas
+      $dHas ▷ axiom-co $ax$Dict$Has @a
 
   pub val 1.v$fHasBool :: t$Dict$Has tBool
-    = c$Dict$Has @tBool v$fHasBool$chas
+    = v$fHasBool$chas ▷ sym (axiom-co $ax$Dict$Has @tBool)
 
   val 1.v$fHasBool$chas :: tBool → tBool
     = λ(x : tBool).

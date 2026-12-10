@@ -64,20 +64,20 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Flag (a : sType) :: sType {
-    1.c$Dict$Flag :: ∀(a : sType). (a → tBool) → t$Dict$Flag a
-  }
+  type 1.t$Dict$Flag (a : sType) :: sType {}
 
-  type 1.t$Dict$Pick (a : sType) :: sType {
-    1.c$Dict$Pick :: ∀(a : sType). (a → a → a → a) → t$Dict$Pick a
-  }
+  axiom 1.$ax$Dict$Flag (a : sType) : t$Dict$Flag a ~R a → tBool
+
+  type 1.t$Dict$Pick (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Pick (a : sType) : t$Dict$Pick a ~R a → a → a → a
 
   type 1.tWrap (a : sType) :: sType {}
 
   axiom 1.$ax$Wrap (a : sType) : tWrap a ~R a
 
   pub val 1.v$fFlagBool :: t$Dict$Flag tBool
-    = c$Dict$Flag @tBool v$fFlagBool$cflag
+    = v$fFlagBool$cflag ▷ sym (axiom-co $ax$Dict$Flag @tBool)
 
   val 1.v$fFlagBool$cflag :: tBool → tBool
     = λ(x : tBool).
@@ -85,7 +85,7 @@ expected: |-
 
   pub val 1.v$fPickWrapa :: ∀(a : sType). t$Dict$Flag a → t$Dict$Pick (tWrap a)
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a).
-      c$Dict$Pick @(tWrap a) (v$fPickWrapa$cpick @a $dFlag)
+      (v$fPickWrapa$cpick @a $dFlag) ▷ sym (axiom-co $ax$Dict$Pick @(tWrap a))
 
   val 1.v$fPickWrapa$cpick :: ∀(a : sType). t$Dict$Flag a → tWrap a → tWrap a → tWrap a → tWrap a
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a) (eta : tWrap a) (eta{1} : tWrap a) (eta{2} : tWrap a).
@@ -93,14 +93,13 @@ expected: |-
 
   val 1.vhelper inline :: ∀(a : sType). t$Dict$Flag a → tWrap a → tWrap a → tWrap a → tWrap a
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a) (x : tWrap a) (y : tWrap a) (z : tWrap a).
-      let! c$Dict$Flag ($cflag : a → tBool) = $dFlag;
-      case $cflag (x ▷ axiom-co $ax$Wrap @a) of {
+      case ($dFlag ▷ axiom-co $ax$Dict$Flag @a) (x ▷ axiom-co $ax$Wrap @a) of {
         cTrue →
-          case $cflag (y ▷ axiom-co $ax$Wrap @a) of {
+          case ($dFlag ▷ axiom-co $ax$Dict$Flag @a) (y ▷ axiom-co $ax$Wrap @a) of {
             cTrue →
               z;
             cFalse →
-              case $cflag (z ▷ axiom-co $ax$Wrap @a) of {
+              case ($dFlag ▷ axiom-co $ax$Dict$Flag @a) (z ▷ axiom-co $ax$Wrap @a) of {
                 cTrue →
                   y;
                 cFalse →
@@ -108,9 +107,9 @@ expected: |-
               }
           };
         cFalse →
-          case $cflag (z ▷ axiom-co $ax$Wrap @a) of {
+          case ($dFlag ▷ axiom-co $ax$Dict$Flag @a) (z ▷ axiom-co $ax$Wrap @a) of {
             cTrue →
-              case $cflag (y ▷ axiom-co $ax$Wrap @a) of {
+              case ($dFlag ▷ axiom-co $ax$Dict$Flag @a) (y ▷ axiom-co $ax$Wrap @a) of {
                 cTrue →
                   x;
                 cFalse →

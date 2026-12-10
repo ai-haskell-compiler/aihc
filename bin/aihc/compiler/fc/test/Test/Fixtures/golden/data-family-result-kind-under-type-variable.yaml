@@ -44,9 +44,9 @@ expected: |-
 
   axiom 1.$ax$Param$StarParam (n : tN) (a : sType) : tParam sType sType n a ~R t$R$Param$StarParam n a
 
-  pub type 1.t$Dict$Wrap (f : sType → sType) :: sType {
-    pub 1.c$Dict$Wrap :: ∀(f : sType → sType). (∀(a : sType). a → f a) → t$Dict$Wrap f
-  }
+  pub type 1.t$Dict$Wrap (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Wrap (f : sType → sType) : t$Dict$Wrap f ~R ∀(a : sType). a → f a
 
   pub val 1.vgetStarParam :: ∀(n : tN) (a : sType). tParam sType sType n a → a
     = Λ(n : tN) (a : sType). λ($record : tParam sType sType n a).
@@ -54,8 +54,7 @@ expected: |-
 
   pub val 1.vwrap :: ∀(f : sType → sType) (a : sType). t$Dict$Wrap f → a → f a
     = Λ(f : sType → sType) (a : sType). λ($dWrap : t$Dict$Wrap f).
-      let! c$Dict$Wrap ($cwrap : ∀(a{1} : sType). a{1} → f a{1}) = $dWrap;
-      $cwrap @a
+      ($dWrap ▷ axiom-co $ax$Dict$Wrap @f) @a
 
   pub val 1.vwrapParam :: ∀(f : sType → sType) (a : sType) (n : tN). t$Dict$Wrap f → a → f (tParam sType sType n a)
     = Λ(f : sType → sType) (a : sType) (n : tN). λ($dWrap : t$Dict$Wrap f) (x : a).

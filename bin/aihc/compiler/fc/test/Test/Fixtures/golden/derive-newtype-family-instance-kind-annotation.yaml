@@ -38,9 +38,9 @@ expected: |-
     pub 1.cModeA :: tMode
   }
 
-  pub type 1.t$Dict$Same (a : sType) :: sType {
-    pub 1.c$Dict$Same :: ∀(a : sType). (a → a) → t$Dict$Same a
-  }
+  pub type 1.t$Dict$Same (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Same (a : sType) : t$Dict$Same a ~R a → a
 
   pub type 1.tAdaptation (k : sType) (kt : sType) (t : k) (it : kt) (e : sType) :: sType @N @N @N @N @N {}
 
@@ -52,11 +52,10 @@ expected: |-
 
   pub val 1.vsame :: ∀(a : sType). t$Dict$Same a → a → a
     = Λ(a : sType). λ($dSame : t$Dict$Same a).
-      let! c$Dict$Same ($csame : a → a) = $dSame;
-      $csame
+      $dSame ▷ axiom-co $ax$Dict$Same @a
 
   pub val 1.v$fSameMode :: t$Dict$Same tMode
-    = c$Dict$Same @tMode v$fSameMode$csame
+    = v$fSameMode$csame ▷ sym (axiom-co $ax$Dict$Same @tMode)
 
   val 1.v$fSameMode$csame :: tMode → tMode
     = λ(x : tMode).

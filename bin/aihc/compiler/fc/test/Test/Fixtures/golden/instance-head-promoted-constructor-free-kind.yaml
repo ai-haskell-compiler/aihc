@@ -57,18 +57,17 @@ expected: |-
     pub 1.cSCancel :: ∀(f : tD) (t : tK) (m : tMethod f t). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod f t ~ tMethod f cK1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cCancel f) (tSMethod f t m))
   }
 
-  pub type 1.t$Dict$C (a : sType) :: sType {
-    pub 1.c$Dict$C :: ∀(a : sType). (a → tUnit) → t$Dict$C a
-  }
+  pub type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → tUnit
 
   pub val 1.vc :: ∀(a : sType). t$Dict$C a → a → tUnit
     = Λ(a : sType). λ($dC : t$Dict$C a).
-      let! c$Dict$C ($cc : a → tUnit) = $dC;
-      $cc
+      $dC ▷ axiom-co $ax$Dict$C @a
 
   pub val 1.v$fCSMethodCancel :: ∀(k0 : tD). t$Dict$C (tSMethod k0 cK1 (cCancel k0))
     = Λ(k0 : tD).
-      c$Dict$C @(tSMethod k0 cK1 (cCancel k0)) (v$fCSMethodCancel$cc @k0)
+      (v$fCSMethodCancel$cc @k0) ▷ sym (axiom-co $ax$Dict$C @(tSMethod k0 cK1 (cCancel k0)))
 
   val 1.v$fCSMethodCancel$cc :: ∀(k0 : tD). tSMethod k0 cK1 (cCancel k0) → tUnit
     = Λ(k0 : tD). λ(unused x : tSMethod k0 cK1 (cCancel k0)).

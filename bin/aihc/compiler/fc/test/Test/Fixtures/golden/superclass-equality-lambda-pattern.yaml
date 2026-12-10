@@ -48,9 +48,9 @@ expected: |-
     pub 1.cBox :: ∀(a : sType). a → tBox a
   }
 
-  pub type 1.t$Dict$Kem (k : sType) :: sType {
-    pub 1.c$Dict$Kem :: ∀(k : sType). (k → tBox (tTuple2 (tCt k) tUnit)) → t$Dict$Kem k
-  }
+  pub type 1.t$Dict$Kem (k : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Kem (k : sType) : t$Dict$Kem k ~R k → tBox (tTuple2 (tCt k) tUnit)
 
   pub type 1.tCt (k : sType) :: sType @N {}
 
@@ -64,8 +64,7 @@ expected: |-
 
   pub val 1.venc :: ∀(k : sType). t$Dict$Kem k → k → tBox (tTuple2 (tCt k) tUnit)
     = Λ(k : sType). λ($dKem : t$Dict$Kem k).
-      let! c$Dict$Kem ($cenc : k → tBox (tTuple2 (tCt k) tUnit)) = $dKem;
-      $cenc
+      $dKem ▷ axiom-co $ax$Dict$Kem @k
 
   pub val 1.vmapBox :: ∀(a : sType) (b : sType). (a → b) → tBox a → tBox b
     = Λ(a : sType) (b : sType). λ(x : a → b) (y : tBox a).
@@ -77,7 +76,7 @@ expected: |-
   scope 4 = "aihc-prim" GHC.Types
 
   import headers
-    constructors [1.c$Dict$Kem] 1.t$Dict$Kem :: ∀(k : sType). sType;
+    1.t$Dict$Kem :: ∀(k : sType). sType;
     constructors [1.c$Dict$Ml] 1.t$Dict$Ml :: ∀(p : sType). sType;
     constructors [1.cBox] 1.tBox :: ∀(a : sType). sType;
     1.tCt :: sType → sType;

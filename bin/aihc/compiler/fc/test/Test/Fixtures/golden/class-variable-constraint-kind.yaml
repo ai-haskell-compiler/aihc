@@ -50,13 +50,13 @@ expected: |-
     pub 1.cProxy :: ∀(k : sType) (t : k). tProxy k t
   }
 
-  pub type 1.t$Dict$Truthy (a : sType) :: sType {
-    pub 1.c$Dict$Truthy :: ∀(a : sType). (a → tBool) → t$Dict$Truthy a
-  }
+  pub type 1.t$Dict$Truthy (a : sType) :: sType {}
 
-  pub type 1.t$Dict$KnownCtxt (c : sType → sType) :: sType {
-    pub 1.c$Dict$KnownCtxt :: ∀(c : sType → sType). (∀(a : sType). c a → tProxy (sType → sType) c → a → tBool) → t$Dict$KnownCtxt c
-  }
+  axiom 1.$ax$Dict$Truthy (a : sType) : t$Dict$Truthy a ~R a → tBool
+
+  pub type 1.t$Dict$KnownCtxt (c : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$KnownCtxt (c : sType → sType) : t$Dict$KnownCtxt c ~R ∀(a : sType). c a → tProxy (sType → sType) c → a → tBool
 
   pub type 1.tCtxt (b : tBool) :: sType → sType @N {}
 
@@ -64,23 +64,21 @@ expected: |-
 
   pub val 1.vtruthy :: ∀(a : sType). t$Dict$Truthy a → a → tBool
     = Λ(a : sType). λ($dTruthy : t$Dict$Truthy a).
-      let! c$Dict$Truthy ($ctruthy : a → tBool) = $dTruthy;
-      $ctruthy
+      $dTruthy ▷ axiom-co $ax$Dict$Truthy @a
 
   pub val 1.vinj :: ∀(c : sType → sType) (a : sType). t$Dict$KnownCtxt c → c a → tProxy (sType → sType) c → a → tBool
     = Λ(c : sType → sType) (a : sType). λ($dKnownCtxt : t$Dict$KnownCtxt c) ($d : c a).
-      let! c$Dict$KnownCtxt ($cinj : ∀(a{1} : sType). c a{1} → tProxy (sType → sType) c → a{1} → tBool) = $dKnownCtxt;
-      $cinj @a $d
+      ($dKnownCtxt ▷ axiom-co $ax$Dict$KnownCtxt @c) @a $d
 
   pub val 1.v$fTruthyBool :: t$Dict$Truthy tBool
-    = c$Dict$Truthy @tBool v$fTruthyBool$ctruthy
+    = v$fTruthyBool$ctruthy ▷ sym (axiom-co $ax$Dict$Truthy @tBool)
 
   val 1.v$fTruthyBool$ctruthy :: tBool → tBool
     = λ(x : tBool).
       x
 
   pub val 1.v$fKnownCtxtTruthy :: t$Dict$KnownCtxt t$Dict$Truthy
-    = c$Dict$KnownCtxt @t$Dict$Truthy v$fKnownCtxtTruthy$cinj
+    = v$fKnownCtxtTruthy$cinj ▷ sym (axiom-co $ax$Dict$KnownCtxt @t$Dict$Truthy)
 
   val 1.v$fKnownCtxtTruthy$cinj :: ∀(a : sType). t$Dict$Truthy a → tProxy (sType → sType) t$Dict$Truthy → a → tBool
     = Λ(a : sType). λ($dTruthy : t$Dict$Truthy a) (unused x : tProxy (sType → sType) t$Dict$Truthy).

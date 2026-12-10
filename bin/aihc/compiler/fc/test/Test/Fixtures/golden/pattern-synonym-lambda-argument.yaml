@@ -37,14 +37,13 @@ expected: |-
     pub 1.cS :: tNat → tNat
   }
 
-  pub type 1.t$Dict$Count (a : sType) :: sType {
-    pub 1.c$Dict$Count :: ∀(a : sType). (tNat → a) → t$Dict$Count a
-  }
+  pub type 1.t$Dict$Count (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Count (a : sType) : t$Dict$Count a ~R tNat → a
 
   pub val 1.vfromNat :: ∀(a : sType). t$Dict$Count a → tNat → a
     = Λ(a : sType). λ($dCount : t$Dict$Count a).
-      let! c$Dict$Count ($cfromNat : tNat → a) = $dCount;
-      $cfromNat
+      $dCount ▷ axiom-co $ax$Dict$Count @a
 
   pub val 1.v$mN :: ∀(n : sType) (rep : tRuntimeRep) (r : tTYPE rep). t$Dict$Count n → tNat → (FUN @sLiftedRep @rep n r) → FUN @sLiftedRep @rep (FUN @sLiftedRep @rep tUnit r) r
     = Λ(n : sType) (rep : tRuntimeRep) (r : tTYPE rep). λ($dCount : t$Dict$Count n) (x : tNat)
