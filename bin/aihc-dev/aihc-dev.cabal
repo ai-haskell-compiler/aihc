@@ -56,6 +56,7 @@ executable aihc-dev
     aihc:hackage,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
+    aihc-json,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-tc,

@@ -202,7 +202,10 @@ The cold path does two independent things:
   the list is compacted when it is full and before a collection scans it.
   Header bit 1 is taken by the forwarding pattern of a copied object. A
   large pointer array marks the card of the field as well, and a collection
-  scans only its dirty cards.
+  scans only its dirty cards. Each group of 64 cards has one more byte,
+  which the barrier sets when a card of the group turns dirty. The
+  collection reads only the cards of the dirty groups, so its cost does not
+  increase with the length of the array.
 - **Deletion barrier.** If a gen2 cycle is active and the object is in gen2
   or static, the old value of the field goes to the mark buffer. A thunk
   update pushes every pointer field of the thunk, because the update deletes

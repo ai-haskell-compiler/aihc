@@ -5,19 +5,20 @@ module Test.Native.ObjectFailure (failureFixtures) where
 
 import Aihc.Cli.Backend (compileGrinTo, compileLirTo)
 import Aihc.Grin qualified as Grin
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value (Value)
 import Aihc.Lir qualified as Lir
 import Aihc.Lir.Lower (defaultModuleSettings)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget)
+import Aihc.Yaml (decodeYaml)
 import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM, forM_, void, when)
-import Data.Aeson (FromJSON (..), withObject, (.:))
 import Data.ByteString qualified as BS
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Yaml qualified as Y
 import System.Directory (doesFileExist, listDirectory)
 import System.Environment (lookupEnv)
 import System.FilePath (takeExtension, (</>))
@@ -27,8 +28,8 @@ import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
 data FailureFixture = FailureFixture !Text !Text !Text
 
-instance FromJSON FailureFixture where
-  parseJSON = withObject "FailureFixture" $ \object -> FailureFixture <$> object .: "language" <*> object .: "error" <*> object .: "source"
+failureFixture :: Value -> D.Decoder FailureFixture
+failureFixture = D.objectWithExtraKeys (FailureFixture <$> D.field "language" D.text <*> D.field "error" D.text <*> D.field "source" D.text)
 
 failureFixtures :: NativeTarget -> IO TestTree
 failureFixtures target = do
@@ -36,7 +37,7 @@ failureFixtures target = do
   let directory = root </> "bin/aihc/compiler/native/test/Test/Fixtures/object-fail"
   names <- sort . filter ((== ".yaml") . takeExtension) <$> listDirectory directory
   cases <- forM names $ \name -> do
-    fixture <- BS.readFile (directory </> name) >>= checked . Y.decodeEither'
+    fixture <- BS.readFile (directory </> name) >>= checked . decodeYaml failureFixture
     pure (testCase name (checkFailure fixture))
   pure (testGroup "object failure fixtures" cases)
   where

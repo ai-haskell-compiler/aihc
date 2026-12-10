@@ -743,9 +743,28 @@ two capabilities do not write the same memory. A tree has a hash table of
 the children of each node. When a time signal interrupts an allocation
 sample of the same thread, the signal does not walk the stack. Its ticks stay
 pending, and the allocation sample gives them to the stack that it walks.
-The report gives the number of dropped samples: the samples that a full tree
-cannot hold, and the ticks of a thread that does not run a capability. At
-exit, the profiler adds the trees into one tree and writes the files.
+At exit, the profiler adds the trees into one tree and writes the files.
+
+The cost of a sample does not increase with the square of the depth of its
+stack:
+
+- Each tree has a position table: a hash table from a cost centre to its
+  position in the stack of the current sample. A cost centre that is
+  already in the stack thus takes one lookup, not a search of the
+  ancestors of the node.
+- Each tree has a cache of info tables. The cache gives the cost centre of
+  a frame without a search of the segments of the executable.
+
+A tree holds at most `AIHC_PROFILE_STACKS` stacks (default 1048576). When a
+sample has a stack that a full tree cannot hold, the sample gives its costs
+to the deepest stack of its path that is in the tree. Thus the totals and
+the inherited costs stay correct, but the individual costs of that stack
+include costs of stacks above it. The `incomplete` line of the header gives
+these samples and their ticks and bytes. Before, the profiler dropped such
+a sample with its ticks. An optimization of the compiler with `-O2` filled
+the tree early, and the report lost about 97% of the time. The
+`unassigned` line gives the ticks of a thread that does not run a
+capability. The total time does not include them.
 
 Only the POSIX hosts have the profiler. `aihc build` refuses the flag for
 `wasm32-wasip3`.

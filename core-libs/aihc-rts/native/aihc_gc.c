@@ -73,6 +73,11 @@
    after its elements. The card is set when a store touches the run. */
 #define AIHC_CARD_SHIFT 7
 #define AIHC_CARD_ELEMENTS (UINT64_C(1) << AIHC_CARD_SHIFT)
+/* A group byte follows the cards for each group of this many cards. A
+   group is set when one of its cards turns dirty, so a scan of the dirty
+   cards does not read the cards of a clean group. */
+#define AIHC_CARD_GROUP_SHIFT 6
+#define AIHC_CARD_GROUP_CARDS (UINT64_C(1) << AIHC_CARD_GROUP_SHIFT)
 
 typedef struct AihcSegment {
   struct AihcSegment *link;
@@ -1274,11 +1279,24 @@ static void aihc_fixed_move(AihcMachine *machine, unsigned from, unsigned to,
 
 /* Cards of large boxed arrays. */
 
-/* The bytes of the card table a large object of the given bytes needs
-   when it is a boxed array. The table follows the object in its run. */
-static size_t aihc_card_table_bytes(size_t object_bytes) {
+/* The cards of a large object of the given bytes when it is a boxed array.
+   The count comes from the size of the object, not from the length of the
+   array. A shrink changes the length, and the groups must stay in place. */
+static uint64_t aihc_card_capacity(uint64_t object_bytes) {
   return (object_bytes / sizeof(AihcSlot) + AIHC_CARD_ELEMENTS - 1) >>
          AIHC_CARD_SHIFT;
+}
+
+static uint64_t aihc_card_group_count(uint64_t card_count) {
+  return (card_count + AIHC_CARD_GROUP_CARDS - 1) >> AIHC_CARD_GROUP_SHIFT;
+}
+
+/* The bytes of the card table a large object of the given bytes needs
+   when it is a boxed array: its cards, then its groups. The table follows
+   the object in its run. */
+static size_t aihc_card_table_bytes(size_t object_bytes) {
+  uint64_t cards = aihc_card_capacity(object_bytes);
+  return (size_t)(cards + aihc_card_group_count(cards));
 }
 
 /* Whether an object has a card table: a boxed array in a large region. */
@@ -1294,6 +1312,31 @@ static uint8_t *aihc_array_cards(AihcValue *array) {
 
 static uint64_t aihc_array_card_count(const AihcValue *array) {
   return (aihc_array_length(array) + AIHC_CARD_ELEMENTS - 1) >> AIHC_CARD_SHIFT;
+}
+
+/* The group bytes of a large boxed array. They follow all the cards that
+   the size of the object gives. */
+static uint8_t *aihc_array_card_groups(AihcValue *array) {
+  AihcPinnedBlock *block = aihc_pinned_block_of(array);
+  return aihc_array_cards(array) + aihc_card_capacity(aihc_pinned_bytes(block));
+}
+
+/* The first byte from index that is not zero, or count when there is none.
+   The bytes are mostly zero, so the search reads 32 of them at a time. */
+static uint64_t aihc_next_nonzero_byte(const uint8_t *bytes, uint64_t index,
+                                       uint64_t count) {
+  while (index + 32 <= count) {
+    uint64_t words[4];
+    memcpy(words, &bytes[index], sizeof(words));
+    if ((words[0] | words[1] | words[2] | words[3]) != 0) {
+      break;
+    }
+    index += 32;
+  }
+  while (index < count && bytes[index] == 0) {
+    ++index;
+  }
+  return index;
 }
 
 /* Charge fixed allocation and new stack chunks to the nursery budget.
@@ -1962,13 +2005,17 @@ static void aihc_remember_unique(AihcCapability *capability,
 
 /* Mark the cards from first up to end. A card byte is a relaxed atomic
    exchange: a collection worker reads it, and the store needs no order. A
-   card that turns dirty adds the scan of its run to the barrier budget. */
+   card that turns dirty adds the scan of its run to the barrier budget,
+   and it sets its group. A dirty card thus always has a dirty group. */
 static void aihc_mark_cards(AihcCapability *capability, AihcValue *array,
                             uint64_t first, uint64_t end) {
   uint8_t *cards = aihc_array_cards(array);
+  uint8_t *groups = aihc_array_card_groups(array);
   for (uint64_t card = first; card < end; ++card) {
     if (__atomic_exchange_n(&cards[card], (uint8_t)1, __ATOMIC_RELAXED) == 0) {
       aihc_barrier_charge(capability, sizeof(AihcSlot) << AIHC_CARD_SHIFT);
+      __atomic_store_n(&groups[card >> AIHC_CARD_GROUP_SHIFT], (uint8_t)1,
+                       __ATOMIC_RELAXED);
     }
   }
 }
@@ -2850,29 +2897,56 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
    dirty when a referent of it still ends younger than the array, and the
    array then goes back to the remembered set. generation is where the
    array lives, which is one at least: a young array is scanned after its
-   promotion. */
+   promotion.
+
+   The scan goes group by group. With dirty_only, it reads only the cards
+   of the dirty groups. A large array is in the remembered set at most
+   collections of a program that stores into it, and a read of all its
+   cards made the cost of each such collection grow with the length of the
+   array. A group stays dirty when one of its cards stays dirty. */
 static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
                                   unsigned generation, int dirty_only) {
   AihcScanContext scan = {.gc = context, .target = generation};
   uint8_t *cards = aihc_array_cards(array);
+  uint8_t *groups = aihc_array_card_groups(array);
   uint64_t length = aihc_array_length(array);
   AihcSlot *elements = aihc_array_elements(array);
   uint64_t card_count = aihc_array_card_count(array);
+  uint64_t group_count = aihc_card_group_count(card_count);
   int kept = 0;
-  for (uint64_t card = 0; card < card_count; ++card) {
-    if (dirty_only && cards[card] == 0) {
-      continue;
+  for (uint64_t group = 0; group < group_count; ++group) {
+    if (dirty_only) {
+      group = aihc_next_nonzero_byte(groups, group, group_count);
+      if (group == group_count) {
+        break;
+      }
     }
-    uint64_t end = (card + 1) << AIHC_CARD_SHIFT;
-    if (end > length) {
-      end = length;
+    uint64_t group_end = (group + 1) << AIHC_CARD_GROUP_SHIFT;
+    if (group_end > card_count) {
+      group_end = card_count;
     }
-    scan.youngest = AIHC_GENERATION_STATIC;
-    for (uint64_t index = card << AIHC_CARD_SHIFT; index < end; ++index) {
-      elements[index] = aihc_scan_slot(elements[index], &scan);
+    uint8_t group_kept = 0;
+    for (uint64_t card = group << AIHC_CARD_GROUP_SHIFT; card < group_end;
+         ++card) {
+      if (dirty_only) {
+        card = aihc_next_nonzero_byte(cards, card, group_end);
+        if (card == group_end) {
+          break;
+        }
+      }
+      uint64_t end = (card + 1) << AIHC_CARD_SHIFT;
+      if (end > length) {
+        end = length;
+      }
+      scan.youngest = AIHC_GENERATION_STATIC;
+      for (uint64_t index = card << AIHC_CARD_SHIFT; index < end; ++index) {
+        elements[index] = aihc_scan_slot(elements[index], &scan);
+      }
+      cards[card] = scan.youngest < generation;
+      group_kept |= cards[card];
     }
-    cards[card] = scan.youngest < generation;
-    kept |= cards[card];
+    groups[group] = group_kept;
+    kept |= group_kept;
   }
   if (kept) {
     aihc_gc_keep(context, array);
