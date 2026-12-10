@@ -846,9 +846,19 @@ etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
 checkLambda :: TcType -> Maybe SourceSpan -> [Pattern] -> Expr -> TcM (Expr, TcType, [Ct])
 checkLambda expected sp patterns body = do
   expectedParts <- splitExpected expected patterns
-  case expectedParts of
-    Nothing -> inferLambda sp patterns body
-    Just (argumentTypes, resultType) -> do
+  polyArity <- arityBeforePolyType expected patterns
+  case (expectedParts, polyArity) of
+    -- The expected type has a quantifier before the last pattern, as
+    -- @forall c. c -> b@ of @Int -> forall c. c -> b@ for @\x y -> e@.
+    -- The patterns after the quantifier are an inner lambda, as GHC
+    -- skolemizes the quantifier between the two patterns. The inner
+    -- lambda is then the body of a polytype, which the check below
+    -- skolemizes.
+    (Nothing, Just arity) ->
+      let (outer, inner) = splitAt arity patterns
+       in checkLambda expected sp outer (atSpan sp (ELambdaPats Nothing inner body))
+    (Nothing, Nothing) -> inferLambda sp patterns body
+    (Just (argumentTypes, resultType), _) -> do
       patternCheck <- checkFunctionPatterns sp (zip patterns argumentTypes)
       zonkedResultType <- zonkType resultType
       -- A result type with a quantifier, as @forall c. c -> a@ of @Int ->
@@ -881,6 +891,19 @@ checkLambda expected sp patterns body = do
           remaining <- splitExpected result rest
           pure (fmap (Bifunctor.first (argument :)) remaining)
         _ -> pure Nothing
+    -- The number of arrows before a polytype, when that polytype comes
+    -- before the last pattern and after at least one pattern.
+    arityBeforePolyType ty = go 0 ty
+      where
+        go :: Int -> TcType -> [Pattern] -> TcM (Maybe Int)
+        go _ _ [] = pure Nothing
+        go count current (_ : rest) = do
+          zonked <- zonkType current
+          case zonked of
+            TcFunTy _ result -> go (count + 1) result rest
+            _
+              | count > 0 && isPolyType zonked -> pure (Just count)
+              | otherwise -> pure Nothing
 
 checkRhs :: TcType -> Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
 checkRhs expected rhs = case rhs of
@@ -930,6 +953,19 @@ splitExpectedFunction count ty
           remaining <- splitExpectedFunction (count - 1) result
           pure (fmap (Bifunctor.first (argument :)) remaining)
         _ -> pure Nothing
+    -- The number of arrows before a polytype, when that polytype comes
+    -- before the last pattern and after at least one pattern.
+    arityBeforePolyType ty = go 0 ty
+      where
+        go :: Int -> TcType -> [Pattern] -> TcM (Maybe Int)
+        go _ _ [] = pure Nothing
+        go count current (_ : rest) = do
+          zonked <- zonkType current
+          case zonked of
+            TcFunTy _ result -> go (count + 1) result rest
+            _
+              | count > 0 && isPolyType zonked -> pure (Just count)
+              | otherwise -> pure Nothing
 
 inferCase :: Maybe SourceSpan -> Expr -> [CaseAlt Expr] -> TcM (Expr, TcType, [Ct])
 inferCase sp scrutinee alts = do

@@ -1,0 +1,29 @@
+extensions:
+- DeriveFoldable
+- DeriveFunctor
+- DeriveTraversable
+- EmptyDataDecls
+modules:
+- |
+  module GHC.Internal.Foldable where
+  class Foldable t where
+    foldr :: (a -> b -> b) -> b -> t a -> b
+- |
+  module GHC.Internal.Traversable where
+  import GHC.Prim.Base (Functor, Applicative)
+  import GHC.Internal.Foldable (Foldable)
+  class (Functor t, Foldable t) => Traversable t where
+    traverse :: Applicative f => (a -> f b) -> t a -> f (t b)
+- |
+  {-# LANGUAGE DeriveFoldable, DeriveFunctor, DeriveTraversable, EmptyDataDecls #-}
+  module Main where
+  import GHC.Prim.Base (Functor (..))
+  import GHC.Internal.Foldable (Foldable (..))
+  import GHC.Internal.Traversable (Traversable (..))
+  data Empty a b
+    deriving (Functor, Foldable, Traversable)
+typechecks: [true, true, true]
+reason: stock Functor, Foldable, and Traversable deriving accepts an empty
+  datatype, as in GHC. fmap and traverse take the value apart with an empty
+  case, and foldr gives its initial value.
+status: pass
