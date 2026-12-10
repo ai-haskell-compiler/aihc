@@ -448,9 +448,9 @@ library hackage-fetch
 
   hs-source-dirs: libs/hackage-fetch/src
   build-depends:
-    aihc-json >=0.1 && <0.2,
     aihc:hackage,
     aihc:http,
+    aihc-json >=0.1 && <0.2,
     base >=4.16 && <5,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
