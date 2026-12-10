@@ -1077,7 +1077,14 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   rhsWanted <- concat <$> mapM (solveFamilyEquality family) rhsCts
   let sourceSpan = Nothing
   patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
-  solvedCts <- solvePatternBranch sourceSpan patCheck rhsTy rhsWanted
+  -- For the same reason, the givens of the pattern must not prove a class
+  -- constraint of the right-hand side. In @let TColumn c = interpret \@Bool
+  -- df@, where @TColumn :: Columnable a => Column -> TypedColumn a@, the
+  -- right-hand side needs @Show Bool@ and the pattern gives @Show Bool@.
+  -- The dictionary of the given exists only after the match, thus the
+  -- enclosing scope solves the constraints of the right-hand side.
+  branchCts <- solvePatternBranch sourceSpan patCheck rhsTy []
+  let solvedCts = rhsWanted <> branchCts
   patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
   -- A binder can have a type with an existential of the pattern, which the
   -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
