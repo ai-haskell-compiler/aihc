@@ -326,8 +326,16 @@ givenRewrites givens = do
     -- application. The type must not name a variable that a given fixes.
     -- The givens @s ~ G st@ and @st ~ Set ds l s@ make a cycle. If a
     -- rewrite names a fixed variable, each round unrolls the cycle again.
+    --
+    -- A rewrite of a variable to a variable does not make a type larger,
+    -- so a fixed variable can be its result. It has the direction of
+    -- 'orient'. The method given @PI (Fixed p s) ~ s'@ reduces to @s ~
+    -- s'@, and the instance given @s ~ PI (p s)@ fixes both @s@ and @s'@.
+    -- The rewrite of @s@ changes the given @GF (p s) ~ f s@ to @GF (p s')
+    -- ~ f s'@, which rewrites the wanted @GF (p s') ~ t0 s'@.
     variableRewrite fixed (a, b, _) =
       case (a, b) of
+        (TcTyVar _, TcTyVar _) | not (sameType a b) -> pure [(a, b)]
         (TcTyVar _, _) | namesNoFixed b -> do
           family <- isTypeFamilyApplication b
           pure [(a, b) | not family]
