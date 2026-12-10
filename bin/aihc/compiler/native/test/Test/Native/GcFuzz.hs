@@ -2135,7 +2135,9 @@ genShape profile =
 data Pool = Pool
   { poolHeap :: [Id],
     poolStatics :: [Int],
-    poolSrts :: [Int]
+    poolSrts :: [Int],
+    -- | The heap objects of the pool that are thunks. See 'genPointer'.
+    poolThunks :: Set Id
   }
 
 -- | The pool of the current model state.
@@ -2163,7 +2165,8 @@ poolOf model =
       values = [identity | identity <- Set.toList (liveHeap live), isValue (mHeap model Map.! identity), not (Set.member identity (mPromoted model))]
       isValue Thread {} = False
       isValue _ = True
-   in Pool values [slot | slot <- [0 .. staticCount - 1], not (Set.member slot stale)] usableSrts
+      thunks = Set.fromList [identity | identity <- values, Object KThunk _ _ _ _ <- [mHeap model Map.! identity]]
+   in Pool values [slot | slot <- [0 .. staticCount - 1], not (Set.member slot stale)] usableSrts thunks
 
 genEpoch :: Profile -> Model -> Gen ([Command], Model)
 genEpoch profile start = do
@@ -2306,7 +2309,16 @@ genPointer profile pool =
       (pStaticPercent profile, VStatic <$> elementOr 0 (poolStatics pool)),
       (if null (poolHeap pool) then 0 else 100, VHeap <$> Gen.element (poolHeap pool))
     ]
-    >>= tagValue profile
+    >>= tagUnlessThunk
+  where
+    -- A pointer tag is the constructor index or the arity of a value in
+    -- weak-head normal form, so a pointer to a heap thunk has no tag. A
+    -- promotion by a copy makes an unclaimed thunk an indirection to its
+    -- copy, and a collection that follows the indirection takes the tag
+    -- of its field, which is zero.
+    tagUnlessThunk value@(VHeap identity)
+      | Set.member identity (poolThunks pool) = pure value
+    tagUnlessThunk value = tagValue profile value
 
 -- | Give a heap or a static reference a pointer tag of one to seven, as
 -- often as the profile says. Null takes no tag.
