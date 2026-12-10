@@ -12,7 +12,7 @@ module GHC.Prim.Show
 where
 
 import GHC.Prim.Base (String)
-import GHC.Types (Char, Int (..), List (..))
+import GHC.Types (Int (..))
 
 type ShowS = String -> String
 
@@ -22,7 +22,9 @@ class Show a where
   showList :: [a] -> ShowS
 
   showsPrec _ value = showAppend (show value)
+
   show value = showsPrec (I# 0#) value []
+
   showList = showPrimList
 
 -- | The default rendering of a list. @GHC.Show@ exports the same function

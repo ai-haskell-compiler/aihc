@@ -171,7 +171,7 @@ primitiveShowSupport = unsafePerformIO $ do
 loadPrimitiveModules :: IO [(FilePath, Text)]
 loadPrimitiveModules = do
   sourceRoot <- findPrimitiveSourceRoot
-  mapM (loadOne sourceRoot) ["GHC/Classes.hs", "GHC/Types.hs", "GHC/Prim.hs", "Aihc/Prim/IO.hs", "GHC/Prim/IO.hs", "GHC/Prim/Base.hs", "GHC/Prim/Integer.hs", "GHC/Prim/Natural.hs", "GHC/Tuple.hs"]
+  mapM (loadOne sourceRoot) ["GHC/Classes.hs", "GHC/Types.hs", "GHC/Prim.hs", "GHC/Prim/Base.hs", "GHC/Prim/Natural.hs", "GHC/Tuple.hs"]
   where
     loadOne sourceRoot relativePath = do
       let path = sourceRoot </> relativePath
@@ -182,6 +182,9 @@ loadPrimitiveModules = do
 -- this package. The type checker gets the wiring of these modules from
 -- "Test.Tc.Wiring". The path is relative to the package root, the same as
 -- 'fixtureRoot'.
+--
+-- The modules hold only the declarations that the tests and the wiring
+-- need. If a new fixture needs a primitive that is not there, add it.
 findPrimitiveSourceRoot :: IO FilePath
 findPrimitiveSourceRoot = do
   exists <- doesDirectoryExist primitiveSourceRoot

@@ -10,16 +10,14 @@ module GHC.Prim.Base
     Functor (..),
     Monad (..),
     IO (..),
-    divInt#,
     bindIO,
     returnIO,
-    thenIO,
+    thenIO
   )
 where
 
-import GHC.Prim (RealWorld, State#, divInt#)
-import GHC.Prim.IO (IO (..))
-import GHC.Types (Char, List (..), Type)
+import GHC.Prim (RealWorld, State#)
+import GHC.Types (Char, IO (..), List (..), Type)
 
 type String = [Char]
 
@@ -65,12 +63,19 @@ instance Applicative IO where
   pure = returnIO
 
   IO function <*> IO argument =
+
     IO
+
       ( \state ->
+
           case function state of
+
             (# functionState, f #) ->
+
               case argument functionState of
+
                 (# resultState, value #) -> (# resultState, f value #)
+
       )
 
 instance Monad IO where

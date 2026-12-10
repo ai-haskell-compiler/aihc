@@ -66,9 +66,8 @@ primTcConfig prim =
 -- and later.
 --
 -- The @Natural@ that is the kind of a type-level natural literal is
--- declared in @GHC.Prim.Natural@, beside @Integer@, rather than in the
--- @GHC.Num.Natural@ where GHC's @ghc-bignum@ puts it: everything the
--- compiler is built on is an asset of the primitive package.
+-- declared in @GHC.Prim.Natural@, rather than in the @GHC.Num.Natural@
+-- where GHC's @ghc-bignum@ puts it.
 primTcWiring :: PackageId -> TcWiring
 primTcWiring prim =
   TcWiring
