@@ -75,7 +75,7 @@ import Control.Monad (foldM, forM, guard, zipWithM)
 import Data.Foldable (find, foldrM)
 import Data.Functor ((<&>))
 import Data.List (nub)
-import Data.Maybe (catMaybes, fromMaybe, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -1408,7 +1408,14 @@ functorialUses kinds plan constructors =
 
 functorItems :: Gen -> [(DataConInfo, [FieldUse])] -> TcM [InstanceDeclItem]
 functorItems gen constructors = do
-  matches <- mapM constructorMatch constructors
+  matches <-
+    if null constructors
+      then do
+        -- An empty datatype has no constructor to match. As in GHC, @fmap@
+        -- takes its argument apart with an empty case.
+        value <- freshLocal gen "x"
+        pure [simpleMatch gen [atPattern gen PWildcard, atPattern gen (PVar value)] (caseOf gen (localExpr gen value) [])]
+      else mapM constructorMatch constructors
   pure [methodBind gen "fmap" matches]
   where
     constructorMatch (constructor, uses) = do
@@ -1444,7 +1451,14 @@ functorItems gen constructors = do
 
 foldableItems :: Gen -> [(DataConInfo, [FieldUse])] -> TcM [InstanceDeclItem]
 foldableItems gen constructors = do
-  matches <- mapM constructorMatch constructors
+  matches <-
+    if null constructors
+      then do
+        -- An empty datatype has no elements, so the fold gives its
+        -- initial value.
+        initial <- freshLocal gen "z"
+        pure [simpleMatch gen [atPattern gen PWildcard, atPattern gen (PVar initial), atPattern gen PWildcard] (localExpr gen initial)]
+      else mapM constructorMatch constructors
   pure [methodBind gen "foldr" matches]
   where
     constructorMatch (constructor, uses) = do
@@ -1496,19 +1510,43 @@ foldableItems gen constructors = do
 
 traversableItems :: Gen -> [(DataConInfo, [FieldUse])] -> TcM [InstanceDeclItem]
 traversableItems gen constructors = do
-  matches <- mapM constructorMatch constructors
+  matches <-
+    if null constructors
+      then do
+        -- An empty datatype has no constructor to match. As in GHC,
+        -- @traverse@ gives the empty case of its argument in @pure@.
+        value <- freshLocal gen "x"
+        pure [simpleMatch gen [atPattern gen PWildcard, atPattern gen (PVar value)] (applyN gen (referenceExpr gen derivingPure) [caseOf gen (localExpr gen value) []])]
+      else mapM constructorMatch constructors
   pure [methodBind gen "traverse" matches]
   where
     constructorMatch (constructor, uses) = do
       function <- freshLocal gen "f"
       fields <- fieldLocals gen "a" constructor
-      visited <- zipWithM (visitField function) uses (map (localExpr gen) fields)
-      let applied = applyN gen (referenceExpr gen derivingPure) [constructorExpr gen constructor]
+      -- A field that does not use the parameter goes into the constructor
+      -- as it is, as in GHC. The field can have an unlifted type, as
+      -- @Int#@, and then @pure@ cannot take it. Only the visited fields
+      -- are parameters of the function that @pure@ takes.
+      visited <-
+        zipWithM
+          ( \use field -> case use of
+              FieldAbsent -> pure Nothing
+              _ -> Just <$> visitField function use (localExpr gen field)
+          )
+          uses
+          fields
+      results <- mapM (traverse (const (freshLocal gen "b"))) visited
+      let arguments = zipWith (\field result -> localExpr gen (fromMaybe field result)) fields results
+          -- When each field is visited, @pure@ takes the constructor itself.
+          rebuild
+            | all isJust visited = constructorExpr gen constructor
+            | otherwise = foldr (lambda gen) (applyN gen (constructorExpr gen constructor) arguments) (catMaybes results)
+          applied = applyN gen (referenceExpr gen derivingPure) [rebuild]
       pure
         ( simpleMatch
             gen
             [atPattern gen (PVar function), constructorPattern gen constructor (map Just fields)]
-            (foldl (\left right -> applyN gen (referenceExpr gen derivingApply) [left, right]) applied visited)
+            (foldl (\left right -> applyN gen (referenceExpr gen derivingApply) [left, right]) applied (catMaybes visited))
         )
     visitField function use value =
       case use of

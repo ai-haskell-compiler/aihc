@@ -66,7 +66,7 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, unless, when)
+import Control.Monad (foldM, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List (find, nub)
@@ -848,10 +848,7 @@ stockFieldTypes plan = do
       Right
       (tcDerivingDataType plan)
   targetArguments <- targetTypeArguments mechanism dataType plan
-  -- An empty datatype has a Generic representation, @V1@, a Data instance
-  -- with no constructors, and a Lift instance with an empty case, as in GHC.
-  unless (null (dtiConstructors dataType) && stockClassMethodsOf (tcDerivingClassName plan) `elem` [Just StockGenericMethods, Just StockDataMethods, Just StockLiftMethods]) $
-    validateStockDataType plan dataType
+  validateStockDataType plan dataType
   let substitution = headSubstitution dataType targetArguments
   pure
     [ [applySubst substitution (dcfiType field) | field <- dciFields constructor]
@@ -968,7 +965,8 @@ validateStockDataType :: TcDerivingPlan -> DataTypeInfo -> Either String ()
 validateStockDataType plan dataType
   | dtiFlavor dataType `notElem` [DataTyCon, NewtypeTyCon] =
       Left (mechanism <> " requires a data or newtype declaration")
-  | null constructors =
+  | null constructors,
+    stockClassMethodsOf (tcDerivingClassName plan) `notElem` map Just emptyDataClasses =
       Left (mechanism <> " does not yet support empty data declarations")
   | not checksExistentialEvidence,
     not (all (null . dciExTyVars) constructors) =
@@ -992,6 +990,18 @@ validateStockDataType plan dataType
            )
     constructors = dtiConstructors dataType
     expectedResult = TcTyCon (dtiTyCon dataType) (map TcTyVar (dtiTyVars dataType))
+    -- An empty datatype has a Generic representation, @V1@, a Data instance
+    -- with no constructors, and a Lift instance with an empty case, as in
+    -- GHC. Functor and Traversable take the value apart with an empty case,
+    -- and Foldable folds no elements.
+    emptyDataClasses =
+      [ StockGenericMethods,
+        StockDataMethods,
+        StockLiftMethods,
+        StockFunctorMethods,
+        StockFoldableMethods,
+        StockTraversableMethods
+      ]
 
 moduleDerivingPlans :: Module -> [TcDerivingPlan]
 moduleDerivingPlans = concatMap declDerivingPlans . moduleDecls

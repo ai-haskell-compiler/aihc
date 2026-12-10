@@ -1,0 +1,14 @@
+extensions:
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE RankNTypes #-}
+  module Main where
+  data U = U
+  newtype T b = T (U -> forall c. c -> b)
+  mapT :: (a -> b) -> T a -> T b
+  mapT f (T g) = T (\x y -> f (g x y))
+typechecks: [true]
+reason: a lambda with two patterns checks against U -> forall c. c -> b. The
+  quantifier between the two patterns is skolemized, as in GHC.
+status: pass
