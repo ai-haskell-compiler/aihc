@@ -645,7 +645,7 @@ lintCase env scrutinee binder alts = do
       checkExpr env "case binder" (binderType named) scrutinee
       inner <- evaluated [binderName named] <$> bindLocal env named
       pure (binderType named, maybe inner (\fields -> inner {teKnownFields = Map.insert (binderName named) fields (teKnownFields inner)}) known)
-  let inner = (evaluated (scrutineeVariable scrutinee) caseEnv) {teScrutineeNames = scrutineeVariable scrutinee <> maybe [] (pure . binderName) binder}
+  let inner = (evaluated (evaluatedVariable scrutinee) caseEnv) {teScrutineeNames = scrutineeVariable scrutinee <> maybe [] (pure . binderName) binder}
   (resultIndex, resultType) <- lintCaseResult env inner scrutineeType alts
   mapM_ (lintAlt inner scrutineeType (Just resultType) . snd) [indexed | indexed <- zip [0 :: Int ..] (NE.toList alts), fst indexed /= resultIndex]
   Right resultType
@@ -738,6 +738,18 @@ scrutineeVariable scrutinee =
   case scrutinee of
     ExVar name -> [name]
     ExCast body _ -> scrutineeVariable body
+    _ -> []
+
+-- | The variable that a case on the scrutinee evaluates. The code
+-- generator erases type lambdas, type applications, and casts. Thus a case
+-- on @Λa. f \@a@ evaluates @f@.
+evaluatedVariable :: Expr -> [Name]
+evaluatedVariable scrutinee =
+  case scrutinee of
+    ExVar name -> [name]
+    ExCast body _ -> evaluatedVariable body
+    ExTyLam _ body -> evaluatedVariable body
+    ExTyApp body _ -> evaluatedVariable body
     _ -> []
 
 matchLiteralAlternative :: TypeEnv -> Type -> Literal -> Either LintError ()
