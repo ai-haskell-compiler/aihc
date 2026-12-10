@@ -180,7 +180,14 @@ instance NFData Name where
 -- Different local uniques need no text comparison.
 instance Eq Name where
   {-# INLINE (==) #-}
-  left == right = nameKey left == nameKey right && sameName left right
+  left == right = nameKey left == nameKey right && (sameObject left right || sameName left right)
+
+-- | Whether two names are the same heap object. A map lookup often finds
+-- the name object that the program uses for the lookup, so this test
+-- skips the comparison of the fields of most equal names.
+sameObject :: Name -> Name -> Bool
+sameObject left right = isTrue# (reallyUnsafePtrEquality# left right)
+{-# INLINE sameObject #-}
 
 -- | The equality of two names that have the same key.
 sameName :: Name -> Name -> Bool
@@ -197,23 +204,41 @@ instance Ord Name where
   {-# INLINE compare #-}
   compare left right =
     case compare (nameKey left) (nameKey right) of
-      EQ -> compareName left right
+      EQ
+        | sameObject left right -> EQ
+        | otherwise -> compareName left right
       order -> order
 
 -- | The order of two names that have the same key.
+-- Each step is a separate case expression, and not a chain of '<>'.
+-- Thus the compiled code makes no closure for the later steps.
 compareName :: Name -> Name -> Ordering
-compareName left right =
-  case (nameOrigin left, nameOrigin right) of
-    (OriginLocal unique, OriginLocal other) ->
-      compare unique other <> compareText (nameText left) (nameText right) <> compare (nameSort left) (nameSort right)
-    (OriginLocal {}, OriginTop {}) -> LT
-    (OriginTop {}, OriginLocal {}) -> GT
-    (OriginTop (PackageId leftPackage) leftModule, OriginTop (PackageId rightPackage) rightModule) ->
-      compareText (nameText left) (nameText right)
-        <> compare (nameSort left) (nameSort right)
-        <> compareText leftPackage rightPackage
-        <> compareText leftModule rightModule
+compareName (MkName _ leftText leftSort leftOrigin) (MkName _ rightText rightSort rightOrigin) =
+  case leftOrigin of
+    OriginLocal (Unique leftUnique) ->
+      case rightOrigin of
+        OriginLocal (Unique rightUnique)
+          | leftUnique < rightUnique -> LT
+          | leftUnique > rightUnique -> GT
+          | otherwise -> thenOrder (compareText leftText rightText) (compare leftSort rightSort)
+        OriginTop {} -> LT
+    OriginTop (PackageId leftPackage) leftModule ->
+      case rightOrigin of
+        OriginLocal {} -> GT
+        OriginTop (PackageId rightPackage) rightModule ->
+          thenOrder (compareText leftText rightText) $
+            thenOrder (compare leftSort rightSort) $
+              thenOrder (compareText leftPackage rightPackage) (compareText leftModule rightModule)
 {-# NOINLINE compareName #-}
+
+-- | The first order if it is not 'EQ', else the second order. The second
+-- order is evaluated only when the first order is 'EQ'.
+thenOrder :: Ordering -> Ordering -> Ordering
+thenOrder first second =
+  case first of
+    EQ -> second
+    order -> order
+{-# INLINE thenOrder #-}
 
 -- | Whether two texts share their bytes: the same array, offset and
 -- length. Names that come from one interface share the texts of their
