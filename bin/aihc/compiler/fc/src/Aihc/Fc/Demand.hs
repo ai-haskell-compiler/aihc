@@ -101,6 +101,7 @@ where
 
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (mapWithSupply, shiftFreshDecl)
 import Aihc.Fc.Size (isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
@@ -182,7 +183,15 @@ demandProgram primPackage rewrites program =
       signatures = topLevelSignatures types (programDecls program)
       env = (analysisEnv types signatures) {envRewrites = rewrites, envAnalysisOnly = False, envMentions = Just (localMentions (programDecls program))}
       supply = maxLocalUnique program + 1
-      (decls, final) = runState (traverse (rewriteDecl env) (programDecls program)) (DemandState supply 0 0)
+      -- Each declaration is rewritten on its own, in parallel. See
+      -- "Aihc.Fc.Parallel".
+      walk start decl =
+        let (decl', DemandState next lets arguments) = runState (rewriteDecl env decl) (DemandState start 0 0)
+         in ((decl', lets, arguments), next)
+      shift base offset (decl, lets, arguments) = (shiftFreshDecl base offset decl, lets, arguments)
+      (results, _) = mapWithSupply walk shift supply (programDecls program)
+      decls = [decl | (decl, _, _) <- results]
+      final = DemandState 0 (sum [lets | (_, lets, _) <- results]) (sum [arguments | (_, _, arguments) <- results])
       strictValues = length [() | signature <- Map.elems signatures, any isStrict (signatureDemands signature)]
       report = DemandReport strictValues (dsStrictLets final) (dsStrictArguments final)
    in -- A pass that rewrites nothing leaves each body as it is, so it does

@@ -71,6 +71,7 @@ import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Fc.FullLaziness (sharedAtTop)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (mapWithSupply, shiftFreshDecl)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
@@ -1237,7 +1238,15 @@ etaExpandProgram primPackage roots program =
       env0 = env1 {envTypes = copyTypes, envDiverging = copyDiverging, envOneShotResults = oneShotValues, envOneShotLocals = oneShotLocals}
       env = valueSignatures env0 versioned
       supply = maxLocalUnique program + 1
-      (expanded, (_, report)) = runState (traverse (expandDecl env) versioned) (supply, EtaReport 0 0 0)
+      -- Each declaration is expanded on its own, in parallel. See
+      -- "Aihc.Fc.Parallel".
+      walk start decl =
+        let (decl', (next, EtaReport values locals lambdas)) = runState (expandDecl env decl) (start, EtaReport 0 0 0)
+         in ((decl', values, locals, lambdas), next)
+      shift base offset (decl, values, locals, lambdas) = (shiftFreshDecl base offset decl, values, locals, lambdas)
+      (results, _) = mapWithSupply walk shift supply versioned
+      expanded = [decl | (decl, _, _, _) <- results]
+      report = EtaReport (sum [values | (_, values, _, _) <- results]) (sum [locals | (_, _, locals, _) <- results]) (sum [lambdas | (_, _, _, lambdas) <- results])
       decls = dropIdleCopies env copies expanded
    in -- An expansion names the axiom of every newtype it unfolded, and
       -- a merged whole program arrives with imports that no longer

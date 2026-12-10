@@ -43,6 +43,7 @@ import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (parallelEnabled, parallelMap, shiftFreshExpr)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
@@ -52,9 +53,10 @@ import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
+import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, runState, state)
 import Data.Foldable (fold)
-import Data.Graph (SCC (..), stronglyConnComp)
+import Data.Graph (SCC (..), flattenSCCs, stronglyConnComp)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -733,10 +735,26 @@ inlineRound config st0 = List.foldl' step st0 sccs
           let calls = MonoidMap.get name (inCalls st0),
           calls > 0
         ]
+    startArities = inBodyArities st0
+    -- The walks of the round from its start state, in parallel. A visit
+    -- uses one when nothing that the walk reads changed before the
+    -- visit. Without remarks only: a remark names fresh binders too.
+    speculations
+      | not parallelEnabled || inlineRemarks config = Map.empty
+      | otherwise =
+          Map.fromList
+            ( parallelMap
+                (\(name, simpl, body, allowance, key) -> (name, uncurry (Speculation key (inSupply st0)) (runState (simplifyExpr simpl body) (initialSimplState (inSupply st0) allowance))))
+                [ (name, simpl, body, allowance, key)
+                | name <- flattenSCCs sccs,
+                  VisitWalk key _ simpl body allowance _ <- [visitValue config known knownVersions knownNames diverging blocked reducing inTemplates st0 name]
+                ]
+            )
+    visitOne = simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates startArities speculations
     step st scc =
       case scc of
-        AcyclicSCC name -> simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
-        CyclicSCC names -> List.foldl' (simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates) st names
+        AcyclicSCC name -> visitOne st name
+        CyclicSCC names -> List.foldl' visitOne st names
 
 -- | Keep enough calls opaque to break every cycle. Prefer a value that
 -- cannot be copied, then a large body without an INLINE request.
@@ -803,13 +821,65 @@ copiedReferences st name =
     Just references -> references
     Nothing -> MonoidMap.get name (inRefs st)
 
--- | Simplify one body with the candidates it references.
-simplifyValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Inliner
-simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
-  | name `Set.member` inDead st = st
+-- | What a visit of a value does.
+data Visit
+  = -- | The visit needs no walk of the body: the new state.
+    VisitDone Inliner
+  | -- | The visit walks the body. The walk takes the environment, the
+    -- body, and the allowance, and starts at the supply of the state.
+    -- The function makes the new state from the result of the walk. The
+    -- key and the names tell when a walk of an earlier state gives the
+    -- same result: see 'Speculation'.
+    VisitWalk WalkKey (Set Name) Simpl Expr Int (Expr -> SimplState -> Inliner)
+
+-- | What a walk of a body reads from the state of the inliner, besides
+-- the arities of the checked names and the values that are constant in
+-- a round: the version of the body, the version, the sites, the request
+-- and the guidance of each candidate, the version of each body that a
+-- call pattern can copy, the credit, the allowance, and whether the
+-- value is a template.
+data WalkKey = WalkKey !Int !(Map Name (Int, CandidateSites, Bool, Guidance)) !(Map Name Int) !Int !Int !Bool
+  deriving (Eq)
+
+-- | A walk of a body from the state at the start of a round. A visit
+-- later in the round uses it when the visit has the same key, and each
+-- checked name has the same arity as at the start of the round. The
+-- walk is then the walk that the visit makes, but for the fresh uniques:
+-- they start at the supply at the start of the round.
+data Speculation = Speculation !WalkKey !Int !Expr !SimplState
+
+-- | The fields of the state are strict, so weak head normal form of the
+-- state is enough.
+instance NFData Speculation where
+  rnf (Speculation _ _ body st) = rnf body `seq` st `seq` ()
+
+-- | Simplify one body with the candidates it references. A walk comes
+-- from the speculations when one is valid, see 'Speculation'.
+simplifyValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Map Name Int -> Map Name Speculation -> Inliner -> Name -> Inliner
+simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates startArities speculations st name =
+  case visitValue config known knownVersions knownNames diverging blocked reducing inTemplates st name of
+    VisitDone st' -> st'
+    VisitWalk key checked simpl body allowance finish ->
+      case Map.lookup name speculations of
+        Just (Speculation key0 supply0 body0 state0)
+          | key0 == key,
+            all (\checkedName -> Map.lookup checkedName (inBodyArities st) == Map.lookup checkedName startArities) (Set.toList checked) ->
+              let offset = inSupply st - supply0
+                  body'
+                    | offset == 0 = body0
+                    | otherwise = shiftFreshExpr supply0 offset body0
+               in finish body' state0 {ssSupply = ssSupply state0 + offset}
+        _ ->
+          let (body', simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
+           in finish body' simplState
+
+-- | The visit of one body with the candidates it references.
+visitValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Visit
+visitValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
+  | name `Set.member` inDead st = VisitDone st
   | otherwise =
       case Map.lookup name (inBodies st) of
-        Nothing -> st
+        Nothing -> VisitDone st
         Just body ->
           let references = MonoidMap.get name (inRefs st)
               -- A copy of a candidate brings the calls of its own body. They
@@ -921,6 +991,19 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                   (ssInlined simplState)
                   (ssRulesFired simplState)
                   (ssExempt simplState)
+              template = isTemplate st name && Map.notMember name (inUnfoldings st)
+              walkKey =
+                WalkKey
+                  (Map.findWithDefault 0 name (inVersions st))
+                  (Map.mapWithKey (\callee candidate -> (inVersions st Map.! callee, candidateSites candidate, candidateRequested candidate, candidateGuidanceOf candidate)) candidates)
+                  (Map.mapWithKey (\callee _ -> inVersions st Map.! callee) patternBodies)
+                  credit
+                  allowance
+                  template
+              -- The arities that the walk can read: those of the
+              -- dependencies, and of the values that a copy of a
+              -- candidate names.
+              checked = dependencies <> foldMap (copiedReferences st) (Map.keys candidates)
               -- A body that references no candidate, scrutinises nothing
               -- known, and binds no local function that a call can reduce
               -- is left alone.
@@ -932,17 +1015,18 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                   && not (any (`Map.member` inRules st) (Set.toList (exprValueNames body)))
            in case cached of
                 Just previous ->
-                  killDead
-                    st
-                      { inSupply = inSupply st + visitSupply previous,
-                        inSites = inSites st + visitSites previous,
-                        inRulesFired = inRulesFired st + visitRules previous,
-                        inLimits = Map.adjust (+ visitExempt previous) name (inLimits st)
-                      }
-                    (Set.toList (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
+                  VisitDone $
+                    killDead
+                      st
+                        { inSupply = inSupply st + visitSupply previous,
+                          inSites = inSites st + visitSites previous,
+                          inRulesFired = inRulesFired st + visitRules previous,
+                          inLimits = Map.adjust (+ visitExempt previous) name (inLimits st)
+                        }
+                      (Set.toList (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
                 Nothing ->
                   if skip
-                    then st
+                    then VisitDone st
                     else
                       let simpl =
                             Simpl
@@ -969,39 +1053,39 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 spCandidateUsers = Map.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
-                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
+                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = template, spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
                               }
-                          (body', simplState) =
-                            runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
-                          changed = body' /= body
-                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
-                          isInlined reason = case reason of
-                            Inlined {} -> True
-                            _ -> False
-                          visits
-                            | inlineRounds config <= 1 = inVisits st
-                            | changed = Map.delete name (inVisits st)
-                            | otherwise = Map.insert name (visit simplState) (inVisits st)
-                          updated = if changed then updateBody st name body' else st
-                          oldUses = MonoidMap.get name (inBodyUses st)
-                          newUses = MonoidMap.get name (inBodyUses updated)
-                          counts' = (inCounts st <> newUses) `MonoidMap.minus` oldUses
-                          calls' = (inCalls st <> MonoidMap.get name (inBodyCalls updated)) `MonoidMap.minus` MonoidMap.get name (inBodyCalls st)
-                       in killDead
-                            updated
-                              { inVisits = visits,
-                                inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
-                                inCounts = counts',
-                                inCalls = calls',
-                                inSupply = ssSupply simplState,
-                                inSites = inSites st + ssInlined simplState,
-                                inRulesFired = inRulesFired st + ssRulesFired simplState,
-                                inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
-                                inChanged = inChanged st || changed,
-                                inApplied = if inlineRemarks config then MonoidMap.adjust (applied <>) name (inApplied st) else inApplied st,
-                                inMissed = if inlineRemarks config then MonoidMap.set name missed (inMissed st) else inMissed st
-                              }
-                            (Set.toList (MonoidMap.nonNullKeys oldUses))
+                          finish body' simplState =
+                            let changed = body' /= body
+                                (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
+                                isInlined reason = case reason of
+                                  Inlined {} -> True
+                                  _ -> False
+                                visits
+                                  | inlineRounds config <= 1 = inVisits st
+                                  | changed = Map.delete name (inVisits st)
+                                  | otherwise = Map.insert name (visit simplState) (inVisits st)
+                                updated = if changed then updateBody st name body' else st
+                                oldUses = MonoidMap.get name (inBodyUses st)
+                                newUses = MonoidMap.get name (inBodyUses updated)
+                                counts' = (inCounts st <> newUses) `MonoidMap.minus` oldUses
+                                calls' = (inCalls st <> MonoidMap.get name (inBodyCalls updated)) `MonoidMap.minus` MonoidMap.get name (inBodyCalls st)
+                             in killDead
+                                  updated
+                                    { inVisits = visits,
+                                      inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
+                                      inCounts = counts',
+                                      inCalls = calls',
+                                      inSupply = ssSupply simplState,
+                                      inSites = inSites st + ssInlined simplState,
+                                      inRulesFired = inRulesFired st + ssRulesFired simplState,
+                                      inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
+                                      inChanged = inChanged st || changed,
+                                      inApplied = if inlineRemarks config then MonoidMap.adjust (applied <>) name (inApplied st) else inApplied st,
+                                      inMissed = if inlineRemarks config then MonoidMap.set name missed (inMissed st) else inMissed st
+                                    }
+                                  (Set.toList (MonoidMap.nonNullKeys oldUses))
+                       in VisitWalk walkKey checked simpl body allowance finish
   where
     policy = inlinePolicy config
     arities = inBodyArities st

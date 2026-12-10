@@ -27,6 +27,7 @@ where
 
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Name (Name (..), Origin (..))
+import Aihc.Fc.Parallel (mapWithSupply, shiftFreshDecl)
 import Aihc.Fc.Simplify (freshenExprFrom, isTrivial, maxLocalUnique, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
@@ -66,10 +67,17 @@ data UnrollState = UnrollState
 unrollProgram :: PackageId -> Program -> (Program, UnrollReport)
 unrollProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
-      initial = UnrollState (maxLocalUnique program + 1) (UnrollReport 0 0)
       loops = topLevelLoops (programDecls program)
-      (decls, final) = runState (mapM (unrollDecl env loops) (programDecls program)) initial
-   in (program {programDecls = decls}, unrollReport final)
+      -- Each declaration is walked on its own, in parallel. See
+      -- "Aihc.Fc.Parallel".
+      walk supply decl =
+        let (decl', UnrollState supply' (UnrollReport unrolled copies)) = runState (unrollDecl env loops decl) (UnrollState supply (UnrollReport 0 0))
+         in ((decl', unrolled, copies), supply')
+      shift base offset (decl, unrolled, copies) = (shiftFreshDecl base offset decl, unrolled, copies)
+      (results, _) = mapWithSupply walk shift (maxLocalUnique program + 1) (programDecls program)
+      decls = [decl | (decl, _, _) <- results]
+      report = UnrollReport (sum [unrolled | (_, unrolled, _) <- results]) (sum [copies | (_, _, copies) <- results])
+   in (program {programDecls = decls}, report)
 
 unrollDecl :: TypeEnv -> Map.Map Name Loop -> Decl -> State UnrollState Decl
 unrollDecl env loops decl =

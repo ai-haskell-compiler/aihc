@@ -22,6 +22,7 @@ module Aihc.Fc.Cse
 where
 
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (mapWithSupply, shiftFreshDecl)
 import Aihc.Fc.Simplify (safePrimitiveCall, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, reduceType, typeEnvFromProgram)
@@ -61,9 +62,16 @@ type Cse = State CseState
 cseProgram :: PackageId -> Program -> (Program, CseReport)
 cseProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
-      initial = CseState (maxLocalUnique program + 1) (CseReport 0 0)
-      (decls, final) = runState (mapM (cseDecl env) (programDecls program)) initial
-   in (program {programDecls = decls}, cseReport final)
+      -- Each declaration is walked on its own, in parallel. See
+      -- "Aihc.Fc.Parallel".
+      walk supply decl =
+        let (decl', CseState supply' (CseReport reused shared)) = runState (cseDecl env decl) (CseState supply (CseReport 0 0))
+         in ((decl', reused, shared), supply')
+      shift base offset (decl, reused, shared) = (shiftFreshDecl base offset decl, reused, shared)
+      (results, _) = mapWithSupply walk shift (maxLocalUnique program + 1) (programDecls program)
+      decls = [decl | (decl, _, _) <- results]
+      report = CseReport (sum [reused | (_, reused, _) <- results]) (sum [shared | (_, _, shared) <- results])
+   in (program {programDecls = decls}, report)
 
 cseDecl :: TypeEnv -> Decl -> Cse Decl
 cseDecl env decl =

@@ -26,6 +26,7 @@ module Aihc.Fc.StateToken
 where
 
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Simplify (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
@@ -52,7 +53,14 @@ type Rewrite = State StateTokenReport
 stateTokenProgram :: PackageId -> Program -> (Program, StateTokenReport)
 stateTokenProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
-      (decls, report) = runState (mapM (rewriteDecl env) (programDecls program)) (StateTokenReport 0 0)
+      -- Each declaration is walked on its own, in parallel. See
+      -- "Aihc.Fc.Parallel".
+      walk decl =
+        let (decl', StateTokenReport reused merged) = runState (rewriteDecl env decl) (StateTokenReport 0 0)
+         in (decl', reused, merged)
+      results = parallelMap walk (programDecls program)
+      decls = [decl | (decl, _, _) <- results]
+      report = StateTokenReport (sum [reused | (_, reused, _) <- results]) (sum [merged | (_, _, merged) <- results])
    in (program {programDecls = decls}, report)
 
 rewriteDecl :: TypeEnv -> Decl -> Rewrite Decl

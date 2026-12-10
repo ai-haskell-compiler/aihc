@@ -49,6 +49,7 @@ where
 import Aihc.Fc.Demand (hasStrictLiftedField, productConstructor)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (mapWithSupply, shiftFreshDecl)
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgram, substExpr)
 import Aihc.Fc.Size (isLiftedBinder, isLiftedType)
 import Aihc.Fc.Syntax
@@ -116,13 +117,16 @@ type FreshM = State Int
 specialiseRound :: PackageId -> Program -> (Program, Int, Int)
 specialiseRound primPackage program =
   let types = typeEnvFromProgram primPackage program
+      -- Each declaration is walked on its own, in parallel. See
+      -- "Aihc.Fc.Parallel".
       step supply decl =
         case decl of
           DeclVal declaration ->
             let ((body, counts), supply') = runState (walk types Map.empty (valBody declaration)) supply
-             in (supply', (DeclVal declaration {valBody = body}, counts))
-          _ -> (supply, (decl, (0, 0)))
-      (_, results) = List.mapAccumL step (maxLocalUnique program + 1) (programDecls program)
+             in ((DeclVal declaration {valBody = body}, counts), supply')
+          _ -> ((decl, (0, 0)), supply)
+      shift base offset (decl, counts) = (shiftFreshDecl base offset decl, counts)
+      (results, _) = mapWithSupply step shift (maxLocalUnique program + 1) (programDecls program)
       loops = sum (map (fst . snd) results)
       calls = sum (map (snd . snd) results)
    in if loops == 0

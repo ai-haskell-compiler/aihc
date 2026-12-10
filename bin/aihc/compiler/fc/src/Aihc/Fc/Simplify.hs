@@ -92,6 +92,7 @@ import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
+import Aihc.Fc.Parallel (parallelEnabled, parallelMap, shiftFreshDecl)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
@@ -103,6 +104,7 @@ import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Applicative ((<|>))
+import Control.DeepSeq (NFData (..))
 import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
 import Data.Bifunctor (first)
@@ -193,11 +195,75 @@ simplifyProgram primPackage phase siteLimit program =
             let credit = Map.findWithDefault 0 (valName declaration) callArities
              in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit (valBody declaration)) (valBody declaration) >>= shareAlternatives env)
           _ -> pure decl
-      (decls, final) = runState (mapM simplifyDecl (programDecls program)) (initialSimplState (maxLocalUnique program + 1) 0)
+      (decls, final) = simplifyDecls simplifyDecl (initialSimplState (maxLocalUnique program + 1) 0) (programDecls program)
       result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
    in (result, SimplifyReport size0 (programSize primPackage result) (ssRulesFired final))
   where
     size0 = programSize primPackage program
+
+-- | Simplify each declaration in order, as 'mapM' in 'SimplM' does, with
+-- the declarations in parallel.
+--
+-- The walk of a declaration reads the state that the walks before it
+-- leave: the unique supply, the allowance, the rule fuel, and the cache of
+-- the call patterns. Thus each declaration is first walked from the
+-- initial state, in parallel, as a speculation. Then the speculations are
+-- taken in order. A speculation is the result of the sequential walk when
+-- the walk read nothing that is different in the true state:
+--
+-- * It read no allowance, or the true allowance is the initial one.
+-- * Each rule fuel that it read gives the same test in the true state.
+-- * It looked for no call pattern that the cache of the true state has.
+--
+-- The fresh uniques of the speculation then move to the place where the
+-- sequential walk puts them (see "Aihc.Fc.Parallel"), and its changes of
+-- the state go onto the true state. Any other declaration is walked
+-- again from the true state. The result is thus always the result of the
+-- sequential walk.
+simplifyDecls :: (Decl -> SimplM Decl) -> SimplState -> [Decl] -> ([Decl], SimplState)
+simplifyDecls simplifyDecl initial decls
+  | not parallelEnabled = runState (mapM simplifyDecl decls) initial
+  | otherwise =
+      let speculations = parallelMap (\decl -> uncurry Speculation (runState (simplifyDecl decl) initial)) decls
+          (final, done) = List.mapAccumL commit initial (zip decls speculations)
+       in (done, final)
+  where
+    base = ssSupply initial
+    commit current (decl, Speculation decl' st)
+      | valid current st =
+          ( current
+              { ssSupply = ssSupply current + (ssSupply st - base),
+                ssAllowance = ssAllowance current + (ssAllowance st - ssAllowance initial),
+                ssRuleFuel = ssRuleFuel current - (ssRuleFuel initial - ssRuleFuel st),
+                ssInlined = ssInlined current + (ssInlined st - ssInlined initial),
+                ssExempt = ssExempt current + (ssExempt st - ssExempt initial),
+                ssRulesFired = ssRulesFired current + (ssRulesFired st - ssRulesFired initial),
+                ssKnownUsed = ssKnownUsed current + (ssKnownUsed st - ssKnownUsed initial),
+                ssResidualSizes = Map.union (ssResidualSizes current) (ssResidualSizes st),
+                ssCallPatterns = Map.union (ssCallPatterns current) (ssCallPatterns st)
+              },
+            if ssSupply current == base then decl' else shiftFreshDecl base (ssSupply current - base) decl'
+          )
+      | otherwise =
+          let (decl'', current') = runState (simplifyDecl decl) current
+           in (current', decl'')
+    -- A walk with remarks is walked again: the remarks name the fresh
+    -- binders too.
+    valid current st =
+      (not (ssAllowanceRead st) || ssAllowance current == ssAllowance initial)
+        && ( ssRuleFuel current == ssRuleFuel initial
+               || (ssFuelLow st > 0 && ssRuleFuel current > ssRuleFuel initial - ssFuelLow st)
+           )
+        && all (`Map.notMember` ssCallPatterns current) (Set.toList (ssPatternMisses st))
+        && null (ssRemarks st)
+
+-- | The result of the walk of one declaration from the initial state.
+data Speculation = Speculation !Decl !SimplState
+
+-- | The fields of the state are strict, so weak head normal form of the
+-- state is enough.
+instance NFData Speculation where
+  rnf (Speculation decl st) = rnf decl `seq` st `seq` ()
 
 -- * Views of expressions
 
@@ -688,7 +754,17 @@ data SimplState = SimplState
     ssCallPatterns :: !(Map (Name, [Either Type (Maybe Expr)]) (Maybe Expr)),
     -- | The decisions of the sites so far, the last one first: the callee
     -- and the reason. The list stays empty without 'spRemarks'.
-    ssRemarks :: ![(Name, InlineReason)]
+    ssRemarks :: ![(Name, InlineReason)],
+    -- | Whether the walk read the allowance. The next three fields record
+    -- what the walk of one declaration read of the state that the walks
+    -- of the declarations before it leave. A walk that read none of that
+    -- state gives the same result after any such walk. See
+    -- 'simplifyDecls'. A step back of the walk keeps the three fields.
+    ssAllowanceRead :: !Bool,
+    -- | The lowest rule fuel that the walk read.
+    ssFuelLow :: !Int,
+    -- | The call patterns that the walk looked for and did not find.
+    ssPatternMisses :: !(Set (Name, [Either Type (Maybe Expr)]))
   }
 
 -- | The state of one walk, with the unique supply and the growth allowance.
@@ -705,8 +781,25 @@ initialSimplState supply allowance =
       ssRuleFuel = ruleFuel,
       ssResidualSizes = Map.empty,
       ssCallPatterns = Map.empty,
-      ssRemarks = []
+      ssRemarks = [],
+      ssAllowanceRead = False,
+      ssFuelLow = ruleFuel,
+      ssPatternMisses = Set.empty
     }
+
+-- | Read the allowance, and record the read.
+readAllowance :: SimplM Int
+readAllowance = state (\st -> (ssAllowance st, st {ssAllowanceRead = True}))
+
+-- | Read the rule fuel, and record the read.
+readRuleFuel :: SimplM Int
+readRuleFuel = state (\st -> (ssRuleFuel st, st {ssFuelLow = min (ssFuelLow st) (ssRuleFuel st)}))
+
+-- | Go back to an earlier state, but keep the record of the reads. The
+-- reads of the discarded walk decided that the walk goes back.
+stepBack :: SimplState -> SimplM ()
+stepBack before =
+  modify' (\now -> before {ssAllowanceRead = ssAllowanceRead now, ssFuelLow = ssFuelLow now, ssPatternMisses = ssPatternMisses now})
 
 -- | How many rules may fire in one walk over one body.
 ruleFuel :: Int
@@ -2627,7 +2720,7 @@ decideSite env candidate reduction growth extra = do
   verdict <- localVerdict
   case verdict of
     Right charge | extra > 0 -> do
-      allowance <- gets ssAllowance
+      allowance <- readAllowance
       let fits = case charge of
             ChargeAllowance -> max 0 growth + extra <= allowance
             ChargeExempt -> extra <= allowance
@@ -2656,7 +2749,7 @@ decideSite env candidate reduction growth extra = do
       | growth <= 0 = pure (Right ChargeAllowance)
       | growth > spSiteLimit (spFixed env) = pure (Left (GrowthAboveSiteLimit growth (spSiteLimit (spFixed env))))
       | otherwise = do
-          allowance <- gets ssAllowance
+          allowance <- readAllowance
           pure (if growth <= allowance then Right ChargeAllowance else Left (GrowthAboveAllowance growth allowance))
 
 -- | Record the decision of a site for the remarks of the pass. A site
@@ -4200,7 +4293,7 @@ fireRule env headExpr args =
   case headExpr of
     ExVar name
       | Just rules <- Map.lookup name (spRules (spFixed env)) -> do
-          fuel <- gets ssRuleFuel
+          fuel <- readRuleFuel
           let firstMatch current = listToMaybe [(rule, match) | fuel > 0, rule <- rules, Just match <- [matchRule (spEnv env) rule current]]
           case firstMatch args of
             Just (rule, match) -> Just <$> fire rule match
@@ -4330,6 +4423,7 @@ constantCallPattern env headExpr' args' =
           residual <- case cached of
             Just known -> pure known
             Nothing -> do
+              modify' (\st -> st {ssPatternMisses = Set.insert key (ssPatternMisses st)})
               known <- specialise body constants
               modify' (\st -> st {ssCallPatterns = Map.insert key known (ssCallPatterns st)})
               pure known
@@ -4411,7 +4505,8 @@ constantCallPattern env headExpr' args' =
         else do
           -- Keep the unique supply, and drop the rest of the walk.
           supply <- gets ssSupply
-          put before {ssSupply = supply}
+          stepBack before
+          modify' (\st -> st {ssSupply = supply})
           pure Nothing
     instantiateConstants expr constants =
       case (expr, constants) of
@@ -4833,7 +4928,7 @@ mkLet env bind body
       result <- foldSubstitutedPrimitives env (substExpr (Map.singleton name copy) body)
       if exprSize (spEnv env) result < exprSize (spEnv env) (ExLet bind body)
         then pure result
-        else modify' (const before) >> pure (ExLet bind body)
+        else stepBack before >> pure (ExLet bind body)
   -- A thunk whose one use is a field of a let-bound constructor stays
   -- where it is. The thunk is allocated in both forms. A variable field
   -- lets a case of the constructor read the field, and 'bindLazyFields'
@@ -4855,7 +4950,7 @@ mkLet env bind body
       if copies <= 1
         then pure (if unused name body' then body' else ExLet bind body')
         else do
-          modify' (const before)
+          stepBack before
           body'' <- simplifyExpr env body
           pure (ExLet bind body'')
   -- A value whose one use is a call also moves to its use, even from
@@ -5371,7 +5466,7 @@ acceptGrowth :: Simpl -> Int -> SimplM Bool
 acceptGrowth env growth
   | growth <= 0 = pure True
   | otherwise = do
-      allowance <- gets ssAllowance
+      allowance <- readAllowance
       if growth <= allowance && growth <= spSiteLimit (spFixed env)
         then do
           modify' (\st -> st {ssAllowance = ssAllowance st - growth})
