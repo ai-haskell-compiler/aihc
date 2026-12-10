@@ -116,20 +116,17 @@ nameKey (MkName key _ _ _) = key
 -- the second name. Equal keys give no order, and a full comparison is
 -- then necessary.
 --
--- A local name has the top bit clear. The next 32 bits keep the order of
--- its unique, and the last 31 bits keep the first 31 bits of its text.
+-- A local name has the top bit clear. The next bits keep the order of
+-- its unique in 32 bits, and the last 28 bits keep the first four
+-- characters of its text (see 'textPrefix').
 -- Many local names have the same unique (for example, the desugarer gives
 -- unique 0 to type variables), and the text bits then give their order.
 -- A unique outside the range of the 32 bits gets the smallest or the
 -- largest value, and then the text bits are zero: two different uniques
 -- can get this value, so the text bits must not give an order.
 --
--- A top-level name has the top bit set and keeps its first seven text
--- bytes in the other bits, the first byte in the most significant
--- position.
---
--- A text that has fewer bytes gets zero bytes. Thus each part of the key
--- that comes from a text keeps the byte order of the texts.
+-- A top-level name has the top bit set and keeps the first nine
+-- characters of its text in the other 63 bits (see 'textPrefix').
 orderKey :: Text -> Origin -> Word64
 orderKey text origin =
   case origin of
@@ -138,12 +135,16 @@ orderKey text origin =
       | unique >= uniqueBias - 1 -> uniqueLimit `shiftL` localTextBits
       | otherwise ->
           (fromIntegral (unique + uniqueBias) `shiftL` localTextBits)
-            .|. (textPrefix text `shiftR` (56 - localTextBits))
-    OriginTop {} -> topBit .|. textPrefix text
+            .|. textPrefix localTextCharacters text
+    OriginTop {} -> topBit .|. textPrefix 9 text
+
+-- | The number of text characters in the key of a local name.
+localTextCharacters :: Int
+localTextCharacters = 4
 
 -- | The number of text bits in the key of a local name.
 localTextBits :: Int
-localTextBits = 31
+localTextBits = 7 * localTextCharacters
 
 -- | The bias that moves a local unique into the range of the unique bits
 -- of a key. The uniques that are in the range get the values from 1 to
@@ -170,15 +171,28 @@ isExactLocalKey key = key < topBit && uniqueBits /= 0 && uniqueBits /= uniqueLim
     uniqueBits = key `shiftR` localTextBits
 {-# INLINE isExactLocalKey #-}
 
--- | The first seven bytes of a text, as a big-endian number.
-textPrefix :: Text -> Word64
-textPrefix (TI.Text array offset len) = go 0 0
+-- | The first characters of a text, as a big-endian number with seven
+-- bits for each character. The first character is in the most significant
+-- position. Most names are ASCII text, so seven bits keep the order of
+-- their bytes, and a key holds more characters than with eight bits.
+--
+-- A byte that is not less than 127 gets the value 127, and all the bytes
+-- after it get zero. Thus if the numbers of two texts are different, the
+-- first different value has a byte below 127 at least on one side, and
+-- the bytes before it are the same. A text that has fewer bytes gets zero
+-- bytes. Thus the number keeps the byte order of the texts.
+textPrefix :: Int -> Text -> Word64
+textPrefix count (TI.Text array offset len) = go 0 0
   where
     go :: Int -> Word64 -> Word64
     go index acc
-      | index == 7 = acc
-      | index < len = go (index + 1) ((acc `shiftL` 8) .|. fromIntegral (TA.unsafeIndex array (offset + index)))
-      | otherwise = go (index + 1) (acc `shiftL` 8)
+      | index == count = acc
+      | index < len =
+          let byte = TA.unsafeIndex array (offset + index)
+           in if byte < 127
+                then go (index + 1) ((acc `shiftL` 7) .|. fromIntegral byte)
+                else ((acc `shiftL` 7) .|. 127) `shiftL` (7 * (count - index - 1))
+      | otherwise = acc `shiftL` (7 * (count - index))
 
 -- The show and read forms are the forms of a record with the three fields
 -- of the pattern. The key is not in these forms.
