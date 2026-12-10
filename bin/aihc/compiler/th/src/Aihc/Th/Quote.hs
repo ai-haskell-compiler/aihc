@@ -1013,6 +1013,10 @@ quotedDeclarationList dynamic binders = fmap concat . mapM declaration
               clauses <- mapM derivingClause (R.newtypeDeclDeriving newtypeDecl)
               pure [call "newtypeD" [call "cxt" [EList context], name, EList parameters, maybeExpression kind, constructor'', EList clauses]]
         R.DeclDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
+        R.DeclDataFamilyDecl familyDecl -> do
+          (name, parameters) <- typeHead (R.dataFamilyDeclHead familyDecl)
+          kind <- traverse (quotedType dynamic binders) (R.dataFamilyDeclKind familyDecl)
+          pure [call "dataFamilyD" [name, EList parameters, maybeExpression kind]]
         _ -> lift Nothing
     -- A data instance or a newtype instance. An explicit forall or an
     -- inline kind is outside the subset.

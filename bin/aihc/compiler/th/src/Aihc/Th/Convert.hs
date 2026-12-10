@@ -96,6 +96,9 @@ declaration tree =
       constructor'' <- dataConstructor constructor'
       clauses' <- list clauses >>= mapM derivingClause
       pure (DeclNewtype (NewtypeDecl Nothing head' context' kind' (Just constructor'') clauses'))
+    TreeNode "DataFamilyD" [name, binders, kind] -> do
+      head' <- PrefixBinderHead <$> binderFromTree name <*> (list binders >>= mapM typeVariableBinder)
+      DeclDataFamilyDecl . DataFamilyDecl head' <$> optional typeFromTree kind
     TreeNode "DataInstD" _ -> DeclDataFamilyInst <$> dataFamilyInstance tree
     TreeNode "NewtypeInstD" _ -> DeclDataFamilyInst <$> dataFamilyInstance tree
     TreeNode "InstanceD" [overlap, context, instanceHead, members] -> do
