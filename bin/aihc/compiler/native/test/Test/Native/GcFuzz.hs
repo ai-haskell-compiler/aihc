@@ -2153,7 +2153,11 @@ poolOwnedBy owner model
 
 poolOf :: Model -> Pool
 poolOf model =
-  let live = liveness model
+  -- A command that can collect is a pause, and the pause claims the thunk
+  -- of each update frame that no pause processed. The collector can then
+  -- delete the free variables of the thunk. The generator does not know
+  -- which command collects, so the pool uses the liveness after a pause.
+  let live = liveness (pause model)
       stale = taintedStatics model
       usableSrts = [index | index <- Map.keys (mSrts model), Set.null (Set.intersection stale (srtClosure model index))]
       values = [identity | identity <- Set.toList (liveHeap live), isValue (mHeap model Map.! identity), not (Set.member identity (mPromoted model))]
