@@ -203,6 +203,9 @@ data PreparedValueInterface = PreparedValueInterface
     -- their type constructor, as the name of their axiom has them.
     preparedNewtypeAxioms :: !(Map (PackageId, Text, Text) DataTypeInfo),
     preparedFamilyConstructors :: !(Map Entity DataFamilyInstanceInfo),
+    -- | The data family instances by the package, the module, and the
+    -- source name of their family.
+    preparedFamilyInstances :: !(Map (PackageId, Text, Text) [DataFamilyInstanceInfo]),
     preparedPatSyns :: !(Map Entity PatSynInfo),
     preparedForeignImports :: !(Map Entity TcForeignImportInfo),
     -- | Data types for constructor tag operations, by type constructor identity.
@@ -264,6 +267,14 @@ patSynOf key = factOf preparedPatSyns (entityOrigin key) key
 
 foreignImportOf :: Entity -> ValueFacts -> Maybe TcForeignImportInfo
 foreignImportOf key = factOf preparedForeignImports (entityOrigin key) key
+
+-- | The instances of a data family. An instance can be in each module,
+-- so the lookup reads the facts of all modules.
+familyInstancesOf :: (PackageId, Text, Text) -> ValueFacts -> [DataFamilyInstanceInfo]
+familyInstancesOf key facts =
+  List.nubBy
+    (\left right -> dfiiAxiomName left == dfiiAxiomName right && dfiiRepresentationTyCon left == dfiiRepresentationTyCon right)
+    (concatMap (Map.findWithDefault [] key . preparedFamilyInstances) (valueFactsLocal facts : Map.elems (valueFactsModules facts) <> [valueFactsExtra facts]))
 
 tagDataTypeOf :: (PackageId, Text, Text) -> ValueFacts -> Maybe DataTypeInfo
 tagDataTypeOf key@(package, moduleName', _) = factOf preparedTagDataTypes (Just (package, moduleName')) key
@@ -395,6 +406,13 @@ prepareValueInterface interface =
             let tyCon = dtiTyCon dataType
           ],
       preparedFamilyConstructors = familyConstructors,
+      preparedFamilyInstances =
+        Map.fromListWith
+          (flip (<>))
+          [ ((tyConPackageId family, tyConModuleName family, tyConName family), [info])
+          | info <- tcInterfaceDataFamilyInstances interface,
+            TcTyCon family _ <- [dfiiFamilyType info]
+          ],
       preparedPatSyns = Map.fromList [(patSynKey info, info) | info <- tcInterfacePatSyns interface],
       preparedForeignImports = Map.fromList (tcInterfaceForeignImports interface),
       preparedTagDataTypes = tagDataTypes,
@@ -4526,18 +4544,21 @@ isPrimitiveTerm variable text
 -- the tag with one alternative per constructor. The last constructor is
 -- the default alternative: GHC leaves an out-of-range tag undefined, and
 -- this keeps the case exhaustive without a failure branch.
+--
+-- An instance of a data family can be an enumeration type, as in GHC. Then
+-- the case builds the constructors of the representation type, and a cast
+-- with the family axiom gives the family type.
 desugarTagToEnum :: [Type] -> ValueM Expr
 desugarTagToEnum types =
   case types of
     [resultType] -> do
-      constructors <- enumerationConstructors resultType
+      Enumeration constructors arguments caseType coercion <- enumerationOf resultType
       package <- gets (cePrimPackage . vsConvertEnv)
       kinds <- valueKinds
       representation <- convertRuntimeRep (intRep kinds)
       tag <- freshBinder "_tagToEnum_tag" (TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) [])
       scrutinee <- freshBinderFromType "_tagToEnum_scrut" (binderType tag)
-      let arguments = typeApplicationArguments resultType
-          build constructor =
+      let build constructor =
             foldl
               ExTyApp
               (ExVar (Name (dciName constructor) SortDataConstructor (uncurry OriginTop (dciOrigin constructor))))
@@ -4547,11 +4568,8 @@ desugarTagToEnum types =
             | (index, constructor) <- zip [0 :: Int ..] (init constructors)
             ]
               <> [Alt AltDefault [] [] (build (last constructors))]
-      pure
-        ( ExLam
-            tag
-            (caseFromList (ExVar (binderName tag)) (Just scrutinee) resultType alternatives)
-        )
+          body = caseFromList (ExVar (binderName tag)) (Just scrutinee) caseType alternatives
+      pure (ExLam tag (maybe body (ExCast body) coercion))
     _ -> failValue ("GHC.Prim.tagToEnum# has " <> show (length types) <> " type arguments")
 
 -- | Return the zero-based constructor index after the argument is
@@ -4568,20 +4586,93 @@ desugarDataToTag variable types evidence termArgumentTypes = do
       pure (ExLam argument (caseFromList (ExVar (binderName argument)) (Just evaluated) resultType [Alt AltDefault [] [] call]))
     _ -> failValue ("GHC.Prim." <> T.unpack (nameText variable) <> " needs one term argument")
 
--- | The constructors of the enumeration type that @tagToEnum#@ builds.
-enumerationConstructors :: Type -> ValueM [DataConInfo]
-enumerationConstructors resultType =
+-- | The enumeration type that @tagToEnum#@ builds: its constructors, the
+-- type arguments of each constructor, the type of the case that builds a
+-- constructor, and the cast from that type to the result type.
+data Enumeration = Enumeration ![DataConInfo] ![Type] !Type !(Maybe Coercion)
+
+-- | The enumeration type of the result type of @tagToEnum#@. The result
+-- type is a data type, or an instance of a data family.
+enumerationOf :: Type -> ValueM Enumeration
+enumerationOf resultType =
   case typeApplicationHead resultType of
     TyCon name
       | OriginTop package moduleName' <- nameOrigin name -> do
           facts <- gets vsFacts
           case tagDataTypeOf (package, moduleName', nameText name) facts of
             Just dataType
-              | all (null . dciFields) (dtiConstructors dataType) -> pure (dtiConstructors dataType)
-            _ -> unsupported
+              | enumeration (dtiConstructors dataType) ->
+                  pure (Enumeration (dtiConstructors dataType) (typeApplicationArguments resultType) resultType Nothing)
+            Just _ -> unsupported
+            Nothing -> do
+              matches <- catMaybes <$> mapM familyInstance (familyInstancesOf (package, moduleName', nameText name) facts)
+              case matches of
+                [found] -> pure found
+                _ -> unsupported
     _ -> unsupported
   where
     unsupported = failValue "GHC.Prim.tagToEnum# needs an enumeration result type"
+    enumeration constructors = not (null constructors) && all (null . dciFields) constructors
+    -- The instance of the family whose head matches the result type.
+    familyInstance info
+      | dfiiIsNewtype info || not (enumeration (dfiiConstructors info)) = pure Nothing
+      | otherwise = do
+          -- The variables of the instance are not in scope here. Each
+          -- type is converted under a forall of the variables, and the
+          -- binders of the result are the parameters. A kind variable of
+          -- the instance, as @k@ of @P (a :: k) k@, thus has its binder.
+          (binders, template) <- underInstanceForAll (dfiiFamilyType info)
+          (_, representation) <- underInstanceForAll (TcTyCon (dfiiRepresentationTyCon info) (map TcTyVar (dfiiTyVars info)))
+          let names = Set.fromList (map binderName binders)
+          pure $ do
+            substitution <- matchParameters names template resultType
+            let caseType = TypeOf.substTypes substitution representation
+                arguments = typeApplicationArguments caseType
+            Just (Enumeration (dfiiConstructors info) arguments caseType (Just (CoSym (CoAxiom (familyAxiomName info) arguments))))
+      where
+        underInstanceForAll ty = peelBinders <$> convertCheckedType (foldr TcForAllTy ty (instanceBinders (dfiiTyVars info)))
+        peelBinders ty =
+          case ty of
+            TyForAll binder body -> let (binders, inner) = peelBinders body in (binder : binders, inner)
+            _ -> ([], ty)
+
+-- | The variables of a data family instance and the variables of their
+-- kinds, with each kind variable before the variables whose kinds use it.
+-- The instance @Shape (a :: k)@ has the variable @a@ and the kind variable
+-- @k@.
+instanceBinders :: [TyVarId] -> [TyVarId]
+instanceBinders = foldl add []
+  where
+    add bound variable
+      | known bound variable = bound
+      | otherwise = foldl add bound (kindVariables (tvKind variable)) <> [variable]
+    known bound variable = tvUnique variable `elem` map tvUnique bound
+    kindVariables ty =
+      case ty of
+        TcTyVar variable -> [variable]
+        TcTyConApp _ kindArguments arguments -> concatMap kindVariables (kindArguments <> arguments)
+        TcFunTy argument result -> kindVariables argument <> kindVariables result
+        TcAppTy function argument -> kindVariables function <> kindVariables argument
+        _ -> []
+
+-- | Match a type with parameters against a type. Each parameter gets one
+-- type.
+matchParameters :: Set Name -> Type -> Type -> Maybe (Map Name Type)
+matchParameters parameters = go Map.empty
+  where
+    go substitution template target =
+      case (template, target) of
+        (TyVar name, _)
+          | Set.member name parameters ->
+              case Map.lookup name substitution of
+                Just bound
+                  | bound == target -> Just substitution
+                  | otherwise -> Nothing
+                Nothing -> Just (Map.insert name target substitution)
+        (TyApp function argument, TyApp function' argument') -> go substitution function function' >>= \next -> go next argument argument'
+        _
+          | template == target -> Just substitution
+          | otherwise -> Nothing
 
 -- | The head of a type application.
 typeApplicationHead :: Type -> Type

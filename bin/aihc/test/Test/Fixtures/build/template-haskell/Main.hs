@@ -20,7 +20,7 @@ import GHC.Generics (datatypeName, from)
 import Helper (Couple (..), Describe (..), Loud, Size (..), Tally (..), builtinConstructors, coupleSum, deriveDescribe, deriveLabel, isMode, labelText, loudness, newForms, pathVariable, patternSplices, plusHelper, quoteDescribe, quoteLoud, quoteOverlappable, quoteShowVia, sixtySix, twiceHelper, typedOffset, typedSteps, typedWrap, warmType)
 import Language.Haskell.TH
 import Hidden (hiddenValue)
-import Lower (Fam (..), Holder (..), Holds (..), Index (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
+import Lower (Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile)
 -- The code outside the splices uses this package, and the splices do not.
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
@@ -594,6 +594,27 @@ main = do
                      InstanceD Nothing [] _ [DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name []] []] -> "instance " <> nameBase family <> " " <> nameBase name
                      _ -> "other"
                lift (unwords (map form decls)))
+  -- The reify of a class gives each method signature with no class
+  -- variables and no class constraint, as GHC does. The deriveVia of
+  -- deriving-compat uses these signatures in instances. The reify of a
+  -- method gives the class variable and the class constraint one time.
+  putStrLn $(do
+               ClassI (ClassD _ _ _ _ declarations) _ <- reify ''Eq
+               ClassOpI _ methodType _ <- reify '(==)
+               let shape ty = case ty of
+                     ForallT binders context _ -> show (length binders, length context)
+                     _ -> "plain"
+               lift (unwords ([shape signature | SigD name signature <- declarations, name == '(==)] <> [shape methodType])))
+  -- The binder of a forall in a type quote has a name from newName, as in
+  -- GHC. Thus it does not capture a variable with the same occurrence
+  -- name in a reified signature that a splice puts the result into.
+  putStrLn $(do ForallT [PlainTV binder _] _ _ <- [t|forall a. a|]; lift (show (nameBase binder, binder == mkName "a")))
+  -- The reify of a class gives its associated families, as GHC does. The
+  -- parameter of the family has the name of the class variable. The
+  -- deriveVia of deriving-compat uses this name in a family instance.
+  putStrLn $(do
+               ClassI (ClassD _ _ [KindedTV classVariable _ _] _ declarations) _ <- reify ''Keeper
+               lift (show [(nameBase family, map (\(KindedTV variable _ _) -> variable == classVariable) familyBinders) | OpenTypeFamilyD (TypeFamilyHead family familyBinders _ _) <- declarations]))
   -- A quote gives kinds as GHC does: a result kind with a star, a
   -- parameter with a kind, an invisible parameter, a visible forall, a
   -- binder with a kind, and a type application.

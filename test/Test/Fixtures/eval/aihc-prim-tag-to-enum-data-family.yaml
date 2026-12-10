@@ -1,0 +1,54 @@
+extensions:
+  - MagicHash
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE MagicHash #-}
+    {-# LANGUAGE PolyKinds #-}
+    {-# LANGUAGE TypeFamilies #-}
+    module Test where
+
+    import GHC.Exts (Int (..), tagToEnum#)
+    import Prelude
+
+    data family Level a
+
+    data instance Level Bool = Low | High
+      deriving (Show)
+
+    data instance Level Char = Small | Medium | Large
+      deriving (Show)
+
+    -- The kind of the variable of this instance is a variable of the
+    -- instance also.
+    data family Shape (a :: k)
+
+    data instance Shape (a :: k) = Round | Square
+      deriving (Show)
+
+    -- The result type selects the instance of the family, and the tag
+    -- selects the constructor of that instance.
+    level :: Int -> Level Char
+    level (I# tag) = tagToEnum# tag
+
+    flag :: Int -> Level Bool
+    flag (I# tag) = tagToEnum# tag
+
+    shape :: Int -> Shape Maybe
+    shape (I# tag) = tagToEnum# tag
+
+    main :: IO ()
+    main = do
+      print (map level [0, 1, 2])
+      print (map flag [0, 1])
+      print (map shape [0, 1])
+expression: main
+stdout: |
+  [Small,Medium,Large]
+  [Low,High]
+  [Round,Square]
+output: |
+  ()
+status: pass
+reason: tagToEnum# builds a constructor of a data family instance, as the toEnum of deriveEnum in deriving-compat does
