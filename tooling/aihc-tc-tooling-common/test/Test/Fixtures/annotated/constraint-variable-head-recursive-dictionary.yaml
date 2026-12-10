@@ -1,0 +1,21 @@
+extensions:
+- ConstraintKinds
+- FlexibleContexts
+- GADTs
+- KindSignatures
+- UndecidableInstances
+modules:
+- |
+  {-# LANGUAGE ConstraintKinds, FlexibleContexts, GADTs, KindSignatures, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Constraint, Type)
+  class Box (f :: Type -> Type) where
+    open :: f a -> f a
+  data H (c :: (Type -> Type) -> Constraint) a where
+    H :: c f => f a -> H c a
+  instance c (H c) => Box (H c) where
+    open x = x
+  use :: H Box a -> H Box a
+  use = open
+status: pass
+reason: a context constraint whose head is a type variable can come back to the dictionary that the instance builds, and it is then a recursive dictionary
