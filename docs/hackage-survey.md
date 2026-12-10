@@ -28,53 +28,53 @@ packages with the Tests value `-`, give the option `--tests-only`.
 - Packages that compile with GHC: 359
 - Packages that compile with aihc: 339
 - Packages that do not compile with GHC: 401
-- Packages whose test suites pass with aihc: 109
-- Packages whose test suites fail with aihc: 94
+- Packages whose test suites pass with aihc: 120
+- Packages whose test suites fail with aihc: 83
 - Packages whose test suites fail with GHC: 52
 
 ## Packages that compile with GHC
 
 | Package | Version | AIHC | Tests | Error |
 | ------- | ------- | ---- | ----- | ----- |
-| BNFC | 2.9.6.3 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| BNFC | 2.9.6.3 | pass | pass |  |
 | Cabal | 3.18.2.0 | pass | none |  |
 | Chart-diagrams | 1.9.5.1 | pass | none |  |
 | Diff | 2.0.1 | pass | pass |  |
 | GLFW-b | 3.3.9.1 | pass | ghc fail |  |
 | GLUT | 2.7.0.16 | pass | none |  |
-| Glob | 0.10.2 | pass | fail | Test suite glob-tests: FAIL (exit code 1) |
-| HTTP | 4000.5.0 | pass | fail | timed out after 600 seconds |
+| Glob | 0.10.2 | pass | pass |  |
+| HTTP | 4000.5.0 | pass | pass |  |
 | HUnit | 1.6.2.0 | pass | pass |  |
 | HaXml | 1.25.14 | pass | none |  |
 | HsOpenSSL | 0.11.7.11 | pass | pass |  |
-| JuicyPixels | 3.3.10 | pass | fail | Test suite imageTest: FAIL (exit code -6) |
+| JuicyPixels | 3.3.10 | pass | fail | timed out after 1800 seconds |
 | ListLike | 4.7.8.4 | pass | pass |  |
 | MissingH | 1.6.0.3 | pass | pass |  |
 | MonadRandom | 0.6.2.1 | pass | none |  |
-| OneTuple | 0.4.3 | pass | fail | test/instances.hs:48:56: error: unsolved constraint Enum (Solo Char) |
+| OneTuple | 0.4.3 | pass | pass |  |
 | QuickCheck | 2.19.0.0 | pass | ghc fail |  |
 | SHA | 1.6.4.4 | pass | fail | src/Test.hs:6:8: error: module ‘Data.Digest.Pure.SHA’ not found |
 | StateVar | 1.2.2 | pass | none |  |
 | Yampa | 0.15.1 | pass | ghc fail |  |
-| acid-state | 0.17.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| acid-state | 0.17.0 | pass | pass |  |
 | ad | 4.5.6 | pass | ghc fail |  |
-| adjunctions | 4.4.4 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| adjunctions | 4.4.4 | pass | pass |  |
 | aeson | 2.3.3.0 | pass | pass |  |
 | aeson-pretty | 0.8.11 | pass | none |  |
 | aivika | 6.2 | pass | none |  |
 | alex | 3.5.4.2 | pass | ghc fail |  |
 | ansi-terminal | 1.1.5 | pass | none |  |
-| ansi-terminal-game | 1.9.4.0 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| ansi-terminal-game | 1.9.4.0 | pass | pass |  |
 | ansi-wl-pprint | 1.1.1 | pass | none |  |
-| arbtt | 0.12.0.3 | pass | fail | The plan needs build tools this compiler cannot run: |
+| arbtt | 0.12.0.3 | pass | fail | The plan needs build tools that aihc cannot supply: |
 | assoc | 1.1.1 | pass | none |  |
 | async | 2.2.6 | pass | fail | timed out after 1800 seconds |
 | attoparsec | 0.14.4 | pass | pass |  |
-| auto-update | 0.2.8 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| auto-update | 0.2.8 | pass | pass |  |
 | aws | 0.25.3 | pass | ghc fail |  |
 | base-compat | 0.15.0 | pass | none |  |
-| base-compat-batteries | 0.15.0 | pass | fail | The plan needs build tools this compiler cannot run: |
-| base-orphans | 0.9.4 | pass | fail | The plan needs build tools this compiler cannot run: |
+| base-compat-batteries | 0.15.0 | pass | pass |  |
+| base-orphans | 0.9.4 | pass | fail | test/Data/Version/OrphansSpec.hs:18:21: error: unsolved constraint Data Version |
 | base-unicode-symbols | 0.2.4.2 | pass | none |  |
 | base16 | 2.0 | pass | fail | Test suite base16-tests: FAIL (exit code 1) |
 | base16-bytestring | 1.0.2.0 | pass | pass |  |
@@ -121,8 +121,8 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | concurrent-output | 1.10.21 | pass | none |  |
 | conduit | 1.3.6.1 | pass | pass |  |
 | conduit-combinators | 1.3.0 | pass | none |  |
-| conduit-extra | 1.3.8 | pass | fail | The plan needs build tools this compiler cannot run: |
-| constraints | 0.14.4 | pass | fail | The plan needs build tools this compiler cannot run: |
+| conduit-extra | 1.3.8 | pass | pass |  |
+| constraints | 0.14.4 | pass | pass |  |
 | constraints-extras | 0.4.0.2 | pass | none |  |
 | containers | 0.8.1 | pass | none |  |
 | contravariant | 1.5.6 | pass | none |  |
@@ -353,7 +353,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | th-expand-syns | 0.4.12.0 | pass | fail | In test-th-expand-syns (test suite): Template Haskell failed in module Main: splice 0: the engine failed: The compiler does not support a part of the quote [t\| |
 | th-lift | 0.8.7 | pass | fail | In test (test suite): FC lint failed: |
 | th-lift-instances | 0.1.20 | pass | pass |  |
-| th-orphans | 0.13.17 | pass | fail | In test (test suite): Template Haskell failed in module Main: In aihc-splice-test-0: Template Haskell failed in module AihcSplice: splice 0: the engine failed:  |
+| th-orphans | 0.13.17 | pass | fail | In test (test suite): Template Haskell failed in module Main: In aihc-splice-test-0: Template Haskell failed in module AihcSplice: splice 0: the engine failed: |
 | these | 1.2.1 | pass | none |  |
 | tidal | 1.10.3 | pass | pass |  |
 | time | 1.16.0.1 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package time-1.16.0.1. Pass --immutable to install both into the |
