@@ -28,8 +28,8 @@ packages with the Tests value `-`, give the option `--tests-only`.
 - Packages that compile with GHC: 359
 - Packages that compile with aihc: 338
 - Packages that do not compile with GHC: 401
-- Packages whose test suites pass with aihc: 130
-- Packages whose test suites fail with aihc: 72
+- Packages whose test suites pass with aihc: 131
+- Packages whose test suites fail with aihc: 71
 - Packages whose test suites fail with GHC: 52
 
 ## Packages that compile with GHC
@@ -314,7 +314,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
 | servant | 0.20.3.0 | pass | fail | test/Servant/LinksSpec.hs:133:9: error: unsolved constraint Or (IsElem' (:> "hi" (:> (Capture' '[] "name" [Char]) (:> (QueryParam' (': Required '[]) "capital" B |
-| servant-client | 0.20.3.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| servant-client | 0.20.3.0 | pass | fail | README.lhs:1:1: error: unexpected # |
 | servant-docs | 0.13.1 | pass | fail | test/Servant/DocsSpec.hs:82:15: error: unsolved constraint Or (IsIn (:> (ReqBody' (': Required (': Strict '[])) (': JSON '[]) [Char]) (Verb 'POST 200 (': JSON ' |
 | servant-lucid | 0.9.0.6 | pass | pass |  |
 | servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
@@ -350,7 +350,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | text-short | 0.1.6.1 | pass | fail | timed out after 1800 seconds |
 | th-abstraction | 0.7.2.0 | pass | fail | In unit-tests (test suite): FC generation failed: Types: unbound runtime-representation variable: rep314350 |
 | th-compat | 0.1.7 | pass | fail | The plan needs build tools this compiler cannot run: |
-| th-expand-syns | 0.4.12.0 | pass | fail | In test-th-expand-syns (test suite): Template Haskell failed in module Main: splice 0: the engine failed: The compiler does not support a part of the quote [t\| |
+| th-expand-syns | 0.4.12.0 | pass | pass |  |
 | th-lift | 0.8.7 | pass | fail | In test (test suite): FC lint failed: |
 | th-lift-instances | 0.1.20 | pass | pass |  |
 | th-orphans | 0.13.17 | pass | fail | In test (test suite): Template Haskell failed in module Main: In aihc-splice-test-0: Template Haskell failed in module AihcSplice: splice 0: the engine failed: |
