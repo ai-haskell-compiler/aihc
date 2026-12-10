@@ -307,7 +307,7 @@ patternBinderNames pat =
 -- | The variables that the statements of a recursive @do@ group bind, in
 -- source order and without repeats. The knot of the group is a tuple of
 -- these variables. The type checker and the desugarer both use this order.
-recStmtBinderNames :: [DoStmt Expr] -> [UnqualifiedName]
+recStmtBinderNames :: [DoStmt body] -> [UnqualifiedName]
 recStmtBinderNames =
   List.nubBy (\left right -> unqualifiedNameText left == unqualifiedNameText right) . concatMap stmtBinders
   where
