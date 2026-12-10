@@ -62,7 +62,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
 import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reportUnsolvedDict, solveDict, solveDictWithGivens)
-import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality)
+import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reclassifyIrreduciblePred)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
@@ -4694,13 +4694,23 @@ openResidualCts inferredType solveResult = do
   -- concrete.
   keep <- generalizedMetaVars inferredType
   defaulted <- defaultAmbiguousMetas keep initialCts
-  allResidualCts <- mapM zonkCtPred initialCts
+  -- A stuck equality that the context cannot hold can have a part that it
+  -- can hold, as for a local binding group (see 'splitStuckEquality'). In
+  -- @gram (Box x) = [str "[", x]@ with @str :: PI m -> m (PI m)@ and
+  -- @newtype Box f = Box (f String)@, the residual @t0 (PI t0) ~ t0
+  -- [Char]@ splits to @PI t0 ~ [Char]@, and the binding abstracts over it.
+  -- The grammars of the tests of @grammatical-parsers@ have this form.
+  -- The parts replace the equality only when the binding abstracts over
+  -- each of them. Otherwise the equality stays whole, and its error names
+  -- the original types.
+  isFamily <- isTypeFamilyTyCon
+  splitCts <- concat <$> mapM (splitUnquantifiable isFamily keep) initialCts
+  allResidualCts <- mapM zonkCtPred splitCts
   -- GHC never infers a HasCallStack constraint. An unsolved call-stack
   -- parameter gets the empty call stack. An unsolved exception-context
   -- parameter gets the empty exception context.
   let (callStackCts, residualCts) = partition (isDefaultedImplicitParam . ctPred) allResidualCts
   mapM_ reportUnsolvedDict callStackCts
-  isFamily <- isTypeFamilyTyCon
   let (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) residualCts
   -- Defaulting makes an ambiguous meta-variable concrete. A constraint that
   -- became concrete this way has an instance in most cases, so give the
@@ -4719,6 +4729,18 @@ openResidualCts inferredType solveResult = do
     zonkCtPred ct = do
       pred' <- zonkPred (ctPred ct)
       pure (ct {ctPred = pred'})
+
+    splitUnquantifiable isFamily keep ct = do
+      predicate <- zonkPred (ctPred ct)
+      case predicate of
+        EqPred left right | not (quantifiableEquality isFamily left right) -> do
+          parts <- mapM zonkCtPred =<< splitStuckEquality ct
+          let abstracted part = case ctPred part of
+                partPredicate@(EqPred partLeft partRight) ->
+                  quantifiableEquality isFamily partLeft partRight && all (`elem` keep) (predMetaVars partPredicate)
+                _ -> False
+          pure (if all abstracted parts then parts else [ct])
+        _ -> pure [ct]
 
     -- Solve one constraint that defaulting made concrete, and keep it only
     -- when the solver still cannot discharge it.
