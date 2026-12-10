@@ -112,7 +112,11 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       when keepCore $ do
         Fc.writeProgramFile corePath pruned
         verbose "Write FC: program"
-      lowered <- compileFcModules primPackage config verbose (const paths) [FcModule "program" Nothing pruned]
+      -- The program is one module, and nothing else compiles while the
+      -- backend writes its object. Thus the backend writes it in parts, on
+      -- all the capabilities. The object does not depend on their number.
+      capabilities <- getNumCapabilities
+      lowered <- compileFcModules primPackage config verbose (const paths) (Just capabilities) [FcModule "program" Nothing pruned]
       writeFile stampPath current
       finished <- getMonotonicTimeNSec
       forM_ (compilePrintTimings config) $ \printTimings ->

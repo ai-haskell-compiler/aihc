@@ -33,6 +33,7 @@ module Aihc.Native.Object
     sealFunction,
     layoutObject,
     layoutObjectWith,
+    mergeImages,
     FixupKind (..),
     Image (..),
     ImageSection (..),
@@ -48,7 +49,7 @@ where
 
 import Control.Monad (filterM, when)
 import Control.Monad.ST (ST, runST)
-import Data.Array (listArray, (!))
+import Data.Array (Array, listArray, (!))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -57,7 +58,7 @@ import Data.ByteString.Short (toShort)
 import Data.ByteString.Short.Internal (ShortByteString (SBS), fromShort)
 import Data.Int (Int64, Int8)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn)
+import Data.List (mapAccumL, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray, copyByteArray, moveByteArray, newPinnedByteArray, readByteArray, unsafeFreezeByteArray, writeByteArray)
@@ -1153,3 +1154,114 @@ resolveSections object nameOf starts relocated = go []
             Left err -> pure (Left err)
             Right Nothing -> resolveFrom section (index + 1) count relocations
             Right (Just relocation) -> resolveFrom section (index + 1) count (relocation : relocations)
+
+-- | Join the images of the parts of one object into one image, in the
+-- order of the list. Each part must come from 'layoutObjectWith' with the
+-- flag, so that each private name keeps its text.
+--
+-- The sections of one role follow each other, and each part keeps its
+-- alignment. A relocation that names a symbol of its own part names the
+-- same symbol after the join. A part can name a symbol that another part
+-- defines, also a private symbol. Thus the parts of one module can name the
+-- private functions and tables of each other. Two parts can each define a
+-- private symbol with the same name, such as a shared helper. Each part
+-- then keeps its own copy, but no other part can name such a symbol.
+--
+-- Without the flag, each private name becomes a number, as in
+-- 'layoutObjectWith'.
+mergeImages :: Bool -> [Image] -> Either ObjectError Image
+mergeImages keepNames images = do
+  -- The global definitions, and the private definitions, by name.
+  globals <- foldl addGlobalDefinition (Right Map.empty) [(name', entry) | (entry, symbol) <- zip [0 ..] definitions, symbolGlobal symbol, let name' = symbolName symbol]
+  let privates = Map.fromListWith (flip (<>)) [(symbolName symbol, [entry]) | (entry, symbol) <- zip [0 ..] definitions, not (symbolGlobal symbol)]
+      resolve name' = case Map.lookup name' globals of
+        Just entry -> Right (Just entry)
+        Nothing -> case Map.lookup name' privates of
+          Just [entry] -> Right (Just entry)
+          Just _ -> Left (ObjectDuplicateSymbol name')
+          Nothing -> Right Nothing
+  -- The entry of each symbol of each part: a definition, or an undefined
+  -- symbol of the join, by its name.
+  resolved <-
+    mapM
+      ( \(part, image) ->
+          mapM
+            ( \(index, symbol) -> case symbolSection symbol of
+                Just _ -> Right (Left (definitionIndexes Map.! (part, index)))
+                Nothing -> maybe (Right (symbolName symbol)) Left <$> resolve (symbolName symbol)
+            )
+            (zip [0 :: Int ..] (imageSymbols image))
+      )
+      (zip [0 :: Int ..] images)
+  let undefinedNames = Set.toAscList (Set.fromList [name' | entries <- resolved, Right name' <- entries])
+      undefinedEntries = Map.fromList (zip undefinedNames [length definitions ..])
+      entryOf = either id (undefinedEntries Map.!)
+      privateNames =
+        Map.fromList
+          ( zip
+              (sortOn (\entry -> (symbolName (definitionArray ! entry), entry)) [entry | (entry, symbol) <- zip [0 ..] definitions, not (symbolGlobal symbol)])
+              ["l" <> T.pack (show index) | index <- [0 :: Int ..]]
+          )
+      emitted entry symbol
+        | keepNames = symbol
+        | otherwise = maybe symbol (\name' -> symbol {symbolName = name'}) (Map.lookup entry privateNames)
+      entries =
+        [emitted entry symbol | (entry, symbol) <- zip [0 ..] definitions]
+          <> [Symbol name' True Nothing 0 | name' <- undefinedNames]
+      ordered = sortOn (\(entry, symbol) -> (symbolName symbol, entry)) (zip [0 :: Int ..] entries)
+      positions = IntMap.fromList (zip (map fst ordered) [0 ..])
+      partEntries = listArray (0, length images - 1) [listArray (0, length entries' - 1) (map entryOf entries') | entries' <- resolved] :: Array Int (Array Int Int)
+      relocate part relocation =
+        relocation {relocationSymbol = positions IntMap.! ((partEntries ! part) ! relocationSymbol relocation)}
+      joinSection role =
+        let pieces =
+              [ (part, start, piece)
+              | (part, byRole, starts) <- zip3 [0 ..] partSections bases,
+                Just start <- [Map.lookup role starts],
+                Just piece <- [Map.lookup role byRole]
+              ]
+            (end, alignment) = sizes Map.! role
+            chunks = snd (mapAccumL (\offset (_, start, piece) -> (start + imageSectionSize piece, [BL.fromStrict (BS.replicate (fromIntegral (start - offset)) 0), imageSectionBytes piece])) 0 pieces)
+         in ImageSection
+              { imageSectionRole = role,
+                imageSectionAlignment = alignment,
+                imageSectionSize = end,
+                imageSectionBytes = BL.concat (concat chunks),
+                imageSectionRelocations =
+                  [ (relocate part relocation) {relocationOffset = relocationOffset relocation + start}
+                  | (part, start, piece) <- pieces,
+                    relocation <- imageSectionRelocations piece
+                  ]
+              }
+  pure Image {imageSections = map joinSection roles, imageSymbols = map snd ordered}
+  where
+    -- The roles in the order the parts first name them.
+    roles = foldl (\seen role -> if role `elem` seen then seen else seen <> [role]) [] [imageSectionRole section | image <- images, section <- imageSections image]
+    -- The start of the section of each role of each part, and the size and
+    -- the alignment of each section of the join.
+    (sizes, bases) = mapAccumL place Map.empty images
+    place ends image =
+      foldl
+        ( \(ends', starts) section ->
+            let role = imageSectionRole section
+                (end, alignment) = Map.findWithDefault (0, 0) role ends'
+                boundary = (1 :: Word64) `shiftL` imageSectionAlignment section
+                start = (end + boundary - 1) `div` boundary * boundary
+             in (Map.insert role (start + imageSectionSize section, max alignment (imageSectionAlignment section)) ends', Map.insert role start starts)
+        )
+        (ends, Map.empty)
+        (imageSections image)
+    partSections = map (\image -> Map.fromList [(imageSectionRole section, section) | section <- imageSections image]) images
+    -- Each defined symbol of each part, at its offset in the join.
+    definitionList =
+      [ ((part, index), symbol {symbolOffset = symbolOffset symbol + starts Map.! role})
+      | (part, image, starts) <- zip3 [0 :: Int ..] images bases,
+        (index, symbol) <- zip [0 :: Int ..] (imageSymbols image),
+        Just role <- [symbolSection symbol]
+      ]
+    definitions = map snd definitionList
+    definitionArray = listArray (0, length definitions - 1) definitions :: Array Int Symbol
+    definitionIndexes = Map.fromList (zip (map fst definitionList) [0 ..])
+    addGlobalDefinition found (name', entry) = do
+      known <- found
+      if Map.member name' known then Left (ObjectDuplicateSymbol name') else Right (Map.insert name' entry known)

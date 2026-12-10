@@ -34,6 +34,9 @@ module Aihc.Lir.Lower
     lowerEntry,
     lowerModule,
     lowerModuleTo,
+    LowerPartUses,
+    lowerModulePartsTo,
+    lowerPartitionable,
     lowerProgramWith,
 
     -- * Building blocks for harnesses
@@ -267,21 +270,98 @@ lowerProgramWithEntry options runtimeOptions gcProgram =
 -- | Supply each complete item to the consumer before conversion proceeds.
 lowerModuleTo :: (Monad m) => LowerTarget -> ModuleSettings -> (Map Symbol Signature -> Item -> m ()) -> GcGrinProgram -> m (Either LowerError ())
 lowerModuleTo target settings output gcProgram =
-  consume (initialLowerState options env gcProgram) Set.empty (lowerUnitActions env (gcGrinProgram gcProgram))
+  fmap (const ()) <$> consumeActions env output (initialLowerState options env gcProgram) (lowerUnitActions env (gcGrinProgram gcProgram))
   where
     options = libraryOptions target settings
     env = lowerEnvironment options gcProgram
-    consume state done actions = case actions of
+
+-- | Run the actions in order, and give each item to the consumer when its
+-- action ends. Then generate the helpers that the actions need, and give
+-- the extern declarations. The result is the final state.
+consumeActions :: (Monad m) => LowerEnv -> (Map Symbol Signature -> Item -> m ()) -> LowerState -> [LowerM ()] -> m (Either LowerError LowerState)
+consumeActions env output = consume Set.empty
+  where
+    consume done state actions = case actions of
       action : rest -> case runStateT action state of
         Left err -> pure (Left err)
         Right ((), next) -> do
           mapM_ (output (stateCallSignatures next)) (reverse (stateItemsRev next))
-          consume next {stateItemsRev = []} done rest
+          consume done next {stateItemsRev = []} rest
       [] ->
         let pending = stateHelpers state `Set.difference` done
          in if Set.null pending
-              then mapM_ (output (stateCallSignatures state)) (externItems state) >> pure (Right ())
-              else consume state (done <> pending) (map (generateHelper env) (Set.toAscList pending))
+              then mapM_ (output (stateCallSignatures state)) (externItems state) >> pure (Right state)
+              else consume (done <> pending) state (map (generateHelper env) (Set.toAscList pending))
+
+-- | The static reference tables that the code of one part names. See
+-- 'lowerModulePartsTo'.
+newtype LowerPartUses = LowerPartUses (Set Symbol)
+
+-- | Whether 'lowerModulePartsTo' can lower a module with these settings.
+-- The profiles and the ticky counters keep one table for the whole unit,
+-- and each part would make its own table. Thus a unit with a profile or
+-- with ticky counters is lowered in one part.
+lowerPartitionable :: ModuleSettings -> Bool
+lowerPartitionable settings =
+  not (moduleProfileAllocations settings || moduleTicky settings || moduleProfileCostCentres settings)
+
+-- | Lower one module in parts that are independent of each other, thus
+-- they can run at the same time. The first list holds the parts. Each part
+-- has its own state. The function groups of the module go to the parts in
+-- order, with approximately the same quantity of GRIN code in each part.
+-- Only the GRIN code sets the number of parts (see 'partCount'). Thus the
+-- parts, and the object that a consumer makes from them, do not depend on
+-- the number of capabilities that run them. One more part holds the static objects, the info
+-- tables, and the other items that are not functions. The second function
+-- lowers the static reference tables. It runs after all the parts, because
+-- it emits only the tables that the parts name.
+--
+-- Each part makes its own helpers and its own pointer bitmaps, with the same
+-- names as the helpers and the bitmaps of the other parts. A part names a
+-- function, a table, or a static object of another part by its symbol. Thus
+-- the consumer must keep the private symbols of each part apart, and must
+-- let a part name a private symbol of another part. See
+-- 'Aihc.Native.Object.mergeImages'.
+lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> GcGrinProgram -> ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
+lowerModulePartsTo target settings gcProgram =
+  (map runPart (filter (not . null) (splitGroups (partCount (unitGroups actions)) (unitGroups actions)) <> [unitChecks actions <> unitObjects actions <> unitLiterals actions]), runTables)
+  where
+    options = libraryOptions target settings
+    env = lowerEnvironment options gcProgram
+    actions = unitActions env (gcGrinProgram gcProgram)
+    initial = initialLowerState options env gcProgram
+    runPart part output = fmap (LowerPartUses . stateSrtUses) <$> consumeActions env output initial part
+    runTables uses output =
+      fmap (const ()) <$> consumeActions env output initial {stateSrtUses = Set.unions [names | LowerPartUses names <- uses]} [unitTables actions]
+
+-- | The number of parts for the function groups of a module: one part for
+-- each 'minimumPartSize' of GRIN code, and not more than 'maximumParts'.
+-- Each part has its own copies of the helpers, thus a small module stays in
+-- one part. The number comes only from the module, so that the object of a
+-- module is the same on each machine.
+partCount :: [(Int, LowerM ())] -> Int
+partCount weighted = max 1 (min maximumParts (sum (map fst weighted) `div` minimumPartSize))
+
+-- | The most parts of one module. A machine with more capabilities than
+-- this uses only this number of them for one module.
+maximumParts :: Int
+maximumParts = 16
+
+-- | The least GRIN code in one part, as 'grinExprSizeOf' counts it.
+minimumPartSize :: Int
+minimumPartSize = 4096
+
+-- | Divide the weighted actions in order into the given number of parts.
+-- An action goes to the part of the weight before it, so each part gets
+-- approximately the same weight.
+splitGroups :: Int -> [(Int, LowerM ())] -> [[LowerM ()]]
+splitGroups count weighted =
+  [[action | (part', action) <- indexed, part' == part] | part <- [0 .. parts - 1]]
+  where
+    parts = max 1 count
+    total = max 1 (sum (map fst weighted))
+    befores = scanl (+) 0 (map fst weighted)
+    indexed = [(min (parts - 1) (before * parts `div` total), action) | (before, (_, action)) <- zip befores weighted]
 
 lowerProgramItems :: LowerOptions -> [Text] -> GcGrinProgram -> LowerUnit -> LowerM ()
 lowerProgramItems options runtimeOptions gcProgram env = do
@@ -1592,22 +1672,50 @@ lowerUnitItems (LowerUnit env program) = sequence_ (lowerUnitActions env program
 
 -- | Each action produces one function or data item, or an info table and stub.
 lowerUnitActions :: LowerEnv -> GrinProgram -> [LowerM ()]
-lowerUnitActions env program@(GrinProgram _ _ _ _ functions _ _) =
-  [mapM_ validateRuntimeRep (programRuntimeReps program), mapM_ validateSlotRep (programSlotReps program)]
-    <> [ lowerFunctionGroup env function (members function) (copiedContinuations env byName grouped (grinFunctionName function : map grinFunctionName (members function)))
-       | function <- functions,
-         grinFunctionName function `Set.notMember` envForwardingFunctions env,
-         grinFunctionName function `Set.notMember` grouped
-       ]
-    <> map (lowerStaticObject env) (programStaticObjects program)
-    <> map lowerInfo (envInfos env)
-    <> [lowerCallbackPool call signature | call <- grinForeignCalls program, GrinForeignWrapper signature <- [grinForeignCallTarget call]]
-    <> [lowerForeignExportEntry call | call <- grinForeignCalls program, GrinForeignExport <- [grinForeignCallTarget call]]
-    <> [lowerStaticReferenceTables env]
-    <> [emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes bytes, DataInt I8 0])) | (bytes, symbol) <- Map.toAscList (envAddrLiterals env)]
+lowerUnitActions env program =
+  unitChecks actions
+    <> map snd (unitGroups actions)
+    <> unitObjects actions
+    <> [unitTables actions]
+    <> unitLiterals actions
     <> [lowerAllocationProfile | lowerProfileAllocations (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerTickyTable | lowerTicky (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerCostCentres | lowerProfileCostCentres (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
+  where
+    actions = unitActions env program
+
+-- | The conversion actions of one unit, by kind. See 'lowerUnitActions'.
+data UnitActions = UnitActions
+  { unitChecks :: ![LowerM ()],
+    -- | Each function group, with the size of its GRIN code.
+    unitGroups :: ![(Int, LowerM ())],
+    -- | The static objects, the info tables, the callback pools, and the
+    -- entries of the foreign exports.
+    unitObjects :: ![LowerM ()],
+    unitTables :: !(LowerM ()),
+    -- | The @Addr#@ literals.
+    unitLiterals :: ![LowerM ()]
+  }
+
+unitActions :: LowerEnv -> GrinProgram -> UnitActions
+unitActions env program@(GrinProgram _ _ _ _ functions _ _) =
+  UnitActions
+    { unitChecks = [mapM_ validateRuntimeRep (programRuntimeReps program), mapM_ validateSlotRep (programSlotReps program)],
+      unitGroups =
+        [ (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies)), lowerFunctionGroup env function (members function) copies)
+        | function <- functions,
+          grinFunctionName function `Set.notMember` envForwardingFunctions env,
+          grinFunctionName function `Set.notMember` grouped,
+          let copies = copiedContinuations env byName grouped (grinFunctionName function : map grinFunctionName (members function))
+        ],
+      unitObjects =
+        map (lowerStaticObject env) (programStaticObjects program)
+          <> map lowerInfo (envInfos env)
+          <> [lowerCallbackPool call signature | call <- grinForeignCalls program, GrinForeignWrapper signature <- [grinForeignCallTarget call]]
+          <> [lowerForeignExportEntry call | call <- grinForeignCalls program, GrinForeignExport <- [grinForeignCallTarget call]],
+      unitTables = lowerStaticReferenceTables env,
+      unitLiterals = [emitItem (ItemData (DataItem symbol Internal False 1 [DataBytes bytes, DataInt I8 0])) | (bytes, symbol) <- Map.toAscList (envAddrLiterals env)]
+    }
   where
     absorbed = tailCallCallers env program
     byName = Map.fromList [(grinFunctionName function, function) | function <- functions]
