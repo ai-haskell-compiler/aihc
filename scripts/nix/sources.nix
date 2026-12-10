@@ -58,21 +58,6 @@
 
   projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
 
-  # The type checker tests compile the wiring and read the primitive modules.
-  # The tests are in tooling/aihc-tc-tooling-common.
-  tcSharedSources = [
-    "bin/aihc/prim-wiring/"
-    "core-libs/aihc-prim/src/Aihc/Prim/IO.hs"
-    "core-libs/aihc-prim/src/GHC/Classes.hs"
-    "core-libs/aihc-prim/src/GHC/Prim.hs"
-    "core-libs/aihc-prim/src/GHC/Prim/Base.hs"
-    "core-libs/aihc-prim/src/GHC/Prim/IO.hs"
-    "core-libs/aihc-prim/src/GHC/Prim/Integer.hs"
-    "core-libs/aihc-prim/src/GHC/Prim/Natural.hs"
-    "core-libs/aihc-prim/src/GHC/Prim/Show.hs"
-    "core-libs/aihc-prim/src/GHC/Tuple.hs"
-    "core-libs/aihc-prim/src/GHC/Types.hs"
-  ];
 in rec {
   # Source filtering: only include relevant files for each component.
   # This prevents rebuilds when unrelated files change.
@@ -172,9 +157,9 @@ in rec {
     };
 
   # Include the Cabal files that cabal.project names. Include full source
-  # for the test packages and the modules that the type checker tests use.
+  # for the test packages.
   projectTestSrc = packageDirectories: pkgs: let
-    testPrefixes = map (directory: directory + "/") packageDirectories ++ tcSharedSources;
+    testPrefixes = map (directory: directory + "/") packageDirectories;
   in
     pkgs.lib.cleanSourceWith {
       src = pkgs.lib.cleanSource root;

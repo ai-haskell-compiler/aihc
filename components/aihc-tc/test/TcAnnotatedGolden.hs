@@ -25,7 +25,7 @@ import Aihc.Parser
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     LanguageEdition (Haskell2010Edition, Haskell98Edition),
-    Module,
+    Module (moduleLanguagePragmas),
     effectiveExtensions,
     headerExtensionSettings,
     headerLanguageEdition,
@@ -36,7 +36,6 @@ import Aihc.Parser.Syntax
     parseLanguageEdition,
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
-import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, modulesInPackage, resolvedBoots, prepareUnit, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
@@ -61,7 +60,6 @@ import Aihc.Tc.Monad (TcConfig (tcConfigWiring), emptyTcEnv, initTcState, runTcM
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Tc.Syntax.FromResolved (fromResolved)
 import Aihc.Tc.Types (Entity (..))
-import Aihc.Testing.Extensions (fixtureExtensions)
 import Control.Exception (ErrorCall, displayException, evaluate, try)
 import Control.Monad (when)
 import Data.Aeson ((.!=), (.:), (.:?))
@@ -81,6 +79,7 @@ import System.Directory (doesDirectoryExist, getCurrentDirectory, listDirectory)
 import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO.Unsafe (unsafePerformIO)
 import TcAnnotatedRender (renderAnnotatedTcResults)
+import Test.Tc.Wiring (primTcConfig)
 
 data ExpectedStatus
   = StatusPass
@@ -179,19 +178,27 @@ loadPrimitiveModules = do
       source <- TIO.readFile path
       pure (path, source)
 
+-- | The primitive modules that the fixtures import. They are test data of
+-- this package. The type checker gets the wiring of these modules from
+-- "Test.Tc.Wiring". The path is relative to the package root, the same as
+-- 'fixtureRoot'.
 findPrimitiveSourceRoot :: IO FilePath
-findPrimitiveSourceRoot = getCurrentDirectory >>= findUp
-  where
-    findUp directory = do
-      let candidate = directory </> "core-libs/aihc-prim/src"
-      exists <- doesDirectoryExist candidate
-      if exists
-        then pure candidate
-        else do
-          let parent = takeDirectory directory
-          if parent == directory
-            then fail "Cannot find the aihc-prim source directory."
-            else findUp parent
+findPrimitiveSourceRoot = do
+  exists <- doesDirectoryExist primitiveSourceRoot
+  if exists
+    then pure primitiveSourceRoot
+    else do
+      cwd <- getCurrentDirectory
+      fail
+        ( "TC primitive module directory not found: "
+            <> primitiveSourceRoot
+            <> " (working directory: "
+            <> cwd
+            <> "). Run the suite from the aihc-tc package root."
+        )
+
+primitiveSourceRoot :: FilePath
+primitiveSourceRoot = "test/Test/Fixtures/prim"
 
 loadTcAnnotatedCase :: FilePath -> IO TcAnnotatedCase
 loadTcAnnotatedCase path = do
@@ -488,7 +495,8 @@ fixtureUnits :: [Module] -> [ModuleUnit]
 fixtureUnits = modulesInPackage fixturePackage . map withPragmaExtensions
 
 withPragmaExtensions :: Module -> (Module, [Extension])
-withPragmaExtensions modu = (modu, fixtureExtensions fixtureLanguageEdition modu)
+withPragmaExtensions modu =
+  (modu, effectiveExtensions fixtureLanguageEdition (moduleLanguagePragmas modu))
 
 -- | Fixtures have no cabal file. They compile under one language edition,
 -- with whatever their own pragmas add to it.

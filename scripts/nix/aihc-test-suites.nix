@@ -50,9 +50,8 @@
       directory = "components/aihc-resolve";
     }
     {
-      # The test suite of aihc-tc.
-      name = "aihc-tc-tooling-common";
-      directory = "tooling/aihc-tc-tooling-common";
+      name = "aihc-tc";
+      directory = "components/aihc-tc";
     }
     {
       name = "aihc-testing";
