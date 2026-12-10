@@ -7,10 +7,10 @@ import Aihc.Testing.FixtureIndex
     FixtureSuite (..),
     parseFixtureEntry,
   )
+import Aihc.Yaml (parseYaml, renderYamlError)
 import Data.ByteString.Char8 qualified as BS8
 import Data.Either (isLeft)
 import Data.Text qualified as Text
-import Data.Yaml qualified as Yaml
 import Hedgehog (property, success)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -60,8 +60,8 @@ testFixtureUnknownStatus =
 
 decodeFixture :: FixtureSuite -> String -> Either String FixtureEntry
 decodeFixture suite source =
-  case Yaml.decodeEither' (BS8.pack source) of
-    Left err -> Left (show err)
+  case parseYaml (BS8.pack source) of
+    Left err -> Left (Text.unpack (renderYamlError err))
     Right value -> parseFixtureEntry suite "demo.yaml" value
 
 decodeFixtureOrFail :: FixtureSuite -> String -> IO FixtureEntry

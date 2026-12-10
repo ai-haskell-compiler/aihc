@@ -23,14 +23,15 @@ module Aihc.Testing.FixtureIndex
   )
 where
 
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value (Value)
 import Aihc.Parser.Syntax (Extension, parseExtensionName)
-import Data.Aeson ((.!=), (.:), (.:?))
-import Data.Aeson.Types (parseEither, withObject)
+import Aihc.Yaml (readYamlFile)
+import Data.Bifunctor (first)
 import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, sort)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Yaml qualified as Y
 import System.Directory (doesDirectoryExist, getCurrentDirectory, listDirectory)
 import System.Environment (lookupEnv)
 import System.FilePath (makeRelative, takeDirectory, takeExtension, (</>))
@@ -154,24 +155,28 @@ loadFixtureSuiteFrom suite root = do
 
 loadEntry :: FixtureSuite -> FilePath -> FilePath -> IO FixtureEntry
 loadEntry suite root path = do
-  raw <- Y.decodeFileEither path
+  raw <- readYamlFile path
   case raw of
-    Left err -> fail ("Invalid YAML fixture " <> path <> ": " <> Y.prettyPrintParseException err)
+    Left err -> fail ("Invalid YAML fixture " <> T.unpack err)
     Right value -> case parseFixtureEntry suite (makeRelative root path) value of
       Left err -> fail err
       Right entry -> pure entry
 
 -- | Read the extensions and status of one fixture document.
-parseFixtureEntry :: FixtureSuite -> FilePath -> Y.Value -> Either String FixtureEntry
+--
+-- The full fixture loaders read the other keys, thus this decoder ignores
+-- them.
+parseFixtureEntry :: FixtureSuite -> FilePath -> Value -> Either String FixtureEntry
 parseFixtureEntry suite path value = do
   (extNames, statusText) <-
-    parseEither
-      ( withObject "fixture" $ \obj -> do
-          exts <- obj .:? "extensions" .!= []
-          status <- obj .: "status"
-          pure (exts, status)
-      )
-      value
+    first (T.unpack . D.renderDecodeError) $
+      D.decodeValue
+        ( D.objectWithExtraKeys $
+            (,)
+              <$> D.fieldOr "extensions" [] (D.list D.text)
+              <*> D.field "status" D.text
+        )
+        value
   extensions <- traverse (parseExtension path) extNames
   status <- parseStatus path statusText
   pure

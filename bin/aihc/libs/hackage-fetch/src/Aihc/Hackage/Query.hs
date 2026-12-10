@@ -58,10 +58,11 @@ where
 import Aihc.Hackage.Cache (getHackageCacheDir)
 import Aihc.Hackage.Package (Version, parseVersionString, showVersion)
 import Aihc.Http (httpGet)
+import Aihc.Json.Decode qualified as Decode
+import Aihc.Json.Parse qualified as Json
 import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
 import Control.Exception (SomeException, displayException, mask, throwIO, try)
 import Control.Monad (unless, when)
-import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy qualified as LBS
@@ -72,6 +73,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
+import Data.Text qualified as T
 import Data.Time.Clock (NominalDiffTime, diffUTCTime, getCurrentTime)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile, renameFile)
 import System.Environment (lookupEnv)
@@ -406,14 +408,15 @@ writeFileAtomically path contents = do
 -- newest first, as the planner tries them in that order.
 parseVersionsJson :: BS.ByteString -> Either String [QueryVersion]
 parseVersionsJson contents = do
-  listed <- Aeson.eitherDecodeStrict contents :: Either String (Map String String)
-  versions <- traverse one (Map.toList listed)
+  parsed <- either (Left . T.unpack . Json.renderParseError) Right (Json.parseJson contents)
+  listed <- either (Left . T.unpack . Decode.renderDecodeError) Right (Decode.decodeValue (Decode.members Decode.text) parsed)
+  versions <- traverse one [(T.unpack versionText, status) | (versionText, status) <- listed]
   pure (sortOn (Down . queryVersionVersion) versions)
   where
     one (versionText, status) =
       case parseVersionString versionText of
         Nothing -> Left ("could not read the version " <> show versionText)
-        Just version -> Right (QueryVersion version (status == "deprecated"))
+        Just version -> Right (QueryVersion version (status == T.pack "deprecated"))
 
 -- | The revision a cabal file is at. A revised file carries the field
 -- @x-revision@; the first upload of a release carries no such field and is

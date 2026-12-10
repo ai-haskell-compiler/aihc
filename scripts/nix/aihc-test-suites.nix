@@ -55,6 +55,10 @@
       directory = "tooling/aihc-tc-tooling-common";
     }
     {
+      name = "aihc-json";
+      directory = "tooling/aihc-json";
+    }
+    {
       name = "aihc-testing";
       directory = "tooling/aihc-testing";
     }
