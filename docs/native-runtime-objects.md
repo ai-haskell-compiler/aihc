@@ -230,8 +230,11 @@ kinds are:
 | `STACK` | Sixteen stack chunks of 4 KiB |
 
 A released run waits in a free list for the next run that fits. When every
-region of a mapping is free and the free list holds more than 64 MiB, the
-mapping goes back to the host. On a POSIX host a mapping is one private
+region of a mapping is free and the free list holds more regions than the
+runs in use, and more than 64 MiB, the mapping goes back to the host. Thus
+a large heap does not give memory back and take it again in each cycle,
+and the kernel does not fill each new page with zeros. After the heap
+becomes smaller, the process can keep up to twice the regions in use. On a POSIX host a mapping is one private
 anonymous mapping. On `wasm32-wasip3` a region is one WebAssembly page, a
 mapping is one growth of the linear memory, and the memory never shrinks.
 The pages of the C allocator keep the kind `OUTSIDE`.
