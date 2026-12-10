@@ -22,6 +22,7 @@ import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, occursO
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (replicateM, unless, zipWithM, zipWithM_, (<=<))
+import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 
 -- | Preserve a proof from the current signature or pattern scope.
@@ -269,7 +270,22 @@ givenRewrites givens = do
   reduced <- traverse (\(left, right, proof) -> (,,proof) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) equalities
   outside <- tyVarOccursOutsideFamilies
   parts <- concat <$> mapM (\(left, right, _) -> decompose left right) reduced
-  saturated <- saturate givenSaturationRounds parts
+  -- Two givens with the same family application make its other sides
+  -- equal, as in GHC. The given @h ~ GF (p s)@ of a class method and the
+  -- given @GF (p s) ~ f s@ of its instance both orient to a rewrite of
+  -- @GF (p s)@. Thus no rewrite applies to @h@, and the wanted @h ~ t0 s@
+  -- stays stuck. The part @h ~ f s@ rewrites @h@ and binds @t0@ to @f@.
+  familySides <- concat <$> mapM familySide parts
+  shared <-
+    concat
+      <$> sequence
+        [ decompose first second
+        | (family, first) : rest <- List.tails familySides,
+          (family', second) <- rest,
+          sameType family family',
+          not (sameType first second)
+        ]
+  saturated <- saturate givenSaturationRounds (parts <> shared)
   concat <$> mapM (orient outside) saturated
   where
     -- A given can fix a variable that a family argument of another given
@@ -310,8 +326,16 @@ givenRewrites givens = do
     -- application. The type must not name a variable that a given fixes.
     -- The givens @s ~ G st@ and @st ~ Set ds l s@ make a cycle. If a
     -- rewrite names a fixed variable, each round unrolls the cycle again.
+    --
+    -- A rewrite of a variable to a variable does not make a type larger,
+    -- so a fixed variable can be its result. It has the direction of
+    -- 'orient'. The method given @PI (Fixed p s) ~ s'@ reduces to @s ~
+    -- s'@, and the instance given @s ~ PI (p s)@ fixes both @s@ and @s'@.
+    -- The rewrite of @s@ changes the given @GF (p s) ~ f s@ to @GF (p s')
+    -- ~ f s'@, which rewrites the wanted @GF (p s') ~ t0 s'@.
     variableRewrite fixed (a, b, _) =
       case (a, b) of
+        (TcTyVar _, TcTyVar _) | not (sameType a b) -> pure [(a, b)]
         (TcTyVar _, _) | namesNoFixed b -> do
           family <- isTypeFamilyApplication b
           pure [(a, b) | not family]
@@ -342,6 +366,15 @@ givenRewrites givens = do
       TcTyVar _ -> True
       TcMetaTv _ -> True
       _ -> False
+    -- The family application of a part and its other side, when one side
+    -- is a family application and the other is not.
+    familySide (left, right, _) = do
+      leftIsFamily <- isTypeFamilyApplication left
+      rightIsFamily <- isTypeFamilyApplication right
+      pure $ case (leftIsFamily, rightIsFamily) of
+        (True, False) -> [(left, right)]
+        (False, True) -> [(right, left)]
+        _ -> []
     -- A rigid variable equal to a family application names that
     -- application: with the given @Sub n m ~ d@ the wanted @Proxy t0 ~
     -- Proxy d@ must bind @t0@ to @d@, not to @Sub n m@, so that the given
