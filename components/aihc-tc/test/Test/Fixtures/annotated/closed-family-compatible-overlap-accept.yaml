@@ -11,5 +11,5 @@ modules:
   use :: a -> F a
   use _ = B
 typechecks: [true]
-status: xfail
+status: pass
 reason: The equations agree at their overlap, so the second equation can reduce F a.
