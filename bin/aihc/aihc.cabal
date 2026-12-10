@@ -665,7 +665,6 @@ test-suite spec
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-tc,
-    aihc-testing,
     async,
     base >=4.16 && <5,
     bytestring,
