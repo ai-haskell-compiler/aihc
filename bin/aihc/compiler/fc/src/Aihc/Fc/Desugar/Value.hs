@@ -203,6 +203,9 @@ data PreparedValueInterface = PreparedValueInterface
     -- their type constructor, as the name of their axiom has them.
     preparedNewtypeAxioms :: !(Map (PackageId, Text, Text) DataTypeInfo),
     preparedFamilyConstructors :: !(Map Entity DataFamilyInstanceInfo),
+    -- | The data family instances by the package, the module, and the
+    -- source name of their family.
+    preparedFamilyInstances :: !(Map (PackageId, Text, Text) [DataFamilyInstanceInfo]),
     preparedPatSyns :: !(Map Entity PatSynInfo),
     preparedForeignImports :: !(Map Entity TcForeignImportInfo),
     -- | Data types for constructor tag operations, by type constructor identity.
@@ -264,6 +267,14 @@ patSynOf key = factOf preparedPatSyns (entityOrigin key) key
 
 foreignImportOf :: Entity -> ValueFacts -> Maybe TcForeignImportInfo
 foreignImportOf key = factOf preparedForeignImports (entityOrigin key) key
+
+-- | The instances of a data family. An instance can be in each module,
+-- so the lookup reads the facts of all modules.
+familyInstancesOf :: (PackageId, Text, Text) -> ValueFacts -> [DataFamilyInstanceInfo]
+familyInstancesOf key facts =
+  List.nubBy
+    (\left right -> dfiiAxiomName left == dfiiAxiomName right && dfiiRepresentationTyCon left == dfiiRepresentationTyCon right)
+    (concatMap (Map.findWithDefault [] key . preparedFamilyInstances) (valueFactsLocal facts : Map.elems (valueFactsModules facts) <> [valueFactsExtra facts]))
 
 tagDataTypeOf :: (PackageId, Text, Text) -> ValueFacts -> Maybe DataTypeInfo
 tagDataTypeOf key@(package, moduleName', _) = factOf preparedTagDataTypes (Just (package, moduleName')) key
@@ -395,6 +406,13 @@ prepareValueInterface interface =
             let tyCon = dtiTyCon dataType
           ],
       preparedFamilyConstructors = familyConstructors,
+      preparedFamilyInstances =
+        Map.fromListWith
+          (flip (<>))
+          [ ((tyConPackageId family, tyConModuleName family, tyConName family), [info])
+          | info <- tcInterfaceDataFamilyInstances interface,
+            TcTyCon family _ <- [dfiiFamilyType info]
+          ],
       preparedPatSyns = Map.fromList [(patSynKey info, info) | info <- tcInterfacePatSyns interface],
       preparedForeignImports = Map.fromList (tcInterfaceForeignImports interface),
       preparedTagDataTypes = tagDataTypes,
@@ -4282,28 +4300,11 @@ desugarInfixOperator operator =
       withCoercion proof (pure . ExCast operator')
     Nothing -> desugarUncastInfixOperator operator
 
+-- | An infix operator is a variable or a constructor. Thus it has the same
+-- desugaring as a prefix occurrence. A data-family constructor then gets
+-- the cast from its representation type to the family type.
 desugarUncastInfixOperator :: Syn.Name -> ValueM Expr
-desugarUncastInfixOperator operator = do
-  let maybeAnnotation = nameAnnotation operator
-  maybeInfo <- constructorForName operator
-  needsWrapper <- maybe (pure False) constructorNeedsWrapper maybeInfo
-  case (needsWrapper, maybeInfo, maybeAnnotation) of
-    (True, Just info, Just annotation) ->
-      desugarUnpackConstructor operator annotation info Nothing
-    (True, Just info, Nothing) -> do
-      constructorType <- lookupBindingType =<< requiredNameTermKey operator
-      let annotation = typeAnnotation constructorType
-      desugarUnpackConstructor operator annotation info Nothing
-    (True, Nothing, _) ->
-      failValue ("constructor " <> T.unpack (Syn.nameText operator) <> " has no constructor information")
-    (False, _, Just annotation) -> do
-      variable <- patSynBuilderName =<< resolvedTermName operator
-      types <- convertOccurrenceTypeArguments operator (tcAnnTypeArgs annotation)
-      evidence <- mapM desugarEvidence (tcAnnEvidenceTerms annotation)
-      desugarTermReference variable types evidence (seqTermArgumentTypes annotation)
-    (False, _, Nothing) -> do
-      variable <- patSynBuilderName =<< resolvedTermName operator
-      desugarTermReference variable [] [] []
+desugarUncastInfixOperator operator = desugarVariable (nameAnnotation operator) operator
 
 -- | The type checker records no argument type for a PostfixOperators
 -- section. That section is the application of the operator to the operand.
@@ -4526,18 +4527,21 @@ isPrimitiveTerm variable text
 -- the tag with one alternative per constructor. The last constructor is
 -- the default alternative: GHC leaves an out-of-range tag undefined, and
 -- this keeps the case exhaustive without a failure branch.
+--
+-- An instance of a data family can be an enumeration type, as in GHC. Then
+-- the case builds the constructors of the representation type, and a cast
+-- with the family axiom gives the family type.
 desugarTagToEnum :: [Type] -> ValueM Expr
 desugarTagToEnum types =
   case types of
     [resultType] -> do
-      constructors <- enumerationConstructors resultType
+      Enumeration constructors arguments caseType coercion <- enumerationOf resultType
       package <- gets (cePrimPackage . vsConvertEnv)
       kinds <- valueKinds
       representation <- convertRuntimeRep (intRep kinds)
       tag <- freshBinder "_tagToEnum_tag" (TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) [])
       scrutinee <- freshBinderFromType "_tagToEnum_scrut" (binderType tag)
-      let arguments = typeApplicationArguments resultType
-          build constructor =
+      let build constructor =
             foldl
               ExTyApp
               (ExVar (Name (dciName constructor) SortDataConstructor (uncurry OriginTop (dciOrigin constructor))))
@@ -4547,11 +4551,8 @@ desugarTagToEnum types =
             | (index, constructor) <- zip [0 :: Int ..] (init constructors)
             ]
               <> [Alt AltDefault [] [] (build (last constructors))]
-      pure
-        ( ExLam
-            tag
-            (caseFromList (ExVar (binderName tag)) (Just scrutinee) resultType alternatives)
-        )
+          body = caseFromList (ExVar (binderName tag)) (Just scrutinee) caseType alternatives
+      pure (ExLam tag (maybe body (ExCast body) coercion))
     _ -> failValue ("GHC.Prim.tagToEnum# has " <> show (length types) <> " type arguments")
 
 -- | Return the zero-based constructor index after the argument is
@@ -4568,20 +4569,93 @@ desugarDataToTag variable types evidence termArgumentTypes = do
       pure (ExLam argument (caseFromList (ExVar (binderName argument)) (Just evaluated) resultType [Alt AltDefault [] [] call]))
     _ -> failValue ("GHC.Prim." <> T.unpack (nameText variable) <> " needs one term argument")
 
--- | The constructors of the enumeration type that @tagToEnum#@ builds.
-enumerationConstructors :: Type -> ValueM [DataConInfo]
-enumerationConstructors resultType =
+-- | The enumeration type that @tagToEnum#@ builds: its constructors, the
+-- type arguments of each constructor, the type of the case that builds a
+-- constructor, and the cast from that type to the result type.
+data Enumeration = Enumeration ![DataConInfo] ![Type] !Type !(Maybe Coercion)
+
+-- | The enumeration type of the result type of @tagToEnum#@. The result
+-- type is a data type, or an instance of a data family.
+enumerationOf :: Type -> ValueM Enumeration
+enumerationOf resultType =
   case typeApplicationHead resultType of
     TyCon name
       | OriginTop package moduleName' <- nameOrigin name -> do
           facts <- gets vsFacts
           case tagDataTypeOf (package, moduleName', nameText name) facts of
             Just dataType
-              | all (null . dciFields) (dtiConstructors dataType) -> pure (dtiConstructors dataType)
-            _ -> unsupported
+              | enumeration (dtiConstructors dataType) ->
+                  pure (Enumeration (dtiConstructors dataType) (typeApplicationArguments resultType) resultType Nothing)
+            Just _ -> unsupported
+            Nothing -> do
+              matches <- catMaybes <$> mapM familyInstance (familyInstancesOf (package, moduleName', nameText name) facts)
+              case matches of
+                [found] -> pure found
+                _ -> unsupported
     _ -> unsupported
   where
     unsupported = failValue "GHC.Prim.tagToEnum# needs an enumeration result type"
+    enumeration constructors = not (null constructors) && all (null . dciFields) constructors
+    -- The instance of the family whose head matches the result type.
+    familyInstance info
+      | dfiiIsNewtype info || not (enumeration (dfiiConstructors info)) = pure Nothing
+      | otherwise = do
+          -- The variables of the instance are not in scope here. Each
+          -- type is converted under a forall of the variables, and the
+          -- binders of the result are the parameters. A kind variable of
+          -- the instance, as @k@ of @P (a :: k) k@, thus has its binder.
+          (binders, template) <- underInstanceForAll (dfiiFamilyType info)
+          (_, representation) <- underInstanceForAll (TcTyCon (dfiiRepresentationTyCon info) (map TcTyVar (dfiiTyVars info)))
+          let names = Set.fromList (map binderName binders)
+          pure $ do
+            substitution <- matchParameters names template resultType
+            let caseType = TypeOf.substTypes substitution representation
+                arguments = typeApplicationArguments caseType
+            Just (Enumeration (dfiiConstructors info) arguments caseType (Just (CoSym (CoAxiom (familyAxiomName info) arguments))))
+      where
+        underInstanceForAll ty = peelBinders <$> convertCheckedType (foldr TcForAllTy ty (instanceBinders (dfiiTyVars info)))
+        peelBinders ty =
+          case ty of
+            TyForAll binder body -> let (binders, inner) = peelBinders body in (binder : binders, inner)
+            _ -> ([], ty)
+
+-- | The variables of a data family instance and the variables of their
+-- kinds, with each kind variable before the variables whose kinds use it.
+-- The instance @Shape (a :: k)@ has the variable @a@ and the kind variable
+-- @k@.
+instanceBinders :: [TyVarId] -> [TyVarId]
+instanceBinders = foldl add []
+  where
+    add bound variable
+      | known bound variable = bound
+      | otherwise = foldl add bound (kindVariables (tvKind variable)) <> [variable]
+    known bound variable = tvUnique variable `elem` map tvUnique bound
+    kindVariables ty =
+      case ty of
+        TcTyVar variable -> [variable]
+        TcTyConApp _ kindArguments arguments -> concatMap kindVariables (kindArguments <> arguments)
+        TcFunTy argument result -> kindVariables argument <> kindVariables result
+        TcAppTy function argument -> kindVariables function <> kindVariables argument
+        _ -> []
+
+-- | Match a type with parameters against a type. Each parameter gets one
+-- type.
+matchParameters :: Set Name -> Type -> Type -> Maybe (Map Name Type)
+matchParameters parameters = go Map.empty
+  where
+    go substitution template target =
+      case (template, target) of
+        (TyVar name, _)
+          | Set.member name parameters ->
+              case Map.lookup name substitution of
+                Just bound
+                  | bound == target -> Just substitution
+                  | otherwise -> Nothing
+                Nothing -> Just (Map.insert name target substitution)
+        (TyApp function argument, TyApp function' argument') -> go substitution function function' >>= \next -> go next argument argument'
+        _
+          | template == target -> Just substitution
+          | otherwise -> Nothing
 
 -- | The head of a type application.
 typeApplicationHead :: Type -> Type
@@ -5920,6 +5994,7 @@ data ArrowEnv = ArrowEnv
     arrowCompose :: !Expr,
     arrowFirst :: !Expr,
     arrowApp :: !(Maybe Expr),
+    arrowLoop :: !(Maybe Expr),
     -- | The @|||@ method, the @Left@ constructor, the @Right@ constructor,
     -- and the type constructor @Either@.
     arrowChoice :: !(Maybe (Expr, Expr, Expr, TyCon)),
@@ -5950,27 +6025,7 @@ type CmdVariable = (Entity, Text, TcType)
 desugarProc :: Syn.TcProc -> Syn.ProcMethods -> Syn.Pattern -> Syn.Cmd -> ValueM Expr
 desugarProc checked methods pattern' command = do
   outer <- Map.keysSet <$> gets vsLocals
-  arr <- desugarExpr (Syn.procArr methods)
-  compose <- desugarExpr (Syn.procCompose methods)
-  first <- desugarExpr (Syn.procFirst methods)
-  app <- traverse desugarExpr (Syn.procApp methods)
-  choice <-
-    case (Syn.procChoice methods, Syn.tcProcEither checked) of
-      (Just (Syn.ProcChoice method left right), Just eitherTyCon) ->
-        Just <$> ((,,,eitherTyCon) <$> desugarExpr method <*> desugarExpr left <*> desugarExpr right)
-      _ -> pure Nothing
-  let env =
-        ArrowEnv
-          { arrowType = Syn.tcProcArrow checked,
-            arrowUnitType = Syn.tcProcUnit checked,
-            arrowPairTyCon = Syn.tcProcPair checked,
-            arrowArr = arr,
-            arrowCompose = compose,
-            arrowFirst = first,
-            arrowApp = app,
-            arrowChoice = choice,
-            arrowOuterLocals = outer
-          }
+  env <- arrowEnv outer (Syn.tcProcArrow checked) (Syn.tcProcUnit checked) (Syn.tcProcPair checked) (Syn.tcProcEither checked) methods
   inputType <- requiredPatternType pattern'
   resultType <- cmdResultType command
   input <- freshPatternBinder pattern' inputType
@@ -5986,6 +6041,33 @@ desugarProc checked methods pattern' command = do
     entryArrow <- arrowArrValue env inputType commandInput (ExLam input entry)
     command' <- desugarCmd env command
     arrowComposeValue env inputType commandInput resultType entryArrow command'
+
+-- | Desugar the checked methods of one arrow type.
+arrowEnv :: Set Entity -> TcType -> TcType -> TyCon -> Maybe TyCon -> Syn.ProcMethods -> ValueM ArrowEnv
+arrowEnv outer arrowTy unitTy pairTyCon eitherTyCon methods = do
+  arr <- desugarExpr (Syn.procArr methods)
+  compose <- desugarExpr (Syn.procCompose methods)
+  first <- desugarExpr (Syn.procFirst methods)
+  app <- traverse desugarExpr (Syn.procApp methods)
+  loop <- traverse desugarExpr (Syn.procLoop methods)
+  choice <-
+    case (Syn.procChoice methods, eitherTyCon) of
+      (Just (Syn.ProcChoice method left right), Just tyCon) ->
+        Just <$> ((,,,tyCon) <$> desugarExpr method <*> desugarExpr left <*> desugarExpr right)
+      _ -> pure Nothing
+  pure
+    ArrowEnv
+      { arrowType = arrowTy,
+        arrowUnitType = unitTy,
+        arrowPairTyCon = pairTyCon,
+        arrowArr = arr,
+        arrowCompose = compose,
+        arrowFirst = first,
+        arrowApp = app,
+        arrowLoop = loop,
+        arrowChoice = choice,
+        arrowOuterLocals = outer
+      }
 
 -- | The type @(left, right)@.
 arrowPairType :: ArrowEnv -> TcType -> TcType -> TcType
@@ -6105,6 +6187,7 @@ cmdChecked :: Syn.Cmd -> ValueM (Syn.TcCmd, Syn.Cmd)
 cmdChecked command =
   case command of
     Syn.CmdSourceSpan _ inner -> cmdChecked inner
+    Syn.CmdTop _ inner -> cmdChecked inner
     Syn.CmdTc checked inner -> pure (checked, inner)
     _ -> failValue "arrow command does not have its checked types"
 
@@ -6114,7 +6197,17 @@ cmdResultType command = Syn.tcCmdResult . fst <$> cmdChecked command
 -- | Desugar a command to an arrow of the type @a (env, stk) c@. The
 -- environment has the variables of the command that are in scope.
 desugarCmd :: ArrowEnv -> Syn.Cmd -> ValueM Expr
-desugarCmd env command = do
+desugarCmd env command =
+  case command of
+    Syn.CmdSourceSpan _ inner -> desugarCmd env inner
+    -- An operand of a control operator has the methods of its arrow type.
+    Syn.CmdTop (Syn.TcCmdTop arrowTy methods eitherTyCon) inner -> do
+      operandEnv <- arrowEnv (arrowOuterLocals env) arrowTy (arrowUnitType env) (arrowPairTyCon env) eitherTyCon methods
+      desugarCmd operandEnv inner
+    _ -> desugarCheckedCmd env command
+
+desugarCheckedCmd :: ArrowEnv -> Syn.Cmd -> ValueM Expr
+desugarCheckedCmd env command = do
   (Syn.TcCmd stackType resultType, inner) <- cmdChecked command
   variables <- cmdVariables env
   let inputType = cmdInputType env variables stackType
@@ -6143,7 +6236,7 @@ desugarCmd env command = do
       arrowComposeValue env inputType pairType resultType pairArrow app'
     Syn.CmdLet declarations body ->
       desugarCmdLet env variables stackType resultType declarations (desugarCmd env body)
-    Syn.CmdDo statements -> desugarCmdStatements env resultType statements
+    Syn.CmdDo statements -> desugarCmdStatements env resultType Nothing statements
     -- > arr (\input@(env, _) -> if condition then Left input else Right input) >>> (then' ||| else')
     Syn.CmdIf condition thenCommand elseCommand -> do
       thenCommand' <- desugarCmd env thenCommand
@@ -6167,7 +6260,60 @@ desugarCmd env command = do
       choiceArrow <- arrowArrValue env inputType sumType function
       arrowComposeValue env inputType sumType resultType choiceArrow branches
     Syn.CmdCase scrutinee alternatives -> desugarCmdCase env variables stackType resultType scrutinee alternatives
+    -- > arr (\(env, stk) -> (env, (argument, stk))) >>> inner'
+    Syn.CmdApp body argument -> do
+      argumentType <- requiredExprType argument
+      let bodyStackType = arrowPairType env argumentType stackType
+          bodyInputType = cmdInputType env variables bodyStackType
+      function <-
+        cmdFunction env variables stackType bodyInputType $ \_ stack -> do
+          argument' <- desugarExpr argument
+          environment <- cmdEnvironmentValue env variables
+          bodyStack <- arrowPairValue env (argument', argumentType) (ExVar (binderName stack), stackType)
+          arrowPairValue env (environment, cmdEnvironmentType env variables) (bodyStack, bodyStackType)
+      pushArrow <- arrowArrValue env inputType bodyInputType function
+      body' <- desugarCmd env body
+      arrowComposeValue env inputType bodyInputType resultType pushArrow body'
+    Syn.CmdLam patterns body -> desugarCmdLambda env variables stackType resultType patterns body
+    -- The operator gets the arrow of each operand. Each operand has the
+    -- environment of the command, so the operator gets that type.
+    Syn.CmdInfix left operator right -> do
+      operator' <- desugarExpr operator
+      environmentType <- convertCheckedType (cmdEnvironmentType env variables)
+      left' <- desugarCmd env left
+      right' <- desugarCmd env right
+      pure (ExApp (ExApp (ExTyApp operator' environmentType) left') right')
     unsupported -> failValue ("unsupported System FC arrow command: " <> take 80 (show unsupported))
+
+-- | Desugar a command lambda. Each pattern takes one argument from the
+-- stack:
+--
+-- > arr (\(env, (x, stk)) -> case x of pat -> (env', stk)) >>> body'
+--
+-- The environment @env'@ also has the variables of the pattern.
+desugarCmdLambda :: ArrowEnv -> [CmdVariable] -> TcType -> TcType -> [Syn.Pattern] -> Syn.Cmd -> ValueM Expr
+desugarCmdLambda env variables stackType resultType patterns body =
+  case patterns of
+    [] -> desugarCmd env body
+    pattern' : rest -> do
+      (argumentType, restType) <-
+        case stackType of
+          TcTyCon _ [argumentType, restType] -> pure (argumentType, restType)
+          _ -> failValue ("command lambda does not have an argument on its stack: " <> show stackType)
+      specs <- patternBinderSpecs pattern'
+      withCmdVariables specs $ do
+        variables' <- cmdVariables env
+        let inputType = cmdInputType env variables stackType
+            outputType = cmdInputType env variables' restType
+        function <-
+          cmdFunction env variables stackType outputType $ \_ stack ->
+            arrowPairMatch env stack ("_cmd_argument", argumentType) ("_cmd_stack", restType) outputType $ \argument restStack ->
+              desugarDoPattern outputType argument argumentType pattern' $ do
+                environment <- cmdEnvironmentValue env variables'
+                arrowPairValue env (environment, cmdEnvironmentType env variables') (ExVar (binderName restStack), restType)
+        bindArrow <- arrowArrValue env inputType outputType function
+        rest' <- desugarCmdLambda env variables' restType resultType rest body
+        arrowComposeValue env inputType outputType resultType bindArrow rest'
 
 -- | Join the arrows of the branches of a choice. Each branch has the type
 -- of its input and its arrow. The result has the type of the input of the
@@ -6322,22 +6468,107 @@ desugarCmdLet env variables stackType resultType declarations rest = do
 
 -- | Desugar the statements of a do command. The stack of a do command is
 -- empty.
-desugarCmdStatements :: ArrowEnv -> TcType -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
-desugarCmdStatements env resultType statements =
-  case statements of
-    [] -> failValue "do command has no statements"
-    [statement] ->
+--
+-- Without an end, the last statement gives the result. With an end, the
+-- end gives the arrow that comes after the last statement. Its input has
+-- the environment of that point. A @rec@ statement uses the end.
+desugarCmdStatements :: ArrowEnv -> TcType -> Maybe (ValueM Expr) -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
+desugarCmdStatements env resultType end statements =
+  case (statements, end) of
+    ([], Just finish) -> finish
+    ([], Nothing) -> failValue "do command has no statements"
+    ([statement], Nothing) ->
       case peelDoStatement statement of
         Syn.DoExpr _ body -> desugarCmd env body
         other -> failValue ("invalid final statement of a do command: " <> take 80 (show other))
-    statement : rest ->
+    (statement : rest, _) -> do
+      let continue = desugarCmdStatements env resultType end rest
       case peelDoStatement statement of
         Syn.DoLetDecls declarations -> do
           variables <- cmdVariables env
-          desugarCmdLet env variables (arrowUnitType env) resultType declarations (desugarCmdStatements env resultType rest)
-        Syn.DoExpr _ body -> desugarCmdBind env resultType Nothing body rest
-        Syn.DoBind _ pattern' body -> desugarCmdBind env resultType (Just pattern') body rest
+          desugarCmdLet env variables (arrowUnitType env) resultType declarations continue
+        Syn.DoExpr _ body -> desugarCmdBind env resultType Nothing body continue
+        Syn.DoBind _ pattern' body -> desugarCmdBind env resultType (Just pattern') body continue
+        Syn.DoRecStmt _ _ inner -> desugarCmdRec env resultType inner continue
         other -> failValue ("unsupported statement of a do command: " <> take 80 (show other))
+
+-- | Desugar a @rec@ statement of a do command as
+--
+-- > loop (arr (\((env, ()), ~knot) -> (env', ())) >>> stmts' >>> arr (\input@(env', ()) -> (input, knot))) >>> rest
+--
+-- The environment @env'@ also has the variables of the group. The value
+-- @knot@ has the variables of the group. The @loop@ method gives the knot
+-- of the end back to the start. The first arrow takes each variable from
+-- the knot through a lazy binding, so it does not force the knot.
+desugarCmdRec :: ArrowEnv -> TcType -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr -> ValueM Expr
+desugarCmdRec env resultType inner rest = do
+  loop <- maybe (failValue "rec statement of a do command does not have its checked loop method") pure (arrowLoop env)
+  variables <- cmdVariables env
+  specs <- List.nubBy (\(left, _, _) (right, _, _) -> left == right) <$> cmdRecSpecs inner
+  let unitType = arrowUnitType env
+      environmentType = cmdEnvironmentType env variables
+      inputType = cmdInputType env variables unitType
+      groupKeys = Set.fromList [key | (key, _, _) <- specs]
+  withCmdVariables specs $ do
+    groupVariables <- cmdVariables env
+    let knotVariables = [variable | variable@(key, _, _) <- groupVariables, Set.member key groupKeys]
+        knotType = cmdEnvironmentType env knotVariables
+        groupInput = cmdInputType env groupVariables unitType
+        loopInput = arrowPairType env inputType knotType
+        loopOutput = arrowPairType env groupInput knotType
+        groupInputValue = do
+          environment <- cmdEnvironmentValue env groupVariables
+          unit <- arrowUnitValue env
+          arrowPairValue env (environment, cmdEnvironmentType env groupVariables) (unit, unitType)
+    entry <- do
+      loopBinder <- freshBinder "_rec_input" loopInput
+      matched <-
+        arrowPairMatch env loopBinder ("_cmd_input", inputType) ("_rec_knot", knotType) groupInput $ \input knot ->
+          arrowPairMatch env input ("_cmd_env", environmentType) ("_cmd_stack", unitType) groupInput $ \environment _ ->
+            withCmdEnvironment env variables environment groupInput $ do
+              (binds, locals) <- cmdKnotSelections env knot knotVariables
+              value <- withLocals locals groupInputValue
+              pure (foldr ExLet value binds)
+      pure (ExLam loopBinder matched)
+    entryArrow <- arrowArrValue env loopInput groupInput entry
+    let finish = do
+          function <-
+            cmdFunction env groupVariables unitType loopOutput $ \input _ -> do
+              knot <- cmdEnvironmentValue env knotVariables
+              arrowPairValue env (ExVar (binderName input), groupInput) (knot, knotType)
+          arrowArrValue env groupInput loopOutput function
+    body <- desugarCmdStatements env loopOutput (Just finish) inner
+    looped <- arrowComposeValue env loopInput groupInput loopOutput entryArrow body
+    loop' <- arrowMethod loop [inputType, groupInput, knotType]
+    rest' <- rest
+    arrowComposeValue env inputType groupInput resultType (ExApp loop' looped) rest'
+
+-- | The variables that the statements of a @rec@ statement bind.
+cmdRecSpecs :: [Syn.DoStmt Syn.Cmd] -> ValueM [CmdVariable]
+cmdRecSpecs statements = concat <$> mapM statementSpecs statements
+  where
+    statementSpecs statement =
+      case peelDoStatement statement of
+        Syn.DoBind _ pattern' _ -> patternBinderSpecs pattern'
+        Syn.DoLetDecls declarations -> localDeclSpecs declarations
+        Syn.DoRecStmt _ _ inner -> cmdRecSpecs inner
+        _ -> pure []
+
+-- | Bind each variable of a knot lazily to its field of the knot value.
+-- The knot value has the type of an environment of the variables.
+cmdKnotSelections :: ArrowEnv -> Binder -> [CmdVariable] -> ValueM ([Bind], [(Entity, (Binder, TcType))])
+cmdKnotSelections env knot variables =
+  case variables of
+    [] -> pure ([], [])
+    (key, name, ty) : rest -> do
+      let restType = cmdEnvironmentType env rest
+          select resultType field = arrowPairMatch env knot (name, ty) ("_rec_knot", restType) resultType (\value restKnot -> pure (ExVar (binderName (field value restKnot))))
+      variable <- freshBinder name ty
+      restKnot <- freshBinder "_rec_knot" restType
+      variableValue <- select ty const
+      restValue <- select restType (\_ second -> second)
+      (binds, locals) <- cmdKnotSelections env restKnot rest
+      pure (Bind variable variableValue : Bind restKnot restValue : binds, (key, (variable, ty)) : locals)
 
 -- | Desugar a bind statement or an expression statement of a do command as
 --
@@ -6349,7 +6580,7 @@ desugarCmdStatements env resultType statements =
 -- The first arrow keeps a copy of the environment beside the input of the
 -- command. The third arrow binds the pattern and makes the environment
 -- @env'@, which also has the variables of the pattern.
-desugarCmdBind :: ArrowEnv -> TcType -> Maybe Syn.Pattern -> Syn.Cmd -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
+desugarCmdBind :: ArrowEnv -> TcType -> Maybe Syn.Pattern -> Syn.Cmd -> ValueM Expr -> ValueM Expr
 desugarCmdBind env resultType pattern' body rest = do
   variables <- cmdVariables env
   itemType <- cmdResultType body
@@ -6385,7 +6616,7 @@ desugarCmdBind env resultType pattern' body rest = do
               Nothing -> output
       pure (ExLam bound matched)
     bindArrow <- arrowArrValue env boundType outputType bind
-    rest' <- desugarCmdStatements env resultType rest
+    rest' <- rest
     afterBody <- arrowComposeValue env boundType outputType resultType bindArrow rest'
     afterKeep <- arrowComposeValue env keptType boundType resultType bodyArrow afterBody
     arrowComposeValue env inputType keptType resultType keepArrow afterKeep

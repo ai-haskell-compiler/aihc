@@ -214,7 +214,8 @@ data PlanCommandOptions = PlanCommandOptions
     -- @aihc.lock@.
     planCommandUpdatePackages :: ![String],
     planCommandCoreLibs :: !CoreLibsMode,
-    planCommandAllowKnownBad :: !Bool
+    planCommandAllowKnownBad :: !Bool,
+    planCommandKeepIncompatible :: !Bool
   }
   deriving (Eq, Show)
 
@@ -248,14 +249,17 @@ data PlanOptions = PlanOptions
     -- libraries.
     planCoreLibs :: !CoreLibsMode,
     -- | Accept a plan with a package that has known defects.
-    planAllowKnownBad :: !Bool
+    planAllowKnownBad :: !Bool,
+    -- | Keep a plan with a known incompatibility. Without it, the plan
+    -- gets the constraints that correct the incompatibilities.
+    planKeepIncompatible :: !Bool
   }
   deriving (Eq, Show)
 
 -- | Take the lock as it is, or solve and write it. A library caller gets
 -- no project: only the command line looks for @cabal.project@.
 defaultPlanOptions :: PlanOptions
-defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty CoreLibsFlexible False
+defaultPlanOptions = PlanOptions [] False False [] ProjectIgnored True False Map.empty CoreLibsFlexible False False
 
 -- | Show or collect the shared build cache.
 data CacheOptions = CacheOptions
@@ -636,6 +640,7 @@ planCommandOptionsParser =
     <*> updatePackageOptions
     <*> coreLibsOption
     <*> allowKnownBadOption
+    <*> keepIncompatibleOption
 
 -- | Look for @cabal.project@ from the working directory up, unless an
 -- option names the project file or turns the project off.
@@ -755,6 +760,7 @@ planOptionsParser =
     <*> pure Map.empty
     <*> coreLibsOption
     <*> allowKnownBadOption
+    <*> keepIncompatibleOption
 
 -- | The @--core-libs@ option of the commands that plan.
 coreLibsOption :: OA.Parser CoreLibsMode
@@ -775,6 +781,15 @@ allowKnownBadOption =
   OA.switch
     ( OA.long "unsafe-allow-known-bad-libraries"
         <> OA.help "Accept a plan with a package that has known defects, for example cryptonite. Without this option, such a plan is an error. WARNING: These packages are not maintained or have known bugs"
+    )
+
+-- | The @--keep-incompatible-constraints@ option of the commands that
+-- plan.
+keepIncompatibleOption :: OA.Parser Bool
+keepIncompatibleOption =
+  OA.switch
+    ( OA.long "keep-incompatible-constraints"
+        <> OA.help "Keep a plan with a known incompatibility. Without this option, the plan gets the constraints that correct the known incompatibilities, and the plan is solved again"
     )
 
 lockedOption :: OA.Parser Bool

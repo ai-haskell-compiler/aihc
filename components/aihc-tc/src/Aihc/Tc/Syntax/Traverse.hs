@@ -897,7 +897,9 @@ instance Walkable Cmd where
       CmdTc <$> (TcCmd <$> walkCheckedType w stack <*> walkCheckedType w result) <*> walk w inner
     CmdArrApp function appType argument ->
       CmdArrApp <$> walk w function <*> pure appType <*> walk w argument
-    CmdInfix lhs name rhs -> CmdInfix <$> walk w lhs <*> walk w name <*> walk w rhs
+    CmdTop (TcCmdTop arrow methods either') inner ->
+      CmdTop <$> (TcCmdTop <$> walkCheckedType w arrow <*> walk w methods <*> pure either') <*> walk w inner
+    CmdInfix lhs operator rhs -> CmdInfix <$> walk w lhs <*> walk w operator <*> walk w rhs
     CmdDo statements -> CmdDo <$> walk w statements
     CmdIf condition thenCmd elseCmd ->
       CmdIf <$> walk w condition <*> walk w thenCmd <*> walk w elseCmd

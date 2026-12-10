@@ -153,6 +153,7 @@ tests =
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
+                       testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
@@ -864,7 +865,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\nMain (408,28) (408,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nresult invisible visible application\narrow list Calm Mood (#,#)\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\nMain (408,28) (408,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -2452,6 +2453,63 @@ test_buildStmTimerWake getStore = do
         assertEqual "stm-timer-wake stderr" "" stderr
         assertEqual "stm-timer-wake exit status" ExitSuccess status
         assertEqual "stm-timer-wake stdout" "done\n" stdout
+
+-- The transaction of threadWaitReadSTM retries while the descriptor is not
+-- ready. The runtime runs a transaction in retry again only when a variable
+-- that it read changes. Before, the transaction started a timer but did not
+-- read its variable. Thus the wait did not end when the pipe became
+-- readable, and the runtime raised BlockedIndefinitelyOnSTM.
+test_buildStmDescriptorWake :: IO SeedStore -> Assertion
+test_buildStmDescriptorWake getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/stm-descriptor-wake"
+  withSandbox getStore "aihc-build-stm-descriptor-wake" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "stm-descriptor-wake"
+    assertEqual "built executables" [executable] outputs
+    result <- timeout (30 * 1000000) (readProcessWithExitCode executable [] "")
+    case result of
+      Nothing -> assertFailure "the program did not complete"
+      Just (status, stdout, stderr) -> do
+        assertEqual "stm-descriptor-wake stderr" "" stderr
+        assertEqual "stm-descriptor-wake exit status" ExitSuccess status
+        assertEqual "stm-descriptor-wake stdout" "readable\n" stdout
 
 -- At a deadlock, the runtime raises an exception in the newest blocked
 -- thread. The fixture keeps its main thread with a stable pointer, as the

@@ -43,7 +43,8 @@ import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (ExportEntry (..), Exports, OperatorFixity (..), exportsEntries)
 import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Tc.Env
-  ( ClassInfo (..),
+  ( AssociatedTypeInfo (..),
+    ClassInfo (..),
     DataConFieldInfo (..),
     DataConFieldUnpack (..),
     DataConInfo (..),
@@ -78,7 +79,7 @@ import Aihc.Tc.Types
   )
 import Aihc.Tc.Types qualified as TcTypes
 import Aihc.Th.Wire (Tree (..))
-import Control.Monad (zipWithM)
+import Control.Monad (join, zipWithM)
 import Data.Functor.Identity (Identity (..))
 import Data.List (find, nub, sortOn)
 import Data.Map.Strict (Map)
@@ -198,7 +199,7 @@ typeInfo interface global
     primitiveDataType dataType =
       Right (primitive (tyConArity (dtiTyCon dataType)))
   | Just dataType <- Map.lookup global (tcInterfaceDataTypeMap interface) = node "TyConI" . pure <$> dataDeclaration kinds dataType
-  | Just classInfo <- Map.lookup global (tcInterfaceClassMap interface) = classDeclaration kinds global classInfo (classInstances interface global)
+  | Just classInfo <- Map.lookup global (tcInterfaceClassMap interface) = classDeclaration kinds interface global classInfo (classInstances interface global)
   | Just tyCon <- Map.lookup global (tcInterfaceTyConMap interface) =
       case (tciFlavor tyCon, tciTypeSynonym tyCon) of
         (_, Just synonym) -> node "TyConI" . pure <$> synonymDeclaration kinds global synonym
@@ -234,7 +235,7 @@ termInfo interface global
       constructorType <- dataConstructorType kinds constructor
       Right (node "DataConI" [globalNameTree "DataName" global, constructorType, tyConNameTree family])
   | Just (classInfo, scheme) <- classMethod = do
-      methodType <- classMethodType kinds classInfo scheme
+      methodType <- classMethodType kinds scheme
       Right (node "ClassOpI" [globalNameTree "VarName" global, methodType, tyConNameTree (ciTyCon classInfo)])
   | Just scheme <- Map.lookup (EntityGlobal global) (tcInterfaceTermMap interface) = do
       variableType <- schemeTree kinds scheme
@@ -401,7 +402,13 @@ typeFamilyEquations interface global =
 
 -- | The binders and the result kind of the head of a family.
 familyHeadParts :: Kinds -> TyConInfo -> Either Text ([Tree], Tree)
-familyHeadParts kinds tyCon = do
+familyHeadParts kinds = familyHeadPartsNamed kinds (const Nothing)
+
+-- | The binders and the result kind of the head of a family. The function
+-- gives the name of the binder at a position, from 1. A binder with no
+-- such name gets the name @t@ and its position.
+familyHeadPartsNamed :: Kinds -> (Int -> Maybe Tree) -> TyConInfo -> Either Text ([Tree], Tree)
+familyHeadPartsNamed kinds named tyCon = do
   let Scheme _ _ _ kind = tciKindScheme tyCon
       (parameterKinds, resultKind) = splitKind (tciArity tyCon) kind
   binders <- mapM binder (zip [1 :: Int ..] parameterKinds)
@@ -410,7 +417,8 @@ familyHeadParts kinds tyCon = do
   where
     binder (position, parameterKind) = do
       parameterKind' <- typeTree kinds parameterKind
-      Right (node "KindedTV" [node "Name" [node "OccName" [TreeString ("t" <> T.pack (show position))], node "NameS" []], node "BndrReq" [], parameterKind'])
+      let name = fromMaybe (node "Name" [node "OccName" [TreeString ("t" <> T.pack (show position))], node "NameS" []]) (named position)
+      Right (node "KindedTV" [name, node "BndrReq" [], parameterKind'])
 
 -- | @DataInstD@ or @NewtypeInstD@ of a data family instance, as the
 -- @reify@ of GHC gives it in @FamilyI@. The constructors get their
@@ -606,16 +614,32 @@ writtenForm constructor =
         span' keep items = (filter keep items, filter (not . keep) items)
 
 -- | The type of a class method, with the class variables and the class
--- constraint in front of the type of its signature.
-classMethodType :: Kinds -> ClassInfo -> TypeScheme -> Either Text Tree
-classMethodType kinds classInfo (Scheme inferred specified predicates body) =
-  schemeTree kinds
-    ( Scheme
-        inferred
-        (ciTyVars classInfo <> specified)
-        (ClassPred (ciTyCon classInfo) (map TcTyVar (ciTyVars classInfo)) : predicates)
-        body
-    )
+-- constraint in front of the type of its signature. The scheme of a method
+-- in the type facts is the type of its selector, and it has them already.
+classMethodType :: Kinds -> TypeScheme -> Either Text Tree
+classMethodType = schemeTree
+
+-- | The type of a method signature in a class declaration. The scheme of
+-- the method has the class variables and the class constraint in front of
+-- the type of its signature. As in GHC, this type does not have them.
+-- Thus, a substitution for the free class variables changes the type, as
+-- the deriveVia of deriving-compat does.
+classSignatureType :: Kinds -> ClassInfo -> TypeScheme -> Either Text Tree
+classSignatureType kinds classInfo (Scheme inferred specified predicates body) =
+  schemeTree kinds (Scheme (filter notClassVariable inferred) (filter notClassVariable specified) (withoutClassPredicate predicates) body)
+  where
+    classVariables = map tvUnique (ciKindTyVars classInfo <> ciTyVars classInfo)
+    notClassVariable variable = tvUnique variable `notElem` classVariables
+    -- Only the first predicate on the class is the class constraint. A
+    -- method signature can have the class constraint again.
+    withoutClassPredicate items =
+      case break isClassPredicate items of
+        (before, _ : after) -> before <> after
+        (before, []) -> before
+    isClassPredicate predicate =
+      case predicate of
+        ClassPred className _ -> tyConKey className == tyConKey (ciTyCon classInfo)
+        _ -> False
 
 -- | The instances of a class in the type facts. GHC gives the instances
 -- that the module of the splice can see. The facts of the imports of that
@@ -624,10 +648,11 @@ classInstances :: TcInterface -> GlobalName -> [InstanceInfo]
 classInstances interface global =
   [instanceInfo | instanceInfo <- tcInterfaceInstances interface, tyConKey (iiClass instanceInfo) == global]
 
-classDeclaration :: Kinds -> GlobalName -> ClassInfo -> [InstanceInfo] -> Either Text Tree
-classDeclaration kinds global classInfo instances = do
+classDeclaration :: Kinds -> TcInterface -> GlobalName -> ClassInfo -> [InstanceInfo] -> Either Text Tree
+classDeclaration kinds interface global classInfo instances = do
   binders <- mapM (binderTree kinds "BndrReq") (ciTyVars classInfo)
   superClasses <- mapM (typeTree kinds) (ciSuperClassTypes classInfo)
+  families <- mapM associatedFamily (ciAssociatedTypes classInfo)
   methods <- mapM method (ciMethods classInfo)
   instances' <- mapM (instanceTree kinds) instances
   let declaration =
@@ -637,12 +662,31 @@ classDeclaration kinds global classInfo instances = do
             globalNameTree "TcClsName" global,
             list binders,
             list (map funDep (ciFunDeps classInfo)),
-            list methods
+            list (families <> methods)
           ]
   Right (node "ClassI" [declaration, list instances'])
   where
+    -- An associated family, as GHC gives it in the class declaration. A
+    -- parameter of the family that is a class parameter has the name of
+    -- the class variable, as in GHC. Thus, a substitution for the class
+    -- variables also changes the family head, as the deriveVia of
+    -- deriving-compat does. The default equation is not in the result.
+    associatedFamily associated = do
+      let familyKey = tyConKey (atiTyCon associated)
+          classVariable position = do
+            index <- join (lookup position (zip [1 ..] (atiClassParams associated)))
+            variableName <$> lookup index (zip [0 ..] (ciTyVars classInfo))
+      tyCon <-
+        maybe
+          (Left ("The compiler does not know the associated family " <> globalNameText familyKey <> "."))
+          Right
+          (Map.lookup familyKey (tcInterfaceTyConMap interface))
+      (familyBinders, resultKind) <- familyHeadPartsNamed kinds classVariable tyCon
+      case tciFlavor tyCon of
+        DataFamilyTyCon -> Right (node "DataFamilyD" [globalNameTree "TcClsName" familyKey, list familyBinders, node "Just" [resultKind]])
+        _ -> Right (node "OpenTypeFamilyD" [node "TypeFamilyHead" [globalNameTree "TcClsName" familyKey, list familyBinders, node "KindSig" [resultKind], node "Nothing" []]])
     method (name, scheme) = do
-      methodType <- schemeTree kinds scheme
+      methodType <- classSignatureType kinds classInfo scheme
       Right (node "SigD" [globalNameTree "VarName" global {globalNameText = name, globalNameNamespace = ResolutionNamespaceTerm}, methodType])
     funDep dependency =
       node "FunDep" [list (map parameter (fdDeterminers dependency)), list (map parameter (fdDetermined dependency))]

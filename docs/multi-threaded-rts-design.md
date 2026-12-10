@@ -978,7 +978,11 @@ evaluation consumes. During a gen2 cycle, the snapshot of the marker can
 be older than the claim, and the entry can have loaded a free variable
 after the snapshot. Thus the drop of a gen2 thunk takes the deletion
 barrier: it shades each old free variable, as GHC does when it blackholes
-a thunk during a concurrent mark. A collection without a stop keeps the
+a thunk during a concurrent mark. A full collection does not shade the
+free variables. Its cycle starts in the same pause, and it marks only what
+its copy phase reaches. A shade would keep a dead object that the copy
+phase did not scan, with fields that can name moved young objects. A
+collection without a stop keeps the
 free variables of a claimed thunk in gen2. It runs beside the other
 capabilities, so one of them can have entered the global thunk before the
 claim and not yet loaded its free variables. Every thread pauses before a collection, and the

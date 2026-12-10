@@ -741,7 +741,7 @@ instance FromResolved R.Cmd where
     case node of
       R.CmdSourceSpan x1 x2 -> CmdSourceSpan (fromResolved x1) (fromResolved x2)
       R.CmdArrApp x1 x2 x3 -> CmdArrApp (fromResolved x1) (fromResolved x2) (fromResolved x3)
-      R.CmdInfix x1 x2 x3 -> CmdInfix (fromResolved x1) (fromResolved x2) (fromResolved x3)
+      R.CmdInfix x1 x2 x3 -> CmdInfix (fromResolved x1) (EVar (fromResolved x2)) (fromResolved x3)
       R.CmdDo x1 -> CmdDo (fromResolved x1)
       R.CmdIf x1 x2 x3 -> CmdIf (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.CmdCase x1 x2 -> CmdCase (fromResolved x1) (fromResolved x2)

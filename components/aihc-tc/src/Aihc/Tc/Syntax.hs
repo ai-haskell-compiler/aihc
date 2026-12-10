@@ -110,6 +110,7 @@ module Aihc.Tc.Syntax
     procMethodsExprs,
     TcProc (..),
     TcCmd (..),
+    TcCmdTop (..),
     RoleAnnotation (..),
     TypeSynDecl (..),
     TypeFamilyDecl (..),
@@ -677,6 +678,7 @@ peelCmdSourceSpan cmd =
   case cmd of
     CmdSourceSpan _ inner -> peelCmdSourceSpan inner
     CmdTc _ inner -> peelCmdSourceSpan inner
+    CmdTop _ inner -> peelCmdSourceSpan inner
     _ -> cmd
 
 -- | Remove the annotation and knot wrappers of a statement.
@@ -1779,7 +1781,8 @@ data ProcMethods = ProcMethods
     -- | The expressions of a choice, when the command has an @if@ or a
     -- @case@ command.
     procChoice :: Maybe ProcChoice,
-    -- | The @loop@ method, when the command has a @rec@ statement.
+    -- | The @loop@ method, when the command has a @rec@ statement. Its type
+    -- is @forall b c d. a (b, d) (c, d) -> a b c@.
     procLoop :: Maybe Expr
   }
   deriving (Eq, Show)
@@ -1836,6 +1839,18 @@ data TcCmd = TcCmd
   }
   deriving (Eq, Show)
 
+-- | What the type checker found for an operand of a control operator. An
+-- operand has its own arrow type. Thus, it has its own checked methods.
+data TcCmdTop = TcCmdTop
+  { -- | The arrow type of the operand.
+    tcCmdTopArrow :: !TcType,
+    -- | The methods of the @proc@ expression, checked for this arrow type.
+    tcCmdTopMethods :: !ProcMethods,
+    -- | The type constructor @Either@, as in 'tcProcEither'.
+    tcCmdTopEither :: !(Maybe TyCon)
+  }
+  deriving (Eq, Show)
+
 -- | Arrow command type (used inside 'proc' expressions).
 -- Commands mirror expressions but live in a separate namespace so the
 -- pretty-printer knows not to parenthesise @do { … }@ as an infix LHS.
@@ -1846,8 +1861,15 @@ data Cmd
     CmdTc TcCmd Cmd
   | -- | @exp -\< exp@ or @exp -\<\< exp@
     CmdArrApp Expr ArrAppType Expr
-  | -- | Command-level infix: @cmd1 op cmd2@
-    CmdInfix Cmd Name Cmd
+  | -- | An operand of a control operator, with what the type checker found
+    -- for it. The command in it can have an arrow type of its own.
+    CmdTop TcCmdTop Cmd
+  | -- | Command-level infix: @cmd1 op cmd2@. The operator is an expression,
+    -- because the type checker checks it against a polytype. For the
+    -- arrow types @a1@, @a2@, and @a@, the polytype is
+    -- @forall e. a1 (e, s1) t1 -> a2 (e, s2) t2 -> a (e, s) t@.
+    -- The checked expression abstracts over the environment type @e@.
+    CmdInfix Cmd Expr Cmd
   | -- | @do { cstmts }@
     CmdDo [DoStmt Cmd]
   | -- | @if exp then cmd else cmd@

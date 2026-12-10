@@ -7,7 +7,7 @@
 
 -- | A module below "Helper". It has a splice of its own, so the splice
 -- package of "Main" compiles a module with a splice.
-module Lower (Fam (..), Holder (..), Holds (..), Index (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile, lowerValue) where
+module Lower (Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (..), Mood (..), Op (..), PolyFam (..), lowerDocumented, lowerFile, lowerValue) where
 
 import qualified Data.Kind as Kind
 import Data.Proxy (Proxy)
@@ -25,6 +25,11 @@ data instance Fam Int = FamInt Int Bool
 -- "Main".
 class Holder a where
   data Held a
+
+-- | A class with an associated type family, for the reify of a splice in
+-- "Main". The first parameter of the family is the class parameter.
+class Keeper (a :: Kind.Type) where
+  type Kept a (b :: Kind.Type) :: Kind.Type
 
 -- | A poly-kinded data family with an instance at the kind 'Type', for the
 -- reify of a splice in "Main".
