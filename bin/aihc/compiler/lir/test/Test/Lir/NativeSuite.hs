@@ -102,7 +102,8 @@ tests backend = do
               testCase "catches a synchronous exception" (programTest backend "E" synchronousExceptionProgram),
               testCase "blocks and wakes threads that enter a shared blackhole" (programTest backend "TA" blackholeSchedulerProgram),
               testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
-              testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend)
+              testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
+              testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend)
             ]
         ]
     )
@@ -512,6 +513,45 @@ costCentreProfileTest backend = do
             -- refill are not in a sample.
             assertBool ("the bytes of build: " <> T.unpack bytes) (read (T.unpack bytes) >= (400000 :: Integer))
           other -> assertFailure ("the stacks of MAIN, main, and build: " <> show other <> "\n" <> T.unpack report)
+
+-- | A tree of one stack holds only MAIN, so each sample has a stack that
+-- is not in the tree. The sample must give its costs to MAIN, and the
+-- report must give them as incomplete. Before, the profiler dropped such a
+-- sample and its costs.
+costCentreFullTreeTest :: NativeBackend -> IO ()
+costCentreFullTreeTest backend = do
+  program <- either (assertFailure . Grin.renderParseError) pure (parseProgram costCentreProgram)
+  units <- compileProgramUnitsWith backend defaultModuleSettings {moduleProfileCostCentres = True} True program
+  when (backendRuns backend) $
+    withProgramExecutable backend units $ \executablePath ->
+      withTempDirectory "aihc-cost-profile" $ \directory -> do
+        let reportPath = directory </> "program.prof"
+        (programExit, _, programErr) <-
+          readCreateProcessWithExitCode
+            (proc executablePath [])
+              { env =
+                  Just
+                    [ ("AIHC_PROFILE", reportPath),
+                      ("AIHC_PROFILE_ALLOCATION_BYTES", "4096"),
+                      ("AIHC_PROFILE_STACKS", "1")
+                    ]
+              }
+            ""
+        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+        report <- TIO.readFile reportPath
+        -- The header lines, without the parentheses.
+        let header = map (map (T.filter (/= '(')) . T.words) (T.lines report)
+            number = read . T.unpack :: Text -> Integer
+            totalTicks = [number n | "total" : "time" : "=" : _ : "secs" : n : "ticks" : _ <- header]
+            totalBytes = [number n | "total" : "alloc" : "=" : n : _ <- header]
+            incomplete = [(number t, number b) | "incomplete" : "=" : _ : "samples" : t : "ticks," : b : _ <- header]
+        case (totalTicks, totalBytes, incomplete) of
+          ([ticks], [bytes], [(lostTicks, lostBytes)]) -> do
+            -- See costCentreProfileTest for the bytes of build.
+            assertBool ("the total bytes: " <> show bytes) (bytes >= 400000)
+            assertEqual "the incomplete ticks" ticks lostTicks
+            assertEqual "the incomplete bytes" bytes lostBytes
+          _ -> assertFailure ("the totals and the incomplete costs:\n" <> T.unpack report)
 
 -- | @main@ builds a list of 20000 cells with a recursion that is not a
 -- tail call, so each level pushes a continuation frame of @build@.
