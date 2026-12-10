@@ -4300,28 +4300,11 @@ desugarInfixOperator operator =
       withCoercion proof (pure . ExCast operator')
     Nothing -> desugarUncastInfixOperator operator
 
+-- | An infix operator is a variable or a constructor. Thus it has the same
+-- desugaring as a prefix occurrence. A data-family constructor then gets
+-- the cast from its representation type to the family type.
 desugarUncastInfixOperator :: Syn.Name -> ValueM Expr
-desugarUncastInfixOperator operator = do
-  let maybeAnnotation = nameAnnotation operator
-  maybeInfo <- constructorForName operator
-  needsWrapper <- maybe (pure False) constructorNeedsWrapper maybeInfo
-  case (needsWrapper, maybeInfo, maybeAnnotation) of
-    (True, Just info, Just annotation) ->
-      desugarUnpackConstructor operator annotation info Nothing
-    (True, Just info, Nothing) -> do
-      constructorType <- lookupBindingType =<< requiredNameTermKey operator
-      let annotation = typeAnnotation constructorType
-      desugarUnpackConstructor operator annotation info Nothing
-    (True, Nothing, _) ->
-      failValue ("constructor " <> T.unpack (Syn.nameText operator) <> " has no constructor information")
-    (False, _, Just annotation) -> do
-      variable <- patSynBuilderName =<< resolvedTermName operator
-      types <- convertOccurrenceTypeArguments operator (tcAnnTypeArgs annotation)
-      evidence <- mapM desugarEvidence (tcAnnEvidenceTerms annotation)
-      desugarTermReference variable types evidence (seqTermArgumentTypes annotation)
-    (False, _, Nothing) -> do
-      variable <- patSynBuilderName =<< resolvedTermName operator
-      desugarTermReference variable [] [] []
+desugarUncastInfixOperator operator = desugarVariable (nameAnnotation operator) operator
 
 -- | The type checker records no argument type for a PostfixOperators
 -- section. That section is the application of the operator to the operand.
