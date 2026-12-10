@@ -6011,6 +6011,7 @@ data ArrowEnv = ArrowEnv
     arrowCompose :: !Expr,
     arrowFirst :: !Expr,
     arrowApp :: !(Maybe Expr),
+    arrowLoop :: !(Maybe Expr),
     -- | The @|||@ method, the @Left@ constructor, the @Right@ constructor,
     -- and the type constructor @Either@.
     arrowChoice :: !(Maybe (Expr, Expr, Expr, TyCon)),
@@ -6065,6 +6066,7 @@ arrowEnv outer arrowTy unitTy pairTyCon eitherTyCon methods = do
   compose <- desugarExpr (Syn.procCompose methods)
   first <- desugarExpr (Syn.procFirst methods)
   app <- traverse desugarExpr (Syn.procApp methods)
+  loop <- traverse desugarExpr (Syn.procLoop methods)
   choice <-
     case (Syn.procChoice methods, eitherTyCon) of
       (Just (Syn.ProcChoice method left right), Just tyCon) ->
@@ -6079,6 +6081,7 @@ arrowEnv outer arrowTy unitTy pairTyCon eitherTyCon methods = do
         arrowCompose = compose,
         arrowFirst = first,
         arrowApp = app,
+        arrowLoop = loop,
         arrowChoice = choice,
         arrowOuterLocals = outer
       }
@@ -6250,7 +6253,7 @@ desugarCheckedCmd env command = do
       arrowComposeValue env inputType pairType resultType pairArrow app'
     Syn.CmdLet declarations body ->
       desugarCmdLet env variables stackType resultType declarations (desugarCmd env body)
-    Syn.CmdDo statements -> desugarCmdStatements env resultType statements
+    Syn.CmdDo statements -> desugarCmdStatements env resultType Nothing statements
     -- > arr (\input@(env, _) -> if condition then Left input else Right input) >>> (then' ||| else')
     Syn.CmdIf condition thenCommand elseCommand -> do
       thenCommand' <- desugarCmd env thenCommand
@@ -6482,22 +6485,107 @@ desugarCmdLet env variables stackType resultType declarations rest = do
 
 -- | Desugar the statements of a do command. The stack of a do command is
 -- empty.
-desugarCmdStatements :: ArrowEnv -> TcType -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
-desugarCmdStatements env resultType statements =
-  case statements of
-    [] -> failValue "do command has no statements"
-    [statement] ->
+--
+-- Without an end, the last statement gives the result. With an end, the
+-- end gives the arrow that comes after the last statement. Its input has
+-- the environment of that point. A @rec@ statement uses the end.
+desugarCmdStatements :: ArrowEnv -> TcType -> Maybe (ValueM Expr) -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
+desugarCmdStatements env resultType end statements =
+  case (statements, end) of
+    ([], Just finish) -> finish
+    ([], Nothing) -> failValue "do command has no statements"
+    ([statement], Nothing) ->
       case peelDoStatement statement of
         Syn.DoExpr _ body -> desugarCmd env body
         other -> failValue ("invalid final statement of a do command: " <> take 80 (show other))
-    statement : rest ->
+    (statement : rest, _) -> do
+      let continue = desugarCmdStatements env resultType end rest
       case peelDoStatement statement of
         Syn.DoLetDecls declarations -> do
           variables <- cmdVariables env
-          desugarCmdLet env variables (arrowUnitType env) resultType declarations (desugarCmdStatements env resultType rest)
-        Syn.DoExpr _ body -> desugarCmdBind env resultType Nothing body rest
-        Syn.DoBind _ pattern' body -> desugarCmdBind env resultType (Just pattern') body rest
+          desugarCmdLet env variables (arrowUnitType env) resultType declarations continue
+        Syn.DoExpr _ body -> desugarCmdBind env resultType Nothing body continue
+        Syn.DoBind _ pattern' body -> desugarCmdBind env resultType (Just pattern') body continue
+        Syn.DoRecStmt _ _ inner -> desugarCmdRec env resultType inner continue
         other -> failValue ("unsupported statement of a do command: " <> take 80 (show other))
+
+-- | Desugar a @rec@ statement of a do command as
+--
+-- > loop (arr (\((env, ()), ~knot) -> (env', ())) >>> stmts' >>> arr (\input@(env', ()) -> (input, knot))) >>> rest
+--
+-- The environment @env'@ also has the variables of the group. The value
+-- @knot@ has the variables of the group. The @loop@ method gives the knot
+-- of the end back to the start. The first arrow takes each variable from
+-- the knot through a lazy binding, so it does not force the knot.
+desugarCmdRec :: ArrowEnv -> TcType -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr -> ValueM Expr
+desugarCmdRec env resultType inner rest = do
+  loop <- maybe (failValue "rec statement of a do command does not have its checked loop method") pure (arrowLoop env)
+  variables <- cmdVariables env
+  specs <- List.nubBy (\(left, _, _) (right, _, _) -> left == right) <$> cmdRecSpecs inner
+  let unitType = arrowUnitType env
+      environmentType = cmdEnvironmentType env variables
+      inputType = cmdInputType env variables unitType
+      groupKeys = Set.fromList [key | (key, _, _) <- specs]
+  withCmdVariables specs $ do
+    groupVariables <- cmdVariables env
+    let knotVariables = [variable | variable@(key, _, _) <- groupVariables, Set.member key groupKeys]
+        knotType = cmdEnvironmentType env knotVariables
+        groupInput = cmdInputType env groupVariables unitType
+        loopInput = arrowPairType env inputType knotType
+        loopOutput = arrowPairType env groupInput knotType
+        groupInputValue = do
+          environment <- cmdEnvironmentValue env groupVariables
+          unit <- arrowUnitValue env
+          arrowPairValue env (environment, cmdEnvironmentType env groupVariables) (unit, unitType)
+    entry <- do
+      loopBinder <- freshBinder "_rec_input" loopInput
+      matched <-
+        arrowPairMatch env loopBinder ("_cmd_input", inputType) ("_rec_knot", knotType) groupInput $ \input knot ->
+          arrowPairMatch env input ("_cmd_env", environmentType) ("_cmd_stack", unitType) groupInput $ \environment _ ->
+            withCmdEnvironment env variables environment groupInput $ do
+              (binds, locals) <- cmdKnotSelections env knot knotVariables
+              value <- withLocals locals groupInputValue
+              pure (foldr ExLet value binds)
+      pure (ExLam loopBinder matched)
+    entryArrow <- arrowArrValue env loopInput groupInput entry
+    let finish = do
+          function <-
+            cmdFunction env groupVariables unitType loopOutput $ \input _ -> do
+              knot <- cmdEnvironmentValue env knotVariables
+              arrowPairValue env (ExVar (binderName input), groupInput) (knot, knotType)
+          arrowArrValue env groupInput loopOutput function
+    body <- desugarCmdStatements env loopOutput (Just finish) inner
+    looped <- arrowComposeValue env loopInput groupInput loopOutput entryArrow body
+    loop' <- arrowMethod loop [inputType, groupInput, knotType]
+    rest' <- rest
+    arrowComposeValue env inputType groupInput resultType (ExApp loop' looped) rest'
+
+-- | The variables that the statements of a @rec@ statement bind.
+cmdRecSpecs :: [Syn.DoStmt Syn.Cmd] -> ValueM [CmdVariable]
+cmdRecSpecs statements = concat <$> mapM statementSpecs statements
+  where
+    statementSpecs statement =
+      case peelDoStatement statement of
+        Syn.DoBind _ pattern' _ -> patternBinderSpecs pattern'
+        Syn.DoLetDecls declarations -> localDeclSpecs declarations
+        Syn.DoRecStmt _ _ inner -> cmdRecSpecs inner
+        _ -> pure []
+
+-- | Bind each variable of a knot lazily to its field of the knot value.
+-- The knot value has the type of an environment of the variables.
+cmdKnotSelections :: ArrowEnv -> Binder -> [CmdVariable] -> ValueM ([Bind], [(Entity, (Binder, TcType))])
+cmdKnotSelections env knot variables =
+  case variables of
+    [] -> pure ([], [])
+    (key, name, ty) : rest -> do
+      let restType = cmdEnvironmentType env rest
+          select resultType field = arrowPairMatch env knot (name, ty) ("_rec_knot", restType) resultType (\value restKnot -> pure (ExVar (binderName (field value restKnot))))
+      variable <- freshBinder name ty
+      restKnot <- freshBinder "_rec_knot" restType
+      variableValue <- select ty const
+      restValue <- select restType (\_ second -> second)
+      (binds, locals) <- cmdKnotSelections env restKnot rest
+      pure (Bind variable variableValue : Bind restKnot restValue : binds, (key, (variable, ty)) : locals)
 
 -- | Desugar a bind statement or an expression statement of a do command as
 --
@@ -6509,7 +6597,7 @@ desugarCmdStatements env resultType statements =
 -- The first arrow keeps a copy of the environment beside the input of the
 -- command. The third arrow binds the pattern and makes the environment
 -- @env'@, which also has the variables of the pattern.
-desugarCmdBind :: ArrowEnv -> TcType -> Maybe Syn.Pattern -> Syn.Cmd -> [Syn.DoStmt Syn.Cmd] -> ValueM Expr
+desugarCmdBind :: ArrowEnv -> TcType -> Maybe Syn.Pattern -> Syn.Cmd -> ValueM Expr -> ValueM Expr
 desugarCmdBind env resultType pattern' body rest = do
   variables <- cmdVariables env
   itemType <- cmdResultType body
@@ -6545,7 +6633,7 @@ desugarCmdBind env resultType pattern' body rest = do
               Nothing -> output
       pure (ExLam bound matched)
     bindArrow <- arrowArrValue env boundType outputType bind
-    rest' <- desugarCmdStatements env resultType rest
+    rest' <- rest
     afterBody <- arrowComposeValue env boundType outputType resultType bindArrow rest'
     afterKeep <- arrowComposeValue env keptType boundType resultType bodyArrow afterBody
     arrowComposeValue env inputType keptType resultType keepArrow afterKeep
