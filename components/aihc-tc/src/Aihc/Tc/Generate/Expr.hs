@@ -60,6 +60,7 @@ import Aihc.Tc.Syntax
     Rhs (..),
     SourceSpan,
     TcCmd (..),
+    TcCmdTop (..),
     TcProc (..),
     TupleFlavor (..),
     Type (..),
@@ -3012,8 +3013,18 @@ data CmdEnv = CmdEnv
     -- | The unit type, which is the type of an empty argument stack.
     cmdUnit :: !TcType,
     -- | The kind @Type@ of the argument and the result of an arrow.
-    cmdTypeKind :: !TcType
+    cmdTypeKind :: !TcType,
+    -- | The type constructor of a pair. A stack with an argument of the
+    -- type @t@ on a stack of the type @stk@ has the type @(t, stk)@.
+    cmdPair :: !TyCon,
+    -- | The methods of the @proc@ expression before their check. An
+    -- operand of a control operator checks them for its own arrow type.
+    cmdMethods :: !(Maybe ProcMethods)
   }
+
+-- | The type @(left, right)@.
+cmdPairType :: CmdEnv -> TcType -> TcType -> TcType
+cmdPairType env left right = TcTyCon (cmdPair env) [left, right]
 
 -- | The type @a b c@ of an arrow from @b@ to @c@.
 cmdArrowType :: CmdEnv -> TcType -> TcType -> TcType
@@ -3033,8 +3044,8 @@ inferProc sp methods pat command = do
   inputTy <- freshMetaTvOfKind star
   outputTy <- freshMetaTvOfKind star
   stackTy <- unitType
-  let env = CmdEnv {cmdArrow = arrowTy, cmdUnit = stackTy, cmdTypeKind = star}
   pairTyCon <- registeredWiredTyCon =<< wiredTupleTyCon Boxed 2
+  let env = CmdEnv {cmdArrow = arrowTy, cmdUnit = stackTy, cmdTypeKind = star, cmdPair = pairTyCon, cmdMethods = methods}
   (methods', eitherTyCon, methodCts) <-
     case methods of
       Just table -> do
@@ -3117,6 +3128,7 @@ checkCmd ambient env stackTy resultTy command =
       (inner', cts) <- checkCmd (knownSourceSpan ann <|> ambient) env stackTy resultTy inner
       pure (CmdSourceSpan ann inner', cts)
     CmdTc _ inner -> checkCmd ambient env stackTy resultTy inner
+    CmdTop _ inner -> checkCmd ambient env stackTy resultTy inner
     CmdPar inner -> do
       (inner', cts) <- checkCmd ambient env stackTy resultTy inner
       pure (typed (CmdPar inner'), cts)
@@ -3146,24 +3158,72 @@ checkCmd ambient env stackTy resultTy command =
       (thenCommand', thenCts) <- checkCmd ambient env stackTy resultTy thenCommand
       (elseCommand', elseCts) <- checkCmd ambient env stackTy resultTy elseCommand
       pure (typed (CmdIf condition' thenCommand' elseCommand'), conditionCts <> thenCts <> elseCts)
+    -- The argument goes on the stack of the command.
+    CmdApp inner argument -> do
+      argumentTy <- freshMetaTvOfKind (cmdTypeKind env)
+      (argument', argumentCts) <- checkCmdExpr ambient argumentTy argument
+      (inner', innerCts) <- checkCmd ambient env (cmdPairType env argumentTy stackTy) resultTy inner
+      pure (typed (CmdApp inner' argument'), argumentCts <> innerCts)
+    -- Each pattern takes one argument from the stack.
+    CmdLam pats body -> do
+      argumentTys <- mapM (const (freshMetaTvOfKind (cmdTypeKind env))) pats
+      restTy <- freshMetaTvOfKind (cmdTypeKind env)
+      stackEq <- wantedDoEq ambient stackTy (foldr (cmdPairType env) restTy argumentTys)
+      patCheck <- checkFunctionPatterns ambient (zip pats argumentTys)
+      (body', bodyCts) <- withPatternScope patCheck (checkCmd ambient env restTy resultTy body)
+      remainingCts <- solvePatternBranch ambient patCheck resultTy bodyCts
+      let pats' = zipWith (annotateLambdaPattern (pcBindings patCheck)) argumentTys (pcPatterns patCheck)
+      pure (typed (CmdLam pats' body'), stackEq : remainingCts)
+    -- A control operator takes the arrow of each operand and gives the
+    -- arrow of the command. It must accept each environment type, because
+    -- only the desugarer knows the environment. Each operand can have an
+    -- arrow type and a stack of its own.
+    CmdInfix left operator right -> do
+      environment <- freshSkolemTvOfKind "e" (cmdTypeKind env)
+      let star = cmdTypeKind env
+          arrowKind = KFun star (KFun star star)
+          operandTy arrowTy operandStackTy operandResultTy =
+            mkAppTy (mkAppTy arrowTy (cmdPairType env (TcTyVar environment) operandStackTy)) operandResultTy
+      leftArrowTy <- freshMetaTvOfKind arrowKind
+      leftStackTy <- freshMetaTvOfKind star
+      leftResultTy <- freshMetaTvOfKind star
+      rightArrowTy <- freshMetaTvOfKind arrowKind
+      rightStackTy <- freshMetaTvOfKind star
+      rightResultTy <- freshMetaTvOfKind star
+      let operatorTy =
+            TcForAllTy
+              environment
+              ( TcFunTy
+                  (operandTy leftArrowTy leftStackTy leftResultTy)
+                  (TcFunTy (operandTy rightArrowTy rightStackTy rightResultTy) (operandTy (cmdArrow env) stackTy resultTy))
+              )
+      (operator', operatorCts) <- checkHigherRankArgument ambient operatorTy operator
+      (left', leftCts) <- checkCmdTop ambient env leftArrowTy leftStackTy leftResultTy left
+      (right', rightCts) <- checkCmdTop ambient env rightArrowTy rightStackTy rightResultTy right
+      pure (typed (CmdInfix left' operator' right'), operatorCts <> leftCts <> rightCts)
     CmdCase scrutinee alternatives -> do
       (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
       prepareScrutinee scrutineeCts
       results <- mapM (checkCmdAlt ambient env stackTy resultTy scrutineeTy) alternatives
       pure (typed (CmdCase scrutinee' (map fst results)), scrutineeCts <> concatMap snd results)
-    _ -> do
-      emitError ambient (OtherError ("the type checker does not support this arrow command: " <> cmdForm))
-      pure (command, [])
   where
     -- The parser gives no span to some commands. The checked command then
     -- gets the span of the syntax around it, as a checked expression does.
     typed = maybe id CmdSourceSpan ambient . CmdTc (TcCmd stackTy resultTy)
-    cmdForm =
-      case command of
-        CmdInfix {} -> "a control operator"
-        CmdLam {} -> "a command lambda"
-        CmdApp {} -> "a command application"
-        _ -> "an unknown command"
+
+-- | Check an operand of a control operator. The operand has the given
+-- arrow type, so the methods of the @proc@ expression get a check for that
+-- type. The checked operand has a 'CmdTop' wrapper with these methods.
+checkCmdTop :: Maybe SourceSpan -> CmdEnv -> TcType -> TcType -> TcType -> Cmd -> TcM (Cmd, [Ct])
+checkCmdTop ambient env arrowTy stackTy resultTy command = do
+  let operandEnv = env {cmdArrow = arrowTy}
+  (command', commandCts) <- checkCmd ambient operandEnv stackTy resultTy command
+  case cmdMethods env of
+    -- The proc expression gave the error.
+    Nothing -> pure (command', commandCts)
+    Just table -> do
+      (table', eitherTyCon, methodCts) <- checkProcMethods ambient operandEnv (cmdPair env) table
+      pure (CmdTop (TcCmdTop arrowTy table' eitherTyCon) command', methodCts <> commandCts)
 
 -- | Check one alternative of a case command. The pattern has the type of
 -- the scrutinee. Each command of the alternative has the stack and the

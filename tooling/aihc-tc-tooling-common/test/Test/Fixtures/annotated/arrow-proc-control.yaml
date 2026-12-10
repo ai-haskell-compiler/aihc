@@ -1,0 +1,53 @@
+extensions:
+- Arrows
+modules:
+- |
+  module Control.Arrow where
+  class Arrow a where
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  (<+>) :: a b c -> a b c -> a b c
+  f <+> g = f
+- |
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  both f g = proc x -> (f -< x) <+> (\y -> g -< y) x
+annotated:
+- |-
+  module Control.Arrow where
+  class Arrow a where
+  └─ class methods: arr ∷ ∀ a b c. (Arrow a) ⇒ (b → c) → a b c, >>> ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a c d → a b d, first ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a (b, d) (c, d)
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  (<+>) :: a b c -> a b c -> a b c
+  f <+> g = f
+  ││     └─ type: a b c
+  └─ type: ∀ a b c. a b c → a b c → a b c
+  └─ type: a b c
+- |-
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  both f g = proc x -> (f -< x) <+> (\y -> g -< y) x
+  │    │ │   │││││││││││    │    └─ type: c   ││└─ type: b
+  │    │ │   │││││││││││    │    └─ type: c   │└─ type: c
+  │    │ │   │││││││││││    └─ type: b        │└─ type: c
+  │    │ │   └─ type: c             └─ type: c
+  │    │ │   └─ type: (b → c) → a b c; type-args: a, b, c; evidence: given Arrow a
+  │    │ │   └─ type: ∀ e. a (e, ()) c → a (e, ()) c → a (e, ()) c
+  │    │ │   └─ type: a (e, ()) c → a (e, ()) c → a (e, ()) c; type-args: a, (e, ()), c
+  │    │ │   └─ type: ∀ b c. (b → c) → a b c
+  │    │ │   └─ type: a b c
+  │    │ │   └─ type: ∀ b c d. a b c → a c d → a b d
+  │    │ │   └─ type: a b c → a (b, d) (c, d); type-args: a, b, c, d; evidence: given Arrow a
+  │    │ │   └─ type: ∀ b c d. a b c → a (b, d) (c, d)
+  │    │ │   └─ type: a b c → a c d → a b d; type-args: a, b, c, d; evidence: given Arrow a
+  │    │ │   └─ type: c
+  │    │ └─ type: a b c
+  │    └─ type: a b c
+  └─ type: ∀ a b c. (Control.Arrow.Arrow a) ⇒ a b c → a b c → a b c
+reason: A control operator gets the arrow of each operand for each environment type. A command application puts its argument on the stack, and a command lambda takes it from the stack
+status: pass
