@@ -1795,6 +1795,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       else do
         evidence <- freshEvVar
         pure (annotateExprCast expectedBody evidence arg', [mkWantedCt (EqPred expectedBody actualTy) evidence (AppOrigin sp) sp])
+  reduceEscapingFamilySolutions boundary skolems (TcFunTy actualTy expectedBody)
   rejectEscapingHigherRankMetas sp boundary skolems actualTy
   givenCts <- mapM makeGiven predicates
   let (equalityCts, dictionaryCts) =
@@ -1913,6 +1914,33 @@ rejectEscapingHigherRankMetas sp (Unique boundaryInt) skolems actualTy = do
     emitError sp (OtherError "higher-rank type variable escapes its argument")
   where
     isOlderThan threshold (Unique metaInt) = metaInt < threshold
+
+-- | Reduce the type families in the solution of an older meta variable
+-- when the solution mentions a skolem of the polytype.
+--
+-- The unification can give an older meta variable a type family
+-- application with a skolem. In @pure (D anyToken)@ with @data D s r = D
+-- (forall g. P g s r)@, the meta variable @r0@ gets @ParserInput (P g
+-- s0)@. The equation @ParserInput (P g s) = s@ reduces it to @s0@, so the
+-- skolem @g@ does not escape. Without the reduction, the type of the
+-- enclosing expression mentions @g@ outside its binder.
+reduceEscapingFamilySolutions :: Unique -> [TyVarId] -> TcType -> TcM ()
+reduceEscapingFamilySolutions (Unique boundaryInt) skolems ty =
+  mapM_ reduceSolution (filter isOlder (typeMetaVariables ty))
+  where
+    isOlder (Unique metaInt) = metaInt < boundaryInt
+    mentionsSkolem solution = any (`typeMentionsTyVar` solution) skolems
+    reduceSolution meta = do
+      solution <- zonkType (TcMetaTv meta)
+      case solution of
+        TcMetaTv {} -> pure ()
+        _
+          | mentionsSkolem solution -> do
+              reduced <- reduceTypeFamilies solution
+              if mentionsSkolem reduced || reduced == solution
+                then pure ()
+                else writeMetaTv meta reduced
+          | otherwise -> pure ()
 
 metaMentionsAnySkolem :: [TyVarId] -> Unique -> TcM Bool
 metaMentionsAnySkolem skolems meta = do
