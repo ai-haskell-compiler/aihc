@@ -1,0 +1,19 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+    module Test where
+    data U = V
+    data family P (a :: j) (b :: k)
+    data instance P (a :: k) k = MkP
+    build :: P 'V U
+    build = MkP
+    match :: P 'V U -> U
+    match MkP = V
+expected: |-
+  TODO
+reason: The kind of the parameter a uses the later parameter k. The representation type takes k first, as a visible dependent binder, as in GHC.
+status: pass
