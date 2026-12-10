@@ -1781,7 +1781,8 @@ data ProcMethods = ProcMethods
     -- | The expressions of a choice, when the command has an @if@ or a
     -- @case@ command.
     procChoice :: Maybe ProcChoice,
-    -- | The @loop@ method, when the command has a @rec@ statement.
+    -- | The @loop@ method, when the command has a @rec@ statement. Its type
+    -- is @forall b c d. a (b, d) (c, d) -> a b c@.
     procLoop :: Maybe Expr
   }
   deriving (Eq, Show)

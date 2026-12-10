@@ -13,6 +13,10 @@ description:
   Haskell module that aihc-resolve resolved. Its output is the same module
   with types, kinds, and evidence.
 
+extra-source-files:
+  test/Test/Fixtures/annotated/*.yaml
+  test/Test/Fixtures/prim/**/*.hs
+
 library
   exposed-modules:
     Aihc.Tc
@@ -90,4 +94,47 @@ library
     transformers,
 
   ghc-options: -Wall
+  default-language: GHC2021
+
+-- The test suite uses only files in this package. The primitive modules
+-- under test/Test/Fixtures/prim and the configuration in Test.Tc.Wiring are
+-- test data. Thus the suite runs from the source archive of a release.
+test-suite spec
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Spec.hs
+  other-modules:
+    TcAnnotatedGolden
+    TcAnnotatedRender
+    Test.Tc.AnnotatedSource
+    Test.Tc.Interface
+    Test.Tc.Properties
+    Test.Tc.StockClass
+    Test.Tc.Suite
+    Test.Tc.Wiring
+
+  build-depends:
+    aeson,
+    aihc-parser:{aihc-parser, data, generic, nfdata},
+    aihc-resolve,
+    aihc-tc,
+    base >=4.16 && <5,
+    containers,
+    directory,
+    filepath,
+    hedgehog,
+    prettyprinter,
+    tasty,
+    tasty-hedgehog,
+    tasty-hunit,
+    text,
+    transformers,
+    yaml,
+
+  ghc-options:
+    -Wall
+    -threaded
+    -rtsopts
+    "-with-rtsopts=-N -M10G"
+
   default-language: GHC2021

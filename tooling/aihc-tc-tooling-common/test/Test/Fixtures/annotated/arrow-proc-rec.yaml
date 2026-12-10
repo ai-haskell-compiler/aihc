@@ -1,0 +1,60 @@
+extensions:
+- Arrows
+modules:
+- |
+  module Control.Arrow where
+  class Arrow a where
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  class Arrow a => ArrowLoop a where
+    loop :: a (b, d) (c, d) -> a b c
+- |
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  knot f g = proc x -> do
+    rec y <- f -< (x, z)
+        z <- g -< y
+    g -< z
+annotated:
+- |-
+  module Control.Arrow where
+  class Arrow a where
+  └─ class methods: arr ∷ ∀ a b c. (Arrow a) ⇒ (b → c) → a b c, >>> ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a c d → a b d, first ∷ ∀ a b c d. (Arrow a) ⇒ a b c → a (b, d) (c, d)
+    arr :: (b -> c) -> a b c
+    (>>>) :: a b c -> a c d -> a b d
+    first :: a b c -> a (b, d) (c, d)
+  class Arrow a => ArrowLoop a where
+  └─ class methods: loop ∷ ∀ a b d c. (ArrowLoop a) ⇒ a (b, d) (c, d) → a b c
+    loop :: a (b, d) (c, d) -> a b c
+- |-
+  {-# LANGUAGE Arrows #-}
+  module Test where
+  import Control.Arrow
+  knot f g = proc x -> do
+  │    │ │   │││││││││    │    └─ type: c
+  │    │ │   │││││││││    └─ type: b
+  │    │ │   └─ type: (b → c) → a b c; type-args: a, b, c; evidence: given Arrow a
+  │    │ │   └─ type: ∀ b c. (b → c) → a b c
+  │    │ │   └─ type: a (b, d) (c, d) → a b c; type-args: a, b, d, c; evidence: given ArrowLoop a
+  │    │ │   └─ type: ∀ b c d. a b c → a c d → a b d
+  │    │ │   └─ type: a b c
+  │    │ │   └─ type: ∀ b c d. a b c → a (b, d) (c, d)
+  │    │ │   └─ type: a b c → a (b, d) (c, d); type-args: a, b, c, d; evidence: given Arrow a
+  │    │ │   └─ type: ∀ b c d. a (b, d) (c, d) → a b c
+  │    │ │   └─ type: a b c → a c d → a b d; type-args: a, b, c, d; evidence: given Arrow a
+  │    │ └─ type: a c c
+  │    └─ type: a (b, c) c
+  └─ type: ∀ a b c. (Control.Arrow.ArrowLoop a, Control.Arrow.Arrow a) ⇒ a (b, c) c → a c c → a b c
+    rec y <- f -< (x, z)
+        ││         └─ type: (b, c); type-args: b, c
+        └─ type: c
+        └─ type: c
+        z <- g -< y
+        └─ type: c
+        └─ type: c
+    g -< z
+    └─ type: c
+reason: Each variable of a rec statement of a do command has one type in the whole group, and the binding gets the ArrowLoop constraint of the loop method
+status: pass

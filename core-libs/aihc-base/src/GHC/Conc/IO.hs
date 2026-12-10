@@ -85,9 +85,10 @@ threadWaitWrite = waitForDescriptor "threadWaitWrite" pollOut
 -- and an action that stops the wait.
 --
 -- The transaction asks @poll(2)@ itself. When the descriptor is not ready,
--- it starts a 'registerDelay' timer and retries. The runtime runs the
--- transaction again when a timer expires. The transaction needs no helper
--- thread, so the action that stops the wait has nothing to do.
+-- it starts a 'registerDelay' timer, reads its variable, and retries. The
+-- runtime runs the transaction again when that timer expires. The
+-- transaction needs no helper thread, so the action that stops the wait has
+-- nothing to do.
 threadWaitReadSTM :: Fd -> IO (STM (), IO ())
 threadWaitReadSTM descriptor =
   return (waitForDescriptorSTM "threadWaitReadSTM" pollIn descriptor, return ())
@@ -130,7 +131,14 @@ waitForDescriptorSTM location events descriptor = do
   ready <- unsafeIOToSTM (descriptorReady location events descriptor)
   case ready of
     True -> return ()
-    False -> unsafeIOToSTM (registerDelay pollInterval) >> retry
+    False -> do
+      -- The runtime runs a transaction in retry again only when a variable
+      -- that it read changes. Thus the transaction reads the variable of the
+      -- timer, and the expiry of the timer starts the transaction again.
+      expired <- unsafeIOToSTM (registerDelay pollInterval) >>= readTVar
+      case expired of
+        True -> waitForDescriptorSTM location events descriptor
+        False -> retry
 
 -- | Ask @poll(2)@ without a timeout whether the descriptor has one of the
 -- events. An error or a hang-up also makes the descriptor ready, as in GHC.

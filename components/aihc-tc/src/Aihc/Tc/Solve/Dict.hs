@@ -170,7 +170,13 @@ superClassCanGive source target =
 solveNormalizedDict :: [Pred] -> [Pred] -> Ct -> TcM DictResult
 solveNormalizedDict visited givens ct = do
   kindContext <- currentKindContext
-  solveNormalizedDictWith kindContext visited givens ct
+  -- The solver records the wanted in 'visited' and in the recursive
+  -- dictionaries, and it compares a later wanted with these records. Thus
+  -- the wanted must be zonked. In @instance c (H c) => Box (H c)@, the
+  -- wanted @Box f@ with @f := H Box@ comes back from the context as @Box (H
+  -- Box)@. If the record is @Box f@, the solver does not see the loop.
+  predicate <- zonkPred (ctPred ct)
+  solveNormalizedDictWith kindContext visited givens ct {ctPred = predicate}
 
 solveNormalizedDictWith :: KindContext -> [Pred] -> [Pred] -> Ct -> TcM DictResult
 solveNormalizedDictWith kindContext visited givens ct

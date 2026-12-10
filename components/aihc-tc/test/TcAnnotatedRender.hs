@@ -77,7 +77,7 @@ import Aihc.Tc.Syntax
   )
 import Aihc.Tc.Syntax.Traverse (Walk (..), idWalk, walk)
 import Aihc.Tc.Types
-import Aihc.Testing.AnnotatedModule (renderLabeledSource)
+import Test.Tc.AnnotatedSource (renderLabeledSource)
 import Control.Applicative ((<|>))
 import Control.Monad (void)
 import Control.Monad.Trans.State.Strict (State, execState, gets, modify')
