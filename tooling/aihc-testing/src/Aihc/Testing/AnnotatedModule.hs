@@ -1,6 +1,9 @@
 -- | Render a source text with labels under it. A golden renderer finds
 -- the labels and their spans, and this module puts each label below the
 -- start of its span.
+--
+-- components/aihc-resolve/common/LabeledSource.hs is a copy of this module.
+-- Keep the two copies the same, because both give the golden output format.
 module Aihc.Testing.AnnotatedModule
   ( renderLabeledSource,
   )

@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-12-07T18:28:50Z"
+index-state = "2026-12-10T10:46:58Z"
 
 [platforms]
 linux-x86_64 = [
@@ -13,10 +13,9 @@ linux-x86_64 = [
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
   {name = "aihc-parser", version = "8.0.1.0", source = "hackage", revision = 0, sha256 = "81cc7acd1749dc2e80204afdab1522edebe66ee7a35ffd06c1515f7b4307663f", cabal-sha256 = "c57f2eb32eb6aadea9cb0f0a330ff9778b08142e8cd578917576a09bdeb3424d", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
-  {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "aihc-testing", "bytestring", "containers", "deepseq", "directory", "filepath", "hedgehog", "monoidmap", "prettyprinter", "tasty", "tasty-hedgehog", "tasty-hunit", "text", "yaml"]},
+  {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "directory", "filepath", "hedgehog", "monoidmap", "prettyprinter", "tasty", "tasty-hedgehog", "tasty-hunit", "text", "yaml"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
-  {name = "aihc-testing", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
   {name = "ansi-terminal", version = "1.1.5", source = "hackage", revision = 0, sha256 = "9cf083cef2e2ba88a425f132c8a82bfa931eb4b0c38232b2017f8fcea2e23073", cabal-sha256 = "408d9232e5304efead718f96138d6d7eb2da608c6121c5c0dc6a71a833b14320", depends = ["aihc-base", "aihc-prim", "ansi-terminal-types", "colour"]},
   {name = "ansi-terminal-types", version = "1.1.3", source = "hackage", revision = 0, sha256 = "9fc9ce2157f1889bd99a4d22c9f1c64589590be0f797c3efe71c8fa17a11a689", cabal-sha256 = "1d6061eceaf35a9ed269b81177dd4c8c60403a499526f7f68fdffa4ec7842e7f", depends = ["aihc-base", "aihc-prim", "colour"]},
   {name = "array", version = "0.5.8.0", source = "hackage", revision = 2, sha256 = "3a022dd6ac608d678f404db0b44fc9849c67dea19702eb3b82f358744f65e66b", cabal-sha256 = "ccbcfb49801de128caf8404bcbad99cd55ccb1b65907bb53910da3d61ec0c39b", depends = ["aihc-base", "aihc-prim"]},
@@ -130,10 +129,9 @@ osx-aarch64 = [
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
   {name = "aihc-parser", version = "8.0.1.0", source = "hackage", revision = 0, sha256 = "81cc7acd1749dc2e80204afdab1522edebe66ee7a35ffd06c1515f7b4307663f", cabal-sha256 = "c57f2eb32eb6aadea9cb0f0a330ff9778b08142e8cd578917576a09bdeb3424d", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
-  {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "aihc-testing", "bytestring", "containers", "deepseq", "directory", "filepath", "hedgehog", "monoidmap", "prettyprinter", "tasty", "tasty-hedgehog", "tasty-hunit", "text", "yaml"]},
+  {name = "aihc-resolve", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "directory", "filepath", "hedgehog", "monoidmap", "prettyprinter", "tasty", "tasty-hedgehog", "tasty-hunit", "text", "yaml"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
   {name = "aihc-template-haskell", version = "2.23.0.0", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
-  {name = "aihc-testing", version = "0.1.0.0", source = "local", depends = ["aeson", "aihc-base", "aihc-parser", "aihc-prim", "containers", "directory", "filepath", "prettyprinter", "text", "yaml"]},
   {name = "ansi-terminal", version = "1.1.5", source = "hackage", revision = 0, sha256 = "9cf083cef2e2ba88a425f132c8a82bfa931eb4b0c38232b2017f8fcea2e23073", cabal-sha256 = "408d9232e5304efead718f96138d6d7eb2da608c6121c5c0dc6a71a833b14320", depends = ["aihc-base", "aihc-prim", "ansi-terminal-types", "colour"]},
   {name = "ansi-terminal-types", version = "1.1.3", source = "hackage", revision = 0, sha256 = "9fc9ce2157f1889bd99a4d22c9f1c64589590be0f797c3efe71c8fa17a11a689", cabal-sha256 = "1d6061eceaf35a9ed269b81177dd4c8c60403a499526f7f68fdffa4ec7842e7f", depends = ["aihc-base", "aihc-prim", "colour"]},
   {name = "array", version = "0.5.8.0", source = "hackage", revision = 2, sha256 = "3a022dd6ac608d678f404db0b44fc9849c67dea19702eb3b82f358744f65e66b", cabal-sha256 = "ccbcfb49801de128caf8404bcbad99cd55ccb1b65907bb53910da3d61ec0c39b", depends = ["aihc-base", "aihc-prim"]},
