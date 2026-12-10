@@ -16,7 +16,7 @@ main :: IO ()
 main =
   defaultMain $
     testGroup
-      "aihc-json"
+      "aihc:json"
       [ testGroup "properties" properties,
         testGroup "json" jsonTests,
         testGroup "decode" decodeTests,

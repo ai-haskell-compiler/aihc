@@ -80,6 +80,7 @@ executables=(
   "aihc:test:hackage-spec"
   "aihc:test:hackage-fetch-spec"
   "aihc:test:package-plan-spec"
+  "aihc:test:json-spec"
   "aihc-play:test:spec"
 )
 
@@ -269,9 +270,10 @@ shard() {
   build_manual "$bundle/aihc-dev-exe-aihc-dev" >"$work/manual.log" 2>&1 &
   local manual_pid=$!
   step "Run the aihc dev tests" run_suite "$bundle" aihc-dev:test:spec bin/aihc-dev || status=1
-  # The test suites of the hackage, hackage-fetch, and package-plan libraries.
+  # The test suites of the hackage, hackage-fetch, package-plan, and json
+  # libraries.
   local library
-  for library in hackage hackage-fetch package-plan; do
+  for library in hackage hackage-fetch package-plan json; do
     step "Run the aihc $library tests" run_suite "$bundle" "aihc:test:$library-spec" bin/aihc || status=1
   done
   step "Install the other core libraries" install_core_libraries "$bundle/aihc-exe-aihc" "$work/store" || status=1

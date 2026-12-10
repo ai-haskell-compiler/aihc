@@ -15,6 +15,8 @@ description:
 
 executable aihc-dev
   main-is: Main.hs
+  -- The json library of aihc is private. Thus the executable compiles its
+  -- source directory in place.
   hs-source-dirs:
     exe
     src
@@ -22,6 +24,7 @@ executable aihc-dev
     ../aihc/test-support
     ../aihc/compiler/grin/fuzz
     ../aihc/compiler/grin/test
+    ../aihc/libs/json/src
 
   other-modules:
     Aihc.Dev.Explore
@@ -44,7 +47,10 @@ executable aihc-dev
     Aihc.Dev.Remarks
     Aihc.Dev.Ticky
     Aihc.Grin.Fuzz
+    Aihc.Json.Decode
+    Aihc.Json.Value
     Aihc.Testing.RuntimeArchive
+    Aihc.Yaml
     GrinGolden
     Test.Grin.Arbitrary
     Test.Native.GcFuzz
@@ -56,7 +62,6 @@ executable aihc-dev
     aihc:hackage,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-json,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-tc,

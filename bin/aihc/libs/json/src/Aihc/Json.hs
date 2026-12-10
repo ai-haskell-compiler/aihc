@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | A small and strict JSON library.
 --
 -- * "Aihc.Json.Value" has the value type.

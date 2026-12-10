@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | Decoders from a JSON 'Value' to Haskell data.
 --
 -- A decoder is a plain function, not a type class instance. Each error has

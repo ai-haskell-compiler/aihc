@@ -57,10 +57,6 @@
       directory = "components/aihc-tc";
     }
     {
-      name = "aihc-json";
-      directory = "tooling/aihc-json";
-    }
-    {
       name = "aihc-testing";
       directory = "tooling/aihc-testing";
     }
