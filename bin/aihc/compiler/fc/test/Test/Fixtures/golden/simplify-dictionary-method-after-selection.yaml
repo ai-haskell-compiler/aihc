@@ -53,9 +53,9 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Point (f : sType → sType) :: sType {
-    1.c$Dict$Point :: ∀(f : sType → sType). (∀(a : sType). a → f a) → t$Dict$Point f
-  }
+  type 1.t$Dict$Point (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Point (f : sType → sType) : t$Dict$Point f ~R ∀(a : sType). a → f a
 
   type 1.tBox (a : sType) :: sType {}
 
@@ -66,7 +66,7 @@ expected: |-
   axiom 1.$ax$Wrap (m : sType → sType) (a : sType) : tWrap m a ~R m a
 
   pub val 1.v$fPointBox :: t$Dict$Point tBox
-    = c$Dict$Point @tBox v$fPointBox$cpoint
+    = v$fPointBox$cpoint ▷ sym (axiom-co $ax$Dict$Point @tBox)
 
   val 1.v$fPointBox$cpoint :: ∀(a : sType). a → tBox a
     = Λ(a : sType). λ(x : a).
@@ -74,12 +74,8 @@ expected: |-
 
   pub val 1.v$fPointWrapm :: ∀(m : sType → sType). t$Dict$Point m → t$Dict$Point (tWrap m)
     = Λ(m : sType → sType). λ($dPoint : t$Dict$Point m).
-      c$Dict$Point @(tWrap m) (Λ(a : sType).
-        let y : a → m a =
-          let! c$Dict$Point ($cpoint : ∀(a{1} : sType). a{1} → m a{1}) = $dPoint;
-          $cpoint @a;
-        λ(x : a).
-          (y x) ▷ sym (axiom-co $ax$Wrap @m @a))
+      (Λ(a : sType). λ(x : a).
+        (($dPoint ▷ axiom-co $ax$Dict$Point @m) @a x) ▷ sym (axiom-co $ax$Wrap @m @a)) ▷ sym (axiom-co $ax$Dict$Point @(tWrap m))
 
   pub val 1.vrun :: t[] tBool → t[] (tWrap tBox tBool)
     = v$spoints_0

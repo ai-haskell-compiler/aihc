@@ -42,13 +42,13 @@ expected: |-
     pub 1.cBox :: ∀(a : sType). a → tBox a
   }
 
-  type 1.t$Dict$Pick (f : sType → sType) :: sType {
-    1.c$Dict$Pick :: ∀(f : sType → sType). (∀(a : sType). f a → a) → t$Dict$Pick f
-  }
+  type 1.t$Dict$Pick (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Pick (f : sType → sType) : t$Dict$Pick f ~R ∀(a : sType). f a → a
 
   pub val 1.v$fPickBox :: t$Dict$Pick tBox
-    = c$Dict$Pick @tBox (Λ(a : sType).
-      vunbox @a)
+    = (Λ(a : sType).
+      vunbox @a) ▷ sym (axiom-co $ax$Dict$Pick @tBox)
 
   val 1.vunbox :: ∀(a : sType). tBox a → a
     = Λ(a : sType). λ(x : tBox a).

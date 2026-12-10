@@ -53,9 +53,9 @@ expected: |-
     1.cOn :: tFlag
   }
 
-  type 1.t$Dict$Toggle (a : sType) :: sType {
-    1.c$Dict$Toggle :: ∀(a : sType). (a → a) → t$Dict$Toggle a
-  }
+  type 1.t$Dict$Toggle (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Toggle (a : sType) : t$Dict$Toggle a ~R a → a
 
   type 1.tBase (p : sType) :: sType @N {}
 
@@ -67,11 +67,10 @@ expected: |-
 
   val 1.vtoggle :: ∀(a : sType). t$Dict$Toggle a → a → a
     = Λ(a : sType). λ($dToggle : t$Dict$Toggle a).
-      let! c$Dict$Toggle ($ctoggle : a → a) = $dToggle;
-      $ctoggle
+      $dToggle ▷ axiom-co $ax$Dict$Toggle @a
 
   pub val 1.v$fToggleFlag :: t$Dict$Toggle tFlag
-    = c$Dict$Toggle @tFlag v$fToggleFlag$ctoggle
+    = v$fToggleFlag$ctoggle ▷ sym (axiom-co $ax$Dict$Toggle @tFlag)
 
   val 1.v$fToggleFlag$ctoggle :: tFlag → tFlag
     = λ(x : tFlag).
@@ -87,9 +86,9 @@ expected: |-
       vtoggle @(tBase p) (v$fToggleFlag ▷ sym (tycon-co t$Dict$Toggle ($co))) y
 
   pub val 1.vrun :: tFlag → tFlag
-    = v$ssstep20 cPixel
+    = v$ssstep18 cPixel
 
-  val 1.v$ssstep20 :: tPixel → tBase tPixel → tBase tPixel
+  val 1.v$ssstep18 :: tPixel → tBase tPixel → tBase tPixel
     = λ(unused x : tPixel) (y : tBase tPixel).
       vtoggle @(tBase tPixel) (v$fToggleFlag ▷ sym (tycon-co t$Dict$Toggle (refl tFlag))) y
 status: pass

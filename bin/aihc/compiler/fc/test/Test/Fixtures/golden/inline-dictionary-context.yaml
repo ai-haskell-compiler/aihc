@@ -44,16 +44,16 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$MyEq (a : sType) :: sType {
-    1.c$Dict$MyEq :: ∀(a : sType). (a → a → tBool) → t$Dict$MyEq a
-  }
+  type 1.t$Dict$MyEq (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$MyEq (a : sType) : t$Dict$MyEq a ~R a → a → tBool
 
   type 1.tPair (a : sType) :: sType {
     pub 1.cPair :: ∀(a : sType). a → a → tPair a
   }
 
   pub val 1.v$fMyEqBool :: t$Dict$MyEq tBool
-    = c$Dict$MyEq @tBool v$fMyEqBool$ceq
+    = v$fMyEqBool$ceq ▷ sym (axiom-co $ax$Dict$MyEq @tBool)
 
   val 1.v$fMyEqBool$ceq :: tBool → tBool → tBool
     = λ(x : tBool) (y : tBool).
@@ -76,22 +76,21 @@ expected: |-
 
   pub val 1.v$fMyEqPaira :: ∀(a : sType). t$Dict$MyEq a → t$Dict$MyEq (tPair a)
     = Λ(a : sType). λ($dMyEq : t$Dict$MyEq a).
-      c$Dict$MyEq @(tPair a) (v$fMyEqPaira$ceq @a $dMyEq)
+      (v$fMyEqPaira$ceq @a $dMyEq) ▷ sym (axiom-co $ax$Dict$MyEq @(tPair a))
 
   val 1.v$fMyEqPaira$ceq :: ∀(a : sType). t$Dict$MyEq a → tPair a → tPair a → tBool
     = Λ(a : sType). λ($dMyEq : t$Dict$MyEq a) (x : tPair a) (y : tPair a).
       let! cPair (a{1} : a) (b : a) = x;
       let! cPair (c : a) (d : a) = y;
-      let! c$Dict$MyEq ($ceq : a → a → tBool) = $dMyEq;
-      case $ceq a{1} c of {
+      case ($dMyEq ▷ axiom-co $ax$Dict$MyEq @a) a{1} c of {
         cTrue →
-          $ceq b d;
+          ($dMyEq ▷ axiom-co $ax$Dict$MyEq @a) b d;
         cFalse →
           cFalse
       }
 
   pub val 1.veqPair :: tPair tBool → tPair tBool → tBool
     = λ(x : tPair tBool) (y : tPair tBool).
-      v$fMyEqPaira$ceq @tBool v$fMyEqBool x y
+      v$fMyEqPaira$ceq @tBool (v$fMyEqBool$ceq ▷ sym (axiom-co $ax$Dict$MyEq @tBool)) x y
 status: pass
 reason: The helper of a dictionary with a context takes the context, and a method of an applied dictionary becomes a call of the helper.

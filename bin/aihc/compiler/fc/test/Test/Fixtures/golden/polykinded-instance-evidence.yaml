@@ -49,18 +49,17 @@ expected: |-
     pub 1.cSomeRep :: ∀(k : sType) (a : k). tRep k a → tSomeRep
   }
 
-  pub type 1.t$Dict$Inspect (a : sType) :: sType {
-    pub 1.c$Dict$Inspect :: ∀(a : sType). (a → tBool) → t$Dict$Inspect a
-  }
+  pub type 1.t$Dict$Inspect (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Inspect (a : sType) : t$Dict$Inspect a ~R a → tBool
 
   pub val 1.vinspect :: ∀(a : sType). t$Dict$Inspect a → a → tBool
     = Λ(a : sType). λ($dInspect : t$Dict$Inspect a).
-      let! c$Dict$Inspect ($cinspect : a → tBool) = $dInspect;
-      $cinspect
+      $dInspect ▷ axiom-co $ax$Dict$Inspect @a
 
   pub val 1.v$fInspectRepa :: ∀(k : sType) (a : k). t$Dict$Inspect (tRep k a)
     = Λ(k : sType) (a : k).
-      c$Dict$Inspect @(tRep k a) (v$fInspectRepa$cinspect @k @a)
+      (v$fInspectRepa$cinspect @k @a) ▷ sym (axiom-co $ax$Dict$Inspect @(tRep k a))
 
   val 1.v$fInspectRepa$cinspect :: ∀(k : sType) (a : k). tRep k a → tBool
     = Λ(k : sType) (a : k). λ(unused x : tRep k a).

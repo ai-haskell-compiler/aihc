@@ -40,17 +40,16 @@ expected: |-
     pub 1.cOn :: tFlag
   }
 
-  pub type 1.t$Dict$Parent (a : sType) :: sType {
-    pub 1.c$Dict$Parent :: ∀(a : sType). (a → tFlag) → t$Dict$Parent a
-  }
+  pub type 1.t$Dict$Parent (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Parent (a : sType) : t$Dict$Parent a ~R a → tFlag
 
   pub val 1.vparent :: ∀(a : sType). t$Dict$Parent a → a → tFlag
     = Λ(a : sType). λ($dParent : t$Dict$Parent a).
-      let! c$Dict$Parent ($cparent : a → tFlag) = $dParent;
-      $cparent
+      $dParent ▷ axiom-co $ax$Dict$Parent @a
 
   pub val 1.v$fParentFlag :: t$Dict$Parent tFlag
-    = c$Dict$Parent @tFlag v$fParentFlag$cparent
+    = v$fParentFlag$cparent ▷ sym (axiom-co $ax$Dict$Parent @tFlag)
 
   val 1.v$fParentFlag$cparent :: tFlag → tFlag
     = λ(x : tFlag).
@@ -60,7 +59,7 @@ expected: |-
   scope 3 = "aihc-prim" GHC.Types
 
   import headers
-    constructors [2.c$Dict$Parent] 2.t$Dict$Parent :: ∀(a : sType). sType;
+    2.t$Dict$Parent :: ∀(a : sType). sType;
     constructors [2.cOff, 2.cOn] 2.tFlag :: sType;
     constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
     3.sLiftedRep :: tRuntimeRep;

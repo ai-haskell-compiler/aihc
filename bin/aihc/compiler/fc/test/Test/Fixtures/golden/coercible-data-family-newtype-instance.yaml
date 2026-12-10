@@ -80,18 +80,17 @@ expected: |-
 
   axiom 1.$ax$MV$MVWrap (s : sType) (a : sType) : tMV s (tWrap a) ~R t$R$MV$MVWrap s a
 
-  pub type 1.t$Dict$Len (v : sType → sType → sType) (a : sType) :: sType {
-    pub 1.c$Dict$Len :: ∀(v : sType → sType → sType) (a : sType). (∀(s : sType). v s a → tInt) → t$Dict$Len v a
-  }
+  pub type 1.t$Dict$Len (v : sType → sType → sType) (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Len (v : sType → sType → sType) (a : sType) : t$Dict$Len v a ~R ∀(s : sType). v s a → tInt
 
   pub val 1.vlen :: ∀(v : sType → sType → sType) (a : sType) (s : sType). t$Dict$Len v a → v s a → tInt
     = Λ(v : sType → sType → sType) (a : sType) (s : sType). λ($dLen : t$Dict$Len v a).
-      let! c$Dict$Len ($clen : ∀(s{1} : sType). v s{1} a → tInt) = $dLen;
-      $clen @s
+      ($dLen ▷ axiom-co $ax$Dict$Len @v @a) @s
 
   pub val 1.v$fLenVeca :: ∀(a : sType). t$Dict$Len tVec a
     = Λ(a : sType).
-      c$Dict$Len @tVec @a (v$fLenVeca$clen @a)
+      (v$fLenVeca$clen @a) ▷ sym (axiom-co $ax$Dict$Len @tVec @a)
 
   val 1.v$fLenVeca$clen :: ∀(a : sType) (s : sType). tVec s a → tInt
     = Λ(a : sType) (s : sType). λ(unused x : tVec s a).
@@ -99,7 +98,7 @@ expected: |-
 
   pub val 1.v$fLenMVWrapa :: ∀(a : sType). t$Dict$Len tMV (tWrap a)
     = Λ(a : sType).
-      c$Dict$Len @tMV @(tWrap a) (v$fLenMVWrapa$clen @a)
+      (v$fLenMVWrapa$clen @a) ▷ sym (axiom-co $ax$Dict$Len @tMV @(tWrap a))
 
   val 1.v$fLenMVWrapa$clen :: ∀(a : sType) (s : sType). tMV s (tWrap a) → tInt
     = Λ(a : sType) (s : sType).

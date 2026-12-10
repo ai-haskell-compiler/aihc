@@ -32,21 +32,20 @@ expected: |-
     pub 1.cBox :: tBox
   }
 
-  pub type 1.t$Dict$Same (a : sType) :: sType {
-    pub 1.c$Dict$Same :: ∀(a : sType). (a → a) → t$Dict$Same a
-  }
+  pub type 1.t$Dict$Same (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Same (a : sType) : t$Dict$Same a ~R a → a
 
   pub val 1.vsame :: ∀(a : sType). t$Dict$Same a → a → a
     = Λ(a : sType). λ($dSame : t$Dict$Same a).
-      let! c$Dict$Same ($csame : a → a) = $dSame;
-      $csame
+      $dSame ▷ axiom-co $ax$Dict$Same @a
 
   pub val 1.v$dmsame inline :: ∀(a : sType). t$Dict$Same a → a → a
     = Λ(a : sType). λ(unused $dSame : t$Dict$Same a) (x : a).
       x
 
   pub val 1.v$fSameBox :: t$Dict$Same tBox
-    = c$Dict$Same @tBox v$fSameBox$csame
+    = v$fSameBox$csame ▷ sym (axiom-co $ax$Dict$Same @tBox)
 
   val 1.v$fSameBox$csame :: tBox → tBox
     = v$dmsame @tBox v$fSameBox

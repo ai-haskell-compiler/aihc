@@ -40,18 +40,17 @@ expected: |-
     pub 1.cWrap :: ∀(a : sType). a → tWrap a
   }
 
-  pub type 1.t$Dict$Pick (a : sType) :: sType {
-    pub 1.c$Dict$Pick :: ∀(a : sType). (a → tBool) → t$Dict$Pick a
-  }
+  pub type 1.t$Dict$Pick (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Pick (a : sType) : t$Dict$Pick a ~R a → tBool
 
   pub val 1.vpick :: ∀(a : sType). t$Dict$Pick a → a → tBool
     = Λ(a : sType). λ($dPick : t$Dict$Pick a).
-      let! c$Dict$Pick ($cpick : a → tBool) = $dPick;
-      $cpick
+      $dPick ▷ axiom-co $ax$Dict$Pick @a
 
   pub val 1.v$fPickWrapa :: ∀(a : sType). t$Dict$Pick (tWrap a)
     = Λ(a : sType).
-      c$Dict$Pick @(tWrap a) (v$fPickWrapa$cpick @a)
+      (v$fPickWrapa$cpick @a) ▷ sym (axiom-co $ax$Dict$Pick @(tWrap a))
 
   val 1.v$fPickWrapa$cpick :: ∀(a : sType). tWrap a → tBool
     = Λ(a : sType). λ(unused x : tWrap a).

@@ -40,20 +40,19 @@ expected: |-
     pub 1.cTypeRep :: ∀(k : sType) (a : k). tTypeRep k a
   }
 
-  pub type 1.t$Dict$Typeable (k : sType) (a : k) :: sType {
-    pub 1.c$Dict$Typeable :: ∀(k : sType) (a : k). tTypeRep k a → t$Dict$Typeable k a
-  }
+  pub type 1.t$Dict$Typeable (k : sType) (a : k) :: sType {}
+
+  axiom 1.$ax$Dict$Typeable (k : sType) (a : k) : t$Dict$Typeable k a ~R tTypeRep k a
 
   pub val 1.vtypeRep :: ∀(k : sType) (a : k). t$Dict$Typeable k a → tTypeRep k a
     = Λ(k : sType) (a : k). λ($dTypeable : t$Dict$Typeable k a).
-      let! c$Dict$Typeable ($ctypeRep : tTypeRep k a) = $dTypeable;
-      $ctypeRep
+      $dTypeable ▷ axiom-co $ax$Dict$Typeable @k @a
   scope 1 = "" Test
   scope 2 = "" Type.Reflection.Internal
   scope 3 = "aihc-prim" GHC.Types
 
   import headers
-    constructors [2.c$Dict$Typeable] 2.t$Dict$Typeable :: ∀(k : sType) (a : k). sType;
+    2.t$Dict$Typeable :: ∀(k : sType) (a : k). sType;
     constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
     3.sLiftedRep :: tRuntimeRep;
     constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
@@ -71,18 +70,17 @@ expected: |-
     pub 1.cUnit :: tUnit
   }
 
-  pub type 1.t$Dict$Binary (a : sType) :: sType {
-    pub 1.c$Dict$Binary :: ∀(a : sType). (a → tUnit) → t$Dict$Binary a
-  }
+  pub type 1.t$Dict$Binary (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Binary (a : sType) : t$Dict$Binary a ~R a → tUnit
 
   pub val 1.vput :: ∀(a : sType). t$Dict$Binary a → a → tUnit
     = Λ(a : sType). λ($dBinary : t$Dict$Binary a).
-      let! c$Dict$Binary ($cput : a → tUnit) = $dBinary;
-      $cput
+      $dBinary ▷ axiom-co $ax$Dict$Binary @a
 
   pub val 1.v$fBinaryTypeRepa :: ∀(k : sType) (a : k). t$Dict$Typeable k a → t$Dict$Binary (tTypeRep k a)
     = Λ(k : sType) (a : k). λ($dTypeable : t$Dict$Typeable k a).
-      c$Dict$Binary @(tTypeRep k a) (v$fBinaryTypeRepa$cput @k @a $dTypeable)
+      (v$fBinaryTypeRepa$cput @k @a $dTypeable) ▷ sym (axiom-co $ax$Dict$Binary @(tTypeRep k a))
 
   val 1.v$fBinaryTypeRepa$cput :: ∀(k : sType) (a : k). t$Dict$Typeable k a → tTypeRep k a → tUnit
     = Λ(k : sType) (a : k). λ(unused $dTypeable : t$Dict$Typeable k a) (unused x : tTypeRep k a).

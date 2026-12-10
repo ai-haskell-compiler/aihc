@@ -62,12 +62,12 @@ expected: |-
     1.cS :: tNat → tNat
   }
 
-  type 1.t$Dict$C (a : sType) :: sType {
-    1.c$Dict$C :: ∀(a : sType). (a → a) → t$Dict$C a
-  }
+  type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → a
 
   pub val 1.v$fCNat :: t$Dict$C tNat
-    = c$Dict$C @tNat v$fCNat$cop
+    = v$fCNat$cop ▷ sym (axiom-co $ax$Dict$C @tNat)
 
   val 1.v$fCNat$cop noinline :: tNat → tNat
     = λ(x : tNat).

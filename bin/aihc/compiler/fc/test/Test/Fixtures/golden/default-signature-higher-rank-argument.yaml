@@ -29,13 +29,13 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$Functor (f : sType → sType) :: sType {
-    pub 1.c$Dict$Functor :: ∀(f : sType → sType). (∀(a : sType) (b : sType). (a → b) → f a → f b) → t$Dict$Functor f
-  }
+  pub type 1.t$Dict$Functor (f : sType → sType) :: sType {}
 
-  pub type 1.t$Dict$Strong (p : sType) :: sType {
-    pub 1.c$Dict$Strong :: ∀(p : sType). (∀(i : sType). (∀(f : sType → sType). t$Dict$Functor f → f i → f i) → p → p) → t$Dict$Strong p
-  }
+  axiom 1.$ax$Dict$Functor (f : sType → sType) : t$Dict$Functor f ~R ∀(a : sType) (b : sType). (a → b) → f a → f b
+
+  pub type 1.t$Dict$Strong (p : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Strong (p : sType) : t$Dict$Strong p ~R ∀(i : sType). (∀(f : sType → sType). t$Dict$Functor f → f i → f i) → p → p
 
   pub type 1.tX :: sType {
     pub 1.cX :: tX
@@ -43,14 +43,11 @@ expected: |-
 
   pub val 1.vfmap :: ∀(f : sType → sType) (a : sType) (b : sType). t$Dict$Functor f → (a → b) → f a → f b
     = Λ(f : sType → sType) (a : sType) (b : sType). λ($dFunctor : t$Dict$Functor f).
-      let! c$Dict$Functor ($cfmap : ∀(a{1} : sType) (b{1} : sType). (a{1} → b{1}) → f a{1} → f b{1}) = $dFunctor;
-      $cfmap @a @b
+      ($dFunctor ▷ axiom-co $ax$Dict$Functor @f) @a @b
 
   pub val 1.vilinear :: ∀(p : sType) (i : sType). t$Dict$Strong p → (∀(f : sType → sType). t$Dict$Functor f → f i → f i) → p → p
     = Λ(p : sType) (i : sType). λ($dStrong : t$Dict$Strong p).
-      let! c$Dict$Strong ($cilinear : ∀(i{1} : sType). (∀(f : sType → sType). t$Dict$Functor f → f i{1} → f i{1}) → p → p) =
-        $dStrong;
-      $cilinear @i
+      ($dStrong ▷ axiom-co $ax$Dict$Strong @p) @i
 
   pub val 1.v$dmilinear :: ∀(p : sType) (i : sType). t$Dict$Strong p → (∀(f : sType → sType). t$Dict$Functor f → f i → f i) → p → p
     = Λ(p : sType) (i : sType). λ(unused $dStrong : t$Dict$Strong p)
@@ -58,7 +55,7 @@ expected: |-
       y
 
   pub val 1.v$fStrongX :: t$Dict$Strong tX
-    = c$Dict$Strong @tX v$fStrongX$cilinear
+    = v$fStrongX$cilinear ▷ sym (axiom-co $ax$Dict$Strong @tX)
 
   val 1.v$fStrongX$cilinear :: ∀(i : sType). (∀(f : sType → sType). t$Dict$Functor f → f i → f i) → tX → tX
     = Λ(i : sType).

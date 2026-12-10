@@ -39,9 +39,9 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Pick (a : sType) :: sType {
-    1.c$Dict$Pick :: ∀(a : sType). (a → a → tBool) → t$Dict$Pick a
-  }
+  type 1.t$Dict$Pick (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Pick (a : sType) : t$Dict$Pick a ~R a → a → tBool
 
   type 1.tBase :: sType {
     pub 1.cBase :: tBool → tBase
@@ -56,7 +56,7 @@ expected: |-
   axiom 1.$ax$Outer : tOuter ~R tInner
 
   pub val 1.v$fPickBase :: t$Dict$Pick tBase
-    = c$Dict$Pick @tBase v$fPickBase$cpick
+    = v$fPickBase$cpick ▷ sym (axiom-co $ax$Dict$Pick @tBase)
 
   val 1.v$fPickBase$cpick :: tBase → tBase → tBool
     = λ(x : tBase) (unused y : tBase).
@@ -64,10 +64,10 @@ expected: |-
       b
 
   pub val 1.v$fPickInner :: t$Dict$Pick tInner
-    = v$fPickBase ▷ tycon-co t$Dict$Pick (sym (axiom-co $ax$Inner))
+    = v$fPickBase$cpick ▷ trans (sym (axiom-co $ax$Dict$Pick @tBase)) (tycon-co t$Dict$Pick (sym (axiom-co $ax$Inner)))
 
   pub val 1.v$fPickOuter :: t$Dict$Pick tOuter
-    = v$fPickBase ▷ trans (tycon-co t$Dict$Pick (sym (axiom-co $ax$Inner))) (tycon-co t$Dict$Pick (sym (axiom-co $ax$Outer)))
+    = v$fPickBase$cpick ▷ trans (sym (axiom-co $ax$Dict$Pick @tBase)) (trans (tycon-co t$Dict$Pick (sym (axiom-co $ax$Inner))) (tycon-co t$Dict$Pick (sym (axiom-co $ax$Outer))))
 
   pub val 1.vrun :: tOuter → tOuter → tBool
     = λ(x : tOuter) (unused y : tOuter).

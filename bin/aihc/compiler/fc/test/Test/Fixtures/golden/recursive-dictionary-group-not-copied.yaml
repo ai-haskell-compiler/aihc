@@ -57,17 +57,17 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$A (a : sType) :: sType {
-    pub 1.c$Dict$A :: ∀(a : sType). (a → tBool) → t$Dict$A a
-  }
+  pub type 1.t$Dict$A (a : sType) :: sType {}
 
-  pub type 1.t$Dict$B (a : sType) :: sType {
-    pub 1.c$Dict$B :: ∀(a : sType). (a → tBool) → t$Dict$B a
-  }
+  axiom 1.$ax$Dict$A (a : sType) : t$Dict$A a ~R a → tBool
 
-  pub type 1.t$Dict$D (a : sType) :: sType {
-    pub 1.c$Dict$D :: ∀(a : sType). (a → tBool) → t$Dict$D a
-  }
+  pub type 1.t$Dict$B (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$B (a : sType) : t$Dict$B a ~R a → tBool
+
+  pub type 1.t$Dict$D (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$D (a : sType) : t$Dict$D a ~R a → tBool
 
   pub type 1.tW (a : sType) :: sType {
     pub 1.cW :: ∀(a : sType). tW a
@@ -75,22 +75,19 @@ expected: |-
 
   pub val 1.vfa :: ∀(a : sType). t$Dict$A a → a → tBool
     = Λ(a : sType). λ($dA : t$Dict$A a).
-      let! c$Dict$A ($cfa : a → tBool) = $dA;
-      $cfa
+      $dA ▷ axiom-co $ax$Dict$A @a
 
   pub val 1.vfb :: ∀(a : sType). t$Dict$B a → a → tBool
     = Λ(a : sType). λ($dB : t$Dict$B a).
-      let! c$Dict$B ($cfb : a → tBool) = $dB;
-      $cfb
+      $dB ▷ axiom-co $ax$Dict$B @a
 
   pub val 1.vfd :: ∀(a : sType). t$Dict$D a → a → tBool
     = Λ(a : sType). λ($dD : t$Dict$D a).
-      let! c$Dict$D ($cfd : a → tBool) = $dD;
-      $cfd
+      $dD ▷ axiom-co $ax$Dict$D @a
 
   pub val 1.v$fAWa :: ∀(a : sType). t$Dict$B (tW a) → t$Dict$A (tW a)
     = Λ(a : sType). λ($dB : t$Dict$B (tW a)).
-      c$Dict$A @(tW a) (v$fAWa$cfa @a $dB)
+      (v$fAWa$cfa @a $dB) ▷ sym (axiom-co $ax$Dict$A @(tW a))
 
   val 1.v$fAWa$cfa :: ∀(a : sType). t$Dict$B (tW a) → tW a → tBool
     = Λ(a : sType). λ(unused $dB : t$Dict$B (tW a)) (unused x : tW a).
@@ -98,7 +95,7 @@ expected: |-
 
   pub val 1.v$fBWa :: ∀(a : sType). t$Dict$A (tW a) → t$Dict$B (tW a)
     = Λ(a : sType). λ($dA : t$Dict$A (tW a)).
-      c$Dict$B @(tW a) (v$fBWa$cfb @a $dA)
+      (v$fBWa$cfb @a $dA) ▷ sym (axiom-co $ax$Dict$B @(tW a))
 
   val 1.v$fBWa$cfb :: ∀(a : sType). t$Dict$A (tW a) → tW a → tBool
     = Λ(a : sType). λ(unused $dA : t$Dict$A (tW a)) (unused x : tW a).
@@ -106,7 +103,7 @@ expected: |-
 
   pub val 1.v$fDa :: ∀(a : sType). t$Dict$A a → t$Dict$B a → t$Dict$D a
     = Λ(a : sType). λ($dA : t$Dict$A a) ($dB : t$Dict$B a).
-      c$Dict$D @a (v$fDa$cfd @a $dA $dB)
+      (v$fDa$cfd @a $dA $dB) ▷ sym (axiom-co $ax$Dict$D @a)
 
   val 1.v$fDa$cfd :: ∀(a : sType). t$Dict$A a → t$Dict$B a → a → tBool
     = Λ(a : sType). λ(unused $dA : t$Dict$A a) (unused $dB : t$Dict$B a) (unused x : a).

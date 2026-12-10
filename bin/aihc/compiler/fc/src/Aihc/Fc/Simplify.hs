@@ -54,6 +54,7 @@ module Aihc.Fc.Simplify
     isKnownValue,
     withoutKnownLoops,
     isConstructorValue,
+    isDictionaryValueBody,
     isDictionaryType,
     isCheapValue,
     isInlinable,
@@ -215,9 +216,10 @@ isKnownConstructor arities expr =
 -- | A constructor application under lambdas and casts. A case can select
 -- its cheap fields even when other fields are costly. The selection must
 -- not copy a costly field or reconstruct a value with an omitted field.
--- See 'knownConstructor'.
+-- See 'knownConstructor'. A newtype dictionary is also known: a cast by
+-- its axiom selects its field. See 'knownNewtypeDictionary'.
 isKnownValue :: Expr -> Bool
-isKnownValue = isConstructorValue
+isKnownValue = isDictionaryValueBody
 
 -- | Remove the known values that break a loop. A case on a known value
 -- takes apart a copy of its body. If the body refers to its own
@@ -284,6 +286,21 @@ isConstructorValue expr =
     _ ->
       case collectSpine expr of
         (ExVar name, _) -> isConstructorName name
+        _ -> False
+
+-- | A body that builds a class dictionary under lambdas and casts: a
+-- constructor application, or the cast of a newtype dictionary. The
+-- dictionary of a class with one method and no superclass is a newtype,
+-- and its value is the method cast with the symmetry of the class axiom.
+isDictionaryValueBody :: Expr -> Bool
+isDictionaryValueBody expr =
+  isConstructorValue expr || newtypeDictionary expr
+  where
+    newtypeDictionary body =
+      case body of
+        ExTyLam _ inner -> newtypeDictionary inner
+        ExLam _ inner -> newtypeDictionary inner
+        ExCast _ (CoSym (CoAxiom axiom _)) -> "$ax$Dict$" `T.isPrefixOf` nameText axiom
         _ -> False
 
 -- | A class dictionary type: an application of a @$Dict$@ constructor.
@@ -860,9 +877,19 @@ simplifyExpr env0 expr =
             else simplifyCase env scrutinee' binder alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
     ExCast body coercion -> do
-      body' <- simplifyExpr env body
-      pushed <- castIntoBuild env body' coercion
-      maybe (mkCast (spEnv env) body' coercion) pure pushed
+      -- The body of a newtype dictionary is its one field, as the field of
+      -- a dictionary constructor is. See 'spLazyField'.
+      let bodyEnv = case coercion of
+            CoSym (CoAxiom axiom _)
+              | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> (noOneShot env) {spLazyField = True}
+            _ -> env
+      body' <- simplifyExpr bodyEnv body
+      selected <- knownNewtypeDictionary env body' coercion
+      case selected of
+        Just field -> simplifyExpr env field
+        Nothing -> do
+          pushed <- castIntoBuild env body' coercion
+          maybe (mkCast (spEnv env) body' coercion) pure pushed
     ExForeignCall call types arguments -> do
       arguments' <- mapM (simplifyExpr (noOneShot env)) arguments
       floated <- floatPrimitiveArgument env call types arguments'
@@ -6288,6 +6315,55 @@ knownConstructor env expr = do
                   Just (reverse binds, con, lefts conArgs, rights conArgs, [])
             _ -> Nothing
 
+-- | The field of a known newtype dictionary under the cast by the axiom of
+-- its class. This is 'knownConstructor' for the dictionary of a class with
+-- one method and no superclass. The dictionary is a known value, a local
+-- dictionary of a known call, or a call of a known dictionary function.
+-- Its body casts the field with the symmetry of the axiom, and the two
+-- casts cancel. The copy takes the field only when the field is cheap, so
+-- the selection does no work again.
+knownNewtypeDictionary :: Simpl -> Expr -> Coercion -> SimplM (Maybe Expr)
+knownNewtypeDictionary env expr coercion =
+  case castChain coercion of
+    CoAxiom axiom _ : _
+      | "$ax$Dict$" `T.isPrefixOf` nameText axiom,
+        (ExVar name, args) <- collectSpine expr ->
+          case known name args of
+            Just (body, callArgs) -> do
+              copy <- freshenExpr body
+              case peel [] copy callArgs of
+                Just (binds, dictionary)
+                  | cheap (any isRight callArgs) dictionary -> do
+                      modify' (\st -> st {ssKnownUsed = ssKnownUsed st + 1})
+                      pure (Just (foldr ExLet (ExCast dictionary coercion) binds))
+                _ -> pure Nothing
+            Nothing -> pure Nothing
+    _ -> pure Nothing
+  where
+    known name args
+      | Just body <- Map.lookup name (spLocals env) = Just (body, args)
+      | Just body <- Map.lookup name (spKnown (spFixed env)) = Just (body, args)
+      | null args,
+        Just rhs <- Map.lookup name (spLocalDictionaries env),
+        (ExVar function, callArgs) <- collectSpine rhs,
+        Just body <- Map.lookup function (spKnown (spFixed env)) =
+          Just (body, callArgs)
+      | otherwise = Nothing
+    -- The copy keeps the cast of the body, and the cast of the selection
+    -- cancels it.
+    peel binds body args =
+      case (body, args) of
+        (ExTyLam binder inner, Left ty : rest) -> peel binds (substTypeExpr (Map.singleton (binderName binder) ty) inner) rest
+        (ExLam binder inner, Right argument : rest)
+          | isTrivial argument -> peel binds (substExpr (Map.singleton (binderName binder) argument) inner) rest
+          | otherwise -> peel (Bind binder argument : binds) inner rest
+        (ExCast _ (CoSym (CoAxiom axiom _)), [])
+          | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> Just (reverse binds, body)
+        _ -> Nothing
+    cheap call (ExCast field _) =
+      isCheapValue (spArity (spFixed env)) field || (call && isTopLevelCall field)
+    cheap _ _ = False
+
 -- | A call of a top-level function whose arguments are cheap values, such
 -- as a method worker applied to a dictionary.
 --
@@ -6349,8 +6425,28 @@ reduceCasts env = reverse . List.foldl' step [] . concatMap castChain
       | isReflexiveCoercion coercion = stack
       | otherwise =
           case stack of
-            top : rest | cancels top coercion -> rest
+            top : rest
+              | cancels top coercion -> rest
+              | Just (axiom, lifted) <- throughDictionaryAxiom top coercion -> step (step rest axiom) lifted
             _ -> coercion : stack
+    -- A coercion between two newtype dictionaries, then the axiom of the
+    -- class, is the axiom at the left types, then the type of the method
+    -- lifted over the argument coercions. The axiom can then cancel the
+    -- cast that built the dictionary. A dictionary that a newtype derives
+    -- is such a cast, and the selection of its method then gives the
+    -- method of the representation type under a cast.
+    throughDictionaryAxiom (CoTyConApp tyCon arguments) (CoAxiom name _)
+      | "$ax$Dict$" `T.isPrefixOf` nameText name = do
+          declaration <- Map.lookup name (teAxioms env)
+          let binders = axiomBinders declaration
+          (TyCon lhsHead, lhsArgs) <- Just (typeSpine (axiomLeft declaration))
+          guard (lhsHead == tyCon)
+          guard (lhsArgs == map (TyVar . binderName) binders)
+          guard (length binders == length arguments)
+          leftTypes <- mapM (fmap fst . coercionEndpoints env) arguments
+          lifted <- liftCoercion env (Map.fromList (zip (map binderName binders) arguments)) (axiomRight declaration)
+          Just (CoAxiom name leftTypes, lifted)
+    throughDictionaryAxiom _ _ = Nothing
     cancels left right = left == CoSym right || right == CoSym left || axiomPair left right || axiomPair right left
     axiomPair left right =
       case (left, right) of

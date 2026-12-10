@@ -47,9 +47,9 @@ expected: |-
     pub 1.cPlain :: tMark
   }
 
-  pub type 1.t$Dict$Markable (a : sType) :: sType {
-    pub 1.c$Dict$Markable :: ∀(a : sType). (a → tMark) → t$Dict$Markable a
-  }
+  pub type 1.t$Dict$Markable (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Markable (a : sType) : t$Dict$Markable a ~R a → tMark
 
   pub type 1.tBox :: sType {
     pub 1.cBox :: ∀(a : sType). t$Dict$Markable a → tBool → a → tBox
@@ -57,11 +57,10 @@ expected: |-
 
   pub val 1.vmark :: ∀(a : sType). t$Dict$Markable a → a → tMark
     = Λ(a : sType). λ($dMarkable : t$Dict$Markable a).
-      let! c$Dict$Markable ($cmark : a → tMark) = $dMarkable;
-      $cmark
+      $dMarkable ▷ axiom-co $ax$Dict$Markable @a
 
   pub val 1.v$fMarkableBool :: t$Dict$Markable tBool
-    = c$Dict$Markable @tBool v$fMarkableBool$cmark
+    = v$fMarkableBool$cmark ▷ sym (axiom-co $ax$Dict$Markable @tBool)
 
   val 1.v$fMarkableBool$cmark :: tBool → tMark
     = λ(x : tBool).

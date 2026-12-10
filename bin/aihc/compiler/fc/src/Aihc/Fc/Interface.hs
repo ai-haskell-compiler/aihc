@@ -54,7 +54,7 @@ import Aihc.Fc.Imports (exprReferences, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Rules (ruleHeadName)
-import Aihc.Fc.Simplify (isConstructorValue, isDictionaryType, isInlinable, isTrivial)
+import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
 import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
@@ -313,7 +313,7 @@ exposeInterfaceHelpers primPackage policy program =
 -- constructor application under a type lambda.
 isDictionaryValue :: ValDecl -> Bool
 isDictionaryValue declaration =
-  dictionaryScheme (valType declaration) && isConstructorValue (valBody declaration)
+  dictionaryScheme (valType declaration) && isDictionaryValueBody (valBody declaration)
   where
     dictionaryScheme ty =
       case ty of

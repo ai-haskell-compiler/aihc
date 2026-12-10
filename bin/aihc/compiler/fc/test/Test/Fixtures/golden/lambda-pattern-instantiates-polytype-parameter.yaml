@@ -36,9 +36,9 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$Sub (b : sType) :: sType {
-    pub 1.c$Dict$Sub :: ∀(b : sType). (tI → b) → t$Dict$Sub b
-  }
+  pub type 1.t$Dict$Sub (b : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Sub (b : sType) : t$Dict$Sub b ~R tI → b
 
   pub type 1.tI :: sType {
     pub 1.cI :: tI
@@ -51,11 +51,10 @@ expected: |-
 
   pub val 1.vsub :: ∀(b : sType). t$Dict$Sub b → tI → b
     = Λ(b : sType). λ($dSub : t$Dict$Sub b).
-      let! c$Dict$Sub ($csub : tI → b) = $dSub;
-      $csub
+      $dSub ▷ axiom-co $ax$Dict$Sub @b
 
   pub val 1.v$fSubI :: t$Dict$Sub tI
-    = c$Dict$Sub @tI v$fSubI$csub
+    = v$fSubI$csub ▷ sym (axiom-co $ax$Dict$Sub @tI)
 
   val 1.v$fSubI$csub :: tI → tI
     = λ(x : tI).

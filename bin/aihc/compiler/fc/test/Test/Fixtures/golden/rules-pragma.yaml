@@ -45,14 +45,13 @@ expected: |-
     pub 1.cCons :: ∀(a : sType). a → tList a → tList a
   }
 
-  pub type 1.t$Dict$C (a : sType) :: sType {
-    pub 1.c$Dict$C :: ∀(a : sType). (a → a) → t$Dict$C a
-  }
+  pub type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → a
 
   pub val 1.vop :: ∀(a : sType). t$Dict$C a → a → a
     = Λ(a : sType). λ($dC : t$Dict$C a).
-      let! c$Dict$C ($cop : a → a) = $dC;
-      $cop
+      $dC ▷ axiom-co $ax$Dict$C @a
 
   pub val 1.vmap :: ∀(a : sType) (b : sType). (a → b) → tList a → tList b
     = Λ(a : sType) (b : sType). λ(x : a → b) (y : tList a).
