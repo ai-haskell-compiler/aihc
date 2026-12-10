@@ -5,6 +5,7 @@ module ResolverGolden
   ( ExpectedStatus (..),
     Outcome (..),
     ResolverCase (..),
+    fixtureExtensions,
     fixtureRoot,
     loadResolverCases,
     parseResolverCaseText,
@@ -23,7 +24,9 @@ import Aihc.Parser
 import Aihc.Parser.Syntax
   ( Extension,
     LanguageEdition (Haskell2010Edition),
+    Module (moduleLanguagePragmas),
     SourceSpan,
+    effectiveExtensions,
     parseExtensionName,
   )
 import Aihc.Resolve
@@ -52,8 +55,6 @@ import Aihc.Resolve
 import Aihc.Resolve.Types (knownSourceSpan)
 import qualified Aihc.Resolve.Syntax as R
 import qualified Aihc.Resolve.Syntax.Traverse as RWalk
-import Aihc.Testing.AnnotatedModule (renderLabeledSource)
-import Aihc.Testing.Extensions (fixtureExtensions)
 import Control.Applicative ((<|>))
 import Data.Aeson ((.!=), (.:), (.:?))
 import qualified Data.Aeson.Key as Key
@@ -67,6 +68,7 @@ import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import qualified Data.Text.IO as TIO
 import qualified Data.Yaml as Y
+import LabeledSource (renderLabeledSource)
 import Prettyprinter (Doc, pretty)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (takeDirectory, takeExtension, (</>))
@@ -101,17 +103,30 @@ data ResolverCase = ResolverCase
   }
   deriving (Eq, Show)
 
+-- | The directory of the golden fixtures, relative to the package
+-- directory. @cabal test@ runs a test suite in the package directory.
 fixtureRoot :: FilePath
 fixtureRoot = "test/Test/Fixtures/golden"
 
+-- | The extensions of a fixture module: one language edition with the
+-- module's own pragmas applied to it. A fixture has no cabal file, so the
+-- test harness gives the language edition.
+fixtureExtensions :: LanguageEdition -> Module -> [Extension]
+fixtureExtensions edition = effectiveExtensions edition . moduleLanguagePragmas
+
+-- | Load all golden fixtures. A missing or empty fixture directory is an
+-- error. Thus a source distribution without the fixtures does not pass
+-- with no tests.
 loadResolverCases :: IO [ResolverCase]
 loadResolverCases = do
   exists <- doesDirectoryExist fixtureRoot
   if not exists
-    then pure []
+    then fail ("The resolver fixture directory " <> fixtureRoot <> " does not exist.")
     else do
       paths <- listFixtureFiles fixtureRoot
-      mapM loadResolverCase paths
+      if null paths
+        then fail ("The resolver fixture directory " <> fixtureRoot <> " has no fixtures.")
+        else mapM loadResolverCase paths
 
 loadResolverCase :: FilePath -> IO ResolverCase
 loadResolverCase path = do

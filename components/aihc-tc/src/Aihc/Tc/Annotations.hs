@@ -414,10 +414,21 @@ data TcEtaExpansion = TcEtaExpansion
 
 -- | One binder of an eta expansion: its type, and the type arguments and
 -- the evidence that instantiate it where the body uses it.
+--
+-- The expression can also take a polytype argument with a different
+-- context. In @withC \@ShowOrd@ with @withC :: (forall a. c a => Proxy a
+-- -> r) -> r@, the expected argument type is @forall a. (Show a, Ord a) =>
+-- Proxy a -> r@. The instantiation of the binder then is under type
+-- lambdas and evidence lambdas for the polytype of the expression:
+-- @/\a. \(d :: ShowOrd a) -> x \@a (sc1 d) (sc2 d)@.
 data TcEtaArgument = TcEtaArgument
   { tcEtaBinderType :: !TcType,
+    -- | The type variables that the instantiation is abstracted over.
+    tcEtaTypeBinders :: ![TyVarId],
     tcEtaTypeArgs :: ![TcType],
-    tcEtaEvidence :: ![EvTerm]
+    tcEtaEvidence :: ![EvTerm],
+    -- | The given evidence that the instantiation is abstracted over.
+    tcEtaEvidenceBinders :: ![EvTerm]
   }
   deriving (Eq, Show)
 
@@ -490,8 +501,8 @@ instance TcAnnotated TcAbstraction where
   fromTcAnnotation annotation = TcAbstraction (tcAnnType annotation) (tcAnnTypeBinders annotation) (tcAnnEvidenceBinders annotation)
 
 instance TcAnnotated TcEtaArgument where
-  toTcAnnotation (TcEtaArgument ty typeArgs evidence) = TcAnnotation ty [] typeArgs evidence [] [] 0
-  fromTcAnnotation annotation = TcEtaArgument (tcAnnType annotation) (tcAnnTypeArgs annotation) (tcAnnEvidenceTerms annotation)
+  toTcAnnotation (TcEtaArgument ty binders typeArgs evidence evidenceBinders) = TcAnnotation ty binders typeArgs evidence evidenceBinders [] 0
+  fromTcAnnotation annotation = TcEtaArgument (tcAnnType annotation) (tcAnnTypeBinders annotation) (tcAnnTypeArgs annotation) (tcAnnEvidenceTerms annotation) (tcAnnEvidenceBinders annotation)
 
 instance TcAnnotated TcComposite where
   toTcAnnotation (TcComposite ty parts) = TcAnnotation ty [] parts [] [] [] 0

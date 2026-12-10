@@ -8,66 +8,33 @@ maintainer: lemmih@gmail.com
 category: Development
 synopsis: Internal type checker tooling support for aihc
 description:
-  This package contains the test suite of aihc-tc and the support code of
-  the type checker developer tools. The tests use the configuration and the
-  sources of the AIHC core libraries. Thus, they are not in the aihc-tc
-  package, and this package does not go to Hackage.
+  This package contains the Hedgehog properties of aihc-tc that the fuzz
+  command of aihc-dev runs. It compiles them from the test suite of aihc-tc,
+  so the properties are in one place. This package does not go to Hackage.
 
 library
   hs-source-dirs:
-    common
     fuzz
-    test
-    ../../bin/aihc/prim-wiring
-
-  other-modules:
-    Aihc.Prim.Wiring
+    ../../components/aihc-tc/test
 
   exposed-modules:
     Aihc.Tc.Fuzz
-    TcAnnotatedGolden
-    TcAnnotatedRender
-    Test.Tc.Interface
+
+  other-modules:
     Test.Tc.Properties
-    Test.Tc.StockClass
-    Test.Tc.Suite
+    Test.Tc.Wiring
 
   build-depends:
-    aeson,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
     aihc-tc,
-    aihc-testing,
     base >=4.16 && <5,
-    bytestring,
     containers,
-    directory,
-    filepath,
     hedgehog,
-    prettyprinter,
     tasty,
     tasty-hedgehog,
-    tasty-hunit,
     text,
     transformers,
-    yaml,
 
   ghc-options: -Wall
-  default-language: GHC2021
-
-test-suite spec
-  type: exitcode-stdio-1.0
-  hs-source-dirs: spec
-  main-is: Spec.hs
-  build-depends:
-    aihc-tc-tooling-common,
-    base >=4.16 && <5,
-    tasty,
-
-  ghc-options:
-    -Wall
-    -threaded
-    -rtsopts
-    "-with-rtsopts=-N -M10G"
-
   default-language: GHC2021

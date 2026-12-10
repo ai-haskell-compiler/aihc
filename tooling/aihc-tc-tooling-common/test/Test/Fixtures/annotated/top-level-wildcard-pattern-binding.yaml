@@ -1,0 +1,26 @@
+annotated:
+- |-
+  module Test where
+  data Flag = On | Off
+       │      │    └─ type: Flag
+       │      └─ type: Flag
+       └─ type: Type
+  flip :: Flag -> Flag
+  flip On = Off
+  │    └─ type: Flag
+  └─ type: Flag → Flag
+  flip Off = On
+  │    └─ type: Flag
+  └─ type: Flag → Flag
+  _ = flip On
+extensions: []
+modules:
+- |
+  module Test where
+  data Flag = On | Off
+  flip :: Flag -> Flag
+  flip On = Off
+  flip Off = On
+  _ = flip On
+reason: A top-level pattern binding that binds no name is only type-checked.
+status: pass

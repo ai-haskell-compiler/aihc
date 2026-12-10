@@ -11,7 +11,6 @@ module Test.Tc.Properties
   )
 where
 
-import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
 import Aihc.Resolve (PackageId (PackageId))
 import Aihc.Tc
   ( ClassInfo (..),
@@ -39,6 +38,7 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Hedgehog (testProperty)
+import Test.Tc.Wiring (primTcConfig, primTcWiring)
 
 tcProperties :: TestTree
 tcProperties =

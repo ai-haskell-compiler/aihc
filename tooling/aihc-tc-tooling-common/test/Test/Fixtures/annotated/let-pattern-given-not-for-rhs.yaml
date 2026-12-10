@@ -1,0 +1,53 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Bool = True | False
+       │      │      └─ type: Bool
+       │      └─ type: Bool
+       └─ type: Type
+  class C a where
+  └─ class methods: m ∷ ∀ a. (C a) ⇒ a → Bool
+    m :: a -> Bool
+  instance C Bool where
+  └─ $fCBool ∷ () ⇒ C Bool
+    m x = x
+    │ └─ type: Bool
+    └─ m ∷ Bool → Bool
+  data T a where
+       └─ type: Type → Type
+    T :: C a => Bool -> T a
+    └─ type: ∀ a. (C a) ⇒ Bool → T a
+  mk :: C a => T a
+  mk = T True
+  │    └─ type: Bool → T a; type-args: a; evidence: given C a
+  └─ type: ∀ a. (C a) ⇒ T a
+  f :: Bool
+  f =
+  └─ type: Bool
+    let T b = (mk :: T Bool)
+        ││ │    └─ type: T Bool; type-args: Bool; evidence: $fCBool
+        ││ └─ type: Bool
+        └─ type: Bool → T Bool; type-args: Bool; evidence: given C Bool
+        └─ type: T Bool
+     in b
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Bool = True | False
+  class C a where
+    m :: a -> Bool
+  instance C Bool where
+    m x = x
+  data T a where
+    T :: C a => Bool -> T a
+  mk :: C a => T a
+  mk = T True
+  f :: Bool
+  f =
+    let T b = (mk :: T Bool)
+     in b
+reason: The given C Bool of the pattern T b exists only after the match. Thus the instance C Bool proves the constraint C Bool of the right-hand side, as in GHC.
+status: pass

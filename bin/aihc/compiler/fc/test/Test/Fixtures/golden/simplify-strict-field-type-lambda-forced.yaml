@@ -1,0 +1,49 @@
+---
+extensions:
+  - RankNTypes
+modules:
+- |
+  module Test where
+
+  data Iface = Iface !(forall x. x -> x)
+
+  wrap :: (forall a. a -> a) -> Iface
+  wrap f = Iface f
+passes:
+- inline: shrink
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tIface :: sType {
+    pub strict [0] 1.cIface :: (∀(x : sType). x → x) → tIface
+  }
+
+  pub val 1.v$WIface :: (∀(x : sType). x → x) → tIface
+    = λ(_strict_field : ∀(x : sType). x → x).
+      let! _ = _strict_field;
+      cIface _strict_field
+
+  pub val 1.vwrap :: (∀(a : sType). a → a) → tIface
+    = λ(x : ∀(a : sType). a → a).
+      let! _ =
+        Λ(x{1} : sType).
+          x @x{1};
+      cIface (Λ(x{1} : sType).
+        x @x{1})
+status: pass
+reason: A type lambda erases to its body, so the case that forces a strict field argument stays when the body is not a value.

@@ -2604,6 +2604,34 @@ static AihcSlot aihc_evacuate_root(AihcSlot root, void *opaque_context) {
   return aihc_evacuate_at(opaque_context, root, 0, &where);
 }
 
+/* Update the wait objects of the threads of a capability in a collection
+   without a stop. A thread record is global, but its wait can name an
+   object of the local heap: aihc_mvar_new makes a young MVar, and a wait
+   on it does not promote it. The write barrier of the wait puts the record
+   into the remembered set. But a collection without a stop drops each
+   global entry of the set (see aihc_scan_remembered_of). Thus the
+   collection moved the object and left the record with a stale pointer.
+   The gen2 marker and a cancel of the wait then read a freed address. The
+   record goes back into the set while its wait names a young object, so
+   that the next collection with a stop updates the wait too. The caller
+   holds the heap lock, which guards the wait fields. */
+static void aihc_update_local_waits(AihcGcContext *context,
+                                    const AihcCapability *owner) {
+  for (AihcStack *stack = owner->machine->stacks; stack != NULL;
+       stack = stack->next) {
+    AihcThread *thread = stack->thread;
+    if (thread->capability != owner->index || thread->blocked_on == NULL) {
+      continue;
+    }
+    unsigned where = 2;
+    thread->blocked_on = (AihcValue *)(uintptr_t)aihc_evacuate_at(
+        context, (AihcSlot)(uintptr_t)thread->blocked_on, 0, &where);
+    if (where < 2) {
+      aihc_gc_keep(context, (AihcValue *)thread);
+    }
+  }
+}
+
 static inline __attribute__((always_inline)) AihcSlot
 aihc_scan_slot(AihcSlot slot, void *opaque_context) {
   AihcScanContext *scan = opaque_context;
@@ -5107,6 +5135,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   if (context.concurrent) {
     aihc_visit_local_roots(capability, root_count, roots, aihc_evacuate_root,
                            &context);
+    aihc_update_local_waits(&context, only);
   } else {
     aihc_visit_roots(capability, root_count, roots, aihc_evacuate_root,
                      &context);

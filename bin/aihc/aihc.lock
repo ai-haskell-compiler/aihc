@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-12-10T11:37:08Z"
+index-state = "2026-12-10T11:39:20Z"
 
 [platforms]
 linux-x86_64 = [

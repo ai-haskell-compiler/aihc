@@ -4088,13 +4088,30 @@ desugarAbstractedExpr abstraction inner = do
 -- | Desugar an expression that the type checker eta expanded: @\x1 ... xn
 -- -> e (x1 \@ts1 ds1) ... (xn \@tsn dsn)@. Each binder has its polytype,
 -- and the body applies it to its type arguments and its evidence.
+--
+-- An argument can be abstracted over the type variables and the givens of
+-- the polytype that the expression takes: @/\as. \gs -> xi \@tsi dsi@.
+-- Then the evidence @dsi@ can use the givens @gs@.
 desugarEtaExpandedExpr :: TcEtaExpansion -> Syn.Expr -> ValueM Expr
 desugarEtaExpandedExpr expansion inner = do
   inner' <- desugarExpr inner
   binders <- mapM (freshBinder "eta" . tcEtaBinderType) (tcEtaArguments expansion)
-  arguments <- zipWithM instantiate binders (tcEtaArguments expansion)
+  arguments <- zipWithM abstracted binders (tcEtaArguments expansion)
   pure (foldr ExLam (foldl ExApp inner' arguments) binders)
   where
+    abstracted binder argument = do
+      let evidencePredicates = [predicate | Ev.EvGiven predicate <- tcEtaEvidenceBinders argument]
+          typeBinders = tcEtaTypeBinders argument
+      evidenceBinders <- mapM freshDictionaryBinder evidencePredicates
+      if null typeBinders && null evidenceBinders
+        then instantiate binder argument
+        else do
+          body <-
+            withTypeVariables typeBinders $
+              withAlternativeScope (not (null typeBinders)) (zipWith Dictionary evidencePredicates evidenceBinders) $
+                instantiate binder argument
+          typeBinders' <- convertTypeBinders typeBinders
+          pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders')
     instantiate binder argument = do
       types <- mapM convertCheckedType (tcEtaTypeArgs argument)
       evidence <- mapM desugarEvidence (tcEtaEvidence argument)
