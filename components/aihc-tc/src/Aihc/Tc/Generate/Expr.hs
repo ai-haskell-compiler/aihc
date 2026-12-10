@@ -15,7 +15,7 @@ module Aihc.Tc.Generate.Expr
 where
 
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
-import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcEtaArgument (..), TcEtaExpansion (..), TcOccurrence (..), TcRecStmt (..), pendingAnnotation, pendingTypeLambdaAnnotation)
+import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcEtaArgument (..), TcEtaExpansion (..), TcOccurrence (..), TcRecStmt (..), pendingAnnotation, pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -752,9 +752,17 @@ checkExpr expected expression = case expression of
 -- with a wanted @Data d0@. The 'ExprEta' wrapper holds the binders and
 -- their instantiations, and the desugarer makes the lambda.
 --
--- An argument whose actual type is a polytype or a meta variable gets no
--- instantiation. The equality of the two function types then relates
--- that argument as before.
+-- An argument whose actual type is a meta variable gets no instantiation.
+-- The equality of the two function types then relates that argument as
+-- before. So does an actual polytype that is the expected polytype.
+--
+-- An actual polytype can have a different context, with the same type
+-- variables and the same body. In @withC \@ShowOrd@ with @withC :: (forall
+-- a. c a => Proxy a -> r) -> r@ and @class (Show a, Ord a) => ShowOrd a@,
+-- the expected argument type can be @forall a. (Show a, Ord a) => Proxy a
+-- -> r@. The binder is then instantiated under the skolems and the givens
+-- of the actual polytype, as an argument of a higher-rank application is.
+-- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
 etaExpandToExpected :: Maybe SourceSpan -> TcType -> (Expr, TcType, [Ct]) -> TcM (Expr, TcType, [Ct])
 etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
   expectedZonked <- zonkType expected
@@ -763,21 +771,38 @@ etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
     then pure result
     else do
       actualZonked <- zonkType actualTy
-      let instantiates (expectedArg, actualArg) = isPolyType expectedArg && not (isPolyType actualArg) && not (isMetaType actualArg)
-          positions = [index | (index, pair) <- zip [1 :: Int ..] (zip expectedArgs (arrowArguments actualZonked)), instantiates pair]
+      let pairs = zip expectedArgs (arrowArguments actualZonked)
+          instantiates (expectedArg, actualArg) = isPolyType expectedArg && not (isPolyType actualArg) && not (isMetaType actualArg)
+          positions = [index | (index, pair) <- zip [1 :: Int ..] pairs, instantiates pair || otherContext pair]
       case positions of
         [] -> pure result
         _ -> do
           let count = maximum positions
               binderTys = take count expectedArgs
               restTy = dropArrows count expectedZonked
-          arguments <- forM (zip [1 :: Int ..] binderTys) $ \(index, binderTy) ->
-            if index `elem` positions
+          arguments <- forM (zip3 [1 :: Int ..] binderTys (map snd pairs)) $ \(index, binderTy, actualArg) ->
+            if index `elem` positions && isPolyType actualArg
               then do
-                (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-                predicateCts <- mapM (predToCt sp "<eta>") predicates
-                pure (instanceTy, TcEtaArgument binderTy typeArgs (map (EvVarTerm . ctEvVar) predicateCts), predicateCts)
-              else pure (binderTy, TcEtaArgument binderTy [] [], [])
+                  boundary <- getUniqueBoundary
+                  skolemized <- skolemizeSigmaType actualArg
+                  (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
+                  predicateCts <- mapM (predToCt sp "<eta>") predicates
+                  (abstracted, residual) <- finishHigherRankArgument sp boundary actualArg skolemized etaPlaceholder instanceTy predicateCts
+                  case peelSourceSpan abstracted of
+                    ETc (ExprAbs abstraction) inner
+                      | isEtaPlaceholder inner ->
+                          pure (actualArg, TcEtaArgument binderTy (tcAbsTypeBinders abstraction) typeArgs (map (EvVarTerm . ctEvVar) predicateCts) (tcAbsEvidenceBinders abstraction), residual)
+                    -- A cast under the givens has no place in an eta
+                    -- argument. The equality of the function types then
+                    -- relates the argument as before.
+                    _ -> pure (binderTy, TcEtaArgument binderTy [] [] [] [], [])
+              else
+                if index `elem` positions
+                  then do
+                    (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
+                    predicateCts <- mapM (predToCt sp "<eta>") predicates
+                    pure (instanceTy, TcEtaArgument binderTy [] typeArgs (map (EvVarTerm . ctEvVar) predicateCts) [], predicateCts)
+                  else pure (binderTy, TcEtaArgument binderTy [] [] [] [], [])
           let targetTy = foldr (\(instanceTy, _, _) rest -> TcFunTy instanceTy rest) restTy arguments
           equality <- wantedDoEq sp targetTy actualTy
           let expansion = TcEtaExpansion expectedZonked [argument | (_, argument, _) <- arguments]
@@ -793,6 +818,29 @@ etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
     isMetaType ty = case ty of
       TcMetaTv {} -> True
       _ -> False
+    -- The two polytypes have the same type variables and the same body,
+    -- but not the same context.
+    otherContext (expectedArg, actualArg) =
+      case (sigmaParts expectedArg, sigmaParts actualArg) of
+        ((expectedBinders, expectedPredicates, expectedBody), (actualBinders, actualPredicates, actualBody)) ->
+          let renaming = Map.fromList [(tvUnique actualBinder, TcTyVar expectedBinder) | (expectedBinder, actualBinder) <- zip expectedBinders actualBinders]
+              rename = applySubst renaming
+           in isPolyType expectedArg
+                && isPolyType actualArg
+                && length expectedBinders == length actualBinders
+                && rename actualBody == expectedBody
+                && rename (TcQualTy actualPredicates actualBody) /= TcQualTy expectedPredicates expectedBody
+    sigmaParts ty = case ty of
+      TcForAllTy binder body -> let (binders, predicates, inner) = sigmaParts body in (binder : binders, predicates, inner)
+      TcQualTy predicates body -> let (binders, more, inner) = sigmaParts body in (binders, predicates <> more, inner)
+      _ -> ([], [], ty)
+    peelSourceSpan inner = case inner of
+      ESourceSpan _ rest -> peelSourceSpan rest
+      _ -> inner
+    -- The argument of 'finishHigherRankArgument' only carries its
+    -- abstraction back. The desugarer never sees it.
+    etaPlaceholder = EQuasiQuote Nothing "" "<eta>"
+    isEtaPlaceholder inner = inner == etaPlaceholder
 
 -- | Give lambda parameters their expected types before the body check.
 checkLambda :: TcType -> Maybe SourceSpan -> [Pattern] -> Expr -> TcM (Expr, TcType, [Ct])
