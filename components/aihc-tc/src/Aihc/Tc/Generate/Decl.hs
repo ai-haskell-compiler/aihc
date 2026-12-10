@@ -5572,11 +5572,11 @@ registerDataFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl = do
 
 registerDataFamilyInstance :: (Text, Text) -> DataFamilyInst -> TcM [TcBindingResult]
 registerDataFamilyInstance (packageName, moduleName') familyInst = do
-  (kindParams, paramInfos) <- dataFamilyInstanceParams familyInst
+  (kindParams, writtenParams) <- dataFamilyInstanceParams familyInst
   let tvEnv =
         Map.fromList
           [ (paramName param, (paramTyVar param, paramKind param))
-          | param <- kindParams <> paramInfos
+          | param <- kindParams <> writtenParams
           ]
   constructorNames <- concat <$> mapM dataConNames (dataFamilyInstConstructors familyInst)
   kinds <- getKinds
@@ -5591,7 +5591,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- The head variables do not scope over a GADT constructor
               -- signature. Thus, the @x@ of @Cons :: Sing x -> Sing (x ': xs)@
               -- is a new variable, also in @data instance Sing (x :: [k])@.
-              let headParams = kindParams <> paramInfos
+              let headParams = kindParams <> writtenParams
               bindings <- mapM (registerDataConWithResult (map paramName headParams) headParams familyType) (dataFamilyInstConstructors familyInst)
               -- Under PolyKinds the head and the fields can leave the kind
               -- of a parameter open, as @b@ in @Vector (Const a b)@. GHC
@@ -5600,8 +5600,14 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- are kind-polymorphic. Without PolyKinds the open kinds
               -- default to 'Type' later.
               polyKinds <- isPolyKindOrigin (packageName, moduleName')
-              when polyKinds (generalizeTyVarKinds (map paramTyVar paramInfos))
+              when polyKinds (generalizeTyVarKinds (map paramTyVar writtenParams))
+              -- The kind of a parameter can use a later parameter, as the
+              -- @k@ of @P (a :: k) k@. The representation type constructor
+              -- then takes @k@ first, as a visible dependent binder, as in
+              -- GHC.
+              paramInfos <- kindOrderedParams writtenParams
               representationKind <- tyConKindFromParams paramInfos (dataFamilyInstKind familyInst) >>= zonkKind
+              dependent <- dependentParams paramInfos representationKind
               -- A kind variable that the head names, as the @k@ of
               -- @Sing (x :: [k])@, is a kind variable of the representation
               -- type constructor, and not one of its type parameters.
@@ -5627,7 +5633,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
                       { tciName = representationName,
                         tciArity = length paramInfos,
                         tciTyCon = representationTyCon,
-                        tciKindScheme = Scheme representationKindVariables [] [] representationKind,
+                        tciKindScheme = Scheme representationKindVariables (map snd dependent) (map (uncurry visibleDependentPred) dependent) representationKind,
                         tciFlavor = DataTyCon,
                         tciTypeSynonym = Nothing,
                         tciInjectivity = Nothing
@@ -5655,6 +5661,24 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
     _ -> do
       emitError Nothing (OtherError ("invalid data-family instance head: " <> show familyType))
       pure []
+
+-- | Put each parameter after the parameters that its kind uses. The other
+-- parameters keep their order.
+kindOrderedParams :: [ParamInfo] -> TcM [ParamInfo]
+kindOrderedParams params = do
+  kinds <- mapM (zonkKind . paramKind) params
+  let uses param kind =
+        [ tvUnique (paramTyVar other)
+        | other <- params,
+          tvUnique (paramTyVar other) /= tvUnique (paramTyVar param),
+          typeMentionsTyVar (paramTyVar other) kind
+        ]
+  pure (place [] [(param, uses param kind) | (param, kind) <- zip params kinds])
+  where
+    place placed pending =
+      case break (all (`elem` map (tvUnique . paramTyVar) placed) . snd) pending of
+        (_, []) -> placed <> map fst pending
+        (before, (param, _) : after) -> place (placed <> [param]) (before <> after)
 
 -- | Use the first constructor for an inhabited instance. An empty instance
 -- uses its source head because it has no constructor to identify it.

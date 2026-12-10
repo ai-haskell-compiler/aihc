@@ -68,6 +68,7 @@ import Aihc.Tc.Syntax
     addNameCast,
     addNameTc,
     annotateBranchCast,
+    annotateGeneratorCast,
     annotateExprCast,
     annotateFunCast,
     annotateRhsCast,
@@ -2673,10 +2674,12 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
           patCheck <- checkPattern ambient pat elemTy
           ev <- freshEvVar
           let srcSp = exprSpan src <|> ambient
-              srcListCt = mkWantedCt (EqPred srcTy (TcTyCon listTyCon' [elemTy])) ev (AppOrigin srcSp) srcSp
+              srcListTy = TcTyCon listTyCon' [elemTy]
+              srcListCt = mkWantedCt (EqPred srcTy srcListTy) ev (AppOrigin srcSp) srcSp
+              src'' = annotateGeneratorCast srcListTy ev src'
           (rest', body', bodyTy, bodyCts) <- withPatternScope patCheck (go (qual : seen) ambient rest)
           remainingCts <- solvePatternBranch ambient patCheck bodyTy bodyCts
-          pure (CompGen tc (annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)) src' : rest', body', bodyTy, srcCts ++ [srcListCt] ++ remainingCts)
+          pure (CompGen tc (annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)) src'' : rest', body', bodyTy, srcCts ++ [srcListCt] ++ remainingCts)
         CompGuard tc guard -> do
           (guard', guardTy, guardCts) <- inferExpr guard
           ev <- freshEvVar
