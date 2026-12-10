@@ -130,9 +130,23 @@ orderKey text origin =
       | unique >= localBias -> 2 * fromIntegral localBias - 1
       | otherwise -> fromIntegral (unique + localBias)
     OriginTop {} -> topBit .|. textPrefix text
-  where
-    localBias = 4611686018427387904 :: Int
-    topBit = 9223372036854775808
+
+-- | The bias that moves a local unique into the range of a key.
+localBias :: Int
+localBias = 4611686018427387904
+
+-- | The top bit of a key. Only the key of a top-level name has this bit.
+topBit :: Word64
+topBit = 9223372036854775808
+
+-- | Whether a key holds the full unique of a local name. Then two names
+-- that have this key are both local and have the same unique, and a
+-- comparison does not read their origins. A unique outside the range of
+-- the key gets the smallest or the largest key, so these two keys do not
+-- hold a full unique.
+isExactLocalKey :: Word64 -> Bool
+isExactLocalKey key = key /= 0 && key < topBit - 1
+{-# INLINE isExactLocalKey #-}
 
 -- | The first seven bytes of a text, as a big-endian number.
 textPrefix :: Text -> Word64
@@ -191,10 +205,12 @@ sameObject left right = isTrue# (reallyUnsafePtrEquality# left right)
 
 -- | The equality of two names that have the same key.
 sameName :: Name -> Name -> Bool
-sameName left right =
-  sameOrigin (nameOrigin left) (nameOrigin right)
-    && nameSort left == nameSort right
-    && sameText (nameText left) (nameText right)
+sameName (MkName key leftText leftSort leftOrigin) (MkName _ rightText rightSort rightOrigin)
+  | isExactLocalKey key = leftSort == rightSort && sameText leftText rightText
+  | otherwise =
+      sameOrigin leftOrigin rightOrigin
+        && leftSort == rightSort
+        && sameText leftText rightText
 {-# NOINLINE sameName #-}
 
 -- The key gives the order of most pairs of names. Local uniques
@@ -213,22 +229,24 @@ instance Ord Name where
 -- Each step is a separate case expression, and not a chain of '<>'.
 -- Thus the compiled code makes no closure for the later steps.
 compareName :: Name -> Name -> Ordering
-compareName (MkName _ leftText leftSort leftOrigin) (MkName _ rightText rightSort rightOrigin) =
-  case leftOrigin of
-    OriginLocal (Unique leftUnique) ->
-      case rightOrigin of
-        OriginLocal (Unique rightUnique)
-          | leftUnique < rightUnique -> LT
-          | leftUnique > rightUnique -> GT
-          | otherwise -> thenOrder (compareText leftText rightText) (compare leftSort rightSort)
-        OriginTop {} -> LT
-    OriginTop (PackageId leftPackage) leftModule ->
-      case rightOrigin of
-        OriginLocal {} -> GT
-        OriginTop (PackageId rightPackage) rightModule ->
-          thenOrder (compareText leftText rightText) $
-            thenOrder (compare leftSort rightSort) $
-              thenOrder (compareText leftPackage rightPackage) (compareText leftModule rightModule)
+compareName (MkName key leftText leftSort leftOrigin) (MkName _ rightText rightSort rightOrigin)
+  | isExactLocalKey key = thenOrder (compareText leftText rightText) (compare leftSort rightSort)
+  | otherwise =
+      case leftOrigin of
+        OriginLocal (Unique leftUnique) ->
+          case rightOrigin of
+            OriginLocal (Unique rightUnique)
+              | leftUnique < rightUnique -> LT
+              | leftUnique > rightUnique -> GT
+              | otherwise -> thenOrder (compareText leftText rightText) (compare leftSort rightSort)
+            OriginTop {} -> LT
+        OriginTop (PackageId leftPackage) leftModule ->
+          case rightOrigin of
+            OriginLocal {} -> GT
+            OriginTop (PackageId rightPackage) rightModule ->
+              thenOrder (compareText leftText rightText) $
+                thenOrder (compare leftSort rightSort) $
+                  thenOrder (compareText leftPackage rightPackage) (compareText leftModule rightModule)
 {-# NOINLINE compareName #-}
 
 -- | The first order if it is not 'EQ', else the second order. The second
