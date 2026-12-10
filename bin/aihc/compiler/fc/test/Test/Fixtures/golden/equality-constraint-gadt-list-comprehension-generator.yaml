@@ -1,0 +1,12 @@
+extensions:
+- GADTs
+modules:
+- |
+  module Test where
+  data Flag = Off | On
+  data Equal a b where
+    Equal :: Equal a a
+  flags :: Equal b Flag -> [b] -> [Flag]
+  flags Equal v = [x | x <- v]
+status: pass
+reason: A given equality can give the variable of a list comprehension generator the type Flag. The source of the generator has the type [b], so FC needs a cast onto [Flag].
