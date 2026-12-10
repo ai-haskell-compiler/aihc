@@ -23,6 +23,8 @@ import Aihc.Capi (CapiWrapper, interfaceCapiWrappers, renderCapiStub)
 import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (ensureCompilerHeaders)
 import Aihc.Fc qualified as Fc
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value qualified as J
 import Aihc.Native (NativeTarget (AppleArm64), OptimizationLevel (O2), backendCompiler, hostNativeTarget)
 import Aihc.Parser
   ( ParseResult (..),
@@ -74,10 +76,10 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc (MergeCheck (..), TcBindingResult, TcConfig, TcDiagnostic (..), TcErrorKind (..), TcSeverity (..), TcInterface (..), TcKinds, TcWiring, emptyTcInterface, mergeTcInterfaces, mkTcKinds, renderFunDepNames, renderPred, renderTcType, tcInterfaceTerms, tcModuleBindings, tcModuleDiagnostics, tcModuleSuccess, typecheckModuleSccWithInterface, typecheckModulesWithInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Testing.Extensions (fixtureExtensions)
+import Aihc.Yaml (readYamlFile)
 import Control.Exception (evaluate)
 import Control.Monad (filterM, forM, unless)
-import Data.Aeson ((.!=), (.:), (.:?))
-import Data.Aeson.Types (parseEither, withArray, withObject)
+import Data.Bifunctor (first)
 import Data.Char (isAlpha, isAlphaNum, isSpace, toLower)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (dropWhileEnd, nub, sort, sortOn)
@@ -87,7 +89,6 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import Data.Yaml qualified as Y
 import System.Directory (doesDirectoryExist, getCurrentDirectory, listDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (ExitSuccess))
@@ -175,31 +176,32 @@ loadEvalCases = do
 
 loadEvalCase :: FilePath -> FilePath -> IO EvalCase
 loadEvalCase root path = do
-  raw <- Y.decodeFileEither path
+  raw <- readYamlFile path
   case raw of
-    Left err -> fail ("Invalid YAML eval fixture " <> path <> ": " <> Y.prettyPrintParseException err)
+    Left err -> fail ("Invalid YAML eval fixture " <> T.unpack err)
     Right value -> case parseEvalFixture root path value of
       Left e -> fail e
       Right c -> pure c
 
-parseEvalFixture :: FilePath -> FilePath -> Y.Value -> Either String EvalCase
+parseEvalFixture :: FilePath -> FilePath -> J.Value -> Either String EvalCase
 parseEvalFixture root path value = do
   (extNames, modules, expression, output, expectedError, expectedException, expectedStdout, evaluators, statusText, reasonText) <-
-    parseEither
-      ( withObject "eval fixture" $ \obj -> do
-          exts <- obj .:? "extensions" .!= []
-          mods <- obj .: "modules" >>= parseModules
-          expr <- obj .: "expression"
-          expected <- obj .: "output"
-          failureError <- obj .:? "error"
-          exception <- obj .:? "exception"
-          stdoutOutput <- obj .:? "stdout"
-          fixtureEvaluators <- obj .:? "evaluators" .!= ["fc", "grin"]
-          status <- obj .: "status"
-          reason <- obj .:? "reason" .!= ""
-          pure (exts, mods, expr, expected, failureError, exception, stdoutOutput, fixtureEvaluators, status, reason)
-      )
-      value
+    first (T.unpack . D.renderDecodeError) $
+      D.decodeValue
+        ( D.objectWithExtraKeys $ do
+            exts <- D.fieldOr "extensions" [] (D.list D.text)
+            mods <- D.field "modules" parseModules
+            expr <- D.field "expression" D.text
+            expected <- D.field "output" D.text
+            failureError <- D.optionalField "error" D.text
+            exception <- D.optionalField "exception" D.text
+            stdoutOutput <- D.optionalField "stdout" D.text
+            fixtureEvaluators <- D.fieldOr "evaluators" ["fc", "grin"] (D.list D.text)
+            status <- D.field "status" D.text
+            reason <- D.fieldOr "reason" "" D.text
+            pure (exts, mods, expr, expected, failureError, exception, stdoutOutput, fixtureEvaluators, status, reason)
+        )
+        value
   if null modules
     then Left ("Eval fixture must define at least one module in " <> path)
     else do
@@ -251,12 +253,11 @@ validateEvaluators path evaluators
         [] -> Right ()
         invalid -> Left ("Unknown eval fixture evaluators " <> show invalid <> " in " <> path)
 
-parseModules :: Y.Value -> Y.Parser [Text]
-parseModules = withArray "modules" $ \arr ->
-  mapM parseModuleEntry (foldr (:) [] arr)
+parseModules :: J.Value -> D.Decoder [Text]
+parseModules = D.list parseModuleEntry
   where
-    parseModuleEntry (Y.String t) = pure t
-    parseModuleEntry _ = fail "each module must be a string"
+    parseModuleEntry (J.String t) = pure t
+    parseModuleEntry _ = D.failDecode "each module must be a string"
 
 -- | The shared compilation environment: every module of aihc-prim and
 -- aihc-base, resolved, typechecked and desugared once per test run.

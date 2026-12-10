@@ -47,17 +47,16 @@ expected: |-
     pub 1.cOther :: tLabel
   }
 
-  pub type 1.t$Dict$Describe (a : sType) :: sType {
-    pub 1.c$Dict$Describe :: ∀(a : sType). (a → tBool) → t$Dict$Describe a
-  }
+  pub type 1.t$Dict$Describe (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Describe (a : sType) : t$Dict$Describe a ~R a → tBool
 
   pub val 1.visZero :: ∀(a : sType). t$Dict$Describe a → a → tBool
     = Λ(a : sType). λ($dDescribe : t$Dict$Describe a).
-      let! c$Dict$Describe ($cisZero : a → tBool) = $dDescribe;
-      $cisZero
+      $dDescribe ▷ axiom-co $ax$Dict$Describe @a
 
   pub val 1.v$fDescribeBool :: t$Dict$Describe tBool
-    = c$Dict$Describe @tBool v$fDescribeBool$cisZero
+    = v$fDescribeBool$cisZero ▷ sym (axiom-co $ax$Dict$Describe @tBool)
 
   val 1.v$fDescribeBool$cisZero :: tBool → tBool
     = λ(x : tBool).

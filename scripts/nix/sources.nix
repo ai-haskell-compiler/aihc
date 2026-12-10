@@ -57,6 +57,10 @@
   coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir"];
 
   projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
+
+  # The json library of aihc is private. The tooling packages compile its
+  # source directory in place, so their tests need it.
+  sharedTestSources = ["bin/aihc/libs/json/"];
 in rec {
   # Source filtering: only include relevant files for each component.
   # This prevents rebuilds when unrelated files change.
@@ -156,9 +160,9 @@ in rec {
     };
 
   # Include the Cabal files that cabal.project names. Include full source
-  # for the test packages.
+  # for the test packages and the shared test sources.
   projectTestSrc = packageDirectories: pkgs: let
-    testPrefixes = map (directory: directory + "/") packageDirectories;
+    testPrefixes = map (directory: directory + "/") packageDirectories ++ sharedTestSources;
   in
     pkgs.lib.cleanSourceWith {
       src = pkgs.lib.cleanSource root;

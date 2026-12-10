@@ -590,7 +590,7 @@ initialInliner config env decls givenUnfoldings supply =
     aliases = templateAliases (Map.withoutKeys declarations escaping) declarations
     dictionaryFunction declaration =
       functionArity (valBody declaration) > 0
-        && isConstructorValue (valBody declaration)
+        && isDictionaryValueBody (valBody declaration)
         && isDictionaryType (typeResult (valType declaration))
     typeResult ty =
       case ty of

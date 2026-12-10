@@ -28,14 +28,13 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Step (a : sType) :: sType {
-    1.c$Dict$Step :: ∀(a : sType). (a → a) → t$Dict$Step a
-  }
+  type 1.t$Dict$Step (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Step (a : sType) : t$Dict$Step a ~R a → a
 
   val 1.vstep :: ∀(a : sType). t$Dict$Step a → a → a
     = Λ(a : sType). λ($dStep : t$Dict$Step a).
-      let! c$Dict$Step ($cstep : a → a) = $dStep;
-      $cstep
+      $dStep ▷ axiom-co $ax$Dict$Step @a
 
   pub val 1.vtwice :: ∀(a : sType). t$Dict$Step a → a → a
     = Λ(a : sType). λ($dStep : t$Dict$Step a) (x : a).

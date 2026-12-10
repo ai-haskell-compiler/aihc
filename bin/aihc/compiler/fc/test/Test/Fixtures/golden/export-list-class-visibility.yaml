@@ -30,14 +30,13 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$C (a : sType) :: sType {
-    pub 1.c$Dict$C :: ∀(a : sType). (a → a) → t$Dict$C a
-  }
+  pub type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → a
 
   pub val 1.vmethod :: ∀(a : sType). t$Dict$C a → a → a
     = Λ(a : sType). λ($dC : t$Dict$C a).
-      let! c$Dict$C ($cmethod : a → a) = $dC;
-      $cmethod
+      $dC ▷ axiom-co $ax$Dict$C @a
 
   pub val 1.v$dmmethod :: ∀(a : sType). t$Dict$C a → a → a
     = Λ(a : sType). λ(unused $dC : t$Dict$C a) (x : a).
@@ -47,13 +46,12 @@ expected: |-
   scope 3 = "aihc-prim" GHC.Types
 
   import headers
-    constructors [2.c$Dict$C] 2.t$Dict$C :: ∀(a : sType). sType;
+    2.t$Dict$C :: ∀(a : sType). sType;
     constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
     3.sLiftedRep :: tRuntimeRep;
     constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
     3.sType :: sType;
-    2.c$Dict$C :: ∀(a : sType). (a → a) → t$Dict$C a;
     2.v$dmmethod :: ∀(a : sType). t$Dict$C a → a → a;
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cLifted :: tLevity;
@@ -63,12 +61,15 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
+  import axioms
+    2.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → a
+
   type 1.tT :: sType {
     pub 1.cT :: tT
   }
 
   pub val 1.v$fCT :: t$Dict$C tT
-    = c$Dict$C @tT v$fCT$cmethod
+    = v$fCT$cmethod ▷ sym (axiom-co $ax$Dict$C @tT)
 
   val 1.v$fCT$cmethod :: tT → tT
     = v$dmmethod @tT v$fCT

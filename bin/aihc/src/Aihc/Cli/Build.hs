@@ -223,7 +223,7 @@ linkPrograms reporter options adjust targetsOf = do
       targetDirectory = nativeTargetStoreDirectory target
       report = progressReport reporter
       verbose message = when (buildVerbose options) (report (ProgressLog message))
-      printTimings message = when (buildPrintTimings options) (report (ProgressLog message))
+      printTimings = if buildPrintTimings options then Just (report . ProgressLog) else Nothing
   levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (buildLto options) (buildOptimization options)
   let config =
         adjust

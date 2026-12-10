@@ -33,9 +33,9 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$FunctorT (k : sType) (k' : sType) (t : (k → sType) → k' → sType) :: sType {
-    pub 1.c$Dict$FunctorT :: ∀(k : sType) (k' : sType) (t : (k → sType) → k' → sType). (∀(f : k → sType) (g : k → sType) (x : k'). (∀(a : k). f a → g a) → t f x → t g x) → t$Dict$FunctorT k k' t
-  }
+  pub type 1.t$Dict$FunctorT (k : sType) (k' : sType) (t : (k → sType) → k' → sType) :: sType {}
+
+  axiom 1.$ax$Dict$FunctorT (k : sType) (k' : sType) (t : (k → sType) → k' → sType) : t$Dict$FunctorT k k' t ~R ∀(f : k → sType) (g : k → sType) (x : k'). (∀(a : k). f a → g a) → t f x → t g x
 
   pub type 1.t$Dict$MonadT (k0 : sType) (t : (k0 → sType) → k0 → sType) :: sType {
     pub 1.c$Dict$MonadT :: ∀(k0 : sType) (t : (k0 → sType) → k0 → sType). t$Dict$FunctorT k0 k0 t → (∀(f : k0 → sType) (a : k0). t (t f) a → t f a) → (∀(f : k0 → sType) (g : k0 → sType) (a : k0). t$Dict$MonadT k0 t → (∀(x : k0). f x → t g x) → t f a → t g a) → t$Dict$MonadT k0 t
@@ -44,9 +44,7 @@ expected: |-
   pub val 1.vtmap :: ∀(k : sType) (k' : sType) (t : (k → sType) → k' → sType) (f : k → sType) (g : k → sType) (x : k'). t$Dict$FunctorT k k' t → (∀(a : k). f a → g a) → t f x → t g x
     = Λ(k : sType) (k' : sType) (t : (k → sType) → k' → sType) (f : k → sType) (g : k → sType) (x : k').
     λ($dFunctorT : t$Dict$FunctorT k k' t).
-      let! c$Dict$FunctorT ($ctmap : ∀(f{1} : k → sType) (g{1} : k → sType) (x{1} : k'). (∀(a : k). f{1} a → g{1} a) → t f{1} x{1} → t g{1} x{1}) =
-        $dFunctorT;
-      $ctmap @f @g @x
+      ($dFunctorT ▷ axiom-co $ax$Dict$FunctorT @k @k' @t) @f @g @x
 
   pub val 1.vtjoin :: ∀(k0 : sType) (t : (k0 → sType) → k0 → sType) (f : k0 → sType) (a : k0). t$Dict$MonadT k0 t → t (t f) a → t f a
     = Λ(k0 : sType) (t : (k0 → sType) → k0 → sType) (f : k0 → sType) (a : k0). λ($dMonadT : t$Dict$MonadT k0 t).

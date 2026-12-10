@@ -61,13 +61,13 @@ expected: |-
     pub 1.cBox :: ∀(a : sType). a → tBox a
   }
 
-  pub type 1.t$Dict$Required (a : sType) :: sType {
-    pub 1.c$Dict$Required :: ∀(a : sType). (a → a) → t$Dict$Required a
-  }
+  pub type 1.t$Dict$Required (a : sType) :: sType {}
 
-  pub type 1.t$Dict$Any (a : sType) :: sType {
-    pub 1.c$Dict$Any :: ∀(a : sType). (a → a) → t$Dict$Any a
-  }
+  axiom 1.$ax$Dict$Required (a : sType) : t$Dict$Required a ~R a → a
+
+  pub type 1.t$Dict$Any (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Any (a : sType) : t$Dict$Any a ~R a → a
 
   pub type 1.tWrapped (a : sType) :: sType {
     pub 1.cWrapped :: ∀(a : sType). tBox a → tWrapped a
@@ -87,13 +87,11 @@ expected: |-
 
   pub val 1.vrequired :: ∀(a : sType). t$Dict$Required a → a → a
     = Λ(a : sType). λ($dRequired : t$Dict$Required a).
-      let! c$Dict$Required ($crequired : a → a) = $dRequired;
-      $crequired
+      $dRequired ▷ axiom-co $ax$Dict$Required @a
 
   pub val 1.vanyValue :: ∀(a : sType). t$Dict$Any a → a → a
     = Λ(a : sType). λ($dAny : t$Dict$Any a).
-      let! c$Dict$Any ($canyValue : a → a) = $dAny;
-      $canyValue
+      $dAny ▷ axiom-co $ax$Dict$Any @a
 
   pub val 1.v$dmanyValue :: ∀(a : sType). t$Dict$Any a → t$Dict$Required a → a → a
     = Λ(a : sType). λ(unused $dAny : t$Dict$Any a) ($dRequired : t$Dict$Required a) (x : a).
@@ -101,7 +99,7 @@ expected: |-
 
   pub val 1.v$fRequiredBoxa :: ∀(a : sType). t$Dict$Required a → t$Dict$Required (tBox a)
     = Λ(a : sType). λ($dRequired : t$Dict$Required a).
-      c$Dict$Required @(tBox a) (v$fRequiredBoxa$crequired @a $dRequired)
+      (v$fRequiredBoxa$crequired @a $dRequired) ▷ sym (axiom-co $ax$Dict$Required @(tBox a))
 
   val 1.v$fRequiredBoxa$crequired :: ∀(a : sType). t$Dict$Required a → tBox a → tBox a
     = Λ(a : sType). λ(unused $dRequired : t$Dict$Required a) (x : tBox a).
@@ -109,7 +107,7 @@ expected: |-
 
   pub val 1.v$fRequiredWrappeda :: ∀(a : sType). t$Dict$Required a → t$Dict$Required (tWrapped a)
     = Λ(a : sType). λ($dRequired : t$Dict$Required a).
-      c$Dict$Required @(tWrapped a) (v$fRequiredWrappeda$crequired @a $dRequired)
+      (v$fRequiredWrappeda$crequired @a $dRequired) ▷ sym (axiom-co $ax$Dict$Required @(tWrapped a))
 
   val 1.v$fRequiredWrappeda$crequired :: ∀(a : sType). t$Dict$Required a → tWrapped a → tWrapped a
     = Λ(a : sType). λ(unused $dRequired : t$Dict$Required a) (x : tWrapped a).
@@ -117,7 +115,7 @@ expected: |-
 
   pub val 1.v$fAnyWrappeda :: ∀(a : sType). t$Dict$Required a → t$Dict$Any (tWrapped a)
     = Λ(a : sType). λ($dRequired : t$Dict$Required a).
-      c$Dict$Any @(tWrapped a) (v$fAnyWrappeda$canyValue @a $dRequired)
+      (v$fAnyWrappeda$canyValue @a $dRequired) ▷ sym (axiom-co $ax$Dict$Any @(tWrapped a))
 
   val 1.v$fAnyWrappeda$canyValue :: ∀(a : sType). t$Dict$Required a → tWrapped a → tWrapped a
     = Λ(a : sType). λ($dRequired : t$Dict$Required a).

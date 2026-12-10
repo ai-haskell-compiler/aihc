@@ -51,17 +51,16 @@ expected: |-
     pub 1.cBox :: ∀(a : sType). a → tBox a
   }
 
-  type 1.t$Dict$Toggle (a : sType) :: sType {
-    1.c$Dict$Toggle :: ∀(a : sType). (a → a) → t$Dict$Toggle a
-  }
+  type 1.t$Dict$Toggle (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Toggle (a : sType) : t$Dict$Toggle a ~R a → a
 
   val 1.vtoggle :: ∀(a : sType). t$Dict$Toggle a → a → a
     = Λ(a : sType). λ($dToggle : t$Dict$Toggle a).
-      let! c$Dict$Toggle ($ctoggle : a → a) = $dToggle;
-      $ctoggle
+      $dToggle ▷ axiom-co $ax$Dict$Toggle @a
 
   pub val 1.v$fToggleFlag :: t$Dict$Toggle tFlag
-    = c$Dict$Toggle @tFlag v$fToggleFlag$ctoggle
+    = v$fToggleFlag$ctoggle ▷ sym (axiom-co $ax$Dict$Toggle @tFlag)
 
   val 1.v$fToggleFlag$ctoggle :: tFlag → tFlag
     = λ(x : tFlag).
@@ -74,7 +73,7 @@ expected: |-
 
   pub val 1.v$fToggleBoxa :: ∀(a : sType). t$Dict$Toggle a → t$Dict$Toggle (tBox a)
     = Λ(a : sType). λ($dToggle : t$Dict$Toggle a).
-      c$Dict$Toggle @(tBox a) (v$fToggleBoxa$ctoggle @a $dToggle)
+      (v$fToggleBoxa$ctoggle @a $dToggle) ▷ sym (axiom-co $ax$Dict$Toggle @(tBox a))
 
   val 1.v$fToggleBoxa$ctoggle :: ∀(a : sType). t$Dict$Toggle a → tBox a → tBox a
     = Λ(a : sType). λ($dToggle : t$Dict$Toggle a) (x : tBox a).
@@ -85,7 +84,7 @@ expected: |-
     = v$fToggleBoxa @tFlag v$fToggleFlag
 
   pub val 1.vrunBox :: tBox tFlag → tBox tFlag
-    = v$ssloop35 cOn
+    = v$ssloop33 cOn
 
   val 1.vloop :: ∀(a : sType). t$Dict$Toggle a → tFlag → a → a
     = Λ(a : sType). λ($dToggle : t$Dict$Toggle a) (x : tFlag) (y : a).
@@ -101,32 +100,30 @@ expected: |-
       vloop @a $dToggle
 
   pub val 1.vrun :: tFlag → tFlag
-    = v$ssloop74 cOn
+    = v$ssloop69 cOn
 
-  val 1.v$sstoggle43 :: tBox tFlag → tBox tFlag
-    = let! c$Dict$Toggle ($ctoggle : tBox tFlag → tBox tFlag) = v$dToggle$1;
-    $ctoggle
+  val 1.v$sstoggle40 :: tBox tFlag → tBox tFlag
+    = v$dToggle$1 ▷ axiom-co $ax$Dict$Toggle @(tBox tFlag)
 
-  val 1.v$ssloop35 :: tFlag → tBox tFlag → tBox tFlag
+  val 1.v$ssloop33 :: tFlag → tBox tFlag → tBox tFlag
     = λ(x : tFlag) (y : tBox tFlag).
       case x of {
         cOff →
           y;
         cOn →
-          v$ssloop35 cOff (v$sstoggle43 y)
+          v$ssloop33 cOff (v$sstoggle40 y)
       }
 
-  val 1.v$sstoggle82 :: tFlag → tFlag
-    = let! c$Dict$Toggle ($ctoggle : tFlag → tFlag) = v$fToggleFlag;
-    $ctoggle
+  val 1.v$sstoggle76 :: tFlag → tFlag
+    = v$fToggleFlag ▷ axiom-co $ax$Dict$Toggle @tFlag
 
-  val 1.v$ssloop74 :: tFlag → tFlag → tFlag
+  val 1.v$ssloop69 :: tFlag → tFlag → tFlag
     = λ(x : tFlag) (y : tFlag).
       case x of {
         cOff →
           y;
         cOn →
-          v$ssloop74 cOff (v$sstoggle82 y)
+          v$ssloop69 cOff (v$sstoggle76 y)
       }
 status: pass
 reason: Distinct dictionary arguments still use indirect calls in top-level recursive functions.

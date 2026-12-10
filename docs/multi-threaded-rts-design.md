@@ -1004,6 +1004,8 @@ A card of a large boxed array is one byte. Two capabilities can set the same
 card at the same time. Both store the same value with a relaxed atomic byte
 store, so the race has a defined result. A dirty card is a unit of scan
 work. The worker that clears a card with an atomic exchange scans its run.
+Each group of 64 cards also has one byte. When a card turns dirty, the
+barrier sets the byte of its group with the same relaxed store.
 
 The barrier work is budgeted. The cold path of the write barrier counts
 the scan work it adds: one object for a remembered set entry, and one run

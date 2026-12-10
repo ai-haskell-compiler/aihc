@@ -32,23 +32,21 @@ expected: |-
     pub 1.cResult :: tResult
   }
 
-  pub type 1.t$Dict$Render (a : sType) :: sType {
-    pub 1.c$Dict$Render :: ∀(a : sType). (a → tResult) → t$Dict$Render a
-  }
+  pub type 1.t$Dict$Render (a : sType) :: sType {}
 
-  pub type 1.t$Dict$Convert (a : sType) :: sType {
-    pub 1.c$Dict$Convert :: ∀(a : sType). (∀(b : sType). t$Dict$Render b → a → b → tResult) → t$Dict$Convert a
-  }
+  axiom 1.$ax$Dict$Render (a : sType) : t$Dict$Render a ~R a → tResult
+
+  pub type 1.t$Dict$Convert (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Convert (a : sType) : t$Dict$Convert a ~R ∀(b : sType). t$Dict$Render b → a → b → tResult
 
   pub val 1.vrender :: ∀(a : sType). t$Dict$Render a → a → tResult
     = Λ(a : sType). λ($dRender : t$Dict$Render a).
-      let! c$Dict$Render ($crender : a → tResult) = $dRender;
-      $crender
+      $dRender ▷ axiom-co $ax$Dict$Render @a
 
   pub val 1.vconvert :: ∀(a : sType) (b : sType). t$Dict$Convert a → t$Dict$Render b → a → b → tResult
     = Λ(a : sType) (b : sType). λ($dConvert : t$Dict$Convert a) ($dRender : t$Dict$Render b).
-      let! c$Dict$Convert ($cconvert : ∀(b{1} : sType). t$Dict$Render b{1} → a → b{1} → tResult) = $dConvert;
-      $cconvert @b $dRender
+      ($dConvert ▷ axiom-co $ax$Dict$Convert @a) @b $dRender
 status: pass
 reason: class dictionaries store constrained polymorphic methods as ordinary function
   fields

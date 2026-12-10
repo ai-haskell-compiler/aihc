@@ -49,6 +49,7 @@ Set these environment variables when you run the program:
 | `AIHC_PROFILE` | `PROGRAM.prof` | The path of the report. The folded stacks go to the same path with `.folded` in place of `.prof`. |
 | `AIHC_PROFILE_INTERVAL_US` | `1000` | The CPU time of a thread between two time samples, in microseconds. |
 | `AIHC_PROFILE_ALLOCATION_BYTES` | `262144` | The bytes that a capability allocates between two allocation samples. |
+| `AIHC_PROFILE_STACKS` | `1048576` | The maximum number of cost-centre stacks of each OS thread. |
 
 For example, this command writes the report to `/tmp/run.prof` and the folded stacks to `/tmp/run.folded`:
 
@@ -57,6 +58,12 @@ AIHC_PROFILE=/tmp/run.prof ./count
 ```
 
 A smaller interval gives more samples and a larger report.
+
+A large program can have more cost-centre stacks than the maximum.
+Then a sample with a new stack gives its costs to the deepest stack of its path that the profiler has.
+The `incomplete` line of the report header gives the number of these samples, and their ticks and bytes.
+The total time and the inherited costs stay correct.
+To get more stacks, set a larger `AIHC_PROFILE_STACKS`.
 
 ## Measure retired instructions on Apple silicon
 

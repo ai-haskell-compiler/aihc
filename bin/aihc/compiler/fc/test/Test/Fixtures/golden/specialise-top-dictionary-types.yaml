@@ -50,9 +50,9 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Flag (a : sType) :: sType {
-    1.c$Dict$Flag :: ∀(a : sType). (a → tBool) → t$Dict$Flag a
-  }
+  type 1.t$Dict$Flag (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Flag (a : sType) : t$Dict$Flag a ~R a → tBool
 
   type 1.tResults :: sType {
     pub 1.cResults :: tInt → tChar → tOrdering → tUnit → tBool → tResults
@@ -60,11 +60,10 @@ expected: |-
 
   val 1.vflag :: ∀(a : sType). t$Dict$Flag a → a → tBool
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a).
-      let! c$Dict$Flag ($cflag : a → tBool) = $dFlag;
-      $cflag
+      $dFlag ▷ axiom-co $ax$Dict$Flag @a
 
   pub val 1.v$fFlagBool :: t$Dict$Flag tBool
-    = c$Dict$Flag @tBool v$fFlagBool$cflag
+    = v$fFlagBool$cflag ▷ sym (axiom-co $ax$Dict$Flag @tBool)
 
   val 1.v$fFlagBool$cflag :: tBool → tBool
     = λ(unused x : tBool).
@@ -93,7 +92,6 @@ expected: |-
       }
 
   val 1.v$sflag_0 :: tBool → tBool
-    = let! c$Dict$Flag ($cflag : tBool → tBool) = v$fFlagBool;
-    $cflag
+    = v$fFlagBool ▷ axiom-co $ax$Dict$Flag @tBool
 status: pass
 reason: A top-level copy is made for the type parameters that the dictionary names. Before, each result type made its own copy, and the fifth call stayed generic.

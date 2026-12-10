@@ -14,6 +14,8 @@ import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Fc (DesugarConfig, FcDesugarResult (..), desugarModuleFc, moduleDesugarConfig)
 import Aihc.Fc qualified as Fc
 import Aihc.Grin (lintProgram, lowerProgram, prettyProgram)
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value qualified as J
 import Aihc.Native (OptimizationLevel, parseOptimizationLevel)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax
@@ -46,15 +48,14 @@ import Aihc.Tc
   )
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Testing.Extensions (fixtureExtensions)
-import Data.Aeson ((.!=), (.:), (.:?))
-import Data.Aeson.Types (parseEither, withObject)
+import Aihc.Yaml (readYamlFile)
+import Data.Bifunctor (first)
 import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, sort)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import Data.Yaml qualified as Y
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (doesDirectoryExist, doesFileExist, getCurrentDirectory, listDirectory)
@@ -303,25 +304,26 @@ primitiveExtensions source =
 
 loadCase :: FilePath -> FilePath -> IO GrinCase
 loadCase root path = do
-  decoded <- Y.decodeFileEither path
+  decoded <- readYamlFile path
   case decoded of
-    Left problem -> fail ("Invalid GRIN fixture " <> path <> ": " <> Y.prettyPrintParseException problem)
+    Left problem -> fail ("Invalid GRIN fixture " <> T.unpack problem)
     Right value -> either fail pure (parseFixture root path value)
 
-parseFixture :: FilePath -> FilePath -> Y.Value -> Either String GrinCase
+parseFixture :: FilePath -> FilePath -> J.Value -> Either String GrinCase
 parseFixture root path value = do
   (extensionNames, source, modules, levelText, expected, statusText) <-
-    parseEither
-      ( withObject "GRIN fixture" $ \object ->
-          (,,,,,)
-            <$> object .:? "extensions" .!= []
-            <*> object .:? "source"
-            <*> object .:? "modules"
-            <*> object .:? "level" .!= "0"
-            <*> object .:? "expected" .!= ""
-            <*> object .: "status"
-      )
-      value
+    first (T.unpack . D.renderDecodeError) $
+      D.decodeValue
+        ( D.objectWithExtraKeys $
+            (,,,,,)
+              <$> D.fieldOr "extensions" [] (D.list D.text)
+              <*> D.optionalField "source" D.text
+              <*> D.optionalField "modules" (D.list D.text)
+              <*> D.fieldOr "level" "0" D.text
+              <*> D.fieldOr "expected" "" D.text
+              <*> D.field "status" D.text
+        )
+        value
   extensions <- traverse parseExtension extensionNames
   status <- parseStatus statusText
   level <- either (\problem -> Left ("Invalid GRIN fixture level in " <> path <> ": " <> problem)) Right (parseOptimizationLevel (T.unpack levelText))

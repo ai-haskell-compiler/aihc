@@ -47,17 +47,16 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Flag (a : sType) :: sType {
-    1.c$Dict$Flag :: ∀(a : sType). (a → tBool) → t$Dict$Flag a
-  }
+  type 1.t$Dict$Flag (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Flag (a : sType) : t$Dict$Flag a ~R a → tBool
 
   val 1.vflag :: ∀(a : sType). t$Dict$Flag a → a → tBool
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a).
-      let! c$Dict$Flag ($cflag : a → tBool) = $dFlag;
-      $cflag
+      $dFlag ▷ axiom-co $ax$Dict$Flag @a
 
   pub val 1.v$fFlagBool :: t$Dict$Flag tBool
-    = c$Dict$Flag @tBool v$fFlagBool$cflag
+    = v$fFlagBool$cflag ▷ sym (axiom-co $ax$Dict$Flag @tBool)
 
   val 1.v$fFlagBool$cflag :: tBool → tBool
     = λ(x : tBool).
@@ -65,7 +64,7 @@ expected: |-
 
   pub val 1.v$fFlagList :: ∀(a : sType). t$Dict$Flag a → t$Dict$Flag (t[] a)
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a).
-      c$Dict$Flag @(t[] a) (v$fFlagList$cflag @a $dFlag)
+      (v$fFlagList$cflag @a $dFlag) ▷ sym (axiom-co $ax$Dict$Flag @(t[] a))
 
   val 1.v$fFlagList$cflag :: ∀(a : sType). t$Dict$Flag a → t[] a → tBool
     = Λ(a : sType). λ($dFlag : t$Dict$Flag a) (x : t[] a).
@@ -112,7 +111,6 @@ expected: |-
       }
 
   val 1.v$sflag_0 :: t[] tBool → tBool
-    = let! c$Dict$Flag ($cflag : t[] tBool → tBool) = v$dFlag$1;
-    $cflag
+    = v$dFlag$1 ▷ axiom-co $ax$Dict$Flag @(t[] tBool)
 status: pass
 reason: Recursive calls reuse the specialized copy when the dictionary is an application with a local alias.

@@ -24,7 +24,7 @@ expected: |-
   scope 5 = "aihc-prim" GHC.Types
 
   import headers
-    constructors [4.c$Dict$IsString] 4.t$Dict$IsString :: ∀(a : sType). sType;
+    4.t$Dict$IsString :: ∀(a : sType). sType;
     3.tAddr# :: tTYPE cAddrRep;
     constructors [5.cC#] 5.tChar :: sType;
     constructors [5.cLifted, 5.cUnlifted] 5.tLevity :: sType;
@@ -33,7 +33,6 @@ expected: |-
     5.tTYPE :: ∀(rep : tRuntimeRep). sType;
     5.sType :: sType;
     constructors [5.c[], 5.c:] 5.t[] :: ∀(a : sType). sType;
-    4.c$Dict$IsString :: ∀(a : sType). (t[] tChar → a) → t$Dict$IsString a;
     5.cAddrRep :: tRuntimeRep;
     5.cBoxedRep :: tLevity → tRuntimeRep;
     5.cLifted :: tLevity;
@@ -44,12 +43,15 @@ expected: |-
     5.sLiftedRep = cBoxedRep cLifted;
     5.sType = tTYPE sLiftedRep
 
+  import axioms
+    4.$ax$Dict$IsString (a : sType) : t$Dict$IsString a ~R t[] tChar → a
+
   pub type 1.tName :: sType {}
 
   axiom 1.$ax$Name : tName ~R t[] tChar
 
   pub val 1.v$fIsStringName :: t$Dict$IsString tName
-    = c$Dict$IsString @tName v$fIsStringName$cfromString
+    = v$fIsStringName$cfromString ▷ sym (axiom-co $ax$Dict$IsString @tName)
 
   val 1.v$fIsStringName$cfromString :: t[] tChar → tName
     = λ(_newtype : t[] tChar).

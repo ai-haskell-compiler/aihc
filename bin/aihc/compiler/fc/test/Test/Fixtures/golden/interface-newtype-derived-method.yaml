@@ -53,9 +53,9 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  pub type 1.t$Dict$Weight (a : sType) :: sType {
-    pub 1.c$Dict$Weight :: ∀(a : sType). (a → tInt) → t$Dict$Weight a
-  }
+  pub type 1.t$Dict$Weight (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Weight (a : sType) : t$Dict$Weight a ~R a → tInt
 
   pub type 1.t$Dict$Heavy (a : sType) :: sType {
     pub 1.c$Dict$Heavy :: ∀(a : sType). t$Dict$Weight a → (a → tInt) → t$Dict$Heavy a
@@ -67,8 +67,7 @@ expected: |-
 
   pub val 1.vweight :: ∀(a : sType). t$Dict$Weight a → a → tInt
     = Λ(a : sType). λ($dWeight : t$Dict$Weight a).
-      let! c$Dict$Weight ($cweight : a → tInt) = $dWeight;
-      $cweight
+      $dWeight ▷ axiom-co $ax$Dict$Weight @a
 
   pub val 1.vheavy :: ∀(a : sType). t$Dict$Heavy a → a → tInt
     = Λ(a : sType). λ($dHeavy : t$Dict$Heavy a).
@@ -76,7 +75,7 @@ expected: |-
       $cheavy
 
   pub val 1.v$fWeightKey :: t$Dict$Weight tKey
-    = c$Dict$Weight @tKey v$fWeightKey$cweight
+    = v$fWeightKey$cweight ▷ sym (axiom-co $ax$Dict$Weight @tKey)
 
   val 1.v$fWeightKey$cweight :: tKey → tInt
     = λ(x : tKey).
@@ -84,7 +83,7 @@ expected: |-
       cI# a
 
   pub val 1.v$fHeavyKey :: t$Dict$Heavy tKey
-    = c$Dict$Heavy @tKey v$fWeightKey v$fHeavyKey$cheavy
+    = c$Dict$Heavy @tKey (v$fWeightKey$cweight ▷ sym (axiom-co $ax$Dict$Weight @tKey)) v$fHeavyKey$cheavy
 
   val 1.v$fHeavyKey$cheavy :: tKey → tInt
     = λ(x : tKey).
@@ -97,7 +96,7 @@ expected: |-
 
   import headers
     constructors [1.c$Dict$Heavy] 1.t$Dict$Heavy :: ∀(a : sType). sType;
-    constructors [1.c$Dict$Weight] 1.t$Dict$Weight :: ∀(a : sType). sType;
+    1.t$Dict$Weight :: ∀(a : sType). sType;
     constructors [4.cI#] 4.tInt :: sType;
     3.tInt# :: tTYPE cIntRep;
     constructors [1.cKey] 1.tKey :: sType;
@@ -107,7 +106,6 @@ expected: |-
     4.tTYPE :: ∀(rep : tRuntimeRep). sType;
     4.sType :: sType;
     1.c$Dict$Heavy :: ∀(a : sType). t$Dict$Weight a → (a → tInt) → t$Dict$Heavy a;
-    1.v$fWeightKey :: t$Dict$Weight tKey;
     4.cBoxedRep :: tLevity → tRuntimeRep;
     4.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
     4.cIntRep :: tRuntimeRep;
@@ -118,15 +116,23 @@ expected: |-
     4.sLiftedRep = cBoxedRep cLifted;
     4.sType = tTYPE sLiftedRep
 
+  import axioms
+    1.$ax$Dict$Weight (a : sType) : t$Dict$Weight a ~R a → tInt
+
   pub type 2.tUnique :: sType {}
 
   axiom 2.$ax$Unique : tUnique ~R tKey
 
   pub val 2.v$fWeightUnique :: t$Dict$Weight tUnique
-    = v$fWeightKey ▷ tycon-co t$Dict$Weight (sym (axiom-co $ax$Unique))
+    = v$fWeightKey$cweight ▷ trans (sym (axiom-co $ax$Dict$Weight @tKey)) (tycon-co t$Dict$Weight (sym (axiom-co $ax$Unique)))
 
   pub val 2.v$fHeavyUnique :: t$Dict$Heavy tUnique
-    = c$Dict$Heavy @tUnique (v$fWeightKey ▷ tycon-co t$Dict$Weight (sym (axiom-co $ax$Unique))) (v$fHeavyKey$cheavy ▷ fun-co (sym (axiom-co $ax$Unique)) (refl tInt))
+    = c$Dict$Heavy @tUnique (v$fWeightKey$cweight ▷ trans (sym (axiom-co $ax$Dict$Weight @tKey)) (tycon-co t$Dict$Weight (sym (axiom-co $ax$Unique)))) (v$fHeavyKey$cheavy ▷ fun-co (sym (axiom-co $ax$Unique)) (refl tInt))
+
+  val 1.v$fWeightKey$cweight :: tKey → tInt
+    = λ(x : tKey).
+      let! cKey (a : tInt#) = x;
+      cI# a
 
   val 1.v$fHeavyKey$cheavy :: tKey → tInt
     = λ(x : tKey).

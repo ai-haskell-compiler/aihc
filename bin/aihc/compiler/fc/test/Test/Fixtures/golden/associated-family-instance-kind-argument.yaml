@@ -49,9 +49,9 @@ expected: |-
 
   pub type 1.tR (k0 : sType) (ct : k0) (a : sType) :: sType {}
 
-  pub type 1.t$Dict$Render (a : sType) :: sType {
-    pub 1.c$Dict$Render :: ∀(a : sType). (a → tBody a → 1.tUnit) → t$Dict$Render a
-  }
+  pub type 1.t$Dict$Render (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Render (a : sType) : t$Dict$Render a ~R a → tBody a → 1.tUnit
 
   pub type 1.tBody (a : sType) :: sType @N {}
 
@@ -61,12 +61,11 @@ expected: |-
 
   pub val 1.vrender :: ∀(a : sType). t$Dict$Render a → a → tBody a → 1.tUnit
     = Λ(a : sType). λ($dRender : t$Dict$Render a).
-      let! c$Dict$Render ($crender : a → tBody a → 1.tUnit) = $dRender;
-      $crender
+      $dRender ▷ axiom-co $ax$Dict$Render @a
 
   pub val 1.v$fRenderRcta :: ∀(ct : sType) (a : sType). t$Dict$Render (tR sType ct a)
     = Λ(ct : sType) (a : sType).
-      c$Dict$Render @(tR sType ct a) (v$fRenderRcta$crender @ct @a)
+      (v$fRenderRcta$crender @ct @a) ▷ sym (axiom-co $ax$Dict$Render @(tR sType ct a))
 
   val 1.v$fRenderRcta$crender :: ∀(ct : sType) (a : sType). tR sType ct a → tBody (tR sType ct a) → 1.tUnit
     = Λ(ct : sType) (a : sType). λ(unused x : tR sType ct a) (unused y : tBody (tR sType ct a)).
@@ -74,7 +73,7 @@ expected: |-
 
   pub val 1.v$fRenderR()a :: ∀(a : sType). t$Dict$Render (tR 2.tUnit c() a)
     = Λ(a : sType).
-      c$Dict$Render @(tR 2.tUnit c() a) (v$fRenderR()a$crender @a)
+      (v$fRenderR()a$crender @a) ▷ sym (axiom-co $ax$Dict$Render @(tR 2.tUnit c() a))
 
   val 1.v$fRenderR()a$crender :: ∀(a : sType). tR 2.tUnit c() a → tBody (tR 2.tUnit c() a) → 1.tUnit
     = Λ(a : sType). λ(unused x : tR 2.tUnit c() a) (y : tBody (tR 2.tUnit c() a)).

@@ -26,10 +26,10 @@ packages with the Tests value `-`, give the option `--tests-only`.
 ## Summary
 
 - Packages that compile with GHC: 359
-- Packages that compile with aihc: 339
+- Packages that compile with aihc: 338
 - Packages that do not compile with GHC: 401
-- Packages whose test suites pass with aihc: 120
-- Packages whose test suites fail with aihc: 83
+- Packages whose test suites pass with aihc: 130
+- Packages whose test suites fail with aihc: 72
 - Packages whose test suites fail with GHC: 52
 
 ## Packages that compile with GHC
@@ -81,7 +81,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | base64 | 2.1 | pass | pass |  |
 | base64-bytestring | 1.2.1.0 | pass | pass |  |
 | basement | 0.0.16 | pass | none |  |
-| bifunctors | 5.6.3 | pass | fail | The plan needs build tools this compiler cannot run: |
+| bifunctors | 5.6.3 | pass | fail | tests/BifunctorSpec.hs:158:13: error: stock Functor deriving does not yet support empty data declarations |
 | binary | 0.8.9.3 | pass | ghc fail |  |
 | binary-orphans | 1.0.6 | pass | pass |  |
 | bitvec | 1.1.6.0 | pass | pass |  |
@@ -96,7 +96,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | cabal-debian | 5.5.1 | pass | - |  |
 | cabal-doctest | 1.0.13 | pass | none |  |
 | cabal-rpm | 2.3.2 | pass | none |  |
-| cabal2nix | 2.21.3 | pass | fail | The plan needs build tools this compiler cannot run: |
+| cabal2nix | 2.21.3 | pass | fail | The plan needs build tools that aihc cannot supply: |
 | call-alloy | 0.6.0.3 | pass | ghc fail |  |
 | call-stack | 0.4.0 | pass | ghc fail |  |
 | case-insensitive | 1.2.2.0 | pass | pass |  |
@@ -108,7 +108,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | chronos | 1.1.7.0 | fail | - | src/Data/Bytes.hs:358:23: error: could not match ByteArrayN t0 with Bytes |
 | citeproc | 0.14.2 | pass | pass |  |
 | classy-prelude | 1.5.0.3 | pass | pass |  |
-| clay | 0.16.1 | fail | - | build  clay-0.16.1 (32 modules) |
+| clay | 0.16.1 | fail | - | timed out after 1800 seconds |
 | clock | 0.8.4 | pass | ghc fail |  |
 | cmark | 0.6.1 | pass | pass |  |
 | cmdargs | 0.10.22 | pass | none |  |
@@ -147,7 +147,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | deepseq | 1.5.2.0 | pass | pass |  |
 | deferred-folds | 0.9.18.10 | pass | pass |  |
 | dependent-sum | 0.7.2.0 | pass | none |  |
-| deriving-compat | 0.6.8 | pass | fail | In spec (test suite): FC generation failed: BoundedEnumIxSpec: GHC.Prim.tagToEnum# needs an enumeration result type |
+| deriving-compat | 0.6.8 | pass | fail | In spec (test suite): FC lint failed: |
 | dhall | 1.42.3 | pass | ghc fail |  |
 | diagrams-contrib | 1.4.8 | pass | pass |  |
 | diagrams-core | 1.5.1.2 | pass | none |  |
@@ -168,7 +168,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | esqueleto | 3.6.0.3 | pass | ghc fail |  |
 | exception-transformers | 0.4.0.12 | pass | pass |  |
 | exceptions | 0.10.12 | pass | fail | In filepath-1.4.301.0: The package filepath-1.4.301.0 is installed into the store but depends on the local package exceptions-0.10.12. Pass --immutable to insta |
-| extra | 1.8.1 | pass | fail | test/TestGen.hs:31:77: error: unsolved constraint Eq (IO t0) |
+| extra | 1.8.1 | pass | pass |  |
 | fast-logger | 3.3.0 | pass | ghc fail |  |
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
@@ -197,10 +197,10 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | happy | 2.2 | pass | ghc fail |  |
 | happy-lib | 2.2 | pass | none |  |
 | hashable | 1.5.1.0 | pass | pass |  |
-| hashtables | 1.4.2 | pass | fail | Test suite testsuite: FAIL (exit code 1) |
+| hashtables | 1.4.2 | pass | pass |  |
 | haskeline | 0.8.5.0 | pass | ghc fail |  |
-| haskell-src-exts | 1.24.0 | pass | fail | Test suite test: FAIL (exit code 1) |
-| haskell-src-meta | 0.8.16 | pass | fail | error: unbound type name ‘()’ |
+| haskell-src-exts | 1.24.0 | pass | pass |  |
+| haskell-src-meta | 0.8.16 | pass | pass |  |
 | haskoin-store-data | 4.0.0 | pass | - |  |
 | hasql | 2.2.0.0 | pass | ghc fail |  |
 | hasql-pool | 1.7.0.0 | pass | ghc fail |  |
@@ -211,19 +211,19 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | hledger-ui | 2.0 | pass | - |  |
 | hledger-web | 2.0 | fail | - | In hledger-web-2.0: Template Haskell failed in module Hledger.Web.App: The compiler does not support the pattern ViewP in a splice result.) |
 | hmatrix | 0.20.2 | pass | none |  |
-| hoauth2 | 2.15.2 | pass | fail | The plan needs build tools this compiler cannot run: |
-| hpack | 0.39.6 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| hoauth2 | 2.15.2 | fail | - | The plan has packages with known defects: |
+| hpack | 0.39.6 | pass | pass |  |
 | hsc2hs | 0.68.10 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
+| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code -6) |
 | hspec-discover | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | http-api-data | 0.7 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http-client | 0.7.19 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http-client-tls | 0.4.0 | pass | pass |  |
 | http-conduit | 2.3.9.1 | pass | ghc fail |  |
-| http-date | 0.0.13 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| http-date | 0.0.13 | pass | pass |  |
 | http-types | 0.12.6 | pass | ghc fail |  |
 | http2 | 5.4.14 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http3 | 0.1.12 | pass | pass |  |
@@ -232,13 +232,13 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | indexed-traversable | 0.1.5 | pass | none |  |
 | indexed-traversable-instances | 0.1.2.1 | pass | pass |  |
 | integer-logarithms | 1.0.5 | pass | pass |  |
-| invariant | 0.6.5 | pass | fail | <unknown location in >: error: could not match ∀ c. c → b with t0 → b |
+| invariant | 0.6.5 | pass | pass |  |
 | io-streams | 1.5.2.2 | pass | pass |  |
 | iproute | 1.8.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
 | keter | 2.5.0 | pass | pass |  |
-| lens | 5.3.6 | pass | fail | <unknown location in >: error: The constructor Bigger has more than 255 fields. |
+| lens | 5.3.6 | pass | fail | tests/templates.hs:324:12: error: could not match b with b' |
 | libarchive | 3.0.6.0 | fail | - | src/Codec/Archive/Foreign/Archive/Macros.chs:44:8: error: module ‘Codec.Archive.Types’ not found |
 | lifted-async | 0.11.0 | pass | pass |  |
 | linear | 1.23.3 | pass | pass |  |
@@ -273,7 +273,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | pandoc-types | 1.23.1.2 | pass | fail | clang: error: linker command failed with exit code 1 (use -v to see invocation) |
 | parallel | 3.3.0.0 | pass | none |  |
 | parsec | 3.1.18.0 | pass | fail | Test suite parsec-issue171: FAIL (exit code 1) |
-| parser-combinators | 1.4.0 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| parser-combinators | 1.4.0 | pass | pass |  |
 | parsers | 0.12.12 | pass | pass |  |
 | patat | 0.15.2.0 | fail | - | In pandoc-types-1.23.1.2: Template Haskell failed in module Text.Pandoc.Definition: splice 0 (after reify of MetaValue, MetaValue, Map, Text, MetaValue, Map, Me |
 | persistent | 2.18.1.0 | pass | pass |  |
@@ -282,7 +282,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | persistent-sqlite | 2.13.3.1 | pass | fail | src/Init.hs:87:8: error: module ‘Control.Monad.Logger’ not found |
 | persistent-template | 2.12.0.0 | pass | none |  |
 | phino | 0.0.173 | pass | ghc fail |  |
-| pontarius-xmpp | 0.5.7.2 | fail | - | source/Network/Xmpp/Tls.hs:125:1: error: could not match CertificateStore with CertificateStore |
+| pontarius-xmpp | 0.5.7.2 | fail | - | The plan has packages with known defects: |
 | postgresql-binary | 0.15.0.1 | pass | ghc fail |  |
 | postgresql-libpq | 0.11.0.0 | pass | pass |  |
 | postgresql-simple | 0.7.0.1 | pass | ghc fail |  |
@@ -295,7 +295,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | propellor | 5.18 | fail | - | src/Propellor/Property.hs:302:1: error: unsolved constraint t0 MetaType ~ DemoteRep 'KProxy |
 | protolude | 0.3.5 | pass | none |  |
 | psqueues | 0.2.8.3 | pass | pass |  |
-| quic | 0.3.27 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| quic | 0.3.27 | pass | pass |  |
 | quickcheck-instances | 0.4 | pass | pass |  |
 | random | 1.3.1 | pass | fail | test/Spec.hs:285:45: error: unsolved constraint StatefulGen g m |
 | rattletrap | 14.1.4 | pass | ghc fail |  |
@@ -313,7 +313,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
-| servant | 0.20.3.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| servant | 0.20.3.0 | pass | fail | test/Servant/LinksSpec.hs:133:9: error: unsolved constraint Or (IsElem' (:> "hi" (:> (Capture' '[] "name" [Char]) (:> (QueryParam' (': Required '[]) "capital" B |
 | servant-client | 0.20.3.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | servant-docs | 0.13.1 | pass | fail | test/Servant/DocsSpec.hs:82:15: error: unsolved constraint Or (IsIn (:> (ReqBody' (': Required (': Strict '[])) (': JSON '[]) [Char]) (Verb 'POST 200 (': JSON ' |
 | servant-lucid | 0.9.0.6 | pass | pass |  |
@@ -381,7 +381,7 @@ packages with the Tests value `-`, give the option `--tests-only`.
 | versions | 6.0.9 | pass | pass |  |
 | void | 0.7.4 | pass | none |  |
 | vty | 6.7 | pass | none |  |
-| wai | 3.2.5 | pass | fail | The plan needs build tools this compiler cannot run: |
+| wai | 3.2.5 | pass | pass |  |
 | wai-app-static | 3.2.1 | pass | pass |  |
 | wai-extra | 3.1.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | wai-logger | 2.5.1 | pass | pass |  |

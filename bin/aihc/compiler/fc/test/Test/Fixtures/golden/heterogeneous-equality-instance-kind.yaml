@@ -39,9 +39,9 @@ expected: |-
 
   axiom 1.$ax$Codensity (k : sType) (rep : tRuntimeRep) (m : k → tTYPE rep) (a : sType) : tCodensity k rep m a ~R ∀(b : k). FUN @sLiftedRep @rep (FUN @sLiftedRep @rep a (m b)) (m b)
 
-  pub type 1.t$Dict$Pl (f : sType → sType) :: sType {
-    pub 1.c$Dict$Pl :: ∀(f : sType → sType). (∀(a : sType). f a → f a → f a) → t$Dict$Pl f
-  }
+  pub type 1.t$Dict$Pl (f : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Pl (f : sType → sType) : t$Dict$Pl f ~R ∀(a : sType). f a → f a → f a
 
   pub val 1.vrunCodensity :: ∀(k : sType) (rep : tRuntimeRep) (m : k → tTYPE rep) (a : sType). tCodensity k rep m a → (∀(b : k). FUN @sLiftedRep @rep (FUN @sLiftedRep @rep a (m b)) (m b))
     = Λ(k : sType) (rep : tRuntimeRep) (m : k → tTYPE rep) (a : sType). λ($record : tCodensity k rep m a).
@@ -49,12 +49,11 @@ expected: |-
 
   pub val 1.vpl :: ∀(f : sType → sType) (a : sType). t$Dict$Pl f → f a → f a → f a
     = Λ(f : sType → sType) (a : sType). λ($dPl : t$Dict$Pl f).
-      let! c$Dict$Pl ($cpl : ∀(a{1} : sType). f a{1} → f a{1} → f a{1}) = $dPl;
-      $cpl @a
+      ($dPl ▷ axiom-co $ax$Dict$Pl @f) @a
 
   pub val 1.v$fPlCodensityv :: ∀(k : sType) (rep : tRuntimeRep) (v' : sType → sType) (v : k → tTYPE rep). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (v ~ v') (t$Dict$Pl v' → t$Dict$Pl (tCodensity k rep v))
     = Λ(k : sType) (rep : tRuntimeRep) (v' : sType → sType) (v : k → tTYPE rep). λ($co : v ~ v') ($dPl : t$Dict$Pl v').
-      c$Dict$Pl @(tCodensity k rep v) (v$fPlCodensityv$cpl @k @rep @v' @v $co $dPl)
+      (v$fPlCodensityv$cpl @k @rep @v' @v $co $dPl) ▷ sym (axiom-co $ax$Dict$Pl @(tCodensity k rep v))
 
   val 1.v$fPlCodensityv$cpl :: ∀(k : sType) (rep : tRuntimeRep) (v' : sType → sType) (v : k → tTYPE rep). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (v ~ v') (t$Dict$Pl v' → (∀(a : sType). tCodensity k rep v a → tCodensity k rep v a → tCodensity k rep v a))
     = Λ(k : sType) (rep : tRuntimeRep) (v' : sType → sType) (v : k → tTYPE rep). λ($co : v ~ v') ($dPl : t$Dict$Pl v').

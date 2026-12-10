@@ -73,14 +73,13 @@ expected: |-
     pub 1.cRight :: ∀(e : sType) (a : sType). a → tEither e a
   }
 
-  pub type 1.t$Dict$Mask (m : sType → sType) :: sType {
-    pub 1.c$Dict$Mask :: ∀(m : sType → sType). (∀(a : sType) (c : sType). m a → (a → m c) → m c) → t$Dict$Mask m
-  }
+  pub type 1.t$Dict$Mask (m : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Mask (m : sType → sType) : t$Dict$Mask m ~R ∀(a : sType) (c : sType). m a → (a → m c) → m c
 
   pub val 1.vbracket :: ∀(m : sType → sType) (a : sType) (c : sType). t$Dict$Mask m → m a → (a → m c) → m c
     = Λ(m : sType → sType) (a : sType) (c : sType). λ($dMask : t$Dict$Mask m).
-      let! c$Dict$Mask ($cbracket : ∀(a{1} : sType) (c{1} : sType). m a{1} → (a{1} → m c{1}) → m c{1}) = $dMask;
-      $cbracket @a @c
+      ($dMask ▷ axiom-co $ax$Dict$Mask @m) @a @c
 
   pub val 1.v$fFunctorEithere :: ∀(e : sType). t$Dict$Functor (tEither e)
     = Λ(e : sType).
@@ -151,7 +150,7 @@ expected: |-
 
   pub val 1.v$fMaskEithere :: ∀(e : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (e ~ tEx) (t$Dict$Mask (tEither e))
     = Λ(e : sType). λ($co : e ~ tEx).
-      c$Dict$Mask @(tEither e) (v$fMaskEithere$cbracket @e $co)
+      (v$fMaskEithere$cbracket @e $co) ▷ sym (axiom-co $ax$Dict$Mask @(tEither e))
 
   val 1.v$fMaskEithere$cbracket :: ∀(e : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (e ~ tEx) (∀(a : sType) (c : sType). tEither e a → (a → tEither e c) → tEither e c)
     = Λ(e : sType). λ($co : e ~ tEx). Λ(a : sType) (c : sType). λ(x : tEither e a) (y : a → tEither e c).

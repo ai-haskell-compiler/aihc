@@ -54,9 +54,9 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  type 1.t$Dict$Base (f : sType) :: sType {
-    1.c$Dict$Base :: ∀(f : sType). (f → f) → t$Dict$Base f
-  }
+  type 1.t$Dict$Base (f : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Base (f : sType) : t$Dict$Base f ~R f → f
 
   type 1.t$Dict$Derived (f : sType) :: sType {
     1.c$Dict$Derived :: ∀(f : sType). t$Dict$Base f → (f → f) → t$Dict$Derived f
@@ -68,12 +68,11 @@ expected: |-
 
   pub val 1.v$fBaseWrapm :: ∀(m : sType). t$Dict$Base m → t$Dict$Base (tWrap m)
     = Λ(m : sType). λ($dBase : t$Dict$Base m).
-      c$Dict$Base @(tWrap m) (v$fBaseWrapm$cbase @m $dBase)
+      (v$fBaseWrapm$cbase @m $dBase) ▷ sym (axiom-co $ax$Dict$Base @(tWrap m))
 
   val 1.v$fBaseWrapm$cbase :: ∀(m : sType). t$Dict$Base m → tWrap m → tWrap m
     = Λ(m : sType). λ($dBase : t$Dict$Base m) (x : tWrap m).
-      let! c$Dict$Base ($cbase : m → m) = $dBase;
-      ($cbase (x ▷ axiom-co $ax$Wrap @m)) ▷ sym (axiom-co $ax$Wrap @m)
+      (($dBase ▷ axiom-co $ax$Dict$Base @m) (x ▷ axiom-co $ax$Wrap @m)) ▷ sym (axiom-co $ax$Wrap @m)
 
   pub val 1.v$fDerivedWrapm :: ∀(m : sType). t$Dict$Derived m → t$Dict$Derived (tWrap m)
     = Λ(m : sType). λ($dDerived : t$Dict$Derived m).
@@ -87,7 +86,7 @@ expected: |-
       ($cderived (x ▷ axiom-co $ax$Wrap @m)) ▷ sym (axiom-co $ax$Wrap @m)
 
   pub val 1.v$fBaseBool :: t$Dict$Base tBool
-    = c$Dict$Base @tBool v$fBaseBool$cbase
+    = v$fBaseBool$cbase ▷ sym (axiom-co $ax$Dict$Base @tBool)
 
   val 1.v$fBaseBool$cbase :: tBool → tBool
     = λ(x : tBool).
@@ -99,7 +98,7 @@ expected: |-
       }
 
   pub val 1.v$fDerivedBool :: t$Dict$Derived tBool
-    = c$Dict$Derived @tBool v$fBaseBool v$fDerivedBool$cderived
+    = c$Dict$Derived @tBool (v$fBaseBool$cbase ▷ sym (axiom-co $ax$Dict$Base @tBool)) v$fDerivedBool$cderived
 
   val 1.v$fDerivedBool$cderived :: tBool → tBool
     = λ(x : tBool).

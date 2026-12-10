@@ -36,9 +36,9 @@ expected: |-
 
   pub type 1.tElement (mono : sType) :: sType @N {}
 
-  pub type 1.t$Dict$Eq (a : sType) :: sType {
-    pub 1.c$Dict$Eq :: ∀(a : sType). (a → a → a) → t$Dict$Eq a
-  }
+  pub type 1.t$Dict$Eq (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Eq (a : sType) : t$Dict$Eq a ~R a → a → a
 
   pub type 1.t$Dict$Base (mono : sType) :: sType {
     pub 1.c$Dict$Base :: ∀(mono : sType). t$Dict$Base mono
@@ -56,8 +56,7 @@ expected: |-
 
   pub val 1.veq :: ∀(a : sType). t$Dict$Eq a → a → a → a
     = Λ(a : sType). λ($dEq : t$Dict$Eq a).
-      let! c$Dict$Eq ($ceq : a → a → a) = $dEq;
-      $ceq
+      $dEq ▷ axiom-co $ax$Dict$Eq @a
 
   pub val 1.voelem :: ∀(mono : sType). t$Dict$MonoFoldable mono → t$Dict$Eq (tElement mono) → tElement mono → mono → mono
     = Λ(mono : sType). λ($dMonoFoldable : t$Dict$MonoFoldable mono) ($dEq : t$Dict$Eq (tElement mono)).

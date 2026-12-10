@@ -28,13 +28,12 @@ expected: |-
     pub 1.cToken :: tToken
   }
 
-  pub type 1.t$Dict$Supply (a : sType) :: sType {
-    pub 1.c$Dict$Supply :: ∀(a : sType). (∀(p : sType → sType). p a → tToken) → t$Dict$Supply a
-  }
+  pub type 1.t$Dict$Supply (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Supply (a : sType) : t$Dict$Supply a ~R ∀(p : sType → sType). p a → tToken
 
   pub val 1.vsupply :: ∀(a : sType) (p : sType → sType). t$Dict$Supply a → p a → tToken
     = Λ(a : sType) (p : sType → sType). λ($dSupply : t$Dict$Supply a).
-      let! c$Dict$Supply ($csupply : ∀(p{1} : sType → sType). p{1} a → tToken) = $dSupply;
-      $csupply @p
+      ($dSupply ▷ axiom-co $ax$Dict$Supply @a) @p
 status: pass
 reason: ''

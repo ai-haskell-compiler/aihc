@@ -119,9 +119,9 @@ expected: |-
   pub type 1.sΣ (s : sType) :: ∀(eta0 : tTyFun s sType → sType). sType =
     tSigma s
 
-  pub type 1.t$Dict$C (a : sType) :: sType {
-    pub 1.c$Dict$C :: ∀(a : sType). (a → tUnit) → t$Dict$C a
-  }
+  pub type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R a → tUnit
 
   pub type 1.t$Dict$ShowSingApply (a : sType) (f : tTyFun a sType → sType) :: sType {
     pub 1.c$Dict$ShowSingApply :: ∀(a : sType) (f : tTyFun a sType → sType). (∀(x : a) (z : tApply a sType f x). t$Dict$ShowSingApply' a f x z) → t$Dict$ShowSingApply a f
@@ -147,8 +147,7 @@ expected: |-
 
   pub val 1.vc :: ∀(a : sType). t$Dict$C a → a → tUnit
     = Λ(a : sType). λ($dC : t$Dict$C a).
-      let! c$Dict$C ($cc : a → tUnit) = $dC;
-      $cc
+      $dC ▷ axiom-co $ax$Dict$C @a
 
   pub val 1.v$fShowSingApplyf :: ∀(a : sType) (f : tTyFun a sType → sType). (∀(x : a) (z : tApply a sType f x). t$Dict$ShowSingApply' a f x z) → t$Dict$ShowSingApply a f
     = Λ(a : sType) (f : tTyFun a sType → sType).
@@ -173,7 +172,7 @@ expected: |-
 
   pub val 1.v$fCSWrappedSingws :: ∀(k : sType) (a : k) (ws : tWrappedSing k a). t$Dict$ShowSing k → t$Dict$C (tSWrappedSing k a ws)
     = Λ(k : sType) (a : k) (ws : tWrappedSing k a). λ($dShowSing : t$Dict$ShowSing k).
-      c$Dict$C @(tSWrappedSing k a ws) (v$fCSWrappedSingws$cc @k @a @ws $dShowSing)
+      (v$fCSWrappedSingws$cc @k @a @ws $dShowSing) ▷ sym (axiom-co $ax$Dict$C @(tSWrappedSing k a ws))
 
   val 1.v$fCSWrappedSingws$cc :: ∀(k : sType) (a : k) (ws : tWrappedSing k a). t$Dict$ShowSing k → tSWrappedSing k a ws → tUnit
     = Λ(k : sType) (a : k) (ws : tWrappedSing k a). λ($dShowSing : t$Dict$ShowSing k) (x : tSWrappedSing k a ws).
@@ -185,7 +184,7 @@ expected: |-
   pub val 1.v$fCSSigmasig :: ∀(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). t$Dict$ShowSing s → t$Dict$ShowSingApply s t → t$Dict$C (tSSigma s t sig)
     = Λ(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). λ($dShowSing : t$Dict$ShowSing s)
     ($dShowSingApply : t$Dict$ShowSingApply s t).
-      c$Dict$C @(tSSigma s t sig) (v$fCSSigmasig$cc @s @t @sig $dShowSing $dShowSingApply)
+      (v$fCSSigmasig$cc @s @t @sig $dShowSing $dShowSingApply) ▷ sym (axiom-co $ax$Dict$C @(tSSigma s t sig))
 
   val 1.v$fCSSigmasig$cc :: ∀(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). t$Dict$ShowSing s → t$Dict$ShowSingApply s t → tSSigma s t sig → tUnit
     = Λ(s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t). λ($dShowSing : t$Dict$ShowSing s)

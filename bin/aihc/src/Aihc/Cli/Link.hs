@@ -26,6 +26,7 @@ import Aihc.Cli.Install
   )
 import Aihc.Cli.Lto (compileLtoProgram, moduleCorePath)
 import Aihc.Cli.Options (LinkExeOptions (..))
+import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
@@ -54,6 +55,7 @@ import System.Directory
   )
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
+import GHC.Clock (getMonotonicTimeNSec)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, readProcessWithExitCode)
 
 -- | Turn a compiled executable and the packages below it into the
@@ -145,6 +147,7 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
       -- Remove the old stamp first. Thus, a failed link never leaves a
       -- stamp that does not agree with the output.
       removeLinkStamp stampPath
+      started <- getMonotonicTimeNSec
       compileEntryObject lto (compileProfile compileConfig) (compiledRuntimeOptions executable) target buildRoot entry
       -- A @--lto@ build compiles the System FC of every module of the
       -- program, from the packages and the executable alike, into one
@@ -163,6 +166,7 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
             pure [object]
           else pure []
       let objects = programObjects <> otherObjects
+      linked <- getMonotonicTimeNSec
       if noLink
         then writeLinkBundle target output libraries objects archives
         else
@@ -171,6 +175,16 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
             -- the packages are among the members.
               Engine.linkImage output (programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable) archives linkArguments
             else linkExecutable target output libraries objects archives
+      finished <- getMonotonicTimeNSec
+      -- The native link of a @--lto@ build is where LLVM optimizes the
+      -- program, so its time is a step of its own.
+      forM_ (compilePrintTimings compileConfig) $ \printTimings ->
+        printTimings
+          ( unlines
+              [ "link native link: " <> renderDuration (finished - linked),
+                "link total: " <> renderDuration (finished - started)
+              ]
+          )
       forM_ key (TIO.writeFile stampPath . T.pack)
 
 -- | The key of the link stamp: a digest of every input of the link. The

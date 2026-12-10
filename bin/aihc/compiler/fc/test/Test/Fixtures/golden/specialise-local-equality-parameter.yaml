@@ -52,9 +52,9 @@ expected: |-
     pub 1.cM :: ∀(s : sType) (a : sType). tM s a
   }
 
-  type 1.t$Dict$Mon (m : sType → sType) :: sType {
-    pub 1.c$Dict$Mon :: ∀(m : sType → sType). (∀(a : sType). a → m a) → t$Dict$Mon m
-  }
+  type 1.t$Dict$Mon (m : sType → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Mon (m : sType → sType) : t$Dict$Mon m ~R ∀(a : sType). a → m a
 
   type 1.tSt (m : sType → sType) :: sType @N {}
 
@@ -62,12 +62,11 @@ expected: |-
 
   val 1.vpureM :: ∀(m : sType → sType) (a : sType). t$Dict$Mon m → a → m a
     = Λ(m : sType → sType) (a : sType). λ($dMon : t$Dict$Mon m).
-      let! c$Dict$Mon ($cpureM : ∀(a{1} : sType). a{1} → m a{1}) = $dMon;
-      $cpureM @a
+      ($dMon ▷ axiom-co $ax$Dict$Mon @m) @a
 
   pub val 1.v$fMonMs :: ∀(s : sType). t$Dict$Mon (tM s)
     = Λ(s : sType).
-      c$Dict$Mon @(tM s) (v$fMonMs$cpureM @s)
+      (v$fMonMs$cpureM @s) ▷ sym (axiom-co $ax$Dict$Mon @(tM s))
 
   val 1.v$fMonMs$cpureM :: ∀(s : sType) (a : sType). a → tM s a
     = Λ(s : sType) (a : sType). λ(unused x : a).

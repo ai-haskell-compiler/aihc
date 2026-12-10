@@ -45,17 +45,16 @@ expected: |-
 
   axiom 1.$ax$Products$0 : tProducts (c[] sType) ~N tUnit
 
-  pub type 1.t$Dict$Currying (as{0} : t[] sType) :: sType {
-    pub 1.c$Dict$Currying :: ∀(as{0} : t[] sType). (tProxy (t[] sType) as{0} → tProducts as{0} → tUnit) → t$Dict$Currying as{0}
-  }
+  pub type 1.t$Dict$Currying (as{0} : t[] sType) :: sType {}
+
+  axiom 1.$ax$Dict$Currying (as{0} : t[] sType) : t$Dict$Currying as{0} ~R tProxy (t[] sType) as{0} → tProducts as{0} → tUnit
 
   pub val 1.vuncurrys :: ∀(as{0} : t[] sType). t$Dict$Currying as{0} → tProxy (t[] sType) as{0} → tProducts as{0} → tUnit
     = Λ(as{0} : t[] sType). λ($dCurrying : t$Dict$Currying as{0}).
-      let! c$Dict$Currying ($cuncurrys : tProxy (t[] sType) as{0} → tProducts as{0} → tUnit) = $dCurrying;
-      $cuncurrys
+      $dCurrying ▷ axiom-co $ax$Dict$Currying @as{0}
 
   pub val 1.v$fCurrying[] :: t$Dict$Currying (c[] sType)
-    = c$Dict$Currying @(c[] sType) v$fCurrying[]$cuncurrys
+    = v$fCurrying[]$cuncurrys ▷ sym (axiom-co $ax$Dict$Currying @(c[] sType))
 
   val 1.v$fCurrying[]$cuncurrys :: tProxy (t[] sType) (c[] sType) → tProducts (c[] sType) → tUnit
     = λ(unused x : tProxy (t[] sType) (c[] sType)) (unused y : tProducts (c[] sType)).

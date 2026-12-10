@@ -1050,7 +1050,15 @@ solveNormalizedDictWith kindContext visited givens ct
         Just (rewrittenArgs, coercions) -> do
           saved <- lift get
           variable <- freshEvVar
-          result <- solveDictWithGivensVisited (ctPred ct : visited) givens' ct {ctPred = ClassPred className rewrittenArgs, ctEvVar = variable}
+          -- The rewrite is not a step of reduction, so 'visited' does not
+          -- get the wanted as written. Its instance can need it again: in
+          -- the branch with the given @Unboxable a ~ 'False@, the wanted
+          -- @C (KindOf (a, b)) (a, b)@ becomes @C 'RBoxed (a, b)@, and the
+          -- context of the instance for @C 'RBoxed x@ needs @C (KindOf (a,
+          -- b)) (a, b)@. Only the rewritten wanted is a recursive
+          -- dictionary. Thus, the wanted as written is rewritten again, and
+          -- the loop comes back to the recursive dictionary.
+          result <- solveDictWithGivensVisited visited givens' ct {ctPred = ClassPred className rewrittenArgs, ctEvVar = variable}
           evidence <- case result of
             DictSolved -> lookupEvidence variable
             DictStuck _ -> pure Nothing

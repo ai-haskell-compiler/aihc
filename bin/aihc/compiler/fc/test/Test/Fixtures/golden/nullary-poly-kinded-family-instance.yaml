@@ -32,14 +32,13 @@ expected: |-
 
   axiom 1.$ax$F (_ : sType) : tF _ ~N t$Dict$C _
 
-  pub type 1.t$Dict$C (k : sType) (p : k) :: sType {
-    pub 1.c$Dict$C :: ∀(k : sType) (p : k). (∀(proxy : k → sType). proxy p → tBool) → t$Dict$C k p
-  }
+  pub type 1.t$Dict$C (k : sType) (p : k) :: sType {}
+
+  axiom 1.$ax$Dict$C (k : sType) (p : k) : t$Dict$C k p ~R ∀(proxy : k → sType). proxy p → tBool
 
   pub val 1.vm :: ∀(k : sType) (p : k) (proxy : k → sType). t$Dict$C k p → proxy p → tBool
     = Λ(k : sType) (p : k) (proxy : k → sType). λ($dC : t$Dict$C k p).
-      let! c$Dict$C ($cm : ∀(proxy{1} : k → sType). proxy{1} p → tBool) = $dC;
-      $cm @proxy
+      ($dC ▷ axiom-co $ax$Dict$C @k @p) @proxy
 
   pub val 1.vg :: ∀(k0 : sType) (p : k0) (proxy : k0 → sType). tF k0 p → proxy p → tBool
     = Λ(k0 : sType) (p : k0) (proxy : k0 → sType). λ($d : tF k0 p).
