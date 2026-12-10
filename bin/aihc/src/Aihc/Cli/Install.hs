@@ -733,9 +733,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileRemarks :: !Bool,
     -- | Prepares the splices of a module, and gives a function that runs
     -- one splice, to the action. The action runs the splices in source
-    -- order and gives the module with their results. "Aihc.Cli.Splice"
+    -- order and gives the module with their results. It gets the
+    -- configuration of the build that runs the splices. "Aihc.Cli.Splice"
     -- supplies it. Without it, the build does not run splices.
-    compileSplices :: !(Maybe (SpliceRequest -> (RunSplice -> IO Module) -> IO Module)),
+    compileSplices :: !(Maybe (ModuleCompileConfig -> SpliceRequest -> (RunSplice -> IO Module) -> IO Module)),
     -- | The packages whose splices run in a native program with no
     -- sandbox (@--unsafe-disable-th-sandbox@). A package without a version
     -- names each version.
@@ -4254,7 +4255,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           -- splices start. The packages below the module are among them.
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
-            run request {spliceRequestStagedPackages = staged} expandWith
+            run config request {spliceRequestStagedPackages = staged} expandWith
           pure moduleUnit {moduleUnitAst = expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a

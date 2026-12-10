@@ -169,7 +169,7 @@ engineTarget engine =
 spliceConfig :: SpliceSettings -> Maybe SpliceOrigin -> ModuleCompileConfig -> ModuleCompileConfig
 spliceConfig settings origin config =
   config
-    { compileSplices = Just (runSplicesFor settings origin),
+    { compileSplices = Just (runSplicesFor settings origin . keepBuildTools),
       compileNativeSplicePackages = settingsNativePackages settings,
       -- A build for a different target keeps the sandbox, because the host
       -- cannot run the code of that target. The image of the WebAssembly
@@ -185,7 +185,7 @@ spliceConfig settings origin config =
 -- splice to the action. The action runs the splices in the order of the
 -- request.
 runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault} Nothing
+runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault} Nothing id
 
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
@@ -205,13 +205,22 @@ data SpliceOrigin = SpliceOrigin
     originEngine :: !SpliceEngine
   }
 
+-- | A change that gives a build the build tools of the configuration. A
+-- package that a splice needs can have build tools, as the packages of
+-- the build that runs the splice can.
+keepBuildTools :: ModuleCompileConfig -> ModuleCompileConfig -> ModuleCompileConfig
+keepBuildTools outer config = config {compileBuildTool = compileBuildTool outer}
+
 -- | 'runSplices' for the build of a splice package. A request of the
 -- splice package gets the directory of the original package. If the build
 -- of the original package ran the splices of the module, the copy gets
 -- the same results. Thus, the copy does not make a splice package of its
 -- own, and splice packages do not go in each other.
-runSplicesFor :: SpliceSettings -> Maybe SpliceOrigin -> SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplicesFor settings origin given action =
+--
+-- The builds of the splices get the change of the function. It gives them
+-- the build tools of the build that runs the splices.
+runSplicesFor :: SpliceSettings -> Maybe SpliceOrigin -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> (RunSplice -> IO a) -> IO a
+runSplicesFor settings origin withTools given action =
   run `catch` \failure ->
     ioError (userError ("Template Haskell failed in module " <> T.unpack (spliceRequestModule request) <> ": " <> describeFailure failure <> unavailableNote))
   where
@@ -326,7 +335,7 @@ runSplicesFor settings origin given action =
               }
           -- The nested builds take the store packages that the build of
           -- the module finished and did not publish yet.
-          withOriginalFiles config = (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
+          withOriginalFiles config = withTools (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
       installed <- installWithConfig (quietProgress stdout) (packageOptions engine request packageDirectory) withOriginalFiles
       packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (spliceRequestStagedPackages request) (installStorePath installed)
       storeFacts <- newReifier (Map.map snd packages)
@@ -343,7 +352,7 @@ runSplicesFor settings origin given action =
                 spliceEnvironmentPutDoc = putDoc docs,
                 spliceEnvironmentGetDoc = getDoc
               }
-      withSpliceEngine engine settings request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
+      withSpliceEngine engine settings withTools request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
         action $ \index lookupName localFacts localFixity -> do
           (tree, result) <- runSpliceClosure (\answer -> runIndex answer index) environment index lookupName localFacts localFixity
           modifyIORef' results (Map.insert index tree)
@@ -360,6 +369,7 @@ runSplicesFor settings origin given action =
 withSpliceEngine ::
   SpliceEngine ->
   SpliceSettings ->
+  (ModuleCompileConfig -> ModuleCompileConfig) ->
   SpliceRequest ->
   FilePath ->
   FilePath ->
@@ -367,10 +377,10 @@ withSpliceEngine ::
   (ModuleCompileConfig -> ModuleCompileConfig) ->
   (((ByteString -> IO ByteString) -> Int -> IO [ByteString]) -> IO a) ->
   IO a
-withSpliceEngine engine settings request packageDirectory packageRoot installed adjust action =
+withSpliceEngine engine settings withTools request packageDirectory packageRoot installed adjust action =
   case engine of
     WasmEngine -> do
-      image <- buildImage settings request
+      image <- buildImage settings withTools request
       let shared = spliceRequestBuildRoot request </> "splices.wasm"
       linkSharedModule shared [] [installStorePath installed </> "lib" </> "lib" <> T.unpack (splicePackageName request) <> ".a"]
       withEngine (Just packageRoot) image $ \running -> do
@@ -524,8 +534,8 @@ newFixityReader packages = do
 
 -- | Build the image of a request and give its path. A package of the
 -- image that the user trusts runs its splices as native code.
-buildImage :: SpliceSettings -> SpliceRequest -> IO FilePath
-buildImage settings request = do
+buildImage :: SpliceSettings -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> IO FilePath
+buildImage settings withTools request = do
   guest <- engineGuestPath
   images <-
     buildWithConfig
@@ -562,7 +572,7 @@ buildImage settings request = do
           buildExecutables = [],
           buildPlanOptions = splicePlanOptions request
         }
-      (spliceConfig settings Nothing)
+      (withTools . spliceConfig settings Nothing)
   case images of
     [image] -> pure image
     _ -> ioError (userError "the image build gave no image")
