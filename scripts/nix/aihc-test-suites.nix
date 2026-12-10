@@ -43,11 +43,14 @@
 
   # The packages whose test suites run. The aihc-tests job of CI runs the
   # test suites of the aihc package. A package can give a setup command that
-  # runs before its test suite.
+  # runs before its test suite. A package with sdist = true is for Hackage.
+  # Its test suite runs on the files of its source distribution, not on the
+  # files of the checkout.
   testedPackages = [
     {
       name = "aihc-resolve";
       directory = "components/aihc-resolve";
+      sdist = true;
     }
     {
       # The test suite of aihc-tc.
@@ -84,6 +87,32 @@
     map (entry: projectPackageDirectory entry.name) entries;
   testDirectories = package: pkgs.lib.unique ([package.directory] ++ localDirectories package);
 
+  # The unpacked source distribution of a package. It has only the files
+  # that the cabal file lists. cabal check also examines the cabal file.
+  # The sdist and check commands do not use GHC or the network.
+  sourceDistribution = package:
+    pkgs.runCommand "${package.name}-sdist" {
+      nativeBuildInputs = [pkgs.cabal-install];
+    } ''
+      export HOME="$TMPDIR"
+      cp -R --no-preserve=mode ${testSource [package.directory]}/${package.directory} "$TMPDIR/package"
+      cd "$TMPDIR/package"
+      cabal check
+      cabal sdist --output-directory "$TMPDIR/sdist"
+      mkdir "$out"
+      tar -xzf "$TMPDIR/sdist/${package.name}-"*.tar.gz -C "$out" --strip-components=1
+    '';
+
+  # Replace the files of a package with the files of its source
+  # distribution. The lock is not in the source distribution, so the
+  # command keeps it.
+  useSourceDistribution = package: ''
+    cp ${package.directory}/aihc.lock "$TMPDIR/${package.name}.lock"
+    rm -rf ${package.directory}
+    cp -R --no-preserve=mode ${sourceDistribution package} ${package.directory}
+    cp "$TMPDIR/${package.name}.lock" ${package.directory}/aihc.lock
+  '';
+
   # Each package has its own derivation. Nix runs these derivations at the
   # same time. Each derivation gets only the sources of its package and of
   # the project packages in its lock. Thus a change to one package runs only
@@ -96,6 +125,7 @@
       # entries of the local packages beside them.
       cp -R --no-preserve=mode ${(lockOf package).store} "$TMPDIR/store"
       cd "$TMPDIR/source"
+      ${pkgs.lib.optionalString (package.sdist or false) (useSourceDistribution package)}
       echo "Testing ${package.name}"
       ${package.setup or ""}
       time timeout 1800 aihc test ${package.name} ${buildOptions} --store "$TMPDIR/store" \

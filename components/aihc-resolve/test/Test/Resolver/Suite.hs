@@ -12,9 +12,9 @@ import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition), pattern SourceS
 import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveError (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules, unnamedPackage)
 import Aihc.Resolve.Syntax.Traverse (collectResolutions)
 import Aihc.Resolve.Types (resolvedOf)
-import Aihc.Testing.Extensions (fixtureExtensions)
 import Control.Monad (when)
 import Data.Text (Text)
+import ResolverGolden (fixtureExtensions)
 import qualified ResolverGolden as RG
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase, testCaseInfo)

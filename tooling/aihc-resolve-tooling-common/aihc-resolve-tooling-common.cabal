@@ -15,13 +15,14 @@ library
   exposed-modules:
     ResolverGolden
 
+  other-modules:
+    LabeledSource
+
   build-depends:
     aeson,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     aihc-resolve,
-    aihc-testing,
     base >=4.16 && <5,
-    bytestring,
     containers,
     directory,
     filepath,
