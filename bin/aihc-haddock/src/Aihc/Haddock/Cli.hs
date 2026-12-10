@@ -139,6 +139,7 @@ runBuild options = do
           requestPins = Map.empty,
           requestLockFile = Just (lockDirectory </> lockFileName),
           requestLockMode = LockNormal,
+          requestAllowKnownBad = False,
           requestPkgConfigModules = Nothing,
           requestVerbose = say
         }

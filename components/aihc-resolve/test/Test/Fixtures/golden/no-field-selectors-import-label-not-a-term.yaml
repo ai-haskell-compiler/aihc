@@ -1,0 +1,63 @@
+extensions: []
+modules:
+  - |
+    module Class (Get (..)) where
+    class Get a where
+      get :: a
+  - |
+    {-# LANGUAGE NoFieldSelectors #-}
+    module Network (Text (..)) where
+    import Class (Get (..))
+    data Unit = Unit
+    newtype Text = Text { get :: Unit }
+    instance Get Text where
+      get = Text Unit
+  - |
+    module State (get) where
+    get f = f
+  - |
+    module Test where
+    import Network (Text (..))
+    import State (get)
+    encode = get
+status: pass
+reason: With NoFieldSelectors, an import of a record field with "T (..)" does not import a term. The field label "get" does not hide or clash with the class method "get" that is in scope where the field is declared. Reduced from haskoin-core Haskoin.Network.Protocol.BitcoinCashNode.State
+annotated:
+  - |-
+    module Class (Get (..)) where
+    class Get a where
+          └─ t Class
+      get :: a
+      └─ v Class
+  - |-
+    {-# LANGUAGE NoFieldSelectors #-}
+    module Network (Text (..)) where
+    import Class (Get (..))
+    data Unit = Unit
+         │      └─ v Network
+         └─ t Network
+    newtype Text = Text { get :: Unit }
+            │      │      │      └─ t Network
+            │      │      └─ v Network
+            │      └─ v Network
+            └─ t Network
+    instance Get Text where
+             │   └─ t Network
+             └─ t Class
+      get = Text Unit
+      │     │    └─ v Network
+      │     └─ v Network
+      └─ v Class
+  - |-
+    module State (get) where
+    get f = f
+    │   │   └─ v 0
+    │   └─ v 0
+    └─ v State
+  - |-
+    module Test where
+    import Network (Text (..))
+    import State (get)
+    encode = get
+    │        └─ v State
+    └─ v Test

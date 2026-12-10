@@ -6,11 +6,15 @@ import Aihc.Cli.Backend (BackendOutput (..))
 import Aihc.Lir.Lower (posixTarget64)
 import Aihc.Lir.Parser (parseModule)
 import Aihc.Llvm.Lir (compileLirModule)
-import Aihc.Native (NativeTarget (Llvm), llvmCodeGenerationArguments)
+import Aihc.Native (NativeTarget (Llvm), OptimizationLevel (O2), llvmCodeGenerationArguments, llvmLtoArguments, llvmLtoLinkArguments, llvmLtoPartitionArguments, optimizationArgument)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.Exit (ExitCode (ExitSuccess))
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import System.Info (arch, os)
+import System.Process (readProcessWithExitCode)
 import Test.Lir.NativeSuite (NativeBackend (..))
 import Test.Lir.NativeSuite qualified as NativeSuite
 import Test.Tasty (TestTree, testGroup)
@@ -38,7 +42,8 @@ tests = do
     ( testGroup
         "LLVM"
         [ suite,
-          testCase "an access in a region carries alias metadata of its region" test_regionAliasMetadata
+          testCase "an access in a region carries alias metadata of its region" test_regionAliasMetadata,
+          testCase "links trap messages in parallel LTO partitions" test_partitionedLtoLink
         ]
     )
 
@@ -79,3 +84,36 @@ test_regionAliasMetadata = do
       case tags of
         [tag] -> pure tag
         _ -> assertFailure ("expected one tagged " <> name <> ", found " <> show tags)
+
+-- | The LTO link of an @-O2@ build generates code in parallel partitions.
+-- A partition refers to a trap message that another partition defines.
+-- Each function here has its own message, so the partitions of the link
+-- share them. On Linux, the link uses LLD, which the development shell
+-- gives. The macOS linker takes no partition count, so there the test only
+-- links the module.
+test_partitionedLtoLink :: Assertion
+test_partitionedLtoLink =
+  withSystemTempDirectory "aihc-llvm-partitions" $ \directory -> do
+    lirModule <- either (assertFailure . show) pure (parseModule (T.unlines (concatMap function [0 .. 15 :: Int])))
+    rendered <- either (assertFailure . show) pure (compileLirModule lirModule)
+    let source = directory </> "partitions.ll"
+        object = directory </> "partitions.o"
+        library = directory </> "partitions.so"
+    writeFile source (T.unpack rendered)
+    run "compile" (["-Wno-override-module", optimizationArgument O2, "-fPIC"] <> llvmLtoArguments Llvm True <> ["-c", source, "-o", object])
+    run "link" (["-shared"] <> llvmLtoLinkArguments Llvm True O2 <> llvmLtoPartitionArguments Llvm True True 4 <> [object, "-o", library])
+  where
+    function index =
+      [ "export func @partition_" <> T.pack (show index) <> "(%value: i64) -> i64 {",
+        "entry:",
+        "  %zero = eq i64 %value, 0",
+        "  br %zero, fail, done",
+        "fail:",
+        "  trap \"message " <> T.pack (show index) <> "\"",
+        "done:",
+        "  return %value",
+        "}"
+      ]
+    run step arguments = do
+      (exit, _, err) <- readProcessWithExitCode "clang" arguments ""
+      assertEqual ("clang " <> step <> ":\n" <> err) ExitSuccess exit

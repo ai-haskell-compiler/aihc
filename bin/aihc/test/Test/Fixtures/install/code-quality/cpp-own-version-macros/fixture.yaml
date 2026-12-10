@@ -1,0 +1,2 @@
+status: pass
+reason: As in cabal_macros.h, each module gets the VERSION and MIN_VERSION macros of its own package. The package name has a hyphen, and the macro names have an underscore in its place.

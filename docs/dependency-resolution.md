@@ -257,6 +257,16 @@ And because root-0.1 needs c >=2 && <3 and the root needs root, no plan exists.
 When the search stops at the conflict limit, the explanation is of the
 last conflict it saw.
 
+### Packages with known defects
+
+Some packages have known defects, and aihc refuses them by default. An
+example is `cryptonite`, which is no longer maintained and has known bugs.
+If a plan has one of these packages at any version, the plan fails. This
+check applies to a solved plan and to a plan from the lock file. The
+message gives the package, the reason, and a chain of dependencies from a
+root to the package. To accept the plan, give
+`--unsafe-allow-known-bad-libraries`.
+
 ## Lock file
 
 The lock file records a solved plan so that later builds reuse it instead of

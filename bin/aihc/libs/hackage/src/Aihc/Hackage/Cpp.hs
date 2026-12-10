@@ -20,6 +20,7 @@ module Aihc.Hackage.Cpp
 where
 
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, releaseVersionText)
+import Data.Char (isDigit)
 import Data.List (intercalate)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
@@ -139,12 +140,20 @@ syntheticCppMacroLines cppOptions versions dependencies =
            | shouldDefine "MIN_VERSION_GLASGOW_HASKELL"
            ]
     dependencyLines = concatMap dependencyMacros (S.toAscList (S.fromList dependencies))
+    -- The version of a dependency comes from the versions of the packages.
+    -- The package itself is not one of them. Its version comes from its
+    -- @VERSION_@ option, as Cabal writes the two macros from one version.
+    knownVersion pkg =
+      case M.lookup pkg versions of
+        Just version -> Just version
+        Nothing -> M.lookup ("VERSION_" <> sanitizePkgName pkg) optionVersions
+    optionVersions = M.fromList [(name, version) | CppDefine name value <- mapMaybe parseCppMacroOption cppOptions, Just version <- [parseVersionLiteral value]]
     dependencyMacros pkg =
       let name = minVersionMacroName pkg
           versionName = "VERSION_" <> sanitizePkgName pkg
        in if pkg == "ghc" || not (shouldDefine name)
             then []
-            else case M.lookup pkg versions of
+            else case knownVersion pkg of
               Just version ->
                 [ "#define " <> versionName <> " " <> T.pack (show (intercalate "." (map show version)))
                 | shouldDefine versionName
@@ -172,6 +181,16 @@ cabalMacrosHeader cppOptions versions dependencies =
       | (name, value) <- M.toAscList compilerVersionCppMacros,
         not (name `S.member` existingFromOptions)
       ]
+
+-- | The version in a string literal such as @"0.2.1"@.
+parseVersionLiteral :: Text -> Maybe [Int]
+parseVersionLiteral value = do
+  inner <- T.stripPrefix "\"" value >>= T.stripSuffix "\""
+  mapM readComponent (T.splitOn "." inner)
+  where
+    readComponent component
+      | not (T.null component) && T.all isDigit component = Just (read (T.unpack component))
+      | otherwise = Nothing
 
 -- | The @#line@ directive that makes the next line count as line 1 of @path@.
 resetLineDirective :: FilePath -> Text

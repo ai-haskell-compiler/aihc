@@ -1,0 +1,2 @@
+status: pass
+reason: Cabal puts its autogen directory in the include path, so a module can include cabal_macros.h. The include gives the macros of the package and its dependencies.

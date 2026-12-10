@@ -131,6 +131,7 @@ tests =
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
+                       testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
@@ -141,6 +142,8 @@ tests =
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
+                       testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
+                       testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
@@ -861,7 +864,7 @@ test_buildSplices getStore getEngineStore = do
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\nMain (408,28) (408,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n42\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\nMain (408,28) (408,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\ndata Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -1701,6 +1704,57 @@ test_buildCacheRemote getStore =
           )
           entries
 
+-- | A unit that comes from the build cache replaces the object of the unit.
+-- The archive of the package must then contain the new object. The library
+-- module changes from the first text to the second text, and then back to
+-- the first text. The third build takes the library unit from the cache.
+-- The executable links the archive, so its output shows the archive.
+test_buildCacheRestoredArchive :: IO SeedStore -> Assertion
+test_buildCacheRestoredArchive getStore =
+  withBuildPackageSandbox getStore "aihc-build-cache-archive" $ \sandbox buildRoot options -> do
+    let source = sandboxRoot sandbox </> "package"
+        binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+        writeGreeting text =
+          writeFile
+            (source </> "src" </> "Words.hs")
+            ("module Words (greeting) where\n\ngreeting :: String\ngreeting = " <> show text <> "\n")
+        buildAndRun label = do
+          _ <- build options {buildInput = source}
+          (status, stdout, _) <- readProcessWithExitCode (binDirectory </> "greet") [] ""
+          assertEqual (label <> ": exit status") ExitSuccess status
+          pure stdout
+    createDirectoryIfMissing True (source </> "src")
+    createDirectoryIfMissing True (source </> "app")
+    writeFile
+      (source </> "greet.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: greet",
+            "version: 0.1.0.0",
+            "build-type: Simple",
+            "library",
+            "  exposed-modules: Words",
+            "  hs-source-dirs: src",
+            "  build-depends: base",
+            "  default-language: Haskell2010",
+            "executable greet",
+            "  main-is: Greet.hs",
+            "  hs-source-dirs: app",
+            "  build-depends: base, greet",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (source </> "app" </> "Greet.hs") "module Main (main) where\n\nimport Words (greeting)\n\nmain :: IO ()\nmain = putStrLn greeting\n"
+    writeGreeting "first"
+    first <- buildAndRun "first build"
+    assertEqual "first build: output" "first\n" first
+    writeGreeting "second"
+    second <- buildAndRun "second build"
+    assertEqual "second build: output" "second\n" second
+    writeGreeting "first"
+    restored <- buildAndRun "third build"
+    assertEqual "third build: output" "first\n" restored
+
 -- | A client and a server of the stream protocol of @ssh://@ caches. The
 -- server keeps what the client puts, gives it back, and answers with no
 -- value for a key or a digest that it does not have.
@@ -1968,6 +2022,41 @@ test_buildTransitiveModuleName getStore =
     assertEqual "transitive exit status" ExitSuccess status
     assertEqual "transitive stdout" "7\n" stdout
     assertEqual "transitive stderr" "" stderr
+
+-- | An executable that does not name @base@ does not see the modules of
+-- @aihc-base@, as with Cabal. The entry module imports a module of
+-- @aihc-base@, but a dependency that reexports a module as @Prelude@ gives
+-- the only @Prelude@ of the executable.
+test_buildHiddenBase :: IO SeedStore -> Assertion
+test_buildHiddenBase getStore =
+  withBuildPackageSandbox getStore "aihc-build-hidden-base" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/hidden-base"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    assertEqual "built executables" [binDirectory </> "hidden-base"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "hidden-base") [] ""
+    assertEqual "hidden-base exit status" ExitSuccess status
+    assertEqual "hidden-base stdout" "7\n" stdout
+    assertEqual "hidden-base stderr" "" stderr
+
+-- | A package that reexports one of its own modules gives the new name
+-- only to its dependents, as with Cabal. The package @own-prelude@
+-- reexports @OwnPrelude@ as @Prelude@. Its module @Eight@ uses the
+-- implicit Prelude import, which names the Prelude of @base@. Thus its own
+-- @seven@ is not ambiguous with the @seven@ of @OwnPrelude@.
+test_buildOwnReexport :: IO SeedStore -> Assertion
+test_buildOwnReexport getStore =
+  withBuildPackageSandbox getStore "aihc-build-own-reexport" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/own-reexport"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    assertEqual "built executables" [binDirectory </> "own-reexport"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "own-reexport") [] ""
+    assertEqual "own-reexport exit status" ExitSuccess status
+    assertEqual "own-reexport stdout" "(7,8)\n" stdout
+    assertEqual "own-reexport stderr" "" stderr
 
 -- | Two dependencies can define one C symbol in their @c-sources@, as
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.

@@ -73,7 +73,8 @@ planPackageRows options = do
           planLocked = planCommandLocked options,
           planUpdate = planCommandUpdate options,
           planUpdatePackages = planCommandUpdatePackages options,
-          planCoreLibs = planCommandCoreLibs options
+          planCoreLibs = planCommandCoreLibs options,
+          planAllowKnownBad = planCommandAllowKnownBad options
         }
       (cabalPlatformForTarget (planCommandTarget options))
       project
