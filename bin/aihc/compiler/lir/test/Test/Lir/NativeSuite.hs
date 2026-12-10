@@ -7,6 +7,7 @@
 module Test.Lir.NativeSuite
   ( NativeBackend (..),
     SnapshotFixture (..),
+    snapshotFixture,
     tests,
     uncheckedTraps,
   )
@@ -16,6 +17,8 @@ import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileLirTo)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, lowerEntry, lowerModule)
 import Aihc.Llvm.Lir (CodeGoal (..))
@@ -25,10 +28,10 @@ import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), RuntimeSources (..), cachedRuntimeArchive, runtimeSources, withFixtureRuntimeUnits)
 import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgram, stdioSchedulerProgram)
+import Aihc.Yaml (decodeYamlFile)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, evaluate)
 import Control.Monad (forM, forM_, when, (<=<))
-import Data.Aeson (FromJSON (..), withObject, (.!=), (.:), (.:?))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
@@ -38,7 +41,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Word (Word64)
-import Data.Yaml qualified as Y
 import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GrinGolden qualified
 import System.Directory (createDirectory, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
@@ -277,24 +279,24 @@ data SnapshotFixture = SnapshotFixture
     snapshotFixtureStatus :: !Text
   }
 
-instance FromJSON SnapshotFixture where
-  parseJSON =
-    withObject "GRIN snapshot fixture" $ \object ->
-      SnapshotFixture
-        <$> object .: "entry"
-        <*> object .:? "program"
-        <*> object .:? "source"
-        <*> object .:? "c-source"
-        <*> object .:? "codegen-errors" .!= Map.empty
-        <*> object .:? "return"
-        <*> object .:? "heap"
-        <*> object .:? "error"
-        <*> object .:? "allocated-bytes"
-        <*> object .:? "gc-stress" .!= False
-        <*> object .:? "rts-arguments" .!= []
-        <*> object .:? "gc" .!= False
-        <*> object .:? "minimum-collections"
-        <*> object .: "status"
+snapshotFixture :: J.Value -> D.Decoder SnapshotFixture
+snapshotFixture =
+  D.objectWithExtraKeys $
+    SnapshotFixture
+      <$> D.field "entry" D.text
+      <*> D.optionalField "program" D.text
+      <*> D.optionalField "source" D.text
+      <*> D.optionalField "c-source" D.text
+      <*> D.fieldOr "codegen-errors" Map.empty (fmap Map.fromList . D.members (fmap T.unpack . D.text))
+      <*> D.optionalField "return" D.text
+      <*> D.optionalField "heap" D.text
+      <*> D.optionalField "error" D.text
+      <*> D.optionalField "allocated-bytes" (fmap Map.fromList . D.members D.boundedIntegral)
+      <*> D.fieldOr "gc-stress" False D.bool
+      <*> D.fieldOr "rts-arguments" [] (D.list (fmap T.unpack . D.text))
+      <*> D.fieldOr "gc" False D.bool
+      <*> D.optionalField "minimum-collections" D.boundedIntegral
+      <*> D.field "status" D.text
 
 -- | Lower the fixture program through Lir, check the Lir with the linter,
 -- and compare the native heap snapshot with the fixture.
@@ -314,7 +316,7 @@ gcStressDefines = ["-DAIHC_GEN2_MINIMUM_BYTES=4096", "-DAIHC_MARK_SLICE_FLOOR=25
 snapshotTest :: NativeBackend -> IO (Map.Map Symbol Signature) -> FilePath -> FilePath -> TestTree
 snapshotTest backend getExports directory name = testCase name $ do
   exports <- getExports
-  fixture <- either (assertFailure . Y.prettyPrintParseException) pure =<< Y.decodeFileEither (directory </> name)
+  fixture <- either (assertFailure . T.unpack) pure =<< decodeYamlFile snapshotFixture (directory </> name)
   assertEqual "fixture status" "pass" (snapshotFixtureStatus fixture)
   program <- either assertFailure pure (snapshotProgram fixture)
   gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin program)
