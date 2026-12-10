@@ -42,7 +42,7 @@ import Data.Bool (Bool (..), not, otherwise, (&&), (||))
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Int (Int (..))
 import GHC.Integer (Integer)
-import GHC.Internal.Base (Maybe (..), String, (++), (.))
+import GHC.Internal.Base (Maybe (..), String, id, (++), (.))
 import GHC.Internal.Char (Char (..))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Integer (Integer (..), integerToInt#)
@@ -134,7 +134,7 @@ import GHC.Prim
     (>##),
   )
 import GHC.Prim.Enum (Enum (..))
-import GHC.Real (Fractional (..), Integral (..), Rational, Real (..), RealFrac (..), denominator, even, fromIntegral, numerator, numericEnumFrom, numericEnumFromThen, numericEnumFromThenTo, numericEnumFromTo, (%), (^), (^^))
+import GHC.Real (Fractional (..), Integral (..), Rational, Real (..), RealFrac (..), denominator, even, fromIntegral, numerator, numericEnumFrom, numericEnumFromThen, numericEnumFromThenTo, numericEnumFromTo, realToFrac, (%), (^), (^^))
 import GHC.Show (Show (..), ShowS, intToDigit, showChar, showList__, showParen, showString, shows)
 import GHC.Types (Double (..), Float (..), Ordering (..))
 import GHC.Word (Word32 (..), Word64 (..))
@@ -757,6 +757,16 @@ roundDoubleInt (D# value) =
 "round/Double->Int" round = roundDoubleInt
 "fromIntegral/Int->Float" fromIntegral = int2Float
 "fromIntegral/Int->Double" fromIntegral = int2Double
+  #-}
+
+-- 'realToFrac' goes through 'Rational', and a 'Rational' has no NaN,
+-- infinity, or negative zero. Thus, these rules convert a floating point
+-- value directly, as GHC does. Then a NaN stays a NaN.
+{-# RULES
+"realToFrac/Double->Double" realToFrac = id :: Double -> Double
+"realToFrac/Float->Float" realToFrac = id :: Float -> Float
+"realToFrac/Double->Float" realToFrac = double2Float
+"realToFrac/Float->Double" realToFrac = float2Double
   #-}
 
 -- | The atan2 of GHC.Float, for both floating point types.

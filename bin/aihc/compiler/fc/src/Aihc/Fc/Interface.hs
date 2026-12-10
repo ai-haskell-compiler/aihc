@@ -118,8 +118,10 @@ defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit
 -- module can name a private one. A copy of such a body in a consumer
 -- would name a symbol that no object has.
 --
--- A rule is offered when every value it names is public in this module.
--- The consumer calls those values, and it needs no body to fire the rule.
+-- A rule is offered when the consumer can name every value of the rule.
+-- Such a value is a public value of this module or a value of another
+-- module. The consumer calls those values, and it needs no body to fire
+-- the rule.
 --
 -- The interface also gives the strict parameters of each public value that
 -- it does not offer. A consumer that calls such a value then evaluates a
@@ -188,10 +190,12 @@ moduleInterface primPackage policy program = withStrictParameters (restrictProgr
         && (requested declaration || bodySize declaration <= policyBodyLimit policy)
     copies = copiesValue privateConstructors
     requested = requestsCopy
+    -- The head can be a value of another module. GHC calls such a rule an
+    -- orphan rule. An example is a rule of "GHC.Float" on 'realToFrac'.
     offersRule rule =
       case ruleHeadName rule of
         Just ruleHead
-          | Set.member ruleHead public ->
+          | named ruleHead ->
               all named (exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule))
                 && Set.disjoint privateConstructors (exprReferences (ruleLhs rule) <> exprReferences (ruleRhs rule))
         _ -> False

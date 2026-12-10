@@ -767,8 +767,12 @@ showSigned showPositive precedence value =
 fromIntegral :: (Integral a, Num b) => a -> b
 fromIntegral value = fromInteger (toInteger value)
 
+-- | Convert through 'Rational'. "GHC.Float" and "Foreign.C.Types" have
+-- rules for floating point types, because a 'Rational' has no NaN. The
+-- pragma keeps each call until phase 1, thus the rules can fire on it.
 realToFrac :: (Real a, Fractional b) => a -> b
 realToFrac value = fromRational (toRational value)
+{-# NOINLINE [1] realToFrac #-}
 
 even :: (Integral a) => a -> Bool
 even value = rem value 2 == 0
