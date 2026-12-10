@@ -45,7 +45,7 @@ aihc build INPUT [OPTIONS]
 | `--no-link` | Compile only. Write the objects and a `link.args` response file to a bundle directory. |
 | `--ticky` | Count the entries of each function. See [Ticky counters](ticky-counters.md). |
 | `--verbose` | Print each build step. |
-| `--print-timings` | Print the time of each compiler stage. |
+| `--print-timings` | Print the time of each compiler stage. For a `--lto` link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link. |
 | `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
 
 ## Test

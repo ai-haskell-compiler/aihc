@@ -14,18 +14,23 @@ module Aihc.Cli.Lto
 where
 
 import Aihc.Cli.ArtifactCache (hashChunks, sourceFilesHash)
-import Aihc.Cli.Install (FcModule (..), ModuleCompileConfig (..), ModuleOutputPaths (..), backendOptionsKey, compileFcModules, moduleOutputPaths, optimizeFcProgram)
+import Aihc.Cli.Install (FcModule (..), LowerTimings (..), ModuleCompileConfig (..), ModuleOutputPaths (..), backendOptionsKey, compileFcModules, moduleOutputPaths, optimizeFcProgram)
+import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, executableEntryParts)
 import Aihc.Resolve (PackageId (..))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (bracket_)
+import Control.DeepSeq (force)
+import Control.Exception (bracket_, evaluate)
 import Control.Monad (forM_, unless, when)
 import Data.ByteString.Char8 qualified as BS8
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word64)
+import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory, (</>))
 
@@ -38,6 +43,10 @@ moduleCorePath target root name = outputFcPath (moduleOutputPaths root target na
 --
 -- The object follows the System FC files and the backend options. A build
 -- whose inputs are the ones the object was built from reuses it.
+--
+-- With @--print-timings@, the compile prints the time of each step: the
+-- read and merge of the System FC, each FC pass, the prune, the GRIN phase,
+-- the points-to analysis and its rewrites, and the object.
 compileLtoProgram :: PackageId -> ModuleCompileConfig -> FilePath -> [FilePath] -> IO FilePath
 compileLtoProgram primPackage config buildRoot corePaths = do
   let verbose = compileVerbose config
@@ -46,6 +55,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       corePath = outputFcPath paths
       keepCore = compileKeepCore config
       stampPath = buildRoot </> "lto" </> "program.hash"
+      timed = isJust (compilePrintTimings config)
   forM_ corePaths $ \path -> do
     exists <- doesFileExist path
     unless exists (ioError (userError ("The System FC of a module of the program is absent: " <> path)))
@@ -61,6 +71,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
   if objectExists && coreKept && remarksKept && previous == Just current
     then verbose ("Reuse program object: " <> object)
     else do
+      started <- getMonotonicTimeNSec
       programs <- readPrograms corePaths
       -- Nothing outside a whole program can name anything in it but the
       -- entry, so every other declaration is demoted before it is pruned.
@@ -73,9 +84,13 @@ compileLtoProgram primPackage config buildRoot corePaths = do
           roots = entryName : Fc.foreignExportNames combined
           merged = Fc.pruneProgram roots (demoteToEntry roots combined)
       verbose ("Merge System FC: " <> show (length programs) <> " modules, " <> show (length (Fc.programDecls merged)) <> " reachable declarations")
+      -- The merge is forced only for a timed build, so that its time is
+      -- not counted in the first pass.
+      when timed (() <$ evaluate (force merged))
+      merging <- getMonotonicTimeNSec
       -- The whole program is known here, so the inliner keeps only the
       -- entry and what it reaches.
-      optimized <- optimizeFcProgram (Fc.programEnv primPackage roots) config verbose "program" (outputRemarksPath paths) merged
+      (optimized, passTimes) <- optimizeFcProgram (Fc.programEnv primPackage roots) config verbose "program" (outputRemarksPath paths) merged
       -- Inlining drops the values that its copies made dead, and with them
       -- the last reference to a type or a constructor. Prune again, so that
       -- those constructors emit no info table. No pass comes after this
@@ -84,7 +99,10 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       -- A merge keeps the scopes of each module, so the scopes that no
       -- name uses go too.
       let pruned = Fc.pruneProgram roots (Fc.dropRules optimized)
+      optimizing <- getMonotonicTimeNSec
       verbose ("Prune System FC: " <> show (length (Fc.programDecls optimized)) <> " -> " <> show (length (Fc.programDecls pruned)) <> " declarations")
+      when timed (() <$ evaluate (force pruned))
+      pruning <- getMonotonicTimeNSec
       when (compileLint config) $ do
         let errors = Fc.lintProgram primPackage pruned
         unless (null errors) (ioError (userError ("FC lint failed after pruning the program:\n" <> unlines (map (("    " <>) . show) errors))))
@@ -94,9 +112,39 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       when keepCore $ do
         Fc.writeProgramFile corePath pruned
         verbose "Write FC: program"
-      _ <- compileFcModules primPackage config verbose (const paths) [FcModule "program" Nothing pruned]
+      lowered <- compileFcModules primPackage config verbose (const paths) [FcModule "program" Nothing pruned]
       writeFile stampPath current
+      finished <- getMonotonicTimeNSec
+      forM_ (compilePrintTimings config) $ \printTimings ->
+        printTimings
+          ( renderLtoTimings
+              [ ("read and merge FC", merging - started),
+                ("FC passes", optimizing - merging),
+                ("prune FC", pruning - optimizing)
+              ]
+              passTimes
+              lowered
+              (finished - started)
+          )
   pure object
+
+-- | The timing lines of a whole-program compile. The GRIN phase is lazy,
+-- so a part of its work can be counted in the object step.
+renderLtoTimings :: [(String, Word64)] -> [(Text, Word64)] -> LowerTimings -> Word64 -> String
+renderLtoTimings steps passes lowered total =
+  unlines
+    ( map line steps
+        <> [line ("FC pass " <> T.unpack name, ns) | (name, ns) <- passes]
+        <> [ line ("GRIN lowering", lowerGrinNs lowered - pointsTo),
+             line ("points-to analysis", lowerPointsToAnalysisNs lowered),
+             line ("points-to rewrites", lowerPointsToRewriteNs lowered),
+             line ("write object", lowerNativeNs lowered),
+             line ("LTO compile total", total)
+           ]
+    )
+  where
+    pointsTo = lowerPointsToAnalysisNs lowered + lowerPointsToRewriteNs lowered
+    line (label, ns) = "LTO " <> label <> ": " <> renderDuration ns
 
 -- | Make the roots, the entry and the foreign exports, the only
 -- declarations another unit can name.
