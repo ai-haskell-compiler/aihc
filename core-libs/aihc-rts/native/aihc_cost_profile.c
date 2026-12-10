@@ -223,9 +223,13 @@ static const AihcCostCentre *aihc_cost_info_centre(uintptr_t info) {
    the cost centre that the table names, or NULL. */
 static int aihc_cost_info(AihcCostTree *tree, uintptr_t info,
                           const AihcCostCentre **centre) {
+  if (info == 0) {
+    *centre = NULL;
+    return 0;
+  }
   uintptr_t hash = (info >> 3) ^ (info >> 15);
   AihcCostInfoSlot *slot = &tree->infos[hash & (AIHC_COST_INFO_SLOTS - 1)];
-  if (slot->info != info || info == 0) {
+  if (slot->info != info) {
     int frame = aihc_cost_in_image(info, sizeof(AihcInfo)) &&
                 ((const AihcInfo *)info)->frame_kind != AIHC_FRAME_NONE;
     *slot = (AihcCostInfoSlot){
@@ -894,8 +898,7 @@ typedef struct {
 } AihcCostLoss;
 
 /* Add the trees of all threads into one report. */
-static void aihc_cost_report_build(AihcCostReport *report,
-                                   AihcCostLoss *loss) {
+static void aihc_cost_report_build(AihcCostReport *report, AihcCostLoss *loss) {
   report->capacity = 1024;
   report->nodes =
       aihc_cost_allocate(report->capacity, sizeof(AihcCostReportNode));
