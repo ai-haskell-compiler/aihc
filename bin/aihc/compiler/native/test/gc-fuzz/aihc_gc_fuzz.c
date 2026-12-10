@@ -2103,6 +2103,10 @@ static const AihcResume *raise_with_roots(AihcValue *exception,
       updated[updated_count++] = aihc_value_info_table(thunk)->identity;
     }
   }
+  /* The last root is the top frame of the running thread. Compiled code
+     gives no frame root at a raise, so the root goes. A collection of the
+     raise then scans the stack only from a frame that the runtime names. */
+  roots[total - 1] = 0;
   AihcRootFrame frame;
   aihc_roots_enter(capability, &frame, total, roots);
   const AihcResume *resume = aihc_raise(capability, exception, continuation);

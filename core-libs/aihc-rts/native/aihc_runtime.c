@@ -5491,14 +5491,20 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
    thunk, so the thunk cannot go back to its code. As in GHC, the thunk is
    updated with a thunk that raises the exception again: an AP_STACK thunk
    with no frames. The waiters evaluate the thunk, and they get the
-   exception. The frames of the thread do not move, and the exception is a
-   root of each collection. Returns the exception, which can have moved. */
+   exception. The exception is a root of each collection. The frames of the
+   thread do not move, but a collection scans the running stack only from a
+   frame that a root names. Compiled code gives no root at a raise, so the
+   update frame is a root too. Then the collection scans this frame and the
+   frames below it, and it updates what they name. It does not scan the
+   frames above, which the unwind passed. Returns the exception, which can
+   have moved. */
 static AihcValue *aihc_update_with_raise(AihcCapability *capability,
                                          AihcValue *frame,
                                          AihcValue *exception) {
-  AihcSlot root = (AihcSlot)(uintptr_t)exception;
-  aihc_gc_ensure(capability, AIHC_AP_STACK_WORDS, 1, &root, NULL);
-  exception = (AihcValue *)(uintptr_t)root;
+  AihcSlot roots[3] = {(AihcSlot)(uintptr_t)exception,
+                       (AihcSlot)(uintptr_t)frame, 0};
+  aihc_gc_ensure(capability, AIHC_AP_STACK_WORDS, 2, roots, NULL);
+  exception = (AihcValue *)(uintptr_t)roots[0];
   AihcValue *ap = aihc_build_ap_stack(capability, frame, frame,
                                       AIHC_RESUME_RAISE, exception, 0, 0,
                                       capability->current_thread->mask_state);
@@ -5515,9 +5521,10 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
       }
       return exception;
     }
-    AihcSlot roots[2] = {(AihcSlot)(uintptr_t)ap,
-                         (AihcSlot)(uintptr_t)exception};
-    aihc_escape_collect(capability, 2, roots, NULL);
+    roots[0] = (AihcSlot)(uintptr_t)ap;
+    roots[1] = (AihcSlot)(uintptr_t)exception;
+    roots[2] = (AihcSlot)(uintptr_t)frame;
+    aihc_escape_collect(capability, 3, roots, NULL);
     ap = (AihcValue *)(uintptr_t)roots[0];
     exception = (AihcValue *)(uintptr_t)roots[1];
   }
