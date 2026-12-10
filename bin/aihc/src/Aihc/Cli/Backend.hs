@@ -134,17 +134,18 @@ compileEntryObject lto profileCostCentres runtimeOptions target directory object
 -- other targets ignore it. The WebAssembly target uses the static code
 -- model.
 compileGrinTo :: Bool -> Lower.ModuleSettings -> Llvm.CodeGoal -> NativeTarget -> Maybe FilePath -> GcGrinProgram -> FilePath -> FilePath -> IO Bool
-compileGrinTo = compileGrinToFor Wasm.Static 1
+compileGrinTo = compileGrinToFor Wasm.Static Nothing
 
--- | 'compileGrinTo' with the code model of the WebAssembly target, on the
--- given number of capabilities. The other targets do not read the code
--- model. Only the object backends read the count: they lower and encode the
--- module in that number of parts at the same time. See
--- 'Aihc.Native.Emit.writeGrinObjectPartsWith'.
-compileGrinToFor :: Wasm.CodeModel -> Int -> Bool -> Lower.ModuleSettings -> Llvm.CodeGoal -> NativeTarget -> Maybe FilePath -> GcGrinProgram -> FilePath -> FilePath -> IO Bool
-compileGrinToFor model capabilities lint settings goal target lirPath gcProgram sourcePath path = case target of
-  AppleArm64 -> Arm64.writeGrinObjectPartsWith lint settings capabilities lirPath gcProgram path >> pure False
-  LinuxAmd64 -> Amd64.writeGrinObjectPartsWith lint settings capabilities lirPath gcProgram path >> pure False
+-- | 'compileGrinTo' with the code model of the WebAssembly target. The other
+-- targets do not read the code model. With a number of threads, the object
+-- backends lower and encode the module in parts on these threads. See
+-- 'Aihc.Native.Emit.writeGrinObjectPartsWith'. The object then depends on
+-- the module only, not on the number of threads. The other targets do not
+-- read the number.
+compileGrinToFor :: Wasm.CodeModel -> Maybe Int -> Bool -> Lower.ModuleSettings -> Llvm.CodeGoal -> NativeTarget -> Maybe FilePath -> GcGrinProgram -> FilePath -> FilePath -> IO Bool
+compileGrinToFor model parts lint settings goal target lirPath gcProgram sourcePath path = case target of
+  AppleArm64 -> maybe Arm64.writeGrinObjectWith (\threads -> \lint' settings' -> Arm64.writeGrinObjectPartsWith lint' settings' threads) parts lint settings lirPath gcProgram path >> pure False
+  LinuxAmd64 -> maybe Amd64.writeGrinObjectWith (\threads -> \lint' settings' -> Amd64.writeGrinObjectPartsWith lint' settings' threads) parts lint settings lirPath gcProgram path >> pure False
   Wasm32Wasip3 -> do
     let produce output = Lower.lowerModuleTo (lowerTargetFor target) settings (const output) gcProgram >>= either (ioError . userError . ("Lir generation failed: " <>) . show) pure
     Wasm.writeLirItems model lint produce lirPath sourcePath

@@ -98,7 +98,7 @@ writeLirObjectWith = Emit.writeLirObjectWith objectBackend
 writeGrinObjectWith :: Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
 
--- | 'writeGrinObjectWith' on the given number of capabilities. See
+-- | 'writeGrinObjectWith' in parts, on the given number of threads. See
 -- 'Emit.writeGrinObjectPartsWith'.
 writeGrinObjectPartsWith :: Bool -> ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith objectBackend

@@ -470,11 +470,11 @@ programTest backend expected program = do
       assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
       assertEqual "program stdout" expected programOut
 
--- | The object writer of a native target writes the module in four parts,
--- and joins them into one object. A part names the functions, the info
--- tables, and the static objects of the other parts, and each part has its
--- own copies of the helpers. The program must link and give the same output
--- as a program written in one part.
+-- | The object writer of a native target writes the module in parts, and
+-- joins them into one object. A part names the functions, the info tables,
+-- and the static objects of the other parts, and each part has its own
+-- copies of the helpers. The object must be the same with one thread and
+-- with four threads, and the program must link and give the correct output.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
   when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
@@ -487,12 +487,14 @@ partsProgramTest backend expected program =
             }
     gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
     entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
-    moduleUnit <- withTempDirectory "aihc-grin-parts" $ \directory -> do
+    [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
       let path = directory </> "parts.o"
-      _ <- compileGrinToFor Wasm.Static 4 False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+      _ <- compileGrinToFor Wasm.Static (Just threads) False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
       bytes <- BL.readFile path
       _ <- evaluate (BL.length bytes)
-      pure (BackendObject bytes)
+      pure bytes
+    assertBool "the object does not depend on the number of threads" (oneThread == fourThreads)
+    let moduleUnit = BackendObject fourThreads
     entryUnit <- compileUnit backend entryLir
     when (backendRuns backend) $
       withProgramExecutable backend [moduleUnit, entryUnit] $ \executablePath -> do

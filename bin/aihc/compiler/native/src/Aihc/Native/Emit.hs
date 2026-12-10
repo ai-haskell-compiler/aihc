@@ -22,7 +22,7 @@ import Aihc.Native.ObjectWriter qualified as ObjectWriter
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, throwIO, try)
-import Control.Monad (forM, replicateM_, when)
+import Control.Monad (forM, forM_, replicateM_, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString.Lazy qualified as BL
@@ -121,42 +121,51 @@ writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
       Just dump -> withFile dump WriteMode $ \handle -> action (TIO.hPutStrLn handle . renderModule . Module . pure)
 
 -- | 'writeGrinObjectWith' for a large module, on the given number of
--- capabilities. The lowering divides the module into that number of parts
--- (see 'Lower.lowerModulePartsTo'). Each part goes to its own object in
--- memory, on the next free capability. Then the images of the parts join
--- into one object, in the order of the parts (see 'mergeImages'). Thus the
--- object is the same on each run with the same count. A different count
--- gives a different object, with the same behavior.
+-- threads. The lowering divides the module into parts (see
+-- 'Lower.lowerModulePartsTo'). Each part goes to its own object in memory,
+-- on the next free thread. Then the images of the parts join into one
+-- object, in the order of the parts (see 'mergeImages'). Only the module
+-- sets the parts, and the join keeps their order. Thus the object does not
+-- depend on the number of threads.
 --
--- With one capability, with a Lir lint or a Lir dump, or with settings that
--- 'Lower.lowerPartitionable' refuses, this is 'writeGrinObjectWith'.
+-- The Lir dump holds the items of each part, in the order of the parts.
+-- With a Lir lint, or with settings that 'Lower.lowerPartitionable'
+-- refuses, this is 'writeGrinObjectWith'. These settings do not depend on
+-- the number of threads either.
 writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Bool -> Lower.ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 {-# INLINEABLE writeGrinObjectPartsWith #-}
-writeGrinObjectPartsWith backend lint settings capabilities dumpPath gcProgram path
-  | capabilities <= 1 || lint || isJust dumpPath || not (Lower.lowerPartitionable settings) =
+writeGrinObjectPartsWith backend lint settings threads dumpPath gcProgram path
+  | lint || not (Lower.lowerPartitionable settings) =
       writeGrinObjectWith backend lint settings dumpPath gcProgram path
   | otherwise = do
-      let (parts, tables) = Lower.lowerModulePartsTo (obLowerTarget backend) settings capabilities gcProgram
-      results <- runConcurrently capabilities [writePart (fmap (fmap Just) . part . output) | part <- parts]
-      (tableImage, _) <- writePart (fmap (fmap (const Nothing)) . tables [uses | (_, Just uses) <- results] . output)
-      image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols (map fst results <> [tableImage]))
+      let (parts, tables) = Lower.lowerModulePartsTo (obLowerTarget backend) settings gcProgram
+      results <- runConcurrently threads [writePart (fmap (fmap Just) . part . output) | part <- parts]
+      (tableImage, _, tableDump) <- writePart (fmap (fmap (const Nothing)) . tables [uses | (_, Just uses, _) <- results] . output)
+      image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
       bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
+      forM_ dumpPath $ \dump ->
+        withFile dump WriteMode $ \handle ->
+          mapM_ (mapM_ (TIO.hPutStrLn handle . renderModule . Module . pure)) ([partDump | (_, _, partDump) <- results] <> [tableDump])
       writeObjectBytes path bytes
   where
     native = obNative backend
     debugSymbols = Lower.moduleDebugSymbols settings
     -- One part: lower it into a new object, then lay the object out with
     -- the text of each private name, so that the join can find the names.
+    -- With a dump, the part also keeps its items.
     writePart lowerPart = do
       object <- stToIO newObject
       state <- newIORef (initialObjectState native)
-      value <- lowerPart (object, state) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
+      dumped <- newIORef []
+      value <- lowerPart (object, state, dumped) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
       current <- readIORef state
       finishNativeTo native (writeStatement backend object) current >>= checked
       mapM_ (writeStatement backend object) (nbAfterObject native)
       image <- stToIO (layoutObjectWith True object) >>= ObjectWriter.checked
-      pure (image, value)
-    output (object, state) signatures item = do
+      items <- reverse <$> readIORef dumped
+      pure (image, value, items)
+    output (object, state, dumped) signatures item = do
+      when (isJust dumpPath) (modifyIORef' dumped (item :))
       current <- readIORef state
       next <- compileNativeItemTo native (writeStatement backend object) signatures item current >>= checked
       writeIORef state next

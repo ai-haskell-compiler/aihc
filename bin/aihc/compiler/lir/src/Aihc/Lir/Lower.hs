@@ -305,9 +305,11 @@ lowerPartitionable settings =
 
 -- | Lower one module in parts that are independent of each other, thus
 -- they can run at the same time. The first list holds the parts. Each part
--- has its own state. The function groups of the module go to the given
--- number of parts, in order, with approximately the same quantity of GRIN
--- code in each part. One more part holds the static objects, the info
+-- has its own state. The function groups of the module go to the parts in
+-- order, with approximately the same quantity of GRIN code in each part.
+-- Only the GRIN code sets the number of parts (see 'partCount'). Thus the
+-- parts, and the object that a consumer makes from them, do not depend on
+-- the number of capabilities that run them. One more part holds the static objects, the info
 -- tables, and the other items that are not functions. The second function
 -- lowers the static reference tables. It runs after all the parts, because
 -- it emits only the tables that the parts name.
@@ -318,12 +320,9 @@ lowerPartitionable settings =
 -- the consumer must keep the private symbols of each part apart, and must
 -- let a part name a private symbol of another part. See
 -- 'Aihc.Native.Object.mergeImages'.
---
--- The parts depend on the count. Thus a different count makes different
--- code, in a different order.
-lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> Int -> GcGrinProgram -> ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
-lowerModulePartsTo target settings count gcProgram =
-  (map runPart (filter (not . null) (splitGroups count (unitGroups actions)) <> [unitChecks actions <> unitObjects actions <> unitLiterals actions]), runTables)
+lowerModulePartsTo :: (Monad m) => LowerTarget -> ModuleSettings -> GcGrinProgram -> ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
+lowerModulePartsTo target settings gcProgram =
+  (map runPart (filter (not . null) (splitGroups (partCount (unitGroups actions)) (unitGroups actions)) <> [unitChecks actions <> unitObjects actions <> unitLiterals actions]), runTables)
   where
     options = libraryOptions target settings
     env = lowerEnvironment options gcProgram
@@ -332,6 +331,23 @@ lowerModulePartsTo target settings count gcProgram =
     runPart part output = fmap (LowerPartUses . stateSrtUses) <$> consumeActions env output initial part
     runTables uses output =
       fmap (const ()) <$> consumeActions env output initial {stateSrtUses = Set.unions [names | LowerPartUses names <- uses]} [unitTables actions]
+
+-- | The number of parts for the function groups of a module: one part for
+-- each 'minimumPartSize' of GRIN code, and not more than 'maximumParts'.
+-- Each part has its own copies of the helpers, thus a small module stays in
+-- one part. The number comes only from the module, so that the object of a
+-- module is the same on each machine.
+partCount :: [(Int, LowerM ())] -> Int
+partCount weighted = max 1 (min maximumParts (sum (map fst weighted) `div` minimumPartSize))
+
+-- | The most parts of one module. A machine with more capabilities than
+-- this uses only this number of them for one module.
+maximumParts :: Int
+maximumParts = 16
+
+-- | The least GRIN code in one part, as 'grinExprSizeOf' counts it.
+minimumPartSize :: Int
+minimumPartSize = 4096
 
 -- | Divide the weighted actions in order into the given number of parts.
 -- An action goes to the part of the weight before it, so each part gets
