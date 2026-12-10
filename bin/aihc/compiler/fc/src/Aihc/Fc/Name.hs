@@ -23,7 +23,7 @@ where
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
 import Control.DeepSeq (NFData (..))
-import Data.Bits (shiftL, xor, (.|.))
+import Data.Bits (shiftL, shiftR, xor, (.|.))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Array (pattern ByteArray)
@@ -116,24 +116,44 @@ nameKey (MkName key _ _ _) = key
 -- the second name. Equal keys give no order, and a full comparison is
 -- then necessary.
 --
--- A local name has the top bit clear and keeps the order of its unique in
--- the other bits. A unique outside the range of these bits gets the
--- nearest value in the range. A top-level name has the top bit set and
--- keeps its first seven text bytes in the other bits, the first byte in
--- the most significant position. A text that has fewer bytes gets zero
--- bytes. Thus the key keeps the byte order of the texts.
+-- A local name has the top bit clear. The next 32 bits keep the order of
+-- its unique, and the last 31 bits keep the first 31 bits of its text.
+-- Many local names have the same unique (for example, the desugarer gives
+-- unique 0 to type variables), and the text bits then give their order.
+-- A unique outside the range of the 32 bits gets the smallest or the
+-- largest value, and then the text bits are zero: two different uniques
+-- can get this value, so the text bits must not give an order.
+--
+-- A top-level name has the top bit set and keeps its first seven text
+-- bytes in the other bits, the first byte in the most significant
+-- position.
+--
+-- A text that has fewer bytes gets zero bytes. Thus each part of the key
+-- that comes from a text keeps the byte order of the texts.
 orderKey :: Text -> Origin -> Word64
 orderKey text origin =
   case origin of
     OriginLocal (Unique unique)
-      | unique < negate localBias -> 0
-      | unique >= localBias -> 2 * fromIntegral localBias - 1
-      | otherwise -> fromIntegral (unique + localBias)
+      | unique <= negate uniqueBias -> 0
+      | unique >= uniqueBias - 1 -> uniqueLimit `shiftL` localTextBits
+      | otherwise ->
+          (fromIntegral (unique + uniqueBias) `shiftL` localTextBits)
+            .|. (textPrefix text `shiftR` (56 - localTextBits))
     OriginTop {} -> topBit .|. textPrefix text
 
--- | The bias that moves a local unique into the range of a key.
-localBias :: Int
-localBias = 4611686018427387904
+-- | The number of text bits in the key of a local name.
+localTextBits :: Int
+localTextBits = 31
+
+-- | The bias that moves a local unique into the range of the unique bits
+-- of a key. The uniques that are in the range get the values from 1 to
+-- 'uniqueLimit' - 1.
+uniqueBias :: Int
+uniqueBias = 2147483648
+
+-- | The largest value of the unique bits of a key.
+uniqueLimit :: Word64
+uniqueLimit = 4294967295
 
 -- | The top bit of a key. Only the key of a top-level name has this bit.
 topBit :: Word64
@@ -142,10 +162,12 @@ topBit = 9223372036854775808
 -- | Whether a key holds the full unique of a local name. Then two names
 -- that have this key are both local and have the same unique, and a
 -- comparison does not read their origins. A unique outside the range of
--- the key gets the smallest or the largest key, so these two keys do not
--- hold a full unique.
+-- the key gets the smallest or the largest unique bits, so these two
+-- values do not hold a full unique.
 isExactLocalKey :: Word64 -> Bool
-isExactLocalKey key = key /= 0 && key < topBit - 1
+isExactLocalKey key = key < topBit && uniqueBits /= 0 && uniqueBits /= uniqueLimit
+  where
+    uniqueBits = key `shiftR` localTextBits
 {-# INLINE isExactLocalKey #-}
 
 -- | The first seven bytes of a text, as a big-endian number.
