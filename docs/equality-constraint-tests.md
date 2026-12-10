@@ -10,7 +10,7 @@ GHC rejects all six negative programs.
 | Stage | Fixture directory | Required result |
 | --- | --- | --- |
 | Resolve | `components/aihc-resolve/test/Test/Fixtures/golden` | Each equality use has the type namespace identity `GHC.Types`. |
-| TC | `tooling/aihc-tc-tooling-common/test/Test/Fixtures/annotated` | Each program has the same type-check result as GHC. |
+| TC | `components/aihc-tc/test/Test/Fixtures/annotated` | Each program has the same type-check result as GHC. |
 | FC | `bin/aihc/compiler/fc/test/Test/Fixtures/golden` | Desugaring, FC lint, and the FC text round trip succeed. |
 | GRIN evaluation | `test/Test/Fixtures/eval` | The lowered program evaluates to `On`. |
 
