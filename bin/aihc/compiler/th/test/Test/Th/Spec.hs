@@ -385,6 +385,20 @@ forallTest = do
     "a signature with a forall and a context"
     (Right "f :: forall a (m :: Type -> Type). Show a => a -> m String")
     (T.unwords . map render <$> declarationsFromTree tree)
+  -- The lenses of lens for a data family instance have this signature. The
+  -- plain binder a and the binder newName "a" are two type variables.
+  let unique = TreeNode "Name" [TreeNode "OccName" [TreeString "a"], TreeNode "NameU" [TreeInteger 0]]
+      maybeOf variable' = apply (TreeNode "ConT" [name "Maybe"]) (TreeNode "VarT" [variable'])
+      binders = [TreeNode "PlainTV" [name "a", TreeNode "SpecifiedSpec" []], TreeNode "PlainTV" [unique, TreeNode "SpecifiedSpec" []]]
+      body = apply (apply (TreeNode "ArrowT" []) (maybeOf (name "a"))) (maybeOf unique)
+  assertEqual
+    "a forall with a plain binder and a unique binder of the same name"
+    (Right "forall a a#u0. Maybe a -> Maybe a#u0")
+    (render <$> typeResultFromTree (TreeNode "ForallT" [list binders, list [], body]))
+  assertEqual
+    "a forall with a unique binder before a plain binder of the same name"
+    (Right "forall a#u0 a. Maybe a -> Maybe a#u0")
+    (render <$> typeResultFromTree (TreeNode "ForallT" [list (reverse binders), list [], body]))
 
 -- | A class as makeClassy of lens gives it: a superclass context, a
 -- functional dependency, a method signature, a default method, and a
