@@ -28,7 +28,7 @@ import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (quickLookUnify)
-import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
@@ -1848,11 +1848,31 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
         EqStuck stuck -> [stuck]
         EqError err -> [err]
 
-    solveDictionary givens ct = do
+    solveDictionary = solveDictionaryWithin (20 :: Int)
+
+    solveDictionaryWithin fuel givens ct = do
       result <- solveDictWithGivens givens ct
-      pure $ case result of
-        DictSolved -> []
-        DictStuck stuck -> [stuck]
+      case result of
+        DictSolved -> pure []
+        DictStuck stuck -> reduceEscapingDictionary fuel givens stuck
+
+    -- A stuck wanted that mentions a skolem of the polytype cannot leave
+    -- the argument. When one instance matches it, that instance reduces
+    -- it, and only the context of the instance can leave.
+    reduceEscapingDictionary fuel givens stuck = do
+      predicate <- zonkPred (ctPred stuck)
+      if fuel > 0 && any (`predMentionsTyVar` predicate) skolems
+        then do
+          reduced <- reduceByInstance stuck
+          case reduced of
+            Just parts -> concat <$> mapM (solveDictionaryWithin (fuel - 1) givens) parts
+            Nothing -> pure [stuck]
+        else pure [stuck]
+
+    predMentionsTyVar tyVar predicate =
+      case predicate of
+        ClassPred _ args -> any (typeMentionsTyVar tyVar) args
+        _ -> False
 
 instantiateSigmaType :: TcType -> TcM (TcType, [TcType], [Pred])
 instantiateSigmaType = go []
