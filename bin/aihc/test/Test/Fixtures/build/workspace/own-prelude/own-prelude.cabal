@@ -1,0 +1,14 @@
+cabal-version: 3.0
+name: own-prelude
+version: 1.0.0
+build-type: Simple
+
+library
+  exposed-modules:
+    Eight
+    OwnPrelude
+
+  reexported-modules: OwnPrelude as Prelude
+  hs-source-dirs: .
+  build-depends: base
+  default-language: Haskell2010
