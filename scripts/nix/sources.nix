@@ -57,7 +57,6 @@
   coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir"];
 
   projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
-
 in rec {
   # Source filtering: only include relevant files for each component.
   # This prevents rebuilds when unrelated files change.
