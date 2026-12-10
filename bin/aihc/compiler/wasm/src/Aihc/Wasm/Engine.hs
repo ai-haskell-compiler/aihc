@@ -48,13 +48,14 @@ where
 import Aihc.DataFiles (getDataFileName)
 import Aihc.Native (readWasmClangProcessWithExitCode, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm.Engine.Protocol
-import Control.Exception (bracket, onException)
+import Control.Exception (bracket, onException, throwIO, try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
 import Data.Maybe (fromMaybe, isJust)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.IO (BufferMode (..), Handle, hClose, hGetLine, hIsEOF, hPutStrLn, hSetBuffering)
+import System.IO (BufferMode (..), Handle, hClose, hGetLine, hPutStrLn, hSetBuffering)
+import System.IO.Error (isEOFError)
 import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, proc, readProcessWithExitCode, waitForProcess)
 
 -- | The driver script that the Node.js process runs.
@@ -197,6 +198,13 @@ withEngineProcess engineStreams command action = bracket start stop (\(_, engine
       hClose input'
       void (waitForProcess process)
       hClose output'
+    -- The function does not use hIsEOF. The hIsEOF of the base of release
+    -- 0.3.5 gives True when a line ends at the end of the full buffer. A
+    -- compiler that this release builds then stops the engine at a request.
     readLine handle = do
-      end <- hIsEOF handle
-      if end then pure Nothing else Just <$> hGetLine handle
+      result <- try (hGetLine handle)
+      case result of
+        Right line -> pure (Just line)
+        Left failure
+          | isEOFError failure -> pure Nothing
+          | otherwise -> throwIO failure
