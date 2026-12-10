@@ -4774,6 +4774,12 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
           capability->machine->heap_max_bytes) {
     generation = 2;
   }
+  /* A heap profile takes its census in a full collection. When the census
+     interval ended, the next collection is a full collection. */
+  if (aihc_heap_profile_mode != AIHC_HEAP_PROFILE_NONE &&
+      aihc_heap_profile_due()) {
+    generation = 2;
+  }
   return generation;
 }
 
@@ -4794,6 +4800,9 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
                                 int promote_all, int local, int concurrent,
                                 uint64_t root_count, AihcSlot *roots,
                                 const AihcSrt *srt);
+
+/* The census of a heap profile, after a full collection. */
+static void aihc_heap_census(AihcCapability *capability);
 
 /* The gen2 steps that a local collection without a stop leaves to a stop:
    the start of a cycle, and the mark slices. */
@@ -5251,6 +5260,13 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   capability->gc_kind_time_ns[collected < 2 ? collected : 2] += pause_ns;
   if (pause_ns > capability->machine->gc_max_pause_ns) {
     capability->machine->gc_max_pause_ns = pause_ns;
+  }
+  /* A full collection ran a whole gen2 cycle, so the heap holds only live
+     objects. The census is not in the collection time. */
+  if (collected == 2 && !capability->machine->gen2_cycle_active &&
+      aihc_heap_profile_mode != AIHC_HEAP_PROFILE_NONE &&
+      aihc_heap_profile_due()) {
+    aihc_heap_census(capability);
   }
   return follow;
 }
@@ -7550,6 +7566,67 @@ void aihc_gc_walk_objects(AihcCapability *capability, AihcObjectVisitor visitor,
       }
     }
   }
+}
+
+/* The census of a heap profile. The caller is a full collection that ran
+   a whole gen2 cycle, and all other capabilities are stopped. The nurseries
+   are empty. Gen1 holds only the survivors of this collection. A gen2 slot
+   is live when the segment has the epoch of the last cycle and the mark of
+   the slot is set: the lazy sweep has not yet freed the other slots. The
+   pinned blocks and large objects that the cycle did not mark are already
+   free. Thus each object that the census counts is live. */
+static void aihc_census_object(AihcValue *object, void *context) {
+  (void)context;
+  aihc_heap_profile_count(object, sizeof(AihcSlot) * aihc_gc_words(object));
+}
+
+static void aihc_census_segments(const AihcMachine *machine,
+                                 AihcSegment *segments) {
+  for (AihcSegment *segment = segments; segment != NULL;
+       segment = segment->link) {
+    if (segment->epoch != machine->gen2_epoch) {
+      continue;
+    }
+    for (uint32_t slot = 0; slot < segment->slot_count; ++slot) {
+      if (aihc_segment_test(segment, slot)) {
+        aihc_census_object(
+            (AihcValue *)(aihc_segment_slots(segment) +
+                          (size_t)slot * aihc_segment_slot_bytes(segment)),
+            NULL);
+      }
+    }
+  }
+}
+
+static void aihc_heap_census(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  aihc_heap_profile_begin();
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    const AihcCapability *each = machine->capabilities[index];
+    for (const AihcHeapBlock *block = each->gen1.first; block != NULL;
+         block = block->link) {
+      aihc_walk_range(block->start, block->next, aihc_census_object, NULL);
+    }
+  }
+  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
+    const AihcSizeClass *class = &aihc_size_classes[index];
+    for (uint64_t each = 0; each < machine->capability_count; ++each) {
+      aihc_census_segments(machine, aihc_gen2_current[each][index]);
+    }
+    aihc_census_segments(machine, class->available);
+    aihc_census_segments(machine, class->filled);
+    aihc_census_segments(machine, class->unswept);
+  }
+  for (uint64_t index = 0; index <= machine->capability_count; ++index) {
+    for (AihcPinnedBlock *block = aihc_pinned_list(machine, index);
+         block != NULL; block = block->next) {
+      AihcValue *object = (AihcValue *)block->object;
+      if (object->header != 0) {
+        aihc_census_object(object, NULL);
+      }
+    }
+  }
+  aihc_heap_profile_end();
 }
 
 void aihc_roots_enter(AihcCapability *capability, AihcRootFrame *frame,

@@ -1182,6 +1182,31 @@ void aihc_eventlog_user_marker(const char *text, int64_t length);
 /* Not zero while the eventlog records the user events. */
 int64_t aihc_eventlog_user_active(void);
 
+/* The heap profile. See aihc_heap_profile.c and "Heap profile" in
+   docs/native-runtime-objects.md. The mode is not zero when the RTS options
+   ask for a profile. */
+enum {
+  AIHC_HEAP_PROFILE_NONE = 0,
+  AIHC_HEAP_PROFILE_BY_TYPE = 1,
+  AIHC_HEAP_PROFILE_BY_INFO = 2,
+};
+extern int aihc_heap_profile_mode;
+/* The option parser calls these for -h<mode>, -i<seconds>, and
+   -po<stem>. The profile starts at -h. */
+void aihc_heap_profile_request(const char *mode);
+void aihc_heap_profile_set_interval(const char *seconds);
+void aihc_heap_profile_set_stem(const char *stem);
+/* Not zero when the interval since the last census ended. The collector
+   then makes the next collection a full collection. */
+int aihc_heap_profile_due(void);
+/* A census: the collector calls begin, then count for each live object,
+   then end. See aihc_heap_census in aihc_gc.c. */
+void aihc_heap_profile_begin(void);
+void aihc_heap_profile_count(const AihcValue *object, uint64_t bytes);
+void aihc_heap_profile_end(void);
+/* Write the last sample and close the file. */
+void aihc_heap_profile_finish(void);
+
 /* Replace the file at path with the given bytes. The result is zero, or an
    errno value when the host cannot write the file. */
 int aihc_host_write_file(const char *path, const void *bytes, size_t length);

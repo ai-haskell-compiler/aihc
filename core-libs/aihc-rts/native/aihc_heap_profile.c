@@ -1,0 +1,524 @@
+/* The heap profile of the RTS options -hT and -hi. See "Heap profile" in
+   docs/native-runtime-objects.md.
+
+   A census counts the bytes of the live heap objects. The collector takes
+   a census at the end of a full collection, when the census interval
+   (-i<seconds>, 0.1 seconds by default) ended since the last census. When
+   the interval ends, the next collection is a full collection, so the
+   census comes at the next collection after the interval. A full
+   collection runs a whole gen2 cycle, thus each heap object that the
+   census sees is live at that time. See aihc_heap_census in aihc_gc.c.
+
+   -hT puts the objects into one band for each object kind. -hi puts them
+   into one band for each info table. The band of an info table has the
+   name of its function or constructor when the unit of the table was built
+   with --profile, because such a table names a cost-centre descriptor
+   after its byte fields. The band of another table has the object kind
+   and the address of the table.
+
+   The profile is a file in the GHC .hp format. Each census writes one
+   sample to the file at once, so hp2ps and eventlog2html can read a
+   profile of a program that still runs. */
+
+/* snprintf, strtod, and the stdio functions need no feature macro, but
+   ctime_r and localtime_r need the POSIX level under -std=c11. */
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+#define _POSIX_C_SOURCE 200809L
+
+#include "aihc_runtime.h"
+#include "aihc_runtime_internal.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+int aihc_heap_profile_mode;
+
+#if !defined(__wasm__)
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <time.h>
+
+/* The readable segments of the image that a name lookup examines. */
+#define AIHC_HEAP_PROFILE_MAX_RANGES 32
+/* The default census interval: 0.1 seconds, as in GHC. */
+#define AIHC_HEAP_PROFILE_DEFAULT_INTERVAL_NS UINT64_C(100000000)
+/* The object kinds that -hT gives a band. A kind above the last one goes
+   to the band of unknown objects. */
+#define AIHC_HEAP_PROFILE_KINDS 32U
+
+static uint64_t aihc_heap_profile_interval_ns =
+    AIHC_HEAP_PROFILE_DEFAULT_INTERVAL_NS;
+static char *aihc_heap_profile_stem;
+static FILE *aihc_heap_profile_file;
+/* The time of the start of the profile, and of the last census. The
+   profile starts when the option parser reads -h, before the machine
+   starts. */
+static uint64_t aihc_heap_profile_start_ns;
+static uint64_t aihc_heap_profile_last_ns;
+/* The exit of the program can come while a worker collects. The lock
+   keeps the last sample and the close of the file apart from a census,
+   and a census after the close writes nothing. */
+static int aihc_heap_profile_lock;
+static int aihc_heap_profile_finished;
+
+static uintptr_t aihc_heap_profile_range_starts[AIHC_HEAP_PROFILE_MAX_RANGES];
+static uintptr_t aihc_heap_profile_range_ends[AIHC_HEAP_PROFILE_MAX_RANGES];
+static size_t aihc_heap_profile_range_count;
+static int aihc_heap_profile_ranges_read;
+
+/* The bytes of each kind in the running census of -hT. */
+static uint64_t aihc_heap_profile_kind_bytes[AIHC_HEAP_PROFILE_KINDS + 1];
+
+/* The bytes of each info table in the running census of -hi: an open
+   address table with linear probes, keyed by the address of the table. */
+typedef struct {
+  const AihcInfo *info;
+  uint64_t bytes;
+} AihcHeapProfileEntry;
+
+static AihcHeapProfileEntry *aihc_heap_profile_entries;
+/* Zero or a power of two. */
+static size_t aihc_heap_profile_capacity;
+static size_t aihc_heap_profile_count_used;
+
+/* One band of a sample: its name and its bytes. */
+typedef struct {
+  char *name;
+  uint64_t bytes;
+} AihcHeapProfileBand;
+
+static const char *aihc_heap_profile_kind_name(unsigned kind) {
+  switch (kind) {
+  case AIHC_OBJECT_NODE:
+    return "CONSTR";
+  case AIHC_OBJECT_CLOSURE:
+    return "FUN";
+  case AIHC_OBJECT_THUNK:
+    return "THUNK";
+  case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
+    return "CONSTR_PARTIAL";
+  case AIHC_OBJECT_INDIRECTION:
+    return "IND";
+  case AIHC_OBJECT_BLACKHOLE:
+    return "BLACKHOLE";
+  case AIHC_OBJECT_ARRAY:
+    return "MUT_ARR_PTRS";
+  case AIHC_OBJECT_THREAD:
+    return "TSO";
+  case AIHC_OBJECT_RUNTIME:
+    return "RUNTIME";
+  case AIHC_OBJECT_TRANSACTION:
+    return "TREC";
+  case AIHC_OBJECT_TRANSACTION_WRITE:
+    return "TREC_WRITE";
+  case AIHC_OBJECT_TRANSACTION_TIMER:
+    return "TREC_TIMER";
+  case AIHC_OBJECT_MVAR:
+    return "MVAR";
+  case AIHC_OBJECT_MVAR_WAITER:
+    return "MVAR_WAITER";
+  case AIHC_OBJECT_BLACKHOLE_WAITER:
+    return "BLACKHOLE_WAITER";
+  case AIHC_OBJECT_BLACKHOLE_QUEUE:
+    return "BLOCKING_QUEUE";
+  case AIHC_OBJECT_STABLE_NAME:
+    return "STABLE_NAME";
+  case AIHC_OBJECT_BYTE_ARRAY:
+    return "ARR_WORDS";
+  case AIHC_OBJECT_IO_REQUEST:
+    return "IO_REQUEST";
+  case AIHC_OBJECT_IO_HANDLE:
+    return "IO_HANDLE";
+  default:
+    return "UNKNOWN";
+  }
+}
+
+/* The -hT band of an object. A continuation frame that control0# copied
+   to the heap has its own band. A thunk that a thread evaluates is a
+   blackhole. */
+static unsigned aihc_heap_profile_kind_of(const AihcValue *object) {
+  const AihcInfo *info = aihc_value_info_table(object);
+  if (info->frame_kind != AIHC_FRAME_NONE) {
+    return AIHC_HEAP_PROFILE_KINDS;
+  }
+  unsigned kind = aihc_value_kind(object);
+  return kind < AIHC_HEAP_PROFILE_KINDS ? kind : AIHC_HEAP_PROFILE_KINDS - 1U;
+}
+
+static const char *aihc_heap_profile_band_name(unsigned band) {
+  return band == AIHC_HEAP_PROFILE_KINDS ? "FRAME"
+                                         : aihc_heap_profile_kind_name(band);
+}
+
+/* Whether the image holds the complete range. A name lookup reads only
+   such a range, because a table without a descriptor has other data after
+   its byte fields. */
+static int aihc_heap_profile_in_image(uintptr_t address, size_t size) {
+  if (!aihc_heap_profile_ranges_read) {
+    aihc_heap_profile_range_count = aihc_host_image_ranges(
+        aihc_heap_profile_range_starts, aihc_heap_profile_range_ends,
+        AIHC_HEAP_PROFILE_MAX_RANGES);
+    aihc_heap_profile_ranges_read = 1;
+  }
+  for (size_t index = 0; index < aihc_heap_profile_range_count; ++index) {
+    uintptr_t start = aihc_heap_profile_range_starts[index];
+    uintptr_t end = aihc_heap_profile_range_ends[index];
+    if (address >= start && address < end && size <= end - address) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The cost-centre descriptor that an info table names, or NULL. Only a
+   table of a unit built with --profile names one, after its byte fields.
+   A table with a next stage has that word there instead. The cost-centre
+   profiler reads the descriptor of a frame in the same way. */
+static const AihcCostCentre *
+aihc_heap_profile_descriptor(const AihcInfo *info) {
+  uintptr_t address = (uintptr_t)info;
+  if ((address & (sizeof(uintptr_t) - 1)) != 0 ||
+      !aihc_heap_profile_in_image(address,
+                                  sizeof(AihcInfo) + sizeof(uintptr_t))) {
+    return NULL;
+  }
+  if (info->object_kind == AIHC_OBJECT_PARTIAL_CONSTRUCTOR ||
+      (info->object_kind == AIHC_OBJECT_CLOSURE &&
+       info->remaining_arity >= 2)) {
+    return NULL;
+  }
+  uintptr_t descriptor = *(const uintptr_t *)(address + sizeof(AihcInfo));
+  if ((descriptor & (sizeof(uint64_t) - 1)) != 0 ||
+      !aihc_heap_profile_in_image(descriptor, sizeof(AihcCostCentre))) {
+    return NULL;
+  }
+  const AihcCostCentre *centre = (const AihcCostCentre *)descriptor;
+  return centre->magic == AIHC_COST_CENTRE_MAGIC ? centre : NULL;
+}
+
+/* A copy of a text in a new buffer. A band name is one word in the .hp
+   format, so the copy has an underscore for each space. */
+static char *aihc_heap_profile_word(const char *text) {
+  size_t length = strlen(text);
+  char *copy = malloc(length + 1);
+  if (copy == NULL) {
+    aihc_fail("out of memory");
+  }
+  memcpy(copy, text, length + 1);
+  for (size_t index = 0; index < length; ++index) {
+    if (copy[index] == ' ' || copy[index] == '\t') {
+      copy[index] = '_';
+    }
+  }
+  return copy;
+}
+
+/* The -hi band name of an info table: the kind, the package, the module,
+   and the name of a table with a descriptor, otherwise the kind and the
+   address of the table. */
+static char *aihc_heap_profile_info_name(const AihcInfo *info) {
+  char buffer[1024];
+  const char *kind = info->frame_kind != AIHC_FRAME_NONE
+                         ? "FRAME"
+                         : aihc_heap_profile_kind_name(info->object_kind);
+  const AihcCostCentre *centre = aihc_heap_profile_descriptor(info);
+  if (centre != NULL) {
+    (void)snprintf(buffer, sizeof(buffer), "%s:%s:%s:%s", kind, centre->package,
+                   centre->module, centre->name);
+  } else {
+    (void)snprintf(buffer, sizeof(buffer), "%s@0x%" PRIxPTR, kind,
+                   (uintptr_t)info);
+  }
+  return aihc_heap_profile_word(buffer);
+}
+
+static void aihc_heap_profile_entries_grow(void) {
+  size_t capacity =
+      aihc_heap_profile_capacity == 0 ? 1024 : 2 * aihc_heap_profile_capacity;
+  AihcHeapProfileEntry *entries = calloc(capacity, sizeof(*entries));
+  if (entries == NULL) {
+    aihc_fail("out of memory");
+  }
+  for (size_t index = 0; index < aihc_heap_profile_capacity; ++index) {
+    const AihcHeapProfileEntry *entry = &aihc_heap_profile_entries[index];
+    if (entry->info == NULL) {
+      continue;
+    }
+    size_t slot = ((uintptr_t)entry->info >> 3) & (capacity - 1);
+    while (entries[slot].info != NULL) {
+      slot = (slot + 1) & (capacity - 1);
+    }
+    entries[slot] = *entry;
+  }
+  free(aihc_heap_profile_entries);
+  aihc_heap_profile_entries = entries;
+  aihc_heap_profile_capacity = capacity;
+}
+
+static void aihc_heap_profile_add_info(const AihcInfo *info, uint64_t bytes) {
+  if (2 * (aihc_heap_profile_count_used + 1) > aihc_heap_profile_capacity) {
+    aihc_heap_profile_entries_grow();
+  }
+  size_t mask = aihc_heap_profile_capacity - 1;
+  size_t slot = ((uintptr_t)info >> 3) & mask;
+  while (aihc_heap_profile_entries[slot].info != NULL &&
+         aihc_heap_profile_entries[slot].info != info) {
+    slot = (slot + 1) & mask;
+  }
+  if (aihc_heap_profile_entries[slot].info == NULL) {
+    aihc_heap_profile_entries[slot].info = info;
+    ++aihc_heap_profile_count_used;
+  }
+  aihc_heap_profile_entries[slot].bytes += bytes;
+}
+
+/* The default file is the program name with .hp added, in the current
+   directory, as in GHC. -po<stem> gives the stem in place of the program
+   name. */
+static void aihc_heap_profile_open(void) {
+  if (aihc_heap_profile_file != NULL) {
+    return;
+  }
+  const char *stem = aihc_heap_profile_stem;
+  if (stem == NULL) {
+    const char *program = aihc_program_initial_name();
+    if (program == NULL) {
+      program = "aihc";
+    }
+    const char *base = strrchr(program, '/');
+    stem = base == NULL ? program : base + 1;
+  }
+  size_t size = strlen(stem) + sizeof(".hp");
+  char *path = malloc(size);
+  if (path == NULL) {
+    aihc_fail("out of memory");
+  }
+  (void)snprintf(path, size, "%s.hp", stem);
+  aihc_heap_profile_file = fopen(path, "w");
+  if (aihc_heap_profile_file == NULL) {
+    fprintf(stderr, "aihc runtime: cannot write the heap profile %s\n", path);
+    free(path);
+    aihc_fail("cannot open the heap profile file");
+  }
+  free(path);
+  const char *program = aihc_program_initial_name();
+  time_t now = time(NULL);
+  struct tm local;
+  char date[64] = "";
+  if (localtime_r(&now, &local) != NULL) {
+    (void)strftime(date, sizeof(date), "%a %b %e %H:%M %Y", &local);
+  }
+  fprintf(aihc_heap_profile_file,
+          "JOB \"%s +RTS %s -RTS\"\nDATE \"%s\"\nSAMPLE_UNIT \"seconds\"\n"
+          "VALUE_UNIT \"bytes\"\n",
+          program == NULL ? "aihc" : program,
+          aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_TYPE ? "-hT" : "-hi",
+          date);
+}
+
+static double aihc_heap_profile_seconds(uint64_t now_ns) {
+  return (double)(now_ns - aihc_heap_profile_start_ns) / 1e9;
+}
+
+static int aihc_heap_profile_compare(const void *left, const void *right) {
+  return strcmp(((const AihcHeapProfileBand *)left)->name,
+                ((const AihcHeapProfileBand *)right)->name);
+}
+
+/* Write the bands of a sample in the order of their names. Two tables can
+   have the same name, for example two tables of one function, so the
+   bytes of one name add up. */
+static void aihc_heap_profile_write_bands(AihcHeapProfileBand *bands,
+                                          size_t count) {
+  qsort(bands, count, sizeof(*bands), aihc_heap_profile_compare);
+  size_t index = 0;
+  while (index < count) {
+    uint64_t bytes = bands[index].bytes;
+    size_t next = index + 1;
+    while (next < count && strcmp(bands[next].name, bands[index].name) == 0) {
+      bytes += bands[next].bytes;
+      ++next;
+    }
+    fprintf(aihc_heap_profile_file, "%s\t%" PRIu64 "\n", bands[index].name,
+            bytes);
+    index = next;
+  }
+}
+
+void aihc_heap_profile_request(const char *mode) {
+  if (strcmp(mode, "T") == 0) {
+    aihc_heap_profile_mode = AIHC_HEAP_PROFILE_BY_TYPE;
+  } else if (strcmp(mode, "i") == 0) {
+    aihc_heap_profile_mode = AIHC_HEAP_PROFILE_BY_INFO;
+  } else {
+    aihc_fail("unknown heap profile in RTS option -h: use -hT or -hi");
+  }
+  aihc_heap_profile_start_ns = aihc_host_monotonic_ns();
+  aihc_heap_profile_last_ns = aihc_heap_profile_start_ns;
+}
+
+void aihc_heap_profile_set_interval(const char *seconds) {
+  char *end = NULL;
+  double value = strtod(seconds, &end);
+  if (*seconds == 0 || end == NULL || *end != 0 || !(value >= 0.0) ||
+      value > 1e9) {
+    aihc_fail("invalid census interval in RTS option -i");
+  }
+  aihc_heap_profile_interval_ns = (uint64_t)(value * 1e9);
+}
+
+/* The text belongs to the argument buffer, thus the runtime keeps a
+   copy. */
+void aihc_heap_profile_set_stem(const char *stem) {
+  if (*stem == 0) {
+    aihc_fail("missing file stem for RTS option -po");
+  }
+  size_t length = strlen(stem);
+  char *copy = malloc(length + 1);
+  if (copy == NULL) {
+    aihc_fail("out of memory");
+  }
+  memcpy(copy, stem, length + 1);
+  free(aihc_heap_profile_stem);
+  aihc_heap_profile_stem = copy;
+}
+
+int aihc_heap_profile_due(void) {
+  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_NONE) {
+    return 0;
+  }
+  if (__atomic_load_n(&aihc_heap_profile_finished, __ATOMIC_RELAXED)) {
+    return 0;
+  }
+  uint64_t now = aihc_host_monotonic_ns();
+  uint64_t last = __atomic_load_n(&aihc_heap_profile_last_ns, __ATOMIC_RELAXED);
+  return now - last >= aihc_heap_profile_interval_ns;
+}
+
+static void aihc_heap_profile_acquire(void) {
+  while (__atomic_exchange_n(&aihc_heap_profile_lock, 1, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&aihc_heap_profile_lock, __ATOMIC_RELAXED)) {
+    }
+  }
+}
+
+static void aihc_heap_profile_release(void) {
+  __atomic_store_n(&aihc_heap_profile_lock, 0, __ATOMIC_RELEASE);
+}
+
+void aihc_heap_profile_begin(void) {
+  memset(aihc_heap_profile_kind_bytes, 0, sizeof(aihc_heap_profile_kind_bytes));
+  if (aihc_heap_profile_entries != NULL) {
+    memset(aihc_heap_profile_entries, 0,
+           aihc_heap_profile_capacity * sizeof(*aihc_heap_profile_entries));
+  }
+  aihc_heap_profile_count_used = 0;
+}
+
+void aihc_heap_profile_count(const AihcValue *object, uint64_t bytes) {
+  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_TYPE) {
+    aihc_heap_profile_kind_bytes[aihc_heap_profile_kind_of(object)] += bytes;
+  } else {
+    aihc_heap_profile_add_info(aihc_value_info_table(object), bytes);
+  }
+}
+
+void aihc_heap_profile_end(void) {
+  aihc_heap_profile_acquire();
+  if (aihc_heap_profile_finished) {
+    aihc_heap_profile_release();
+    return;
+  }
+  aihc_heap_profile_open();
+  uint64_t now = aihc_host_monotonic_ns();
+  __atomic_store_n(&aihc_heap_profile_last_ns, now, __ATOMIC_RELAXED);
+  double seconds = aihc_heap_profile_seconds(now);
+  fprintf(aihc_heap_profile_file, "BEGIN_SAMPLE %.2f\n", seconds);
+  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_TYPE) {
+    AihcHeapProfileBand bands[AIHC_HEAP_PROFILE_KINDS + 1];
+    size_t count = 0;
+    for (unsigned band = 0; band <= AIHC_HEAP_PROFILE_KINDS; ++band) {
+      if (aihc_heap_profile_kind_bytes[band] != 0) {
+        bands[count].name = (char *)aihc_heap_profile_band_name(band);
+        bands[count].bytes = aihc_heap_profile_kind_bytes[band];
+        ++count;
+      }
+    }
+    aihc_heap_profile_write_bands(bands, count);
+  } else if (aihc_heap_profile_count_used != 0) {
+    AihcHeapProfileBand *bands =
+        malloc(aihc_heap_profile_count_used * sizeof(*bands));
+    if (bands == NULL) {
+      aihc_fail("out of memory");
+    }
+    size_t count = 0;
+    for (size_t index = 0; index < aihc_heap_profile_capacity; ++index) {
+      const AihcHeapProfileEntry *entry = &aihc_heap_profile_entries[index];
+      if (entry->info != NULL) {
+        bands[count].name = aihc_heap_profile_info_name(entry->info);
+        bands[count].bytes = entry->bytes;
+        ++count;
+      }
+    }
+    aihc_heap_profile_write_bands(bands, count);
+    for (size_t index = 0; index < count; ++index) {
+      free(bands[index].name);
+    }
+    free(bands);
+  }
+  fprintf(aihc_heap_profile_file, "END_SAMPLE %.2f\n", seconds);
+  /* A tool can read the profile of a program that still runs. */
+  (void)fflush(aihc_heap_profile_file);
+  aihc_heap_profile_release();
+}
+
+/* GHC ends the profile with an empty sample at the time of the exit. */
+void aihc_heap_profile_finish(void) {
+  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_NONE) {
+    return;
+  }
+  aihc_heap_profile_acquire();
+  if (aihc_heap_profile_finished) {
+    aihc_heap_profile_release();
+    return;
+  }
+  aihc_heap_profile_open();
+  double seconds = aihc_heap_profile_seconds(aihc_host_monotonic_ns());
+  fprintf(aihc_heap_profile_file, "BEGIN_SAMPLE %.2f\nEND_SAMPLE %.2f\n",
+          seconds, seconds);
+  if (fclose(aihc_heap_profile_file) != 0) {
+    aihc_fail("cannot write the heap profile");
+  }
+  aihc_heap_profile_file = NULL;
+  __atomic_store_n(&aihc_heap_profile_finished, 1, __ATOMIC_RELAXED);
+  aihc_heap_profile_release();
+}
+
+#else
+
+/* The wasm hosts have no heap profile. */
+void aihc_heap_profile_request(const char *mode) {
+  (void)mode;
+  aihc_fail("this host has no heap profile");
+}
+void aihc_heap_profile_set_interval(const char *seconds) {
+  (void)seconds;
+  aihc_fail("this host has no heap profile");
+}
+void aihc_heap_profile_set_stem(const char *stem) {
+  (void)stem;
+  aihc_fail("this host has no heap profile");
+}
+int aihc_heap_profile_due(void) { return 0; }
+void aihc_heap_profile_begin(void) {}
+void aihc_heap_profile_count(const AihcValue *object, uint64_t bytes) {
+  (void)object;
+  (void)bytes;
+}
+void aihc_heap_profile_end(void) {}
+void aihc_heap_profile_finish(void) {}
+
+#endif

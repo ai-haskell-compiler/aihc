@@ -644,6 +644,7 @@ void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
 void aihc_runtime_statistics_report(void) {
   aihc_eventlog_finish();
+  aihc_heap_profile_finish();
   if (aihc_cost_profile_finish != NULL) {
     void (*finish)(void) = aihc_cost_profile_finish;
     aihc_cost_profile_finish = NULL;
