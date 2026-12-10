@@ -5,8 +5,8 @@
 - Total Extensions: 91
 - Supported: 68
 - In Progress: 23
-- Fixtures (eval): 775
-- Fixtures (fc): 712
+- Fixtures (eval): 783
+- Fixtures (fc): 717
 
 ## Extension Status
 
@@ -14,12 +14,12 @@
 |----------------------------|:------:|---------------|
 | AllowAmbiguousTypes        |   🟢    | 13/13         |
 | ApplicativeDo              |   🟢    | 2/2           |
-| Arrows                     |   🟢    | 2/2           |
+| Arrows                     |   🟢    | 5/5           |
 | BangPatterns               |   🟢    | 20/20         |
 | BlockArguments             |   🟢    | 2/2           |
 | CApiFFI                    |   🟢    | 4/4           |
-| ConstraintKinds            |   🟢    | 32/32         |
-| DataKinds                  |   🟡    | 105/106       |
+| ConstraintKinds            |   🟢    | 33/33         |
+| DataKinds                  |   🟡    | 106/107       |
 | DefaultSignatures          |   🟢    | 11/11         |
 | DeriveAnyClass             |   🟢    | 7/7           |
 | DeriveDataTypeable         |   🟢    | 9/9           |
@@ -39,10 +39,10 @@
 | ExtendedDefaultRules       |   🟢    | 1/1           |
 | ExtendedLiterals           |   🟢    | 13/13         |
 | FlexibleContexts           |   🟢    | 41/41         |
-| FlexibleInstances          |   🟡    | 66/67         |
+| FlexibleInstances          |   🟡    | 67/68         |
 | ForeignFunctionInterface   |   🟢    | 48/48         |
 | FunctionalDependencies     |   🟢    | 32/32         |
-| GADTs                      |   🟡    | 167/168       |
+| GADTs                      |   🟡    | 168/169       |
 | GADTSyntax                 |   🟢    | 2/2           |
 | GeneralizedNewtypeDeriving |   🟢    | 22/22         |
 | GHCForeignImportPrim       |   🔴    | 7/9           |
@@ -53,7 +53,7 @@
 | InterruptibleFFI           |   🟢    | 1/1           |
 | KindSignatures             |   🟢    | 104/104       |
 | LambdaCase                 |   🟢    | 6/6           |
-| MagicHash                  |   🟡    | 389/391       |
+| MagicHash                  |   🟡    | 390/392       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
@@ -70,18 +70,18 @@
 | ParallelListComp           |   🟢    | 1/1           |
 | PartialTypeSignatures      |   🟢    | 2/2           |
 | PatternSynonyms            |   🟢    | 35/35         |
-| PolyKinds                  |   🟢    | 121/121       |
+| PolyKinds                  |   🟢    | 123/123       |
 | PostfixOperators           |   🟢    | 1/1           |
 | QualifiedDo                |   🔴    | 0/2           |
 | QuantifiedConstraints      |   🟢    | 6/6           |
 | QuasiQuotes                |   🟢    | 1/1           |
-| RankNTypes                 |   🟡    | 69/70         |
+| RankNTypes                 |   🟡    | 73/74         |
 | RebindableSyntax           |   🟢    | 32/32         |
 | RecordWildCards            |   🟢    | 2/2           |
 | RecursiveDo                |   🟢    | 17/17         |
 | RequiredTypeArguments      |   🔴    | 0/1           |
 | RoleAnnotations            |   🟢    | 4/4           |
-| ScopedTypeVariables        |   🟡    | 67/70         |
+| ScopedTypeVariables        |   🟡    | 69/72         |
 | StandaloneDeriving         |   🟡    | 17/18         |
 | StandaloneKindSignatures   |   🟢    | 14/14         |
 | StarIsType                 |   🟢    | 4/4           |
@@ -91,13 +91,13 @@
 | TemplateHaskellQuotes      |   🟢    | 1/1           |
 | TransformListComp          |   🟢    | 3/3           |
 | TypeAbstractions           |   🔴    | 5/6           |
-| TypeApplications           |   🟡    | 29/30         |
-| TypeFamilies               |   🟡    | 152/153       |
+| TypeApplications           |   🟡    | 30/31         |
+| TypeFamilies               |   🟡    | 155/156       |
 | TypeFamilyDependencies     |   🟢    | 2/2           |
 | TypeOperators              |   🟢    | 136/136       |
 | UnboxedSums                |   🟢    | 12/12         |
 | UnboxedTuples              |   🟡    | 116/117       |
-| UndecidableInstances       |   🟢    | 34/34         |
+| UndecidableInstances       |   🟢    | 35/35         |
 | UndecidableSuperClasses    |   🟢    | 6/6           |
 | UnliftedDatatypes          |   🟢    | 1/1           |
 | UnliftedFFITypes           |   🟢    | 2/2           |
