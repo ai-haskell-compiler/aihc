@@ -635,7 +635,7 @@ data TcState = TcState
     -- | The family reductions that the congruence solver found for the
     -- subterms of the givens, by the given equalities and the subterm.
     -- No key has meta variables. See 'lookupGivenReductions'.
-    tcsGivenReductions :: !(Map [(TcType, TcType, Coercion)] (Map TcType [(TcType, TcType, Coercion)])),
+    tcsGivenReductions :: !(MonoidMap [(TcType, TcType, Coercion)] (Map TcType [(TcType, TcType, Coercion)])),
     -- | The results of family reduction at the head of a type, for the
     -- types of the current declaration. No key or value has meta
     -- variables. The key compares the kind arguments, because a stuck
@@ -783,7 +783,7 @@ initTcState =
       tcsReductionOverflow = [],
       tcsSolvedDicts = Map.empty,
       tcsRecursiveGroup = Nothing,
-      tcsGivenReductions = Map.empty,
+      tcsGivenReductions = MonoidMap.empty,
       tcsHeadReductions = Map.empty,
       tcsPlainSuperClasses = Map.empty,
       tcsSettledTypes = Map.empty,
@@ -917,14 +917,14 @@ reductionOverflowed predicate = lift $ gets ((predicate `elem`) . tcsReductionOv
 -- improvements, and forget a reduction overflow, the solved
 -- dictionaries, and the given reductions of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = lift $ modify' (\s -> s {tcsFunDepFuel = funDepFuel, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
 -- from one set of givens, and the search for the reductions of the
 -- subterms of the givens gives the same result each time.
 lookupGivenReductions :: [(TcType, TcType, Coercion)] -> TcM (Map TcType [(TcType, TcType, Coercion)])
-lookupGivenReductions equalities = lift $ gets (Map.findWithDefault Map.empty equalities . tcsGivenReductions)
+lookupGivenReductions equalities = lift $ gets (MonoidMap.get equalities . tcsGivenReductions)
 
 -- | The result of family reduction at the head of a type that has no meta
 -- variables, when an earlier reduction in the current declaration found
@@ -1009,7 +1009,7 @@ recordKindArgumentsRecord ty result =
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
 recordGivenReductions equalities reductions =
-  lift $ modify' (\s -> s {tcsGivenReductions = Map.insertWith Map.union equalities reductions (tcsGivenReductions s)})
+  lift $ modify' (\s -> s {tcsGivenReductions = MonoidMap.adjust (Map.union reductions) equalities (tcsGivenReductions s)})
 
 -- | The evidence of a class wanted that the solver solved before with the
 -- same givens, as in the solved-dictionary cache of GHC. The cache is part
