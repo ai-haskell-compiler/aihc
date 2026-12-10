@@ -94,7 +94,11 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       when keepCore $ do
         Fc.writeProgramFile corePath pruned
         verbose "Write FC: program"
-      _ <- compileFcModules primPackage config verbose (const paths) [FcModule "program" Nothing pruned]
+      -- The program is one module, and nothing else compiles while the
+      -- backend writes its object. Thus the backend uses all the
+      -- capabilities. The object depends on their number.
+      capabilities <- getNumCapabilities
+      _ <- compileFcModules primPackage config verbose (const paths) capabilities [FcModule "program" Nothing pruned]
       writeFile stampPath current
   pure object
 

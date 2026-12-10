@@ -37,6 +37,7 @@ module Aihc.Arm64.Lir
     compileLirObjectWith,
     writeLirObjectWith,
     writeGrinObjectWith,
+    writeGrinObjectPartsWith,
     compileLirStatements,
     arm64Backend,
     elideSlotReloads,
@@ -93,6 +94,11 @@ writeLirObjectWith = Emit.writeLirObjectWith objectBackend
 -- | Consume each LIR item as GC-GRIN conversion completes it.
 writeGrinObjectWith :: Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
+
+-- | 'writeGrinObjectWith' on the given number of capabilities. See
+-- 'Emit.writeGrinObjectPartsWith'.
+writeGrinObjectPartsWith :: Bool -> ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith objectBackend
 
 objectBackend :: Emit.ObjectBackend Arm64Statement Arm64Register Arm64LirError
 objectBackend =

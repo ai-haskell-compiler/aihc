@@ -1,6 +1,7 @@
 -- | Write an object to a file only after it assembled in full.
 module Aihc.Native.ObjectWriter
   ( withObjectWriter,
+    writeObjectBytes,
     checked,
   )
 where
@@ -24,11 +25,21 @@ withObjectWriter keepNames destination encode action = do
   value <- action object
   image <- stToIO (layoutObjectWith keepNames object) >>= checked
   bytes <- checked (encode image)
+  writeObjectBytes destination bytes
+  pure value
+  where
+    directory = takeDirectory destination
+
+-- | Write the bytes of an object to a temporary file beside the destination,
+-- then move the file to the destination. Thus an existing file at the
+-- destination stays complete until then.
+writeObjectBytes :: FilePath -> BL.ByteString -> IO ()
+writeObjectBytes destination bytes = do
+  createDirectoryIfMissing True directory
   bracket (openBinaryTempFile directory ".aihc-object") (\(path, handle) -> hClose handle >> removeIfPresent path) $ \(path, handle) -> do
     BL.hPut handle bytes
     hClose handle
     renameFile path destination
-  pure value
   where
     directory = takeDirectory destination
 

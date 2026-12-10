@@ -5362,7 +5362,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           let stripped = Fc.stripInterfaces primPackage grafted program
           lintOptimized primPackage config "strip interfaces" (fcModuleName fcModule) stripped
           fcModule {fcProgram = stripped} <$ evaluate (force stripped)
-        (grinElapsed, nativeElapsed) <- compileFcModules primPackage config verbose outputPaths optimized
+        (grinElapsed, nativeElapsed) <- compileFcModules primPackage config verbose outputPaths 1 optimized
         pure (optimizeElapsed, grinElapsed, nativeElapsed)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
@@ -5521,9 +5521,13 @@ renderPointsToReport name stats rewrites analysisNs rewriteNs =
 
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
--- the time the GRIN phase and the native phase took.
-compileFcModules :: PackageId -> ModuleCompileConfig -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [FcModule] -> IO (Word64, Word64)
-compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0)
+-- the time the GRIN phase and the native phase took. The count is the
+-- number of capabilities that the object backends use for one module. The
+-- modules of a package compile at the same time, so each of them gives
+-- one. The program of a whole-program build is one large module, so it
+-- gives all the capabilities. See 'compileGrinToFor'.
+compileFcModules :: PackageId -> ModuleCompileConfig -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> Int -> [FcModule] -> IO (Word64, Word64)
+compileFcModules primPackage config verbose outputPaths capabilities = foldM compileOne (0, 0)
   where
     keepGrin = compileKeepGrin config
     keepNative = compileKeepNative config
@@ -5567,7 +5571,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     writeModule name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) capabilities (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do

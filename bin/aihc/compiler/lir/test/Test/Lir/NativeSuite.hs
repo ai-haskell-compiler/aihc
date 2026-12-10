@@ -12,7 +12,7 @@ module Test.Lir.NativeSuite
   )
 where
 
-import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileLirTo)
+import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileGrinToFor, compileLirTo)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
@@ -23,6 +23,7 @@ import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
+import Aihc.Wasm.Lir qualified as Wasm
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), RuntimeSources (..), cachedRuntimeArchive, runtimeSources, withFixtureRuntimeUnits)
 import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgram, stdioSchedulerProgram)
 import Control.Concurrent (threadDelay)
@@ -100,6 +101,7 @@ tests backend = do
             "programs through Lir"
             [ testCase "runs fork# and yield# with FIFO scheduling" (programTest backend "PCAB" schedulerProgram),
               testCase "catches a synchronous exception" (programTest backend "E" synchronousExceptionProgram),
+              testCase "runs a program whose object is written in parts" (partsProgramTest backend "PCAB" schedulerProgram),
               testCase "blocks and wakes threads that enter a shared blackhole" (programTest backend "TA" blackholeSchedulerProgram),
               testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend)
@@ -464,6 +466,36 @@ programTest backend expected program = do
       (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
       assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
       assertEqual "program stdout" expected programOut
+
+-- | The object writer of a native target writes the module in four parts,
+-- and joins them into one object. A part names the functions, the info
+-- tables, and the static objects of the other parts, and each part has its
+-- own copies of the helpers. The program must link and give the same output
+-- as a program written in one part.
+partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
+partsProgramTest backend expected program =
+  when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
+    let linkedProgram =
+          program
+            { grinGlobals =
+                [ global {grinGlobalName = if grinGlobalName global == "main" then executableEntryName else grinGlobalName global}
+                | global <- grinGlobals program
+                ]
+            }
+    gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
+    entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
+    moduleUnit <- withTempDirectory "aihc-grin-parts" $ \directory -> do
+      let path = directory </> "parts.o"
+      _ <- compileGrinToFor Wasm.Static 4 False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+      bytes <- BL.readFile path
+      _ <- evaluate (BL.length bytes)
+      pure (BackendObject bytes)
+    entryUnit <- compileUnit backend entryLir
+    when (backendRuns backend) $
+      withProgramExecutable backend [moduleUnit, entryUnit] $ \executablePath -> do
+        (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
+        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+        assertEqual "program stdout" expected programOut
 
 -- | A program built with cost centres writes the report and the folded
 -- stacks at exit. The allocation samples are the same on each run, so the
