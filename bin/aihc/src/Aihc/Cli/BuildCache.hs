@@ -64,7 +64,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, retry)
 import Aihc.PackagePlan.Toml (Value (..), parseToml)
-import Control.Exception (IOException, SomeAsyncException, SomeException, bracket, bracket_, displayException, evaluate, finally, fromException, throwIO, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, bracket, bracket_, displayException, evaluate, finally, fromException, onException, throwIO, try)
 import Control.Monad (filterM, foldM, forM, forM_, join, unless, void, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
@@ -472,15 +472,27 @@ restoreEntry cache roots packageDirectory stampPath entry = do
 
 -- | Put a blob at a path of a build directory as a writable file. The file
 -- that was there is replaced in one rename.
+--
+-- An entry also holds the interfaces of the modules below its unit, which
+-- the backend read. Thus two units can put the same file at the same time.
+-- Each call uses its own temporary file. A shared temporary name lets one
+-- call remove or move the file of the other call, and the other unit then
+-- compiles again.
 placeFile :: FilePath -> FilePath -> IO ()
 placeFile blob destination = do
-  createDirectoryIfMissing True (takeDirectory destination)
-  let temporary = destination <.> "cache-tmp"
-  ignoreErrors (removeFile temporary)
-  cloneOrCopy blob temporary
-  permissions <- getPermissions temporary
-  setPermissions temporary (setOwnerWritable True permissions)
-  renameFile temporary destination
+  let directory = takeDirectory destination
+  createDirectoryIfMissing True directory
+  -- The clone needs a path with no file, but the name must be unique.
+  (temporary, handle) <- openBinaryTempFile directory (takeFileName destination <.> "cache-tmp")
+  hClose handle
+  removeFile temporary
+  ( do
+      cloneOrCopy blob temporary
+      permissions <- getPermissions temporary
+      setPermissions temporary (setOwnerWritable True permissions)
+      renameFile temporary destination
+    )
+    `onException` ignoreErrors (removeFile temporary)
 
 -- | Make a clone of a file where the file system can clone, or a copy.
 -- The destination must not exist.
