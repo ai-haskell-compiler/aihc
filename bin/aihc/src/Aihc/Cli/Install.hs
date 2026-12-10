@@ -330,7 +330,7 @@ import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isDigit, isSpace, toLower)
+import Data.Char (isDigit)
 import Data.Data (Data)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -362,7 +362,7 @@ import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, cr
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, dropTrailingPathSeparator, isAbsolute, isPathSeparator, isRelative, makeRelative, normalise, pathSeparator, searchPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
-import System.IO (IOMode (ReadWriteMode), hClose, hFlush, hPutStrLn, isEOF, openBinaryTempFile, openFile, stderr, stdout)
+import System.IO (IOMode (ReadWriteMode), hClose, hPutStrLn, openBinaryTempFile, openFile, stderr, stdout)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process (CreateProcess (cwd, env), proc, readCreateProcess, readCreateProcessWithExitCode)
 
@@ -977,7 +977,7 @@ planInstall reporter options = do
   unless (null components) $
     ioError (userError (installPackageTarget options <> " names an executable or a test suite, and install builds the library of a package. Use build for an executable and test for a test suite"))
   request <- planRequestFor hackageSource (installPlanOptions options) (cabalPlatformForTarget (installTarget options)) project (maybe [] pure (installWorkspace options)) lockDirectory verbose
-  planned <- planPackagesChecked reporter request {requestRoots = [root]}
+  planned <- planPackagesChecked (planKeepIncompatible (installPlanOptions options)) reporter request {requestRoots = [root]}
   plan <- case plannedRoots planned of
     [rootPlan] -> pure rootPlan
     _ -> ioError (userError "The plan has no root")
@@ -1223,49 +1223,39 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
       }
 
 -- | 'planPackages', and then a check of the plan for each known
--- incompatibility. If the reporter can ask a question, the user can add
--- the constraints that correct the incompatibilities. Then the plan is
--- solved again. If not, a message gives the constraints. A locked plan
--- cannot change, so it only gets the message.
-planPackagesChecked :: ProgressReporter -> PlanRequest -> IO PlannedPackages
+-- incompatibility. The plan gets the constraints that correct the
+-- incompatibilities, and the plan is solved again. A message gives the
+-- added constraints. When the first argument is 'True', or when the plan
+-- comes locked, the plan does not change. Then a message gives the
+-- constraints.
+planPackagesChecked :: Bool -> ProgressReporter -> PlanRequest -> IO PlannedPackages
 planPackagesChecked = checkedWith planPackages plannedSolution
 
 -- | 'solvePackages' with the check of 'planPackagesChecked'. It gives only
 -- the solution, and it does not download the Hackage releases.
-solvePackagesChecked :: ProgressReporter -> PlanRequest -> IO Solution
+solvePackagesChecked :: Bool -> ProgressReporter -> PlanRequest -> IO Solution
 solvePackagesChecked = checkedWith solvePackages id
 
 -- | Plan with the function, and check the solution that the second
--- function gets from the result.
-checkedWith :: (PlanRequest -> IO a) -> (a -> Solution) -> ProgressReporter -> PlanRequest -> IO a
-checkedWith plan solutionOf reporter request = do
-  planned <- plan request
-  case findIncompatibilities knownIncompatibilities (solutionOf planned) of
-    [] -> pure planned
-    found
-      | progressInteractive reporter && requestLockMode request /= LockLocked -> do
-          accepted <- progressPause reporter (askToFixIncompatibilities found)
-          if accepted
-            then plan request {requestConstraints = requestConstraints request <> map (incompatibilityConstraint . foundIncompatibility) found}
-            else pure planned
-      | otherwise -> do
-          progressReport reporter (ProgressLog (incompatibilityWarning found))
-          pure planned
-
--- | Ask on stdout whether to add the constraints that correct the
--- incompatibilities. The default answer is yes. At the end of the input,
--- the answer is the default.
-askToFixIncompatibilities :: [FoundIncompatibility] -> IO Bool
-askToFixIncompatibilities found = do
-  putStr (unlines (map (("Known incompatibility: " <>) . describeIncompatibility) found))
-  putStr ("Add " <> renderFixes found <> " to the plan? [Y/n] ")
-  hFlush stdout
-  end <- isEOF
-  if end
-    then putStrLn "" >> pure True
-    else do
-      answer <- map toLower . filter (not . isSpace) <$> getLine
-      pure (answer `elem` ["", "y", "yes"])
+-- function gets from the result. A new plan can have a different
+-- incompatibility. Thus the check continues until the plan has no
+-- incompatibility, or until the plan already has each constraint.
+checkedWith :: (PlanRequest -> IO a) -> (a -> Solution) -> Bool -> ProgressReporter -> PlanRequest -> IO a
+checkedWith plan solutionOf keep reporter = go
+  where
+    go request = do
+      planned <- plan request
+      case findIncompatibilities knownIncompatibilities (solutionOf planned) of
+        [] -> pure planned
+        found
+          | keep || requestLockMode request == LockLocked || null added -> do
+              progressReport reporter (ProgressLog (incompatibilityWarning found))
+              pure planned
+          | otherwise -> do
+              progressReport reporter (ProgressLog (incompatibilityFix found))
+              go request {requestConstraints = requestConstraints request <> added}
+          where
+            added = filter (`notElem` requestConstraints request) (nub (map (incompatibilityConstraint . foundIncompatibility) found))
 
 incompatibilityWarning :: [FoundIncompatibility] -> String
 incompatibilityWarning found =
@@ -1274,6 +1264,16 @@ incompatibilityWarning found =
     ( map (("Warning: known incompatibility: " <>) . describeIncompatibility) found
         <> [ "The build will likely fail.",
              "To fix this, pass " <> unwords ["--constraint \"" <> renderIncompatibilityConstraint (foundIncompatibility entry) <> "\"" | entry <- found] <> "."
+           ]
+    )
+
+incompatibilityFix :: [FoundIncompatibility] -> String
+incompatibilityFix found =
+  intercalate
+    "\n"
+    ( map (("Known incompatibility: " <>) . describeIncompatibility) found
+        <> [ "Added " <> renderFixes found <> " to the plan.",
+             "To keep the plan, pass --keep-incompatible-constraints."
            ]
     )
 

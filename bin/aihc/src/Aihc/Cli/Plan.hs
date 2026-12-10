@@ -23,7 +23,7 @@ import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.Install (TargetRoot (..), cabalPlatformForTarget, installTargetRoot, planRequestFor, solvePackagesChecked)
 import Aihc.Cli.Options (PlanCommandOptions (..), PlanOptions (..), defaultPlanOptions)
 import Aihc.Hackage.Package (PackageName, showVersion, unPackageName)
-import Aihc.Cli.Progress (ProgressReporter (..), quietProgress)
+import Aihc.Cli.Progress (quietProgress)
 import Aihc.PackagePlan (PlanRequest (..))
 import Aihc.PackagePlan.Project (ProjectComponent (..))
 import Aihc.PackagePlan.Solver (Assignment (..), CandidateSource (..))
@@ -31,7 +31,7 @@ import Control.Monad (when)
 import Data.List (intercalate, nub, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
-import System.IO (hIsTerminalDevice, hPutStrLn, stderr, stdout)
+import System.IO (hPutStrLn, stderr)
 
 -- | One package of a plan.
 data PlanRow = PlanRow
@@ -74,7 +74,8 @@ planPackageRows options = do
           planUpdate = planCommandUpdate options,
           planUpdatePackages = planCommandUpdatePackages options,
           planCoreLibs = planCommandCoreLibs options,
-          planAllowKnownBad = planCommandAllowKnownBad options
+          planAllowKnownBad = planCommandAllowKnownBad options,
+          planKeepIncompatible = planCommandKeepIncompatible options
         }
       (cabalPlatformForTarget (planCommandTarget options))
       project
@@ -85,14 +86,13 @@ planPackageRows options = do
       -- write the lock of that platform.
       (if usesLock then lockDirectory else Nothing)
       verbose
-  -- The rows go to stdout. Thus the command asks a question only when
-  -- stdout is a terminal, and a message goes to stderr.
-  interactive <- hIsTerminalDevice stdout
-  -- The rows need only the solution. Thus the plan does not download the
-  -- Hackage releases.
+  -- The rows go to stdout. Thus a message goes to stderr. The rows need
+  -- only the solution. Thus the plan does not download the Hackage
+  -- releases.
   solution <-
     solvePackagesChecked
-      (quietProgress stderr) {progressInteractive = interactive}
+      (planCommandKeepIncompatible options)
+      (quietProgress stderr)
       request
         { requestRoots = [root],
           -- A test suite target alone takes no executable.

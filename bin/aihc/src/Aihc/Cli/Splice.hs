@@ -643,13 +643,15 @@ packageOptions engine request directory =
 -- of each Hackage release, so the builds read no version lists. A lock would be in the working
 -- directory of the user, and the modules of a package run their splices at
 -- the same time. The pins come from the plan of the module, which already
--- passed the check for packages with known defects, or which the user
--- accepted. Thus these builds do not do the check again.
+-- passed the check for packages with known defects and the check for
+-- known incompatibilities, or which the user accepted. Thus these builds
+-- do not do the checks again.
 splicePlanOptions :: SpliceRequest -> PlanOptions
 splicePlanOptions request =
   defaultPlanOptions
     { planUseLock = False,
       planAllowKnownBad = True,
+      planKeepIncompatible = True,
       planConstraints = spliceRequestPlanConstraints request,
       planPins = Map.fromList [(mkPackageName (T.unpack name), (versionFromList version, revision)) | (name, version, revision) <- spliceRequestPlanPins request]
     }
