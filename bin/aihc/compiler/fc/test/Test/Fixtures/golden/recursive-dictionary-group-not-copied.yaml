@@ -119,18 +119,18 @@ expected: |-
   pub val 1.vf :: tW tBool → tBool
     = λ(x : tW tBool).
       vpick (vfa @(tW tBool) (rec {
+        $dB : t$Dict$B (tW tBool) =
+          v$fBWa @tBool $dA;
+        $dA : t$Dict$A (tW tBool) =
+          v$fAWa @tBool $dB
+      } in
+      $dA) x) (vfb @(tW tBool) (rec {
         $dA : t$Dict$A (tW tBool) =
           v$fAWa @tBool $dB;
         $dB : t$Dict$B (tW tBool) =
           v$fBWa @tBool $dA
       } in
-      v$fAWa @tBool $dB) x) (vfb @(tW tBool) (rec {
-        $dA : t$Dict$A (tW tBool) =
-          v$fAWa @tBool $dB;
-        $dB : t$Dict$B (tW tBool) =
-          v$fBWa @tBool $dA
-      } in
-      v$fBWa @tBool $dA) x) (vfd @(tW tBool) (rec {
+      $dB) x) (vfd @(tW tBool) (rec {
         $dA : t$Dict$A (tW tBool) =
           v$fAWa @tBool $dB;
         $dB : t$Dict$B (tW tBool) =
