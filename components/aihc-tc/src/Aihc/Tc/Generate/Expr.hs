@@ -953,19 +953,6 @@ splitExpectedFunction count ty
           remaining <- splitExpectedFunction (count - 1) result
           pure (fmap (Bifunctor.first (argument :)) remaining)
         _ -> pure Nothing
-    -- The number of arrows before a polytype, when that polytype comes
-    -- before the last pattern and after at least one pattern.
-    arityBeforePolyType ty = go 0 ty
-      where
-        go :: Int -> TcType -> [Pattern] -> TcM (Maybe Int)
-        go _ _ [] = pure Nothing
-        go count current (_ : rest) = do
-          zonked <- zonkType current
-          case zonked of
-            TcFunTy _ result -> go (count + 1) result rest
-            _
-              | count > 0 && isPolyType zonked -> pure (Just count)
-              | otherwise -> pure Nothing
 
 inferCase :: Maybe SourceSpan -> Expr -> [CaseAlt Expr] -> TcM (Expr, TcType, [Ct])
 inferCase sp scrutinee alts = do
