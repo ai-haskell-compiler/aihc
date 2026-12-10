@@ -4,12 +4,13 @@ modules:
   {-# LANGUAGE FlexibleContexts, TypeFamilies #-}
   module Test where
   import GHC.Types (Type)
+  data D = D
   type family GF m :: Type -> Type
   class R (f :: Type -> Type -> Type) where
-    r :: f s a -> Int
-  with :: (h ~ rl s, R rl) => h Int -> p s -> Int
+    r :: f s a -> D
+  with :: (h ~ rl s, R rl) => h D -> p s -> D
   with x _ = r x
-  chain :: (h ~ GF (p s), GF (p s) ~ f s, R f) => h Int -> p s -> Int
+  chain :: (h ~ GF (p s), GF (p s) ~ f s, R f) => h D -> p s -> D
   chain = with
 typechecks: [true]
 status: pass
