@@ -974,12 +974,14 @@ collector copies such a thunk whole, traces field zero as a pointer, and
 sets its free variables to zero. The entry code of the thunk reads the free
 variables only before its first pause, so they are dead after a claim, as
 in GHC. If the collector traced them, a claimed thunk kept alive what its
-evaluation consumes. A claimed thunk in gen2 keeps its free variables in
-two cases. During a gen2 cycle, the snapshot of the marker can be older
-than the claim, and the entry can have loaded a free variable after the
-snapshot. Thus the marker traces them. And a collection without a stop
-runs beside the other capabilities, so one of them can have entered the
-global thunk before the claim and not yet loaded its free variables. Every thread pauses before a collection, and the
+evaluation consumes. During a gen2 cycle, the snapshot of the marker can
+be older than the claim, and the entry can have loaded a free variable
+after the snapshot. Thus the drop of a gen2 thunk takes the deletion
+barrier: it shades each old free variable, as GHC does when it blackholes
+a thunk during a concurrent mark. A collection without a stop keeps the
+free variables of a claimed thunk in gen2. It runs beside the other
+capabilities, so one of them can have entered the global thunk before the
+claim and not yet loaded its free variables. Every thread pauses before a collection, and the
 pause claims the thunks of its update frames. The rule above does not
 depend on that: an update frame can name a thunk in any state, and the
 collector keeps the object that the frame names in every state. A thunk in
