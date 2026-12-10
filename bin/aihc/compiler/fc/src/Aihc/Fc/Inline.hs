@@ -46,7 +46,6 @@ import Aihc.Fc.Name
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
-import Aihc.Fc.Size (programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
@@ -188,9 +187,7 @@ data InlineConfig = InlineConfig
 
 -- | What one run of the inliner did.
 data InlineReport = InlineReport
-  { reportSizeBefore :: !Int,
-    reportSizeAfter :: !Int,
-    reportInlinedSites :: !Int,
+  { reportInlinedSites :: !Int,
     reportDroppedValues :: !Int,
     reportRulesFired :: !Int,
     -- | The remarks of the pass, when the configuration asks for them.
@@ -231,16 +228,12 @@ inlineProgramWith primPackage config unfoldings program =
           )
       report =
         InlineReport
-          { reportSizeBefore = size0,
-            reportSizeAfter = programSize primPackage result,
-            reportInlinedSites = inSites final,
+          { reportInlinedSites = inSites final,
             reportDroppedValues = length lifted - length decls,
             reportRulesFired = inRulesFired final,
             reportInlineRemarks = if inlineRemarks config then inlineRemarkSet config final else mempty
           }
    in (result, Map.restrictKeys (inUnfoldings final) (Map.keysSet (inBodies final)), report)
-  where
-    size0 = programSize primPackage program
 
 -- | Put the body of each constructor wrapper at its uses.
 --

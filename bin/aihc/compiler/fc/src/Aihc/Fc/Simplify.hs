@@ -94,7 +94,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
+import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
@@ -126,9 +126,7 @@ import Data.Text qualified as T
 
 -- | What the standalone simplifying pass did.
 data SimplifyReport = SimplifyReport
-  { simplifySizeBefore :: !Int,
-    simplifySizeAfter :: !Int,
-    simplifyRulesFired :: !Int
+  { simplifyRulesFired :: !Int
   }
   deriving (Eq, Show)
 
@@ -195,9 +193,7 @@ simplifyProgram primPackage phase siteLimit program =
           _ -> pure decl
       (decls, final) = runState (mapM simplifyDecl (programDecls program)) (initialSimplState (maxLocalUnique program + 1) 0)
       result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
-   in (result, SimplifyReport size0 (programSize primPackage result) (ssRulesFired final))
-  where
-    size0 = programSize primPackage program
+   in (result, SimplifyReport (ssRulesFired final))
 
 -- * Views of expressions
 
