@@ -54,6 +54,7 @@ module Aihc.PackagePlan.Solver
     SolverConfig (..),
     Stanzas (..),
     noStanzas,
+    excludedTestSuites,
     Constraint (..),
     Preference (..),
 
@@ -218,13 +219,18 @@ data Stanzas = Stanzas
     stanzasBenchmarks :: !Bool,
     -- | The executables that contribute. 'Nothing' selects every
     -- executable.
-    stanzasExecutables :: !(Maybe (Set.Set Text))
+    stanzasExecutables :: !(Maybe (Set.Set Text)),
+    -- | The packages that exclude a test suite. A test suite that names
+    -- one of them in a @build-depends@ clause does not contribute. The
+    -- plan puts a package here when the package needs a package that
+    -- aihc cannot build, such as @doctest@, which needs @ghc@.
+    stanzasExcludedTestDependencies :: !(Set.Set PackageName)
   }
   deriving (Eq, Show)
 
 -- | No test suites, no benchmarks, and every executable.
 noStanzas :: Stanzas
-noStanzas = Stanzas False False Nothing
+noStanzas = Stanzas False False Nothing Set.empty
 
 -- | The executables of a root package that its stanzas select.
 selectedExecutableTrees :: Stanzas -> Package -> [Conditional BuildInfo]
@@ -234,9 +240,35 @@ selectedExecutableTrees stanzas gpd =
     maybe True (Set.member name) (stanzasExecutables stanzas)
   ]
 
--- | The trees of the test suites of a package.
-testSuiteTrees :: Package -> [Conditional BuildInfo]
-testSuiteTrees gpd = [tree | Component (TestSuite _) tree <- packageComponents gpd]
+-- | The trees of the test suites of a package that its stanzas select.
+-- A test suite that 'excludedTestSuites' names is not selected.
+selectedTestSuiteTrees :: Stanzas -> Package -> [Conditional BuildInfo]
+selectedTestSuiteTrees stanzas gpd
+  | stanzasTests stanzas =
+      [ tree
+      | Component (TestSuite name) tree <- packageComponents gpd,
+        name `notElem` excluded
+      ]
+  | otherwise = []
+  where
+    excluded = excludedTestSuites stanzas gpd
+
+-- | The test suites of a package that name a package of
+-- 'stanzasExcludedTestDependencies' in a @build-depends@ clause. A clause
+-- under any condition counts, so the result does not depend on the flags.
+excludedTestSuites :: Stanzas -> Package -> [Text]
+excludedTestSuites stanzas gpd
+  | Set.null excluded = []
+  | otherwise =
+      [ name
+      | Component (TestSuite name) tree <- packageComponents gpd,
+        any (`Set.member` excluded) (treeDependencies tree)
+      ]
+  where
+    excluded = stanzasExcludedTestDependencies stanzas
+    treeDependencies tree =
+      [mkPackageName (T.unpack packageName) | Dependency packageName _ _ <- dependencies (unconditional tree)]
+        <> concat [treeDependencies thenTree <> maybe [] treeDependencies elseTree | Branch _ thenTree elseTree <- branches tree]
 
 -- | The trees of the benchmarks of a package.
 benchmarkTrees :: Package -> [Conditional BuildInfo]
@@ -1450,7 +1482,7 @@ searchableFlags _ root gpd =
         ( map guardingFlags (allLibraryTrees gpd)
             <> concat
               [ map guardingFlags (selectedExecutableTrees stanzas gpd)
-                  <> [guardingFlags tree | stanzasTests stanzas, tree <- testSuiteTrees gpd]
+                  <> [guardingFlags tree | tree <- selectedTestSuiteTrees stanzas gpd]
                   <> [guardingFlags tree | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
               | Just stanzas <- [root]
               ]
@@ -1535,7 +1567,7 @@ contributingBuildInfos (os, arch) flags demanded root gpd =
     ( map (merged . snd) (installedLibraryTrees evalCond demanded gpd)
         <> concat
           [ map merged (selectedExecutableTrees stanzas gpd)
-              <> [merged tree | stanzasTests stanzas, tree <- testSuiteTrees gpd]
+              <> [merged tree | tree <- selectedTestSuiteTrees stanzas gpd]
               <> [merged tree | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
           | Just stanzas <- [root]
           ]

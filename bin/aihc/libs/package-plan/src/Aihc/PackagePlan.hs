@@ -24,6 +24,9 @@ module Aihc.PackagePlan
     parseCoreLibsMode,
     renderCoreLibsMode,
     PlannedPackages (..),
+    SkippedTestSuites (..),
+    renderSkippedTestSuites,
+    renderSkippedReasons,
     planPackages,
     solvePackages,
     PackagePlan (..),
@@ -297,8 +300,37 @@ data PlannedPackages = PlannedPackages
     -- | Every package of the plan under its canonical name.
     plannedPlans :: !(Map PackageName PackagePlan),
     -- | The roots, in request order.
-    plannedRoots :: ![PackagePlan]
+    plannedRoots :: ![PackagePlan],
+    -- | The test suites of the roots that the plan leaves out, because
+    -- they need a package that aihc cannot build.
+    plannedSkippedTestSuites :: !(Map PackageName SkippedTestSuites)
   }
+
+-- | The test suites of one root that the plan leaves out, and the
+-- packages that aihc cannot build and that they need.
+data SkippedTestSuites = SkippedTestSuites
+  { skippedTestSuiteNames :: ![Text],
+    skippedTestSuiteReasons :: ![UnsupportedDependency]
+  }
+  deriving (Eq, Show)
+
+-- | One line for each skipped test suite of a root, with the reason.
+renderSkippedTestSuites :: PackageName -> SkippedTestSuites -> [String]
+renderSkippedTestSuites root skipped =
+  [ "Skipping the test suite " <> T.unpack name <> " of " <> unPackageName root <> ". " <> renderSkippedReasons skipped
+  | name <- skippedTestSuiteNames skipped
+  ]
+
+-- | Why the plan leaves out test suites: the chain of dependencies to each
+-- package that aihc cannot build.
+renderSkippedReasons :: SkippedTestSuites -> String
+renderSkippedReasons skipped =
+  "It needs packages that aihc cannot build: "
+    <> intercalate
+      "; "
+      [ unPackageName (unsupportedPackage dependency) <> " (" <> intercalate " -> " (map unPackageName (unsupportedPath dependency)) <> ")"
+      | dependency <- skippedTestSuiteReasons skipped
+      ]
 
 -- | The name a dependency resolves to: the standin of a boot library, or
 -- the name itself.
@@ -401,27 +433,29 @@ planPackages = planPackagesFor []
 -- reports the plan uses it. The lock is written as 'planPackages' writes
 -- it.
 solvePackages :: PlanRequest -> IO Solution
-solvePackages = planWith [] (\_ _ _ _ _ solution _ -> pure solution)
+solvePackages = planWith [] (\_ _ _ _ _ solution _ _ -> pure solution)
 
 -- | 'planPackages' inside the plans of the build tools in the list. The
 -- list is the path from the first plan, and it finds a tool that needs
 -- itself.
 planPackagesFor :: [BuildTool] -> PlanRequest -> IO PlannedPackages
 planPackagesFor toolPath =
-  planWith toolPath $ \request inputs dependenciesOf toolPlans componentToolPlans solution rootNames -> do
+  planWith toolPath $ \request inputs dependenciesOf toolPlans componentToolPlans solution rootNames skipped -> do
     plans <- buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution
     pure
       PlannedPackages
         { plannedSolution = solution,
           plannedPlans = plans,
-          plannedRoots = [plans Map.! canonicalPackageName name | name <- rootNames]
+          plannedRoots = [plans Map.! canonicalPackageName name | name <- rootNames],
+          plannedSkippedTestSuites = skipped
         }
 
 -- | Solve a request, then give the solution to the function. The function
 -- gets the request, the inputs of the solver, the dependencies that the
 -- plan of a package installs, the plans of the build tools of the
 -- libraries, the plans of the build tools of the selected components of the
--- roots, the solution, and the names of the roots in request order.
+-- roots, the solution, the names of the roots in request order, and the
+-- test suites of the roots that the plan leaves out.
 planWith ::
   [BuildTool] ->
   ( PlanRequest ->
@@ -431,6 +465,7 @@ planWith ::
     Map PackageName [ToolPlan] ->
     Solution ->
     [PackageName] ->
+    Map PackageName SkippedTestSuites ->
     IO a
   ) ->
   PlanRequest ->
@@ -448,7 +483,7 @@ planWith toolPath finish request = do
       -- The package itself and its siblings resolve before the workspace,
       -- and the workspace before Hackage.
       localDirectories = [takeDirectory (normalise path) | (_, Left (path, _, _)) <- roots] <> requestWorkspaces request
-      config =
+      baseConfig =
         SolverConfig
           { configPlatform = requestPlatform request,
             configAliases = packageAliases,
@@ -472,7 +507,8 @@ planWith toolPath finish request = do
   forM_ (Map.toList localRoots) $ \(name, path) ->
     when (Map.member name packageAliases) $
       ioError (userError ("The package " <> unPackageName name <> " at " <> path <> " has the name of a boot library"))
-  (solution, solved) <- solveWithLock request inputs config localDirectories
+  (config, (solution, solved), reasons) <- solveSkippingTestSuites request inputs baseConfig localDirectories
+  skipped <- skippedTestSuites inputs config reasons solution
   checkKnownBad request (map fst roots <> map fst (requestGoals request)) solution
   (toolPlans, componentToolPlans) <-
     if requestCheckBuildTools request
@@ -480,7 +516,7 @@ planWith toolPath finish request = do
         checkBuildTools request inputs config solution
         solveBuildTools toolPath request inputs (configRoots config) solution
       else pure (Map.empty, Map.empty)
-  result <- finish request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans componentToolPlans solution (map fst roots)
+  result <- finish request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans componentToolPlans solution (map fst roots) skipped
   when (any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solved solution
   pure result
@@ -519,8 +555,63 @@ planWith toolPath finish request = do
             )
       | otherwise = Map.keys (assignmentDependencies assignment)
 
--- | Take the plan from a valid lock, or solve and say so.
-solveWithLock :: PlanRequest -> SolverInputs IO -> SolverConfig -> [FilePath] -> IO (Solution, Bool)
+-- | Solve, and leave out the test suites of the roots that need a package
+-- that aihc cannot build. Cabal can build such a package, but aihc cannot.
+-- Thus a test suite that needs @doctest@, which needs @ghc@, must not
+-- stop the plan of the other test suites. After each failed solve, the
+-- first package on the path from a root to each unsupported package
+-- excludes the test suites that name it. Then the solve starts again. When
+-- no new package excludes a test suite, the failure is final.
+--
+-- The result has the configuration of the last solve, and for each root
+-- the unsupported packages that excluded its test suites.
+solveSkippingTestSuites :: PlanRequest -> SolverInputs IO -> SolverConfig -> [FilePath] -> IO (SolverConfig, (Solution, Bool), Map PackageName [UnsupportedDependency])
+solveSkippingTestSuites request inputs initial localDirectories = go initial Map.empty
+  where
+    go config reasons = do
+      result <- solveWithLock request inputs config localDirectories
+      case result of
+        Right solved -> pure (config, solved, reasons)
+        Left unsupported -> do
+          let roots = configRoots config
+              excludedOf root = maybe Set.empty stanzasExcludedTestDependencies (Map.lookup root roots)
+              added =
+                Map.fromListWith
+                  (<>)
+                  [ (root, [dependency])
+                  | dependency@UnsupportedDependency {unsupportedPath = root : first : _} <- unsupported,
+                    maybe False stanzasTests (Map.lookup root roots),
+                    Set.notMember first (excludedOf root)
+                  ]
+              exclude root stanzas = case Map.lookup root added of
+                Just dependencies ->
+                  stanzas {stanzasExcludedTestDependencies = stanzasExcludedTestDependencies stanzas <> Set.fromList (map secondOnPath dependencies)}
+                Nothing -> stanzas
+              secondOnPath dependency = case unsupportedPath dependency of
+                _ : first : _ -> first
+                _ -> unsupportedPackage dependency
+          if Map.null added
+            then ioError (userError (renderUnsupported unsupported))
+            else do
+              requestVerbose request ("Solving again without the test suites that need: " <> intercalate ", " (map unPackageName (Set.toList (Set.fromList (map secondOnPath (concat (Map.elems added)))))))
+              go config {configRoots = Map.mapWithKey exclude roots} (Map.unionWith (<>) reasons added)
+
+-- | The test suites of each root that the configuration leaves out, with
+-- the unsupported packages that excluded them.
+skippedTestSuites :: SolverInputs IO -> SolverConfig -> Map PackageName [UnsupportedDependency] -> Solution -> IO (Map PackageName SkippedTestSuites)
+skippedTestSuites inputs config reasons solution =
+  fmap (Map.filter (not . null . skippedTestSuiteNames) . Map.fromList) $
+    forM [(root, stanzas, dependencies) | (root, dependencies) <- Map.toList reasons, Just stanzas <- [Map.lookup root (configRoots config)]] $ \(root, stanzas, dependencies) ->
+      case Map.lookup (canonicalPackageName root) solution of
+        Nothing -> pure (root, SkippedTestSuites [] dependencies)
+        Just assignment -> do
+          (_, gpd) <- inputsDescription inputs (assignmentCandidate (canonicalPackageName root) assignment)
+          pure (root, SkippedTestSuites (excludedTestSuites stanzas gpd) dependencies)
+
+-- | Take the plan from a valid lock, or solve and say so. A solve that
+-- fails because the plan needs packages that aihc cannot build gives
+-- those packages.
+solveWithLock :: PlanRequest -> SolverInputs IO -> SolverConfig -> [FilePath] -> IO (Either [UnsupportedDependency] (Solution, Bool))
 solveWithLock request inputs config localDirectories
   | Nothing <- requestLockFile request = runSolve config
   | Just lockPath <- requestLockFile request = do
@@ -546,7 +637,7 @@ solveWithLock request inputs config localDirectories
         (mode, Just _, Just (Right solution))
           | mode == LockNormal || mode == LockLocked -> do
               requestVerbose request ("Plan taken from " <> lockPath)
-              pure (solution, False)
+              pure (Right (solution, False))
         (mode, Just locked, _) -> do
           case verified of
             Just (Left problem) -> requestVerbose request ("The lock file " <> lockPath <> " is stale: " <> problem)
@@ -568,12 +659,12 @@ solveWithLock request inputs config localDirectories
         Left failure
           | unsupported@(_ : _) <- unsupportedDependencies failure -> do
               requestVerbose request ("The solver explanation:\n" <> renderSolveFailure failure)
-              ioError (userError (renderUnsupported unsupported))
+              pure (Left unsupported)
           | Just _ <- requestHackage request -> ioError (userError ("Could not resolve dependencies:\n" <> renderSolveFailure failure))
           | otherwise -> do
               unavailable <- unavailablePackages inputs solverConfig
               ioError (userError (renderLocalFailure localDirectories unavailable failure))
-        Right solution -> pure (solution, True)
+        Right solution -> pure (Right (solution, True))
 
 -- | Explain a failed solve that needs packages that aihc cannot build.
 renderUnsupported :: [UnsupportedDependency] -> String
