@@ -2232,16 +2232,20 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
    evaluation consumes. Field zero is the owner word, which the pointer map
    of a thunk does not mark. The caller holds the heap with no mutator. */
 static void aihc_drop_free_variables(AihcCapability *capability,
-                                     AihcValue *object) {
+                                     unsigned collected, AihcValue *object) {
   const AihcInfo *info = aihc_value_info_table(object);
   const uint8_t *pointers = info->field_is_pointer;
   if (pointers == NULL) {
     return;
   }
   /* The drop deletes pointers of an old object, so it takes the deletion
-     barrier of a gen2 cycle: the snapshot can be older than the claim. */
-  int shade =
-      capability->machine->gen2_cycle_active && aihc_marks_object(object);
+     barrier of an incremental gen2 cycle: the snapshot can be older than
+     the claim. A full collection does not take it. Its cycle starts in
+     this pause and marks only what the copy phase reaches. A shade would
+     keep a dead object that the copy phase did not scan, and the fields of
+     that object can name young objects that the collection moved. */
+  int shade = collected < 2 && capability->machine->gen2_cycle_active &&
+              aihc_marks_object(object);
   for (uint64_t index = 0; index < info->field_count; ++index) {
     if (pointers[index]) {
       if (shade) {
@@ -2919,7 +2923,8 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
     if (context->collected == 2) {
       aihc_walk_srt(aihc_object_srt(info, object));
     }
-    aihc_drop_free_variables(context->capability, object);
+    aihc_drop_free_variables(context->capability, context->collected,
+                             object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (context->collected == 2) {
