@@ -588,8 +588,7 @@ convertHeader convertEnv bindings source =
        in declsEnv convertEnv =<< convertDataFamilyInst convertEnv (tyConPackageId tyCon) (tyConModuleName tyCon) bindings info
 
 headerOnly :: PackageId -> Name -> Type -> TypeOf.TypeEnv
-headerOnly primPackage headerName headerType' =
-  (TypeOf.emptyTypeEnv primPackage) {TypeOf.teHeaders = Map.singleton headerName headerType'}
+headerOnly = TypeOf.headerTypeEnv
 
 declsEnv :: ConvertEnv -> [Decl] -> Either String TypeOf.TypeEnv
 declsEnv convertEnv declarations =

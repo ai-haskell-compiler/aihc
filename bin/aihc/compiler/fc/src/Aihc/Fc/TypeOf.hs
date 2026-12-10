@@ -3,6 +3,7 @@ module Aihc.Fc.TypeOf
   ( TypeEnv (..),
     ReducibleHead (..),
     emptyTypeEnv,
+    headerTypeEnv,
     typeEnvFromProgram,
     typeEnvFromPrograms,
     unionTypeEnv,
@@ -118,6 +119,24 @@ unionHead left right
   | left == HeadSynonym || right == HeadSynonym = HeadSynonym
   | otherwise = HeadFamily
 
+-- | Record each header name that 'builtinFamilyName' accepts as a family
+-- head. A reduction then finds such a name with the one lookup in
+-- 'teReducibleHeads', and it does not test the module of each type
+-- constructor. A name with no header cannot reduce with 'builtinFamily',
+-- so the reduction of such a name gives the same type with no mark. A
+-- synonym keeps its head.
+addBuiltinFamilyHeads :: Map Name ReducibleHead -> [Name] -> Map Name ReducibleHead
+addBuiltinFamilyHeads =
+  List.foldl' (\heads name -> if builtinFamilyName name then Map.insertWith (\_ old -> old) name HeadFamily heads else heads)
+
+-- | An environment with one header.
+headerTypeEnv :: PackageId -> Name -> Type -> TypeEnv
+headerTypeEnv primPackage name ty =
+  (emptyTypeEnv primPackage)
+    { teHeaders = Map.singleton name ty,
+      teReducibleHeads = addBuiltinFamilyHeads Map.empty [name]
+    }
+
 -- | Record the family of a nominal axiom, as 'addFamilyAxiom' does.
 addFamilyHead :: Map Name ReducibleHead -> AxiomDecl -> Map Name ReducibleHead
 addFamilyHead heads declaration
@@ -206,10 +225,13 @@ addImports env imports =
       teAxioms = importAxioms imports `Map.union` teAxioms env,
       teFamilyAxioms = addImportedFamilyAxioms (teFamilyAxioms env) (Map.elems (importAxioms imports)),
       teReducibleHeads =
-        List.foldl'
-          addFamilyHead
-          (Map.map (const HeadSynonym) (importSynonyms imports) `Map.union` teReducibleHeads env)
-          (Map.elems (importAxioms imports)),
+        addBuiltinFamilyHeads
+          ( List.foldl'
+              addFamilyHead
+              (Map.map (const HeadSynonym) (importSynonyms imports) `Map.union` teReducibleHeads env)
+              (Map.elems (importAxioms imports))
+          )
+          (Map.keys (importHeaders imports)),
       teBinders = importBinders imports `Map.union` teBinders env,
       teConRepresentations = importConRepresentations imports `Map.union` teConRepresentations env,
       teConStrictFields = importConStrictFields imports `Map.union` teConStrictFields env,
@@ -225,7 +247,8 @@ addDecl env decl =
         { teHeaders = List.foldl' addConstructor (Map.insert (typeName declaration) (headerType (typeBinders declaration) (typeResult declaration)) (teHeaders env)) (typeCons declaration),
           teConRepresentations = Map.fromList [(conName con, conRepresentation con) | con <- typeCons declaration, conRepresentation con /= HeapConstructor] `Map.union` teConRepresentations env,
           teConStrictFields = Map.fromList [(conName con, conStrictFields con) | con <- typeCons declaration, not (null (conStrictFields con))] `Map.union` teConStrictFields env,
-          teDataCons = if null (typeCons declaration) then teDataCons env else Map.insert (typeName declaration) (map conName (typeCons declaration)) (teDataCons env)
+          teDataCons = if null (typeCons declaration) then teDataCons env else Map.insert (typeName declaration) (map conName (typeCons declaration)) (teDataCons env),
+          teReducibleHeads = addBuiltinFamilyHeads (teReducibleHeads env) (typeName declaration : map conName (typeCons declaration))
         }
       where
         addConstructor headers constructor = Map.insert (conName constructor) (conType constructor) headers
@@ -242,7 +265,10 @@ addDecl env decl =
           teReducibleHeads = addFamilyHead (teReducibleHeads env) declaration
         }
     DeclVal declaration ->
-      env {teHeaders = Map.insert (valName declaration) (valType declaration) (teHeaders env)}
+      env
+        { teHeaders = Map.insert (valName declaration) (valType declaration) (teHeaders env),
+          teReducibleHeads = addBuiltinFamilyHeads (teReducibleHeads env) [valName declaration]
+        }
     DeclRule {} -> env
 
 headerType :: [Binder] -> Type -> Type
@@ -621,9 +647,9 @@ reduceChanged families env = go
           case Map.lookup name (teReducibleHeads env) of
             Just HeadSynonym -> Just $! reduce (unfoldType env ty)
             Just HeadFamily | families -> Just $! reduceFamily ty
+            -- 'addBuiltinFamilyHeads' records the built-in families.
             _
-              | (families && builtinFamilyName name)
-                  || isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name ->
+              | isWiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor name ->
                   Just $! reduceFamily ty
               | otherwise -> Nothing
         TyApp function argument ->
@@ -681,7 +707,7 @@ reduceChanged families env = go
     -- types that pass it.
     familyHeaded reduced =
       case reduced of
-        TyCon name -> Map.lookup name (teReducibleHeads env) == Just HeadFamily || builtinFamilyName name
+        TyCon name -> Map.lookup name (teReducibleHeads env) == Just HeadFamily
         TyApp function _ -> familyHeaded function
         _ -> False
     reduceKnownFamily family reduced
