@@ -481,11 +481,12 @@ familyEquations tyCon = inOrder . Map.elems <$> getTypeFamilyEquations tyCon
 -- | The right-hand side of the first equation that matches. In a closed
 -- family, an earlier equation that could still match after the meta
 -- variables are solved blocks the later equations.
--- | The first equation that matches the arguments. A closed family stops
--- at an earlier equation that does not match but is not apart from the
--- arguments either: it may still match once a stuck family application
--- or a type variable in them is known, and the equations after it are
--- only reached when it cannot.
+-- | The first equation that matches the arguments. In a closed family, an
+-- earlier equation that does not match but is not apart from the
+-- arguments either can still match once a stuck family application or a
+-- type variable in them is known. As in GHC, such an equation blocks a
+-- later equation only when the two equations are not compatible (see
+-- 'compatibleEquations').
 --
 -- The result also lists the variables of the equation that the match did
 -- not bind and that the reduced type still mentions.
@@ -499,14 +500,20 @@ familyEquations tyCon = inOrder . Map.elems <$> getTypeFamilyEquations tyCon
 -- by a variable of its kind. They give the kinds of the types that the
 -- equation variables match.
 firstEquation :: (TyCon -> Bool) -> (TcType -> Maybe TcType) -> (TyCon -> TcType -> Maybe [TcType]) -> [Int] -> [TcType] -> [TypeFamilyInstanceInfo] -> [TcType] -> [TcType] -> [TcType] -> [TcType] -> Maybe (TcType, [TyVarId])
-firstEquation family kindOf bareKindArguments openKindPositions targetKinds equations arguments viewedArguments argumentKinds extraArguments =
-  case equations of
-    [] -> Nothing
-    equation : rest ->
+firstEquation family kindOf bareKindArguments openKindPositions targetKinds equations0 arguments viewedArguments argumentKinds extraArguments =
+  search [] equations0
+  where
+    -- The blockers are the earlier equations of a closed family that are
+    -- not apart from the arguments.
+    search blockers equations =
+      case equations of
+        [] -> Nothing
+        equation : rest -> searchAt blockers equation rest
+    searchAt blockers equation rest =
       case equationArguments equation of
         Just _
           | fixesOpenKind equation ->
-              if tfiiClosed equation then Nothing else firstEquation family kindOf bareKindArguments openKindPositions targetKinds rest arguments viewedArguments argumentKinds extraArguments
+              if tfiiClosed equation then Nothing else search blockers rest
         Just patterns
           -- The structural match comes first. It is cheap, and it rejects
           -- almost every equation of a large open family such as @Eval@
@@ -528,14 +535,13 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
                       not (Map.member (tvUnique variable) completeSubstitution),
                       typeMentionsTyVar variable reduced
                     ]
-               in Just (reduced, unmatched)
+               in if all (compatibleEquations family equation) blockers then Just (reduced, unmatched) else Nothing
           | tfiiClosed equation,
             couldUnifyAll family patterns arguments,
             couldUnifyAll family (equationKindPatterns equation) (pairedTargetKinds equation),
             maybe True (and . zipWith (couldUnify family) argumentKinds) (traverse kindOf patterns) ->
-              Nothing
-        _ -> firstEquation family kindOf bareKindArguments openKindPositions targetKinds rest arguments viewedArguments argumentKinds extraArguments
-  where
+              search (equation : blockers) rest
+        _ -> search blockers rest
     -- The kind patterns of an equation, as the @\@k1 \@(k2 -> k3) \@r@ of
     -- @ApplyTyCon@, against the kind arguments of the target. A target
     -- without kind arguments gets its kinds from its arguments only.
@@ -623,6 +629,116 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
       matchTypes (take (length extraKinds) (argumentKindsOf resultKind)) extraKinds
     argumentKindsOf (TcFunTy argument result) = argument : argumentKindsOf result
     argumentKindsOf _ = []
+
+-- | Whether two equations of a closed family are compatible, as in GHC.
+-- The equations are compatible when their left sides are apart, or when
+-- the unifier of the left sides makes the two right sides equal. Then the
+-- earlier equation cannot block the later one. Where the two equations
+-- agree, the earlier equation gives the same result as the later one.
+--
+-- In @servant@, the equations @Or () b = ()@ and @Or a () = ()@ are
+-- compatible. Thus @Or (IsElem' e api) ()@ reduces to @()@, although the
+-- stuck @IsElem' e api@ is not apart from @()@.
+--
+-- If the result is not known, the equations are not compatible. An
+-- example is two equations that share a variable.
+compatibleEquations :: (TyCon -> Bool) -> TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
+compatibleEquations family later earlier
+  | any (`elem` laterVariables) earlierVariables = False
+  | otherwise =
+      case (tfiiLeft later, tfiiLeft earlier) of
+        -- The heads are the same family. Unify the arguments only, because
+        -- the unifier does not unify a family application.
+        (TcTyConApp _ laterKinds laterArguments, TcTyConApp _ earlierKinds earlierArguments)
+          | length laterArguments == length earlierArguments ->
+              case unifyLeftSides family (laterVariables <> earlierVariables) (pairedKindArguments laterKinds earlierKinds <> zip laterArguments earlierArguments) Map.empty of
+                LeftSidesApart -> True
+                LeftSidesUnknown -> False
+                LeftSidesUnify substitution ->
+                  substituteAll substitution (tfiiRight later) == substituteAll substitution (tfiiRight earlier)
+        _ -> False
+  where
+    laterVariables = typeVariableUniques (tfiiLeft later)
+    earlierVariables = typeVariableUniques (tfiiLeft earlier)
+
+-- | The result of the unification of the left sides of two equations.
+data LeftSideUnification
+  = LeftSidesApart
+  | LeftSidesUnknown
+  | LeftSidesUnify !(Map.Map Unique TcType)
+
+-- | Unify pairs of types. Only the variables in the list can get a
+-- substitution. The result is 'LeftSidesUnknown' when a pair can become
+-- equal or apart, for example a stuck family application.
+unifyLeftSides :: (TyCon -> Bool) -> [Unique] -> [(TcType, TcType)] -> Map.Map Unique TcType -> LeftSideUnification
+unifyLeftSides family variables = go
+  where
+    go pairs substitution =
+      case pairs of
+        [] -> LeftSidesUnify substitution
+        (left, right) : rest -> step (resolve substitution left) (resolve substitution right) rest substitution
+    resolve substitution ty =
+      case ty of
+        TcTyVar variable
+          | Just bound <- Map.lookup (tvUnique variable) substitution -> resolve substitution bound
+        _ -> ty
+    bindable ty =
+      case ty of
+        TcTyVar variable | tvUnique variable `elem` variables -> Just variable
+        _ -> Nothing
+    step left right rest substitution =
+      case (left, right) of
+        (TcTyVar leftVariable, TcTyVar rightVariable)
+          | tvUnique leftVariable == tvUnique rightVariable -> go rest substitution
+        _
+          | Just variable <- bindable left -> bind variable right rest substitution
+          | Just variable <- bindable right -> bind variable left rest substitution
+        (TcTyConApp leftTyCon leftKinds leftArguments, TcTyConApp rightTyCon rightKinds rightArguments)
+          | family leftTyCon || family rightTyCon -> LeftSidesUnknown
+          | leftTyCon /= rightTyCon -> LeftSidesApart
+          | length leftArguments /= length rightArguments -> LeftSidesUnknown
+          | otherwise -> go (pairedKindArguments leftKinds rightKinds <> zip leftArguments rightArguments <> rest) substitution
+        (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+          go ((leftArgument, rightArgument) : (leftResult, rightResult) : rest) substitution
+        (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
+          go ((leftFunction, rightFunction) : (leftArgument, rightArgument) : rest) substitution
+        (TcTyLit leftLiteral, TcTyLit rightLiteral)
+          | leftLiteral == rightLiteral -> go rest substitution
+          | otherwise -> LeftSidesApart
+        (TcArrowTy, TcArrowTy) -> go rest substitution
+        (TcTyConApp tyCon _ _, TcTyLit _) | not (family tyCon) -> LeftSidesApart
+        (TcTyLit _, TcTyConApp tyCon _ _) | not (family tyCon) -> LeftSidesApart
+        (TcTyConApp tyCon _ _, TcFunTy {}) | not (family tyCon) -> LeftSidesApart
+        (TcFunTy {}, TcTyConApp tyCon _ _) | not (family tyCon) -> LeftSidesApart
+        (TcTyLit _, TcFunTy {}) -> LeftSidesApart
+        (TcFunTy {}, TcTyLit _) -> LeftSidesApart
+        _
+          | left == right -> go rest substitution
+          | otherwise -> LeftSidesUnknown
+    -- A variable that occurs in its own binding gives an infinite type.
+    -- GHC does not count such equations as apart.
+    bind variable ty rest substitution
+      | tvUnique variable `elem` typeVariableUniques (substituteAll substitution ty) = LeftSidesUnknown
+      | otherwise = go rest (Map.insert (tvUnique variable) ty substitution)
+
+-- | Apply a substitution again until the type does not change. The
+-- bindings of 'unifyLeftSides' can contain other bound variables.
+substituteAll :: Map.Map Unique TcType -> TcType -> TcType
+substituteAll substitution ty =
+  let ty' = applySubst substitution ty
+   in if Exact ty' == Exact ty then ty else substituteAll substitution ty'
+
+-- | The uniques of the type variables in a type, without their kinds.
+typeVariableUniques :: TcType -> [Unique]
+typeVariableUniques ty =
+  case ty of
+    TcTyVar variable -> [tvUnique variable]
+    TcTyConApp _ kindArguments arguments -> concatMap typeVariableUniques (kindArguments <> arguments)
+    TcFunTy argument result -> typeVariableUniques argument <> typeVariableUniques result
+    TcAppTy function argument -> typeVariableUniques function <> typeVariableUniques argument
+    TcForAllTy _ body -> typeVariableUniques body
+    TcQualTy _ body -> typeVariableUniques body
+    _ -> []
 
 equationArguments :: TypeFamilyInstanceInfo -> Maybe [TcType]
 equationArguments info =
