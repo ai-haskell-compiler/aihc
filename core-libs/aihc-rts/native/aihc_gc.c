@@ -230,7 +230,6 @@ static AihcValue *aihc_compact_owner(const AihcValue *value) {
 static void aihc_mark_old(AihcCapability *capability, AihcValue *value);
 static int aihc_marks_object(const AihcValue *object);
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object);
-static void aihc_shade_old(AihcCapability *capability, AihcValue *value);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
                                 uint64_t first, uint64_t end);
 static void aihc_shade_frames(AihcCapability *capability, AihcValue *frame);
@@ -2231,23 +2230,14 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
    all of its input, such as the head of a long lazy list that the
    evaluation consumes. Field zero is the owner word, which the pointer map
    of a thunk does not mark. The caller holds the heap with no mutator. */
-static void aihc_drop_free_variables(AihcCapability *capability,
-                                     AihcValue *object) {
+static void aihc_drop_free_variables(AihcValue *object) {
   const AihcInfo *info = aihc_value_info_table(object);
   const uint8_t *pointers = info->field_is_pointer;
   if (pointers == NULL) {
     return;
   }
-  /* The drop deletes pointers of an old object, so it takes the deletion
-     barrier of a gen2 cycle: the snapshot can be older than the claim. */
-  int shade =
-      capability->machine->gen2_cycle_active && aihc_marks_object(object);
   for (uint64_t index = 0; index < info->field_count; ++index) {
     if (pointers[index]) {
-      if (shade) {
-        aihc_shade_old(capability,
-                       (AihcValue *)(uintptr_t)object->fields[index]);
-      }
       object->fields[index] = 0;
     }
   }
@@ -2909,17 +2899,21 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
   if (evaluated) {
     /* Nothing else to scan. */
   } else if (kind == AIHC_OBJECT_BLACKHOLE &&
-             !(context->concurrent && aihc_marks_object(object))) {
+             !(aihc_marks_object(object) &&
+               (context->capability->machine->gen2_cycle_active ||
+                context->concurrent))) {
     /* A claimed thunk. Its code runs until the update, which deletes the
-       code, so the static objects of the code stay. Its entry loaded the
-       free variables before the claim, so they are dead. A collection
-       without a stop keeps the free variables of a thunk of gen2: it runs
-       beside the other capabilities, and one of them can have entered the
-       global thunk before the claim and not yet loaded them. */
+       code, so the static objects of the code stay. A thunk of gen2 keeps
+       its free variables in two cases. The marker of a gen2 cycle traces
+       them: its snapshot can be older than the claim, and the entry of the
+       thunk can have loaded a free variable after the snapshot. And a
+       collection without a stop runs beside the other capabilities: one
+       of them can have entered the global thunk before the claim, and not
+       yet loaded its free variables. */
     if (context->collected == 2) {
       aihc_walk_srt(aihc_object_srt(info, object));
     }
-    aihc_drop_free_variables(context->capability, object);
+    aihc_drop_free_variables(object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (context->collected == 2) {
