@@ -99,6 +99,17 @@ promotedQuoteForm ty =
     AppT (ConT proxy) (PromotedT true) -> proxy == ''Proxy && true == 'True
     _ -> False
 
+-- | A type quote with built-in type constructors that have no arguments.
+builtinQuote :: Q Type
+builtinQuote = [t|(,) ([] Int) ((->) Bool ())|]
+
+-- | Whether the tree of 'builtinQuote' has the expected form.
+builtinQuoteForm :: Type -> Bool
+builtinQuoteForm ty =
+  case ty of
+    AppT (AppT (TupleT 2) (AppT ListT (ConT int))) (AppT (AppT ArrowT (ConT bool)) (TupleT 0)) -> int == ''Int && bool == ''Bool
+    _ -> False
+
 -- | A type quote with type splices. The tree has the type of each splice.
 spliceQuote :: Q Type
 spliceQuote = [t|Either $(conT ''Int) $([t|Bool|])|]
@@ -655,6 +666,9 @@ main = do
                      AppT (ConT _) (AppT (AppT PromotedConsT (PromotedT _)) (SigT PromotedNilT (AppT ListT (ConT _)))) -> "list"
                      _ -> "other"
                lift (unwords [kindForm, fieldForm, nameBase calm, nameBase parent, nameBase tuple]))
+  -- A type quote with the built-in type constructors @[]@, @(,)@, and
+  -- @(->)@ with no arguments. GHC gives ListT, TupleT 2, and ArrowT.
+  runQ builtinQuote >>= print . builtinQuoteForm
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
