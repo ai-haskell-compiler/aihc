@@ -75,7 +75,7 @@ import Control.Monad (foldM, forM, guard, zipWithM)
 import Data.Foldable (find, foldrM)
 import Data.Functor ((<&>))
 import Data.List (nub)
-import Data.Maybe (catMaybes, fromMaybe, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -1537,7 +1537,10 @@ traversableItems gen constructors = do
           fields
       results <- mapM (traverse (const (freshLocal gen "b"))) visited
       let arguments = zipWith (\field result -> localExpr gen (fromMaybe field result)) fields results
-          rebuild = foldr (lambda gen) (applyN gen (constructorExpr gen constructor) arguments) (catMaybes results)
+          -- When each field is visited, @pure@ takes the constructor itself.
+          rebuild
+            | all isJust visited = constructorExpr gen constructor
+            | otherwise = foldr (lambda gen) (applyN gen (constructorExpr gen constructor) arguments) (catMaybes results)
           applied = applyN gen (referenceExpr gen derivingPure) [rebuild]
       pure
         ( simpleMatch
