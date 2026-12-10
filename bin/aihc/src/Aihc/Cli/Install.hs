@@ -4679,9 +4679,15 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       dependencySuccess = all typeUnitSuccess dependencyResults && all (typedModuleSuccess . snd) externalTyped
       resolveSuccess = resolveUnitSuccess resolvedOutput
   let reuseType = reuseTypeUnit config (taskStampRoots context) stampPath inputs
+      -- A unit from the build cache replaces the objects of the unit in
+      -- the package directory. The archive of the package must then
+      -- follow them, so the unit counts as written. A unit with the
+      -- artifacts that are already in the directory is reused.
+      reuseInPlace = fmap (,False) <$> reuseType
+      restoreFromCache = fmap (,True) <$> reuseFromCache context (unitCacheKey context unit inputs) stampPath reuseType
   reused <-
     if resolveSuccess && dependencySuccess
-      then reuseType `orFromCache` reuseFromCache context (unitCacheKey context unit inputs) stampPath reuseType
+      then reuseInPlace `orFromCache` restoreFromCache
       else pure Nothing
   case reused of
     -- A unit only reaches the checker with a resolved tree and with the
@@ -4720,7 +4726,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                   typeUnitBootFacts = Map.empty
                 }
             putTMVar (runtimeDesugarInput runtime) (pure Nothing)
-    Just recorded -> do
+    Just (recorded, restored) -> do
       artifacts <- mapM (readTypeArtifactFile . (storePath </>) . typePath) sources
       factsArtifact <- readTypeArtifactFile (storePath </> factsPath)
       storedWarnings <- if taskWarnings context then readWarningFile (storePath </> warningsPath) else pure []
@@ -4741,8 +4747,8 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitInstanceProviders = providers,
               typeUnitDiagnostics = [],
               typeUnitWarnings = storedWarnings,
-              typeUnitWritten = Set.empty,
-              typeUnitReused = Set.fromList unitNames,
+              typeUnitWritten = if restored then Set.fromList unitNames else Set.empty,
+              typeUnitReused = if restored then Set.empty else Set.fromList unitNames,
               typeUnitPendingStamp = Nothing,
               typeUnitSuccess = True,
               typeUnitBootFacts = passedBoots reusedBootFacts
