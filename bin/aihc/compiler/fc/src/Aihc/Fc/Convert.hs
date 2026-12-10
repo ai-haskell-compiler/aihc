@@ -31,6 +31,8 @@ module Aihc.Fc.Convert
     tyConNameFc,
     classDictTypeName,
     classDictConName,
+    classDictAxiomName,
+    classHasNewtypeDictionary,
     lookupAxiomName,
     funType,
     liftedRepType,
@@ -196,6 +198,26 @@ classDictTypeName tyCon =
 classDictConName :: TyCon -> Name
 classDictConName tyCon =
   Name ("$Dict$" <> tyConName tyCon) SortDataConstructor (OriginTop (tyConPackageId tyCon) (tyConModuleName tyCon))
+
+-- | The axiom of a class with a newtype dictionary. See
+-- 'classHasNewtypeDictionary'.
+classDictAxiomName :: TyCon -> Name
+classDictAxiomName tyCon =
+  Name ("$ax$Dict$" <> tyConName tyCon) SortAxiom (OriginTop (tyConPackageId tyCon) (tyConModuleName tyCon))
+
+-- | Whether the dictionary of a class is a newtype of its one method, as in
+-- GHC. A class with one method and no superclass has such a dictionary.
+-- The dictionary type then has no constructor, and an axiom relates it to
+-- the type of the method. Code such as the @give@ function of the package
+-- reflection coerces a value into a dictionary and needs this
+-- representation. The equality classes have no method. The dictionary of
+-- the class @IP@ is already the value of the implicit parameter.
+classHasNewtypeDictionary :: TcKinds -> TyCon -> Int -> Int -> Bool
+classHasNewtypeDictionary kinds tyCon superClassCount methodCount =
+  superClassCount == 0
+    && methodCount == 1
+    && not (Tc.isImplicitParamClass kinds tyCon)
+    && not (Tc.isEqualityTyCon kinds tyCon)
 
 lookupAxiomName :: TcAxiomKey -> Name
 lookupAxiomName (TcAxiomKey package moduleName' name) =
