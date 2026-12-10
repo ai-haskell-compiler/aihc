@@ -22,6 +22,7 @@ import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, occursO
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (replicateM, unless, zipWithM, zipWithM_, (<=<))
+import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 
 -- | Preserve a proof from the current signature or pattern scope.
@@ -269,7 +270,22 @@ givenRewrites givens = do
   reduced <- traverse (\(left, right, proof) -> (,,proof) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) equalities
   outside <- tyVarOccursOutsideFamilies
   parts <- concat <$> mapM (\(left, right, _) -> decompose left right) reduced
-  saturated <- saturate givenSaturationRounds parts
+  -- Two givens with the same family application make its other sides
+  -- equal, as in GHC. The given @h ~ GF (p s)@ of a class method and the
+  -- given @GF (p s) ~ f s@ of its instance both orient to a rewrite of
+  -- @GF (p s)@. Thus no rewrite applies to @h@, and the wanted @h ~ t0 s@
+  -- stays stuck. The part @h ~ f s@ rewrites @h@ and binds @t0@ to @f@.
+  familySides <- concat <$> mapM familySide parts
+  shared <-
+    concat
+      <$> sequence
+        [ decompose first second
+        | (family, first) : rest <- List.tails familySides,
+          (family', second) <- rest,
+          sameType family family',
+          not (sameType first second)
+        ]
+  saturated <- saturate givenSaturationRounds (parts <> shared)
   concat <$> mapM (orient outside) saturated
   where
     -- A given can fix a variable that a family argument of another given
@@ -342,6 +358,15 @@ givenRewrites givens = do
       TcTyVar _ -> True
       TcMetaTv _ -> True
       _ -> False
+    -- The family application of a part and its other side, when one side
+    -- is a family application and the other is not.
+    familySide (left, right, _) = do
+      leftIsFamily <- isTypeFamilyApplication left
+      rightIsFamily <- isTypeFamilyApplication right
+      pure $ case (leftIsFamily, rightIsFamily) of
+        (True, False) -> [(left, right)]
+        (False, True) -> [(right, left)]
+        _ -> []
     -- A rigid variable equal to a family application names that
     -- application: with the given @Sub n m ~ d@ the wanted @Proxy t0 ~
     -- Proxy d@ must bind @t0@ to @d@, not to @Sub n m@, so that the given
