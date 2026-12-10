@@ -35,6 +35,7 @@ module Aihc.Tc.Syntax
     annotateFunCast,
     annotateSigCast,
     annotateBranchCast,
+    annotateGeneratorCast,
     addNameTc,
     addNameCast,
     ExprTc (..),
@@ -1987,6 +1988,14 @@ annotateSigCast ty evidence =
 -- the types @N t@ and @n@.
 annotateBranchCast :: TcType -> EvVar -> Expr -> Expr
 annotateBranchCast ty evidence =
+  ETc (ExprCast (pendingCast CastToRight ty evidence))
+
+-- | Cast the source of a generator onto the list type of its pattern. The
+-- source is equated as @actual ~ [element]@, so the proof runs forwards.
+-- A given equality can prove it: with the given @b ~ Int@, the
+-- generator @x <- v@ with @v :: [b]@ can give @x@ the type @Int@.
+annotateGeneratorCast :: TcType -> EvVar -> Expr -> Expr
+annotateGeneratorCast ty evidence =
   ETc (ExprCast (pendingCast CastToRight ty evidence))
 
 -- | Give a name occurrence an annotation. A name that has an annotation
