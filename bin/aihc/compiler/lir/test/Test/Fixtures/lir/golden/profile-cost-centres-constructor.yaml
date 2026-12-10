@@ -1,0 +1,50 @@
+profile-cost-centres: true
+reason: |
+  The heap profile by info table (+RTS -hi) names a band from the
+  cost-centre descriptor after the byte fields of an info table. With cost
+  centres, the table of a saturated constructor must name a descriptor with
+  the name of the constructor.
+program: |
+  constructor Pair/2 [IntRep, IntRep]
+
+  global pair = (CPair (1 :: IntRep) (2 :: IntRep))
+
+  $entry -> IntRep =
+    constant (0 :: IntRep)
+status: pass
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
+  entry:
+    store ptr %$cps_return_3, [%base_2 + 80] align 1 word
+    store ptr @aihc_cost_centre_0, [%base_2 + 72] align 1 word
+    %header_word_4 = load i64 [%$cps_return_3] align 8 region stack
+    %info_word_5 = and i64 %header_word_4, -4
+    %header_6 = ptr.from_int %info_word_5
+    %entry_7 = load.invariant code [%header_6 + 16] align 1 word
+    %forward_10 = eq code %entry_7, null
+    br %forward_10, continue_slow_8, continue_enter_9
+
+  cold continue_slow_8:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_3, 0)
+
+  continue_enter_9:
+    tailcall.indirect %entry_7(%hp_0, %$cps_return_3, %base_2, %$cps_return_3, 0) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  data mut @aihc_entry_pair align 8 = { ptr @aihc_c_aihc_entry_Pair_0, i64 1, i64 2 }
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00" }
+
+  data @aihc_c_aihc_entry_Pair_0 align 8 = { ptr @aihc_c_aihc_entry_Pair_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 2, i8 0, i8 0, i8 0, i8 0, i16 0, ptr @aihc_cost_centre_1 }
+
+  data @aihc_cost_centre_text_0 align 1 = { bytes "", i8 0 }
+
+  data @aihc_cost_centre_text_1 align 1 = { bytes "entry", i8 0 }
+
+  data @aihc_cost_centre_text_2 align 1 = { bytes "Pair", i8 0 }
+
+  data @aihc_cost_centre_0 align 8 = { i64 7019256270312142385, ptr @aihc_cost_centre_text_1, ptr @aihc_cost_centre_text_0, ptr @aihc_cost_centre_text_0 }
+
+  data @aihc_cost_centre_1 align 8 = { i64 7019256270312142385, ptr @aihc_cost_centre_text_2, ptr @aihc_cost_centre_text_0, ptr @aihc_cost_centre_text_0 }
