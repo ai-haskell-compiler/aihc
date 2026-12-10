@@ -20,18 +20,13 @@ library
 
   exposed-modules:
     Aihc.Testing.AnnotatedModule
-    Aihc.Testing.Extensions
     Aihc.Testing.FixtureIndex
-    Aihc.Testing.ForeignCall
 
   other-modules:
     Aihc.Json.Decode
     Aihc.Json.Value
     Aihc.Yaml
 
-  -- The system libffi makes the calls of Aihc.Testing.ForeignCall.
-  c-sources: cbits/foreign_call.c
-  extra-libraries: ffi
   build-depends:
     aihc-parser:{aihc-parser, data, generic, nfdata},
     base >=4.16 && <5,
