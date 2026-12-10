@@ -582,7 +582,7 @@ installFixture = D.objectWithExtraKeys $ do
         <*> D.fieldOr "no-code" True D.bool
         <*> D.fieldOr "check-reinstall" False D.bool
         <*> D.optionalField "workspace" string
-        <*> (Map.toList . Map.fromList <$> D.fieldOr "environment" [] (D.members string))
+        <*> (Map.toList . Map.fromList . map (\(key, item) -> (T.unpack key, item)) <$> D.fieldOr "environment" [] (D.members string))
         <*> D.fieldOr "needs-base" False D.bool
         <*> D.optionalField "expect-progress" (D.list string)
     else D.fieldsFail "install fixtures require pass status"
