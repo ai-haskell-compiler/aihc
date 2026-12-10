@@ -14,6 +14,8 @@ where
 
 import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program, SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runPasses, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftInterfaces, moduleInterface, stripInterfaces)
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value qualified as J
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
@@ -45,10 +47,9 @@ import Aihc.Tc
   )
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Testing.Extensions (fixtureExtensions)
-import Control.Monad (when)
-import Data.Aeson ((.!=), (.:), (.:?))
-import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Aeson.Types (parseEither, withArray, withObject)
+import Aihc.Yaml (readYamlFile)
+import Control.Monad (when, (>=>))
+import Data.Bifunctor (first)
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, sort)
@@ -56,7 +57,6 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import Data.Yaml qualified as Y
 import System.Directory (doesDirectoryExist, doesFileExist, getCurrentDirectory, listDirectory)
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, takeExtension, (</>))
@@ -177,30 +177,31 @@ findPrimitiveSourceRoot = do
 
 loadFcCase :: FilePath -> IO FcCase
 loadFcCase path = do
-  raw <- Y.decodeFileEither path
+  raw <- readYamlFile path
   case raw of
-    Left err -> fail ("Invalid YAML fixture " <> path <> ": " <> Y.prettyPrintParseException err)
+    Left err -> fail ("Invalid YAML fixture " <> T.unpack err)
     Right value -> case parseFcFixture path value of
       Left e -> fail e
       Right c -> pure c
 
-parseFcFixture :: FilePath -> Y.Value -> Either String FcCase
+parseFcFixture :: FilePath -> J.Value -> Either String FcCase
 parseFcFixture path value = do
   (extNames, modules, expectedText, statusText, lintText, reasonText, passes, scopeText, remarks) <-
-    parseEither
-      ( withObject "fc fixture" $ \obj -> do
-          exts <- obj .: "extensions"
-          mods <- obj .: "modules" >>= parseModules
-          expected <- obj .:? "expected" >>= traverse parseExpectedValue
-          status <- obj .: "status"
-          lint <- obj .:? "lint" .!= "pass"
-          reason <- obj .:? "reason" .!= ""
-          passes <- obj .:? "passes" .!= [] >>= mapM parsePass
-          scope <- obj .:? "scope" .!= "program"
-          remarks <- obj .:? "remarks" .!= False
-          pure (exts, mods, expected, status, lint, reason, passes, scope, remarks)
-      )
-      value
+    first (T.unpack . D.renderDecodeError) $
+      D.decodeValue
+        ( D.objectWithExtraKeys $ do
+            exts <- D.field "extensions" (D.list D.text)
+            mods <- D.field "modules" parseModules
+            expected <- D.optionalField "expected" parseExpectedValue
+            status <- D.field "status" D.text
+            lint <- D.fieldOr "lint" "pass" D.text
+            reason <- D.fieldOr "reason" "" D.text
+            passes <- D.fieldOr "passes" [] (D.list parsePass)
+            scope <- D.fieldOr "scope" "program" D.text
+            remarks <- D.fieldOr "remarks" False D.bool
+            pure (exts, mods, expected, status, lint, reason, passes, scope, remarks)
+        )
+        value
   exts <- validateExtensions path extNames
   status <- parseStatus path statusText
   lint <- parseLintExpectation path lintText
@@ -238,88 +239,83 @@ parseScope path text =
 -- | Select a System FC pass with its name.
 -- An @inline@ entry also selects a policy and its limits.
 -- The @demand@, @worker-wrapper@, and @simplify@ entries can select their mode or phase.
-parsePass :: Y.Value -> Y.Parser Pass
+parsePass :: J.Value -> D.Decoder Pass
 parsePass value =
   case value of
-    Y.String "full-laziness" -> pure PassFullLaziness
-    Y.String "float-root-lets" -> pure PassFloatRootLets
-    Y.String "lift-constants" -> pure PassLiftConstants
-    Y.String "unroll" -> pure PassUnroll
-    Y.String "state-tokens" -> pure PassStateTokens
-    Y.String "cse" -> pure PassCse
-    Y.String "eta" -> pure PassEtaExpand
-    Y.String "worker-wrapper" -> pure (PassWorkerWrapper SplitAllFunctions)
-    Y.Object obj | Just (Y.String "late") <- KeyMap.lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLateFunctions)
-    Y.Object obj | Just (Y.String "local") <- KeyMap.lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLocalFunctions)
-    Y.String "super-specialise" -> pure PassSuperSpecialise
-    Y.String "specialise" -> pure PassSpecialise
-    Y.String "list-producers" -> pure PassListFusion
-    Y.String "specialise-top" -> pure PassTopSpecialise
-    Y.String "call-patterns" -> pure (PassCallPatterns 0 (policySiteLimit growPolicy))
-    Y.String "demand" -> pure (PassDemand StrictLetsAndArguments)
-    Y.Object obj | Just (Y.String "lets") <- KeyMap.lookup "demand" obj -> pure (PassDemand StrictLetsOnly)
-    Y.Object obj | Just (Y.String "loop-arguments") <- KeyMap.lookup "demand" obj -> pure (PassDemand StrictLetsAndLoopArguments)
-    Y.String "simplify" -> pure (PassSimplify 0)
-    Y.Object obj | Just simplify <- KeyMap.lookup "simplify" obj -> do
-      phase <- Y.parseJSON simplify
-      pure (PassSimplify phase)
-    Y.Object obj -> do
-      inline <- obj .: "inline"
-      case inline of
-        Y.String name -> (\policy -> PassInline policy defaultRounds (defaultPhase policy)) <$> namedPolicy name
-        Y.Object knobs -> do
-          base <- knobs .: "policy" >>= namedPolicy
-          phase <- knobs .:? "phase" .!= defaultPhase base
-          calleeLimit <- knobs .:? "callee-limit" .!= policyCalleeLimit base
-          siteLimit <- knobs .:? "site-limit" .!= policySiteLimit base
-          discount <- knobs .:? "discount" .!= policyFunctionArgumentDiscount base
-          valueGrowth <- knobs .:? "value-growth" .!= policyValueGrowth base
-          valueSlack <- knobs .:? "value-slack" .!= policyValueSlack base
-          requestedSiteLimit <- knobs .:? "requested-site-limit" .!= policyRequestedSiteLimit base
-          reducingSiteLimit <- knobs .:? "reducing-site-limit" .!= policyReducingSiteLimit base
-          rounds <- knobs .:? "rounds" .!= defaultRounds
-          pure
-            ( PassInline
-                base
-                  { policyCalleeLimit = calleeLimit,
-                    policySiteLimit = siteLimit,
-                    policyFunctionArgumentDiscount = discount,
-                    policyValueGrowth = valueGrowth,
-                    policyValueSlack = valueSlack,
-                    policyRequestedSiteLimit = requestedSiteLimit,
-                    policyReducingSiteLimit = reducingSiteLimit
-                  }
-                rounds
-                phase
-            )
-        _ -> fail "inline must be shrink, grow, or an object with a policy"
-    _ -> fail "a pass must be eta, demand, worker-wrapper, specialise, simplify, full-laziness, lift-constants, or an object with inline"
+    J.String "full-laziness" -> pure PassFullLaziness
+    J.String "float-root-lets" -> pure PassFloatRootLets
+    J.String "lift-constants" -> pure PassLiftConstants
+    J.String "unroll" -> pure PassUnroll
+    J.String "state-tokens" -> pure PassStateTokens
+    J.String "cse" -> pure PassCse
+    J.String "eta" -> pure PassEtaExpand
+    J.String "worker-wrapper" -> pure (PassWorkerWrapper SplitAllFunctions)
+    J.Object obj | Just (J.String "late") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLateFunctions)
+    J.Object obj | Just (J.String "local") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLocalFunctions)
+    J.String "super-specialise" -> pure PassSuperSpecialise
+    J.String "specialise" -> pure PassSpecialise
+    J.String "list-producers" -> pure PassListFusion
+    J.String "specialise-top" -> pure PassTopSpecialise
+    J.String "call-patterns" -> pure (PassCallPatterns 0 (policySiteLimit growPolicy))
+    J.String "demand" -> pure (PassDemand StrictLetsAndArguments)
+    J.Object obj | Just (J.String "lets") <- lookup "demand" obj -> pure (PassDemand StrictLetsOnly)
+    J.Object obj | Just (J.String "loop-arguments") <- lookup "demand" obj -> pure (PassDemand StrictLetsAndLoopArguments)
+    J.String "simplify" -> pure (PassSimplify 0)
+    J.Object obj | Just _ <- lookup "simplify" obj -> D.objectWithExtraKeys (PassSimplify <$> D.field "simplify" D.int) value
+    J.Object _ -> D.objectWithExtraKeys (D.field "inline" parseInline) value
+    _ -> D.failDecode "a pass must be eta, demand, worker-wrapper, specialise, simplify, full-laziness, lift-constants, or an object with inline"
   where
+    parseInline inline =
+      case inline of
+        J.String name -> (\policy -> PassInline policy defaultRounds (defaultPhase policy)) <$> namedPolicy name
+        J.Object _ -> D.objectWithExtraKeys inlineKnobs inline
+        _ -> D.failDecode "inline must be shrink, grow, or an object with a policy"
+    inlineKnobs = do
+      base <- D.field "policy" (D.text >=> namedPolicy)
+      phase <- D.fieldOr "phase" (defaultPhase base) D.int
+      calleeLimit <- D.fieldOr "callee-limit" (policyCalleeLimit base) D.int
+      siteLimit <- D.fieldOr "site-limit" (policySiteLimit base) D.int
+      discount <- D.fieldOr "discount" (policyFunctionArgumentDiscount base) D.int
+      valueGrowth <- D.fieldOr "value-growth" (policyValueGrowth base) D.int
+      valueSlack <- D.fieldOr "value-slack" (policyValueSlack base) D.int
+      requestedSiteLimit <- D.fieldOr "requested-site-limit" (policyRequestedSiteLimit base) D.int
+      reducingSiteLimit <- D.fieldOr "reducing-site-limit" (policyReducingSiteLimit base) D.int
+      rounds <- D.fieldOr "rounds" defaultRounds D.int
+      pure
+        ( PassInline
+            base
+              { policyCalleeLimit = calleeLimit,
+                policySiteLimit = siteLimit,
+                policyFunctionArgumentDiscount = discount,
+                policyValueGrowth = valueGrowth,
+                policyValueSlack = valueSlack,
+                policyRequestedSiteLimit = requestedSiteLimit,
+                policyReducingSiteLimit = reducingSiteLimit
+              }
+            rounds
+            phase
+        )
     defaultRounds = 4
     -- The phases of the optimization plans: the shrinking inliner is
     -- phase 2 and the growing one phase 1.
     defaultPhase policy = if policyName policy == policyName shrinkPolicy then 2 else 1
-    namedPolicy :: Text -> Y.Parser InlinePolicy
+    namedPolicy :: Text -> D.Decoder InlinePolicy
     namedPolicy name =
       case name of
         "shrink" -> pure shrinkPolicy
         "grow" -> pure growPolicy
-        _ -> fail "an inline policy must be shrink or grow"
+        _ -> D.failDecode "an inline policy must be shrink or grow"
 
-parseModules :: Y.Value -> Y.Parser [Text]
-parseModules = withArray "modules" $ \arr ->
-  mapM parseModuleEntry (foldr (:) [] arr)
-  where
-    parseModuleEntry (Y.String t) = pure t
-    parseModuleEntry _ = fail "each module must be a string"
+parseModules :: J.Value -> D.Decoder [Text]
+parseModules = D.list (\item -> case item of J.String t -> pure t; _ -> D.failDecode "each module must be a string")
 
-parseExpectedValue :: Y.Value -> Y.Parser Text
-parseExpectedValue (Y.String txt) = pure txt
-parseExpectedValue (Y.Array arr) = T.intercalate "\n" <$> mapM parseLine (foldr (:) [] arr)
+parseExpectedValue :: J.Value -> D.Decoder Text
+parseExpectedValue (J.String txt) = pure txt
+parseExpectedValue value@(J.Array _) = T.intercalate "\n" <$> D.list parseLine value
   where
-    parseLine (Y.String t) = pure t
-    parseLine _ = fail "each expected line must be a string"
-parseExpectedValue _ = fail "expected must be a string or list"
+    parseLine (J.String t) = pure t
+    parseLine _ = D.failDecode "each expected line must be a string"
+parseExpectedValue _ = D.failDecode "expected must be a string or list"
 
 evaluateFcCase :: FcCase -> (Outcome, String)
 evaluateFcCase tc =

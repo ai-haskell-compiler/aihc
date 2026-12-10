@@ -16,16 +16,16 @@
 module Test.Lir.LowerSuite (tests) where
 
 import Aihc.Grin (lowerGc, parseProgram, renderParseError, toCpsGrin)
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value (Value)
 import Aihc.Lir.Lint (itemDataReferences, renderLintError, unreferencedDataErrors)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), appleArm64Target, lowerModule, posixTarget64, wasip3Target)
 import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax (Module (..))
-import Data.Aeson ((.!=), (.:), (.:?))
-import Data.Aeson.Types (Parser, Value, parseEither, withObject)
+import Aihc.Yaml (decodeYamlFile)
 import Data.List (sort)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Yaml qualified as Y
 import System.Directory (listDirectory)
 import System.FilePath (takeExtension, (</>))
 import Test.Tasty (TestTree, testGroup)
@@ -48,8 +48,7 @@ tests directory = do
 
 fixtureTest :: FilePath -> FilePath -> TestTree
 fixtureTest directory name = testCase name $ do
-  value <- either (assertFailure . Y.prettyPrintParseException) pure =<< Y.decodeFileEither (directory </> name)
-  fixture <- either assertFailure pure (parseEither parseFixture value)
+  fixture <- either (assertFailure . T.unpack) pure =<< decodeYamlFile parseFixture (directory </> name)
   actual <- either assertFailure pure (lowerFixture fixture)
   -- The whole rendered module is the expectation, so a mismatch prints
   -- something that can be pasted straight back into the fixture.
@@ -63,14 +62,14 @@ fixtureTest directory name = testCase name $ do
             <> T.unpack actual
         )
 
-parseFixture :: Value -> Parser LowerFixture
+parseFixture :: Value -> D.Decoder LowerFixture
 parseFixture =
-  withObject "Lir lowering fixture" $ \object -> do
-    status <- object .: "status" :: Parser Text
+  D.objectWithExtraKeys $ do
+    status <- D.field "status" D.text
     if status == "pass"
       then pure ()
       else fail ("Lir lowering fixtures must have status pass: " <> T.unpack status)
-    targetName <- object .:? "target" .!= "posix64"
+    targetName <- D.fieldOr "target" "posix64" D.text
     target <-
       case targetName :: Text of
         "posix64" -> pure posixTarget64
@@ -78,11 +77,11 @@ parseFixture =
         "wasip3" -> pure wasip3Target
         _ -> fail ("Unknown Lir lowering target: " <> T.unpack targetName)
     LowerFixture
-      <$> object .: "program"
+      <$> D.field "program" D.text
       <*> pure target
-      <*> (ModuleSettings <$> object .:? "check-prim-bounds" .!= False <*> object .:? "profile-allocations" .!= False <*> object .:? "ticky" .!= False <*> object .:? "profile-cost-centres" .!= False <*> object .:? "copy-continuations" .!= True <*> pure False)
-      <*> object .: "expected"
-      <*> object .:? "check-data-references" .!= False
+      <*> (ModuleSettings <$> D.fieldOr "check-prim-bounds" False D.bool <*> D.fieldOr "profile-allocations" False D.bool <*> D.fieldOr "ticky" False D.bool <*> D.fieldOr "profile-cost-centres" False D.bool <*> D.fieldOr "copy-continuations" True D.bool <*> pure False)
+      <*> D.field "expected" D.text
+      <*> D.fieldOr "check-data-references" False D.bool
 
 -- | The GRIN pipeline a native target takes, stopping at the Lir text.
 lowerFixture :: LowerFixture -> Either String Text

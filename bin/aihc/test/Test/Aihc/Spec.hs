@@ -21,6 +21,8 @@ import Aihc.Cli.Test (TestSuiteResult (..), buildTests, renderTestSummary, runTe
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
@@ -34,12 +36,12 @@ import Aihc.Testing.EvalFixture (packageSourceRoot, posixWidthModuleDirectory)
 import Aihc.Th.Convert (expressionFromTree)
 import Aihc.Th.Request (Request (..), requestFromTree)
 import Aihc.Th.Wire (decodeTree)
+import Aihc.Yaml (decodeYamlFile)
 import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedModule, runClosure, startGuest, withEngine)
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
-import Control.Monad (foldM, forM, forM_, void)
-import Data.Aeson (FromJSON (..), withObject, (.!=), (.:), (.:?))
+import Control.Monad (foldM, forM, forM_, void, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
@@ -51,7 +53,6 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
-import Data.Yaml qualified as Y
 import System.Directory
   ( canonicalizePath,
     createDirectory,
@@ -566,31 +567,36 @@ data InstallFixture = InstallFixture
     installFixtureProgress :: Maybe [String]
   }
 
-instance FromJSON InstallFixture where
-  parseJSON = withObject "install fixture" $ \obj -> do
-    status <- obj .: "status"
-    if status == ("pass" :: String)
-      then
-        InstallFixture
-          <$> obj .:? "expect-error"
-          <*> obj .:? "expect-type-constructors" .!= []
-          <*> obj .:? "expect-grin" .!= []
-          <*> (obj .:? "optimization" .!= (0 :: Int) >>= parseOptimization)
-          <*> obj .:? "input" .!= "."
-          <*> obj .:? "immutable" .!= False
-          <*> obj .:? "no-code" .!= True
-          <*> obj .:? "check-reinstall" .!= False
-          <*> obj .:? "workspace"
-          <*> (Map.toList <$> obj .:? "environment" .!= Map.empty)
-          <*> obj .:? "needs-base" .!= False
-          <*> obj .:? "expect-progress"
-      else fail "install fixtures require pass status"
-    where
-      parseOptimization level = case level of
-        0 -> pure O0
-        1 -> pure O1
-        2 -> pure O2
-        _ -> fail "optimization must be 0, 1, or 2"
+installFixture :: J.Value -> D.Decoder InstallFixture
+installFixture = D.objectWithExtraKeys $ do
+  status <- D.field "status" D.text
+  if status == "pass"
+    then
+      InstallFixture
+        <$> D.optionalField "expect-error" string
+        <*> D.fieldOr "expect-type-constructors" [] (D.list (pair string (D.list string)))
+        <*> D.fieldOr "expect-grin" [] (D.list (pair string string))
+        <*> D.fieldOr "optimization" O0 (D.int >=> parseOptimization)
+        <*> D.fieldOr "input" "." string
+        <*> D.fieldOr "immutable" False D.bool
+        <*> D.fieldOr "no-code" True D.bool
+        <*> D.fieldOr "check-reinstall" False D.bool
+        <*> D.optionalField "workspace" string
+        <*> (Map.toList . Map.fromList <$> D.fieldOr "environment" [] (D.members string))
+        <*> D.fieldOr "needs-base" False D.bool
+        <*> D.optionalField "expect-progress" (D.list string)
+    else D.fieldsFail "install fixtures require pass status"
+  where
+    string = fmap T.unpack . D.text
+    pair left right input = case input of
+      J.Array [a, b] -> (,) <$> left a <*> right b
+      _ -> D.failDecode "expected an array of two elements"
+    parseOptimization :: Int -> D.Decoder OptimizationLevel
+    parseOptimization level = case level of
+      0 -> pure O0
+      1 -> pure O1
+      2 -> pure O2
+      _ -> D.failDecode "optimization must be 0, 1, or 2"
 
 -- | One test for each code-quality fixture, so that the fixtures run in
 -- parallel. A fixture directory that cannot be read becomes one test that
@@ -610,7 +616,7 @@ installFixtureTests = do
 testInstallFixture :: IO SeedStore -> IO SeedStore -> FilePath -> FilePath -> Assertion
 testInstallFixture getPrimStore getCoreStore root name = do
   let directory = root </> name
-  fixture <- Y.decodeFileThrow (directory </> "fixture.yaml")
+  fixture <- decodeYamlFile installFixture (directory </> "fixture.yaml") >>= either (assertFailure . T.unpack) pure
   assertBool (name <> ": empty expected diagnostic") (maybe True (not . null) (installFixtureError fixture))
   let getStore = if installFixtureNeedsBase fixture then getCoreStore else getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do

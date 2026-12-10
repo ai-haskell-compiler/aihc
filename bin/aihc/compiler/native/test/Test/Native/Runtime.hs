@@ -1,14 +1,18 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Test.Native.Runtime
   ( tests,
   )
 where
 
+import Aihc.Json qualified as J
 import Aihc.Native (NativeTarget (Llvm), backendCompiler)
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), cachedRuntimeArchive)
-import Data.Aeson (Value, eitherDecodeFileStrict, object, toJSON, (.=))
-import Data.Aeson.Key qualified as Key
+import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import Data.Text qualified as T
 import System.Directory (doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (ExitSuccess))
@@ -1008,8 +1012,8 @@ runtimeStatisticsTest name requested ending =
       if requested
         then do
           assertBool "the statistics file exists" present
-          decoded <- eitherDecodeFileStrict (statisticsFile directory)
-          statistics <- either (assertFailure . ("statistics JSON: " <>)) pure decoded :: IO (Map String Integer)
+          members <- readJsonObject "statistics" (statisticsFile directory)
+          statistics <- Map.fromList <$> traverse (integerMember "statistics") members :: IO (Map String Integer)
           assertEqual "field names" ["allocated_bytes", "escape_count", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "live_bytes", "peak_heap_bytes", "push_count", "schema"] (Map.keys statistics)
           assertEqual "schema" (Just 5) (Map.lookup "schema" statistics)
           -- After the counter reset, one leaf and 1000 cells use 8 + 1000 * 16 bytes.
@@ -1043,18 +1047,19 @@ allocationProfileTest =
     statisticsFile directory = directory </> "stats.json"
     environment directory = [("AIHC_RTS_STATS", statisticsFile directory)]
     check directory = do
-      decoded <- eitherDecodeFileStrict (statisticsFile directory)
-      statistics <- either (assertFailure . ("statistics JSON: " <>)) pure decoded :: IO (Map String Value)
+      statistics <- readJsonObject "statistics" (statisticsFile directory)
       assertEqual
         "allocations"
         ( Just
-            ( toJSON
-                [ object [Key.fromString "name" .= ("C big" :: String), Key.fromString "objects" .= (5 :: Int), Key.fromString "bytes" .= (80 :: Int)],
-                  object [Key.fromString "name" .= ("F \"quoted\\name\"" :: String), Key.fromString "objects" .= (1 :: Int), Key.fromString "bytes" .= (32 :: Int)]
-                ]
+            ( J.sortMembers
+                ( J.Array
+                    [ J.Object [("name", J.String "C big"), ("objects", jsonInt 5), ("bytes", jsonInt 80)],
+                      J.Object [("name", J.String "F \"quoted\\name\""), ("objects", jsonInt 1), ("bytes", jsonInt 32)]
+                    ]
+                )
             )
         )
-        (Map.lookup "allocations" statistics)
+        (J.sortMembers <$> lookup "allocations" statistics)
 
 -- | Register the tables of two units, one of them two times. A counter
 -- without objects is not in the report, and the counts of one name in two
@@ -1098,20 +1103,21 @@ tickyReportTest =
     tickyFile directory = directory </> "ticky.json"
     environment directory = [("AIHC_TICKY", tickyFile directory)]
     check directory = do
-      decoded <- eitherDecodeFileStrict (tickyFile directory)
-      report <- either (assertFailure . ("ticky JSON: " <>)) pure decoded :: IO (Map String Value)
-      assertEqual "rows" (Just (toJSON (2 :: Int))) (Map.lookup "rows" report)
+      report <- readJsonObject "ticky" (tickyFile directory)
+      assertEqual "rows" (Just (jsonInt 2)) (lookup "rows" report)
       assertEqual
         "functions"
         ( Just
-            ( toJSON
-                [ object [Key.fromString "name" .= ("pkg:M:\"quoted\\name\"" :: String), Key.fromString "entries" .= (12 :: Int)],
-                  object [Key.fromString "name" .= ("other:N:g" :: String), Key.fromString "entries" .= (5 :: Int)],
-                  object [Key.fromString "name" .= ("pkg:M:f" :: String), Key.fromString "entries" .= (5 :: Int)]
-                ]
+            ( J.sortMembers
+                ( J.Array
+                    [ J.Object [("name", J.String "pkg:M:\"quoted\\name\""), ("entries", jsonInt 12)],
+                      J.Object [("name", J.String "other:N:g"), ("entries", jsonInt 5)],
+                      J.Object [("name", J.String "pkg:M:f"), ("entries", jsonInt 5)]
+                    ]
+                )
             )
         )
-        (Map.lookup "functions" report)
+        (J.sortMembers <$> lookup "functions" report)
 
 -- | Register the tables of two units on a machine of two capabilities, the
 -- first table two times, and write the rows as the generated code does.
@@ -1292,3 +1298,21 @@ dynamicAllocationSource =
       "  return 0;",
       "}"
     ]
+
+-- | Read a JSON file that the runtime writes. The file must hold one object.
+readJsonObject :: String -> FilePath -> IO [(Text, J.Value)]
+readJsonObject what path = do
+  bytes <- BS.readFile path
+  case J.parseJson bytes of
+    Left err -> assertFailure (what <> " JSON: " <> T.unpack (J.renderParseError err))
+    Right (J.Object members) -> pure members
+    Right _ -> assertFailure (what <> " JSON: expected an object")
+
+-- | A member of a JSON object whose value must be an integer.
+integerMember :: String -> (Text, J.Value) -> IO (String, Integer)
+integerMember what (key, value) = case value of
+  J.Number n | Just i <- J.numberToInteger n -> pure (T.unpack key, i)
+  _ -> assertFailure (what <> " JSON: the value of " <> T.unpack key <> " is not an integer")
+
+jsonInt :: Integer -> J.Value
+jsonInt = J.Number . J.numberFromInteger

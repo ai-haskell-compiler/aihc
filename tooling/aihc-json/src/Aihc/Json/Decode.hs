@@ -21,6 +21,7 @@ module Aihc.Json.Decode
     bool,
     integer,
     int,
+    boundedIntegral,
     double,
     number,
     value,
@@ -128,9 +129,14 @@ integer input = do
 
 -- | Decode an 'Int'. A number out of the range of 'Int' gives an error.
 int :: Value -> Decoder Int
-int input = do
+int = boundedIntegral
+
+-- | Decode an integer of a bounded type, for example 'Data.Word.Word64'.
+-- A number out of the range of the type gives an error.
+boundedIntegral :: forall a. (Integral a, Bounded a) => Value -> Decoder a
+boundedIntegral input = do
   n <- integer input
-  if n < toInteger (minBound :: Int) || n > toInteger (maxBound :: Int)
+  if n < toInteger (minBound :: a) || n > toInteger (maxBound :: a)
     then failDecode ("the integer " <> T.pack (show n) <> " is out of range")
     else pure (fromInteger n)
 
