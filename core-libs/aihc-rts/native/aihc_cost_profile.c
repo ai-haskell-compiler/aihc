@@ -51,11 +51,11 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/time.h>
+#include <time.h>
 
 #ifdef __APPLE__
 #include <libproc.h>
 #include <mach/mach.h>
-#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -78,6 +78,9 @@ extern const AihcInfo aihc_lir_cps_update_info;
 #define AIHC_COST_POSITION_SLOTS ((uint32_t)1 << 18)
 /* The slots of the cache of info tables of one tree: a power of two. */
 #define AIHC_COST_INFO_SLOTS ((uint32_t)1 << 12)
+/* The slots of the flat table of one tree: a power of two. The table holds
+   at most half as many cost centres. */
+#define AIHC_COST_FLAT_SLOTS ((uint32_t)1 << 18)
 #define AIHC_COST_DEFAULT_ALLOCATION_BYTES ((uint64_t)256 << 10)
 #define AIHC_COST_DEFAULT_INTERVAL_US 1000
 /* The readable segments of the image that the profiler examines. */
@@ -121,6 +124,15 @@ typedef struct {
   int frame;
 } AihcCostInfoSlot;
 
+/* The costs of the samples of one running cost centre. A slot with no
+   cost centre is empty. */
+typedef struct {
+  const AihcCostCentre *centre;
+  uint64_t ticks;
+  uint64_t bytes;
+  uint64_t instructions;
+} AihcCostFlat;
+
 typedef struct AihcCostTree {
   AihcCostNode *nodes;
   /* Open addressing by parent and cost centre: the index of a node plus
@@ -149,6 +161,18 @@ typedef struct AihcCostTree {
   uint64_t incomplete_samples;
   uint64_t incomplete_ticks;
   uint64_t incomplete_bytes;
+  /* The costs of each running cost centre. They stay correct when the
+     tree is full. flat_full is nonzero when a cost centre did not go into
+     the table. */
+  AihcCostFlat *flat;
+  uint32_t flat_count;
+  int flat_full;
+#ifndef __APPLE__
+  /* The CPU time of the thread at the last signal, and the CPU time that
+     is less than one interval, in nanoseconds. */
+  uint64_t cpu_seen_ns;
+  uint64_t cpu_credit_ns;
+#endif
   struct AihcCostTree *next;
 } AihcCostTree;
 
@@ -357,6 +381,38 @@ static AihcCostPosition *aihc_cost_position(AihcCostTree *tree,
   }
 }
 
+/* Add the costs of a sample to its running cost centre in the flat table.
+   The running cost centre is the top of the stack of the sample, also when
+   the stack is incomplete. */
+static void aihc_cost_add_flat(AihcCostTree *tree, const AihcCostCentre *centre,
+                               uint64_t ticks, uint64_t bytes,
+                               uint64_t instructions) {
+  uint32_t mask = AIHC_COST_FLAT_SLOTS - 1;
+  uint32_t slot = aihc_cost_hash(0, centre) & mask;
+  for (;;) {
+    AihcCostFlat *entry = &tree->flat[slot];
+    if (entry->centre == centre) {
+      entry->ticks += ticks;
+      entry->bytes += bytes;
+      entry->instructions += instructions;
+      return;
+    }
+    if (entry->centre == NULL) {
+      if (tree->flat_count == AIHC_COST_FLAT_SLOTS / 2) {
+        tree->flat_full = 1;
+        return;
+      }
+      ++tree->flat_count;
+      *entry = (AihcCostFlat){.centre = centre,
+                              .ticks = ticks,
+                              .bytes = bytes,
+                              .instructions = instructions};
+      return;
+    }
+    slot = (slot + 1) & mask;
+  }
+}
+
 /* Add the costs to the stack of a path. The path goes from the running
    function to the bottom frame.
 
@@ -402,6 +458,9 @@ static void aihc_cost_add(AihcCostTree *tree, size_t length, uint64_t ticks,
   tree->nodes[node].ticks += ticks;
   tree->nodes[node].bytes += bytes;
   tree->nodes[node].instructions += instructions;
+  if (length > 0) {
+    aihc_cost_add_flat(tree, tree->path[0], ticks, bytes, instructions);
+  }
 }
 
 /* Walk the stack of the capability and add the costs to the tree of the
@@ -427,15 +486,43 @@ static void aihc_cost_sample(AihcCostTree *tree,
   tree->busy = 0;
 }
 
+#ifndef __APPLE__
+/* The CPU time of the calling thread in nanoseconds. clock_gettime is safe
+   in a signal handler. */
+static uint64_t aihc_cost_thread_cpu_ns(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) {
+    return 0;
+  }
+  return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+#endif
+
 /* Add the ticks of one SIGPROF signal to the pending ticks of the thread.
    On macOS the sampler thread adds the ticks before it sends the signal,
-   because one signal can stand for more than one interval. Elsewhere, the
-   kernel sends one signal for each interval. */
+   because one signal can stand for more than one interval.
+
+   Elsewhere, the kernel examines the timer only at a clock tick of the
+   kernel. A kernel with 250 ticks each second thus sends at most one signal
+   each 4 ms, and a signal stands for four intervals of 1 ms. Thus the
+   signal adds the full intervals of CPU time that the thread used since its
+   last signal, and keeps the remainder for the next signal. The handler
+   blocks SIGPROF, so only one signal of a thread changes these values. */
 static void aihc_cost_signal_ticks(AihcCostTree *tree) {
 #ifdef __APPLE__
   (void)tree;
 #else
-  __atomic_add_fetch(&tree->pending_ticks, 1, __ATOMIC_RELAXED);
+  uint64_t now = aihc_cost_thread_cpu_ns();
+  if (now > tree->cpu_seen_ns) {
+    tree->cpu_credit_ns += now - tree->cpu_seen_ns;
+    tree->cpu_seen_ns = now;
+  }
+  uint64_t interval_ns = (uint64_t)aihc_cost_interval_us * UINT64_C(1000);
+  uint64_t ticks = tree->cpu_credit_ns / interval_ns;
+  tree->cpu_credit_ns %= interval_ns;
+  if (ticks != 0) {
+    __atomic_add_fetch(&tree->pending_ticks, ticks, __ATOMIC_RELAXED);
+  }
 #endif
 }
 
@@ -757,6 +844,10 @@ void aihc_cost_profile_thread(AihcCapability *capability) {
   tree->positions =
       aihc_cost_map(AIHC_COST_POSITION_SLOTS * sizeof(AihcCostPosition));
   tree->infos = aihc_cost_map(AIHC_COST_INFO_SLOTS * sizeof(AihcCostInfoSlot));
+  tree->flat = aihc_cost_map(AIHC_COST_FLAT_SLOTS * sizeof(AihcCostFlat));
+#ifndef __APPLE__
+  tree->cpu_seen_ns = aihc_cost_thread_cpu_ns();
+#endif
   tree->nodes[0] = (AihcCostNode){
       .centre = &aihc_cost_main, .parent = 0, .ticks = 0, .bytes = 0};
   tree->node_count = 1;
@@ -1110,18 +1201,42 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
             (unsigned long)aihc_cost_max_nodes);
   }
   fputc('\n', file);
-  /* The costs of each cost centre over all its stacks. */
-  AihcCostTotal *totals =
-      aihc_cost_allocate(report->count, sizeof(AihcCostTotal));
-  for (uint32_t index = 0; index < report->count; ++index) {
-    totals[index] = (AihcCostTotal){
-        report->nodes[index].centre, report->nodes[index].ticks,
-        report->nodes[index].bytes, report->nodes[index].instructions};
+  /* The costs of each cost centre over all its stacks. The flat tables
+     give them, also for incomplete samples. When a flat table is full, the
+     stacks of the tree give them. */
+  int flat = 1;
+  size_t count = 0;
+  for (AihcCostTree *tree = aihc_cost_trees; tree != NULL; tree = tree->next) {
+    flat = flat && !tree->flat_full;
+    count += tree->flat_count;
   }
-  qsort(totals, report->count, sizeof(AihcCostTotal),
-        aihc_cost_compare_centres);
+  if (!flat || count == 0) {
+    flat = 0;
+    count = report->count;
+  }
+  AihcCostTotal *totals = aihc_cost_allocate(count, sizeof(AihcCostTotal));
+  if (flat) {
+    size_t next = 0;
+    for (AihcCostTree *tree = aihc_cost_trees; tree != NULL;
+         tree = tree->next) {
+      for (uint32_t slot = 0; slot < AIHC_COST_FLAT_SLOTS; ++slot) {
+        const AihcCostFlat *entry = &tree->flat[slot];
+        if (entry->centre != NULL) {
+          totals[next++] = (AihcCostTotal){entry->centre, entry->ticks,
+                                           entry->bytes, entry->instructions};
+        }
+      }
+    }
+  } else {
+    for (uint32_t index = 0; index < report->count; ++index) {
+      totals[index] = (AihcCostTotal){
+          report->nodes[index].centre, report->nodes[index].ticks,
+          report->nodes[index].bytes, report->nodes[index].instructions};
+    }
+  }
+  qsort(totals, count, sizeof(AihcCostTotal), aihc_cost_compare_centres);
   uint32_t distinct = 0;
-  for (uint32_t index = 0; index < report->count; ++index) {
+  for (size_t index = 0; index < count; ++index) {
     if (distinct > 0 && totals[distinct - 1].centre == totals[index].centre) {
       totals[distinct - 1].ticks += totals[index].ticks;
       totals[distinct - 1].bytes += totals[index].bytes;
