@@ -518,6 +518,7 @@ peelInstanceItem _ = Nothing
 peelCmd :: Cmd -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, Cmd)
 peelCmd (CmdSourceSpan ann inner) = Just (Just ann, Nothing, inner)
 peelCmd (CmdTc tc inner) = Just (Nothing, Just (typeAnnotation (tcCmdResult tc)), inner)
+peelCmd (CmdTop _ inner) = Just (Nothing, Nothing, inner)
 peelCmd _ = Nothing
 
 peelExport :: ExportSpec -> Maybe (Maybe SourceSpan, Maybe TcAnnotation, ExportSpec)

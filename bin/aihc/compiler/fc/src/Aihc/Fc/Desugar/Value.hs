@@ -5950,27 +5950,7 @@ type CmdVariable = (Entity, Text, TcType)
 desugarProc :: Syn.TcProc -> Syn.ProcMethods -> Syn.Pattern -> Syn.Cmd -> ValueM Expr
 desugarProc checked methods pattern' command = do
   outer <- Map.keysSet <$> gets vsLocals
-  arr <- desugarExpr (Syn.procArr methods)
-  compose <- desugarExpr (Syn.procCompose methods)
-  first <- desugarExpr (Syn.procFirst methods)
-  app <- traverse desugarExpr (Syn.procApp methods)
-  choice <-
-    case (Syn.procChoice methods, Syn.tcProcEither checked) of
-      (Just (Syn.ProcChoice method left right), Just eitherTyCon) ->
-        Just <$> ((,,,eitherTyCon) <$> desugarExpr method <*> desugarExpr left <*> desugarExpr right)
-      _ -> pure Nothing
-  let env =
-        ArrowEnv
-          { arrowType = Syn.tcProcArrow checked,
-            arrowUnitType = Syn.tcProcUnit checked,
-            arrowPairTyCon = Syn.tcProcPair checked,
-            arrowArr = arr,
-            arrowCompose = compose,
-            arrowFirst = first,
-            arrowApp = app,
-            arrowChoice = choice,
-            arrowOuterLocals = outer
-          }
+  env <- arrowEnv outer (Syn.tcProcArrow checked) (Syn.tcProcUnit checked) (Syn.tcProcPair checked) (Syn.tcProcEither checked) methods
   inputType <- requiredPatternType pattern'
   resultType <- cmdResultType command
   input <- freshPatternBinder pattern' inputType
@@ -5986,6 +5966,31 @@ desugarProc checked methods pattern' command = do
     entryArrow <- arrowArrValue env inputType commandInput (ExLam input entry)
     command' <- desugarCmd env command
     arrowComposeValue env inputType commandInput resultType entryArrow command'
+
+-- | Desugar the checked methods of one arrow type.
+arrowEnv :: Set Entity -> TcType -> TcType -> TyCon -> Maybe TyCon -> Syn.ProcMethods -> ValueM ArrowEnv
+arrowEnv outer arrowTy unitTy pairTyCon eitherTyCon methods = do
+  arr <- desugarExpr (Syn.procArr methods)
+  compose <- desugarExpr (Syn.procCompose methods)
+  first <- desugarExpr (Syn.procFirst methods)
+  app <- traverse desugarExpr (Syn.procApp methods)
+  choice <-
+    case (Syn.procChoice methods, eitherTyCon) of
+      (Just (Syn.ProcChoice method left right), Just tyCon) ->
+        Just <$> ((,,,tyCon) <$> desugarExpr method <*> desugarExpr left <*> desugarExpr right)
+      _ -> pure Nothing
+  pure
+    ArrowEnv
+      { arrowType = arrowTy,
+        arrowUnitType = unitTy,
+        arrowPairTyCon = pairTyCon,
+        arrowArr = arr,
+        arrowCompose = compose,
+        arrowFirst = first,
+        arrowApp = app,
+        arrowChoice = choice,
+        arrowOuterLocals = outer
+      }
 
 -- | The type @(left, right)@.
 arrowPairType :: ArrowEnv -> TcType -> TcType -> TcType
@@ -6105,6 +6110,7 @@ cmdChecked :: Syn.Cmd -> ValueM (Syn.TcCmd, Syn.Cmd)
 cmdChecked command =
   case command of
     Syn.CmdSourceSpan _ inner -> cmdChecked inner
+    Syn.CmdTop _ inner -> cmdChecked inner
     Syn.CmdTc checked inner -> pure (checked, inner)
     _ -> failValue "arrow command does not have its checked types"
 
@@ -6114,7 +6120,17 @@ cmdResultType command = Syn.tcCmdResult . fst <$> cmdChecked command
 -- | Desugar a command to an arrow of the type @a (env, stk) c@. The
 -- environment has the variables of the command that are in scope.
 desugarCmd :: ArrowEnv -> Syn.Cmd -> ValueM Expr
-desugarCmd env command = do
+desugarCmd env command =
+  case command of
+    Syn.CmdSourceSpan _ inner -> desugarCmd env inner
+    -- An operand of a control operator has the methods of its arrow type.
+    Syn.CmdTop (Syn.TcCmdTop arrowTy methods eitherTyCon) inner -> do
+      operandEnv <- arrowEnv (arrowOuterLocals env) arrowTy (arrowUnitType env) (arrowPairTyCon env) eitherTyCon methods
+      desugarCmd operandEnv inner
+    _ -> desugarCheckedCmd env command
+
+desugarCheckedCmd :: ArrowEnv -> Syn.Cmd -> ValueM Expr
+desugarCheckedCmd env command = do
   (Syn.TcCmd stackType resultType, inner) <- cmdChecked command
   variables <- cmdVariables env
   let inputType = cmdInputType env variables stackType
@@ -6167,7 +6183,60 @@ desugarCmd env command = do
       choiceArrow <- arrowArrValue env inputType sumType function
       arrowComposeValue env inputType sumType resultType choiceArrow branches
     Syn.CmdCase scrutinee alternatives -> desugarCmdCase env variables stackType resultType scrutinee alternatives
+    -- > arr (\(env, stk) -> (env, (argument, stk))) >>> inner'
+    Syn.CmdApp body argument -> do
+      argumentType <- requiredExprType argument
+      let bodyStackType = arrowPairType env argumentType stackType
+          bodyInputType = cmdInputType env variables bodyStackType
+      function <-
+        cmdFunction env variables stackType bodyInputType $ \_ stack -> do
+          argument' <- desugarExpr argument
+          environment <- cmdEnvironmentValue env variables
+          bodyStack <- arrowPairValue env (argument', argumentType) (ExVar (binderName stack), stackType)
+          arrowPairValue env (environment, cmdEnvironmentType env variables) (bodyStack, bodyStackType)
+      pushArrow <- arrowArrValue env inputType bodyInputType function
+      body' <- desugarCmd env body
+      arrowComposeValue env inputType bodyInputType resultType pushArrow body'
+    Syn.CmdLam patterns body -> desugarCmdLambda env variables stackType resultType patterns body
+    -- The operator gets the arrow of each operand. Each operand has the
+    -- environment of the command, so the operator gets that type.
+    Syn.CmdInfix left operator right -> do
+      operator' <- desugarExpr operator
+      environmentType <- convertCheckedType (cmdEnvironmentType env variables)
+      left' <- desugarCmd env left
+      right' <- desugarCmd env right
+      pure (ExApp (ExApp (ExTyApp operator' environmentType) left') right')
     unsupported -> failValue ("unsupported System FC arrow command: " <> take 80 (show unsupported))
+
+-- | Desugar a command lambda. Each pattern takes one argument from the
+-- stack:
+--
+-- > arr (\(env, (x, stk)) -> case x of pat -> (env', stk)) >>> body'
+--
+-- The environment @env'@ also has the variables of the pattern.
+desugarCmdLambda :: ArrowEnv -> [CmdVariable] -> TcType -> TcType -> [Syn.Pattern] -> Syn.Cmd -> ValueM Expr
+desugarCmdLambda env variables stackType resultType patterns body =
+  case patterns of
+    [] -> desugarCmd env body
+    pattern' : rest -> do
+      (argumentType, restType) <-
+        case stackType of
+          TcTyCon _ [argumentType, restType] -> pure (argumentType, restType)
+          _ -> failValue ("command lambda does not have an argument on its stack: " <> show stackType)
+      specs <- patternBinderSpecs pattern'
+      withCmdVariables specs $ do
+        variables' <- cmdVariables env
+        let inputType = cmdInputType env variables stackType
+            outputType = cmdInputType env variables' restType
+        function <-
+          cmdFunction env variables stackType outputType $ \_ stack ->
+            arrowPairMatch env stack ("_cmd_argument", argumentType) ("_cmd_stack", restType) outputType $ \argument restStack ->
+              desugarDoPattern outputType argument argumentType pattern' $ do
+                environment <- cmdEnvironmentValue env variables'
+                arrowPairValue env (environment, cmdEnvironmentType env variables') (ExVar (binderName restStack), restType)
+        bindArrow <- arrowArrValue env inputType outputType function
+        rest' <- desugarCmdLambda env variables' restType resultType rest body
+        arrowComposeValue env inputType outputType resultType bindArrow rest'
 
 -- | Join the arrows of the branches of a choice. Each branch has the type
 -- of its input and its arrow. The result has the type of the input of the
