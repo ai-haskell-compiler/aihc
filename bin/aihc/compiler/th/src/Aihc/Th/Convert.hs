@@ -34,7 +34,8 @@ import Data.Char (isAlpha, isDigit, isUpper)
 import Data.Data (Data)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.List qualified as List
+import Data.Maybe (fromMaybe, isJust)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -845,10 +846,17 @@ capture scope value
         PrefixBinderHead _ binders -> binders
         InfixBinderHead left _ right rest -> left : right : rest
 
--- | The scope after binders with these texts.
+-- | The scope after one group of binders with these texts.
+--
+-- A plain binder hides a unique binder of the same occurrence name in the
+-- same group, in each order. For example, lens gives a lens of a data
+-- family instance the signature @forall a a_0. ...@, where @a_0@ is from
+-- @newName "a"@. There, an occurrence @a@ is the plain binder. Thus this
+-- function binds the unique binders first and the plain binders last.
 bindTypeVariables :: [Text] -> Map Text Text -> Map Text Text
-bindTypeVariables names scope = foldl bind scope names
+bindTypeVariables names scope = foldl bind scope (uniques <> plains)
   where
+    (uniques, plains) = List.partition (isJust . uniqueOccurrence) names
     bind current name =
       case uniqueOccurrence name of
         Just occurrence -> Map.insert occurrence name current
