@@ -73,6 +73,27 @@ Obey these rules for each measurement:
 - Do not use GHC for a measurement or a profile. If AIHC does not have the
   tool, add it to AIHC.
 
+### The -O2 link benchmark
+
+An -O2 self-compile takes more than one hour. The `microhs-self-compile`
+benchmark of the `benchmarks` submodule takes some minutes at -O2. Its LTO
+link has the same hot steps as the link of the self-compile: the object, the
+inliner, and the points-to analysis.
+
+Use `just bench-o2` to build the aihc of the checkout and measure this
+benchmark with it. Use `just bench-o2 COMPILER` to measure with a different
+aihc executable. The script `scripts/bench-o2.sh` copies the benchmark to
+`.aihc-target/bench/` without its freeze file and its lock file, and builds
+it there at -O2 with `--print-timings`. It prints the time of each FC pass,
+the GRIN lowering, the points-to analysis and its rewrites, the object, the
+native link, and the total link time.
+
+With `--print-timings`, the compiler forces the FC program after each pass
+of the LTO link. Thus, the time of each FC pass is correct. The GRIN program
+is not forced, so a part of the GRIN work shows in the object time. A
+compiler without these timing lines gets times from the timestamps of the
+`-v` lines.
+
 ## Where the iteration time goes
 
 The current optimization loop does two full self-compiles before the

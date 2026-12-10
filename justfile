@@ -56,6 +56,13 @@ docs-examples:
 aihc-dev *ARGS:
   nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc-dev --locked -O1 --executable aihc-dev -o .aihc-target/bin >&2; exec .aihc-target/bin/aihc-dev "$@"' aihc-dev "$@"
 
+# Build the microhs-self-compile benchmark at -O2 and print the time of each step of its link.
+# Without COMPILER, build the aihc of this checkout at -O1 and use it.
+# Usage: just bench-o2 [COMPILER]
+[positional-arguments]
+bench-o2 *COMPILER:
+  nix develop --quiet --command scripts/bench-o2.sh "$@"
+
 # Regenerate the committed Unicode tables from pinned UCD inputs.
 generate-unicode:
   nix run .#generate-unicode

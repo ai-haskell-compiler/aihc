@@ -18,6 +18,7 @@ module Aihc.Cli.Install
     backendOptionsKey,
     cabalPlatformForTarget,
     compileFcModules,
+    LowerTimings (..),
     optimizeFcProgram,
     moduleObjectPaths,
     moduleOutputPaths,
@@ -705,7 +706,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- @hsc2hs@.
     compileHeaderDirectory :: !FilePath,
     compileVerbose :: String -> IO (),
-    compilePrintTimings :: String -> IO (),
+    -- | Where the timing lines of @--print-timings@ go. Nothing when the
+    -- build prints no timings: then no step is forced only to time it.
+    compilePrintTimings :: !(Maybe (String -> IO ())),
     -- | Write the stage report of the graph to this file when the graph
     -- ends. See "Aihc.Cli.StageReport".
     compileTimingReport :: !(Maybe FilePath),
@@ -995,7 +998,7 @@ installPlanned reporter options adjust plan = do
       useColor = progressColor reporter
       report = progressReport reporter
   let verbose message = when (installVerbose options) (report (ProgressLog message))
-      printTimings message = when (installPrintTimings options) (report (ProgressLog message))
+      printTimings = if installPrintTimings options then Just (report . ProgressLog) else Nothing
   report (ProgressPlan (planProgressItems [plan]))
   buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) pure (installBuildRoot options)
   levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
@@ -1059,7 +1062,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileCodeModel = Wasm.Static,
         compileHeaderDirectory = headerDirectory,
         compileVerbose = const (pure ()),
-        compilePrintTimings = const (pure ()),
+        compilePrintTimings = Nothing,
         compileTimingReport = Nothing,
         compileCacheSettings = Nothing,
         compileUseColor = False,
@@ -1559,7 +1562,7 @@ installGraph config locations plans components = do
       _ <- try (publishFinished `finally` removeTemporaryRoots) :: IO (Either SomeException ())
       throwIO (failure :: SomeException)
   totals <- readIORef phaseTimings
-  compilePrintTimings config (renderTaskTimeline (compileUseColor config) [] timings <> renderBackendPhaseTotals totals)
+  forM_ (compilePrintTimings config) $ \printTimings -> printTimings (renderTaskTimeline (compileUseColor config) [] timings <> renderBackendPhaseTotals totals)
   roots <- readIORef rootsRef
   executables <- readIORef executablesRef
   pure (roots, executables)
@@ -5358,12 +5361,12 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
               env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
           unless (null interfaces) $
             verbose ("Graft FC interfaces: " <> T.unpack (fcModuleName fcModule) <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
-          program <- optimizeFcProgram env config verbose (fcModuleName fcModule) (outputRemarksPath (outputPaths (fcModuleName fcModule))) (Fc.graftedProgram grafted)
+          (program, _) <- optimizeFcProgram env config verbose (fcModuleName fcModule) (outputRemarksPath (outputPaths (fcModuleName fcModule))) (Fc.graftedProgram grafted)
           let stripped = Fc.stripInterfaces primPackage grafted program
           lintOptimized primPackage config "strip interfaces" (fcModuleName fcModule) stripped
           fcModule {fcProgram = stripped} <$ evaluate (force stripped)
-        (grinElapsed, nativeElapsed) <- compileFcModules primPackage config verbose outputPaths optimized
-        pure (optimizeElapsed, grinElapsed, nativeElapsed)
+        lowered <- compileFcModules primPackage config verbose outputPaths optimized
+        pure (optimizeElapsed, lowerGrinNs lowered, lowerNativeNs lowered)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
   -- wrappers of all its modules together; see 'compileCapiWrappers'.
@@ -5413,15 +5416,24 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 --
 -- The passes copy foreign calls, so the result gets the canonical foreign
 -- call types: equal calls are equal values.
-optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO Fc.Program
+--
+-- The result also has the time of each pass, in the order of the plan.
+-- The times are zero when the build prints no timings. When it prints
+-- timings, the program is forced after each pass, so that the work of a
+-- pass is not counted in the pass that comes after it.
+optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO (Fc.Program, [(Text, Word64)])
 optimizeFcProgram env config verbose name remarksPath input = do
-  (output, reports) <- foldM step (Fc.startPasses input, []) (compilePasses config)
+  (output, reports, times) <- foldM step (Fc.startPasses input, [], []) (compilePasses config)
   writeRemarks (reverse reports)
-  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)))
+  pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)), reverse times)
   where
     primPackage = Fc.envPrimPackage env
-    step (state, reports) pass = do
-      let (state', report) = Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state
+    timed = isJust (compilePrintTimings config)
+    step (state, reports, times) pass = do
+      ((state', report), elapsed) <-
+        if timed
+          then measureTime (evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (force (Fc.passProgram next)))
+          else pure (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state, 0)
       verbose (renderPassReport name report)
       -- The passes keep the imports that the program no longer reaches,
       -- and the lint rejects such an import, so the lint sees the program
@@ -5430,7 +5442,7 @@ optimizeFcProgram env config verbose name remarksPath input = do
       -- The records are evaluated here, so that the list does not keep
       -- the state of each pass.
       let records = [Fc.remarkRecord name (Fc.reportPass report) (Fc.reportPhase report) (length reports) remark | compileRemarks config, remark <- Fc.reportRemarks report]
-      pure (state', length records `seq` records : reports)
+      pure (state', length records `seq` records : reports, (Fc.reportPass report, elapsed) : times)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.
@@ -5465,13 +5477,13 @@ lintOptimized primPackage config phase name program =
 -- | Run the heap points-to analysis on a GRIN program, apply the rewrites
 -- that its result permits, and simplify the program again. The analysis
 -- and its rewrites are logged under @--verbose@.
-optimizeGrinPointsTo :: (String -> IO ()) -> Text -> Grin.GrinProgram -> IO Grin.GrinProgram
+optimizeGrinPointsTo :: (String -> IO ()) -> Text -> Grin.GrinProgram -> IO (Grin.GrinProgram, Word64, Word64)
 optimizeGrinPointsTo verbose name program = do
   (analysis, analysisNs) <- measureTime (evaluate (Grin.analyzePointsTo program) >>= traverse evaluate)
   case analysis of
     Nothing -> do
       verbose ("points-to GRIN: " <> T.unpack name <> ", skipped: the program holds a form that the analysis does not model")
-      pure program
+      pure (program, analysisNs, 0)
     Just result -> do
       ((optimized, rewrites), rewriteNs) <- measureTime $ do
         let (rewritten, counts) = Grin.rewriteWithPointsTo result program
@@ -5480,7 +5492,7 @@ optimizeGrinPointsTo verbose name program = do
         bundled <- either (ioError . userError . ("GRIN argument bundle rewrite failed: " <>)) pure (Grin.finishGrinProgram (Grin.bundleFetchedArguments arrays))
         (,) bundled <$> evaluate counts
       verbose (renderPointsToReport name (Grin.pointsToStats result) rewrites analysisNs rewriteNs)
-      pure optimized
+      pure (optimized, analysisNs, rewriteNs)
 
 -- | One log line for the points-to analysis: how long the analysis and the
 -- rewrites took, how much work the solver did, and the number of rewrites
@@ -5519,11 +5531,27 @@ renderPointsToReport name stats rewrites analysisNs rewriteNs =
     <> show (Grin.rewritesFetchedCases rewrites)
     <> " fetched cases)"
 
+-- | The time of each phase of 'compileFcModules', in nanoseconds.
+data LowerTimings = LowerTimings
+  { -- | The GRIN phase. It includes the points-to analysis and its rewrites.
+    lowerGrinNs :: !Word64,
+    lowerPointsToAnalysisNs :: !Word64,
+    lowerPointsToRewriteNs :: !Word64,
+    -- | Lir, the native source, and the object of the target.
+    lowerNativeNs :: !Word64
+  }
+
+instance Semigroup LowerTimings where
+  LowerTimings a b c d <> LowerTimings a' b' c' d' = LowerTimings (a + a') (b + b') (c + c') (d + d')
+
+instance Monoid LowerTimings where
+  mempty = LowerTimings 0 0 0 0
+
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
--- the time the GRIN phase and the native phase took.
-compileFcModules :: PackageId -> ModuleCompileConfig -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [FcModule] -> IO (Word64, Word64)
-compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0)
+-- the time of each phase.
+compileFcModules :: PackageId -> ModuleCompileConfig -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [FcModule] -> IO LowerTimings
+compileFcModules primPackage config verbose outputPaths = foldM compileOne mempty
   where
     keepGrin = compileKeepGrin config
     keepNative = compileKeepNative config
@@ -5537,14 +5565,14 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
     lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
-    compileOne (grinTotal, nativeTotal) fcModule = do
-      (grinNs, nativeNs) <-
+    compileOne total fcModule = do
+      timings <-
         if null (Fc.programDecls (fcProgram fcModule))
           then do
             (_, elapsed) <- measureTime (writeEmptyModule fcModule)
-            pure (0, elapsed)
+            pure mempty {lowerNativeNs = elapsed}
           else do
-            ((plainProgram, cpsProgram, gcProgram), grinElapsed) <- measureTime (lowerGrinModule fcModule)
+            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule fcModule)
             forM_ (compileObserver config) $ \observe ->
               observe
                 ( ObservedPhases
@@ -5559,10 +5587,8 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
                       }
                 )
             (_, nativeElapsed) <- measureTime (writeModule (fcModuleName fcModule) gcProgram)
-            pure (grinElapsed, nativeElapsed)
-      let nextGrin = grinTotal + grinNs
-          nextNative = nativeTotal + nativeNs
-      nextGrin `seq` nextNative `seq` pure (nextGrin, nextNative)
+            pure (LowerTimings grinElapsed analysisNs rewriteNs nativeElapsed)
+      pure $! total <> timings
 
     writeModule name gcProgram = do
       let paths = outputPaths name
@@ -5598,10 +5624,10 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
           paths = outputPaths name
       verbose ("Lower GRIN: " <> T.unpack (fcModuleName fcModule))
       loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage (fcProgram fcModule))
-      plainProgram <-
+      (plainProgram, analysisNs, rewriteNs) <-
         if compileGrinPointsTo config
           then optimizeGrinPointsTo verbose name loweredProgram
-          else pure loweredProgram
+          else pure (loweredProgram, 0, 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
         unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show plainErrors)))
@@ -5619,7 +5645,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne (0, 0
       when keepGrin $ do
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)
-      pure (plainProgram, cpsProgram, gcProgram)
+      pure (plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs)
 
     writeGrinFile path program = do
       createDirectoryIfMissing True (takeDirectory path)
