@@ -24,7 +24,7 @@ import Control.DeepSeq (force)
 import Control.Exception (SomeException, evaluate, mask, throwIO, try)
 import Control.Monad (forever, unless, void)
 import Data.Foldable (fold)
-import Data.List (intercalate, sortOn)
+import Data.List (foldl', intercalate, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)

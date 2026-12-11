@@ -63,6 +63,7 @@ import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
 import Data.Int (Int64)
+import Data.List (foldl')
 import Data.List qualified as List
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)

@@ -1,10 +1,28 @@
 packages:
   components/aihc-resolve
   components/aihc-tc
+  bin/aihc
 
 tests: False
 benchmarks: False
 
 constraints:
   aihc-parser ==8.0.1.0,
+  aihc-cabal-syntax ==2.0.0.0,
   aihc-cpp ==2.0.0.2
+
+-- The repository does not contain the generated C file of the core
+-- libraries. Thus, the build does not embed them.
+package aihc
+  flags: -embed-core-libs
+
+-- Aihc does not use pkg-config. Thus, zlib links with extra-libraries: z.
+package zlib
+  flags: -pkg-config
+
+-- GHC 9.14 has base 4.22. The Hackage releases of cborg and serialise
+-- permit only base <4.22. The tls package uses serialise, and aihc:http
+-- uses tls. Remove these entries when Hackage permits base 4.22.
+allow-newer:
+  cborg:base,
+  serialise:base
