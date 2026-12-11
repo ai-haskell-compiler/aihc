@@ -18,9 +18,12 @@ inputs:
     required: false
     default: "false"
   url:
-    description: The URL of the remote store.
+    description: >-
+      The URL of the remote store. The local builds of the maintainer use
+      the same prefix. Thus a pull request can use the units of a local
+      build of the same commit.
     required: false
-    default: s3://aihc-cache/ci
+    default: s3://aihc-cache/lemmih
   endpoint:
     description: The S3 endpoint of the R2 account.
     required: false
