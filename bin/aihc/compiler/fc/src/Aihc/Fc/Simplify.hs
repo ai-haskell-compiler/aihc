@@ -43,6 +43,7 @@ module Aihc.Fc.Simplify
     CandidateSites (..),
     Guidance (..),
     candidateGuidance,
+    forceGuidance,
     refreshGuidance,
     simplifyExpr,
     callPatternBodyLimit,
@@ -85,7 +86,7 @@ module Aihc.Fc.Simplify
   )
 where
 
-import Aihc.Fc.Demand (Signature (..), Signatures, isStrict, topLevelSignatures)
+import Aihc.Fc.Demand (Signature (..), Signatures, evaluateSignatures, isStrict, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
 import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, factsMention, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
@@ -98,11 +99,12 @@ import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentionsAny, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
@@ -192,9 +194,21 @@ simplifyProgram primPackage phase siteLimit program =
             let credit = Map.findWithDefault 0 (valName declaration) callArities
              in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit (valBody declaration)) (valBody declaration) >>= shareAlternatives env)
           _ -> pure decl
-      (decls, final) = runState (mapM simplifyDecl (programDecls program)) (initialSimplState (maxLocalUnique program + 1) 0)
+      -- Each declaration gets its own walk, with its own supply from the
+      -- same start. A local name only has to be unique in its own
+      -- declaration, and the tidy at the end gives each local name the
+      -- same number as a walk with one supply for all the declarations.
+      supply = maxLocalUnique program + 1
+      walk decl =
+        let (decl', final) = runState (simplifyDecl decl) (initialSimplState supply 0)
+         in (decl', ssRulesFired final)
+      -- The threads share the facts of the program. They are evaluated
+      -- first, so that no two threads evaluate the same fact.
+      shared = evaluateTypeEnv env `seq` evaluateSignatures (spSignatures (spFixed simpl)) `seq` callArities `seq` diverging
+      walked = shared `seq` parallelMap walk (programDecls program)
+      decls = map fst walked
       result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
-   in (result, SimplifyReport (ssRulesFired final))
+   in (result, SimplifyReport (sum (map snd walked)))
 
 -- * Views of expressions
 
@@ -417,6 +431,15 @@ bodyParameters body = Map.fromList [(binderName binder, parameter binder) | bind
         }
       where
         name = binderName binder
+
+-- | Evaluate the lazy parts of a guidance, so that the threads that
+-- read it later do not evaluate it again.
+forceGuidance :: Guidance -> ()
+forceGuidance guidance =
+  Map.foldr
+    (\parameter rest -> parameterScrutinised parameter `seq` parameterUsedOnce parameter `seq` sum (parameterCallArities parameter) `seq` rest)
+    ()
+    (guidanceParameters guidance)
 
 -- | Update the guidance that depends on other bodies.
 refreshGuidance :: TypeEnv -> Map Name Int -> Expr -> Guidance -> Guidance
@@ -8135,7 +8158,7 @@ renameBinder :: Map Name Name -> Binder -> FreshM (Binder, Map Name Name)
 renameBinder renaming binder = do
   ty <- renameType renaming (binderType binder)
   name <- freshName (binderName binder)
-  pure (Binder name ty, Map.insert (binderName binder) name renaming)
+  pure (binder {binderName = name, binderType = ty}, Map.insert (binderName binder) name renaming)
 
 renameBinders :: Map Name Name -> [Binder] -> FreshM ([Binder], Map Name Name)
 renameBinders renaming =

@@ -64,7 +64,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Either (fromRight)
 import Data.Functor.Const (Const (..))
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (elemIndex, find, sortOn)
+import Data.List (elemIndex, find, foldl', sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
@@ -300,6 +300,7 @@ moduleContext model items =
         ItemData dataItem -> Just (dataName dataItem, linkedName (dataLinkage dataItem) (dataName dataItem))
         ItemExternData symbol -> Just (symbol, unSymbol symbol)
         ItemConstant _ -> Nothing
+        ItemInfoSources _ -> Nothing
         ItemInclude _ -> Nothing
 
 -- | An internal symbol is local to its object. An inline function is

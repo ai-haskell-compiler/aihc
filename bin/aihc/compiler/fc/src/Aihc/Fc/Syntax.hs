@@ -1,12 +1,15 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- | System FC abstract syntax.
 module Aihc.Fc.Syntax
   ( Type (..),
     TyLit (..),
-    Binder (..),
+    Binder (BinderWith, Binder, binderName, binderType, binderSource),
+    SourceNote (..),
+    noSourceNote,
     Expr (..),
     exprFreeNames,
     exprMentionsFree,
@@ -20,6 +23,8 @@ module Aihc.Fc.Syntax
     Role (..),
     Coercion (..),
     Program (..),
+    SourceLocation (..),
+    inheritLocations,
     Imports (..),
     Decl (..),
     TypeDecl (..),
@@ -47,7 +52,9 @@ import Control.DeepSeq (NFData (..))
 import Data.ByteString (ByteString)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
+import Control.Applicative ((<|>))
 import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -150,14 +157,76 @@ data TyLit
 instance NFData TyLit where
   rnf literal = literal `seq` ()
 
-data Binder = Binder
+data Binder = BinderWith
   { binderName :: !Name,
-    binderType :: !Type
+    binderType :: !Type,
+    -- | The place in the source of the local binding or the lambda that
+    -- this binder starts. Only a value binder that desugaring made from a
+    -- @let@ binding or a lambda has a place. A record update keeps the
+    -- place. See "Info table provenance design" in the developer manual.
+    binderSource :: !SourceNote
   }
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Generic)
+
+-- | A binder without a place in the source.
+pattern Binder :: Name -> Type -> Binder
+pattern Binder name ty <- BinderWith name ty _
+  where
+    Binder name ty = BinderWith name ty noSourceNote
+
+{-# COMPLETE Binder #-}
+
+-- | The place is not part of the text of a binder, so the text of a
+-- program does not change when a place changes.
+instance Show Binder where
+  showsPrec precedence binder =
+    showParen (precedence >= 11) $
+      showString "Binder {binderName = "
+        . showsPrec 0 (binderName binder)
+        . showString ", binderType = "
+        . showsPrec 0 (binderType binder)
+        . showString "}"
+
+instance Read Binder where
+  readsPrec precedence =
+    readParen
+      (precedence > 10)
+      ( \text ->
+          [ (Binder name ty, rest5)
+          | ("Binder", rest0) <- lex text,
+            ("{", rest1) <- lex rest0,
+            ("binderName", rest2) <- lex rest1,
+            ("=", rest3) <- lex rest2,
+            (name, rest4) <- readsPrec 0 rest3,
+            (",", rest4a) <- lex rest4,
+            ("binderType", rest4b) <- lex rest4a,
+            ("=", rest4c) <- lex rest4b,
+            (ty, rest4d) <- readsPrec 0 rest4c,
+            ("}", rest5) <- lex rest4d
+          ]
+      )
 
 instance NFData Binder where
   rnf binder = binder `seq` ()
+
+-- | An optional place in the source. All notes are equal, so a place never
+-- changes the result of a comparison of two expressions. A pass that
+-- compares expressions, for example common subexpression elimination,
+-- thus gives the same result with and without places.
+newtype SourceNote = SourceNote {sourceNoteLocation :: Maybe SourceLocation}
+  deriving stock (Show, Read, Generic)
+
+instance Eq SourceNote where
+  _ == _ = True
+
+instance Ord SourceNote where
+  compare _ _ = EQ
+
+instance NFData SourceNote where
+  rnf (SourceNote location) = rnf location
+
+noSourceNote :: SourceNote
+noSourceNote = SourceNote Nothing
 
 data Expr
   = ExVar Name
@@ -260,10 +329,38 @@ data Coercion
 
 data Program = Program
   { programImports :: Imports,
-    programDecls :: [Decl]
+    programDecls :: [Decl],
+    -- | The place in the source of each top-level value and each
+    -- constructor that desugaring found. A pass keeps the location of a
+    -- name that it keeps. A name that a pass makes has no location, so no
+    -- location is a guess. The text format does not show the locations.
+    -- See "Info table provenance design" in the developer manual.
+    programLocations :: !(Map Name SourceLocation)
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
   deriving anyclass (NFData)
+
+-- | A place in a source file. The file is the path of the module below its
+-- source directory, for example @Data/Map/Internal.hs@, so the location
+-- does not depend on the directory of the build. Lines and columns start
+-- at one.
+data SourceLocation = SourceLocation
+  { locationFile :: !Text,
+    locationStartLine :: !Int,
+    locationStartColumn :: !Int,
+    locationEndLine :: !Int,
+    locationEndColumn :: !Int
+  }
+  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving anyclass (NFData)
+
+-- | Give each copy that a pass makes the location of its original. The
+-- map gives the original of each copy. The original of a copy can be a
+-- copy too.
+inheritLocations :: Map Name Name -> Map Name SourceLocation -> Map Name SourceLocation
+inheritLocations origins locations = Map.union locations (Map.mapMaybe locate origins)
+  where
+    locate original = Map.lookup original locations <|> (Map.lookup original origins >>= locate)
 
 data Imports = Imports
   { importHeaders :: Map Name Type,

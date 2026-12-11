@@ -380,7 +380,7 @@ interpretProgramBindingWith enterValue streams name program = withMachine stream
 -- that gives anything but literals is a type error here.
 evalLiteralPrimitive :: Text -> [GrinLiteral] -> IO (Either InterpretError [GrinLiteral])
 evalLiteralPrimitive name arguments =
-  withMachine streams (GrinProgram [] [] [] [] [] [] []) $ \machine -> do
+  withMachine streams (GrinProgram [] [] [] [] [] [] [] Map.empty) $ \machine -> do
     (result, _) <- runStateT (runExceptT action) machine
     pure $ case result of
       Right literals -> Right literals
@@ -1553,6 +1553,8 @@ evalPrimitive "compactContains#" [RuntimeCompact owner, value] = do
 evalPrimitive "compactContainsAny#" [value] = do
   member <- compactOwner value
   pure [intRuntimeValue (if member == Nothing then 0 else 1)]
+-- The interpreter has no info tables, thus no info table map.
+evalPrimitive "aihcInfoSource#" [_] = pure [RuntimeAddress nullPtr]
 evalPrimitive "aihcCompactCanCopy#" [value] = do
   node <- compactNode value
   allowed <- case node of

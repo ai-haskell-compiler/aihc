@@ -90,6 +90,11 @@ describeSection section =
     ReadOnlySection -> description "__DATA" "__const" 0
     RelocatedReadOnlySection -> Left (ObjectInvalidInput "Mach-O relocated read-only section: use the read-only section")
     DataSection -> description "__DATA" "__data" 0
+    -- S_ATTR_NO_DEAD_STRIP: @-dead_strip@ keeps the section, also when no
+    -- code names it. The runtime reads it between the symbols
+    -- @section$start$__DATA$__aihc_info_src@ and
+    -- @section$end$__DATA$__aihc_info_src@.
+    InfoSourcesSection -> description "__DATA" "__aihc_info_src" 0x10000000
     NoExecuteStackSection -> Left (ObjectInvalidInput "Mach-O stack section")
   where
     description segment name flags = pure (SectionDescription section segment name flags)

@@ -13,6 +13,7 @@ import Control.Monad (void)
 import Data.ByteString qualified as BS
 import Data.Char (chr, isAlphaNum, isHexDigit)
 import Data.Either (partitionEithers)
+import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
@@ -191,6 +192,7 @@ item =
       ItemFunction <$> functionItem Internal,
       ItemData <$> dataItem Internal,
       ItemConstant <$> constantItem,
+      ItemInfoSources <$> (keyword "info_sources" *> symbolName),
       ItemInclude <$> (keyword "include" *> lexeme quotedText)
     ]
 

@@ -23,6 +23,7 @@ import Control.Applicative ((<|>))
 import Data.Bits (popCount)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.List (foldl')
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)

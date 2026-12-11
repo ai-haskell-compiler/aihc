@@ -9,6 +9,7 @@ module Aihc.Cli.Install
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
+    entryModuleName,
     entryTopHandlerModule,
     FcModule (..),
     CompileObservation (..),
@@ -270,6 +271,7 @@ import Aihc.Resolve
     prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
+    resolvedBoots,
     resolvedModules,
     withResolveWarnings,
   )
@@ -338,7 +340,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
+import Data.List (dropWhileEnd, foldl', intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -694,6 +696,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
+    -- | Give each unit a table of the source of each of its info tables,
+    -- as @--info-table-map@ asks.
+    compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
@@ -817,6 +822,11 @@ data PhaseOutput = PhaseOutput
 -- | The module of @aihc-base@ that the generated entry module imports.
 entryTopHandlerModule :: Text
 entryTopHandlerModule = "GHC.TopHandler"
+
+-- | The name of the module that the driver generates for the entry of an
+-- executable.
+entryModuleName :: Text
+entryModuleName = "Aihc.Entry"
 
 -- | The modules of a package of 'componentHiddenDependencies' that the
 -- modules of a component see: the module that the generated entry module
@@ -1058,6 +1068,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfile = False,
         compileTicky = False,
         compileDebugSymbols = False,
+        compileInfoTableMap = False,
         compileNoCode = False,
         compileOptimization = level,
         compileTarget = target,
@@ -1088,11 +1099,14 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the
 -- packages the user named alone, so a dependency in the store is never
--- rejected for lacking those outputs.
+-- rejected for lacking those outputs. The info table map also names only
+-- those packages, as each unit has its own table. Thus a dependency keeps
+-- its store entry.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   config
     { compileKeepCore = False,
+      compileInfoTableMap = False,
       compileRemarks = False,
       compileKeepGrin = False,
       compileKeepLir = False,
@@ -3430,6 +3444,7 @@ backendOptionsKey config =
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]
         <> ["debug-symbols" | compileDebugSymbols config]
+        <> ["info-table-map" | compileInfoTableMap config]
     )
 
 -- | The temporary root of a store package: a directory with the name of
@@ -3684,7 +3699,7 @@ attachImportedBoots sources = map attach sources
 takeUnitBootUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takeUnitBootUnits package sources =
   forM (unitBoots sources) $ \boot ->
-    ModuleUnit package (sourceBootExtensions boot) <$> sourceBootLoad boot
+    (\modu -> ModuleUnit package (sourceBootExtensions boot) modu mempty) <$> sourceBootLoad boot
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
 -- and the boot files of the modules of the unit, each one time. The unit
@@ -4100,6 +4115,13 @@ runResolveUnit context runtimes runtime = do
             publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
           else pure Map.empty
+      -- The type-check task of the unit can start much later than this
+      -- task, because the resolves run ahead of the type checks. Each
+      -- unresolved part of the trees keeps the resolve environment, the
+      -- scopes, and the parse trees of the unit until then. Thus, make the
+      -- trees complete before the type input goes to the type-check task.
+      forM_ (either (const []) (\resolved -> resolvedModules resolved <> resolvedBoots resolved) outcome) $ \resolved ->
+        evaluate (rnf (resolvedModuleSyntax resolved))
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
@@ -4265,7 +4287,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged} expandWith
-          pure moduleUnit {moduleUnitAst = expanded}
+          pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
     -- deriving clause.
@@ -4755,18 +4777,22 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+          -- The user cannot change the generated entry module. Thus the
+          -- warnings of that module, such as the missing signature of
+          -- @entry@, do not help.
+          unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
           warnings =
             [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
-            | taskWarnings context,
+            | unitWarnings,
               source <- sources,
               warning <- sourceModuleParserWarnings source
             ]
               <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                 | taskWarnings context,
+                 | unitWarnings,
                    warning <- resolverWarnings
                  ]
               <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                 | taskWarnings context,
+                 | unitWarnings,
                    diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
                  ]
           success = resolveSuccess && dependencySuccess && typeSuccess
@@ -5393,7 +5419,6 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     )
   where
     lto = compileLto config
-    target = compileTarget config
     -- The modules of the unit read the same interfaces, so the unit
     -- indexes them one time.
     index = Fc.interfaceIndex primPackage interfaces
@@ -5587,7 +5612,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An

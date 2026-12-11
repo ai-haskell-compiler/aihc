@@ -1,6 +1,7 @@
 -- | typeOf and unfold tables for implicit FUN representations.
 module Aihc.Fc.TypeOf
   ( TypeEnv (..),
+    evaluateTypeEnv,
     ReducibleHead (..),
     emptyTypeEnv,
     typeEnvFromProgram,
@@ -102,6 +103,27 @@ data TypeEnv = TypeEnv
     teScrutineeNames :: [Name]
   }
   deriving (Eq, Show)
+
+-- | Evaluate each field of an environment to weak head normal form, and
+-- give the environment. An environment is a chain of updates, one for
+-- each declaration. Threads that share the environment must not each
+-- evaluate the same chain, so the caller evaluates it first.
+evaluateTypeEnv :: TypeEnv -> TypeEnv
+evaluateTypeEnv env =
+  teHeaders env
+    `seq` teSynonyms env
+    `seq` teAxioms env
+    `seq` teFamilyAxioms env
+    `seq` teReducibleHeads env
+    `seq` teBinders env
+    `seq` teConRepresentations env
+    `seq` teConStrictFields env
+    `seq` teStrictParameters env
+    `seq` teDataCons env
+    `seq` teEvaluated env
+    `seq` teKnownFields env
+    `seq` teScrutineeNames env
+    `seq` env
 
 -- | Why a type constructor can reduce. A synonym and a family cannot
 -- have the same name, because a synonym has the sort 'SortSynonym' and a

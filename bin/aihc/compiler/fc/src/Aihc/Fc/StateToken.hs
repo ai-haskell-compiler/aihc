@@ -28,9 +28,10 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (substExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (exprValueNames)
 import Aihc.Resolve (PackageId)
+import Aihc.Util.Parallel (parallelMap)
 import Control.Monad.Trans.State.Strict (State, modify', runState)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
@@ -52,7 +53,11 @@ type Rewrite = State StateTokenReport
 stateTokenProgram :: PackageId -> Program -> (Program, StateTokenReport)
 stateTokenProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
-      (decls, report) = runState (mapM (rewriteDecl env) (programDecls program)) (StateTokenReport 0 0)
+      -- The walk of a declaration makes no new name, so the declarations
+      -- are independent.
+      rewritten = evaluateTypeEnv env `seq` parallelMap (\decl -> let (decl', StateTokenReport reads touches) = runState (rewriteDecl env decl) (StateTokenReport 0 0) in (decl', reads, touches)) (programDecls program)
+      decls = [decl | (decl, _, _) <- rewritten]
+      report = StateTokenReport (sum [reads | (_, reads, _) <- rewritten]) (sum [touches | (_, _, touches) <- rewritten])
    in (program {programDecls = decls}, report)
 
 rewriteDecl :: TypeEnv -> Decl -> Rewrite Decl

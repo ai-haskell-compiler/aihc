@@ -18,7 +18,7 @@ where
 
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value (PreparedValueInterface, ValueFacts (..), desugarValues, prepareValueInterface)
+import Aihc.Fc.Desugar.Value (PreparedValueInterface, ValueFacts (..), desugarValues, joinSourceLocations, prepareValueInterface, spanSourceLocation)
 import Aihc.Fc.Imports (emptyImports, importsForProgramLookup, pruneImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeProgram)
@@ -408,10 +408,10 @@ desugarFromInterface config moduleBindings facts checked = do
       <$> mapM
         (dsDecl convertEnv packageId currentModule dataTypes tyCons classes typeFamilyInstances bindings)
         (Syn.moduleDecls checked)
-  let typeEnv = TypeOf.typeEnvFromProgram (cePrimPackage convertEnv) (Program emptyImports typeDecls)
+  let typeEnv = TypeOf.typeEnvFromProgram (cePrimPackage convertEnv) (Program emptyImports typeDecls Map.empty)
   valueDecls <- desugarValues convertEnv typeEnv moduleBindings valueFacts moduleOrigin checked
   let decls = typeDecls <> valueDecls
-      baseProgram = Program emptyImports decls
+      baseProgram = Program emptyImports decls Map.empty
   imports <-
     importsForProgramLookup
       (primPackageId config)
@@ -419,7 +419,7 @@ desugarFromInterface config moduleBindings facts checked = do
       baseProgram
   -- Normalization drops a binding nothing uses, and with it the last use of
   -- an import, so the imports are pruned after it.
-  let normalized = pruneImports (normalizeProgram (primPackageId config) (Program imports decls))
+  let normalized = pruneImports (normalizeProgram (primPackageId config) (Program imports decls (sourceLocations moduleOrigin (Syn.moduleDecls checked))))
   pure (canonicalForeignCalls (tidyProgramWithTidiedImports normalized))
 
 headerIndex :: ConvertEnv -> TcInterface -> Map.Map Name HeaderSource
@@ -594,7 +594,7 @@ headerOnly primPackage headerName headerType' =
 
 declsEnv :: ConvertEnv -> [Decl] -> Either String TypeOf.TypeEnv
 declsEnv convertEnv declarations =
-  Right (TypeOf.typeEnvFromProgram (cePrimPackage convertEnv) (Program emptyImports declarations))
+  Right (TypeOf.typeEnvFromProgram (cePrimPackage convertEnv) (Program emptyImports declarations Map.empty))
 
 bindingsFromInterface :: TcInterface -> Map.Map Entity TcBindingResult
 bindingsFromInterface interface =
@@ -631,7 +631,7 @@ interfaceSchemeType (ForAll variables predicates ty) = foldr TcForAllTy (TcQualT
 failedDesugar :: [String] -> FcDesugarResult
 failedDesugar messages =
   FcDesugarResult
-    { dsProgram = Program emptyImports [],
+    { dsProgram = Program emptyImports [] Map.empty,
       dsSuccess = False,
       dsErrors = messages
     }
@@ -1289,3 +1289,50 @@ resolvedModuleOrigin checked =
   case Syn.moduleIdentity checked of
     Just (TcModuleIdentity package moduleName') -> (package, moduleName')
     Nothing -> error "System FC module has no TcModuleIdentity annotation"
+
+-- | The source locations of the top-level bindings and the data constructors
+-- of a module. The info table map of the runtime uses them. The location of
+-- a function covers all of its equations.
+sourceLocations :: (PackageId, Text) -> [Syn.Decl] -> Map.Map Name SourceLocation
+sourceLocations (packageId, currentModule) =
+  Map.fromListWith joinSourceLocations . concatMap (declLocations Nothing)
+  where
+    origin = OriginTop packageId currentModule
+    declLocations outer decl =
+      case decl of
+        Syn.DeclSourceSpan span' inner -> declLocations (Syn.knownSourceSpan span' <|> outer) inner
+        Syn.DeclTc _ inner -> declLocations outer inner
+        Syn.DeclError _ inner -> declLocations outer inner
+        -- The span of the declaration is the span of the name. The span of
+        -- each equation is in its match.
+        Syn.DeclValue (Syn.FunctionBind binder matches) ->
+          let name = Name (Syn.unqualifiedNameText binder) SortValue origin
+              matchSpans = [span' | match <- matches, Just span' <- [Syn.knownSourceSpan (Syn.matchSourceSpan match)]]
+           in case matchSpans of
+                [] -> located name (outer <|> Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan binder))
+                _ -> concatMap (located name . Just) matchSpans
+        -- A binding with no arguments, such as @main = body@. Its location
+        -- covers the name and the right-hand side.
+        Syn.DeclValue (Syn.PatternBind _ pattern' rhs)
+          | Syn.PVar binder <- Syn.peelPatternSourceSpan pattern' ->
+              let name = Name (Syn.unqualifiedNameText binder) SortValue origin
+               in located name (outer <|> Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan binder))
+                    <> located name (Syn.knownSourceSpan (rhsSpan rhs))
+        Syn.DeclData dataDecl -> concatMap (constructorLocations Nothing) (Syn.dataDeclConstructors dataDecl)
+        Syn.DeclNewtype newtypeDecl -> concatMap (constructorLocations Nothing) (maybe [] pure (Syn.newtypeDeclConstructor newtypeDecl))
+        _ -> []
+    rhsSpan rhs =
+      case rhs of
+        Syn.UnguardedRhs span' _ _ _ -> span'
+        Syn.GuardedRhss span' _ _ _ -> span'
+    constructorLocations outer constructor =
+      case constructor of
+        Syn.DataConSourceSpan span' inner -> constructorLocations (Syn.knownSourceSpan span' <|> outer) inner
+        Syn.PrefixCon _ _ _ name _ -> constructorLocation outer name
+        Syn.InfixCon _ _ _ _ name _ -> constructorLocation outer name
+        Syn.RecordCon _ _ _ name _ -> constructorLocation outer name
+        Syn.GadtCon _ _ _ names _ -> concatMap (constructorLocation outer) names
+        _ -> []
+    constructorLocation outer name =
+      located (Name (Syn.unqualifiedNameText name) SortDataConstructor origin) (outer <|> Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan name))
+    located name = maybe [] (\span' -> [(name, spanSourceLocation currentModule span')])

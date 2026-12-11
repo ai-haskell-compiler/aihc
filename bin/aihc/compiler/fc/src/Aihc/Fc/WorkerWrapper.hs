@@ -110,22 +110,25 @@ module Aihc.Fc.WorkerWrapper
   )
 where
 
-import Aihc.Fc.Demand (Demand (..), Signature (..), Signatures, buildProduct, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignaturesWith, topValueNames)
+import Aihc.Fc.Demand (Demand (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
+import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
 import Aihc.Fc.Wired (wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
+import Control.DeepSeq (NFData (..))
 import Control.Monad (foldM, guard, mfilter, zipWithM)
 import Control.Monad.Trans.State.Strict (State, evalState, runState, state)
 import Data.Either (isRight, rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -145,6 +148,13 @@ data WorkerWrapperReport = WorkerWrapperReport
     reportConstructedResults :: !Int
   }
   deriving (Eq, Show)
+
+instance NFData WorkerWrapperReport where
+  rnf report = report `seq` ()
+
+-- | The report of a walk that splits nothing.
+noSplits :: WorkerWrapperReport
+noSplits = WorkerWrapperReport 0 0 0
 
 -- | The functions that the pass splits.
 data SplitScope
@@ -231,7 +241,13 @@ workerWrapperProgram primPackage home scope whole program =
       -- such a member takes a product apart only where its body does not
       -- need it whole, so that it does not build the value again.
       boxityOf name = if Map.member name groups then takesApart {boxityAll = True} else takesApart
-      step (supply, report, split) decl =
+      -- Each declaration gets its own walk, with its own supply from the
+      -- same start. A local name only has to be unique in its own
+      -- declaration, and the tidy at the end gives the local names their
+      -- final numbers. A step gives its report, the wrapper that it made,
+      -- its declarations, and its supply at the end.
+      supply0 = maxLocalUnique program + 1
+      step decl =
         case decl of
           -- An imported public function keeps its worker in its own module.
           -- A split here would copy that worker into each consumer.
@@ -239,17 +255,20 @@ workerWrapperProgram primPackage home scope whole program =
             | valVis original == Pub,
               Just origin <- home,
               nameOrigin (valName original) /= origin ->
-                ((supply, report, split), [decl])
+                (noSplits, Nothing, [decl], supply0)
           DeclVal original ->
-            let ((body, local), supply') = runState (splitLocals takesApart types signatures (valBody original)) supply
+            let ((body, local), supply') = runState (splitLocals takesApart types signatures (valBody original)) supply0
                 declaration = original {valBody = body}
-                report' = addReports report local
              in case splitTopLevel supply' declaration of
                   Just ((supply'', counts), decls'@[DeclVal wrapper, DeclVal worker]) ->
-                    ((supply'', addReports report' counts, Map.insert (valName wrapper) (valName worker, valBody wrapper) split), decls')
-                  Just ((supply'', counts), decls') -> ((supply'', addReports report' counts, split), decls')
-                  Nothing -> ((supply', report', split), [DeclVal declaration])
-          _ -> ((supply, report, split), [decl])
+                    (addReports local counts, Just (valName wrapper, (valName worker, valBody wrapper)), decls', supply'')
+                  Just ((supply'', counts), decls') -> (addReports local counts, Nothing, decls', supply'')
+                  Nothing
+                    -- A body without a local split stays the same object,
+                    -- so that the pass does not copy the program.
+                    | local == noSplits -> (local, Nothing, [decl], supply0)
+                    | otherwise -> (local, Nothing, [DeclVal declaration], supply')
+          _ -> (noSplits, Nothing, [decl], supply0)
       splitTopLevel supply declaration = do
         guard (Set.notMember (valName declaration) excluded)
         signature <- Map.lookup (valName declaration) signatures
@@ -271,7 +290,16 @@ workerWrapperProgram primPackage home scope whole program =
               (Just (wrapper, worker, 0, True, True), supply') ->
                 Just ((supply', WorkerWrapperReport 1 0 1), [DeclVal wrapper, DeclVal worker])
               _ -> Nothing
-      ((supply0, final, wrappers), splits) = List.mapAccumL step (maxLocalUnique program + 1, WorkerWrapperReport 0 0 0, Map.empty) decls
+      -- The threads share the facts of the program. They are evaluated
+      -- first, so that no two threads evaluate the same fact.
+      shared = evaluateTypeEnv types `seq` evaluateSignatures signatures `seq` takers `seq` groups `seq` called `seq` excluded `seq` taken
+      steps = shared `seq` parallelMap step decls
+      final = List.foldl' addReports noSplits [report | (report, _, _, _) <- steps]
+      wrappers = Map.fromList [wrapper | (_, Just wrapper, _, _) <- steps]
+      splits = [decls' | (_, _, decls', _) <- steps]
+      -- The calls of the wrappers get fresh names above each name that a
+      -- step made.
+      supply1 = List.foldl' max supply0 [supply' | (_, _, _, supply') <- steps]
       -- A member of a recursive group calls each other member that split
       -- through a copy of its wrapper. The worker of a member already
       -- calls itself through a copy of its own wrapper.
@@ -283,12 +311,15 @@ workerWrapperProgram primPackage home scope whole program =
          in if isWrapper || null others
               then pure declaration
               else (\body -> declaration {valBody = body}) <$> foldM (\current (name, wrapperBody) -> replaceCalls name wrapperBody current) (valBody declaration) others
-      rewritten = evalState (traverse (\decl -> case decl of DeclVal declaration -> DeclVal <$> groupCalls declaration; _ -> pure decl) (concat splits)) supply0
+      rewritten = parallelMap id [case decl of DeclVal declaration -> DeclVal (evalState (groupCalls declaration) supply1); _ -> decl | decl <- concat splits]
    in -- A pass that splits nothing leaves each body as it is, so it does
       -- not tidy the program again.
       if reportWorkers final == 0
         then (program, final)
-        else (tidyProgram (addTupleImports program {programDecls = rewritten}), final)
+        else
+          -- A worker has the location of its original.
+          let locations = inheritLocations workers (programLocations program)
+           in (tidyProgram (addTupleImports program {programDecls = rewritten, programLocations = locations}), final)
 
 addReports :: WorkerWrapperReport -> WorkerWrapperReport -> WorkerWrapperReport
 addReports a b =

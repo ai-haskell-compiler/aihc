@@ -48,6 +48,7 @@ import Data.Ix (inRange)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -60,7 +61,7 @@ formatMagic = "aihc-system-fc"
 
 -- | The version of the format. Change it when the layout changes.
 formatVersion :: Int
-formatVersion = 5
+formatVersion = 7
 
 -- | The name of the System FC file in the directory of a module.
 --
@@ -139,7 +140,19 @@ encodeBody :: Program -> Encode Builder.Builder
 encodeBody program = do
   imports <- encodeImports (programImports program)
   decls <- encodeList encodeDecl (programDecls program)
-  pure (imports <> decls)
+  locations <- encodeMap encodeLocation (programLocations program)
+  pure (imports <> decls <> locations)
+
+encodeLocation :: SourceLocation -> Encode Builder.Builder
+encodeLocation location = do
+  file <- textIndex (locationFile location)
+  pure
+    ( cborInt file
+        <> cborInt (locationStartLine location)
+        <> cborInt (locationStartColumn location)
+        <> cborInt (locationEndLine location)
+        <> cborInt (locationEndColumn location)
+    )
 
 encodeList :: (value -> Encode Builder.Builder) -> [value] -> Encode Builder.Builder
 encodeList encode values = do
@@ -235,7 +248,12 @@ encodeType :: Type -> Encode Builder.Builder
 encodeType ty = cborInt <$> typeIndex ty
 
 encodeBinder :: Binder -> Encode Builder.Builder
-encodeBinder binder = (<>) <$> encodeName (binderName binder) <*> encodeType (binderType binder)
+encodeBinder binder = do
+  name <- encodeName (binderName binder)
+  ty <- encodeType (binderType binder)
+  -- The place in the source is a list of zero or one locations.
+  source <- encodeList encodeLocation (maybeToList (sourceNoteLocation (binderSource binder)))
+  pure (name <> ty <> source)
 
 encodeImports :: Imports -> Encode Builder.Builder
 encodeImports imports =
@@ -527,7 +545,17 @@ getProgram = do
   let tables = Decoded texts names types
   imports <- getImports tables
   decls <- getList (getDecl tables)
-  pure $! Program imports decls
+  locations <- Map.fromDistinctAscList <$!> getList ((,) <$!> getName tables <*!> getLocation tables)
+  pure $! Program imports decls locations
+
+getLocation :: Decoded -> Decode SourceLocation
+getLocation tables =
+  SourceLocation
+    <$!> getTextIndex tables
+    <*!> getInt
+    <*!> getInt
+    <*!> getInt
+    <*!> getInt
 
 -- | A list. Each element is evaluated before the next one is read.
 getList :: Decode value -> Decode [value]
@@ -640,7 +668,11 @@ getType :: Decoded -> Decode Type
 getType tables = getEntry "type" (decodedTypes tables)
 
 getBinder :: Decoded -> Decode Binder
-getBinder tables = Binder <$!> getName tables <*!> getType tables
+getBinder tables =
+  BinderWith
+    <$!> getName tables
+    <*!> getType tables
+    <*!> (SourceNote . listToMaybe <$!> getList (getLocation tables))
 
 getImports :: Decoded -> Decode Imports
 getImports tables =
