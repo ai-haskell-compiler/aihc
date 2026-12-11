@@ -60,6 +60,7 @@ import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), openRemote)
 import Control.Concurrent (forkIO)
+import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, retry)
@@ -127,7 +128,10 @@ data BuildCache = BuildCache
     cacheRemote :: !(MVar RemoteState),
     -- | The uploads to the remote store that did not end.
     cacheUploads :: !(TVar Int),
-    cacheUploadSlots :: !QSem
+    cacheUploadSlots :: !QSem,
+    -- | The downloads of blobs from the remote store that can run at one
+    -- time, for all workers together. See 'fetchRemoteEntry'.
+    cacheDownloadSlots :: !QSem
   }
 
 data RemoteState
@@ -254,7 +258,14 @@ openBuildCache given storeRoot buildRoot = do
           remote <- newMVar (maybe RemoteNone RemoteClosed (settingsRemote settings))
           uploads <- newTVarIO 0
           slots <- newQSem 4
-          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots))
+          downloads <- newQSem maxConcurrentDownloads
+          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots downloads))
+
+-- | The most blob downloads from the remote store at one time. A request
+-- to a remote store takes a long time and uses almost no processor time.
+-- Thus this limit is larger than the number of workers.
+maxConcurrentDownloads :: Int
+maxConcurrentDownloads = 16
 
 -- | The action key of a list of parts. Each part has a length prefix, so two
 -- lists give the same key only when they are equal.
@@ -364,6 +375,10 @@ lookupEntries cache key = do
 
 -- | Get the entry of a key and its blobs from the remote store into the
 -- local cache. A blob whose bytes do not have its digest is refused.
+--
+-- The blobs of the entry download at the same time, because each request
+-- waits mostly for the network. 'cacheDownloadSlots' limits the downloads
+-- of all workers together.
 fetchRemoteEntry :: BuildCache -> Text -> IO [CacheEntry]
 fetchRemoteEntry cache key = do
   fetched <- withRemote cache $ \remote -> do
@@ -372,20 +387,12 @@ fetchRemoteEntry cache key = do
     case decodeCbor . BL.fromStrict =<< maybe (Left "absent") Right bytes of
       Left _ -> pure Nothing
       Right entry -> do
-        complete <- flip allM (entryFiles entry) $ \file -> do
-          let blob = blobPath (cacheRoot cache) (cacheFileDigest file)
-          exists <- doesFileExist blob
-          if exists
-            then pure True
-            else do
-              content <- storeGetBlob store (cacheFileDigest file)
-              case content of
-                Just value
-                  | hexDigest value == cacheFileDigest file && toInteger (BS.length value) == cacheFileSize file -> do
-                      writeBlob cache blob value
-                      pure True
-                _ -> pure False
-        if not complete
+        -- Two files of an entry can have the same blob. Each blob then
+        -- downloads one time.
+        let files = Map.elems (Map.fromList [(cacheFileDigest file, file) | file <- entryFiles entry])
+        missing <- filterM (fmap not . doesFileExist . blobPath (cacheRoot cache) . cacheFileDigest) files
+        fetched <- mapConcurrently (bracket_ (waitQSem (cacheDownloadSlots cache)) (signalQSem (cacheDownloadSlots cache)) . fetchBlob store) missing
+        if not (and fetched)
           then pure Nothing
           else do
             let directory = actionDirectory (cacheRoot cache) key
@@ -394,6 +401,15 @@ fetchRemoteEntry cache key = do
             writeAtomic cache path (encodeCbor entry)
             pure (Just entry {entryLocation = path})
   pure (maybe [] pure (join fetched))
+  where
+    fetchBlob store file = do
+      content <- storeGetBlob store (cacheFileDigest file)
+      case content of
+        Just value
+          | hexDigest value == cacheFileDigest file && toInteger (BS.length value) == cacheFileSize file -> do
+              writeBlob cache (blobPath (cacheRoot cache) (cacheFileDigest file)) value
+              pure True
+        _ -> pure False
 
 -- | Write a new blob into the local cache as a read-only file.
 writeBlob :: BuildCache -> FilePath -> BS.ByteString -> IO ()
