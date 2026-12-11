@@ -54,6 +54,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTrivial, maxLocalUnique, substExpr, substTypeExpr)
 import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (substType, substTypes, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
@@ -61,6 +62,7 @@ import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative ((<|>))
 import Control.Monad (zipWithM)
+import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, execState, get, modify', put, runState, state)
 import Data.Either (lefts, rights)
 import Data.List (foldl')
@@ -88,6 +90,10 @@ data SpecialiseReport = SpecialiseReport
 instance Semigroup SpecialiseReport where
   SpecialiseReport a b c <> SpecialiseReport d e f = SpecialiseReport (a + d) (b + e) (c + f)
 
+-- | The fields are strict, so the normal form is the weak head normal form.
+instance NFData SpecialiseReport where
+  rnf report = report `seq` ()
+
 instance Monoid SpecialiseReport where
   mempty = SpecialiseReport 0 0 0
 
@@ -104,7 +110,15 @@ type SpecM = State (Int, SpecialiseReport)
 -- group, recursive or not.
 specialiseProgram :: Program -> (Program, SpecialiseReport)
 specialiseProgram program =
-  let (decls, (_, report)) = runState (mapM onDecl (programDecls program)) (maxLocalUnique program + 1, mempty)
+  let -- Each declaration gets its own supply from the same start. The
+      -- tidy at the end gives the same names as one supply for all.
+      supply = maxLocalUnique program + 1
+      walkDecl decl =
+        let (decl', (_, declReport)) = runState (onDecl decl) (supply, mempty)
+         in (decl', declReport)
+      walked = parallelMap walkDecl (programDecls program)
+      decls = map fst walked
+      report = foldMap snd walked
    in -- A pass that makes no copy leaves each body as it is, so it does
       -- not tidy the program again.
       if report == mempty then (program, report) else (tidyProgram program {programDecls = decls}, report)

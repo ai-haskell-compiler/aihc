@@ -37,23 +37,25 @@ module Aihc.Fc.Inline
   )
 where
 
-import Aihc.Fc.Demand (Signatures, topLevelSignatures)
+import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
+import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, runState, state)
 import Data.Foldable (fold)
-import Data.Graph (SCC (..), stronglyConnComp)
+import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -399,6 +401,24 @@ data StableVisit = StableVisit
     visitExempt :: !Int
   }
 
+-- | A walk of a body against the state at the start of its level: the
+-- version of the body that it walked, the supply it started from, the
+-- new body, and the state at its end. See 'inlineRound'.
+data Speculation = Speculation
+  { speculationVersion :: !Int,
+    speculationStart :: !Int,
+    speculationBody :: !Expr,
+    -- | Whether the new body differs from the body. A comparison walks
+    -- the whole body, so the thread of the walk makes it.
+    speculationChanged :: !Bool,
+    speculationState :: !SimplState
+  }
+
+-- | The fields of a walk state are strict, so the body is the rest of
+-- the normal form.
+instance NFData Speculation where
+  rnf speculation = rnf (speculationBody speculation)
+
 data Inliner = Inliner
   { inEnv :: !TypeEnv,
     inDecls :: !(Map Name ValDecl),
@@ -695,15 +715,60 @@ runRounds config rounds st
 
 -- | Walk the values from the leaves of the call graph to its roots, and
 -- inline into each body the candidates that it references.
+--
+-- The values go in the order of their level in the call graph: a value
+-- that calls no other value of the round has level zero, and each other
+-- value has a level one above the highest level of its callees. No value
+-- calls a value of the same level, so the walks of one level are
+-- independent. They run in parallel against the state at the start of
+-- the level, and the results then go into the state in the order of the
+-- level. Thus a walk does not see the changes that the other values of
+-- its level make to the use counts. The result does not depend on the
+-- number of threads.
 inlineRound :: InlineConfig -> Inliner -> Inliner
-inlineRound config st0 = List.foldl' step st0 sccs
+inlineRound config st0 = shared `seq` List.foldl' level st0 levels
   where
+    -- The walks of a level share the facts of the round. They are
+    -- evaluated first, so that no two threads evaluate the same fact.
+    shared = evaluateTypeEnv (inEnv st0) `seq` evaluateSignatures (inSignatures st0) `seq` known `seq` knownVersions `seq` knownNames `seq` diverging `seq` blocked `seq` reducing `seq` inTemplates `seq` levelOf
     -- Here we want to include all bodies as nodes, even those that don't
     -- reference any other values.
     -- A value calls the values its unfolding names too, at each copy of
     -- the unfolding. Thus a cycle through an unfolding is a cycle.
     graph = [(name, name, Set.toList (copyReferences st0 name)) | name <- Map.keys (inBodies st0)]
     sccs = stronglyConnComp graph
+    -- The level of each value. The components come callees first.
+    levelOf =
+      List.foldl'
+        ( \levels scc ->
+            let names = flattenSCC scc
+                group = Set.fromList names
+                callees = [callee | name <- names, callee <- Set.toList (copyReferences st0 name), Set.notMember callee group]
+                height = maximum (0 : [1 + Map.findWithDefault 0 callee levels | callee <- callees])
+             in List.foldl' (\current name -> Map.insert name height current) levels names
+        )
+        Map.empty
+        sccs
+    levels =
+      map (map snd) $
+        List.groupBy (\left right -> fst left == fst right) $
+          List.sortOn fst [(levelOf Map.! head (flattenSCC scc), scc) | scc <- sccs]
+    -- The walks of each component of a level run against the state at the
+    -- start of the level. The values of a recursive group go in order,
+    -- each against the state that the earlier ones give.
+    level st group =
+      let speculate names =
+            snd $
+              List.foldl'
+                ( \(current, found) name ->
+                    case visitValue config known knownVersions knownNames diverging blocked reducing inTemplates Map.empty current name of
+                      (next, Just speculation) -> (next, (name, speculation) : found)
+                      (next, Nothing) -> (next, found)
+                )
+                (st, [])
+                names
+          speculations = Map.fromList (concat (parallelMap speculate (map flattenSCC group)))
+       in List.foldl' (step speculations) st group
     known = knownValues st0
     -- Known values use the round-start bodies, so their versions must match.
     knownVersions = Map.restrictKeys (inVersions st0) (Map.keysSet known)
@@ -726,10 +791,10 @@ inlineRound config st0 = List.foldl' step st0 sccs
           let calls = MonoidMap.get name (inCalls st0),
           calls > 0
         ]
-    step st scc =
+    step speculations st scc =
       case scc of
-        AcyclicSCC name -> simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
-        CyclicSCC names -> List.foldl' (simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates) st names
+        AcyclicSCC name -> fst (visitValue config known knownVersions knownNames diverging blocked reducing inTemplates speculations st name)
+        CyclicSCC names -> List.foldl' (\current name -> fst (visitValue config known knownVersions knownNames diverging blocked reducing inTemplates speculations current name)) st names
 
 -- | Keep enough calls opaque to break every cycle. Prefer a value that
 -- cannot be copied, then a large body without an INLINE request.
@@ -797,12 +862,17 @@ copiedReferences st name =
     Nothing -> MonoidMap.get name (inRefs st)
 
 -- | Simplify one body with the candidates it references.
-simplifyValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Inliner
-simplifyValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
-  | name `Set.member` inDead st = st
+--
+-- The result also has the walk of the body, when the visit walked it. The
+-- given walks are results of earlier walks against the state at the
+-- start of the level. The visit uses such a walk of the same body in
+-- place of a new walk. See 'inlineRound'.
+visitValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Map Name Speculation -> Inliner -> Name -> (Inliner, Maybe Speculation)
+visitValue config known knownVersions knownNames diverging blocked reducing inTemplates speculations st name
+  | name `Set.member` inDead st = (st, Nothing)
   | otherwise =
       case Map.lookup name (inBodies st) of
-        Nothing -> st
+        Nothing -> (st, Nothing)
         Just body ->
           let references = MonoidMap.get name (inRefs st)
               -- A copy of a candidate brings the calls of its own body. They
@@ -902,7 +972,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 )
                                 <> rest
                             )
-              visit simplState =
+              visit start simplState =
                 StableVisit
                   candidateVersions
                   (Map.fromSet (`Map.lookup` knownVersions) dependencies)
@@ -910,7 +980,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                   (Map.fromSet (`Map.lookup` diverging) dependencies)
                   credit
                   allowance
-                  (ssSupply simplState - inSupply st)
+                  (ssSupply simplState - start)
                   (ssInlined simplState)
                   (ssRulesFired simplState)
                   (ssExempt simplState)
@@ -923,8 +993,10 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                   && not (hasLocalCandidate body)
                   && not (hasLiteralPrimitiveCall body)
                   && not (any (`Map.member` inRules st) (Set.toList (exprValueNames body)))
+              version = inVersions st Map.! name
            in case cached of
                 Just previous ->
+                  flip (,) Nothing $
                   killDead
                     st
                       { inSupply = inSupply st + visitSupply previous,
@@ -935,7 +1007,7 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                     (Set.toList (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
                 Nothing ->
                   if skip
-                    then st
+                    then (st, Nothing)
                     else
                       let simpl =
                             Simpl
@@ -964,9 +1036,16 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                                 spEscapes = True,
                                 spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
                               }
-                          (body', simplState) =
-                            runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
-                          changed = body' /= body
+                          speculation =
+                            case Map.lookup name speculations of
+                              Just previous
+                                | speculationVersion previous == version -> previous
+                              _ ->
+                                let (walked, walkState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
+                                 in Speculation version (inSupply st) walked (walked /= body) walkState
+                          body' = speculationBody speculation
+                          simplState = speculationState speculation
+                          changed = speculationChanged speculation
                           (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
                           isInlined reason = case reason of
                             Inlined {} -> True
@@ -974,19 +1053,24 @@ simplifyValue config known knownVersions knownNames diverging blocked reducing i
                           visits
                             | inlineRounds config <= 1 = inVisits st
                             | changed = Map.delete name (inVisits st)
-                            | otherwise = Map.insert name (visit simplState) (inVisits st)
+                            | otherwise = Map.insert name (visit (speculationStart speculation) simplState) (inVisits st)
                           updated = if changed then updateBody st name body' else st
                           oldUses = MonoidMap.get name (inBodyUses st)
                           newUses = MonoidMap.get name (inBodyUses updated)
                           counts' = (inCounts st <> newUses) `MonoidMap.minus` oldUses
                           calls' = (inCalls st <> MonoidMap.get name (inBodyCalls updated)) `MonoidMap.minus` MonoidMap.get name (inBodyCalls st)
-                       in killDead
+                       in flip (,) (Just speculation) $
+                          killDead
                             updated
                               { inVisits = visits,
                                 inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
                                 inCounts = counts',
                                 inCalls = calls',
-                                inSupply = ssSupply simplState,
+                                -- A walk that ran against an older state
+                                -- started from an older supply. Its names
+                                -- are new in its own body, and the supply
+                                -- stays above every name.
+                                inSupply = max (inSupply st) (ssSupply simplState),
                                 inSites = inSites st + ssInlined simplState,
                                 inRulesFired = inRulesFired st + ssRulesFired simplState,
                                 inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
