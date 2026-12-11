@@ -5571,30 +5571,37 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
     lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    -- Only the name and the program of the module go to the lowering.
+    -- After the lowering, nothing refers to the module, so the collector
+    -- can free its System FC while GRIN, Lir, and the object are made. An
+    -- observer keeps the System FC, because it receives it.
     compileOne total fcModule = do
+      let !name = fcModuleName fcModule
+          program = fcProgram fcModule
       timings <-
-        if null (Fc.programDecls (fcProgram fcModule))
+        if null (Fc.programDecls program)
           then do
-            (_, elapsed) <- measureTime (writeEmptyModule fcModule)
+            (_, elapsed) <- measureTime (writeEmptyModule name)
             pure mempty {lowerNativeNs = elapsed}
           else do
-            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule fcModule)
-            forM_ (compileObserver config) $ \observe ->
-              observe
-                ( ObservedPhases
-                    PhaseOutput
-                      { phasePackage = Nothing,
-                        phaseModule = fcModuleName fcModule,
-                        phaseFc = fcProgram fcModule,
-                        phaseGrin = plainProgram,
-                        phaseCpsGrin = Grin.cpsGrinProgram cpsProgram,
-                        phaseGcGrin = gcProgram,
-                        phaseLirSettings = lirSettings
-                      }
-                )
-            (_, nativeElapsed) <- measureTime (writeModule (fcModuleName fcModule) gcProgram)
+            let !observeFc = (\observe -> observe . phaseOutput name program) <$> compileObserver config
+            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule name program)
+            forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
+            (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
             pure (LowerTimings grinElapsed analysisNs rewriteNs nativeElapsed)
       pure $! total <> timings
+
+    phaseOutput name program plainProgram cpsProgram gcProgram =
+      ObservedPhases
+        PhaseOutput
+          { phasePackage = Nothing,
+            phaseModule = name,
+            phaseFc = program,
+            phaseGrin = plainProgram,
+            phaseCpsGrin = Grin.cpsGrinProgram cpsProgram,
+            phaseGcGrin = gcProgram,
+            phaseLirSettings = lirSettings
+          }
 
     writeModule name gcProgram = do
       let paths = outputPaths name
@@ -5612,9 +5619,8 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
         unless keepNative (removeFile (outputNativePath paths))
       verbose ("Write object: " <> T.unpack name)
 
-    writeEmptyModule fcModule = do
-      let name = fcModuleName fcModule
-          paths = outputPaths name
+    writeEmptyModule name = do
+      let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
       BS.writeFile (outputObjectPath paths) ""
       when (compileKeepGrin config) $ do
@@ -5625,18 +5631,17 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
       when keepNative (writeFile (outputNativePath paths) "")
       verbose ("Write empty object: " <> T.unpack name)
 
-    lowerGrinModule fcModule = do
-      let name = fcModuleName fcModule
-          paths = outputPaths name
-      verbose ("Lower GRIN: " <> T.unpack (fcModuleName fcModule))
-      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage (fcProgram fcModule))
+    lowerGrinModule name program = do
+      let paths = outputPaths name
+      verbose ("Lower GRIN: " <> T.unpack name)
+      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
       (plainProgram, analysisNs, rewriteNs) <-
         if compileGrinPointsTo config
           then optimizeGrinPointsTo verbose name loweredProgram
           else pure (loweredProgram, 0, 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
-        unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show plainErrors)))
+        unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack name <> ": " <> show plainErrors)))
       when keepGrin $ do
         writeGrinFile (outputGrinPath paths) plainProgram
         verbose ("Write GRIN: " <> T.unpack name)
@@ -5647,7 +5652,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
       let gcProgram = Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram)
       when (compileLint config) $ do
         let gcErrors = Grin.lintGcProgram gcProgram
-        unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show gcErrors)))
+        unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack name <> ": " <> show gcErrors)))
       when keepGrin $ do
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)
