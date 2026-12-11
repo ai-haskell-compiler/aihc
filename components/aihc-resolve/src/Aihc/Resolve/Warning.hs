@@ -37,7 +37,7 @@ import Control.Applicative ((<|>))
 import Data.Char (isAlpha)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing, mapMaybe)
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -266,9 +266,13 @@ unusedPatternBindWarnings flag decl =
 -- instances, and it gets no warning. An entity that two imports give
 -- makes both imports used. Thus the warning is only for an import that
 -- gives no entity that the module uses.
+--
+-- An import with no source span gets no warning. The compiler added it,
+-- for example for the Template Haskell quotes, and the user cannot remove
+-- it.
 unusedImportWarnings :: WarningInput -> Set.Set Entity -> [ResolveWarning]
 unusedImportWarnings input used =
-  concatMap check (warningInputImports input)
+  concatMap check (filter (isJust . knownSourceSpan . importDeclSourceSpan) (warningInputImports input))
   where
     check importDecl =
       case importMatches (warningInputPackage input) (warningInputExports input) importDecl of
