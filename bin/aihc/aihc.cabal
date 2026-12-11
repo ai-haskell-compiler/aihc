@@ -4,11 +4,19 @@ version: 0.3.6
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
+extra-doc-files: CHANGELOG.md
 author: David Himmelstrup
 maintainer: lemmih@gmail.com
 category: Development
 synopsis: The AIHC compiler and its command-line tool
-description: The AIHC package contains the compiler and its command-line tool.
+description:
+  The AIHC package contains the compiler and its command-line tool.
+  Version 0.3.6 is an early release.
+  The interface can change before version 1.0.0.0.
+  A change that breaks the interface increases the second version number.
+
+homepage: https://github.com/ai-haskell-compiler/aihc
+bug-reports: https://github.com/ai-haskell-compiler/aihc/issues
 extra-source-files:
   compiler/arm64/test/Test/Fixtures/asm/*.lir
   compiler/arm64/test/Test/Fixtures/asm/*.s
@@ -152,6 +160,11 @@ data-files:
   compiler/wasm/runtime/wit/deps/clocks.wit
   compiler/wasm/runtime/wit/deps/filesystem.wit
   compiler/wasm/runtime/wit/deps/http.wit
+
+source-repository head
+  type: git
+  location: https://github.com/ai-haskell-compiler/aihc.git
+  subdir: bin/aihc
 
 flag embed-core-libs
   description:
@@ -364,30 +377,30 @@ library
     aihc:hackage,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-cpp,
-    aihc-parser:{aihc-parser, data, generic, nfdata},
+    aihc-cpp >=2.0 && <2.1,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
     aihc-resolve ==0.1.0.0,
     aihc-tc ==0.1.0.0,
     array >=0.5 && <0.6,
-    async,
+    async >=2.2 && <2.3,
     base >=4.16 && <5,
     binary >=0.8 && <0.9,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
-    cryptohash-sha256,
-    deepseq,
+    cryptohash-sha256 >=0.11 && <0.12,
+    deepseq >=1.4 && <1.6,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
     megaparsec >=9.0 && <10,
     monoidmap >=0.2.0.0 && <0.3,
     optparse-applicative >=0.16 && <0.19,
-    prettyprinter,
+    prettyprinter >=1.7 && <1.8,
     primitive >=0.9 && <0.10,
     process >=1.6 && <1.8,
     stm >=2.5 && <2.6,
     text >=2.1.4 && <2.2,
     time >=1.9 && <1.15,
-    transformers,
+    transformers >=0.5.6 && <0.7,
     unix >=2.7 && <2.9,
     vector >=0.13 && <0.14,
 
@@ -519,7 +532,7 @@ library http
     -- crypton-x509-system before 1.10.2 reads an empty SSL_CERT_FILE as a
     -- file name and trusts no certificate. A Nix shell sets this value.
     build-depends:
-      crypton-x509-system >=1.10.2,
+      crypton-x509-system >=1.10.2 && <1.11,
       http-client >=0.5 && <0.8,
       http-client-tls ==0.4.*,
       http-types >=0.9 && <0.13,
@@ -545,20 +558,20 @@ library package-plan
   build-depends:
     aihc:hackage,
     aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-cpp,
-    aihc-parser:{aihc-parser, data, generic, nfdata},
+    aihc-cpp >=2.0 && <2.1,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
     base >=4.16 && <5,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     cryptohash-sha256 >=0.11 && <0.12,
-    deepseq,
+    deepseq >=1.4 && <1.6,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
     megaparsec >=9.0 && <10,
     monoidmap >=0.2.0.0 && <0.3,
     text >=2.1.4 && <2.2,
     time >=1.9 && <1.15,
-    transformers,
+    transformers >=0.5.6 && <0.7,
 
   default-extensions: OverloadedStrings
   ghc-options: -Wall
@@ -668,26 +681,26 @@ test-suite spec
     aihc:hackage,
     aihc:json,
     aihc:package-plan,
-    aihc-parser:{aihc-parser, data, generic, nfdata},
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
     aihc-resolve ==0.1.0.0,
     aihc-tc ==0.1.0.0,
-    async,
+    async >=2.2 && <2.3,
     base >=4.16 && <5,
-    bytestring,
-    containers,
-    directory,
-    filepath,
-    hedgehog,
-    prettyprinter,
-    process,
-    tasty,
-    tasty-hedgehog,
-    tasty-hunit,
-    temporary,
-    text,
-    time,
-    transformers,
-    unix,
+    bytestring >=0.10.8 && <0.13,
+    containers >=0.5 && <0.9,
+    directory >=1.2.3 && <1.5,
+    filepath >=1.3.0.1 && <1.6,
+    hedgehog >=1.4 && <1.6,
+    prettyprinter >=1.7 && <1.8,
+    process >=1.6 && <1.8,
+    tasty >=1.4 && <1.6,
+    tasty-hedgehog >=1.4 && <1.5,
+    tasty-hunit >=0.10 && <0.11,
+    temporary >=1.3 && <1.4,
+    text >=2.1.4 && <2.2,
+    time >=1.9 && <1.15,
+    transformers >=0.5.6 && <0.7,
+    unix >=2.7 && <2.9,
 
 test-suite hackage-spec
   import: test-options
@@ -696,18 +709,18 @@ test-suite hackage-spec
   main-is: Spec.hs
   build-depends:
     aihc:hackage,
-    aihc-cabal-syntax,
+    aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
     base >=4.16 && <5,
-    bytestring,
-    containers,
-    directory,
-    filepath,
-    hedgehog,
-    tasty,
-    tasty-hedgehog,
-    tasty-hunit,
-    text,
+    bytestring >=0.10.8 && <0.13,
+    containers >=0.5 && <0.9,
+    directory >=1.2.3 && <1.5,
+    filepath >=1.3.0.1 && <1.6,
+    hedgehog >=1.4 && <1.6,
+    tasty >=1.4 && <1.6,
+    tasty-hedgehog >=1.4 && <1.5,
+    tasty-hunit >=0.10 && <0.11,
+    text >=1.2.3 && <2.2,
 
 test-suite hackage-fetch-spec
   import: test-options
@@ -718,13 +731,13 @@ test-suite hackage-fetch-spec
     aihc:hackage,
     aihc:hackage-fetch,
     base >=4.16 && <5,
-    bytestring,
-    directory,
-    filepath,
-    hedgehog,
-    tasty,
-    tasty-hedgehog,
-    tasty-hunit,
+    bytestring >=0.10.8 && <0.13,
+    directory >=1.2.3 && <1.5,
+    filepath >=1.3.0.1 && <1.6,
+    hedgehog >=1.4 && <1.6,
+    tasty >=1.4 && <1.6,
+    tasty-hedgehog >=1.4 && <1.5,
+    tasty-hunit >=0.10 && <0.11,
 
   if !flag(hackage)
     buildable: False
@@ -738,18 +751,18 @@ test-suite package-plan-spec
     aihc:hackage,
     aihc:hackage-fetch,
     aihc:package-plan,
-    aihc-cabal-syntax,
-    aihc-parser:{aihc-parser, data, generic, nfdata},
+    aihc-cabal-syntax >=2.0 && <2.1,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
     base >=4.16 && <5,
-    bytestring,
-    containers,
-    directory,
-    filepath,
-    hedgehog,
-    tasty,
-    tasty-hedgehog,
-    tasty-hunit,
-    text,
+    bytestring >=0.10.8 && <0.13,
+    containers >=0.5 && <0.9,
+    directory >=1.2.3 && <1.5,
+    filepath >=1.3.0.1 && <1.6,
+    hedgehog >=1.4 && <1.6,
+    tasty >=1.4 && <1.6,
+    tasty-hedgehog >=1.4 && <1.5,
+    tasty-hunit >=0.10 && <0.11,
+    text >=2.1.4 && <2.2,
 
   if !flag(hackage)
     buildable: False
@@ -762,11 +775,11 @@ test-suite json-spec
   build-depends:
     aihc:json,
     base >=4.16 && <5,
-    bytestring,
-    hedgehog,
-    tasty,
-    tasty-hedgehog,
-    tasty-hunit,
-    text,
+    bytestring >=0.10.8 && <0.13,
+    hedgehog >=1.4 && <1.6,
+    tasty >=1.4 && <1.6,
+    tasty-hedgehog >=1.4 && <1.5,
+    tasty-hunit >=0.10 && <0.11,
+    text >=2.0 && <2.2,
 
   default-extensions: OverloadedStrings
