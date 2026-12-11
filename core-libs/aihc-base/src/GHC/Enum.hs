@@ -35,7 +35,6 @@ import GHC.Prim
     not#,
     ord#,
     seq,
-    uncheckedShiftRL#,
     word16ToWord#,
     word2Int#,
     word32ToWord#,

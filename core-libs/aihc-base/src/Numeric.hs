@@ -32,7 +32,7 @@ import GHC.Read.Lex (Lexeme (..), lexP, numberToRational)
 import GHC.Real (showSigned)
 import GHC.Show (intToDigit)
 import Text.ParserCombinators.ReadPrec (readPrec_to_S)
-import Prelude (Bool (..), Char, Eq (..), Fractional (..), Int, Integral (..), Maybe, Num (..), Ord (..), Rational, ReadS, Real (..), RealFloat (..), RealFrac, Show (..), ShowS, String, dropWhile, errorWithoutStackTrace, fromIntegral, id, negate, otherwise, readParen, showChar, showParen, showString, span, (&&), (++), (.), (||))
+import Prelude (Bool (..), Char, Eq (..), Fractional (..), Int, Integral (..), Maybe, Num (..), Ord (..), Rational, ReadS, Real (..), RealFloat (..), RealFrac, Show (..), ShowS, String, dropWhile, errorWithoutStackTrace, fromIntegral, id, negate, otherwise, readParen, showString, span, (&&), (++), (.), (||))
 
 showInt :: (Integral a) => a -> ShowS
 showInt = showIntAtBase 10 intToDigit

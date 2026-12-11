@@ -132,7 +132,7 @@ import GHC.IO.StdHandles (openBinaryFile, openFile, stderr, stdin, stdout, withB
 import GHC.Internal.IO.Types (IOErrorType (..), IOException (..), ioError)
 import System.Posix.Internals (c_getpid, c_unlink, o_CREAT, o_EXCL, o_RDWR, withFilePath)
 import System.Posix.Types (CMode (..))
-import Prelude (Bool (..), Char, FilePath, IO, Integer, Read (..), Show (..), String, appendFile, getChar, getContents, getLine, interact, otherwise, print, pure, putChar, putStr, putStrLn, readFile, readIO, readLn, writeFile, (+), (++), (<), (==), (>>=), (||))
+import Prelude (Bool (..), FilePath, IO, Integer, Show (..), String, appendFile, getChar, getContents, getLine, interact, otherwise, print, pure, putChar, putStr, putStrLn, readFile, readIO, readLn, writeFile, (+), (++), (<), (==), (>>=), (||))
 
 -- | Create a private temporary file with a read-write handle.
 openTempFile :: FilePath -> String -> IO (FilePath, Handle)

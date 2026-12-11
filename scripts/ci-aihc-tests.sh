@@ -170,6 +170,10 @@ build() {
   for package in aihc aihc-dev aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
   done
+  # A project build gets the core libraries as standins and shows no
+  # warnings for them. The script compiles each one as a local package.
+  step "Check the warnings of the core libraries" scripts/check-core-libs-warnings.sh \
+    --target "$target" --store "$cache/core-libs/store" --build-root "$cache/core-libs/build"
   if [ -n "$bundle" ]; then
     mkdir -p "$bundle"
     local component

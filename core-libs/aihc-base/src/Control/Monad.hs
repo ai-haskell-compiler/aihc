@@ -33,8 +33,6 @@ module Control.Monad
     mapAndUnzipM,
     filterM,
     guard,
-    mzero,
-    mplus,
     msum,
     mfilter,
   )
@@ -51,7 +49,6 @@ import Prelude
     Foldable,
     Functor (..),
     Int,
-    Maybe,
     Monad (..),
     Num (..),
     Ord (..),

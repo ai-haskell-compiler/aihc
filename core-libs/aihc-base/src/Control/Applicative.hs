@@ -11,7 +11,6 @@ module Control.Applicative
     ZipList (..),
     asum,
     liftA,
-    liftA2,
     liftA3,
     optional,
     (<$>),

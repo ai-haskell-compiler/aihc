@@ -47,7 +47,7 @@ module GHC.Internal.IO.Types
   )
 where
 
-import Data.Bool (Bool (..), not, (&&))
+import Data.Bool (Bool (..), (&&))
 import Data.Maybe (Maybe (..))
 import Data.Typeable.Internal (Typeable)
 import Foreign.C.Types (CInt)

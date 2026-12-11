@@ -41,7 +41,7 @@ where
 
 import GHC.Exception.Type (Exception (..), SomeException (..))
 import GHC.IO.Unsafe (unsafeDupableInterleaveIO, unsafeDupablePerformIO, unsafeInterleaveIO, unsafePerformIO)
-import GHC.Internal.Base (Maybe (..), Monad (..), String, id)
+import GHC.Internal.Base (Monad (..), String)
 import GHC.Internal.Exception.Type (ExceptionWithContext, WhileHandling (..))
 import GHC.Internal.IO.Throw (annotateIO, catchException, catchNoPropagate, rethrowIO, throwIO)
 import GHC.Prim (RealWorld, State#, catch#, getMaskingState#, maskAsyncExceptions#, maskUninterruptible#, noDuplicate#, seq, unmaskAsyncExceptions#, unsafeCoerce#)

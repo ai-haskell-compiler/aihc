@@ -23,10 +23,9 @@ module GHC.IO.Handle.Text
   )
 where
 
-import Data.Bool (Bool (..), not, (&&))
+import Data.Bool (Bool (..))
 import Data.Maybe (Maybe (..), maybe)
 import Foreign.Marshal.Utils (copyBytes)
-import GHC.Char (chr)
 import GHC.IO (IO (..))
 import GHC.IO.Buffer
   ( Buffer (..),
@@ -35,11 +34,9 @@ import GHC.IO.Buffer
     RawBuffer,
     RawCharBuffer,
     bufferAvailable,
-    bufferElems,
     emptyBuffer,
     isEmptyBuffer,
     readCharBuf,
-    readWord8Buf,
     withRawBuffer,
   )
 import GHC.IO.Handle.Internals
@@ -54,9 +51,9 @@ import GHC.IO.Handle.Internals
 import GHC.IO.Unsafe (unsafeInterleaveIO)
 import GHC.IORef (readIORef, writeIORef)
 import GHC.Int (Int (..))
-import GHC.Internal.Base (Monad (..), String, otherwise, ($), (++), (.))
+import GHC.Internal.Base (Monad (..), String, otherwise, ($), (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Internal.IO.Handle.Read (byteMode, fillIfEmpty, readByte, readChar)
+import GHC.Internal.IO.Handle.Read (byteMode, fillIfEmpty, readChar)
 import GHC.Internal.IO.Types
   ( BufferMode (..),
     Handle (..),
@@ -95,7 +92,7 @@ import GHC.Prim
     (>=#),
   )
 import GHC.Ptr (Ptr (..), castPtr, plusPtr)
-import GHC.Real (Integral (..), fromIntegral)
+import GHC.Real (fromIntegral)
 import GHC.Show (Show (..))
 import GHC.Types (Char (..), isTrue#)
 import GHC.Word (Word8)

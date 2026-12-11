@@ -24,7 +24,7 @@ import Data.Proxy (Proxy (..))
 import GHC.Err (undefined)
 import GHC.Float (Double, Float, RealFloat (..))
 import GHC.Int (Int, Int16, Int32, Int64, Int8)
-import GHC.Internal.Base (Applicative (..), Functor (..), List (..), Maybe (..), Monad (..), String, otherwise)
+import GHC.Internal.Base (List (..), Maybe (..), Monad (..), String, otherwise)
 import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Internal.Integer (Integer)
@@ -48,7 +48,6 @@ import GHC.Prim.Read
     prec,
     readPrec_to_S,
     readS_to_Prec,
-    reset,
     step,
     stringEqual,
     (+++),
