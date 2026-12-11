@@ -59,6 +59,7 @@ import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, decodeCbor, encodeC
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), openRemote)
+import Aihc.Cli.WorkerSlots (WorkerSlots, withoutWorkerSlot)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
@@ -131,7 +132,10 @@ data BuildCache = BuildCache
     cacheUploadSlots :: !QSem,
     -- | The downloads of blobs from the remote store that can run at one
     -- time, for all workers together. See 'fetchRemoteEntry'.
-    cacheDownloadSlots :: !QSem
+    cacheDownloadSlots :: !QSem,
+    -- | The slots of the task graph that uses the cache. A request to the
+    -- remote store gives back the slot of its task. See 'withRemote'.
+    cacheWorkerSlots :: !(Maybe WorkerSlots)
   }
 
 data RemoteState
@@ -240,9 +244,10 @@ defaultGracePeriod = 3600
 
 -- | Open the cache of a store root for a build root, or nothing when the
 -- cache is off. A cache that AIHC cannot make is off, so that a read-only
--- file system does not stop a build.
-openBuildCache :: Maybe CacheSettings -> FilePath -> FilePath -> IO (Maybe BuildCache)
-openBuildCache given storeRoot buildRoot = do
+-- file system does not stop a build. The worker slots are those of the
+-- task graph that does the lookups, if there is one.
+openBuildCache :: Maybe CacheSettings -> Maybe WorkerSlots -> FilePath -> FilePath -> IO (Maybe BuildCache)
+openBuildCache given workerSlots storeRoot buildRoot = do
   settings <- maybe (readCacheSettings storeRoot) pure given
   case settingsRoot settings of
     Nothing -> pure Nothing
@@ -259,7 +264,7 @@ openBuildCache given storeRoot buildRoot = do
           uploads <- newTVarIO 0
           slots <- newQSem 4
           downloads <- newQSem maxConcurrentDownloads
-          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots downloads))
+          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots downloads workerSlots))
 
 -- | The most blob downloads from the remote store at one time. A request
 -- to a remote store takes a long time and uses almost no processor time.
@@ -428,6 +433,9 @@ allM predicate = foldM (\ok item -> if ok then predicate item else pure False) T
 -- | Run an action with the remote store. The store opens at the first use.
 -- When the store fails one time, AIHC shows a warning and does not use the
 -- store again in this process. The result is nothing then.
+--
+-- The action waits for the network and uses almost no processor time.
+-- Thus a task of the graph gives back its worker slot while it runs.
 withRemote :: BuildCache -> (Remote -> IO a) -> IO (Maybe a)
 withRemote cache action = do
   state <- modifyMVar (cacheRemote cache) $ \current -> case current of
@@ -441,7 +449,7 @@ withRemote cache action = do
     other -> pure (other, other)
   case state of
     RemoteOpen remote -> do
-      result <- trySync (action remote)
+      result <- trySync (maybe id withoutWorkerSlot (cacheWorkerSlots cache) (action remote))
       case result of
         Right value -> pure (Just value)
         Left (failure :: SomeException) -> do
