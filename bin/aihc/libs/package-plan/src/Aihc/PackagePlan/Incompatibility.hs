@@ -36,7 +36,10 @@ data Incompatibility = Incompatibility
 -- | Each known incompatibility. Add a new incompatibility to this list.
 knownIncompatibilities :: [Incompatibility]
 knownIncompatibilities =
-  [ known "recaptcha ==0.1.*" "xhtml <3000.3"
+  [ known "recaptcha ==0.1.*" "xhtml <3000.3",
+    -- hledger 2.0 uses the MonadThrow forms of mkQueryKey and
+    -- mkQueryValue. modern-uri 1.0 removed these forms.
+    known "hledger ==2.0" "modern-uri <1"
   ]
   where
     known package dependency =
