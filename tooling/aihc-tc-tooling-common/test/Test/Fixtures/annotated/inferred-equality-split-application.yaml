@@ -1,0 +1,16 @@
+extensions: [FlexibleContexts, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data S = S
+  data Two a = Two a a
+  class IP m where
+    type PI m :: Type
+    str :: PI m -> m (PI m)
+  newtype Box f = Box (f S)
+  gram (Box x) = Two (str S) x
+typechecks: [true]
+status: pass
+reason: The binding gram has no signature. Its residual equality t0 (PI t0) ~ t0 S has no family application at the top, so the context cannot hold it. Its part PI t0 ~ S can go in the context, as in GHC, and gram gets the type (IP f, PI f ~ S) => Box f -> Two (f S). Before the fix, a top-level binding did not split the equality, and the type check failed. The grammars of the tests of grammatical-parsers have this form.

@@ -2,7 +2,9 @@
 # Add new Hackage packages to the survey of docs/hackage-survey.md. The script
 # compiles each new package with GHC first. If GHC compiles it, the script
 # compiles it with aihc too. Then, the script runs the test suites of the
-# package with GHC, and with aihc when they pass with GHC.
+# package with GHC, and with aihc when they pass with GHC. The aihc of the
+# survey is the aihc of this checkout. The released aihc builds it and runs
+# it with `aihc run exe:aihc`.
 set -euo pipefail
 
 usage() {
@@ -17,8 +19,9 @@ Usage: scripts/hackage-survey.sh [OPTION]... [PACKAGE]...
   --target TARGET Compile with aihc for TARGET (default: llvm)
   -O LEVEL        Compile with aihc at optimization level LEVEL: 0, 1, 2 or s
                   (default: 0)
-  --store DIR     Use DIR as the aihc package store
-                  (default: a temporary directory)
+  --store DIR     Use DIR as the aihc package store. The build cache of
+                  aihc is in the store. (default: the default store of
+                  aihc, ~/.cache/aihc/store)
   --log-dir DIR   Keep the GHC and aihc logs of each package in DIR
   --timeout SECONDS
                   Stop one compile after SECONDS (default: 1800)
@@ -35,13 +38,20 @@ Usage: scripts/hackage-survey.sh [OPTION]... [PACKAGE]...
                   a test result, and only with aihc. It does not run them
                   when they failed with GHC. A row changes when a result or
                   the error text changes.
-  --changes FILE  With --recheck, write a Markdown list of the changed rows
-                  to FILE
+  --recheck-failures
+                  Do the same as --recheck, but select only the packages
+                  of the GHC table that failed with aihc: the AIHC value
+                  or the Tests value is "fail".
+  --changes FILE  With --recheck or --recheck-failures, write a Markdown
+                  list of the changed rows to FILE
   --help          Show this message
 
-The aihc executable is taken from $AIHC, and defaults to `aihc` on PATH.
-It runs with the GHC runtime options of $AIHC_GHCRTS. GHC and cabal are taken
-from PATH. The survey file has two tables. The first table lists the packages
+The released aihc is taken from $AIHC, and defaults to `aihc` on PATH. The
+script runs `$AIHC run exe:aihc --locked -- install ...` to compile a package
+and `$AIHC run exe:aihc --locked -- test ...` to run its test suites. Thus the
+released aihc builds the aihc of this checkout and runs it. The aihc of this
+checkout gets the runtime options of $AIHC_RTS. GHC and cabal are taken from
+PATH. The survey file has two tables. The first table lists the packages
 that compile with GHC, with the aihc result and the test result. The second
 table lists the packages that do not compile with GHC, with one line of the
 error. A package that is in a table is not compiled again.
@@ -65,6 +75,8 @@ compile_timeout="1800"
 run_tests="yes"
 tests_only="no"
 recheck="no"
+# With --recheck-failures, select only the rows that failed with aihc.
+recheck_failures="no"
 # With --recheck, the GHC test result of the old row: pass or fail.
 recheck_ghc_tests="pass"
 changes_file=""
@@ -116,6 +128,11 @@ while [ "$#" -gt 0 ]; do
 		recheck="yes"
 		shift
 		;;
+	--recheck-failures)
+		recheck="yes"
+		recheck_failures="yes"
+		shift
+		;;
 	--changes)
 		changes_file="${2:?--changes needs a file}"
 		shift 2
@@ -160,10 +177,13 @@ if [ -z "$log_dir" ]; then
 	log_dir="$work_directory/logs"
 fi
 mkdir -p "$log_dir"
-if [ -z "$store" ]; then
-	store="$work_directory/store"
+# Without --store, aihc uses its default store and the build cache in it.
+# Thus a survey uses the packages and the cache of the earlier builds.
+store_options=()
+if [ -n "$store" ]; then
+	mkdir -p "$store"
+	store_options=(--store "$store")
 fi
-mkdir -p "$store"
 
 # The rows of the two tables, as tab separated lines. The GHC table has the
 # columns "name version aihc tests error". The other table has
@@ -236,7 +256,7 @@ recheck_rows="$work_directory/recheck.tsv"
 : >"$recheck_rows"
 if [ "$recheck" = "yes" ]; then
 	if [ "$tests_only" = "yes" ]; then
-		echo "--recheck and --tests-only do not agree." >&2
+		echo "--recheck, --recheck-failures and --tests-only do not agree." >&2
 		exit 2
 	fi
 	if [ "${#requested[@]}" -gt 0 ]; then
@@ -248,6 +268,8 @@ if [ "$recheck" = "yes" ]; then
 				exit 2
 			fi
 		done
+	elif [ "$recheck_failures" = "yes" ]; then
+		awk -F'\t' '$3 == "fail" || $4 == "fail"' "$ghc_rows" | shuf -n "$count" >"$recheck_rows"
 	else
 		shuf -n "$count" "$ghc_rows" >"$recheck_rows"
 	fi
@@ -314,8 +336,34 @@ if [ "${#packages[@]}" -eq 0 ]; then
 		echo "No packages without a test result to test."
 		exit 0
 	fi
+	if [ "$recheck" = "yes" ]; then
+		echo "No packages to check again."
+		exit 0
+	fi
 	echo "No new packages to survey."
 	exit 0
+fi
+
+# The command that runs the aihc of this checkout. Put the arguments of aihc
+# after it. The released aihc builds it from the working tree and runs it.
+# The runtime options of $AIHC_RTS go to the aihc of this checkout only, and
+# not to the released aihc or to the test suites. aihc finds its core
+# libraries from the repository root.
+aihc_rts=()
+if [ -n "${AIHC_RTS:-}" ]; then
+	read -r -a aihc_rts <<<"$AIHC_RTS"
+	aihc_rts=(+RTS "${aihc_rts[@]}" -RTS)
+fi
+checkout_aihc=("$aihc" run exe:aihc --locked -- "${aihc_rts[@]}")
+
+# Build the aihc of this checkout one time before the survey. Then, each
+# compile below finds the build in the cache. If the build fails, no result
+# of the survey tells about the packages, so the script stops.
+echo "Building the aihc of this checkout with $aihc..."
+if ! "${checkout_aihc[@]}" --help >"$log_dir/aihc-build.log" 2>&1; then
+	echo "Failed to build the aihc of this checkout. The last lines of the log:" >&2
+	tail -n 20 "$log_dir/aihc-build.log" | sed 's/^/  /' >&2
+	exit 1
 fi
 
 # The directory where aihc keeps the Hackage sources it downloads.
@@ -512,8 +560,8 @@ test_package() {
 
 	echo "Running the test suites of $name-$version with aihc"
 	status=0
-	GHCRTS="${AIHC_GHCRTS:-}" run_with_timeout "$aihc" test "$source_directory" --ignore-project \
-		--store "$store" --lint --target "$target" -O "$level" \
+	run_with_timeout "${checkout_aihc[@]}" test "$source_directory" --ignore-project \
+		"${store_options[@]}" --lint --target "$target" -O "$level" \
 		>"$aihc_test_log" 2>&1 || status=$?
 	if [ "$status" -eq 0 ]; then
 		echo "  ok"
@@ -584,11 +632,10 @@ survey_package() {
 
 	echo "Compiling $name-$version with aihc"
 	status=0
-	# aihc finds its core libraries from the repository root. The option
-	# --ignore-project keeps it from the cabal.project and aihc.lock of
-	# this repository.
-	GHCRTS="${AIHC_GHCRTS:-}" run_with_timeout "$aihc" install "$name-$version" --ignore-project \
-		--store "$store" --lint --target "$target" -O "$level" \
+	# The option --ignore-project keeps aihc from the cabal.project and
+	# aihc.lock of this repository.
+	run_with_timeout "${checkout_aihc[@]}" install "$name-$version" --ignore-project \
+		"${store_options[@]}" --lint --target "$target" -O "$level" \
 		>"$aihc_log" 2>&1 || status=$?
 	if [ "$status" -ne 0 ]; then
 		echo "  failed, last lines of the log:"
@@ -629,7 +676,9 @@ write_survey() {
 	release with `cabal build` and GHC. If GHC compiles it, the script compiles
 	the same release with `aihc install NAME-VERSION --lint`. Then, the script
 	runs the test suites of the release with `cabal test`. If they pass with
-	GHC, the script runs them with `aihc test DIR --lint`.
+	GHC, the script runs them with `aihc test DIR --lint`. The aihc of these
+	commands is the aihc of the checkout. The released aihc runs it with
+	`aihc run exe:aihc`.
 
 	The Tests column gives one of these values:
 
@@ -643,7 +692,9 @@ write_survey() {
 	as arguments to survey those packages instead of the download list.
 	The script does not compile a package that is in a table again. To compile
 	a package again, remove its row. To run only the test suites of the
-	packages with the Tests value `-`, give the option `--tests-only`.
+	packages with the Tests value `-`, give the option `--tests-only`. To
+	compile again the packages that failed with aihc, give the option
+	`--recheck-failures`.
 
 	HEADER
 		echo "## Summary"

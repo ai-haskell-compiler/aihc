@@ -31,7 +31,7 @@
       pkgs.haskellPackages.alex
       pkgs.haskellPackages.c2hs
       pkgs.wit-bindgen
-      # tooling/aihc-testing binds to libffi.
+      # The aihc tests bind to libffi.
       pkgs.libffi
       pkgs.zlib
       # terminfo links curses.

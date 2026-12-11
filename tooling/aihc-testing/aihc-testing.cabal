@@ -12,20 +12,25 @@ description:
   Shared test support for the aihc workspace.
 
 library
-  hs-source-dirs: src
+  -- The json library of aihc is private. Thus this package compiles its
+  -- source directory in place, and the modules are hidden.
+  hs-source-dirs:
+    src
+    ../../bin/aihc/libs/json/src
+
   exposed-modules:
     Aihc.Testing.AnnotatedModule
-    Aihc.Testing.Extensions
     Aihc.Testing.FixtureIndex
-    Aihc.Testing.ForeignCall
 
-  -- The system libffi makes the calls of Aihc.Testing.ForeignCall.
-  c-sources: cbits/foreign_call.c
-  extra-libraries: ffi
+  other-modules:
+    Aihc.Json.Decode
+    Aihc.Json.Value
+    Aihc.Yaml
+
   build-depends:
-    aihc-json,
     aihc-parser:{aihc-parser, data, generic, nfdata},
     base >=4.16 && <5,
+    bytestring,
     containers,
     directory,
     filepath,
@@ -48,16 +53,30 @@ executable fixture-extension-progress
   ghc-options: -Wall
   default-language: GHC2021
 
+-- The test gives a value from Aihc.Yaml to Aihc.Testing.FixtureIndex. The
+-- library hides its copy of the json modules. Thus the test compiles the
+-- module and the json modules again, so that both use the same Value type.
 test-suite spec
   type: exitcode-stdio-1.0
-  hs-source-dirs: test
+  hs-source-dirs:
+    test
+    src
+    ../../bin/aihc/libs/json/src
+
   main-is: Spec.hs
+  other-modules:
+    Aihc.Json.Decode
+    Aihc.Json.Value
+    Aihc.Testing.FixtureIndex
+    Aihc.Yaml
+
   build-depends:
-    aihc-json,
     aihc-parser:{aihc-parser, data, generic, nfdata},
-    aihc-testing,
     base >=4.16 && <5,
     bytestring,
+    containers,
+    directory,
+    filepath,
     hedgehog,
     tasty,
     tasty-hedgehog,

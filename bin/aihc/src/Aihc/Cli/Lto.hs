@@ -112,17 +112,20 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       when keepCore $ do
         Fc.writeProgramFile corePath pruned
         verbose "Write FC: program"
-      lowered <- compileFcModules primPackage config verbose (const paths) [FcModule "program" Nothing pruned]
+      -- The program is one module, and nothing else compiles while the
+      -- backend writes its object. Thus the backend writes it in parts, on
+      -- all the capabilities. The object does not depend on their number.
+      capabilities <- getNumCapabilities
+      lowered <- compileFcModules primPackage config verbose (const paths) (Just capabilities) [FcModule "program" Nothing pruned]
       writeFile stampPath current
       finished <- getMonotonicTimeNSec
       forM_ (compilePrintTimings config) $ \printTimings ->
         printTimings
           ( renderLtoTimings
-              [ ("read and merge FC", merging - started),
-                ("FC passes", optimizing - merging),
-                ("prune FC", pruning - optimizing)
-              ]
+              (merging - started)
               passTimes
+              (optimizing - merging)
+              (pruning - optimizing)
               lowered
               (finished - started)
           )
@@ -130,16 +133,18 @@ compileLtoProgram primPackage config buildRoot corePaths = do
 
 -- | The timing lines of a whole-program compile. The GRIN phase is lazy,
 -- so a part of its work can be counted in the object step.
-renderLtoTimings :: [(String, Word64)] -> [(Text, Word64)] -> LowerTimings -> Word64 -> String
-renderLtoTimings steps passes lowered total =
+renderLtoTimings :: Word64 -> [(Text, Word64)] -> Word64 -> Word64 -> LowerTimings -> Word64 -> String
+renderLtoTimings merge passes passTotal prune lowered total =
   unlines
-    ( map line steps
+    ( [line ("read and merge FC", merge)]
         <> [line ("FC pass " <> T.unpack name, ns) | (name, ns) <- passes]
-        <> [ line ("GRIN lowering", lowerGrinNs lowered - pointsTo),
+        <> [ line ("FC passes total", passTotal),
+             line ("prune FC", prune),
+             line ("GRIN lowering", lowerGrinNs lowered - pointsTo),
              line ("points-to analysis", lowerPointsToAnalysisNs lowered),
              line ("points-to rewrites", lowerPointsToRewriteNs lowered),
              line ("write object", lowerNativeNs lowered),
-             line ("LTO compile total", total)
+             line ("compile total", total)
            ]
     )
   where

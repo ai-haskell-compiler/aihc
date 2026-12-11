@@ -61,8 +61,8 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
-import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reportUnsolvedDict, solveDict, solveDictWithGivens)
-import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality)
+import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
+import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reclassifyIrreduciblePred)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
@@ -2690,12 +2690,60 @@ solveInstanceDefaultSignature className givens predicates = do
 
 solveInstanceSuperClass :: Text -> [Pred] -> Pred -> TcM EvTerm
 solveInstanceSuperClass className givens predicate = do
-  result <- attemptInstanceConstraint className givens predicate
+  fromInstance <- superClassFromInstance className givens predicate
+  result <- maybe (attemptInstanceConstraint className givens predicate) (pure . Right) fromInstance
   case result of
     Right term -> pure term
     Left (stuck, evidenceVariable) -> do
       reportUnsolvedDict stuck
       pure (EvVarTerm evidenceVariable)
+
+-- | Solve a superclass of an instance through the single instance that
+-- matches it. Only the instance context uses the givens.
+--
+-- A superclass of a given can be the dictionary that the instance
+-- defines. In @instance (Alt p, Inp (Fx p)) => Pars (Fx p)@ with @class
+-- Pars m => Look m@ and @class Look m => Inp m@, the given @Inp (Fx p)@
+-- gives @Pars (Fx p)@, and its superclass @Alt (Fx p)@. If the superclass
+-- of the dictionary comes from that path, the dictionary refers to itself
+-- and the program does not end. GHC does not use such a path. The instance
+-- @Alt p => Alt (Fx p)@ gives the superclass without a loop.
+--
+-- When the instance cannot solve the superclass, the state goes back, and
+-- the usual solution applies.
+superClassFromInstance :: Text -> [Pred] -> Pred -> TcM (Maybe EvTerm)
+superClassFromInstance className givens predicate =
+  case predicate of
+    -- Without a given, the usual solution uses only instances, and it
+    -- shares the dictionaries of an instance cycle.
+    ClassPred {} | not (null givens) -> do
+      saved <- saveTcSnapshot
+      evidenceVariable <- freshEvVar
+      let constraint = mkWantedCt predicate evidenceVariable (InstOrigin className) Nothing
+      reduced <- reduceByInstance constraint
+      solved <- case reduced of
+        Just parts -> all isSolved <$> mapM (solveDictWithGivens givens) parts
+        Nothing -> pure False
+      evidence <- if solved then lookupEvidence evidenceVariable >>= traverse expand else pure Nothing
+      case evidence of
+        Just term -> pure (Just term)
+        Nothing -> do
+          restoreTcSnapshot saved
+          pure Nothing
+    _ -> pure Nothing
+  where
+    isSolved result =
+      case result of
+        DictSolved -> True
+        DictStuck _ -> False
+    expand term =
+      case term of
+        EvDict origin name types arguments -> EvDict origin name types <$> mapM expandArgument arguments
+        _ -> pure term
+    expandArgument argument =
+      case argument of
+        EvVarTerm variable -> fromMaybe argument <$> lookupEvidence variable
+        _ -> pure argument
 
 -- | Try to solve one instance constraint. A stuck constraint gives no error.
 -- The stuck result keeps the evidence variable of the attempt.
@@ -4699,13 +4747,23 @@ openResidualCts inferredType solveResult = do
   -- concrete.
   keep <- generalizedMetaVars inferredType
   defaulted <- defaultAmbiguousMetas keep initialCts
-  allResidualCts <- mapM zonkCtPred initialCts
+  -- A stuck equality that the context cannot hold can have a part that it
+  -- can hold, as for a local binding group (see 'splitStuckEquality'). In
+  -- @gram (Box x) = [str "[", x]@ with @str :: PI m -> m (PI m)@ and
+  -- @newtype Box f = Box (f String)@, the residual @t0 (PI t0) ~ t0
+  -- [Char]@ splits to @PI t0 ~ [Char]@, and the binding abstracts over it.
+  -- The grammars of the tests of @grammatical-parsers@ have this form.
+  -- The parts replace the equality only when the binding abstracts over
+  -- each of them. Otherwise the equality stays whole, and its error names
+  -- the original types.
+  isFamily <- isTypeFamilyTyCon
+  splitCts <- concat <$> mapM (splitUnquantifiable isFamily keep) initialCts
+  allResidualCts <- mapM zonkCtPred splitCts
   -- GHC never infers a HasCallStack constraint. An unsolved call-stack
   -- parameter gets the empty call stack. An unsolved exception-context
   -- parameter gets the empty exception context.
   let (callStackCts, residualCts) = partition (isDefaultedImplicitParam . ctPred) allResidualCts
   mapM_ reportUnsolvedDict callStackCts
-  isFamily <- isTypeFamilyTyCon
   let (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) residualCts
   -- Defaulting makes an ambiguous meta-variable concrete. A constraint that
   -- became concrete this way has an instance in most cases, so give the
@@ -4724,6 +4782,18 @@ openResidualCts inferredType solveResult = do
     zonkCtPred ct = do
       pred' <- zonkPred (ctPred ct)
       pure (ct {ctPred = pred'})
+
+    splitUnquantifiable isFamily keep ct = do
+      predicate <- zonkPred (ctPred ct)
+      case predicate of
+        EqPred left right | not (quantifiableEquality isFamily left right) -> do
+          parts <- mapM zonkCtPred =<< splitStuckEquality ct
+          let abstracted part = case ctPred part of
+                partPredicate@(EqPred partLeft partRight) ->
+                  quantifiableEquality isFamily partLeft partRight && all (`elem` keep) (predMetaVars partPredicate)
+                _ -> False
+          pure (if all abstracted parts then parts else [ct])
+        _ -> pure [ct]
 
     -- Solve one constraint that defaulting made concrete, and keep it only
     -- when the solver still cannot discharge it.
@@ -5572,11 +5642,11 @@ registerDataFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl = do
 
 registerDataFamilyInstance :: (Text, Text) -> DataFamilyInst -> TcM [TcBindingResult]
 registerDataFamilyInstance (packageName, moduleName') familyInst = do
-  (kindParams, paramInfos) <- dataFamilyInstanceParams familyInst
+  (kindParams, writtenParams) <- dataFamilyInstanceParams familyInst
   let tvEnv =
         Map.fromList
           [ (paramName param, (paramTyVar param, paramKind param))
-          | param <- kindParams <> paramInfos
+          | param <- kindParams <> writtenParams
           ]
   constructorNames <- concat <$> mapM dataConNames (dataFamilyInstConstructors familyInst)
   kinds <- getKinds
@@ -5591,7 +5661,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- The head variables do not scope over a GADT constructor
               -- signature. Thus, the @x@ of @Cons :: Sing x -> Sing (x ': xs)@
               -- is a new variable, also in @data instance Sing (x :: [k])@.
-              let headParams = kindParams <> paramInfos
+              let headParams = kindParams <> writtenParams
               bindings <- mapM (registerDataConWithResult (map paramName headParams) headParams familyType) (dataFamilyInstConstructors familyInst)
               -- Under PolyKinds the head and the fields can leave the kind
               -- of a parameter open, as @b@ in @Vector (Const a b)@. GHC
@@ -5600,8 +5670,14 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- are kind-polymorphic. Without PolyKinds the open kinds
               -- default to 'Type' later.
               polyKinds <- isPolyKindOrigin (packageName, moduleName')
-              when polyKinds (generalizeTyVarKinds (map paramTyVar paramInfos))
+              when polyKinds (generalizeTyVarKinds (map paramTyVar writtenParams))
+              -- The kind of a parameter can use a later parameter, as the
+              -- @k@ of @P (a :: k) k@. The representation type constructor
+              -- then takes @k@ first, as a visible dependent binder, as in
+              -- GHC.
+              paramInfos <- kindOrderedParams writtenParams
               representationKind <- tyConKindFromParams paramInfos (dataFamilyInstKind familyInst) >>= zonkKind
+              dependent <- dependentParams paramInfos representationKind
               -- A kind variable that the head names, as the @k@ of
               -- @Sing (x :: [k])@, is a kind variable of the representation
               -- type constructor, and not one of its type parameters.
@@ -5627,7 +5703,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
                       { tciName = representationName,
                         tciArity = length paramInfos,
                         tciTyCon = representationTyCon,
-                        tciKindScheme = Scheme representationKindVariables [] [] representationKind,
+                        tciKindScheme = Scheme representationKindVariables (map snd dependent) (map (uncurry visibleDependentPred) dependent) representationKind,
                         tciFlavor = DataTyCon,
                         tciTypeSynonym = Nothing,
                         tciInjectivity = Nothing
@@ -5655,6 +5731,24 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
     _ -> do
       emitError Nothing (OtherError ("invalid data-family instance head: " <> show familyType))
       pure []
+
+-- | Put each parameter after the parameters that its kind uses. The other
+-- parameters keep their order.
+kindOrderedParams :: [ParamInfo] -> TcM [ParamInfo]
+kindOrderedParams params = do
+  kinds <- mapM (zonkKind . paramKind) params
+  let uses param kind =
+        [ tvUnique (paramTyVar other)
+        | other <- params,
+          tvUnique (paramTyVar other) /= tvUnique (paramTyVar param),
+          typeMentionsTyVar (paramTyVar other) kind
+        ]
+  pure (place [] [(param, uses param kind) | (param, kind) <- zip params kinds])
+  where
+    place placed pending =
+      case break (all (`elem` map (tvUnique . paramTyVar) placed) . snd) pending of
+        (_, []) -> placed <> map fst pending
+        (before, (param, _) : after) -> place (placed <> [param]) (before <> after)
 
 -- | Use the first constructor for an inhabited instance. An empty instance
 -- uses its source head because it has no constructor to identify it.

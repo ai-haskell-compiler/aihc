@@ -29,15 +29,14 @@ import Aihc.Cli.Options (LinkExeOptions (..))
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, lldReadsClangBitcode, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
-import Control.Concurrent (getNumCapabilities)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -455,14 +454,34 @@ linkExecutable Wasm32Wasip3 output LinkLibraries {linkCxxStdLib, linkArguments} 
 linkExecutable target output libraries objects archives = do
   (compiler, hostArguments) <- backendCompiler target
   arguments <- either (ioError . userError) pure (nativeLinkArguments target libraries (objects <> archives))
-  -- The link generates the code of a link-time optimized program in one
-  -- partition for each capability of this process, when LLD is available;
-  -- see 'llvmLtoPartitionArguments'. A link bundle does not record these
-  -- arguments, because they depend on the machine that links.
-  capabilities <- getNumCapabilities
-  lld <- isJust <$> findExecutable "ld.lld"
-  let partitions = llvmLtoPartitionArguments target (not (null (linkLtoArguments libraries))) lld capabilities
+  -- The link generates the code of a link-time optimized program in
+  -- parallel partitions, when LLD is available; see
+  -- 'llvmLtoPartitionArguments'. A link bundle does not record these
+  -- arguments, because they depend on the tools of the machine that links.
+  let lto = not (null (linkLtoArguments libraries))
+  lld <- if llvmLto target lto then lldReadsBitcodeOf compiler else pure False
+  let partitions = llvmLtoPartitionArguments target lto lld
   runTool compiler (hostArguments <> arguments <> partitions <> ["-o", output])
+
+-- | Whether Clang finds an LLD that can read its bitcode; see
+-- 'lldReadsClangBitcode'. Clang with @-fuse-ld=lld@ runs the @ld.lld@ that
+-- @-print-prog-name@ gives. That LLD can be from a different LLVM release
+-- than Clang, for example when a different package puts it on the path.
+lldReadsBitcodeOf :: FilePath -> IO Bool
+lldReadsBitcodeOf compiler = do
+  linker <- toolOutput compiler ["-print-prog-name=ld.lld"]
+  lld <- maybe (pure Nothing) (findExecutable . trim) linker
+  case lld of
+    Nothing -> pure False
+    Just path -> do
+      clangVersion <- toolOutput compiler ["--version"]
+      lldVersion <- toolOutput path ["--version"]
+      pure (fromMaybe False (lldReadsClangBitcode <$> clangVersion <*> lldVersion))
+  where
+    trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
+    toolOutput tool arguments = do
+      (exitCode, stdout, _) <- readProcessWithExitCode tool arguments ""
+      pure (if exitCode == ExitSuccess then Just stdout else Nothing)
 
 -- | Keep input order. System libraries follow all objects and archives.
 nativeLinkArguments :: NativeTarget -> LinkLibraries -> [FilePath] -> Either String [String]

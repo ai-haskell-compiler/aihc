@@ -1004,6 +1004,8 @@ A card of a large boxed array is one byte. Two capabilities can set the same
 card at the same time. Both store the same value with a relaxed atomic byte
 store, so the race has a defined result. A dirty card is a unit of scan
 work. The worker that clears a card with an atomic exchange scans its run.
+Each group of 64 cards also has one byte. When a card turns dirty, the
+barrier sets the byte of its group with the same relaxed store.
 
 The barrier work is budgeted. The cold path of the write barrier counts
 the scan work it adds: one object for a remembered set entry, and one run
@@ -1183,6 +1185,12 @@ are:
   over its buffer and to report at a safepoint. When every capability has
   reported and the mark stack and every buffer are empty, the cycle ends.
   When any buffer held work, the marker drains it and asks again.
+- **A visit beside the mutators stores no value that it read.** The
+  marker, the deletion barrier, and a collection without a stop read the
+  fields of objects that other capabilities change. A visit stores a field
+  only when it changes the value. A store of the value that it read can
+  delete a newer value, for example the result of a `casMutVar#` on another
+  capability.
 - **The mutator slice is the assist.** The pacing rule of today gives the
   mark work that each promotion owes. The marker does that work. When the
   marker is behind, the collection that promotes runs a slice itself, as

@@ -6,6 +6,7 @@ module Aihc.Native.Emit
     compileLirObjectWith,
     writeLirObjectWith,
     writeGrinObjectWith,
+    writeGrinObjectPartsWith,
   )
 where
 
@@ -15,15 +16,19 @@ import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax
 import Aihc.Native.Lir
-import Aihc.Native.Object (Image, Object, ObjectError, layoutObject, newObject, sealFunction)
-import Aihc.Native.ObjectWriter (withObjectWriter)
+import Aihc.Native.Object (Image, Object, ObjectError, layoutObject, layoutObjectWith, mergeImages, newObject, sealFunction)
+import Aihc.Native.ObjectWriter (withObjectWriter, writeObjectBytes)
 import Aihc.Native.ObjectWriter qualified as ObjectWriter
-import Control.Monad (when)
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, takeMVar)
+import Control.Exception (SomeException, throwIO, try)
+import Control.Monad (forM, forM_, replicateM_, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text.IO qualified as TIO
 import System.IO (IOMode (WriteMode), withFile)
@@ -114,6 +119,76 @@ writeGrinObjectWith backend lint settings dumpPath gcProgram path = do
     withDump action = case dumpPath of
       Nothing -> action (const (pure ()))
       Just dump -> withFile dump WriteMode $ \handle -> action (TIO.hPutStrLn handle . renderModule . Module . pure)
+
+-- | 'writeGrinObjectWith' for a large module, on the given number of
+-- threads. The lowering divides the module into parts (see
+-- 'Lower.lowerModulePartsTo'). Each part goes to its own object in memory,
+-- on the next free thread. Then the images of the parts join into one
+-- object, in the order of the parts (see 'mergeImages'). Only the module
+-- sets the parts, and the join keeps their order. Thus the object does not
+-- depend on the number of threads.
+--
+-- The Lir dump holds the items of each part, in the order of the parts.
+-- With a Lir lint, or with settings that 'Lower.lowerPartitionable'
+-- refuses, this is 'writeGrinObjectWith'. These settings do not depend on
+-- the number of threads either.
+writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Bool -> Lower.ModuleSettings -> Int -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+{-# INLINEABLE writeGrinObjectPartsWith #-}
+writeGrinObjectPartsWith backend lint settings threads dumpPath gcProgram path
+  | lint || not (Lower.lowerPartitionable settings) =
+      writeGrinObjectWith backend lint settings dumpPath gcProgram path
+  | otherwise = do
+      let (parts, tables) = Lower.lowerModulePartsTo (obLowerTarget backend) settings gcProgram
+      results <- runConcurrently threads [writePart (fmap (fmap Just) . part . output) | part <- parts]
+      (tableImage, _, tableDump) <- writePart (fmap (fmap (const Nothing)) . tables [uses | (_, Just uses, _) <- results] . output)
+      image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
+      bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
+      forM_ dumpPath $ \dump ->
+        withFile dump WriteMode $ \handle ->
+          mapM_ (mapM_ (TIO.hPutStrLn handle . renderModule . Module . pure)) ([partDump | (_, _, partDump) <- results] <> [tableDump])
+      writeObjectBytes path bytes
+  where
+    native = obNative backend
+    debugSymbols = Lower.moduleDebugSymbols settings
+    -- One part: lower it into a new object, then lay the object out with
+    -- the text of each private name, so that the join can find the names.
+    -- With a dump, the part also keeps its items.
+    writePart lowerPart = do
+      object <- stToIO newObject
+      state <- newIORef (initialObjectState native)
+      dumped <- newIORef []
+      value <- lowerPart (object, state, dumped) >>= either (\err -> ioError (userError (path <> ": " <> show err))) pure
+      current <- readIORef state
+      finishNativeTo native (writeStatement backend object) current >>= checked
+      mapM_ (writeStatement backend object) (nbAfterObject native)
+      image <- stToIO (layoutObjectWith True object) >>= ObjectWriter.checked
+      items <- reverse <$> readIORef dumped
+      pure (image, value, items)
+    output (object, state, dumped) signatures item = do
+      when (isJust dumpPath) (modifyIORef' dumped (item :))
+      current <- readIORef state
+      next <- compileNativeItemTo native (writeStatement backend object) signatures item current >>= checked
+      writeIORef state next
+      case item of
+        ItemFunction _ -> seal object
+        _ -> pure ()
+
+-- | Run the actions on the given number of threads, each action on the
+-- next free thread. The results keep the order of the actions. If an action
+-- fails, the first failure in the order of the actions goes to the caller,
+-- after all the actions end.
+runConcurrently :: Int -> [IO value] -> IO [value]
+runConcurrently threads actions = do
+  results <- forM actions (const newEmptyMVar)
+  queue <- newMVar (zip actions results)
+  let worker = do
+        next <- modifyMVar queue (\pending -> pure (drop 1 pending, take 1 pending))
+        case next of
+          [(action, result)] -> (try action >>= putMVar result) >> worker
+          _ -> pure ()
+  replicateM_ (max 1 (min threads (length actions))) (forkIO worker)
+  outcomes <- mapM takeMVar results
+  mapM (either (\err -> throwIO (err :: SomeException)) pure) outcomes
 
 writeStatement :: ObjectBackend statement register error -> Object RealWorld -> statement -> IO ()
 {-# INLINEABLE writeStatement #-}

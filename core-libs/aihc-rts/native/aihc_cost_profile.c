@@ -51,11 +51,11 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/time.h>
+#include <time.h>
 
 #ifdef __APPLE__
 #include <libproc.h>
 #include <mach/mach.h>
-#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -68,12 +68,19 @@ extern const AihcInfo aihc_lir_cps_update_info;
    A deep recursion of one function gives a deep stack, so the limit is
    large, and each tree has its own path buffer for the walk. */
 #define AIHC_COST_MAX_FRAMES ((size_t)1 << 16)
-/* The nodes of the tree of one thread: 40 MiB of address space. The host
-   gives pages only when a sample writes them. */
-#define AIHC_COST_MAX_NODES ((uint32_t)1 << 20)
-/* The slots of the child table of one tree: twice the nodes, a power of
-   two. */
-#define AIHC_COST_TABLE_SLOTS ((uint32_t)1 << 21)
+/* The default nodes of the tree of one thread: 40 MiB of address space.
+   The host gives pages only when a sample writes them. AIHC_PROFILE_STACKS
+   sets a different number, from 1 to AIHC_COST_LIMIT_NODES. */
+#define AIHC_COST_DEFAULT_NODES ((uint32_t)1 << 20)
+#define AIHC_COST_LIMIT_NODES ((uint32_t)1 << 28)
+/* The slots of the position table of one tree: a power of two that is more
+   than twice the cost centres of the longest path. */
+#define AIHC_COST_POSITION_SLOTS ((uint32_t)1 << 18)
+/* The slots of the cache of info tables of one tree: a power of two. */
+#define AIHC_COST_INFO_SLOTS ((uint32_t)1 << 12)
+/* The slots of the flat table of one tree: a power of two. The table holds
+   at most half as many cost centres. */
+#define AIHC_COST_FLAT_SLOTS ((uint32_t)1 << 18)
 #define AIHC_COST_DEFAULT_ALLOCATION_BYTES ((uint64_t)256 << 10)
 #define AIHC_COST_DEFAULT_INTERVAL_US 1000
 /* The readable segments of the image that the profiler examines. */
@@ -100,13 +107,47 @@ typedef struct {
   uint64_t instructions;
 } AihcCostNode;
 
+/* The position of a cost centre in the stack of the sample that adds its
+   costs. A slot with a different generation is empty. */
+typedef struct {
+  const AihcCostCentre *centre;
+  uint32_t generation;
+  uint32_t position;
+} AihcCostPosition;
+
+/* What the profiler knows about an info table. The image does not change,
+   so the result for an address stays correct. A slot with address zero is
+   empty. */
+typedef struct {
+  uintptr_t info;
+  const AihcCostCentre *centre;
+  int frame;
+} AihcCostInfoSlot;
+
+/* The costs of the samples of one running cost centre. A slot with no
+   cost centre is empty. */
+typedef struct {
+  const AihcCostCentre *centre;
+  uint64_t ticks;
+  uint64_t bytes;
+  uint64_t instructions;
+} AihcCostFlat;
+
 typedef struct AihcCostTree {
   AihcCostNode *nodes;
   /* Open addressing by parent and cost centre: the index of a node plus
      one, or zero for an empty slot. */
   uint32_t *table;
+  uint32_t table_slots;
   /* The cost centres of the sample that the thread takes. */
   const AihcCostCentre **path;
+  /* The nodes of the stack of the sample, from MAIN at position zero. */
+  uint32_t *stack;
+  /* The positions of the cost centres of the stack. They replace a search
+     of the ancestors of a node for each cost centre of a path. */
+  AihcCostPosition *positions;
+  uint32_t generation;
+  AihcCostInfoSlot *infos;
   uint32_t node_count;
   /* Nonzero while the thread adds a sample. A signal that interrupts a
      sample keeps its ticks in pending_ticks, and the sample takes them. */
@@ -115,8 +156,23 @@ typedef struct AihcCostTree {
      taken yet. The timer adds to it, and a sample takes all of it. */
   uint64_t pending_ticks;
   uint64_t pending_instructions;
-  /* The samples that did not go into the tree because it was full. */
-  uint64_t dropped;
+  /* The samples that went to a shorter stack because the tree was full,
+     and their costs. */
+  uint64_t incomplete_samples;
+  uint64_t incomplete_ticks;
+  uint64_t incomplete_bytes;
+  /* The costs of each running cost centre. They stay correct when the
+     tree is full. flat_full is nonzero when a cost centre did not go into
+     the table. */
+  AihcCostFlat *flat;
+  uint32_t flat_count;
+  int flat_full;
+#ifndef __APPLE__
+  /* The CPU time of the thread at the last signal, and the CPU time that
+     is less than one interval, in nanoseconds. */
+  uint64_t cpu_seen_ns;
+  uint64_t cpu_credit_ns;
+#endif
   struct AihcCostTree *next;
 } AihcCostTree;
 
@@ -132,6 +188,7 @@ static _Thread_local AihcCapability *aihc_cost_capability;
 /* Nonzero from the start of the profiler to the start of its report. */
 static int aihc_cost_running;
 static long aihc_cost_interval_us;
+static uint32_t aihc_cost_max_nodes = AIHC_COST_DEFAULT_NODES;
 static uint64_t aihc_cost_allocation_bytes;
 static AihcMachine *aihc_cost_machine;
 static uint64_t aihc_cost_unbound;
@@ -185,9 +242,31 @@ static const AihcCostCentre *aihc_cost_info_centre(uintptr_t info) {
   return aihc_cost_descriptor(*(const uintptr_t *)(info + sizeof(AihcInfo)));
 }
 
+/* The info table at an address, from the cache of the tree. The result is
+   nonzero when the address holds the info table of a frame. The centre is
+   the cost centre that the table names, or NULL. */
+static int aihc_cost_info(AihcCostTree *tree, uintptr_t info,
+                          const AihcCostCentre **centre) {
+  if (info == 0) {
+    *centre = NULL;
+    return 0;
+  }
+  uintptr_t hash = (info >> 3) ^ (info >> 15);
+  AihcCostInfoSlot *slot = &tree->infos[hash & (AIHC_COST_INFO_SLOTS - 1)];
+  if (slot->info != info) {
+    int frame = aihc_cost_in_image(info, sizeof(AihcInfo)) &&
+                ((const AihcInfo *)info)->frame_kind != AIHC_FRAME_NONE;
+    *slot = (AihcCostInfoSlot){
+        .info = info, .centre = aihc_cost_info_centre(info), .frame = frame};
+  }
+  *centre = slot->centre;
+  return slot->frame;
+}
+
 /* The cost centre of the thunk of an update frame, or NULL. A collection
    can move the thunk, so the caller does not read it in a collection. */
-static const AihcCostCentre *aihc_cost_thunk_centre(uintptr_t thunk) {
+static const AihcCostCentre *aihc_cost_thunk_centre(AihcCostTree *tree,
+                                                    uintptr_t thunk) {
   if ((thunk & (sizeof(AihcSlot) - 1)) != 0) {
     return NULL;
   }
@@ -199,14 +278,17 @@ static const AihcCostCentre *aihc_cost_thunk_centre(uintptr_t thunk) {
   }
   uintptr_t info = (uintptr_t)((const AihcValue *)thunk)->header &
                    ~(uintptr_t)AIHC_HEADER_TAG_MASK;
-  return aihc_cost_info_centre(info);
+  const AihcCostCentre *centre = NULL;
+  (void)aihc_cost_info(tree, info, &centre);
+  return centre;
 }
 
 /* Write the cost centres of the stack of the capability, from the running
    function to the bottom frame, and give their number. The walk stops at a
    frame that it cannot read. */
-static size_t aihc_cost_walk(const AihcCapability *capability,
-                             const AihcCostCentre **path) {
+static size_t aihc_cost_walk(AihcCostTree *tree,
+                             const AihcCapability *capability) {
+  const AihcCostCentre **path = tree->path;
   size_t length = 0;
   int collecting = capability->profile_collecting != 0;
   if (collecting) {
@@ -229,17 +311,14 @@ static size_t aihc_cost_walk(const AihcCapability *capability,
     ++frames;
     uintptr_t info =
         (uintptr_t)frame->header & ~(uintptr_t)AIHC_HEADER_TAG_MASK;
-    if (!aihc_cost_in_image(info, sizeof(AihcInfo)) ||
-        ((const AihcInfo *)info)->frame_kind == AIHC_FRAME_NONE) {
+    const AihcCostCentre *centre = NULL;
+    if (!aihc_cost_info(tree, info, &centre)) {
       break;
     }
-    const AihcCostCentre *centre = NULL;
     if (info == (uintptr_t)&aihc_lir_cps_update_info) {
-      if (!collecting) {
-        centre = aihc_cost_thunk_centre((uintptr_t)frame->fields[1]);
-      }
-    } else {
-      centre = aihc_cost_info_centre(info);
+      centre = collecting
+                   ? NULL
+                   : aihc_cost_thunk_centre(tree, (uintptr_t)frame->fields[1]);
     }
     /* The frames of one function often follow each other. */
     if (centre != NULL && centre != path[length - 1]) {
@@ -261,10 +340,11 @@ static uint32_t aihc_cost_hash(uint32_t parent, const AihcCostCentre *centre) {
 }
 
 /* The child of a node for a cost centre, made when it is new. The result
-   is AIHC_COST_MAX_NODES when the tree is full. */
+   is AIHC_COST_LIMIT_NODES when the tree is full. */
 static uint32_t aihc_cost_child(AihcCostTree *tree, uint32_t parent,
                                 const AihcCostCentre *centre) {
-  uint32_t slot = aihc_cost_hash(parent, centre) & (AIHC_COST_TABLE_SLOTS - 1);
+  uint32_t mask = tree->table_slots - 1;
+  uint32_t slot = aihc_cost_hash(parent, centre) & mask;
   for (;;) {
     uint32_t entry = tree->table[slot];
     if (entry == 0) {
@@ -274,10 +354,10 @@ static uint32_t aihc_cost_child(AihcCostTree *tree, uint32_t parent,
     if (node->parent == parent && node->centre == centre) {
       return entry - 1;
     }
-    slot = (slot + 1) & (AIHC_COST_TABLE_SLOTS - 1);
+    slot = (slot + 1) & mask;
   }
-  if (tree->node_count == AIHC_COST_MAX_NODES) {
-    return AIHC_COST_MAX_NODES;
+  if (tree->node_count == aihc_cost_max_nodes) {
+    return AIHC_COST_LIMIT_NODES;
   }
   uint32_t index = tree->node_count++;
   tree->nodes[index] = (AihcCostNode){
@@ -286,33 +366,101 @@ static uint32_t aihc_cost_child(AihcCostTree *tree, uint32_t parent,
   return index;
 }
 
-/* Add the costs to the stack of a path. The path goes from the running
-   function to the bottom frame. */
-static void aihc_cost_add(AihcCostTree *tree, const AihcCostCentre **path,
-                          size_t length, uint64_t ticks, uint64_t bytes,
-                          uint64_t instructions) {
-  uint32_t node = 0;
-  for (size_t index = length; index > 0; --index) {
-    const AihcCostCentre *centre = path[index - 1];
-    /* A cost centre already in the stack takes the stack back to it. */
-    uint32_t ancestor = node;
-    while (ancestor != 0 && tree->nodes[ancestor].centre != centre) {
-      ancestor = tree->nodes[ancestor].parent;
+/* The slot of a cost centre in the position table of the current
+   generation. The slot is empty when the cost centre is not in it. */
+static AihcCostPosition *aihc_cost_position(AihcCostTree *tree,
+                                            const AihcCostCentre *centre) {
+  uint32_t mask = AIHC_COST_POSITION_SLOTS - 1;
+  uint32_t slot = aihc_cost_hash(0, centre) & mask;
+  for (;;) {
+    AihcCostPosition *entry = &tree->positions[slot];
+    if (entry->generation != tree->generation || entry->centre == centre) {
+      return entry;
     }
-    if (ancestor != 0) {
-      node = ancestor;
-      continue;
-    }
-    uint32_t child = aihc_cost_child(tree, node, centre);
-    if (child == AIHC_COST_MAX_NODES) {
-      ++tree->dropped;
+    slot = (slot + 1) & mask;
+  }
+}
+
+/* Add the costs of a sample to its running cost centre in the flat table.
+   The running cost centre is the top of the stack of the sample, also when
+   the stack is incomplete. */
+static void aihc_cost_add_flat(AihcCostTree *tree, const AihcCostCentre *centre,
+                               uint64_t ticks, uint64_t bytes,
+                               uint64_t instructions) {
+  uint32_t mask = AIHC_COST_FLAT_SLOTS - 1;
+  uint32_t slot = aihc_cost_hash(0, centre) & mask;
+  for (;;) {
+    AihcCostFlat *entry = &tree->flat[slot];
+    if (entry->centre == centre) {
+      entry->ticks += ticks;
+      entry->bytes += bytes;
+      entry->instructions += instructions;
       return;
     }
-    node = child;
+    if (entry->centre == NULL) {
+      if (tree->flat_count == AIHC_COST_FLAT_SLOTS / 2) {
+        tree->flat_full = 1;
+        return;
+      }
+      ++tree->flat_count;
+      *entry = (AihcCostFlat){.centre = centre,
+                              .ticks = ticks,
+                              .bytes = bytes,
+                              .instructions = instructions};
+      return;
+    }
+    slot = (slot + 1) & mask;
   }
+}
+
+/* Add the costs to the stack of a path. The path goes from the running
+   function to the bottom frame.
+
+   A cost centre already in the stack takes the stack back to it. The
+   position table gives the position of each cost centre in the stack of
+   the sample. A position above the top of the stack, or a position that
+   now holds a different cost centre, is from a part of the stack that a
+   cost centre took away. That cost centre is then not in the stack. Each
+   cost centre is in the stack once at most, so its last position is the
+   only one that can be correct.
+
+   When the tree is full, the costs go to the deepest stack of the path that
+   is in the tree. The report gives these costs as incomplete. */
+static void aihc_cost_add(AihcCostTree *tree, size_t length, uint64_t ticks,
+                          uint64_t bytes, uint64_t instructions) {
+  if (++tree->generation == 0) {
+    memset(tree->positions, 0,
+           AIHC_COST_POSITION_SLOTS * sizeof(AihcCostPosition));
+    tree->generation = 1;
+  }
+  uint32_t top = 0;
+  tree->stack[0] = 0;
+  for (size_t index = length; index > 0; --index) {
+    const AihcCostCentre *centre = tree->path[index - 1];
+    AihcCostPosition *entry = aihc_cost_position(tree, centre);
+    if (entry->generation == tree->generation && entry->position <= top &&
+        tree->nodes[tree->stack[entry->position]].centre == centre) {
+      top = entry->position;
+      continue;
+    }
+    uint32_t child = aihc_cost_child(tree, tree->stack[top], centre);
+    if (child == AIHC_COST_LIMIT_NODES) {
+      ++tree->incomplete_samples;
+      tree->incomplete_ticks += ticks;
+      tree->incomplete_bytes += bytes;
+      break;
+    }
+    tree->stack[++top] = child;
+    *entry = (AihcCostPosition){
+        .centre = centre, .generation = tree->generation, .position = top};
+  }
+  uint32_t node = tree->stack[top];
   tree->nodes[node].ticks += ticks;
   tree->nodes[node].bytes += bytes;
   tree->nodes[node].instructions += instructions;
+  if (length > 0) {
+    aihc_cost_add_flat(tree, tree->path[0], ticks, bytes, instructions);
+  }
 }
 
 /* Walk the stack of the capability and add the costs to the tree of the
@@ -324,7 +472,7 @@ static void aihc_cost_sample(AihcCostTree *tree,
                              const AihcCapability *capability, uint64_t bytes) {
   tree->busy = 1;
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
-  size_t length = aihc_cost_walk(capability, tree->path);
+  size_t length = aihc_cost_walk(tree, capability);
   uint64_t ticks =
       __atomic_exchange_n(&tree->pending_ticks, 0, __ATOMIC_RELAXED);
   uint64_t instructions = AIHC_COST_HAS_INSTRUCTION_COUNTER
@@ -332,21 +480,49 @@ static void aihc_cost_sample(AihcCostTree *tree,
                                                     0, __ATOMIC_RELAXED)
                               : 0;
   if (ticks != 0 || bytes != 0 || instructions != 0) {
-    aihc_cost_add(tree, tree->path, length, ticks, bytes, instructions);
+    aihc_cost_add(tree, length, ticks, bytes, instructions);
   }
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
   tree->busy = 0;
 }
 
+#ifndef __APPLE__
+/* The CPU time of the calling thread in nanoseconds. clock_gettime is safe
+   in a signal handler. */
+static uint64_t aihc_cost_thread_cpu_ns(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) {
+    return 0;
+  }
+  return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+#endif
+
 /* Add the ticks of one SIGPROF signal to the pending ticks of the thread.
    On macOS the sampler thread adds the ticks before it sends the signal,
-   because one signal can stand for more than one interval. Elsewhere, the
-   kernel sends one signal for each interval. */
+   because one signal can stand for more than one interval.
+
+   Elsewhere, the kernel examines the timer only at a clock tick of the
+   kernel. A kernel with 250 ticks each second thus sends at most one signal
+   each 4 ms, and a signal stands for four intervals of 1 ms. Thus the
+   signal adds the full intervals of CPU time that the thread used since its
+   last signal, and keeps the remainder for the next signal. The handler
+   blocks SIGPROF, so only one signal of a thread changes these values. */
 static void aihc_cost_signal_ticks(AihcCostTree *tree) {
 #ifdef __APPLE__
   (void)tree;
 #else
-  __atomic_add_fetch(&tree->pending_ticks, 1, __ATOMIC_RELAXED);
+  uint64_t now = aihc_cost_thread_cpu_ns();
+  if (now > tree->cpu_seen_ns) {
+    tree->cpu_credit_ns += now - tree->cpu_seen_ns;
+    tree->cpu_seen_ns = now;
+  }
+  uint64_t interval_ns = (uint64_t)aihc_cost_interval_us * UINT64_C(1000);
+  uint64_t ticks = tree->cpu_credit_ns / interval_ns;
+  tree->cpu_credit_ns %= interval_ns;
+  if (ticks != 0) {
+    __atomic_add_fetch(&tree->pending_ticks, ticks, __ATOMIC_RELAXED);
+  }
 #endif
 }
 
@@ -653,10 +829,25 @@ void aihc_cost_profile_thread(AihcCapability *capability) {
   if (tree == NULL) {
     aihc_fail("out of memory");
   }
-  tree->nodes = aihc_cost_map(AIHC_COST_MAX_NODES * sizeof(AihcCostNode));
-  tree->table = aihc_cost_map(AIHC_COST_TABLE_SLOTS * sizeof(uint32_t));
+  /* The child table has more than twice the slots of the nodes. */
+  uint32_t slots = 4;
+  while (slots < 2 * (uint64_t)aihc_cost_max_nodes) {
+    slots *= 2;
+  }
+  tree->table_slots = slots;
+  tree->nodes =
+      aihc_cost_map((size_t)aihc_cost_max_nodes * sizeof(AihcCostNode));
+  tree->table = aihc_cost_map((size_t)slots * sizeof(uint32_t));
   tree->path =
       aihc_cost_map((AIHC_COST_MAX_FRAMES + 4) * sizeof(AihcCostCentre *));
+  tree->stack = aihc_cost_map((AIHC_COST_MAX_FRAMES + 4) * sizeof(uint32_t));
+  tree->positions =
+      aihc_cost_map(AIHC_COST_POSITION_SLOTS * sizeof(AihcCostPosition));
+  tree->infos = aihc_cost_map(AIHC_COST_INFO_SLOTS * sizeof(AihcCostInfoSlot));
+  tree->flat = aihc_cost_map(AIHC_COST_FLAT_SLOTS * sizeof(AihcCostFlat));
+#ifndef __APPLE__
+  tree->cpu_seen_ns = aihc_cost_thread_cpu_ns();
+#endif
   tree->nodes[0] = (AihcCostNode){
       .centre = &aihc_cost_main, .parent = 0, .ticks = 0, .bytes = 0};
   tree->node_count = 1;
@@ -787,8 +978,18 @@ static int aihc_cost_compare_children(const void *left, const void *right) {
   return strcmp(a->centre->name, b->centre->name);
 }
 
+/* The costs that are not in their correct stack. */
+typedef struct {
+  /* The ticks of threads without a tree or a capability. */
+  uint64_t unassigned_ticks;
+  /* The samples that went to a shorter stack, and their costs. */
+  uint64_t incomplete_samples;
+  uint64_t incomplete_ticks;
+  uint64_t incomplete_bytes;
+} AihcCostLoss;
+
 /* Add the trees of all threads into one report. */
-static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
+static void aihc_cost_report_build(AihcCostReport *report, AihcCostLoss *loss) {
   report->capacity = 1024;
   report->nodes =
       aihc_cost_allocate(report->capacity, sizeof(AihcCostReportNode));
@@ -796,10 +997,12 @@ static void aihc_cost_report_build(AihcCostReport *report, uint64_t *dropped) {
   report->table = aihc_cost_allocate(report->table_slots, sizeof(uint32_t));
   report->nodes[0] = (AihcCostReportNode){.centre = &aihc_cost_main};
   report->count = 1;
-  *dropped = aihc_cost_unbound;
-  uint32_t *map = aihc_cost_allocate(AIHC_COST_MAX_NODES, sizeof(uint32_t));
+  loss->unassigned_ticks = aihc_cost_unbound;
+  uint32_t *map = aihc_cost_allocate(aihc_cost_max_nodes, sizeof(uint32_t));
   for (AihcCostTree *tree = aihc_cost_trees; tree != NULL; tree = tree->next) {
-    *dropped += tree->dropped;
+    loss->incomplete_samples += tree->incomplete_samples;
+    loss->incomplete_ticks += tree->incomplete_ticks;
+    loss->incomplete_bytes += tree->incomplete_bytes;
     map[0] = 0;
     report->nodes[0].ticks += tree->nodes[0].ticks;
     report->nodes[0].bytes += tree->nodes[0].bytes;
@@ -958,7 +1161,7 @@ static void aihc_cost_write_tree(FILE *file, const AihcCostReport *report,
 }
 
 static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
-                                   uint64_t dropped) {
+                                   const AihcCostLoss *loss) {
   const AihcCostReportNode *root = &report->nodes[0];
   uint64_t ticks = root->inherited_ticks;
   uint64_t bytes = root->inherited_bytes;
@@ -984,23 +1187,56 @@ static void aihc_cost_write_report(FILE *file, const AihcCostReport *report,
   } else if (AIHC_COST_HAS_INSTRUCTION_COUNTER) {
     fputs("\tinstruction counter unavailable\n", file);
   }
-  if (dropped != 0) {
-    fprintf(file, "\tdropped     = %llu samples\n",
-            (unsigned long long)dropped);
+  if (loss->unassigned_ticks != 0) {
+    fprintf(file, "\tunassigned  = %llu ticks (not in the total time)\n",
+            (unsigned long long)loss->unassigned_ticks);
+  }
+  if (loss->incomplete_samples != 0) {
+    fprintf(file,
+            "\tincomplete  = %llu samples (%llu ticks, %llu bytes) in a "
+            "shorter stack, because a tree had %lu stacks\n",
+            (unsigned long long)loss->incomplete_samples,
+            (unsigned long long)loss->incomplete_ticks,
+            (unsigned long long)loss->incomplete_bytes,
+            (unsigned long)aihc_cost_max_nodes);
   }
   fputc('\n', file);
-  /* The costs of each cost centre over all its stacks. */
-  AihcCostTotal *totals =
-      aihc_cost_allocate(report->count, sizeof(AihcCostTotal));
-  for (uint32_t index = 0; index < report->count; ++index) {
-    totals[index] = (AihcCostTotal){
-        report->nodes[index].centre, report->nodes[index].ticks,
-        report->nodes[index].bytes, report->nodes[index].instructions};
+  /* The costs of each cost centre over all its stacks. The flat tables
+     give them, also for incomplete samples. When a flat table is full, the
+     stacks of the tree give them. */
+  int flat = 1;
+  size_t count = 0;
+  for (AihcCostTree *tree = aihc_cost_trees; tree != NULL; tree = tree->next) {
+    flat = flat && !tree->flat_full;
+    count += tree->flat_count;
   }
-  qsort(totals, report->count, sizeof(AihcCostTotal),
-        aihc_cost_compare_centres);
+  if (!flat || count == 0) {
+    flat = 0;
+    count = report->count;
+  }
+  AihcCostTotal *totals = aihc_cost_allocate(count, sizeof(AihcCostTotal));
+  if (flat) {
+    size_t next = 0;
+    for (AihcCostTree *tree = aihc_cost_trees; tree != NULL;
+         tree = tree->next) {
+      for (uint32_t slot = 0; slot < AIHC_COST_FLAT_SLOTS; ++slot) {
+        const AihcCostFlat *entry = &tree->flat[slot];
+        if (entry->centre != NULL) {
+          totals[next++] = (AihcCostTotal){entry->centre, entry->ticks,
+                                           entry->bytes, entry->instructions};
+        }
+      }
+    }
+  } else {
+    for (uint32_t index = 0; index < report->count; ++index) {
+      totals[index] = (AihcCostTotal){
+          report->nodes[index].centre, report->nodes[index].ticks,
+          report->nodes[index].bytes, report->nodes[index].instructions};
+    }
+  }
+  qsort(totals, count, sizeof(AihcCostTotal), aihc_cost_compare_centres);
   uint32_t distinct = 0;
-  for (uint32_t index = 0; index < report->count; ++index) {
+  for (size_t index = 0; index < count; ++index) {
     if (distinct > 0 && totals[distinct - 1].centre == totals[index].centre) {
       totals[distinct - 1].ticks += totals[index].ticks;
       totals[distinct - 1].bytes += totals[index].bytes;
@@ -1137,8 +1373,8 @@ static void aihc_cost_finish(void) {
     }
   }
   AihcCostReport report = {0};
-  uint64_t dropped = 0;
-  aihc_cost_report_build(&report, &dropped);
+  AihcCostLoss loss = {0};
+  aihc_cost_report_build(&report, &loss);
   char path[4096];
   aihc_cost_path(path, sizeof(path));
   FILE *file = fopen(path, "w");
@@ -1147,7 +1383,7 @@ static void aihc_cost_finish(void) {
             "aihc runtime: cannot write the cost-centre profile %s: %s\n", path,
             strerror(errno));
   } else {
-    aihc_cost_write_report(file, &report, dropped);
+    aihc_cost_write_report(file, &report, &loss);
     fclose(file);
   }
   aihc_cost_folded_file(path, &report, 0);
@@ -1173,6 +1409,15 @@ void aihc_cost_profile_start(AihcCapability *capability) {
       aihc_fail("AIHC_PROFILE_ALLOCATION_BYTES is not a positive number");
     }
     aihc_cost_allocation_bytes = (uint64_t)bytes;
+  }
+  const char *stacks = getenv("AIHC_PROFILE_STACKS");
+  if (stacks != NULL && *stacks != 0) {
+    char *end = NULL;
+    long long count = strtoll(stacks, &end, 10);
+    if (*end != 0 || count < 1 || count > (long long)AIHC_COST_LIMIT_NODES) {
+      aihc_fail("AIHC_PROFILE_STACKS is not a number from 1 to 268435456");
+    }
+    aihc_cost_max_nodes = (uint32_t)count;
   }
   __atomic_store_n(&aihc_cost_running, 1, __ATOMIC_RELEASE);
   aihc_cost_profile_thread(capability);

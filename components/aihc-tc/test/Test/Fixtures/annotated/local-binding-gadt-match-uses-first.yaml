@@ -47,10 +47,10 @@ annotated:
      in m
   wrong :: Bool -> A c -> A c
   wrong f x = go x
-              └─ error: expression has type A 'E, but expected A c from the type signature for wrong
     where
       go AE = AE
       go (AX a u) = AE
+                  └─ error: couldn't match A 'E with A c
 extensions: []
 modules:
 - |

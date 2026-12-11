@@ -1,0 +1,53 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+    module Test where
+    data U = V
+    data family P (a :: j) (b :: k)
+    data instance P (a :: k) k = MkP
+    build :: P 'V U
+    build = MkP
+    match :: P 'V U -> U
+    match MkP = V
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tU :: sType {
+    pub 1.cV :: tU
+  }
+
+  pub type 1.tP (j : sType) (k : sType) (a : j) (b : k) :: sType @N @N @N @N {}
+
+  type 1.t$R$P$MkP (k : sType) (a : k) :: sType {
+    pub 1.cMkP :: ∀(k : sType) (a : k). t$R$P$MkP k a
+  }
+
+  axiom 1.$ax$P$MkP (k : sType) (a : k) : tP k sType a k ~R t$R$P$MkP k a
+
+  pub val 1.vbuild :: tP tU sType cV tU
+    = (cMkP @tU @cV) ▷ sym (axiom-co $ax$P$MkP @tU @cV)
+
+  pub val 1.vmatch :: tP tU sType cV tU → tU
+    = λ(x : tP tU sType cV tU).
+      let! cMkP = x ▷ axiom-co $ax$P$MkP @tU @cV;
+      cV
+reason: The kind of the parameter a uses the later parameter k. The representation type takes k first, as a visible dependent binder, as in GHC.
+status: pass

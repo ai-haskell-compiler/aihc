@@ -1,14 +1,18 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Test.Native.Runtime
   ( tests,
   )
 where
 
+import Aihc.Json qualified as J
 import Aihc.Native (NativeTarget (Llvm), backendCompiler)
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), cachedRuntimeArchive)
-import Data.Aeson (Value, eitherDecodeFileStrict, object, toJSON, (.=))
-import Data.Aeson.Key qualified as Key
+import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import Data.Text qualified as T
 import System.Directory (doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (ExitSuccess))
@@ -69,6 +73,7 @@ tests =
       runtimeProgramTest "-B0 copies nursery survivors into gen2 directly" ["+RTS", "-B0", "-RTS"] (gen1CountSource 0),
       runtimeProgramTest "-B3 keeps survivors in gen1 for three collections" ["+RTS", "-B3", "-RTS"] (gen1CountSource 3),
       runtimeProgramTest "a thread record stays in gen2 at one address" [] globalThreadSource,
+      runtimeProgramTest "a large environment leaves no stale words in the global table" [] largeEnvironmentSource,
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
       runtimeProgramTest "barrier work that reaches the -R budget makes the next reservation collect" ["+RTS", "-R64", "-RTS"] barrierBudgetSource,
@@ -78,7 +83,9 @@ tests =
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the capability halts" True EndsWithReturn,
       runtimeStatisticsTest "no statistics file is written without AIHC_RTS_STATS" False EndsWithProcessExit,
       allocationProfileTest,
-      tickyReportTest
+      tickyReportTest,
+      heapProfileTest "-hT gives each object kind a band of live bytes" "-hT",
+      heapProfileTest "-hi gives each info table a band of live bytes" "-hi"
     ]
 
 -- | Compile one C program against the selected runtime with a 64-byte initial
@@ -779,6 +786,37 @@ globalThreadSource =
       "}"
     ]
 
+-- | Each import of the environment puts its strings in a small pinned byte
+-- array, and a collection gives the dead arrays back to the pool of small
+-- pinned blocks. The global table of 'aihc_machine_new' can take one of
+-- them, and the collection for the first thread visits each global. Thus,
+-- the table must start with null globals and not with the old text. The
+-- large environment makes the collections that free the small arrays.
+largeEnvironmentSource :: String
+largeEnvironmentSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <string.h>",
+      "static char small[64];",
+      "static char large[40000];",
+      "int main(void) {",
+      "  char *environment[] = {small, NULL};",
+      "  for (size_t length = 4; length < sizeof(small); ++length) {",
+      "    memset(small, 'x', length);",
+      "    memcpy(small, \"A=\", 2);",
+      "    small[length] = 0;",
+      "    aihc_environment_initialize(environment);",
+      "  }",
+      "  memset(large, 'x', sizeof(large) - 1);",
+      "  memcpy(large, \"A=\", 2);",
+      "  environment[0] = large;",
+      "  aihc_environment_initialize(environment);",
+      "  aihc_machine_new(1);",
+      "  return 0;",
+      "}"
+    ]
+
 -- | A minor collection scans each young stack chunk, so a stack growth
 -- charges its chunk to the nursery. The program grows the stack by whole
 -- chunks without an allocation, and the heap limit goes down by one chunk
@@ -1008,8 +1046,8 @@ runtimeStatisticsTest name requested ending =
       if requested
         then do
           assertBool "the statistics file exists" present
-          decoded <- eitherDecodeFileStrict (statisticsFile directory)
-          statistics <- either (assertFailure . ("statistics JSON: " <>)) pure decoded :: IO (Map String Integer)
+          members <- readJsonObject "statistics" (statisticsFile directory)
+          statistics <- Map.fromList <$> traverse (integerMember "statistics") members :: IO (Map String Integer)
           assertEqual "field names" ["allocated_bytes", "escape_count", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "live_bytes", "peak_heap_bytes", "push_count", "schema"] (Map.keys statistics)
           assertEqual "schema" (Just 5) (Map.lookup "schema" statistics)
           -- After the counter reset, one leaf and 1000 cells use 8 + 1000 * 16 bytes.
@@ -1043,18 +1081,19 @@ allocationProfileTest =
     statisticsFile directory = directory </> "stats.json"
     environment directory = [("AIHC_RTS_STATS", statisticsFile directory)]
     check directory = do
-      decoded <- eitherDecodeFileStrict (statisticsFile directory)
-      statistics <- either (assertFailure . ("statistics JSON: " <>)) pure decoded :: IO (Map String Value)
+      statistics <- readJsonObject "statistics" (statisticsFile directory)
       assertEqual
         "allocations"
         ( Just
-            ( toJSON
-                [ object [Key.fromString "name" .= ("C big" :: String), Key.fromString "objects" .= (5 :: Int), Key.fromString "bytes" .= (80 :: Int)],
-                  object [Key.fromString "name" .= ("F \"quoted\\name\"" :: String), Key.fromString "objects" .= (1 :: Int), Key.fromString "bytes" .= (32 :: Int)]
-                ]
+            ( J.sortMembers
+                ( J.Array
+                    [ J.Object [("name", J.String "C big"), ("objects", jsonInt 5), ("bytes", jsonInt 80)],
+                      J.Object [("name", J.String "F \"quoted\\name\""), ("objects", jsonInt 1), ("bytes", jsonInt 32)]
+                    ]
+                )
             )
         )
-        (Map.lookup "allocations" statistics)
+        (J.sortMembers <$> lookup "allocations" statistics)
 
 -- | Register the tables of two units, one of them two times. A counter
 -- without objects is not in the report, and the counts of one name in two
@@ -1098,20 +1137,21 @@ tickyReportTest =
     tickyFile directory = directory </> "ticky.json"
     environment directory = [("AIHC_TICKY", tickyFile directory)]
     check directory = do
-      decoded <- eitherDecodeFileStrict (tickyFile directory)
-      report <- either (assertFailure . ("ticky JSON: " <>)) pure decoded :: IO (Map String Value)
-      assertEqual "rows" (Just (toJSON (2 :: Int))) (Map.lookup "rows" report)
+      report <- readJsonObject "ticky" (tickyFile directory)
+      assertEqual "rows" (Just (jsonInt 2)) (lookup "rows" report)
       assertEqual
         "functions"
         ( Just
-            ( toJSON
-                [ object [Key.fromString "name" .= ("pkg:M:\"quoted\\name\"" :: String), Key.fromString "entries" .= (12 :: Int)],
-                  object [Key.fromString "name" .= ("other:N:g" :: String), Key.fromString "entries" .= (5 :: Int)],
-                  object [Key.fromString "name" .= ("pkg:M:f" :: String), Key.fromString "entries" .= (5 :: Int)]
-                ]
+            ( J.sortMembers
+                ( J.Array
+                    [ J.Object [("name", J.String "pkg:M:\"quoted\\name\""), ("entries", jsonInt 12)],
+                      J.Object [("name", J.String "other:N:g"), ("entries", jsonInt 5)],
+                      J.Object [("name", J.String "pkg:M:f"), ("entries", jsonInt 5)]
+                    ]
+                )
             )
         )
-        (Map.lookup "functions" report)
+        (J.sortMembers <$> lookup "functions" report)
 
 -- | Register the tables of two units on a machine of two capabilities, the
 -- first table two times, and write the rows as the generated code does.
@@ -1292,3 +1332,116 @@ dynamicAllocationSource =
       "  return 0;",
       "}"
     ]
+
+-- | The heap profile of the RTS options -hT and -hi.
+--
+-- The program keeps three objects live through one full collection and
+-- drops them before the next one. With -i0, each full collection takes a
+-- census. The program writes the band and the bytes of each object to
+-- @expected@, and each band must lose exactly those bytes between the two
+-- censuses. The exit adds an empty sample. The two censuses see the same
+-- other objects, so the test does not depend on the objects of the
+-- runtime itself.
+heapProfileTest :: String -> String -> TestTree
+heapProfileTest name option =
+  runtimeProgramTestWith name ["+RTS", option, "-i0", "-poheap", "-RTS"] environment heapProfileSource check
+  where
+    environment directory = [("AIHC_HEAP_TEST_DIRECTORY", directory)]
+    check directory = do
+      profile <- readFile (directory </> "heap.hp")
+      expected <- readFile (directory </> "expected")
+      let samples = heapSamples (lines profile)
+      (live, dropped) <- case drop (length samples - 3) samples of
+        [kept, freed, final] | final == Map.empty -> pure (kept, freed)
+        _ -> assertFailure ("two censuses and an empty last sample:\n" <> profile)
+      let bands = [(band, read bytes) | line <- lines expected, [band, bytes] <- [words line]] :: [(String, Integer)]
+      assertEqual "the program wrote three bands" 3 (length bands)
+      mapM_
+        ( \(band, bytes) ->
+            assertEqual
+              ("the bytes that band " <> band <> " lost:\n" <> profile)
+              bytes
+              (Map.findWithDefault 0 band live - Map.findWithDefault 0 band dropped)
+        )
+        bands
+
+-- | The samples of a profile in the GHC .hp format: the bands between each
+-- BEGIN_SAMPLE line and its END_SAMPLE line.
+heapSamples :: [String] -> [Map String Integer]
+heapSamples rows =
+  case dropWhile (not . isBegin) rows of
+    [] -> []
+    _ : rest ->
+      let (sample, after) = break isEnd rest
+       in Map.fromList [(band, read bytes) | row <- sample, [band, bytes] <- [words row]] : heapSamples (drop 1 after)
+  where
+    isBegin row = take 1 (words row) == ["BEGIN_SAMPLE"]
+    isEnd row = take 1 (words row) == ["END_SAMPLE"]
+
+-- | Keep a boxed array, a byte array, and a constructor whose info table
+-- names a cost-centre descriptor, as a unit built with --profile does.
+-- Write the band of each in the mode that the options selected.
+heapProfileSource :: String
+heapProfileSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <inttypes.h>",
+      "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include <unistd.h>",
+      "static const uint8_t leaf_is_pointer[] = {0};",
+      "static const AihcCostCentre leaf_centre = {AIHC_COST_CENTRE_MAGIC, \"Leaf\", \"Test.Heap\", \"heap-test\"};",
+      "static const struct { AihcInfo info; const AihcCostCentre *centre; } leaf = {",
+      "  {.identity = 1, .field_is_pointer = leaf_is_pointer, .field_count = 1, .object_kind = AIHC_OBJECT_NODE}, &leaf_centre};",
+      "static void band(FILE *file, const char *kind, const AihcValue *object, const char *named) {",
+      "  uint64_t bytes = sizeof(AihcSlot) * aihc_value_words(object);",
+      "  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_TYPE) fprintf(file, \"%s %\" PRIu64 \"\\n\", kind, bytes);",
+      "  else if (named != NULL) fprintf(file, \"%s %\" PRIu64 \"\\n\", named, bytes);",
+      "  else fprintf(file, \"%s@0x%\" PRIxPTR \" %\" PRIu64 \"\\n\", kind, (uintptr_t)aihc_value_info_table(object), bytes);",
+      "}",
+      "int main(int argc, char *const argv[]) {",
+      "  if (chdir(getenv(\"AIHC_HEAP_TEST_DIRECTORY\")) != 0) return 1;",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_NONE) return 2;",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcSlot roots[3];",
+      "  aihc_ensure_heap(capability, aihc_array_words(100), 0, NULL, NULL);",
+      "  roots[0] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 100, 0);",
+      "  aihc_ensure_heap(capability, aihc_byte_array_words(1000, 0, 1), 1, roots, NULL);",
+      "  roots[1] = (AihcSlot)(uintptr_t)aihc_byte_array_new(capability, 1000);",
+      "  aihc_ensure_heap(capability, 2, 2, roots, NULL);",
+      "  AihcValue *node = aihc_gc_allocate(capability, 2);",
+      "  node->header = (AihcSlot)(uintptr_t)&leaf.info;",
+      "  node->fields[0] = 5;",
+      "  roots[2] = (AihcSlot)(uintptr_t)node;",
+      "  aihc_gc_collect_generation(capability, 2, 3, roots, NULL);",
+      "  FILE *expected = fopen(\"expected\", \"w\");",
+      "  if (expected == NULL) return 3;",
+      "  band(expected, \"MUT_ARR_PTRS\", aihc_untag(roots[0]), NULL);",
+      "  band(expected, \"ARR_WORDS\", aihc_untag(roots[1]), NULL);",
+      "  band(expected, \"CONSTR\", aihc_untag(roots[2]), \"CONSTR:heap-test:Test.Heap:Leaf\");",
+      "  if (fclose(expected) != 0) return 4;",
+      "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
+      "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
+
+-- | Read a JSON file that the runtime writes. The file must hold one object.
+readJsonObject :: String -> FilePath -> IO [(Text, J.Value)]
+readJsonObject what path = do
+  bytes <- BS.readFile path
+  case J.parseJson bytes of
+    Left err -> assertFailure (what <> " JSON: " <> T.unpack (J.renderParseError err))
+    Right (J.Object members) -> pure members
+    Right _ -> assertFailure (what <> " JSON: expected an object")
+
+-- | A member of a JSON object whose value must be an integer.
+integerMember :: String -> (Text, J.Value) -> IO (String, Integer)
+integerMember what (key, value) = case value of
+  J.Number n | Just i <- J.numberToInteger n -> pure (T.unpack key, i)
+  _ -> assertFailure (what <> " JSON: the value of " <> T.unpack key <> " is not an integer")
+
+jsonInt :: Integer -> J.Value
+jsonInt = J.Number . J.numberFromInteger

@@ -17,6 +17,8 @@
 ; -T makes GHC.Stats give the runtime statistics, as it does in GHC.
 ; -l[classes] writes the eventlog, and -ol<file> names its file, as in GHC.
 ; See aihc_eventlog.c.
+; -hT and -hi write a heap profile, -i<seconds> sets its census interval,
+; and -po<stem> names its file, as in GHC. See aihc_heap_profile.c.
 ; Static reference tables always determine static object liveness.
 ;
 ; The executable can hold default RTS options: the options that the
@@ -47,6 +49,9 @@ extern func @aihc_memory_copy(ptr, ptr, i64) cc c
 extern func @aihc_host_processor_count() -> i64 cc c
 extern func @aihc_eventlog_request(ptr) cc c
 extern func @aihc_eventlog_set_path(ptr) cc c
+extern func @aihc_heap_profile_request(ptr) cc c
+extern func @aihc_heap_profile_set_interval(ptr) cc c
+extern func @aihc_heap_profile_set_stem(ptr) cc c
 
 ; The kept arguments, and the number of bytes they occupy.
 global @aihc_program_argument_buffer: ptr
@@ -463,11 +468,42 @@ eventlog_file_option:
   %output_kind = load i8 [%size_text] align 1
   %is_log = eq i8 %output_kind, 'l'
   %eventlog_file = and i1 %is_output, %is_log
-  br %eventlog_file, eventlog_path, hint_option
+  br %eventlog_file, eventlog_path, heap_profile_option
 
 eventlog_path:
   %path_text = ptr.add %argument, 3
   call @aihc_eventlog_set_path(%path_text)
+  return
+
+; -h<mode> selects the heap profile: -hT by object kind, -hi by info table.
+heap_profile_option:
+  %is_heap_profile = eq i8 %second, 'h'
+  br %is_heap_profile, heap_profile, census_interval_option
+
+heap_profile:
+  call @aihc_heap_profile_request(%size_text)
+  return
+
+; -i<seconds> sets the census interval of the heap profile.
+census_interval_option:
+  %is_census_interval = eq i8 %second, 'i'
+  br %is_census_interval, census_interval, profile_stem_option
+
+census_interval:
+  call @aihc_heap_profile_set_interval(%size_text)
+  return
+
+; -po<stem> names the heap profile file: the stem with .hp added.
+profile_stem_option:
+  %is_profile = eq i8 %second, 'p'
+  %profile_kind = load i8 [%size_text] align 1
+  %is_profile_output = eq i8 %profile_kind, 'o'
+  %profile_stem = and i1 %is_profile, %is_profile_output
+  br %profile_stem, profile_stem_path, hint_option
+
+profile_stem_path:
+  %stem_text = ptr.add %argument, 3
+  call @aihc_heap_profile_set_stem(%stem_text)
   return
 
 ; GHC programs and users give these options for the GHC runtime. They tune

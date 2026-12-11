@@ -44,6 +44,7 @@ The table must obey these rules:
 | Module and package | Each FC `Name` has its package and module (`OriginTop`). Each GRIN function name has them too: `grinNameScope` reads them. |
 | Continuations | CPS conversion gives a continuation the name of its function with `_cont`. `costCentreFunction` in `Aihc.Lir.Lower` maps the continuation back to its function. |
 | Per-unit data | `--profile`, `--ticky`, and `--profile-allocations` each put a table in the data of each unit. Each table is internal to its unit. The code of the unit registers the table at its first use. |
+| Heap census by info table | `+RTS -hi` gives one band for each info table (`aihc_heap_profile.c`). With `--profile`, a band has the name of the function or constructor, from the cost-centre descriptor after the byte fields of the table. Without `--profile`, a band has only the object kind and the address of the table. |
 | Function names in an object | `--debug-symbols` gives each private function a symbol, for `perf` and `sample`. IPE is not necessary for names. |
 | `whereFrom` | `core-libs/aihc-base/src/GHC/InfoProv.hs` always gives `Nothing`. |
 | Eventlog | `aihc_eventlog.c` writes the GHC format. It does not write IPE events. |
@@ -229,7 +230,7 @@ These parts of the runtime use the lookup:
 | --- | --- |
 | `whereFrom` | A new primitive operation reads the header of the value and does the lookup. `GHC.InfoProv.whereFrom` makes an `InfoProv` from the result. |
 | Eventlog | At the start of the eventlog, the runtime writes one `EVENT_IPE` event for each entry. This is the GHC event format, so eventlog2html can name the bands of a heap profile. |
-| Heap census by info table (`-hi`) | The census counts by info table. The report names each table with its record. |
+| Heap census by info table (`-hi`) | When a table has no cost-centre descriptor, `aihc_heap_profile_info_name` uses the record. Thus `-hi` gives names without `--profile`. The band name also gets the file and the line, as in GHC. |
 | Cost-centre profile | The report can give the file and the line of each cost centre. |
 
 ## The option
@@ -268,7 +269,8 @@ The GRIN and machine code do not have access to the table, so the types prove th
    Change only the Lir lowering, the link step, and the runtime.
    The names, modules, and packages come from the GRIN names, as for the cost centres.
    Make `whereFrom` give `ipName`, `ipMod`, `ipUnitId`, and `ipDesc`.
-   This stage is useful at once for `-hi`.
+   Make `-hi` use the record when a table has no cost-centre descriptor.
+   Then `-hi` gives names without `--profile`.
 3. **Spans of top-level bindings.**
    Add the span to `ValDecl` and the origin to `GrinFunction`.
    A thunk or a closure gets the span of its top-level binding.
@@ -278,7 +280,7 @@ The GRIN and machine code do not have access to the table, so the types prove th
    Give the change in compile time and allocation of the self-compile in the PR.
 5. **The other users.**
    Write the IPE events into the eventlog.
-   Name the tables in the `-hi` report and in the cost-centre report.
+   Add the file and the line to the `-hi` band names and to the cost-centre report.
 
 ## Open questions
 

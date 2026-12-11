@@ -65,6 +65,10 @@ so a `-A` option takes effect only when the nursery is still empty.
 The `-l[classes]` option writes an eventlog in the GHC format, and the
 `-ol<file>` option names its file. Refer to "Eventlog" below.
 
+The `-hT` and `-hi` options write a heap profile in the GHC format. The
+`-i<seconds>` option sets the census interval, and the `-po<stem>` option
+names the file. Refer to "Heap profile" below.
+
 The runtime accepts some GHC RTS options and ignores them.
 These options tune parts of the GHC runtime that this runtime does not have:
 
@@ -230,8 +234,11 @@ kinds are:
 | `STACK` | Sixteen stack chunks of 4 KiB |
 
 A released run waits in a free list for the next run that fits. When every
-region of a mapping is free and the free list holds more than 64 MiB, the
-mapping goes back to the host. On a POSIX host a mapping is one private
+region of a mapping is free and the free list holds more regions than the
+runs in use, and more than 64 MiB, the mapping goes back to the host. Thus
+a large heap does not give memory back and take it again in each cycle,
+and the kernel does not fill each new page with zeros. After the heap
+becomes smaller, the process can keep up to twice the regions in use. On a POSIX host a mapping is one private
 anonymous mapping. On `wasm32-wasip3` a region is one WebAssembly page, a
 mapping is one growth of the linear memory, and the memory never shrinks.
 The pages of the C allocator keep the kind `OUTSIDE`.
@@ -695,7 +702,13 @@ MAIN              MAIN     <built-in>  0      0        0    0.0    0.0  100.0  1
 - A tick is one interval of CPU time. `AIHC_PROFILE_INTERVAL_US` sets the
   interval in microseconds. The default is 1000. The report gives the sum of
   the CPU time of all threads that run a capability.
-- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. Each signal is one tick.
+- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. The kernel examines
+  the timer only at its own clock tick. With `CONFIG_HZ=250`, it sends at
+  most one signal each 4 ms, and a test gave 505 signals for 2 s of CPU
+  time. Thus each signal reads the CPU time of its thread
+  (`CLOCK_THREAD_CPUTIME_ID`), and adds the full intervals since the last
+  signal of the thread to its pending ticks. Before, each signal was one
+  tick, and a report gave approximately a quarter of the CPU time.
   On macOS, a sampler thread sends `SIGPROF` to each thread of the program
   that used an interval of CPU time. macOS examines an `ITIMER_PROF` timer
   only when the thread goes into the kernel. Thus that timer put too many
@@ -739,9 +752,35 @@ two capabilities do not write the same memory. A tree has a hash table of
 the children of each node. When a time signal interrupts an allocation
 sample of the same thread, the signal does not walk the stack. Its ticks stay
 pending, and the allocation sample gives them to the stack that it walks.
-The report gives the number of dropped samples: the samples that a full tree
-cannot hold, and the ticks of a thread that does not run a capability. At
-exit, the profiler adds the trees into one tree and writes the files.
+At exit, the profiler adds the trees into one tree and writes the files.
+
+The cost of a sample does not increase with the square of the depth of its
+stack:
+
+- Each tree has a position table: a hash table from a cost centre to its
+  position in the stack of the current sample. A cost centre that is
+  already in the stack thus takes one lookup, not a search of the
+  ancestors of the node.
+- Each tree has a cache of info tables. The cache gives the cost centre of
+  a frame without a search of the segments of the executable.
+
+A tree holds at most `AIHC_PROFILE_STACKS` stacks (default 1048576). When a
+sample has a stack that a full tree cannot hold, the sample gives its costs
+to the deepest stack of its path that is in the tree. Thus the totals and
+the inherited costs stay correct, but the individual costs of that stack
+include costs of stacks above it. The `incomplete` line of the header gives
+these samples and their ticks and bytes. Before, the profiler dropped such
+a sample with its ticks. An optimization of the compiler with `-O2` filled
+the tree early, and the report lost about 97% of the time. The
+`unassigned` line gives the ticks of a thread that does not run a
+capability. The total time does not include them.
+
+Each tree also has a flat table: the costs of each running cost centre.
+A sample adds its costs to the cost centre of the running function, also
+when its stack is incomplete. The first table of the report comes from the
+flat tables. Thus that table stays correct when a tree is full. A flat
+table holds 131072 cost centres. When a flat table is full, the first table
+comes from the stacks of the tree, as before.
 
 Only the POSIX hosts have the profiler. `aihc build` refuses the flag for
 `wasm32-wasip3`.
@@ -1139,6 +1178,84 @@ has no events for them. An unknown class stops the program.
 - A thread ID is the low 32 bits of the ID of the thread.
 - The `wasm32-wasip3` host has no eventlog. The option `-l` stops a program
   there.
+
+### Heap profile
+
+Give the RTS option `-hT` or `-hi` to write a heap profile in the format of
+a GHC `.hp` file. A program needs no special build for the profile. The
+default file is the program name with `.hp` added, in the current directory.
+The option `-po<stem>` changes the file to the stem with `.hp` added. Read
+the file with the GHC tools, for example hp2ps or eventlog2html:
+
+```bash
+./main +RTS -hT -i0.05 -RTS
+nix shell nixpkgs#haskellPackages.eventlog2html -c eventlog2html main.hp
+```
+
+A profile is a sequence of samples. Each sample is one census: the bytes of
+the live heap objects, in bands.
+
+| Option | Band of an object |
+| --- | --- |
+| `-hT` | The kind of the object, for example `CONSTR`, `FUN`, `THUNK`, `MUT_ARR_PTRS`, or `ARR_WORDS` |
+| `-hi` | The info table of the object |
+
+The `-hT` bands are these:
+
+| Band | Objects |
+| --- | --- |
+| `CONSTR` | Constructors |
+| `CONSTR_PARTIAL` | Constructors that wait for more fields |
+| `FUN` | Closures and partial applications |
+| `THUNK` | Thunks |
+| `BLACKHOLE` | Thunks that a thread evaluates |
+| `MUT_ARR_PTRS` | Boxed arrays and mutable references |
+| `ARR_WORDS` | Byte arrays, also the pinned byte arrays |
+| `FRAME` | Continuation frames that `control0#` copied to the heap |
+| `TSO`, `MVAR`, `TREC`, and others | The runtime records |
+
+A band of `-hi` has the name of the function or the constructor of the info
+table when the unit of the table has cost centres. Build the program with
+`aihc build --profile` to get these names. The name has the kind, the
+package, the module, and the function or the constructor, for example
+`THUNK:exe:Main:go_thunk` or `CONSTR:containers-0.7:Data.Map.Internal:Bin`.
+The band of another info table has the kind and the address of the table,
+for example `MUT_ARR_PTRS@0x104f2c3a8`. The runtime tables have no names.
+Two info tables with the same name have one band.
+
+- The collector takes a census at the end of a full collection, when the
+  census interval ended since the last census. The `-i<seconds>` option sets
+  the interval, 0.1 seconds by default. With `-i0`, each full collection
+  takes a census.
+- When the interval ends, the next collection is a full collection. Thus, a
+  profile makes more full collections than a run without a profile. A
+  program that does not allocate gets no census.
+- A full collection runs a whole gen2 cycle. Thus, each object of a census
+  is live at that time, except the objects that only a dead gen2 object of
+  the remembered set keeps.
+- The census counts the objects of gen1, the marked slots of gen2, the large
+  objects, and the pinned byte arrays. After a full collection, the
+  nurseries are empty. The census does not count the thread stacks, the
+  static objects, or the compact regions.
+- The bytes of an object are its words. The census does not count the
+  unused part of a gen2 slot or of a block.
+- The time of a sample is the wall time since the runtime read the option,
+  in seconds. The census time is not in the collection time.
+- Each census writes its sample to the file at once. The exit adds an empty
+  sample.
+- The cost of a census is one walk of the live heap. The cost of the
+  profile is mostly the full collections.
+- The `wasm32-wasip3` host has no heap profile. The options `-h`, `-i`, and
+  `-po` stop a program there.
+
+The collector calls `aihc_heap_census` (in `aihc_gc.c`) at the end of
+`aihc_collect_stopped`. A gen2 slot is live when its segment has the epoch
+of the last cycle and the mark of the slot is set, because the sweep is
+lazy. `aihc_heap_profile.c` adds the bytes of each band and writes the
+samples. A `-hi` name comes from the cost-centre descriptor after the byte
+fields of the info table, as for the cost-centre profiler. The lowering
+gives this descriptor to the table of each function object and of each
+saturated constructor of a unit with cost centres.
 
 ## Static objects
 

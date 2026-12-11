@@ -1,0 +1,43 @@
+extensions: [GADTs, DataKinds, TypeFamilies, ConstraintKinds, ScopedTypeVariables, TypeApplications, AllowAmbiguousTypes, FlexibleContexts, FlexibleInstances, UndecidableInstances, PolyKinds, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, TypeFamilies, ConstraintKinds, ScopedTypeVariables, TypeApplications, AllowAmbiguousTypes, FlexibleContexts, FlexibleInstances, UndecidableInstances, PolyKinds, KindSignatures #-}
+  module Test where
+  data B = T | F
+  data Rep = RBoxed | RUnboxed
+  data Int = I
+  data Pair a b = Pair a b
+  type family If (c :: B) (yes :: k) (no :: k) :: k where
+    If 'T yes _ = yes
+    If 'F _ no = no
+  type family Unboxable a :: B where
+    Unboxable Int = 'T
+    Unboxable (Pair a b) = If (Unboxable a) (Unboxable b) 'F
+    Unboxable _ = 'F
+  type family KindOf a :: Rep where
+    KindOf a = If (Unboxable a) 'RUnboxed 'RBoxed
+  data SB (b :: B) where
+    ST :: SB 'T
+    SF :: SB 'F
+  class SBI (b :: B) where
+    sb :: SB b
+  type Col a = (Rep2 (KindOf a) a, SBI (Unboxable a))
+  data Column where
+    Boxed :: Col a => a -> Column
+    Unboxed :: Col a => a -> Column
+  class Rep2 (r :: Rep) a where
+    toColumn :: a -> Column
+  instance Col a => Rep2 'RUnboxed a where
+    toColumn = Unboxed
+  instance Col a => Rep2 'RBoxed a where
+    toColumn = Boxed
+  pairColumn :: forall a b. (Col a, Col b) => a -> b -> Column
+  pairColumn x y =
+    case sb @(Unboxable a) of
+      ST -> case sb @(Unboxable b) of
+        ST -> Unboxed (Pair x y)
+        SF -> Boxed (Pair x y)
+      SF -> Boxed (Pair x y)
+typechecks: [true]
+status: pass
+reason: In each branch, a given equality rewrites the family application KindOf (Pair a b) in the wanted Rep2 (KindOf (Pair a b)) (Pair a b). The context of the matched instance needs the wanted as written again. The loop goes through the instance, so the rewritten wanted is a recursive dictionary, as in GHC.

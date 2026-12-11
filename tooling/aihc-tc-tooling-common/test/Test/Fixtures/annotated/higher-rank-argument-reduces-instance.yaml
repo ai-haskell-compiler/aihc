@@ -1,0 +1,54 @@
+extensions: [RankNTypes, FlexibleInstances, FlexibleContexts]
+modules:
+- |
+  {-# LANGUAGE RankNTypes, FlexibleInstances, FlexibleContexts #-}
+  module Test where
+  import GHC.Classes (Ord)
+  class Fn g
+  newtype P g s = P s
+  class IP m where
+    get :: m
+  instance Ord s => IP (P g s) where
+    get = get
+  data D s = D (forall g. Fn g => P g s)
+  data L a = L a
+  f :: Ord s => s -> L (D s)
+  f = tree
+    where tree _ = L (D get)
+status: pass
+reason: A higher-rank argument reduces a wanted with a skolem of its polytype through the single matching instance, so the skolem does not escape into the context of a local binding.
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes, FlexibleInstances, FlexibleContexts #-}
+  module Test where
+  import GHC.Classes (Ord)
+  class Fn g
+  └─ class methods:
+  newtype P g s = P s
+          │       └─ type: ∀ g s. s → P g s
+          └─ type: Type → Type → Type
+  class IP m where
+  └─ class methods: get ∷ ∀ m. (IP m) ⇒ m
+    get :: m
+  instance Ord s => IP (P g s) where
+  └─ $fIPPgs ∷ ∀ s g. (Ord s) ⇒ IP (P g s)
+    get = get
+    │     └─ type: P g s; type-args: P g s; evidence: $fIPPgs @s @g (given Ord s)
+    └─ get ∷ P g s
+  data D s = D (forall g. Fn g => P g s)
+       │     └─ type: ∀ s. (∀ g. (Fn g) ⇒ P g s) → D s
+       └─ type: Type → Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+  f :: Ord s => s -> L (D s)
+  f = tree
+  │   └─ type: s → L (D s); type-args: s, s; evidence: given Ord s
+  └─ type: ∀ s. (GHC.Classes.Ord s) ⇒ s → L (D s)
+    where tree _ = L (D get)
+          │    │   │  └─ type: (∀ g. (Fn g) ⇒ P g b) → D b; type-args: b
+          │    │   │  └─ type: ∀ g. (Fn g) ⇒ P g b
+          │    │   │  └─ type: P g b; type-args: P g b; evidence: $fIPPgs @b @g (given Ord b)
+          │    │   └─ type: D b → L (D b); type-args: D b
+          │    └─ type: a
+          └─ type: ∀ a b. (GHC.Classes.Ord b) ⇒ a → L (D b)

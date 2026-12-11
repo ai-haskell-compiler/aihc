@@ -41,13 +41,13 @@
   # ticker, so they do not run there. stm-retry-timer-wake needs a commit to
   # end an STM wait that has a timer. The wasm32-wasip3 host cannot stop a
   # timer that it started, so that example does not run there either.
-  threadedExampleNames = ["bound-threads" "busy-capability" "exceptions-async" "exceptions-async-workers" "fork-race" "no-duplicate" "parallel" "safe-foreign-calls" "stm-retry" "stm-retry-timer-wake" "thread-status" "workers"];
+  threadedExampleNames = ["atomic-modify-workers" "bound-threads" "busy-capability" "exceptions-async" "exceptions-async-workers" "fork-race" "no-duplicate" "parallel" "safe-foreign-calls" "stm-retry" "stm-retry-timer-wake" "thread-status" "workers"];
   # WASI has no call that duplicates a descriptor, so this example does not
   # run on wasm32-wasip3.
   descriptorExampleNames = ["system-io-duplicate"];
   # WASI has no signals, no raise, and no dup2, so these examples do not run
   # on wasm32-wasip3.
-  signalExampleNames = ["signal-broken-pipe" "signal-interrupt"];
+  signalExampleNames = ["broken-pipe-stderr" "signal-broken-pipe" "signal-interrupt"];
   # The wasm32-wasip3 host has no eventlog, so these examples do not run
   # there.
   eventlogExampleNames = ["eventlog" "eventlog-safe-calls"];
@@ -61,7 +61,7 @@
       "-Wextra"
       "-Wpedantic"
       "-Icore-libs/aihc-rts/native"
-      # tooling/aihc-testing/cbits/foreign_call.c includes ffi.h.
+      # bin/aihc/test-support/cbits/foreign_call.c includes ffi.h.
       "-isystem"
       "${pkgs.libffi.dev}/include"
     ]

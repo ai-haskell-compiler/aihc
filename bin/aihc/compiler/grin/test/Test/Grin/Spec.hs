@@ -14,17 +14,18 @@ import Aihc.Grin.Merge (mergeIdenticalFunctions)
 import Aihc.Grin.Parser qualified as GrinParser
 import Aihc.Grin.Simplify (simplifyGrinProgram)
 import Aihc.Grin.Tidy (tidyGrinProgram)
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value (Value)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.EvalFixture qualified as EvalFixture
+import Aihc.Yaml (readYamlFile)
 import Control.Exception (evaluate)
-import Data.Aeson ((.!=), (.:), (.:?))
-import Data.Aeson.Types (parseEither, withObject)
+import Data.Bifunctor (first)
 import Data.List (sort)
 import Data.List qualified as List
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Yaml qualified as Y
 import GrinGolden qualified
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
@@ -97,9 +98,9 @@ loadLintFixtures = do
 
 checkLintFixture :: FilePath -> IO ()
 checkLintFixture path = do
-  decoded <- Y.decodeFileEither path
+  decoded <- readYamlFile path
   case decoded of
-    Left problem -> assertFailure (Y.prettyPrintParseException problem)
+    Left problem -> assertFailure (T.unpack problem)
     Right value ->
       case parseEither parseFixture value of
         Left problem -> assertFailure problem
@@ -127,11 +128,11 @@ checkLintFixture path = do
                         Right _ -> assertFailure "finishGrinProgram accepted a node with the wrong field count"
                 (_, problems) -> assertFailure ("expected " <> T.unpack expected <> ", got " <> show problems)
   where
-    parseFixture = withObject "GRIN lint fixture" $ \object -> do
-      source <- object .: "program"
-      status <- object .: "status"
-      expected <- object .: "error"
-      reason <- object .: "reason"
+    parseFixture = D.objectWithExtraKeys $ do
+      source <- D.field "program" D.text
+      status <- D.field "status" D.text
+      expected <- D.field "error" D.text
+      reason <- D.field "reason" D.text
       if status == ("pass" :: Text) && expected `elem` ["none", "result-layout", "invalid-forward", "apply-group-count", "node-arity"] && not (T.null reason)
         then pure (source, expected)
         else fail "invalid GRIN lint fixture status or error"
@@ -166,9 +167,9 @@ loadTransformFixtures name transform = do
 
 checkTransformFixture :: (GrinProgram -> GrinProgram) -> FilePath -> IO ()
 checkTransformFixture transform path = do
-  decoded <- Y.decodeFileEither path
+  decoded <- readYamlFile path
   case decoded of
-    Left problem -> assertFailure (Y.prettyPrintParseException problem)
+    Left problem -> assertFailure (T.unpack problem)
     Right value ->
       case parseEither parseFixture value of
         Left problem -> assertFailure problem
@@ -185,11 +186,11 @@ checkTransformFixture transform path = do
                 then pure ()
                 else assertFailure ("output mismatch\nexpected:\n" <> T.unpack expected <> "\nactual:\n" <> T.unpack actual)
   where
-    parseFixture = withObject "GRIN simplify fixture" $ \object -> do
-      source <- object .: "program"
-      expected <- object .: "expected"
-      status <- object .: "status"
-      reason <- object .: "reason"
+    parseFixture = D.objectWithExtraKeys $ do
+      source <- D.field "program" D.text
+      expected <- D.field "expected" D.text
+      status <- D.field "status" D.text
+      reason <- D.field "reason" D.text
       if status == ("pass" :: Text) && not (T.null reason)
         then pure (source, expected :: Text)
         else fail "invalid GRIN simplify fixture status"
@@ -207,9 +208,9 @@ loadPointsToFixtures = do
 
 checkPointsToFixture :: FilePath -> IO ()
 checkPointsToFixture path = do
-  decoded <- Y.decodeFileEither path
+  decoded <- readYamlFile path
   case decoded of
-    Left problem -> assertFailure (Y.prettyPrintParseException problem)
+    Left problem -> assertFailure (T.unpack problem)
     Right value ->
       case parseEither parseFixture value of
         Left problem -> assertFailure problem
@@ -238,32 +239,31 @@ checkPointsToFixture path = do
   where
     -- @widen-limit@ sets the most locations a set node holds before the
     -- solver widens it, so that a small program shows the widening.
-    parseFixture = withObject "GRIN points-to fixture" $ \object -> do
-      source <- object .: "program"
-      status <- object .: "status"
-      reason <- object .: "reason"
-      limit <- object .:? "widen-limit" .!= widenLimit
-      analysis <- object .:? "analysis"
+    parseFixture = D.objectWithExtraKeys $ do
+      source <- D.field "program" D.text
+      status <- D.field "status" D.text
+      reason <- D.field "reason" D.text
+      limit <- D.fieldOr "widen-limit" widenLimit D.int
+      analysis <- D.optionalField "analysis" D.text
       expectation <-
         case analysis of
           Just ("skipped" :: Text) -> pure Nothing
           Just _ -> fail "invalid GRIN points-to fixture analysis"
           Nothing -> do
-            expected <- object .: "expected"
-            rewrites <- object .: "rewrites"
+            expected <- D.field "expected" D.text
             counts <-
-              withObject
+              D.field
                 "rewrites"
-                ( \counts ->
-                    sequence
-                      [ counts .: "dead-alternatives",
-                        counts .: "evals-of-values",
-                        counts .: "direct-calls",
-                        counts .: "single-entry-evals",
-                        counts .:? "fetched-cases" .!= 0
-                      ]
+                ( D.objectWithExtraKeys
+                    ( sequence
+                        [ D.field "dead-alternatives" D.int,
+                          D.field "evals-of-values" D.int,
+                          D.field "direct-calls" D.int,
+                          D.field "single-entry-evals" D.int,
+                          D.fieldOr "fetched-cases" 0 D.int
+                        ]
+                    )
                 )
-                rewrites
             pure (Just (expected :: Text, counts :: [Int]))
       if status == ("pass" :: Text) && not (T.null reason)
         then pure (source :: Text, limit :: Int, expectation)
@@ -294,9 +294,9 @@ loadGcFixtures = do
 
 checkGcFixture :: FilePath -> IO ()
 checkGcFixture path = do
-  decoded <- Y.decodeFileEither path
+  decoded <- readYamlFile path
   case decoded of
-    Left problem -> assertFailure (Y.prettyPrintParseException problem)
+    Left problem -> assertFailure (T.unpack problem)
     Right value ->
       case parseEither parseFixture value of
         Left problem -> assertFailure problem
@@ -323,13 +323,13 @@ checkGcFixture path = do
                     then pure ()
                     else assertFailure ("output mismatch\nexpected:\n" <> T.unpack expected <> "\nactual:\n" <> T.unpack actual)
   where
-    parseFixture = withObject "GRIN GC fixture" $ \object -> do
-      source <- object .: "program"
-      expected <- object .: "expected"
-      status <- object .: "status"
-      reason <- object .: "reason"
+    parseFixture = D.objectWithExtraKeys $ do
+      source <- D.field "program" D.text
+      expected <- D.field "expected" D.text
+      status <- D.field "status" D.text
+      reason <- D.field "reason" D.text
       -- A fixture can also merge identical functions after GC lowering.
-      merge <- object .:? "merge" .!= False
+      merge <- D.fieldOr "merge" False D.bool
       if status == ("pass" :: Text) && not (T.null reason)
         then pure (source, expected :: Text, merge)
         else fail "invalid GRIN GC fixture status"
@@ -526,3 +526,7 @@ classifyResult result =
     Left (InterpretRaisedException exception) -> Left (EvalFixture.EvaluationRaised exception)
     Left problem -> Left (EvalFixture.EvaluationError (show problem))
     Right value -> Right value
+
+-- | Run a fixture decoder, and show its error as a string.
+parseEither :: (Value -> D.Decoder a) -> Value -> Either String a
+parseEither decoder = first (T.unpack . D.renderDecodeError) . D.decodeValue decoder

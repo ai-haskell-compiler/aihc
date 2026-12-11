@@ -4,6 +4,7 @@ import Aihc.Testing.RuntimeArchive (releaseCachedRuntimeArchives)
 import Control.Exception (finally)
 import System.Directory (doesFileExist, getCurrentDirectory)
 import System.Environment (lookupEnv, setEnv)
+import System.Exit (exitSuccess)
 import System.FilePath (takeDirectory, (</>))
 import Test.Aihc.Spec qualified as Aihc
 import Test.Amd64.Spec qualified as Amd64
@@ -19,7 +20,14 @@ import Test.Wasm.Spec qualified as Wasm
 
 main :: IO ()
 main = do
-  configureTestRoot
+  root <- findTestRoot
+  case root of
+    Nothing -> do
+      -- The tests read the core libraries and the fixtures of the
+      -- repository. A source archive from Hackage does not have them.
+      putStrLn "Cannot find the aihc repository checkout. The aihc spec tests are skipped."
+      exitSuccess
+    Just directory -> configureTestRoot directory
   fc <- Fc.tests
   grin <- Grin.tests
   lir <- Lir.tests
@@ -47,10 +55,26 @@ main = do
     )
     `finally` releaseCachedRuntimeArchives
 
-configureTestRoot :: IO ()
-configureTestRoot = do
+-- | Find the root of the repository checkout. The variable AIHC_TEST_ROOT
+-- sets the root. Without it, find the nearest directory above the current
+-- directory that contains bin/aihc/aihc.cabal.
+findTestRoot :: IO (Maybe FilePath)
+findTestRoot = do
   configured <- lookupEnv "AIHC_TEST_ROOT"
-  root <- maybe (getCurrentDirectory >>= findRoot) pure configured
+  maybe (getCurrentDirectory >>= findRoot) (pure . Just) configured
+  where
+    findRoot directory = do
+      exists <- doesFileExist (directory </> "bin" </> "aihc" </> "aihc.cabal")
+      if exists
+        then pure (Just directory)
+        else do
+          let parent = takeDirectory directory
+          if parent == directory
+            then pure Nothing
+            else findRoot parent
+
+configureTestRoot :: FilePath -> IO ()
+configureTestRoot root = do
   setDefault "AIHC_TEST_ROOT" root
   setDefault "AIHC_CORE_LIBS_ROOT" root
   setDefault "AIHC_BASE_SRC" (root </> "core-libs" </> "aihc-base")
@@ -62,12 +86,3 @@ configureTestRoot = do
       case current of
         Just _ -> pure ()
         Nothing -> setEnv name value
-    findRoot directory = do
-      exists <- doesFileExist (directory </> "bin" </> "aihc" </> "aihc.cabal")
-      if exists
-        then pure directory
-        else do
-          let parent = takeDirectory directory
-          if parent == directory
-            then fail "Cannot find the test source root."
-            else findRoot parent

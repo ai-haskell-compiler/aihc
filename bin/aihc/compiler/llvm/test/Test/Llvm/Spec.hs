@@ -101,7 +101,7 @@ test_partitionedLtoLink =
         library = directory </> "partitions.so"
     writeFile source (T.unpack rendered)
     run "compile" (["-Wno-override-module", optimizationArgument O2, "-fPIC"] <> llvmLtoArguments Llvm True <> ["-c", source, "-o", object])
-    run "link" (["-shared"] <> llvmLtoLinkArguments Llvm True O2 <> llvmLtoPartitionArguments Llvm True True 4 <> [object, "-o", library])
+    run "link" (["-shared"] <> llvmLtoLinkArguments Llvm True O2 <> llvmLtoPartitionArguments Llvm True True <> [object, "-o", library])
   where
     function index =
       [ "export func @partition_" <> T.pack (show index) <> "(%value: i64) -> i64 {",

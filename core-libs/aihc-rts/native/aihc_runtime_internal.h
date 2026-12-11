@@ -306,6 +306,24 @@ struct AihcIoBackend {
 
 typedef AihcSlot (*AihcRootVisitor)(AihcSlot root, void *context);
 
+/* Visit one slot of an object, and store the result only when it is not
+   the value that the visit read. The marker and the shade of a gen2 cycle
+   give each value back, and a local collection gives back each value that
+   is not of its local heap. These visits run while other capabilities run,
+   and a capability can change the slot between the read and the store. A
+   store of the value that the visit read would then delete the new value,
+   for example the result of a casMutVar#. A visit changes a value only
+   when it moves the object that the value names, and then no other
+   capability can store into the slot. */
+static inline void aihc_visit_slot(AihcSlot *slot, AihcRootVisitor visitor,
+                                   void *context) {
+  AihcSlot value = __atomic_load_n(slot, __ATOMIC_RELAXED);
+  AihcSlot visited = visitor(value, context);
+  if (visited != value) {
+    *slot = visited;
+  }
+}
+
 int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
                               void *context);
 
@@ -1181,6 +1199,31 @@ void aihc_eventlog_user_message(const char *text, int64_t length);
 void aihc_eventlog_user_marker(const char *text, int64_t length);
 /* Not zero while the eventlog records the user events. */
 int64_t aihc_eventlog_user_active(void);
+
+/* The heap profile. See aihc_heap_profile.c and "Heap profile" in
+   docs/native-runtime-objects.md. The mode is not zero when the RTS options
+   ask for a profile. */
+enum {
+  AIHC_HEAP_PROFILE_NONE = 0,
+  AIHC_HEAP_PROFILE_BY_TYPE = 1,
+  AIHC_HEAP_PROFILE_BY_INFO = 2,
+};
+extern int aihc_heap_profile_mode;
+/* The option parser calls these for -h<mode>, -i<seconds>, and
+   -po<stem>. The profile starts at -h. */
+void aihc_heap_profile_request(const char *mode);
+void aihc_heap_profile_set_interval(const char *seconds);
+void aihc_heap_profile_set_stem(const char *stem);
+/* Not zero when the interval since the last census ended. The collector
+   then makes the next collection a full collection. */
+int aihc_heap_profile_due(void);
+/* A census: the collector calls begin, then count for each live object,
+   then end. See aihc_heap_census in aihc_gc.c. */
+void aihc_heap_profile_begin(void);
+void aihc_heap_profile_count(const AihcValue *object, uint64_t bytes);
+void aihc_heap_profile_end(void);
+/* Write the last sample and close the file. */
+void aihc_heap_profile_finish(void);
 
 /* Replace the file at path with the given bytes. The result is zero, or an
    errno value when the host cannot write the file. */

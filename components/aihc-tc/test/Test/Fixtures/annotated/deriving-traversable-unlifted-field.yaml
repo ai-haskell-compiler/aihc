@@ -1,0 +1,30 @@
+extensions:
+- DeriveFoldable
+- DeriveFunctor
+- DeriveTraversable
+- MagicHash
+modules:
+- |
+  module GHC.Internal.Foldable where
+  class Foldable t where
+    foldr :: (a -> b -> b) -> b -> t a -> b
+- |
+  module GHC.Internal.Traversable where
+  import GHC.Prim.Base (Functor, Applicative)
+  import GHC.Internal.Foldable (Foldable)
+  class (Functor t, Foldable t) => Traversable t where
+    traverse :: Applicative f => (a -> f b) -> t a -> f (t b)
+- |
+  {-# LANGUAGE DeriveFoldable, DeriveFunctor, DeriveTraversable, MagicHash #-}
+  module Main where
+  import GHC.Prim (Int#)
+  import GHC.Prim.Base (Functor (..))
+  import GHC.Internal.Foldable (Foldable (..))
+  import GHC.Internal.Traversable (Traversable (..))
+  data IntHash a = IntHash Int# a
+    deriving (Functor, Foldable, Traversable)
+typechecks: [true, true, true]
+reason: a derived traverse puts a field that does not use the parameter
+  directly into the constructor, as in GHC. The field can have the unlifted
+  type Int#, which pure cannot take.
+status: pass

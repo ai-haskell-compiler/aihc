@@ -167,8 +167,9 @@ import Aihc.Cli.TaskGraph
     allocateTaskIds,
     renderDuration,
     renderTaskTimeline,
-    runTaskGraphWith,
+    runTaskGraphWithSlots,
   )
+import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
@@ -733,9 +734,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileRemarks :: !Bool,
     -- | Prepares the splices of a module, and gives a function that runs
     -- one splice, to the action. The action runs the splices in source
-    -- order and gives the module with their results. "Aihc.Cli.Splice"
+    -- order and gives the module with their results. It gets the
+    -- configuration of the build that runs the splices. "Aihc.Cli.Splice"
     -- supplies it. Without it, the build does not run splices.
-    compileSplices :: !(Maybe (SpliceRequest -> (RunSplice -> IO Module) -> IO Module)),
+    compileSplices :: !(Maybe (ModuleCompileConfig -> SpliceRequest -> (RunSplice -> IO Module) -> IO Module)),
     -- | The packages whose splices run in a native program with no
     -- sandbox (@--unsafe-disable-th-sandbox@). A package without a version
     -- names each version.
@@ -1490,6 +1492,13 @@ dependencyPlans locations components = reverse (filter ((storeOnly LazyMap.!) . 
 installPlans :: ModuleCompileConfig -> InstallLocations -> [PackagePlan] -> IO ()
 installPlans config locations plans = void (installGraph (dependencyCompileConfig config) locations plans [])
 
+-- | The threads of the install graph more than its worker slots. A task
+-- that waits for the remote build cache gives back its slot, and one of
+-- these threads can then start a different task. Thus this number of tasks
+-- can wait for the remote build cache at one time with no loss of slots.
+cacheWaitingThreads :: Int
+cacheWaitingThreads = 16
+
 -- | Install the closure of the plans and of the executables in one task
 -- graph. A unit waits on the units it imports and on nothing else of the
 -- packages below. The result is the slots of the roots and of the
@@ -1514,7 +1523,8 @@ installGraph config locations plans components = do
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
-  buildCache <- openBuildCache (compileCacheSettings config) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
+  workerSlots <- newWorkerSlots capabilities
+  buildCache <- openBuildCache (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
           { sharedConfig = config,
@@ -1552,7 +1562,7 @@ installGraph config locations plans components = do
           (hits, misses) <- finishBuild cache
           when (hits + misses > 0) $
             compileVerbose config ("Build cache: " <> show hits <> " hits, " <> show misses <> " misses")
-  outcome <- try (runTaskGraphWith (progressTaskObserver (compileProgress config)) (max 1 capabilities) seed `finally` writeTimingReport `finally` finishCache)
+  outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots cacheWaitingThreads seed `finally` writeTimingReport `finally` finishCache)
   timings <- case outcome of
     Right timings -> do
       publishFinished `finally` removeTemporaryRoots
@@ -4254,7 +4264,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           -- splices start. The packages below the module are among them.
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
-            run request {spliceRequestStagedPackages = staged} expandWith
+            run config request {spliceRequestStagedPackages = staged} expandWith
           pure moduleUnit {moduleUnitAst = expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -5365,7 +5375,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           let stripped = Fc.stripInterfaces primPackage grafted program
           lintOptimized primPackage config "strip interfaces" (fcModuleName fcModule) stripped
           fcModule {fcProgram = stripped} <$ evaluate (force stripped)
-        lowered <- compileFcModules primPackage config verbose outputPaths optimized
+        lowered <- compileFcModules primPackage config verbose outputPaths Nothing optimized
         pure (optimizeElapsed, lowerGrinNs lowered, lowerNativeNs lowered)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
@@ -5442,7 +5452,13 @@ optimizeFcProgram env config verbose name remarksPath input = do
       -- The records are evaluated here, so that the list does not keep
       -- the state of each pass.
       let records = [Fc.remarkRecord name (Fc.reportPass report) (Fc.reportPhase report) (length reports) remark | compileRemarks config, remark <- Fc.reportRemarks report]
-      pure (state', length records `seq` records : reports, (Fc.reportPass report, elapsed) : times)
+      -- The name comes from the pass and not from the report. Without
+      -- --verbose, nothing evaluates the report, and the report keeps the
+      -- programs before and after the pass until something reads it. A
+      -- name from the report would keep the program of each pass for the
+      -- rest of the build.
+      let !label = Fc.passName pass
+      pure (state', length records `seq` records : reports, (label, elapsed) : times)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.
@@ -5517,7 +5533,9 @@ renderPointsToReport name stats rewrites analysisNs rewriteNs =
     <> show (Grin.statsSingleEntryThunks stats)
     <> " single-entry thunks, "
     <> show (Grin.statsWidenedNodes stats)
-    <> " widened), rewrites "
+    <> " widened, "
+    <> show (Grin.statsMergedNodes stats)
+    <> " merged), rewrites "
     <> renderDuration rewriteNs
     <> " ("
     <> show (Grin.rewritesDeadAlternatives rewrites)
@@ -5549,9 +5567,14 @@ instance Monoid LowerTimings where
 
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
--- the time of each phase.
-compileFcModules :: PackageId -> ModuleCompileConfig -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [FcModule] -> IO LowerTimings
-compileFcModules primPackage config verbose outputPaths = foldM compileOne mempty
+-- the time of each phase. With a number of threads, the object backends
+-- write each module in parts on these threads. The modules of a package
+-- compile at the same time, so they give none. The program of a
+-- whole-program build is one large module, so it gives all the
+-- capabilities. The object does not depend on the number. See
+-- 'compileGrinToFor'.
+compileFcModules :: PackageId -> ModuleCompileConfig -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> Maybe Int -> [FcModule] -> IO LowerTimings
+compileFcModules primPackage config verbose outputPaths parts = foldM compileOne mempty
   where
     keepGrin = compileKeepGrin config
     keepNative = compileKeepNative config
@@ -5565,35 +5588,42 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne mempt
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
     lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    -- Only the name and the program of the module go to the lowering.
+    -- After the lowering, nothing refers to the module, so the collector
+    -- can free its System FC while GRIN, Lir, and the object are made. An
+    -- observer keeps the System FC, because it receives it.
     compileOne total fcModule = do
+      let !name = fcModuleName fcModule
+          program = fcProgram fcModule
       timings <-
-        if null (Fc.programDecls (fcProgram fcModule))
+        if null (Fc.programDecls program)
           then do
-            (_, elapsed) <- measureTime (writeEmptyModule fcModule)
+            (_, elapsed) <- measureTime (writeEmptyModule name)
             pure mempty {lowerNativeNs = elapsed}
           else do
-            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule fcModule)
-            forM_ (compileObserver config) $ \observe ->
-              observe
-                ( ObservedPhases
-                    PhaseOutput
-                      { phasePackage = Nothing,
-                        phaseModule = fcModuleName fcModule,
-                        phaseFc = fcProgram fcModule,
-                        phaseGrin = plainProgram,
-                        phaseCpsGrin = Grin.cpsGrinProgram cpsProgram,
-                        phaseGcGrin = gcProgram,
-                        phaseLirSettings = lirSettings
-                      }
-                )
-            (_, nativeElapsed) <- measureTime (writeModule (fcModuleName fcModule) gcProgram)
+            let !observeFc = (\observe plain cps gc -> observe (phaseOutput name program plain cps gc)) <$> compileObserver config
+            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule name program)
+            forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
+            (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
             pure (LowerTimings grinElapsed analysisNs rewriteNs nativeElapsed)
       pure $! total <> timings
+
+    phaseOutput name program plainProgram cpsProgram gcProgram =
+      ObservedPhases
+        PhaseOutput
+          { phasePackage = Nothing,
+            phaseModule = name,
+            phaseFc = program,
+            phaseGrin = plainProgram,
+            phaseCpsGrin = Grin.cpsGrinProgram cpsProgram,
+            phaseGcGrin = gcProgram,
+            phaseLirSettings = lirSettings
+          }
 
     writeModule name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) parts (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do
@@ -5606,9 +5636,8 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne mempt
         unless keepNative (removeFile (outputNativePath paths))
       verbose ("Write object: " <> T.unpack name)
 
-    writeEmptyModule fcModule = do
-      let name = fcModuleName fcModule
-          paths = outputPaths name
+    writeEmptyModule name = do
+      let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
       BS.writeFile (outputObjectPath paths) ""
       when (compileKeepGrin config) $ do
@@ -5619,18 +5648,17 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne mempt
       when keepNative (writeFile (outputNativePath paths) "")
       verbose ("Write empty object: " <> T.unpack name)
 
-    lowerGrinModule fcModule = do
-      let name = fcModuleName fcModule
-          paths = outputPaths name
-      verbose ("Lower GRIN: " <> T.unpack (fcModuleName fcModule))
-      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage (fcProgram fcModule))
+    lowerGrinModule name program = do
+      let paths = outputPaths name
+      verbose ("Lower GRIN: " <> T.unpack name)
+      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
       (plainProgram, analysisNs, rewriteNs) <-
         if compileGrinPointsTo config
           then optimizeGrinPointsTo verbose name loweredProgram
           else pure (loweredProgram, 0, 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
-        unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show plainErrors)))
+        unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack name <> ": " <> show plainErrors)))
       when keepGrin $ do
         writeGrinFile (outputGrinPath paths) plainProgram
         verbose ("Write GRIN: " <> T.unpack name)
@@ -5641,7 +5669,7 @@ compileFcModules primPackage config verbose outputPaths = foldM compileOne mempt
       let gcProgram = Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram)
       when (compileLint config) $ do
         let gcErrors = Grin.lintGcProgram gcProgram
-        unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show gcErrors)))
+        unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack name <> ": " <> show gcErrors)))
       when keepGrin $ do
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)

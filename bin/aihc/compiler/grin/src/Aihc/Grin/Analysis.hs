@@ -5,10 +5,12 @@ module Aihc.Grin.Analysis
     freeValueVars,
     maximumProgramVarUnique,
     minimumProgramVarUnique,
+    programVarUniqueRange,
   )
 where
 
 import Aihc.Grin.Syntax
+import Data.List qualified as List
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -72,59 +74,95 @@ freeNodeVars :: GrinNode -> Set GrinVar
 freeNodeVars = foldMap freeValueVars . grinNodeFields
 
 maximumProgramVarUnique :: GrinProgram -> Int
-maximumProgramVarUnique program = maximum (0 : programVarUniques program)
+maximumProgramVarUnique program = snd (programVarUniqueRange program)
 
 -- | The smallest unique of a variable of a program, or 0 when it is larger.
 -- The lowering counts some uniques down from 0. See 'maximumProgramVarUnique'.
 minimumProgramVarUnique :: GrinProgram -> Int
-minimumProgramVarUnique program = minimum (0 : programVarUniques program)
+minimumProgramVarUnique program = fst (programVarUniqueRange program)
 
-programVarUniques :: GrinProgram -> [Int]
-programVarUniques program =
-  map (grinVarUnique . fst) (grinPrimitives program)
-    <> concatMap staticUniques (grinGlobals program)
-    <> concatMap functionUniques (grinFunctions program)
+-- | The smallest and the largest unique of a variable of a program, with 0
+-- in the range. One walk of the program gives both.
+programVarUniqueRange :: GrinProgram -> (Int, Int)
+programVarUniqueRange program =
+  case foldProgramVars program (UniqueRange 0 0) of
+    UniqueRange smallest largest -> (smallest, largest)
+
+data UniqueRange = UniqueRange !Int !Int
+
+addUnique :: UniqueRange -> GrinVar -> UniqueRange
+addUnique (UniqueRange smallest largest) var =
+  let unique = grinVarUnique var
+   in UniqueRange (min smallest unique) (max largest unique)
+
+-- | Add each variable of a program to the range: the variables that the
+-- program binds and the variables that it uses.
+foldProgramVars :: GrinProgram -> UniqueRange -> UniqueRange
+foldProgramVars program range0 =
+  foldFunctions (foldGlobals (foldVars range0 (map fst (grinPrimitives program))) (grinGlobals program)) (grinFunctions program)
   where
-    staticUniques global = concatMap valueUnique (grinNodeFields (grinGlobalNode global))
-    functionUniques function = map grinVarUnique (grinFunctionParameters function) <> exprUniques (grinFunctionBody function)
-    valueUnique value =
-      case value of
-        GrinVarValue var -> [grinVarUnique var]
-        GrinGlobalValue {} -> []
-        GrinLitValue {} -> []
-    nodeUniques = concatMap valueUnique . grinNodeFields
-    altUniques alternative = map grinVarUnique (grinAltBinders alternative) <> exprUniques (grinAltRhs alternative)
-    exprUniques expr =
-      case expr of
-        GrinConstant values -> concatMap valueUnique values
-        GrinBind vars valueExpression body -> map grinVarUnique vars <> exprUniques valueExpression <> exprUniques body
-        GrinStore node -> nodeUniques node
-        GrinEnsureHeap requiredWords roots -> valueUnique requiredWords <> concatMap valueUnique roots
-        GrinAllocate requiredWords pinned roots -> valueUnique requiredWords <> valueUnique pinned <> concatMap valueUnique roots
-        GrinSafepoint top roots -> concatMap valueUnique (maybe roots (: roots) top)
-        GrinStoreUnchecked node -> nodeUniques node
-        GrinStoreRec bindings body -> storeRecUniques bindings body
-        GrinStoreRecUnchecked bindings body -> storeRecUniques bindings body
-        GrinUpdate pointer value -> concatMap valueUnique [pointer, value]
-        GrinUpdateBlackhole pointer value -> concatMap valueUnique [pointer, value]
-        GrinEval _ _ value -> valueUnique value
-        GrinCpsEval _ _ value continuation -> concatMap valueUnique [value, continuation]
-        GrinFetch _ value -> valueUnique value
-        GrinCall _ _ arguments -> concatMap valueUnique arguments
-        GrinPrimitiveCall _ _ arguments -> concatMap valueUnique arguments
-        GrinCpsPrimitiveCall _ _ arguments continuation -> concatMap valueUnique (continuation : arguments)
-        GrinApply _ function arguments -> concatMap valueUnique (function : concat arguments)
-        GrinForward -> []
-        GrinCpsApply _ function arguments continuation -> concatMap valueUnique (function : continuation : concat arguments)
-        GrinContinue continuation values -> concatMap valueUnique (continuation : values)
-        GrinCpsRaise exception continuation -> concatMap valueUnique [exception, continuation]
-        GrinHalt values -> concatMap valueUnique values
-        GrinExit status -> valueUnique status
-        GrinIfWhnf value ready slow -> valueUnique value <> exprUniques ready <> exprUniques slow
-        GrinCase scrutinee binder alternatives ->
-          valueUnique scrutinee
-            <> (grinVarUnique binder : concatMap altUniques alternatives)
-        GrinThrow exception -> valueUnique exception
-        GrinCatch _ action handler state -> concatMap valueUnique (action : handler : state)
-        GrinForeignCallExpr _ arguments -> concatMap valueUnique arguments
-    storeRecUniques bindings body = concatMap (\(var, node) -> grinVarUnique var : nodeUniques node) bindings <> exprUniques body
+    foldVars range vars =
+      case vars of
+        [] -> range
+        var : rest -> let range' = addUnique range var in range' `seq` foldVars range' rest
+    foldGlobals range globals =
+      case globals of
+        [] -> range
+        global : rest -> let range' = values range (grinNodeFields (grinGlobalNode global)) in range' `seq` foldGlobals range' rest
+    foldFunctions range functions =
+      case functions of
+        [] -> range
+        function : rest ->
+          let range' = expr (foldVars range (grinFunctionParameters function)) (grinFunctionBody function)
+           in range' `seq` foldFunctions range' rest
+    value range current =
+      case current of
+        GrinVarValue var -> addUnique range var
+        GrinGlobalValue {} -> range
+        GrinLitValue {} -> range
+    values range current =
+      case current of
+        [] -> range
+        first : rest -> let range' = value range first in range' `seq` values range' rest
+    node range current = values range (grinNodeFields current)
+    alternatives range current =
+      case current of
+        [] -> range
+        alternative : rest ->
+          let range' = expr (foldVars range (grinAltBinders alternative)) (grinAltRhs alternative)
+           in range' `seq` alternatives range' rest
+    bindings range current =
+      case current of
+        [] -> range
+        (var, bound) : rest -> let range' = node (addUnique range var) bound in range' `seq` bindings range' rest
+    expr range current =
+      case current of
+        GrinConstant vals -> values range vals
+        GrinBind vars valueExpression body -> expr (expr (foldVars range vars) valueExpression) body
+        GrinStore stored -> node range stored
+        GrinEnsureHeap requiredWords roots -> values (value range requiredWords) roots
+        GrinAllocate requiredWords pinned roots -> values (value (value range requiredWords) pinned) roots
+        GrinSafepoint top roots -> values (maybe range (value range) top) roots
+        GrinStoreUnchecked stored -> node range stored
+        GrinStoreRec bound body -> expr (bindings range bound) body
+        GrinStoreRecUnchecked bound body -> expr (bindings range bound) body
+        GrinUpdate pointer updated -> value (value range pointer) updated
+        GrinUpdateBlackhole pointer updated -> value (value range pointer) updated
+        GrinEval _ _ evaluated -> value range evaluated
+        GrinCpsEval _ _ evaluated continuation -> value (value range evaluated) continuation
+        GrinFetch _ fetched -> value range fetched
+        GrinCall _ _ arguments -> values range arguments
+        GrinPrimitiveCall _ _ arguments -> values range arguments
+        GrinCpsPrimitiveCall _ _ arguments continuation -> values (value range continuation) arguments
+        GrinApply _ function arguments -> List.foldl' values (value range function) arguments
+        GrinForward -> range
+        GrinCpsApply _ function arguments continuation -> List.foldl' values (value (value range function) continuation) arguments
+        GrinContinue continuation vals -> values (value range continuation) vals
+        GrinCpsRaise exception continuation -> value (value range exception) continuation
+        GrinHalt vals -> values range vals
+        GrinExit status -> value range status
+        GrinIfWhnf tested ready slow -> expr (expr (value range tested) ready) slow
+        GrinCase scrutinee binder alts -> alternatives (addUnique (value range scrutinee) binder) alts
+        GrinThrow exception -> value range exception
+        GrinCatch _ action handler state -> values (value (value range action) handler) state
+        GrinForeignCallExpr _ arguments -> values range arguments

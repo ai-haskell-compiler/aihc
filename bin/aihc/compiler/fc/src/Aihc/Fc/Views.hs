@@ -8,6 +8,7 @@ module Aihc.Fc.Views
     castedSpine,
     exprValueNames,
     exprMentionsAny,
+    exprMentions,
     maxLocalUnique,
   )
 where
@@ -83,6 +84,28 @@ exprMentionsAny names = if Set.null names then const False else go
     go expr =
       case expr of
         ExVar name -> Set.member name names
+        ExLit {} -> False
+        ExCoercion {} -> False
+        ExApp function argument -> go function || go argument
+        ExTyApp function _ -> go function
+        ExLam _ body -> go body
+        ExTyLam _ body -> go body
+        ExLet bind body -> go (bindRhs bind) || go body
+        ExRec binds body -> any (go . bindRhs) binds || go body
+        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
+        ExAbsurd scrutinee _ -> go scrutinee
+        ExCast body _ -> go body
+        ExForeignCall _ _ arguments -> any go arguments
+
+-- | Whether an expression uses a value-class name that passes the test.
+-- This is @any test (exprValueNames expr)@ without the set of the
+-- expression: the walk stops at the first use that passes.
+exprMentions :: (Name -> Bool) -> Expr -> Bool
+exprMentions test = go
+  where
+    go expr =
+      case expr of
+        ExVar name -> test name
         ExLit {} -> False
         ExCoercion {} -> False
         ExApp function argument -> go function || go argument

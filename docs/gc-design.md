@@ -50,8 +50,9 @@ compare against the nursery. The kinds are:
 
 An address outside every mapping has the kind `OUTSIDE` and names a static
 object. The header keeps no generation information. Info tables stay 48
-bytes. A released run waits in a free list for reuse, and a mapping whose
-regions are all free goes back to the host.
+bytes. A released run waits in a free list for reuse. A mapping whose
+regions are all free goes back to the host only when the free list holds
+more regions than the runs in use, and more than 64 MiB.
 
 A `LARGE` object takes a whole number of regions. A `GEN2` segment is one
 block of four regions that holds slots of one size class, with a mark
@@ -202,7 +203,10 @@ The cold path does two independent things:
   the list is compacted when it is full and before a collection scans it.
   Header bit 1 is taken by the forwarding pattern of a copied object. A
   large pointer array marks the card of the field as well, and a collection
-  scans only its dirty cards.
+  scans only its dirty cards. Each group of 64 cards has one more byte,
+  which the barrier sets when a card of the group turns dirty. The
+  collection reads only the cards of the dirty groups, so its cost does not
+  increase with the length of the array.
 - **Deletion barrier.** If a gen2 cycle is active and the object is in gen2
   or static, the old value of the field goes to the mark buffer. A thunk
   update pushes every pointer field of the thunk, because the update deletes

@@ -7,15 +7,18 @@
 module Test.Lir.NativeSuite
   ( NativeBackend (..),
     SnapshotFixture (..),
+    snapshotFixture,
     tests,
     uncheckedTraps,
   )
 where
 
-import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileLirTo)
+import Aihc.Cli.Backend (BackendOutput (..), compileGrinTo, compileGrinToFor, compileLirTo)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, lowerEntry, lowerModule)
 import Aihc.Llvm.Lir (CodeGoal (..))
@@ -23,12 +26,13 @@ import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
+import Aihc.Wasm.Lir qualified as Wasm
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), RuntimeSources (..), cachedRuntimeArchive, runtimeSources, withFixtureRuntimeUnits)
 import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgram, stdioSchedulerProgram)
+import Aihc.Yaml (decodeYamlFile)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, evaluate)
 import Control.Monad (forM, forM_, when, (<=<))
-import Data.Aeson (FromJSON (..), withObject, (.!=), (.:), (.:?))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
@@ -38,7 +42,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Word (Word64)
-import Data.Yaml qualified as Y
 import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GrinGolden qualified
 import System.Directory (createDirectory, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
@@ -100,9 +103,11 @@ tests backend = do
             "programs through Lir"
             [ testCase "runs fork# and yield# with FIFO scheduling" (programTest backend "PCAB" schedulerProgram),
               testCase "catches a synchronous exception" (programTest backend "E" synchronousExceptionProgram),
+              testCase "runs a program whose object is written in parts" (partsProgramTest backend "PCAB" schedulerProgram),
               testCase "blocks and wakes threads that enter a shared blackhole" (programTest backend "TA" blackholeSchedulerProgram),
               testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
-              testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend)
+              testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
+              testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend)
             ]
         ]
     )
@@ -277,24 +282,24 @@ data SnapshotFixture = SnapshotFixture
     snapshotFixtureStatus :: !Text
   }
 
-instance FromJSON SnapshotFixture where
-  parseJSON =
-    withObject "GRIN snapshot fixture" $ \object ->
-      SnapshotFixture
-        <$> object .: "entry"
-        <*> object .:? "program"
-        <*> object .:? "source"
-        <*> object .:? "c-source"
-        <*> object .:? "codegen-errors" .!= Map.empty
-        <*> object .:? "return"
-        <*> object .:? "heap"
-        <*> object .:? "error"
-        <*> object .:? "allocated-bytes"
-        <*> object .:? "gc-stress" .!= False
-        <*> object .:? "rts-arguments" .!= []
-        <*> object .:? "gc" .!= False
-        <*> object .:? "minimum-collections"
-        <*> object .: "status"
+snapshotFixture :: J.Value -> D.Decoder SnapshotFixture
+snapshotFixture =
+  D.objectWithExtraKeys $
+    SnapshotFixture
+      <$> D.field "entry" D.text
+      <*> D.optionalField "program" D.text
+      <*> D.optionalField "source" D.text
+      <*> D.optionalField "c-source" D.text
+      <*> D.fieldOr "codegen-errors" Map.empty (fmap Map.fromList . D.members (fmap T.unpack . D.text))
+      <*> D.optionalField "return" D.text
+      <*> D.optionalField "heap" D.text
+      <*> D.optionalField "error" D.text
+      <*> D.optionalField "allocated-bytes" (fmap Map.fromList . D.members D.boundedIntegral)
+      <*> D.fieldOr "gc-stress" False D.bool
+      <*> D.fieldOr "rts-arguments" [] (D.list (fmap T.unpack . D.text))
+      <*> D.fieldOr "gc" False D.bool
+      <*> D.optionalField "minimum-collections" D.boundedIntegral
+      <*> D.field "status" D.text
 
 -- | Lower the fixture program through Lir, check the Lir with the linter,
 -- and compare the native heap snapshot with the fixture.
@@ -314,7 +319,7 @@ gcStressDefines = ["-DAIHC_GEN2_MINIMUM_BYTES=4096", "-DAIHC_MARK_SLICE_FLOOR=25
 snapshotTest :: NativeBackend -> IO (Map.Map Symbol Signature) -> FilePath -> FilePath -> TestTree
 snapshotTest backend getExports directory name = testCase name $ do
   exports <- getExports
-  fixture <- either (assertFailure . Y.prettyPrintParseException) pure =<< Y.decodeFileEither (directory </> name)
+  fixture <- either (assertFailure . T.unpack) pure =<< decodeYamlFile snapshotFixture (directory </> name)
   assertEqual "fixture status" "pass" (snapshotFixtureStatus fixture)
   program <- either assertFailure pure (snapshotProgram fixture)
   gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin program)
@@ -465,6 +470,38 @@ programTest backend expected program = do
       assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
       assertEqual "program stdout" expected programOut
 
+-- | The object writer of a native target writes the module in parts, and
+-- joins them into one object. A part names the functions, the info tables,
+-- and the static objects of the other parts, and each part has its own
+-- copies of the helpers. The object must be the same with one thread and
+-- with four threads, and the program must link and give the correct output.
+partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
+partsProgramTest backend expected program =
+  when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
+    let linkedProgram =
+          program
+            { grinGlobals =
+                [ global {grinGlobalName = if grinGlobalName global == "main" then executableEntryName else grinGlobalName global}
+                | global <- grinGlobals program
+                ]
+            }
+    gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
+    entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
+    [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
+      let path = directory </> "parts.o"
+      _ <- compileGrinToFor Wasm.Static (Just threads) False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+      bytes <- BL.readFile path
+      _ <- evaluate (BL.length bytes)
+      pure bytes
+    assertBool "the object does not depend on the number of threads" (oneThread == fourThreads)
+    let moduleUnit = BackendObject fourThreads
+    entryUnit <- compileUnit backend entryLir
+    when (backendRuns backend) $
+      withProgramExecutable backend [moduleUnit, entryUnit] $ \executablePath -> do
+        (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
+        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+        assertEqual "program stdout" expected programOut
+
 -- | A program built with cost centres writes the report and the folded
 -- stacks at exit. The allocation samples are the same on each run, so the
 -- test examines them: @build@ allocates all the list cells, under the
@@ -512,6 +549,51 @@ costCentreProfileTest backend = do
             -- refill are not in a sample.
             assertBool ("the bytes of build: " <> T.unpack bytes) (read (T.unpack bytes) >= (400000 :: Integer))
           other -> assertFailure ("the stacks of MAIN, main, and build: " <> show other <> "\n" <> T.unpack report)
+
+-- | A tree of one stack holds only MAIN, so each sample has a stack that
+-- is not in the tree. The sample must give its costs to MAIN, and the
+-- report must give them as incomplete. Before, the profiler dropped such a
+-- sample and its costs. The table of cost centres must still give the
+-- allocation to @build@, the running function of each allocation sample.
+costCentreFullTreeTest :: NativeBackend -> IO ()
+costCentreFullTreeTest backend = do
+  program <- either (assertFailure . Grin.renderParseError) pure (parseProgram costCentreProgram)
+  units <- compileProgramUnitsWith backend defaultModuleSettings {moduleProfileCostCentres = True} True program
+  when (backendRuns backend) $
+    withProgramExecutable backend units $ \executablePath ->
+      withTempDirectory "aihc-cost-profile" $ \directory -> do
+        let reportPath = directory </> "program.prof"
+        (programExit, _, programErr) <-
+          readCreateProcessWithExitCode
+            (proc executablePath [])
+              { env =
+                  Just
+                    [ ("AIHC_PROFILE", reportPath),
+                      ("AIHC_PROFILE_ALLOCATION_BYTES", "4096"),
+                      ("AIHC_PROFILE_STACKS", "1")
+                    ]
+              }
+            ""
+        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+        report <- TIO.readFile reportPath
+        -- The header lines, without the parentheses.
+        let header = map (map (T.filter (/= '(')) . T.words) (T.lines report)
+            number = read . T.unpack :: Text -> Integer
+            totalTicks = [number n | "total" : "time" : "=" : _ : "secs" : n : "ticks" : _ <- header]
+            totalBytes = [number n | "total" : "alloc" : "=" : n : _ <- header]
+            incomplete = [(number t, number b) | "incomplete" : "=" : _ : "samples" : t : "ticks," : b : _ <- header]
+            -- The table of cost centres: the name, the module, the
+            -- package, %time, and %alloc.
+            centres = takeWhile (not . T.isPrefixOf "COST CENTRE") (drop 1 (dropWhile (not . T.isPrefixOf "COST CENTRE") (T.lines report)))
+            buildAlloc = [read (T.unpack alloc) :: Double | ["build", _, _, _, alloc] <- map T.words centres]
+        case (totalTicks, totalBytes, incomplete) of
+          ([ticks], [bytes], [(lostTicks, lostBytes)]) -> do
+            -- See costCentreProfileTest for the bytes of build.
+            assertBool ("the total bytes: " <> show bytes) (bytes >= 400000)
+            assertEqual "the incomplete ticks" ticks lostTicks
+            assertEqual "the incomplete bytes" bytes lostBytes
+            assertBool ("the %alloc of build: " <> show buildAlloc <> "\n" <> T.unpack report) (case buildAlloc of [alloc] -> alloc >= 90; _ -> False)
+          _ -> assertFailure ("the totals and the incomplete costs:\n" <> T.unpack report)
 
 -- | @main@ builds a list of 20000 cells with a recursion that is not a
 -- tail call, so each level pushes a continuation frame of @build@.

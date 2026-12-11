@@ -110,7 +110,7 @@ module Aihc.Fc.WorkerWrapper
   )
 where
 
-import Aihc.Fc.Demand (Demand (..), Signature (..), Signatures, buildProduct, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignatures)
+import Aihc.Fc.Demand (Demand (..), Signature (..), Signatures, buildProduct, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
@@ -168,11 +168,15 @@ workerWrapperProgram :: PackageId -> Home -> SplitScope -> Set Name -> Program -
 workerWrapperProgram primPackage home scope whole program =
   let types = withUnboxedTuples (typeEnvFromProgram primPackage program)
       decls = programDecls program
-      signatures = topLevelSignatures types decls
+      -- The signatures, the recursive groups, and the called values all
+      -- read the names that each body uses, so each body is walked one
+      -- time for them.
+      valueNames = topValueNames decls
+      signatures = topLevelSignaturesWith types valueNames
       excluded = ruleNames decls <> whole
-      groups = recursiveGroups decls
+      groups = recursiveGroups valueNames
       taken = Set.fromList [valName declaration | DeclVal declaration <- decls]
-      called = calledValues decls
+      called = calledValues valueNames
       -- A call of a function that the first run splits gives a parameter
       -- to a case, once the inliner copies the wrapper at the call. The
       -- late run splits a top-level function only when it is @INLINE@,
@@ -554,16 +558,16 @@ usedApart takesApart self position name = go (Set.singleton name)
         _ -> go names value
 
 -- | The members of each recursive group of more than one value, by the
--- name of each member.
-recursiveGroups :: [Decl] -> Map.Map Name (Set Name)
-recursiveGroups decls =
+-- name of each member. The values come with the names that their bodies
+-- use, as 'topValueNames' gives them.
+recursiveGroups :: [(ValDecl, Set Name)] -> Map.Map Name (Set Name)
+recursiveGroups valueNames =
   Map.fromList [(member, group) | CyclicSCC members@(_ : _ : _) <- stronglyConnComp graph, let group = Set.fromList members, member <- members]
   where
-    declarations = [declaration | DeclVal declaration <- decls]
-    names = Set.fromList (map valName declarations)
+    names = Set.fromList (map (valName . fst) valueNames)
     graph =
-      [ (valName declaration, valName declaration, Set.toList (Set.intersection names (exprValueNames (valBody declaration))))
-      | declaration <- declarations
+      [ (valName declaration, valName declaration, Set.toList (Set.intersection names used))
+      | (declaration, used) <- valueNames
       ]
 
 -- | Whether the scope splits a top-level function. The first run splits
@@ -675,10 +679,11 @@ lateResultSplit scope declaration =
       InlineWhenUseful _ -> True
       _ -> False
 
--- | The values that the body of another value names.
-calledValues :: [Decl] -> Set Name
-calledValues decls =
-  Set.unions [Set.delete (valName declaration) (exprValueNames (valBody declaration)) | DeclVal declaration <- decls]
+-- | The values that the body of another value names. The values come
+-- with the names that their bodies use, as 'topValueNames' gives them.
+calledValues :: [(ValDecl, Set Name)] -> Set Name
+calledValues valueNames =
+  Set.unions [Set.delete (valName declaration) used | (declaration, used) <- valueNames]
 
 -- | The values that a rewrite rule names.
 ruleNames :: [Decl] -> Set Name

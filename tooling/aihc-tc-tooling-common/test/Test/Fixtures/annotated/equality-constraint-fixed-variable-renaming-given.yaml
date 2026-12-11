@@ -1,0 +1,20 @@
+extensions: [FlexibleContexts, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data D = D
+  type family PI m :: Type
+  type family GF m :: Type -> Type
+  newtype Fixed p s = Fixed (p s)
+  type instance PI (Fixed p s) = s
+  class R (f :: Type -> Type -> Type) where
+    r :: f s a -> D
+  sep :: (GF (p s) ~ rl s, R rl) => s -> Fixed p s -> GF (p s) D -> D
+  sep _ _ x = r x
+  parse :: (PI (Fixed p s) ~ s', s ~ PI (p s), GF (p s) ~ f s, R f) => s' -> Fixed p s -> GF (p s) D -> D
+  parse s m x = sep s m x
+typechecks: [true]
+status: pass
+reason: The given PI (Fixed p s) ~ s' reduces to s ~ s', and the given s ~ PI (p s) makes both s and s' fixed variables. The rewrite of s to s' must still change the given GF (p s) ~ f s to GF (p s') ~ f s', so that the wanted GF (p s') ~ t0 s' binds t0 to f. Before the fix, the rewrite of a variable to a fixed variable was refused, and the wanted stayed unsolved. The MultiParsing instances of grammatical-parsers have this form.

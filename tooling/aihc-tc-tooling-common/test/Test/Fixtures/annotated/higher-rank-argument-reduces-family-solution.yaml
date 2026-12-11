@@ -1,0 +1,72 @@
+extensions: [RankNTypes, FlexibleInstances, FlexibleContexts, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE RankNTypes, FlexibleInstances, FlexibleContexts, TypeFamilies #-}
+  module Test where
+  import GHC.Classes (Ord)
+  class Fn g
+  newtype P g s r = P s
+  class Look m
+  class Look m => IP m where
+    type PI m
+    tok :: m (PI m)
+  instance Ord s => Look (P g s)
+  instance Ord s => IP (P g s) where
+    type PI (P g s) = s
+    tok = tok
+  data D s r = D (forall g. Fn g => P g s r)
+  class Ap f where
+    pur :: a -> f a
+  data M a = M a
+  instance Ap M where
+    pur = M
+  mk :: Ord s => M (D s s)
+  mk = pur (D tok)
+status: pass
+reason: An outer meta variable gets a type family application with a skolem of a higher-rank argument. The application reduces, so the skolem does not escape.
+annotated:
+- |-
+  {-# LANGUAGE RankNTypes, FlexibleInstances, FlexibleContexts, TypeFamilies #-}
+  module Test where
+  import GHC.Classes (Ord)
+  class Fn g
+  └─ class methods:
+  newtype P g s r = P s
+          │         └─ type: ∀ g s r. s → P g s r
+          └─ type: Type → Type → Type → Type
+  class Look m
+  └─ class methods:
+  class Look m => IP m where
+  └─ class methods: tok ∷ ∀ m. (IP m) ⇒ m (PI m)
+    type PI m
+         └─ type: (Type → Type) → Type
+    tok :: m (PI m)
+  instance Ord s => Look (P g s)
+  └─ $fLookPgs ∷ ∀ s g. (Ord s) ⇒ Look (P g s)
+  instance Ord s => IP (P g s) where
+  └─ $fIPPgs ∷ ∀ s g. (Ord s) ⇒ IP (P g s) [superclasses: $fLookPgs @s @g (given Ord s)] [associated types: PI (P g s) = s]
+    type PI (P g s) = s
+    tok = tok
+    │     └─ type: P g s (PI (P g s)); type-args: P g s; evidence: $fIPPgs @s @g (given Ord s)
+    └─ tok ∷ P g s (PI (P g s))
+  data D s r = D (forall g. Fn g => P g s r)
+       │       └─ type: ∀ s r. (∀ g. (Fn g) ⇒ P g s r) → D s r
+       └─ type: Type → Type → Type
+  class Ap f where
+  └─ class methods: pur ∷ ∀ f a. (Ap f) ⇒ a → f a
+    pur :: a -> f a
+  data M a = M a
+       │     └─ type: ∀ a. a → M a
+       └─ type: Type → Type
+  instance Ap M where
+  └─ $fApM ∷ () ⇒ Ap M
+    pur = M
+    │     └─ type: a → M a; type-args: a
+    └─ pur ∷ ∀ a. a → M a
+  mk :: Ord s => M (D s s)
+  mk = pur (D tok)
+  │    │    └─ type: (∀ g. (Fn g) ⇒ P g s s) → D s s; type-args: s, s
+  │    │    └─ type: ∀ g. (Fn g) ⇒ P g s s
+  │    │    └─ type: P g s (PI (P g s)); type-args: P g s; evidence: $fIPPgs @s @g (given Ord s)
+  │    └─ type: D s s → M (D s s); type-args: M, D s s; evidence: $fApM
+  └─ type: ∀ s. (GHC.Classes.Ord s) ⇒ M (D s s)

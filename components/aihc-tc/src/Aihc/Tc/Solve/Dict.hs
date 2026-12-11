@@ -14,6 +14,7 @@ module Aihc.Tc.Solve.Dict
     isDefaultedImplicitParam,
     reportUnsolvedDict,
     splitTypeable,
+    reduceByInstance,
     classFieldTypes,
     mostSpecificInstances,
     matchInstanceKinds,
@@ -1050,7 +1051,15 @@ solveNormalizedDictWith kindContext visited givens ct
         Just (rewrittenArgs, coercions) -> do
           saved <- lift get
           variable <- freshEvVar
-          result <- solveDictWithGivensVisited (ctPred ct : visited) givens' ct {ctPred = ClassPred className rewrittenArgs, ctEvVar = variable}
+          -- The rewrite is not a step of reduction, so 'visited' does not
+          -- get the wanted as written. Its instance can need it again: in
+          -- the branch with the given @Unboxable a ~ 'False@, the wanted
+          -- @C (KindOf (a, b)) (a, b)@ becomes @C 'RBoxed (a, b)@, and the
+          -- context of the instance for @C 'RBoxed x@ needs @C (KindOf (a,
+          -- b)) (a, b)@. Only the rewritten wanted is a recursive
+          -- dictionary. Thus, the wanted as written is rewritten again, and
+          -- the loop comes back to the recursive dictionary.
+          result <- solveDictWithGivensVisited visited givens' ct {ctPred = ClassPred className rewrittenArgs, ctEvVar = variable}
           evidence <- case result of
             DictSolved -> lookupEvidence variable
             DictStuck _ -> pure Nothing
@@ -2175,6 +2184,48 @@ splitTypeable ct =
           evidence <- freshEvVar
           pure ct {ctPred = ClassPred className [argument], ctEvVar = evidence}
     _ -> pure Nothing
+
+-- | Reduce a class wanted through its single matching instance. The
+-- wanted gets the dictionary of the instance, and the context of the
+-- instance becomes new wanteds.
+--
+-- The solver only uses an instance when it can solve all the context.
+-- A higher-rank argument cannot keep a wanted that mentions a skolem of
+-- its polytype. In @D get@ with @data D s = D (forall g. Fn g => P g s)@
+-- and @instance Ord s => IP (P g s)@, the wanted @IP (P g s0)@ waits on
+-- @Ord s0@. As in GHC, the single instance then reduces the wanted, and
+-- only @Ord s0@ leaves the argument.
+reduceByInstance :: Ct -> TcM (Maybe [Ct])
+reduceByInstance ct = do
+  predicate <- zonkPred (ctPred ct)
+  case predicate of
+    ClassPred className args -> do
+      instances <- getClassInstancesForArguments className args
+      case mostSpecificInstances args instances of
+        [instanceInfo] -> do
+          matched <- case matchTypes (iiHead instanceInfo) args of
+            Nothing -> pure Nothing
+            Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
+          case matched of
+            Just subst
+              | all (\tyVar -> Map.member (tvUnique tyVar) subst) (iiTyVars instanceInfo),
+                all isClassPred (iiContext instanceInfo) -> do
+                  let context = map (applySubstPred subst) (iiContext instanceInfo)
+                      typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
+                  wanteds <- mapM part context
+                  bindEvidence
+                    (ctEvVar ct)
+                    (EvDict (iiDictOrigin instanceInfo) (iiDictName instanceInfo) typeArgs (map (EvVarTerm . ctEvVar) wanteds))
+                  pure (Just wanteds)
+            _ -> pure Nothing
+        _ -> pure Nothing
+    _ -> pure Nothing
+  where
+    part contextPredicate = do
+      evidence <- freshEvVar
+      pure ct {ctPred = contextPredicate, ctEvVar = evidence}
+    isClassPred ClassPred {} = True
+    isClassPred _ = False
 
 -- | The arguments of a @Typeable@ wanted for a type constructor
 -- application, each with the kind arguments that its position fixes.

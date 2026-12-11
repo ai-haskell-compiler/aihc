@@ -644,6 +644,7 @@ void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
 void aihc_runtime_statistics_report(void) {
   aihc_eventlog_finish();
+  aihc_heap_profile_finish();
   if (aihc_cost_profile_finish != NULL) {
     void (*finish)(void) = aihc_cost_profile_finish;
     aihc_cost_profile_finish = NULL;
@@ -758,16 +759,35 @@ void aihc_runtime_statistics_report(void) {
   free(text);
 }
 
+/* Visit a field that holds a value. The field is stored again only when
+   the visit changes it, as aihc_visit_slot does. */
 static void aihc_visit_value(AihcValue **value, AihcRootVisitor visitor,
                              void *context) {
-  *value =
-      (AihcValue *)(uintptr_t)visitor((AihcSlot)(uintptr_t)*value, context);
+  AihcValue *old = *value;
+  AihcValue *visited =
+      (AihcValue *)(uintptr_t)visitor((AihcSlot)(uintptr_t)old, context);
+  if (visited != old) {
+    *value = visited;
+  }
 }
 
 static void *aihc_visit_pointer(void *pointer, AihcRootVisitor visitor,
                                 void *context) {
   return (void *)(uintptr_t)visitor((AihcSlot)(uintptr_t)pointer, context);
 }
+
+/* Visit a field of a runtime record that names another record, as
+   aihc_visit_value does. A field has the width of a C pointer, which is
+   not the width of a slot on wasm32. */
+#define AIHC_VISIT_FIELD(field, visitor, context)                              \
+  do {                                                                         \
+    __typeof__(field) aihc_old_field = (field);                                \
+    __typeof__(field) aihc_visited_field =                                     \
+        aihc_visit_pointer(aihc_old_field, (visitor), (context));              \
+    if (aihc_visited_field != aihc_old_field) {                                \
+      (field) = aihc_visited_field;                                            \
+    }                                                                          \
+  } while (0)
 
 static AihcMachine aihc_machine;
 
@@ -810,11 +830,11 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
     return 1;
   case AIHC_OBJECT_IO_REQUEST: {
     AihcIoRequest *request = (AihcIoRequest *)object;
-    request->handle = aihc_visit_pointer(request->handle, visitor, context);
-    request->next = aihc_visit_pointer(request->next, visitor, context);
+    AIHC_VISIT_FIELD(request->handle, visitor, context);
+    AIHC_VISIT_FIELD(request->next, visitor, context);
     aihc_visit_value(&request->buffer_owner, visitor, context);
     aihc_visit_value(&request->continuation, visitor, context);
-    request->thread = aihc_visit_pointer(request->thread, visitor, context);
+    AIHC_VISIT_FIELD(request->thread, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_STABLE_NAME:
@@ -825,19 +845,16 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
        aihc_visit_roots visits. The link of the run queue names another
        thread record, and every thread record is in gen2. */
     AihcThread *thread = (AihcThread *)object;
-    thread->next = aihc_visit_pointer(thread->next, visitor, context);
+    AIHC_VISIT_FIELD(thread->next, visitor, context);
     /* The wait, the queued messages, and the exception to raise are fields
        of the record, not roots: a thread that nothing reaches must not keep
        the frames of its wait alive. A store into them goes through the
        write barrier. */
     aihc_visit_value(&thread->blocked_on, visitor, context);
-    thread->pending_head =
-        aihc_visit_pointer(thread->pending_head, visitor, context);
-    thread->pending_tail =
-        aihc_visit_pointer(thread->pending_tail, visitor, context);
+    AIHC_VISIT_FIELD(thread->pending_head, visitor, context);
+    AIHC_VISIT_FIELD(thread->pending_tail, visitor, context);
     aihc_visit_value(&thread->async_exception, visitor, context);
-    thread->async_next =
-        aihc_visit_pointer(thread->async_next, visitor, context);
+    AIHC_VISIT_FIELD(thread->async_next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_BLACKHOLE_WAITER: {
@@ -846,35 +863,31 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
                                    waiter->epoch)) {
       waiter->continuation = NULL;
     }
-    waiter->thread = aihc_visit_pointer(waiter->thread, visitor, context);
+    AIHC_VISIT_FIELD(waiter->thread, visitor, context);
     aihc_visit_value(&waiter->continuation, visitor, context);
-    waiter->next = aihc_visit_pointer(waiter->next, visitor, context);
+    AIHC_VISIT_FIELD(waiter->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_BLACKHOLE_QUEUE: {
     AihcBlackholeQueue *queue = (AihcBlackholeQueue *)object;
-    queue->owner = aihc_visit_pointer(queue->owner, visitor, context);
+    AIHC_VISIT_FIELD(queue->owner, visitor, context);
     aihc_visit_value(&queue->thunk, visitor, context);
-    queue->head = aihc_visit_pointer(queue->head, visitor, context);
-    queue->tail = aihc_visit_pointer(queue->tail, visitor, context);
-    queue->next = aihc_visit_pointer(queue->next, visitor, context);
+    AIHC_VISIT_FIELD(queue->head, visitor, context);
+    AIHC_VISIT_FIELD(queue->tail, visitor, context);
+    AIHC_VISIT_FIELD(queue->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_MVAR: {
     AihcMVar *mvar = (AihcMVar *)object;
     if (mvar->full) {
-      mvar->value = visitor(mvar->value, context);
+      aihc_visit_slot(&mvar->value, visitor, context);
     }
-    mvar->readers_head =
-        aihc_visit_pointer(mvar->readers_head, visitor, context);
-    mvar->readers_tail =
-        aihc_visit_pointer(mvar->readers_tail, visitor, context);
-    mvar->takers_head = aihc_visit_pointer(mvar->takers_head, visitor, context);
-    mvar->takers_tail = aihc_visit_pointer(mvar->takers_tail, visitor, context);
-    mvar->putters_head =
-        aihc_visit_pointer(mvar->putters_head, visitor, context);
-    mvar->putters_tail =
-        aihc_visit_pointer(mvar->putters_tail, visitor, context);
+    AIHC_VISIT_FIELD(mvar->readers_head, visitor, context);
+    AIHC_VISIT_FIELD(mvar->readers_tail, visitor, context);
+    AIHC_VISIT_FIELD(mvar->takers_head, visitor, context);
+    AIHC_VISIT_FIELD(mvar->takers_tail, visitor, context);
+    AIHC_VISIT_FIELD(mvar->putters_head, visitor, context);
+    AIHC_VISIT_FIELD(mvar->putters_tail, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_MVAR_WAITER: {
@@ -883,33 +896,30 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
                                    waiter->epoch)) {
       waiter->continuation = NULL;
     }
-    waiter->thread = aihc_visit_pointer(waiter->thread, visitor, context);
+    AIHC_VISIT_FIELD(waiter->thread, visitor, context);
     aihc_visit_value(&waiter->continuation, visitor, context);
-    waiter->value = visitor(waiter->value, context);
-    waiter->next = aihc_visit_pointer(waiter->next, visitor, context);
+    aihc_visit_slot(&waiter->value, visitor, context);
+    AIHC_VISIT_FIELD(waiter->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_TRANSACTION: {
     AihcTransaction *transaction = (AihcTransaction *)object;
-    transaction->writes =
-        aihc_visit_pointer(transaction->writes, visitor, context);
-    transaction->parent =
-        aihc_visit_pointer(transaction->parent, visitor, context);
-    transaction->reads =
-        aihc_visit_pointer(transaction->reads, visitor, context);
+    AIHC_VISIT_FIELD(transaction->writes, visitor, context);
+    AIHC_VISIT_FIELD(transaction->parent, visitor, context);
+    AIHC_VISIT_FIELD(transaction->reads, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_TRANSACTION_WRITE: {
     AihcTransactionWrite *write = (AihcTransactionWrite *)object;
     aihc_visit_value(&write->variable, visitor, context);
-    write->value = visitor(write->value, context);
-    write->next = aihc_visit_pointer(write->next, visitor, context);
+    aihc_visit_slot(&write->value, visitor, context);
+    AIHC_VISIT_FIELD(write->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_TRANSACTION_TIMER: {
     AihcTransactionTimer *timer = (AihcTransactionTimer *)object;
     aihc_visit_value(&timer->variable, visitor, context);
-    timer->final = visitor(timer->final, context);
+    aihc_visit_slot(&timer->final, visitor, context);
     return 1;
   }
   default:
@@ -2425,6 +2435,10 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
         aihc_byte_array_new_pinned(capability, bytes);
     capability->machine->globals =
         aihc_byte_array_contents(capability->machine->global_array);
+    /* A new byte array keeps the old bytes of its memory. Each collection
+       visits each global, and the next collection can occur before the
+       program sets them. Thus, each global must start as null. */
+    memset(capability->machine->globals, 0, (size_t)bytes);
   }
   capability->machine->global_count = global_count;
   aihc_gc_ensure(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,
@@ -5317,8 +5331,12 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
     aihc_fail("asynchronous exception without a continuation");
   }
   /* The frames of the thread do not move. The values of the resumption
-     can, so they are roots of each collection. */
-  AihcSlot roots[2] = {(AihcSlot)(uintptr_t)function, value};
+     can, so they are roots of each collection. The collection scans the
+     running stack only from a frame that a root names, and compiled code
+     gives no root here. Thus the top frame that stays is a root too, and
+     the collection scans it and the frames below it. The value is the last
+     root, because it is a root only when it is a pointer. */
+  AihcSlot roots[3] = {(AihcSlot)(uintptr_t)function, 0, value};
   uint64_t mask = thread->mask_state;
   AihcValue *segment = top;
   AihcValue *frame = top;
@@ -5357,12 +5375,13 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
     if ((resumable && (claimed || capability->machine->capability_count == 1 ||
                        aihc_value_is_young(capability->machine, frozen))) ||
         (claimed && kind == AIHC_RESUME_RAISE)) {
+      roots[1] = (AihcSlot)(uintptr_t)segment;
       aihc_gc_refill(capability, aihc_segment_words(segment, frame),
-                     aihc_resume_value_is_pointer(kind, count) ? 2 : 1, roots,
+                     aihc_resume_value_is_pointer(kind, count) ? 3 : 2, roots,
                      NULL);
       AihcValue *ap = aihc_build_ap_stack(capability, segment, frame, kind,
                                           (AihcValue *)(uintptr_t)roots[0],
-                                          roots[1], count, mask);
+                                          roots[2], count, mask);
       for (;;) {
         AihcValue *thunk =
             (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
@@ -5370,9 +5389,13 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
             NULL) {
           break;
         }
-        AihcSlot ap_root = (AihcSlot)(uintptr_t)ap;
-        aihc_escape_collect(capability, 1, &ap_root, NULL);
-        ap = (AihcValue *)(uintptr_t)ap_root;
+        /* The copies of the frames above the update frame are in the
+           AP_STACK thunk now. The update frame and the frames below it stay
+           on the stack. */
+        AihcSlot escape_roots[2] = {(AihcSlot)(uintptr_t)ap,
+                                    (AihcSlot)(uintptr_t)frame};
+        aihc_escape_collect(capability, 2, escape_roots, NULL);
+        ap = (AihcValue *)(uintptr_t)escape_roots[0];
       }
     } else if (claimed) {
       aihc_fail("asynchronous exception cannot freeze a claimed thunk");
@@ -5383,7 +5406,7 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
     /* The evaluation below continues with the value of this thunk. */
     kind = AIHC_RESUME_EVAL;
     roots[0] = aihc_value_fields_const(frame)[1];
-    roots[1] = 0;
+    roots[2] = 0;
     count = 0;
     resumable = 1;
     mask = thread->mask_state;
@@ -5490,14 +5513,20 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
    thunk, so the thunk cannot go back to its code. As in GHC, the thunk is
    updated with a thunk that raises the exception again: an AP_STACK thunk
    with no frames. The waiters evaluate the thunk, and they get the
-   exception. The frames of the thread do not move, and the exception is a
-   root of each collection. Returns the exception, which can have moved. */
+   exception. The exception is a root of each collection. The frames of the
+   thread do not move, but a collection scans the running stack only from a
+   frame that a root names. Compiled code gives no root at a raise, so the
+   update frame is a root too. Then the collection scans this frame and the
+   frames below it, and it updates what they name. It does not scan the
+   frames above, which the unwind passed. Returns the exception, which can
+   have moved. */
 static AihcValue *aihc_update_with_raise(AihcCapability *capability,
                                          AihcValue *frame,
                                          AihcValue *exception) {
-  AihcSlot root = (AihcSlot)(uintptr_t)exception;
-  aihc_gc_ensure(capability, AIHC_AP_STACK_WORDS, 1, &root, NULL);
-  exception = (AihcValue *)(uintptr_t)root;
+  AihcSlot roots[3] = {(AihcSlot)(uintptr_t)exception,
+                       (AihcSlot)(uintptr_t)frame, 0};
+  aihc_gc_ensure(capability, AIHC_AP_STACK_WORDS, 2, roots, NULL);
+  exception = (AihcValue *)(uintptr_t)roots[0];
   AihcValue *ap = aihc_build_ap_stack(capability, frame, frame,
                                       AIHC_RESUME_RAISE, exception, 0, 0,
                                       capability->current_thread->mask_state);
@@ -5514,9 +5543,10 @@ static AihcValue *aihc_update_with_raise(AihcCapability *capability,
       }
       return exception;
     }
-    AihcSlot roots[2] = {(AihcSlot)(uintptr_t)ap,
-                         (AihcSlot)(uintptr_t)exception};
-    aihc_escape_collect(capability, 2, roots, NULL);
+    roots[0] = (AihcSlot)(uintptr_t)ap;
+    roots[1] = (AihcSlot)(uintptr_t)exception;
+    roots[2] = (AihcSlot)(uintptr_t)frame;
+    aihc_escape_collect(capability, 3, roots, NULL);
     ap = (AihcValue *)(uintptr_t)roots[0];
     exception = (AihcValue *)(uintptr_t)roots[1];
   }

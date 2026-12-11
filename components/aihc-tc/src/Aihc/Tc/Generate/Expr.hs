@@ -28,7 +28,7 @@ import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (quickLookUnify)
-import Aihc.Tc.Solve.Dict (DictResult (..), solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
@@ -68,6 +68,7 @@ import Aihc.Tc.Syntax
     addNameCast,
     addNameTc,
     annotateBranchCast,
+    annotateGeneratorCast,
     annotateExprCast,
     annotateFunCast,
     annotateRhsCast,
@@ -846,9 +847,19 @@ etaExpandToExpected sp expected result@(expr, actualTy, cts) = do
 checkLambda :: TcType -> Maybe SourceSpan -> [Pattern] -> Expr -> TcM (Expr, TcType, [Ct])
 checkLambda expected sp patterns body = do
   expectedParts <- splitExpected expected patterns
-  case expectedParts of
-    Nothing -> inferLambda sp patterns body
-    Just (argumentTypes, resultType) -> do
+  polyArity <- arityBeforePolyType expected patterns
+  case (expectedParts, polyArity) of
+    -- The expected type has a quantifier before the last pattern, as
+    -- @forall c. c -> b@ of @Int -> forall c. c -> b@ for @\x y -> e@.
+    -- The patterns after the quantifier are an inner lambda, as GHC
+    -- skolemizes the quantifier between the two patterns. The inner
+    -- lambda is then the body of a polytype, which the check below
+    -- skolemizes.
+    (Nothing, Just arity) ->
+      let (outer, inner) = splitAt arity patterns
+       in checkLambda expected sp outer (atSpan sp (ELambdaPats Nothing inner body))
+    (Nothing, Nothing) -> inferLambda sp patterns body
+    (Just (argumentTypes, resultType), _) -> do
       patternCheck <- checkFunctionPatterns sp (zip patterns argumentTypes)
       zonkedResultType <- zonkType resultType
       -- A result type with a quantifier, as @forall c. c -> a@ of @Int ->
@@ -881,6 +892,19 @@ checkLambda expected sp patterns body = do
           remaining <- splitExpected result rest
           pure (fmap (Bifunctor.first (argument :)) remaining)
         _ -> pure Nothing
+    -- The number of arrows before a polytype, when that polytype comes
+    -- before the last pattern and after at least one pattern.
+    arityBeforePolyType ty = go 0 ty
+      where
+        go :: Int -> TcType -> [Pattern] -> TcM (Maybe Int)
+        go _ _ [] = pure Nothing
+        go count current (_ : rest) = do
+          zonked <- zonkType current
+          case zonked of
+            TcFunTy _ result -> go (count + 1) result rest
+            _
+              | count > 0 && isPolyType zonked -> pure (Just count)
+              | otherwise -> pure Nothing
 
 checkRhs :: TcType -> Rhs Expr -> TcM (Rhs Expr, TcType, [Ct])
 checkRhs expected rhs = case rhs of
@@ -1843,6 +1867,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       else do
         evidence <- freshEvVar
         pure (annotateExprCast expectedBody evidence arg', [mkWantedCt (EqPred expectedBody actualTy) evidence (AppOrigin sp) sp])
+  reduceEscapingFamilySolutions boundary skolems (TcFunTy actualTy expectedBody)
   rejectEscapingHigherRankMetas sp boundary skolems actualTy
   givenCts <- mapM makeGiven predicates
   let (equalityCts, dictionaryCts) =
@@ -1896,11 +1921,31 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
         EqStuck stuck -> [stuck]
         EqError err -> [err]
 
-    solveDictionary givens ct = do
+    solveDictionary = solveDictionaryWithin (20 :: Int)
+
+    solveDictionaryWithin fuel givens ct = do
       result <- solveDictWithGivens givens ct
-      pure $ case result of
-        DictSolved -> []
-        DictStuck stuck -> [stuck]
+      case result of
+        DictSolved -> pure []
+        DictStuck stuck -> reduceEscapingDictionary fuel givens stuck
+
+    -- A stuck wanted that mentions a skolem of the polytype cannot leave
+    -- the argument. When one instance matches it, that instance reduces
+    -- it, and only the context of the instance can leave.
+    reduceEscapingDictionary fuel givens stuck = do
+      predicate <- zonkPred (ctPred stuck)
+      if fuel > 0 && any (`predMentionsTyVar` predicate) skolems
+        then do
+          reduced <- reduceByInstance stuck
+          case reduced of
+            Just parts -> concat <$> mapM (solveDictionaryWithin (fuel - 1) givens) parts
+            Nothing -> pure [stuck]
+        else pure [stuck]
+
+    predMentionsTyVar tyVar predicate =
+      case predicate of
+        ClassPred _ args -> any (typeMentionsTyVar tyVar) args
+        _ -> False
 
 instantiateSigmaType :: TcType -> TcM (TcType, [TcType], [Pred])
 instantiateSigmaType = go []
@@ -1941,6 +1986,33 @@ rejectEscapingHigherRankMetas sp (Unique boundaryInt) skolems actualTy = do
     emitError sp (OtherError "higher-rank type variable escapes its argument")
   where
     isOlderThan threshold (Unique metaInt) = metaInt < threshold
+
+-- | Reduce the type families in the solution of an older meta variable
+-- when the solution mentions a skolem of the polytype.
+--
+-- The unification can give an older meta variable a type family
+-- application with a skolem. In @pure (D anyToken)@ with @data D s r = D
+-- (forall g. P g s r)@, the meta variable @r0@ gets @ParserInput (P g
+-- s0)@. The equation @ParserInput (P g s) = s@ reduces it to @s0@, so the
+-- skolem @g@ does not escape. Without the reduction, the type of the
+-- enclosing expression mentions @g@ outside its binder.
+reduceEscapingFamilySolutions :: Unique -> [TyVarId] -> TcType -> TcM ()
+reduceEscapingFamilySolutions (Unique boundaryInt) skolems ty =
+  mapM_ reduceSolution (filter isOlder (typeMetaVariables ty))
+  where
+    isOlder (Unique metaInt) = metaInt < boundaryInt
+    mentionsSkolem solution = any (`typeMentionsTyVar` solution) skolems
+    reduceSolution meta = do
+      solution <- zonkType (TcMetaTv meta)
+      case solution of
+        TcMetaTv {} -> pure ()
+        _
+          | mentionsSkolem solution -> do
+              reduced <- reduceTypeFamilies solution
+              if mentionsSkolem reduced || reduced == solution
+                then pure ()
+                else writeMetaTv meta reduced
+          | otherwise -> pure ()
 
 metaMentionsAnySkolem :: [TyVarId] -> Unique -> TcM Bool
 metaMentionsAnySkolem skolems meta = do
@@ -2650,10 +2722,12 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
           patCheck <- checkPattern ambient pat elemTy
           ev <- freshEvVar
           let srcSp = exprSpan src <|> ambient
-              srcListCt = mkWantedCt (EqPred srcTy (TcTyCon listTyCon' [elemTy])) ev (AppOrigin srcSp) srcSp
+              srcListTy = TcTyCon listTyCon' [elemTy]
+              srcListCt = mkWantedCt (EqPred srcTy srcListTy) ev (AppOrigin srcSp) srcSp
+              src'' = annotateGeneratorCast srcListTy ev src'
           (rest', body', bodyTy, bodyCts) <- withPatternScope patCheck (go (qual : seen) ambient rest)
           remainingCts <- solvePatternBranch ambient patCheck bodyTy bodyCts
-          pure (CompGen tc (annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)) src' : rest', body', bodyTy, srcCts ++ [srcListCt] ++ remainingCts)
+          pure (CompGen tc (annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)) src'' : rest', body', bodyTy, srcCts ++ [srcListCt] ++ remainingCts)
         CompGuard tc guard -> do
           (guard', guardTy, guardCts) <- inferExpr guard
           ev <- freshEvVar

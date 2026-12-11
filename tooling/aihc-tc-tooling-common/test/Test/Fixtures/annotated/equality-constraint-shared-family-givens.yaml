@@ -1,0 +1,17 @@
+extensions: [FlexibleContexts, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data D = D
+  type family GF m :: Type -> Type
+  class R (f :: Type -> Type -> Type) where
+    r :: f s a -> D
+  with :: (h ~ rl s, R rl) => h D -> p s -> D
+  with x _ = r x
+  chain :: (h ~ GF (p s), GF (p s) ~ f s, R f) => h D -> p s -> D
+  chain = with
+typechecks: [true]
+status: pass
+reason: The givens h ~ GF (p s) and GF (p s) ~ f s make h equal to f s, so the wanted h ~ t0 s binds t0 to f. Before the fix, both givens only rewrote GF (p s), no rewrite applied to h, and the wanted stayed unsolved. The instances of grammatical-parsers have this form.

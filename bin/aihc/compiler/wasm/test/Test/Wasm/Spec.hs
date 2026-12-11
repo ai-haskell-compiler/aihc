@@ -9,6 +9,8 @@ module Test.Wasm.Spec (tests) where
 import Aihc.Cli.Backend (compileEntryObject)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
+import Aihc.Json.Decode qualified as D
+import Aihc.Json.Value qualified as J
 import Aihc.Lir
 import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (defaultModuleSettings, lowerEntry, lowerModule, wasip3Target)
@@ -21,16 +23,15 @@ import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgra
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine (EngineValue (..), callFunction, engineNodeCommand, linkImage, linkSharedModule, loadSharedModule, withEngine)
 import Aihc.Wasm.Lir (CodeModel (..), compileLirModule, compileLirModuleFor)
+import Aihc.Yaml (decodeYamlFile)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (forM_, unless)
-import Data.Aeson (FromJSON (..), withObject, (.!=), (.:), (.:?))
 import Data.List (sort)
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Word (Word64)
-import Data.Yaml qualified as Y
 import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GrinGolden qualified
 import System.Directory (createDirectory, findExecutable, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
@@ -480,22 +481,27 @@ data SnapshotFixture = SnapshotFixture
     snapshotFixtureWasmIntegerFields :: ![(Text, [Text])]
   }
 
-instance FromJSON SnapshotFixture where
-  parseJSON =
-    withObject "GRIN snapshot fixture" $ \object ->
-      SnapshotFixture
-        <$> object .: "entry"
-        <*> object .: "program"
-        <*> object .: "status"
-        <*> object .:? "gc-stress" .!= False
-        <*> object .:? "wasm-integer-fields" .!= []
+snapshotFixture :: J.Value -> D.Decoder SnapshotFixture
+snapshotFixture =
+  D.objectWithExtraKeys $
+    SnapshotFixture
+      <$> D.field "entry" D.text
+      <*> D.field "program" D.text
+      <*> D.field "status" D.text
+      <*> D.fieldOr "gc-stress" False D.bool
+      <*> D.fieldOr "wasm-integer-fields" [] (D.list integerFields)
+  where
+    -- Each item is a pair: a constructor name and its field types.
+    integerFields item = case item of
+      J.Array [name, fields] -> (,) <$> D.text name <*> D.list D.text fields
+      _ -> D.failDecode "expected a pair of a constructor name and a list of field types"
 
 -- | Lower the fixture program for wasm32, check the Lir, and compile it.
 -- The snapshot runtime needs a C library, so the snapshot itself is not
 -- taken on WebAssembly.
 snapshotTest :: FilePath -> FilePath -> TestTree
 snapshotTest directory name = testCase name $ do
-  fixture <- either (assertFailure . Y.prettyPrintParseException) pure =<< Y.decodeFileEither (directory </> name)
+  fixture <- either (assertFailure . T.unpack) pure =<< decodeYamlFile snapshotFixture (directory </> name)
   assertEqual "fixture status" "pass" (snapshotFixtureStatus fixture)
   program <- either (assertFailure . Grin.renderParseError) pure (parseProgram (snapshotFixtureProgram fixture))
   gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin program)
@@ -518,7 +524,7 @@ snapshotTest directory name = testCase name $ do
 -- | Compile each callback source fixture through the complete WASM pipeline.
 callbackSourceTest :: Maybe WasmTools -> FilePath -> FilePath -> TestTree
 callbackSourceTest tools directory name = testCase name $ do
-  fixture <- either (assertFailure . Y.prettyPrintParseException) pure =<< Y.decodeFileEither (directory </> name)
+  fixture <- either (assertFailure . T.unpack) pure =<< decodeYamlFile Source.snapshotFixture (directory </> name)
   source <- maybe (assertFailure "a callback fixture requires source") pure (Source.snapshotFixtureSource fixture)
   let driver =
         T.unlines
