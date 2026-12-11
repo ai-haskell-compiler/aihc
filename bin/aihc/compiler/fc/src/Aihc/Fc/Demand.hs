@@ -115,6 +115,7 @@ import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, evalState, modify', runState, state)
 import Data.Either (rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap

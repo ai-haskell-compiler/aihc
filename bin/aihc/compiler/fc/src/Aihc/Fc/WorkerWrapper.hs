@@ -126,6 +126,7 @@ import Control.Monad (foldM, guard, mfilter, zipWithM)
 import Control.Monad.Trans.State.Strict (State, evalState, runState, state)
 import Data.Either (isRight, rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map

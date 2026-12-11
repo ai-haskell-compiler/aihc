@@ -27,6 +27,7 @@ import Aihc.Fc.TypeOf
   )
 import Aihc.Fc.Wired (equalityRep, unboxedTupleArity, unboxedTupleDecl)
 import Aihc.Resolve (PackageId)
+import Data.List (foldl')
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set

@@ -23,7 +23,7 @@ where
 import Aihc.Cbor (Cbor (..), cborArray, cborText, expectArray, getText, (<*!>))
 import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
 import Control.Monad ((<$!>))
-import Data.List (stripPrefix)
+import Data.List (foldl', stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T

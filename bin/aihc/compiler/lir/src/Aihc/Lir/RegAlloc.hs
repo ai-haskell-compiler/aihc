@@ -74,7 +74,7 @@ import Data.Bits (complement, countTrailingZeros, shiftL, (.&.), (.|.))
 import Data.Foldable (for_, traverse_)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (elemIndex)
+import Data.List (elemIndex, foldl')
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map

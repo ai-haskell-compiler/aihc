@@ -93,6 +93,7 @@ import Control.Monad.Trans.State.Strict (State, get, put, runState)
 import Data.Either (rights)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
