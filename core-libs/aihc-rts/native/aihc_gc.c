@@ -2854,12 +2854,12 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
   const AihcInfo *info = aihc_value_info_table(object);
   AihcObjectKind kind = info->object_kind;
   if (kind == AIHC_OBJECT_INDIRECTION) {
-    object->fields[0] = visitor(object->fields[0], context);
+    aihc_visit_slot(&object->fields[0], visitor, context);
   } else if (kind == AIHC_OBJECT_ARRAY) {
     uint64_t length = aihc_array_length(object);
     AihcSlot *elements = aihc_array_elements(object);
     for (uint64_t index = 0; index < length; ++index) {
-      elements[index] = visitor(elements[index], context);
+      aihc_visit_slot(&elements[index], visitor, context);
     }
   } else if (kind == AIHC_OBJECT_PARTIAL_CONSTRUCTOR) {
     /* Field zero holds the applied count, and the slots filled so far are
@@ -2869,21 +2869,21 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
     AihcSlot *fields = aihc_partial_fields(object);
     for (uint64_t index = 0; index < applied; ++index) {
       if (info->field_is_pointer != NULL && info->field_is_pointer[index]) {
-        fields[index] = visitor(fields[index], context);
+        aihc_visit_slot(&fields[index], visitor, context);
       }
     }
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
     if (aihc_value_kind(object) == AIHC_OBJECT_BLACKHOLE) {
       int evaluated = aihc_thunk_is_evaluated(object);
-      object->fields[0] = visitor(object->fields[0], context);
+      aihc_visit_slot(&object->fields[0], visitor, context);
       if (evaluated) {
         return;
       }
     }
     for (uint64_t index = 0; index < info->field_count; ++index) {
       if (info->field_is_pointer != NULL && info->field_is_pointer[index]) {
-        object->fields[index] = visitor(object->fields[index], context);
+        aihc_visit_slot(&object->fields[index], visitor, context);
       }
     }
   } else {
@@ -2940,7 +2940,7 @@ static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
       }
       scan.youngest = AIHC_GENERATION_STATIC;
       for (uint64_t index = card << AIHC_CARD_SHIFT; index < end; ++index) {
-        elements[index] = aihc_scan_slot(elements[index], &scan);
+        aihc_visit_slot(&elements[index], aihc_scan_slot, &scan);
       }
       cards[card] = scan.youngest < generation;
       group_kept |= cards[card];
@@ -2997,7 +2997,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
   if (kind == AIHC_OBJECT_BLACKHOLE) {
     /* Field zero of a claimed thunk is the owner or the value. The code and
        the free variables of an evaluated thunk are dead. */
-    object->fields[0] = aihc_scan_slot(object->fields[0], &scan);
+    aihc_visit_slot(&object->fields[0], aihc_scan_slot, &scan);
   }
   if (evaluated) {
     /* The collector keeps an evaluated thunk here: it is old, static, or
@@ -3036,7 +3036,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
       for (uint64_t index = 0; index < info->field_count; ++index) {
         if (pointers[index]) {
           context->keep_thunk = update_frame && index == 1;
-          object->fields[index] = aihc_scan_slot(object->fields[index], &scan);
+          aihc_visit_slot(&object->fields[index], aihc_scan_slot, &scan);
         }
       }
       context->keep_thunk = 0;
@@ -3142,7 +3142,7 @@ aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
     uint64_t count = info->field_count;
     for (uint64_t index = 0; index < count; ++index) {
       if (pointers[index]) {
-        object->fields[index] = aihc_scan_slot(object->fields[index], &scan);
+        aihc_visit_slot(&object->fields[index], aihc_scan_slot, &scan);
       }
     }
     if (scan.youngest < generation) {
