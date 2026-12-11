@@ -59,7 +59,11 @@ data WarningInput = WarningInput
     -- | The declarations of each @let@ and @where@ group.
     warningInputLocalGroups :: [[R.Decl]],
     -- | The warnings that the resolver monad found.
-    warningInputShadowing :: [ResolveWarning]
+    warningInputShadowing :: [ResolveWarning],
+    -- | The entities that the Template Haskell splices of the module use.
+    -- The compiler expanded the splices, thus the module does not have
+    -- these uses.
+    warningInputSpliceUses :: Set.Set Entity
   }
 
 -- | All the warnings of a module, in source order.
@@ -83,7 +87,7 @@ moduleWarnings input =
           let scope = resolvedExportScope resolvedExport,
           entity <- Map.elems (exportedTerms scope) <> Map.elems (exportedTypes scope)
         ]
-    used = MonoidMap.nonNullKeys total `Set.union` exported
+    used = Set.unions [MonoidMap.nonNullKeys total, exported, warningInputSpliceUses input]
     topLevelDecls = filter isTopLevelGroupDecl (R.moduleDecls modu)
     topLevelWarnings
       -- A module head without an export list exports each top-level
@@ -91,10 +95,12 @@ moduleWarnings input =
       | warningInputHasHead input && isNothing (warningInputExportList input) =
           concatMap (unusedPatternBindWarnings "unused-pattern-binds") topLevelDecls
       | otherwise = unusedBindingWarnings "unused-top-binds" total roots topLevelDecls
-    -- A module without a head is @module Main (main) where@.
+    -- A module without a head is @module Main (main) where@. A binding
+    -- that a splice uses is also a root: the splice ran, thus the use
+    -- counts, as in GHC.
     roots
-      | warningInputHasHead input = exported
-      | otherwise = Set.fromList [entity | decl <- topLevelDecls, Binder entity "main" _ <- declBinders decl]
+      | warningInputHasHead input = exported `Set.union` warningInputSpliceUses input
+      | otherwise = Set.fromList [entity | decl <- topLevelDecls, Binder entity "main" _ <- declBinders decl] `Set.union` warningInputSpliceUses input
 
 -- | The start of a span, to sort the warnings.
 spanKey :: SourceSpan -> (Text, Int, Int)
@@ -206,6 +212,10 @@ isBangPattern pat =
 -- it is a root. A binder is also used when a declaration of a used binder
 -- uses it. Thus two bindings that only use each other are both unused, as
 -- in GHC.
+--
+-- Each equation of a function is one declaration with the same binder. The
+-- uses of all equations are the uses of the binder, and the binder gets at
+-- most one warning, at its first equation.
 unusedBindingWarnings :: Text -> MonoidMap Entity (Sum Int) -> Set.Set Entity -> [R.Decl] -> [ResolveWarning]
 unusedBindingWarnings flag total roots decls =
   [ ResolveWarning flag sourceSpan ("Defined but not used: `" <> name <> "`")
@@ -215,10 +225,14 @@ unusedBindingWarnings flag total roots decls =
   ]
     <> concatMap (unusedPatternBindWarnings "unused-pattern-binds") decls
   where
-    infos = Map.fromList (zip [0 :: Int ..] [(declBinders decl, occurrences decl) | decl <- decls])
-    binders = concatMap fst (Map.elems infos)
-    groupUses = mconcat (map snd (Map.elems infos))
-    owners = Map.fromList [(entity, index) | (index, (declared, _)) <- Map.toList infos, Binder entity _ _ <- declared]
+    infos = [(declBinders decl, occurrences decl) | decl <- decls]
+    binders = firstBinders Set.empty (concatMap fst infos)
+    firstBinders _ [] = []
+    firstBinders seen (binder@(Binder entity _ _) : rest)
+      | Set.member entity seen = firstBinders seen rest
+      | otherwise = binder : firstBinders (Set.insert entity seen) rest
+    groupUses = mconcat (map snd infos)
+    ownerUses = Map.fromListWith (<>) [(entity, uses) | (declared, uses) <- infos, Binder entity _ _ <- declared]
     external entity =
       Set.member entity roots
         || MonoidMap.get entity total > MonoidMap.get entity groupUses
@@ -227,8 +241,8 @@ unusedBindingWarnings flag total roots decls =
     grow seen (entity : rest)
       | Set.member entity seen = grow seen rest
       | otherwise =
-          case Map.lookup entity owners >>= (`Map.lookup` infos) of
-            Just (_, uses) -> grow (Set.insert entity seen) ([used | used <- fst <$> MonoidMap.toList uses, Map.member used owners] <> rest)
+          case Map.lookup entity ownerUses of
+            Just uses -> grow (Set.insert entity seen) ([used | used <- fst <$> MonoidMap.toList uses, Map.member used ownerUses] <> rest)
             Nothing -> grow seen rest
 
 -- | A @-Wunused-pattern-binds@ warning for a pattern binding that binds no

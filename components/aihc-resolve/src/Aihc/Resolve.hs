@@ -80,6 +80,7 @@ module Aihc.Resolve
     moduleTopLevelName,
     resolveSpliceBodies,
     spliceBodyImports,
+    spliceBodyUses,
     ownPackageImport,
   )
 where
@@ -227,7 +228,7 @@ resolveUnit findWarnings (Builtins builtinScope) exports bootUnits packageModule
         packageModules
         spliceChecks
     step warnings currentNextLocal unit =
-      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) currentNextLocal (moduleUnitAst unit)
+      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) currentNextLocal (moduleUnitAst unit)
     (nextLocal, resolved) = mapAccumL (step findWarnings) 0 packageModules
     (_, resolvedBootUnits) = mapAccumL (step False) nextLocal (map withoutBootBodies bootUnits)
     errors =
@@ -353,8 +354,7 @@ spliceBodyImports :: Builtins -> ModuleExports -> ModuleUnit -> [Expr] -> [Impor
 spliceBodyImports builtinsScope exports unit bodies =
   filter needed
   where
-    resolutions = collectResolutions Just (resolveSpliceBodies builtinsScope exports unit bodies)
-    used = Set.fromList [global | ResolutionOk Resolved {resolutionTarget = EntityGlobal global} <- resolutions]
+    used = spliceBodyUses builtinsScope exports unit bodies
     needed importDecl =
       case importDeclSpec importDecl of
         _ | importDeclModule importDecl == "Prelude" -> True
@@ -367,6 +367,14 @@ spliceBodyImports builtinsScope exports unit bodies =
                in any (\entity -> case entity of EntityGlobal global -> global `Set.member` used; _ -> False) entities
             _ -> True
 
+-- | The top-level entities that the bodies of the splices of a module use.
+-- The compiler resolves the bodies in the scope of the module. A name in a
+-- quote of a body is also a use, as in GHC. A name that does not resolve is
+-- not a use.
+spliceBodyUses :: Builtins -> ModuleExports -> ModuleUnit -> [Expr] -> Set.Set GlobalName
+spliceBodyUses builtinsScope exports unit bodies =
+  Set.fromList [global | ResolutionOk Resolved {resolutionTarget = EntityGlobal global} <- collectResolutions Just (resolveSpliceBodies builtinsScope exports unit bodies)]
+
 -- | Whether an import names a module of the package of the unit.
 ownPackageImport :: ModuleExports -> ModuleUnit -> ImportDecl -> Bool
 ownPackageImport exports unit importDecl =
@@ -376,8 +384,8 @@ ownPackageImport exports unit importDecl =
         <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
     )
 
-resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
-resolveModule findWarnings builtinScope package exports extensions nextLocal modu =
+resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
+resolveModule findWarnings builtinScope package exports extensions spliceUses nextLocal modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
       (scope, topLevelScope) = moduleScopeWithTopLevel builtinScope package exports extensions modu
       info =
@@ -397,7 +405,7 @@ resolveModule findWarnings builtinScope package exports extensions nextLocal mod
         | visibleScope <- scope : Map.elems (scopeQualifiedModules scope),
           EntityGlobal global <- Map.elems (scopeTerms visibleScope)
         ]
-      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu)
+      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu spliceUses)
       exportErrors = maybe [] (concatMap resolvedExportErrors) resolvedExports
       resolvedTree = resolveModuleHeadMembers resolvedExports (resolvedModuleTree modu imports' decls')
       warnings
@@ -411,6 +419,7 @@ resolveModule findWarnings builtinScope package exports extensions nextLocal mod
                   warningInputExportList = resolvedExports,
                   warningInputModule = resolvedTree,
                   warningInputLocalGroups = localGroups,
+                  warningInputSpliceUses = Set.map EntityGlobal spliceUses,
                   warningInputShadowing = shadowWarnings
                 }
         | otherwise = []

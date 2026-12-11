@@ -40,7 +40,7 @@ testModuleExportItem = do
     errorNames source =
       case parseModule defaultConfig source of
         ([], modu) ->
-          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu
+          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty
               prepared = prepareUnit mempty [unit]
            in either (map resolveErrorName . failureErrors) (const []) (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
         (errors, _) -> error ("parse failure: " <> show errors)
@@ -53,7 +53,7 @@ testUntickedPromotion = do
     check expected pragma =
       case parseModule defaultConfig (pragma <> source) of
         ([], modu) -> do
-          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu
+          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty
               prepared = prepareUnit mempty [unit]
               result = resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared
           assertEqual "constructor resolution" expected (either (const False) (const True) result)
@@ -68,7 +68,7 @@ testInfixOperatorSpans :: Assertion
 testInfixOperatorSpans =
   case parseModule defaultConfig source of
     ([], modu) -> do
-      let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu
+      let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty
           prepared = prepareUnit mempty [unit]
           resolved = either failureModules resolvedModules (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
           uses =
@@ -109,7 +109,7 @@ testDependencyBackedGhcNum =
     (Left errors, _) -> assertFailure errors
     (_, Left errors) -> assertFailure errors
   where
-    unit modu = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu
+    unit modu = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty
     parse sourceName source =
       case parseModule defaultConfig source of
         ([], modu) -> Right modu
