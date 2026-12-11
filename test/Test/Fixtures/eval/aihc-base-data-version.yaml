@@ -2,6 +2,7 @@ extensions:
   - OverloadedLists
 modules:
   - |
+    {-# LANGUAGE OverloadedLists #-}
     module Test where
 
     import Data.Data (dataTypeName, dataTypeOf, showConstr, toConstr)
