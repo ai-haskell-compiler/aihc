@@ -75,6 +75,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
     coercionEndpoints,
+    evaluateTypeEnv,
     exprType,
     extendBinder,
     matchRepresentationalAxiom,
@@ -89,6 +90,8 @@ import Aihc.Fc.TypeOf
 import Aihc.Fc.Views (exprMentionsAny, exprValueNames)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
+import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, get, put, runState)
 import Data.Either (rights)
 import Data.Foldable (fold)
@@ -113,6 +116,13 @@ data EtaReport = EtaReport
     reportAddedLambdas :: !Int
   }
   deriving (Eq, Show)
+
+instance NFData EtaReport where
+  rnf report = report `seq` ()
+
+addEtaReports :: EtaReport -> EtaReport -> EtaReport
+addEtaReports (EtaReport values locals lambdas) (EtaReport values' locals' lambdas') =
+  EtaReport (values + values') (locals + locals') (lambdas + lambdas')
 
 -- * Arity types
 
@@ -213,6 +223,11 @@ data Env = Env
     -- does not limit the arity of a case.
     envDiverging :: !Diverging
   }
+
+-- | Evaluate each arity type of the map. An arity type is a lazy list,
+-- and the arity type of a value can refer to those of other values.
+evaluateArityTypes :: Map Name ArityType -> ()
+evaluateArityTypes = Map.foldr (\(AT lams) rest -> foldr (\(cost, oneShot) inner -> cost `seq` oneShot `seq` inner) () lams `seq` rest) ()
 
 extendSig :: Env -> Name -> ArityType -> Env
 extendSig env name at = env {envSigs = Map.insert name at (envSigs env)}
@@ -1244,7 +1259,18 @@ etaExpandProgram primPackage roots program =
       env0 = env1 {envTypes = copyTypes, envDiverging = copyDiverging, envOneShotResults = oneShotValues, envOneShotLocals = oneShotLocals}
       env = valueSignatures env0 versioned
       supply = maxLocalUnique program + 1
-      (expanded, (_, report)) = runState (traverse (expandDecl env) versioned) (supply, EtaReport 0 0 0)
+      -- Each declaration gets its own walk, with its own supply from the
+      -- same start. A local name only has to be unique in its own
+      -- declaration.
+      walk decl =
+        let (decl', (_, walkReport)) = runState (expandDecl env decl) (supply, EtaReport 0 0 0)
+         in (decl', walkReport)
+      -- The threads share the facts of the program. They are evaluated
+      -- first, so that no two threads evaluate the same fact.
+      shared = evaluateTypeEnv (envTypes env) `seq` evaluateArityTypes (envSigs env) `seq` envNewtypes env `seq` envDiverging env
+      walked = shared `seq` parallelMap walk versioned
+      expanded = map fst walked
+      report = List.foldl' addEtaReports (EtaReport 0 0 0) (map snd walked)
       decls = dropIdleCopies env copies expanded
    in -- An expansion names the axiom of every newtype it unfolded, and
       -- a merged whole program arrives with imports that no longer

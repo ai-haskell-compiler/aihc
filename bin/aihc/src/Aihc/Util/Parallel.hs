@@ -1,4 +1,4 @@
--- | A deterministic parallel map for the System FC passes.
+-- | A deterministic parallel map for the compiler passes.
 --
 -- Many passes walk each top-level declaration on its own. Such a walk is
 -- a pure function of the declaration and of facts that the pass computes
@@ -8,7 +8,7 @@
 -- The result is the same list that 'map' gives. The number of threads
 -- and the order in which the threads finish do not change it. Each
 -- result is in normal form when the map returns it.
-module Aihc.Fc.Parallel
+module Aihc.Util.Parallel
   ( parallelMap,
   )
 where
