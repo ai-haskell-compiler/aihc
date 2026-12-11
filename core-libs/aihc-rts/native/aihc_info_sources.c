@@ -42,11 +42,24 @@ extern const AihcInfoSources *const __stop_aihc_info_sources[];
 #define aihc_info_sources_stop __stop_aihc_info_sources
 #endif
 
+/* The attribute that keeps the null word when the link removes unused
+   sections. On ELF, `used` does not set SHF_GNU_RETAIN, and the start and
+   stop symbols do not keep a section with LLD. Mach-O uses the
+   no_dead_strip attribute of the section. */
+#if defined(__has_attribute)
+#if __has_attribute(retain) && !defined(__APPLE__)
+#define AIHC_INFO_SOURCES_RETAIN __attribute__((retain))
+#endif
+#endif
+#if !defined(AIHC_INFO_SOURCES_RETAIN)
+#define AIHC_INFO_SOURCES_RETAIN
+#endif
+
 /* The null word that makes sure that the section exists. The word is not
    const, so the section has the same flags as the sections of the units. */
-__attribute__((used,
-               section(AIHC_INFO_SOURCES_SECTION))) static const AihcInfoSources
-    *aihc_info_sources_none = NULL;
+__attribute__((used, section(AIHC_INFO_SOURCES_SECTION)))
+AIHC_INFO_SOURCES_RETAIN static const AihcInfoSources *aihc_info_sources_none =
+    NULL;
 
 /* The entries of all tables, in the order of the info table address. */
 static AihcInfoSource *aihc_info_source_array;
