@@ -5443,7 +5443,13 @@ optimizeFcProgram env config verbose name remarksPath input = do
       -- The records are evaluated here, so that the list does not keep
       -- the state of each pass.
       let records = [Fc.remarkRecord name (Fc.reportPass report) (Fc.reportPhase report) (length reports) remark | compileRemarks config, remark <- Fc.reportRemarks report]
-      pure (state', length records `seq` records : reports, (Fc.reportPass report, elapsed) : times)
+      -- The name comes from the pass and not from the report. Without
+      -- --verbose, nothing evaluates the report, and the report keeps the
+      -- programs before and after the pass until something reads it. A
+      -- name from the report would keep the program of each pass for the
+      -- rest of the build.
+      let !label = Fc.passName pass
+      pure (state', length records `seq` records : reports, (label, elapsed) : times)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.
@@ -5584,7 +5590,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
             (_, elapsed) <- measureTime (writeEmptyModule name)
             pure mempty {lowerNativeNs = elapsed}
           else do
-            let !observeFc = (\observe -> observe . phaseOutput name program) <$> compileObserver config
+            let !observeFc = (\observe plain cps gc -> observe (phaseOutput name program plain cps gc)) <$> compileObserver config
             ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule name program)
             forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
             (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
