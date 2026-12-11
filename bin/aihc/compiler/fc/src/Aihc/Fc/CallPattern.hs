@@ -52,13 +52,14 @@ import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgram, substExpr)
 import Aihc.Fc.Size (isLiftedBinder, isLiftedType)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), extendBinder, repOf, substType, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, extendBinder, repOf, substType, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny, isConstructorName)
 import Aihc.Fc.WorkerWrapper (Parameter (..), instantiate, splitLambdas, takeApart, takeArrows, workerType)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
-import Control.Monad.Trans.State.Strict (State, runState, state)
+import Control.Monad.Trans.State.Strict (State, evalState, runState, state)
 import Data.Either (lefts, rights)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -116,13 +117,17 @@ type FreshM = State Int
 specialiseRound :: PackageId -> Program -> (Program, Int, Int)
 specialiseRound primPackage program =
   let types = typeEnvFromProgram primPackage program
-      step supply decl =
+      -- Each declaration gets its own supply from the same start. The
+      -- tidy at the end gives the same names as one supply for all.
+      supply = maxLocalUnique program + 1
+      step decl =
         case decl of
           DeclVal declaration ->
-            let ((body, counts), supply') = runState (walk types Map.empty (valBody declaration)) supply
-             in (supply', (DeclVal declaration {valBody = body}, counts))
-          _ -> (supply, (decl, (0, 0)))
-      (_, results) = List.mapAccumL step (maxLocalUnique program + 1) (programDecls program)
+            let (body, counts) = evalState (walk types Map.empty (valBody declaration)) supply
+             in (DeclVal declaration {valBody = body}, counts)
+          _ -> (decl, (0, 0))
+      -- The threads share the environment, so it is evaluated first.
+      results = evaluateTypeEnv types `seq` parallelMap step (programDecls program)
       loops = sum (map (fst . snd) results)
       calls = sum (map (snd . snd) results)
    in if loops == 0

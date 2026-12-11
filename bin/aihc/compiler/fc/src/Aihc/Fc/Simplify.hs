@@ -93,12 +93,13 @@ import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
+import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentionsAny, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
@@ -194,9 +195,21 @@ simplifyProgram primPackage phase siteLimit program =
             let credit = Map.findWithDefault 0 (valName declaration) callArities
              in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit (valBody declaration)) (valBody declaration) >>= shareAlternatives env)
           _ -> pure decl
-      (decls, final) = runState (mapM simplifyDecl (programDecls program)) (initialSimplState (maxLocalUnique program + 1) 0)
+      -- Each declaration gets its own walk, with its own supply from the
+      -- same start. A local name only has to be unique in its own
+      -- declaration, and the tidy at the end gives each local name the
+      -- same number as a walk with one supply for all the declarations.
+      supply = maxLocalUnique program + 1
+      walk decl =
+        let (decl', final) = runState (simplifyDecl decl) (initialSimplState supply 0)
+         in (decl', ssRulesFired final)
+      -- The threads share the facts of the program. They are evaluated
+      -- first, so that no two threads evaluate the same fact.
+      shared = evaluateTypeEnv env `seq` spFixed simpl `seq` callArities `seq` diverging
+      walked = shared `seq` parallelMap walk (programDecls program)
+      decls = map fst walked
       result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
-   in (result, SimplifyReport size0 (programSize primPackage result) (ssRulesFired final))
+   in (result, SimplifyReport size0 (programSize primPackage result) (sum (map snd walked)))
   where
     size0 = programSize primPackage program
 

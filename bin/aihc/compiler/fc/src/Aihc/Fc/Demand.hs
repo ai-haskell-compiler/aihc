@@ -103,8 +103,9 @@ import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Size (isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (castedSpine, collectSpine, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -182,12 +183,24 @@ demandProgram primPackage rewrites program =
       signatures = topLevelSignatures types (programDecls program)
       env = (analysisEnv types signatures) {envRewrites = rewrites, envAnalysisOnly = False, envMentions = Just (localMentions (programDecls program))}
       supply = maxLocalUnique program + 1
-      (decls, final) = runState (traverse (rewriteDecl env) (programDecls program)) (DemandState supply 0 0)
+      -- Each declaration gets its own supply from the same start. A local
+      -- name only has to be unique in its own declaration, and the tidy
+      -- at the end gives the same names as one supply for all.
+      rewriteOne decl =
+        let (decl', final) = runState (rewriteDecl env decl) (DemandState supply 0 0)
+         in (decl', dsStrictLets final, dsStrictArguments final)
+      -- The threads share the facts of the program. They are evaluated
+      -- first, so that no two threads evaluate the same fact.
+      shared = evaluateTypeEnv types `seq` env `seq` signatures
+      rewritten = shared `seq` parallelMap rewriteOne (programDecls program)
+      decls = [decl | (decl, _, _) <- rewritten]
+      strictLets = sum [count | (_, count, _) <- rewritten]
+      strictArguments = sum [count | (_, _, count) <- rewritten]
       strictValues = length [() | signature <- Map.elems signatures, any isStrict (signatureDemands signature)]
-      report = DemandReport strictValues (dsStrictLets final) (dsStrictArguments final)
+      report = DemandReport strictValues strictLets strictArguments
    in -- A pass that rewrites nothing leaves each body as it is, so it does
       -- not tidy the program again.
-      if dsStrictLets final == 0 && dsStrictArguments final == 0
+      if strictLets == 0 && strictArguments == 0
         then (program, report)
         else (tidyProgram (addTupleImports program {programDecls = decls}), report)
 
