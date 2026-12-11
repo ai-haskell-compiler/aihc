@@ -1137,6 +1137,9 @@ data Pattern
     PInfix Pattern Name Pattern
   | -- | @(view -> pat)@
     PView Expr Pattern
+  | -- | @(p1; p2)@, an or-pattern.  It needs the @OrPatterns@ extension.
+    -- The list has two or more alternatives.
+    POr [Pattern]
   | -- | @name\@pat@
     PAs UnqualifiedName Pattern
   | -- | @!pat@
@@ -1885,6 +1888,8 @@ data Cmd
     CmdApp Cmd Expr
   | -- | Parenthesised command: @(cmd)@
     CmdPar Cmd
+  | -- | Control operator form: @(| exp cmd1 ... cmdn |)@
+    CmdArrForm Expr [Cmd]
   deriving (Eq, Show)
 
 -- | A statement inside a list comprehension. The first field of each

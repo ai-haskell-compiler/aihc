@@ -1910,6 +1910,8 @@ collectPatVarBinders fieldScope ambient pat =
     PNegLit _ -> []
     PQuasiQuote _ _ -> []
     PSplice _ -> []
+    -- The alternatives of an or-pattern must not bind a term variable.
+    POr _ -> []
   where
     go = collectPatVarBinders fieldScope ambient
     binderAt name = (spanStartNameSpan ambient (unqualifiedNameOccurrence name), name)
