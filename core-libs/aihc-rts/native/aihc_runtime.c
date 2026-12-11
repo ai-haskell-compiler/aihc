@@ -2435,6 +2435,10 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
         aihc_byte_array_new_pinned(capability, bytes);
     capability->machine->globals =
         aihc_byte_array_contents(capability->machine->global_array);
+    /* A new byte array keeps the old bytes of its memory. Each collection
+       visits each global, and the next collection can occur before the
+       program sets them. Thus, each global must start as null. */
+    memset(capability->machine->globals, 0, (size_t)bytes);
   }
   capability->machine->global_count = global_count;
   aihc_gc_ensure(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,
