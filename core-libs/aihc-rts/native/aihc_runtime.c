@@ -759,16 +759,35 @@ void aihc_runtime_statistics_report(void) {
   free(text);
 }
 
+/* Visit a field that holds a value. The field is stored again only when
+   the visit changes it, as aihc_visit_slot does. */
 static void aihc_visit_value(AihcValue **value, AihcRootVisitor visitor,
                              void *context) {
-  *value =
-      (AihcValue *)(uintptr_t)visitor((AihcSlot)(uintptr_t)*value, context);
+  AihcValue *old = *value;
+  AihcValue *visited =
+      (AihcValue *)(uintptr_t)visitor((AihcSlot)(uintptr_t)old, context);
+  if (visited != old) {
+    *value = visited;
+  }
 }
 
 static void *aihc_visit_pointer(void *pointer, AihcRootVisitor visitor,
                                 void *context) {
   return (void *)(uintptr_t)visitor((AihcSlot)(uintptr_t)pointer, context);
 }
+
+/* Visit a field of a runtime record that names another record, as
+   aihc_visit_value does. A field has the width of a C pointer, which is
+   not the width of a slot on wasm32. */
+#define AIHC_VISIT_FIELD(field, visitor, context)                              \
+  do {                                                                         \
+    __typeof__(field) aihc_old_field = (field);                                \
+    __typeof__(field) aihc_visited_field =                                     \
+        aihc_visit_pointer(aihc_old_field, (visitor), (context));              \
+    if (aihc_visited_field != aihc_old_field) {                                \
+      (field) = aihc_visited_field;                                            \
+    }                                                                          \
+  } while (0)
 
 static AihcMachine aihc_machine;
 
@@ -811,11 +830,11 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
     return 1;
   case AIHC_OBJECT_IO_REQUEST: {
     AihcIoRequest *request = (AihcIoRequest *)object;
-    request->handle = aihc_visit_pointer(request->handle, visitor, context);
-    request->next = aihc_visit_pointer(request->next, visitor, context);
+    AIHC_VISIT_FIELD(request->handle, visitor, context);
+    AIHC_VISIT_FIELD(request->next, visitor, context);
     aihc_visit_value(&request->buffer_owner, visitor, context);
     aihc_visit_value(&request->continuation, visitor, context);
-    request->thread = aihc_visit_pointer(request->thread, visitor, context);
+    AIHC_VISIT_FIELD(request->thread, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_STABLE_NAME:
@@ -826,19 +845,16 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
        aihc_visit_roots visits. The link of the run queue names another
        thread record, and every thread record is in gen2. */
     AihcThread *thread = (AihcThread *)object;
-    thread->next = aihc_visit_pointer(thread->next, visitor, context);
+    AIHC_VISIT_FIELD(thread->next, visitor, context);
     /* The wait, the queued messages, and the exception to raise are fields
        of the record, not roots: a thread that nothing reaches must not keep
        the frames of its wait alive. A store into them goes through the
        write barrier. */
     aihc_visit_value(&thread->blocked_on, visitor, context);
-    thread->pending_head =
-        aihc_visit_pointer(thread->pending_head, visitor, context);
-    thread->pending_tail =
-        aihc_visit_pointer(thread->pending_tail, visitor, context);
+    AIHC_VISIT_FIELD(thread->pending_head, visitor, context);
+    AIHC_VISIT_FIELD(thread->pending_tail, visitor, context);
     aihc_visit_value(&thread->async_exception, visitor, context);
-    thread->async_next =
-        aihc_visit_pointer(thread->async_next, visitor, context);
+    AIHC_VISIT_FIELD(thread->async_next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_BLACKHOLE_WAITER: {
@@ -847,35 +863,31 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
                                    waiter->epoch)) {
       waiter->continuation = NULL;
     }
-    waiter->thread = aihc_visit_pointer(waiter->thread, visitor, context);
+    AIHC_VISIT_FIELD(waiter->thread, visitor, context);
     aihc_visit_value(&waiter->continuation, visitor, context);
-    waiter->next = aihc_visit_pointer(waiter->next, visitor, context);
+    AIHC_VISIT_FIELD(waiter->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_BLACKHOLE_QUEUE: {
     AihcBlackholeQueue *queue = (AihcBlackholeQueue *)object;
-    queue->owner = aihc_visit_pointer(queue->owner, visitor, context);
+    AIHC_VISIT_FIELD(queue->owner, visitor, context);
     aihc_visit_value(&queue->thunk, visitor, context);
-    queue->head = aihc_visit_pointer(queue->head, visitor, context);
-    queue->tail = aihc_visit_pointer(queue->tail, visitor, context);
-    queue->next = aihc_visit_pointer(queue->next, visitor, context);
+    AIHC_VISIT_FIELD(queue->head, visitor, context);
+    AIHC_VISIT_FIELD(queue->tail, visitor, context);
+    AIHC_VISIT_FIELD(queue->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_MVAR: {
     AihcMVar *mvar = (AihcMVar *)object;
     if (mvar->full) {
-      mvar->value = visitor(mvar->value, context);
+      aihc_visit_slot(&mvar->value, visitor, context);
     }
-    mvar->readers_head =
-        aihc_visit_pointer(mvar->readers_head, visitor, context);
-    mvar->readers_tail =
-        aihc_visit_pointer(mvar->readers_tail, visitor, context);
-    mvar->takers_head = aihc_visit_pointer(mvar->takers_head, visitor, context);
-    mvar->takers_tail = aihc_visit_pointer(mvar->takers_tail, visitor, context);
-    mvar->putters_head =
-        aihc_visit_pointer(mvar->putters_head, visitor, context);
-    mvar->putters_tail =
-        aihc_visit_pointer(mvar->putters_tail, visitor, context);
+    AIHC_VISIT_FIELD(mvar->readers_head, visitor, context);
+    AIHC_VISIT_FIELD(mvar->readers_tail, visitor, context);
+    AIHC_VISIT_FIELD(mvar->takers_head, visitor, context);
+    AIHC_VISIT_FIELD(mvar->takers_tail, visitor, context);
+    AIHC_VISIT_FIELD(mvar->putters_head, visitor, context);
+    AIHC_VISIT_FIELD(mvar->putters_tail, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_MVAR_WAITER: {
@@ -884,33 +896,30 @@ int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
                                    waiter->epoch)) {
       waiter->continuation = NULL;
     }
-    waiter->thread = aihc_visit_pointer(waiter->thread, visitor, context);
+    AIHC_VISIT_FIELD(waiter->thread, visitor, context);
     aihc_visit_value(&waiter->continuation, visitor, context);
-    waiter->value = visitor(waiter->value, context);
-    waiter->next = aihc_visit_pointer(waiter->next, visitor, context);
+    aihc_visit_slot(&waiter->value, visitor, context);
+    AIHC_VISIT_FIELD(waiter->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_TRANSACTION: {
     AihcTransaction *transaction = (AihcTransaction *)object;
-    transaction->writes =
-        aihc_visit_pointer(transaction->writes, visitor, context);
-    transaction->parent =
-        aihc_visit_pointer(transaction->parent, visitor, context);
-    transaction->reads =
-        aihc_visit_pointer(transaction->reads, visitor, context);
+    AIHC_VISIT_FIELD(transaction->writes, visitor, context);
+    AIHC_VISIT_FIELD(transaction->parent, visitor, context);
+    AIHC_VISIT_FIELD(transaction->reads, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_TRANSACTION_WRITE: {
     AihcTransactionWrite *write = (AihcTransactionWrite *)object;
     aihc_visit_value(&write->variable, visitor, context);
-    write->value = visitor(write->value, context);
-    write->next = aihc_visit_pointer(write->next, visitor, context);
+    aihc_visit_slot(&write->value, visitor, context);
+    AIHC_VISIT_FIELD(write->next, visitor, context);
     return 1;
   }
   case AIHC_OBJECT_TRANSACTION_TIMER: {
     AihcTransactionTimer *timer = (AihcTransactionTimer *)object;
     aihc_visit_value(&timer->variable, visitor, context);
-    timer->final = visitor(timer->final, context);
+    aihc_visit_slot(&timer->final, visitor, context);
     return 1;
   }
   default:

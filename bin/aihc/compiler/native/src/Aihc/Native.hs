@@ -28,6 +28,7 @@ module Aihc.Native
     llvmLtoArguments,
     llvmLtoLinkArguments,
     llvmLtoPartitionArguments,
+    lldReadsClangBitcode,
     nativeTargetTriple,
     nativeTargetStoreDirectory,
     nativeCpsPrimitiveCall,
@@ -53,6 +54,7 @@ where
 import Aihc.Grin.Syntax
 import Control.Monad (filterM)
 import Data.Bits (shiftR, (.&.))
+import Data.Char (isDigit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
@@ -354,9 +356,10 @@ llvmLtoLinkArguments target lto level =
 -- link uses partitions only when LLD is available, and then it links with
 -- LLD.
 --
--- The argument tells whether LLD is available. The partitions change the
--- layout of the code, so the executable depends on their count. Thus the
--- count is the constant 'llvmLtoPartitions', and it does not depend on the
+-- The argument tells whether LLD is available. LLD is available only if it
+-- can read the bitcode of Clang; see 'lldReadsClangBitcode'. The partitions
+-- change the layout of the code, so the executable depends on their count.
+-- Thus the count is the constant 'llvmLtoPartitions', and it does not depend on the
 -- machine. The same input then gives the same executable on each machine.
 -- LLD generates the code of the partitions on at most one thread for each
 -- core, and the number of threads does not change the output. The linker of
@@ -372,6 +375,35 @@ llvmLtoPartitionArguments target lto lld
 -- the other.
 llvmLtoPartitions :: Int
 llvmLtoPartitions = 8
+
+-- | Whether an LLD can read the bitcode that a Clang writes. The arguments
+-- are the outputs of @clang --version@ and @ld.lld --version@.
+--
+-- The LTO of LLD reads bitcode with the LLVM of LLD. An LLVM reads the
+-- bitcode of the same or an older LLVM, but not of a newer LLVM. A
+-- machine can have a Clang and an LLD from different LLVM releases. For
+-- example, a benchmark machine had Clang 21.1.8 and LLD 19.1.7, and each
+-- @-O2@ and @-Os@ build of the @llvm@ target failed with "Unknown attribute
+-- kind". Thus LLD must have the same or a newer LLVM major version. If a
+-- version is not known, this gives False.
+lldReadsClangBitcode :: String -> String -> Bool
+lldReadsClangBitcode clangVersion lldVersion =
+  case (llvmMajorVersion clangVersion, llvmMajorVersion lldVersion) of
+    (Just clang, Just lld) -> lld >= clang
+    _ -> False
+
+-- | The major version in the first line of the @--version@ output of an
+-- LLVM tool, for example 21 in "clang version 21.1.8" and 19 in
+-- "Ubuntu LLD 19.1.7 (compatible with GNU linkers)".
+llvmMajorVersion :: String -> Maybe Int
+llvmMajorVersion output =
+  listToMaybe
+    [ read major
+    | word <- words (takeWhile (/= '\n') output),
+      let (major, rest) = span isDigit word,
+      not (null major),
+      take 1 rest == "."
+    ]
 
 -- | The LLVM code generator options of the @llvm@ target.
 --

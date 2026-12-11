@@ -5,7 +5,7 @@ module Test.Native.Compiler
   )
 where
 
-import Aihc.Native (NativeTarget (Llvm), OptimizationLevel (O0, O1, O2, Os), backendCompiler, handwrittenCArguments, llvmLtoArguments, llvmLtoLinkArguments, optimizationArgument, renderLinkedFunctionSymbol, runtimeOptimizationLevel)
+import Aihc.Native (NativeTarget (Llvm), OptimizationLevel (O0, O1, O2, Os), backendCompiler, handwrittenCArguments, llvmLtoArguments, llvmLtoLinkArguments, lldReadsClangBitcode, optimizationArgument, renderLinkedFunctionSymbol, runtimeOptimizationLevel)
 import Control.Monad (forM_)
 import Data.ByteString qualified as BS
 import Data.Char (digitToInt, isDigit, isHexDigit, ord)
@@ -41,6 +41,14 @@ tests =
         assertEqual "size argument" "-Os" (optimizationArgument Os)
         assertEqual "module-warning flag count" 1 (length (filter (== "-Wno-override-module") arguments)),
       testCase "keeps the stack pointer of tailcc tail calls with different stack areas" test_tailCallStackAreas,
+      testCase "uses LLD for an LTO link only when it reads the bitcode of Clang" $ do
+        -- A benchmark machine had these versions. The LTO links of MicroHs
+        -- at -O2 and -Os used LLD 19, which cannot read LLVM 21 bitcode.
+        let clang21 = "clang version 21.1.8\nTarget: x86_64-unknown-linux-gnu\n"
+        assertBool "older LLD" (not (lldReadsClangBitcode clang21 "LLD 19.1.7 (compatible with GNU linkers)\n"))
+        assertBool "same LLD" (lldReadsClangBitcode clang21 "LLD 21.1.8 (compatible with GNU linkers)\n")
+        assertBool "newer LLD" (lldReadsClangBitcode "Ubuntu clang version 18.1.3 (1ubuntu1)\n" "Ubuntu LLD 19.1.7 (compatible with GNU linkers)\n")
+        assertBool "unknown version" (not (lldReadsClangBitcode clang21 "LLD\n")),
       testCase "renders common linker identities readably" $ do
         assertEqual
           "library symbol"

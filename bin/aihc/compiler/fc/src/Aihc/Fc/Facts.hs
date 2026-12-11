@@ -28,6 +28,7 @@ module Aihc.Fc.Facts
     knownValue,
     finiteValues,
     forgetNames,
+    factsMention,
   )
 where
 
@@ -66,6 +67,13 @@ data Range = Range
 
 emptyFacts :: Facts
 emptyFacts = Facts Map.empty Map.empty Map.empty
+
+-- | Whether the facts tell something about a variable.
+factsMention :: Name -> Facts -> Bool
+factsMention name facts =
+  Map.member name (factRanges facts)
+    || Map.member name (factDefinitions facts)
+    || any (\(left, right) -> left == name || right == name) (Map.keys (factOrders facts))
 
 -- | An operand of a comparison: a variable or a literal value.
 data Operand
