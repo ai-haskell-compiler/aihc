@@ -152,11 +152,23 @@ prepare_build() {
   fi
 }
 
+# Install the store packages of PACKAGE in a separate aihc command.
+# With aihc 0.3.6, the build cache does not accept a unit in the command that
+# also installs the store packages of the unit: each lookup is a miss. A
+# later command accepts the same entries. Thus a fresh store must be in place
+# before the command that builds the local packages.
+install_dependencies() {
+  aihc build "$1" "${aihc_flags[@]}" --build-root "$(build_root)" --only-dependencies
+}
+
 build() {
   local bundle="${1:-}"
   prepare_build
   summary_header "aihc build"
   local package
+  for package in aihc aihc-dev; do
+    step "Install the dependencies of $package" install_dependencies "$package"
+  done
   for package in aihc aihc-dev; do
     step "Build $package" aihc build "$package" "${aihc_flags[@]}" --build-root "$(build_root)"
   done
@@ -237,6 +249,7 @@ manual() {
   local site="$1"
   prepare_build
   summary_header "aihc manual"
+  step "Install the dependencies of aihc-dev" install_dependencies aihc-dev || return 1
   step "Build aihc-dev" aihc build aihc-dev "${aihc_flags[@]}" --build-root "$(build_root)" || return 1
   local aihc_dev
   aihc_dev="$(component_path aihc-dev:exe:aihc-dev)"
