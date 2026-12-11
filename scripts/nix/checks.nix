@@ -47,7 +47,7 @@
   descriptorExampleNames = ["system-io-duplicate"];
   # WASI has no signals, no raise, and no dup2, so these examples do not run
   # on wasm32-wasip3.
-  signalExampleNames = ["signal-broken-pipe" "signal-interrupt"];
+  signalExampleNames = ["broken-pipe-stderr" "signal-broken-pipe" "signal-interrupt"];
   # The wasm32-wasip3 host has no eventlog, so these examples do not run
   # there.
   eventlogExampleNames = ["eventlog" "eventlog-safe-calls"];
