@@ -418,7 +418,8 @@ tidyBinder env binder =
       name'
         | nameOrigin newName == nameOrigin oldName = Same
         | otherwise = Changed newName
-      binder' = rebuild2 Binder oldName name' (binderType binder) (tidyType env (binderType binder))
+      -- The record update keeps the place in the source of the binder.
+      binder' = rebuild2 (\name ty -> binder {binderName = name, binderType = ty}) oldName name' (binderType binder) (tidyType env (binderType binder))
    in (binder', bindName env oldName newName)
 
 tidyBinderName :: TidyEnv -> Name -> Name

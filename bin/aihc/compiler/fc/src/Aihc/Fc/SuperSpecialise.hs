@@ -61,7 +61,10 @@ data Supply = Supply
     -- each top-level copy of such a value. See 'copyPragma'.
     inlinePragmas :: !(Map Name InlineSpec),
     currentRegion :: !Region,
-    report :: !SuperReport
+    report :: !SuperReport,
+    -- | The original of each top-level copy. A copy has the location of
+    -- its original.
+    copyOrigins :: !(Map Name Name)
   }
 
 type SpecM = State Supply
@@ -75,10 +78,10 @@ superSpecialiseProgram home program =
       definitions = Map.fromList [(valName val, Bind (Binder (valName val) (valType val)) (valBody val)) | DeclVal val <- declarations, eligible protected val]
       size = sum [nodes (valBody val) | DeclVal val <- declarations]
       pragmas = Map.fromList [(valName val, valInline val) | DeclVal val <- declarations, InlineAlways _ <- [valInline val]]
-      initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty pragmas (Region Set.empty False Map.empty []) (SuperReport 0 0 0)
+      initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 (size `div` 2))) MonoidMap.empty Set.empty Map.empty pragmas (Region Set.empty False Map.empty []) (SuperReport 0 0 0) Map.empty
       (rewritten, final) = runState (mapM (onDecl definitions) declarations) initial
       copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body (copyPragma (inlinePragmas final) (binderName binder))) | Bind binder body <- reverse (regionCopies (currentRegion final))]
-   in (tidyProgram program {programDecls = rewritten <> copies}, report final)
+   in (tidyProgram program {programDecls = rewritten <> copies, programLocations = inheritLocations (copyOrigins final) (programLocations program)}, report final)
   where
     -- Distinct lexical functions need distinct cache identities during this pass.
     freshDeclaration supply (DeclVal val) =
@@ -272,7 +275,7 @@ request definitions binding choices arguments = do
                 | otherwise = topCopy unique
               body = specializeBody choices (bindRhs binding)
               (freshBody, supply) = freshenExprFrom (unique + 1) body
-          modify' (\s -> s {nextUnique = supply, remainingNodes = remainingNodes s - cost, copyCounts = MonoidMap.adjust (+ 1) name (copyCounts s), activeCopies = Set.insert name (activeCopies s), copyDepths = depths copy, inlinePragmas = pragmas copy, currentRegion = region {regionCache = Map.insert key copy (regionCache region)}, report = (report s) {superCopies = superCopies (report s) + 1}})
+          modify' (\s -> s {nextUnique = supply, remainingNodes = remainingNodes s - cost, copyCounts = MonoidMap.adjust (+ 1) name (copyCounts s), activeCopies = Set.insert name (activeCopies s), copyDepths = depths copy, inlinePragmas = pragmas copy, currentRegion = region {regionCache = Map.insert key copy (regionCache region)}, report = (report s) {superCopies = superCopies (report s) + 1}, copyOrigins = if regionLocal region then copyOrigins s else Map.insert copy name (copyOrigins s)})
           rewritten <- walk definitions (regionScope region) freshBody
           modify' (\s -> s {activeCopies = Set.delete name (activeCopies s)})
           modify' (\s -> s {currentRegion = (currentRegion s) {regionCopies = Bind (Binder copy ty) rewritten : regionCopies (currentRegion s)}})

@@ -145,7 +145,14 @@ specialiseTopProgram :: PackageId -> Home -> Program -> (Program, SpecialiseRepo
 specialiseTopProgram primPackage home program =
   let initial = TopState (maxLocalUnique program + 1) names Map.empty MonoidMap.empty Set.empty allowance mempty Map.empty
       (decls, final) = runState (rounds 3 (programDecls program) >>= partialRounds 2) initial
-   in if topReport final == mempty then (program, topReport final) else (tidyProgram program {programDecls = decls}, topReport final)
+      -- A copy has the location of its original.
+      origins =
+        Map.fromList
+          ( [(copy, original) | ((original, _), copy) <- Map.toList (topCopies final)]
+              <> [(copy, original) | (PartialKey original _ _, copy) <- Map.toList (topPartial final)]
+          )
+      locations = inheritLocations origins (programLocations program)
+   in if topReport final == mempty then (program, topReport final) else (tidyProgram program {programDecls = decls, programLocations = locations}, topReport final)
   where
     names = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
     allowance = max 32 (programSize primPackage program `div` 4)

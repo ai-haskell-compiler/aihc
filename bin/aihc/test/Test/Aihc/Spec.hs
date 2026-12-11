@@ -2429,7 +2429,7 @@ test_buildInfoTableMap getStore = do
     assertEqual "built executables" [executable] outputs
     (status, stdout, stderr) <- readProcessWithExitCode executable [] ""
     assertEqual "provenance exit status" ExitSuccess status
-    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\n" stdout
+    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\npieces_total_thunk Main Main.hs 13:7-27\npieces_closure Main Main.hs 14:15-30\n" stdout
     assertEqual "provenance stderr" "" stderr
 
 -- The @ghc-options@ of a Cabal executable can give default RTS options

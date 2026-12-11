@@ -11,6 +11,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Resolve (PackageId)
+import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, get, modify', runState)
 import Data.List qualified as List
@@ -28,8 +29,15 @@ data FloatState = FloatState
     floatTaken :: !(Set Name),
     floatKnown :: !(Map Expr Name),
     floatDecls :: ![Decl],
-    floatCount :: !Int
+    floatCount :: !Int,
+    -- | The location of each new top-level value. See 'Here'.
+    floatLocations :: !(Map Name SourceLocation)
   }
+
+-- | The location of the innermost local binding or lambda around an
+-- expression, else the location of its top-level value. A value that the
+-- pass moves gets this location.
+type Here = Maybe SourceLocation
 
 type FloatM = State FloatState
 
@@ -39,14 +47,19 @@ type FloatM = State FloatState
 fullLazinessProgram :: PackageId -> Home -> Program -> (Program, Int)
 fullLazinessProgram primPackage home program =
   let env = typeEnvFromProgram primPackage program
-      initial = FloatState home (maxLocalUnique program + 1) (Map.keysSet (teHeaders env)) Map.empty [] 0
-      (decls, final) = runState (mapM (declaration env) (programDecls program)) initial
-   in (tidyProgram program {programDecls = decls <> reverse (floatDecls final)}, floatCount final)
+      initial = FloatState home (maxLocalUnique program + 1) (Map.keysSet (teHeaders env)) Map.empty [] 0 Map.empty
+      (decls, final) = runState (mapM (declaration env (programLocations program)) (programDecls program)) initial
+   in (tidyProgram (withFloatLocations final program {programDecls = decls <> reverse (floatDecls final)}), floatCount final)
 
-declaration :: TypeEnv -> Decl -> FloatM Decl
-declaration env decl = case decl of
+-- | Add the locations of the new top-level values.
+withFloatLocations :: FloatState -> Program -> Program
+withFloatLocations final program =
+  program {programLocations = Map.union (programLocations program) (floatLocations final)}
+
+declaration :: TypeEnv -> Map Name SourceLocation -> Decl -> FloatM Decl
+declaration env locations decl = case decl of
   DeclVal value -> do
-    body <- walk env (valName value) False (valBody value)
+    body <- walk env (valName value) (Map.lookup (valName value) locations) False (valBody value)
     pure (DeclVal value {valBody = body})
   _ -> pure decl
 
@@ -55,16 +68,16 @@ declaration env decl = case decl of
 floatRootLetsProgram :: PackageId -> Home -> Program -> (Program, Int)
 floatRootLetsProgram primPackage home program =
   let env = typeEnvFromProgram primPackage program
-      initial = FloatState home (maxLocalUnique program + 1) (Map.keysSet (teHeaders env)) Map.empty [] 0
+      initial = FloatState home (maxLocalUnique program + 1) (Map.keysSet (teHeaders env)) Map.empty [] 0 Map.empty
       (decls, final) = runState (mapM root (programDecls program)) initial
       root decl = case decl of
-        DeclVal value -> (\body -> DeclVal value {valBody = body}) <$> floatRootLets env (valName value) (valBody value)
+        DeclVal value -> (\body -> DeclVal value {valBody = body}) <$> floatRootLets env (valName value) (Map.lookup (valName value) (programLocations program)) (valBody value)
         _ -> pure decl
    in -- A pass that moves nothing leaves each body as it is, so it does
       -- not tidy the program again.
       if floatCount final == 0
         then (program, 0)
-        else (tidyProgram program {programDecls = decls <> reverse (floatDecls final)}, floatCount final)
+        else (tidyProgram (withFloatLocations final program {programDecls = decls <> reverse (floatDecls final)}), floatCount final)
 
 -- | Move the lazy lets at the root of a top-level value to private
 -- top-level values, when the value under them is a function.
@@ -77,8 +90,8 @@ floatRootLetsProgram primPackage home program =
 -- the function, and the inliner and the arity of the value see no
 -- function. A top-level value shares its result as the let did, so the
 -- move repeats no work, and the value is then the function itself.
-floatRootLets :: TypeEnv -> Name -> Expr -> FloatM Expr
-floatRootLets env owner body
+floatRootLets :: TypeEnv -> Name -> Here -> Expr -> FloatM Expr
+floatRootLets env owner here body
   | rootFunction body = go Map.empty body
   | otherwise = pure body
   where
@@ -101,6 +114,7 @@ floatRootLets env owner body
     emit name binder rhs = do
       let decl = DeclVal (ValDecl Private name (binderType binder) rhs InlineDefault)
       modify' (\st -> st {floatDecls = decl : floatDecls st, floatCount = floatCount st + 1})
+      locate name (binderHere binder here)
     rootFunction expr = case expr of
       ExLet _ rest -> rootFunction rest
       ExRec _ rest -> rootFunction rest
@@ -114,8 +128,8 @@ floatRootLets env owner body
 
 -- | Select maximal closed computations only below a function parameter.
 -- The root of a declaration already has a shared result.
-walk :: TypeEnv -> Name -> Bool -> Expr -> FloatM Expr
-walk env owner inside expr
+walk :: TypeEnv -> Name -> Here -> Bool -> Expr -> FloatM Expr
+walk env owner here inside expr
   | inside,
     Just ty <- candidateType env expr = do
       state <- get
@@ -126,37 +140,39 @@ walk env owner inside expr
           name <- freshTop owner
           let decl = DeclVal (ValDecl Private name ty (evaluateStrictFieldValues env expr) (InlineNever NeverActive))
           modify' (\current -> current {floatKnown = Map.insert expr name (floatKnown current), floatDecls = decl : floatDecls current})
+          locate name here
           pure (ExVar name)
   | otherwise = case expr of
-      ExLam binder body -> ExLam binder <$> walk (extendBinder env binder) owner True body
-      ExTyLam binder body -> ExTyLam binder <$> walk (extendBinder env binder) owner inside body
+      ExLam binder body -> ExLam binder <$> walk (extendBinder env binder) owner (binderHere binder here) True body
+      ExTyLam binder body -> ExTyLam binder <$> walk (extendBinder env binder) owner here inside body
       ExApp function argument -> ExApp <$> child function <*> value argument
       ExTyApp function ty -> (`ExTyApp` ty) <$> child function
       ExCast body proof -> (`ExCast` proof) <$> child body
       ExAbsurd body ty -> (`ExAbsurd` ty) <$> child body
       ExLet bind body -> do
-        rhs <- value (bindRhs bind)
-        body' <- walk (extendBinder env (bindBinder bind)) owner inside body
+        rhs <- walkValue (binderHere (bindBinder bind) here) (bindRhs bind)
+        body' <- walk (extendBinder env (bindBinder bind)) owner here inside body
         pure (ExLet bind {bindRhs = rhs} body')
       ExRec binds body -> do
         let inner = List.foldl' extendBinder env (map bindBinder binds)
-        binds' <- mapM (\bind -> (\rhs -> bind {bindRhs = rhs}) <$> walk inner owner inside (bindRhs bind)) binds
-        ExRec binds' <$> walk inner owner inside body
+        binds' <- mapM (\bind -> (\rhs -> bind {bindRhs = rhs}) <$> walk inner owner (binderHere (bindBinder bind) here) inside (bindRhs bind)) binds
+        ExRec binds' <$> walk inner owner here inside body
       ExCase scrutinee binder alternatives -> ExCase <$> child scrutinee <*> pure binder <*> mapM alternative alternatives
         where
           alternative alt = do
             let inner = List.foldl' extendBinder env (foldr (:) [] binder <> altTypeBinders alt <> altBinders alt)
-            rhs <- walk inner owner inside (altRhs alt)
+            rhs <- walk inner owner here inside (altRhs alt)
             pure alt {altRhs = rhs}
       ExForeignCall call types arguments -> ExForeignCall call types <$> mapM child arguments
       _ -> pure expr
   where
-    child = walk env owner inside
+    child = walk env owner here inside
+    value = walkValue here
     -- A closed function that is an argument or the right-hand side of a
     -- let moves to a private top-level function. A closure of it held
     -- nothing, and the top-level function needs no allocation at all.
     -- The body of a lambda stays, so no function loses a parameter.
-    value current
+    walkValue valueHere current
       | inside,
         Just ty <- closedFunctionType env current = do
           state <- get
@@ -166,8 +182,30 @@ walk env owner inside expr
               name <- freshTop owner
               let decl = DeclVal (ValDecl Private name ty (evaluateStrictFieldValues env current) (InlineNever NeverActive))
               modify' (\st -> st {floatKnown = Map.insert current name (floatKnown st), floatDecls = decl : floatDecls st, floatCount = floatCount st + 1})
+              locate name (lambdaHere current valueHere)
               pure (ExVar name)
-      | otherwise = child current
+      | otherwise = walk env owner valueHere inside current
+
+-- | Record the location of a new top-level value.
+locate :: Name -> Here -> FloatM ()
+locate name here =
+  case here of
+    Just location -> modify' (\st -> st {floatLocations = Map.insert name location (floatLocations st)})
+    Nothing -> pure ()
+
+-- | The location of a binder, else the location around it.
+binderHere :: Binder -> Here -> Here
+binderHere binder here = sourceNoteLocation (binderSource binder) <|> here
+
+-- | The location of the first value binder of a lambda, else the location
+-- around it.
+lambdaHere :: Expr -> Here -> Here
+lambdaHere expression here =
+  case expression of
+    ExLam binder _ -> binderHere binder here
+    ExTyLam _ body -> lambdaHere body here
+    ExCast body _ -> lambdaHere body here
+    _ -> here
 
 -- | Evaluate, in front of a closed expression, each top-level value that
 -- the expression gives to a strict field and does not evaluate first.
