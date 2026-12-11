@@ -264,7 +264,6 @@ library
     Aihc.Fc.Name
     Aihc.Fc.Normalize
     Aihc.Fc.Origins
-    Aihc.Fc.Parallel
     Aihc.Fc.Parser
     Aihc.Fc.Pass
     Aihc.Fc.Pretty
@@ -350,6 +349,7 @@ library
     Aihc.Native.Object
     Aihc.Native.ObjectWriter
     Aihc.Util.Occurrences
+    Aihc.Util.Parallel
     Paths_aihc
 
   autogen-modules:

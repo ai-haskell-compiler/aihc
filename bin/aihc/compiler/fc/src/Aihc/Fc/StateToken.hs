@@ -26,12 +26,12 @@ module Aihc.Fc.StateToken
 where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Simplify (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (exprValueNames)
 import Aihc.Resolve (PackageId)
+import Aihc.Util.Parallel (parallelMap)
 import Control.Monad.Trans.State.Strict (State, modify', runState)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))

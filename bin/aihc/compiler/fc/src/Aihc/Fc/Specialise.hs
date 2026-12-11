@@ -54,12 +54,12 @@ import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTrivial, maxLocalUnique, substExpr, substTypeExpr)
 import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (substType, substTypes, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Occurrences qualified as Occurrences
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (zipWithM)
 import Control.DeepSeq (NFData (..))

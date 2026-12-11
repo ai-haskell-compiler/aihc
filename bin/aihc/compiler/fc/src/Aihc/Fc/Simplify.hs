@@ -43,6 +43,7 @@ module Aihc.Fc.Simplify
     CandidateSites (..),
     Guidance (..),
     candidateGuidance,
+    forceGuidance,
     refreshGuidance,
     simplifyExpr,
     callPatternBodyLimit,
@@ -93,7 +94,6 @@ import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
-import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder)
@@ -104,6 +104,7 @@ import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentions
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
@@ -430,6 +431,15 @@ bodyParameters body = Map.fromList [(binderName binder, parameter binder) | bind
         }
       where
         name = binderName binder
+
+-- | Evaluate the lazy parts of a guidance, so that the threads that
+-- read it later do not evaluate it again.
+forceGuidance :: Guidance -> ()
+forceGuidance guidance =
+  Map.foldr
+    (\parameter rest -> parameterScrutinised parameter `seq` parameterUsedOnce parameter `seq` sum (parameterCallArities parameter) `seq` rest)
+    ()
+    (guidanceParameters guidance)
 
 -- | Update the guidance that depends on other bodies.
 refreshGuidance :: TypeEnv -> Map Name Int -> Expr -> Guidance -> Guidance
