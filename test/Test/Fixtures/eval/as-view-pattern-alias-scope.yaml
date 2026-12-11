@@ -8,6 +8,6 @@ modules:
     result = f True
 expression: result
 output: 'True'
-status: xfail
+status: pass
 reason: >
-  GHC returns True. The resolver does not put the as-pattern variable in scope for the inner view pattern.
+  The as-pattern variable is in scope in the inner view pattern, as in GHC.
