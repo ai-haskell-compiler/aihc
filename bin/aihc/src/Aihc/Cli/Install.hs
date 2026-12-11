@@ -5518,7 +5518,9 @@ renderPointsToReport name stats rewrites analysisNs rewriteNs =
     <> show (Grin.statsSingleEntryThunks stats)
     <> " single-entry thunks, "
     <> show (Grin.statsWidenedNodes stats)
-    <> " widened), rewrites "
+    <> " widened, "
+    <> show (Grin.statsMergedNodes stats)
+    <> " merged), rewrites "
     <> renderDuration rewriteNs
     <> " ("
     <> show (Grin.rewritesDeadAlternatives rewrites)
