@@ -119,5 +119,6 @@ nav:
           - Lir: developers/pipeline/lir.md
           - Examples: developers/pipeline/examples.md
       - Info tables: developers/info-tables.md
+      - Info table provenance design: developers/info-table-provenance.md
       - Optimization remarks design: developers/optimization-remarks.md
       - Template Haskell design: developers/template-haskell.md

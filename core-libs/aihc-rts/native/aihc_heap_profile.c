@@ -217,17 +217,32 @@ static char *aihc_heap_profile_word(const char *text) {
 }
 
 /* The -hi band name of an info table: the kind, the package, the module,
-   and the name of a table with a descriptor, otherwise the kind and the
-   address of the table. */
+   and the name of a table with a descriptor or with an entry in the info
+   table map. An entry with a known span adds the file and the span.
+   Otherwise, the name is the kind and the address of the table. */
 static char *aihc_heap_profile_info_name(const AihcInfo *info) {
   char buffer[1024];
   const char *kind = info->frame_kind != AIHC_FRAME_NONE
                          ? "FRAME"
                          : aihc_heap_profile_kind_name(info->object_kind);
   const AihcCostCentre *centre = aihc_heap_profile_descriptor(info);
+  const AihcInfoSource *source = centre == NULL ? aihc_info_source(info) : NULL;
   if (centre != NULL) {
     (void)snprintf(buffer, sizeof(buffer), "%s:%s:%s:%s", kind, centre->package,
                    centre->module, centre->name);
+  } else if (source != NULL) {
+    char span[64];
+    int length =
+        snprintf(buffer, sizeof(buffer), "%s:%s:%s:%s", kind,
+                 aihc_info_source_text(source, AIHC_INFO_SOURCE_PACKAGE),
+                 aihc_info_source_text(source, AIHC_INFO_SOURCE_MODULE),
+                 aihc_info_source_text(source, AIHC_INFO_SOURCE_NAME));
+    if (aihc_info_source_span(source, span, sizeof(span)) > 0 && length > 0 &&
+        (size_t)length < sizeof(buffer)) {
+      (void)snprintf(buffer + length, sizeof(buffer) - (size_t)length, "@%s:%s",
+                     aihc_info_source_text(source, AIHC_INFO_SOURCE_FILE),
+                     span);
+    }
   } else {
     (void)snprintf(buffer, sizeof(buffer), "%s@0x%" PRIxPTR, kind,
                    (uintptr_t)info);

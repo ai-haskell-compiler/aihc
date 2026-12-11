@@ -95,6 +95,7 @@ itemDataReferences item =
         ]
     ItemData dataItem ->
       Set.fromList [symbol | DataSymbol symbol _ <- dataFields dataItem, symbol /= dataName dataItem]
+    ItemInfoSources symbol -> Set.singleton symbol
     _ -> Set.empty
   where
     blockOperands block =
@@ -127,6 +128,7 @@ itemSymbol constants item =
     ItemData dataItem -> Just (dataName dataItem, SymbolData)
     ItemExternData symbol -> Just (symbol, SymbolData)
     ItemConstant constant -> Just (constantName constant, SymbolConstant (constants Map.! constantName constant))
+    ItemInfoSources _ -> Nothing
     ItemInclude _ -> Nothing
 
 -- | The rules "Aihc.Lir.Inline" relies on. An inline function is spliced
@@ -238,6 +240,7 @@ lintItem symbols item =
     ItemGlobal _ -> []
     ItemData dataItem -> map (LintError (Just (dataName dataItem)) Nothing) (lintData symbols dataItem)
     ItemExternData _ -> []
+    ItemInfoSources symbol -> map (LintError Nothing Nothing) (dataSymbolErrors symbols symbol)
     ItemConstant constant ->
       case Map.lookup (constantName constant) symbols of
         Just (SymbolConstant (Left err)) -> [LintError (Just (constantName constant)) Nothing err]

@@ -151,14 +151,78 @@ If a different process has the lock, the collector does nothing.
 
 | URL | Store | Collection |
 | --- | --- | --- |
-| `file:///path` | A directory with the layout of a local cache, for example on a shared disk. | Run `aihc cache gc --dir /path`. It has no build roots, so it uses only the time of last use. |
-| `http://host/prefix`, `https://host/prefix` | A server with the HTTP cache protocol of Bazel: `GET`, `HEAD`, and `PUT` of `ac/KEY` and `cas/DIGEST`. An example is `bazel-remote`. | The server collects. For example, `bazel-remote` removes the least recently used files. |
-| `s3://bucket/prefix` | An S3 bucket. For R2 or a different S3 service, set `AWS_ENDPOINT_URL`. | AIHC writes below `prefix/gen/YYYY-MM/` and reads the current and the previous month. A file that it finds only in the previous month goes into the current month too. Add a lifecycle rule that removes files that are older than 60 days. |
-| `ssh://[user@]host[:port]/path` | The command `aihc cache serve --stdio --dir /path` on the host, through `ssh`. | `aihc cache serve` collects the directory when its 24 hours are over. |
+| `file:///path` | The directory `/path/zstd`, with the layout of a local cache, for example on a shared disk. | Run `aihc cache gc --dir /path/zstd`. It has no build roots, so it uses only the time of last use. |
+| `http://host/prefix`, `https://host/prefix` | A server with the HTTP cache protocol of Bazel: `GET`, `HEAD`, and `PUT` of `zstd/ac/KEY` and `zstd/cas/DIGEST`. An example is `bazel-remote`. | The server collects. For example, `bazel-remote` removes the least recently used files. |
+| `s3://bucket/prefix` | An S3 bucket. For R2 or a different S3 service, set `AWS_ENDPOINT_URL`. | AIHC writes below `prefix/gen-zstd/YYYY-MM/` and reads the current and the previous month. A file that it finds only in the previous month goes into the current month too. Add a lifecycle rule that removes files that are older than 60 days. |
+| `ssh://[user@]host[:port]/path` | The command `aihc cache serve --stdio --dir /path/zstd` on the host, through `ssh`. | `aihc cache serve` collects the directory when its 24 hours are over. |
 
 A remote store keeps one entry for each key: the last one that a build wrote.
 
 AIHC gets a blob from a remote store only if the SHA-256 digest of its bytes is the name of the blob.
+
+### Compression
+
+A remote store keeps each blob as one zstd frame at level 3.
+The name of the blob is the SHA-256 digest of the raw bytes, not of the frame.
+AIHC compresses a blob before the upload.
+After a download, it decompresses the blob and then checks the digest and the size.
+If a blob does not decompress, the lookup is a miss.
+AIHC then compiles the unit, and the build continues.
+
+The local cache keeps the raw bytes.
+AIHC puts a local blob in a build root as a copy-on-write clone.
+A clone must have the same bytes as the artifact.
+
+AIHC does not compress the entries.
+An entry is a small CBOR record with the stamp and the digests of the blobs.
+
+The blobs of a build are mostly ELF objects and binary interfaces.
+On 371 unit blobs of a build, zstd at level 3 changes 150 MB to 18 MB.
+The compression of these blobs takes 0.48 s on one processor.
+
+| Method | Size | Time on one processor |
+| --- | --- | --- |
+| None | 150 MB | |
+| lz4 | 36 MB | 0.27 s |
+| zstd at level 1 | 20 MB | 0.41 s |
+| zstd at level 3 | 18 MB | 0.48 s |
+| zstd at level 9 | 15 MB | 2.5 s |
+| zstd at level 19 | 12 MB | 70 s |
+
+For `http://` and `https://`, a `PUT` of a blob has the header `Content-Encoding: zstd` and the header `X-Digest-SizeBytes` with the raw size.
+A `GET` of a blob has the header `Accept-Encoding: zstd`.
+With these headers, `bazel-remote` decompresses an upload and checks its digest.
+The server can also give the raw bytes of a blob.
+AIHC accepts the raw bytes when they have the digest.
+
+### Layout of the remote stores
+
+The compressed layout is below a `zstd` part of the path of each store.
+aihc 0.3.6 and older versions keep raw blobs without this part.
+Thus the two layouts do not share objects.
+The action key contains the digest of the compiler.
+Thus two versions of AIHC do not share entries in any layout.
+
+| Store | aihc 0.3.6 | Current layout |
+| --- | --- | --- |
+| `file:///path` | `/path/blobs/`, `/path/actions/` | `/path/zstd/blobs/`, `/path/zstd/actions/` |
+| `http://host/prefix` | `prefix/ac/KEY`, `prefix/cas/DIGEST` | `prefix/zstd/ac/KEY`, `prefix/zstd/cas/DIGEST` |
+| `s3://bucket/prefix` | `prefix/gen/YYYY-MM/` | `prefix/gen-zstd/YYYY-MM/` |
+| `ssh://host/path` | `aihc cache serve --dir /path` | `aihc cache serve --dir /path/zstd` |
+
+The server of an `ssh://` store keeps the bytes that it gets.
+Thus an older `aihc` on the host can serve the compressed layout.
+
+`bazel-remote` ignores the part of the path before `ac/` and `cas/`.
+It keeps each blob by the digest of its raw bytes, so the two layouts share its blobs.
+This is safe, because the server checks the digest of each upload.
+
+When no build uses the old layout, remove it.
+For S3, the lifecycle rule removes `prefix/gen/` after 60 days.
+For a directory, remove `/path/blobs`, `/path/actions`, and the other files of the old layout yourself.
+
+The size limit of a collection counts the raw size of the blobs.
+A directory of compressed blobs thus uses less disk space than its limit.
 
 If the remote store fails, AIHC shows one warning and continues the build without the remote store.
 

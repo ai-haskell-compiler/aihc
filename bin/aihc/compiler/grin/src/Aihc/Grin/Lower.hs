@@ -133,7 +133,10 @@ data LowerState = LowerState
     lowerEnvironmentConstructorsRev :: ![GrinConstructorDecl],
     -- | The closure of each foreign export, by the name of its global. The
     -- C function of the export applies it. See 'lowerForeignExport'.
-    lowerExportGlobals :: !(Map Text GrinNode)
+    lowerExportGlobals :: !(Map Text GrinNode),
+    -- | Each function that lowering made, with the top-level value that
+    -- it comes from. See 'grinSourceLocations'.
+    lowerFunctionValuesRev :: ![(FunctionName, Fc.Name)]
   }
 
 type LowerM = StateT LowerState (Either String)
@@ -169,7 +172,7 @@ lowerProgram primPackage program = do
           ]
       baseEnv = typeEnv {lowerPublicEntries = publicEntries}
       declaredConstructors = Set.fromList [Fc.conName con | Fc.DeclType declaration <- Fc.programDecls program, con <- Fc.typeCons declaration]
-      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty
+      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty []
   (parts, finalState) <- flip runStateT initialState $ do
     -- The public entries take their names first: another unit spells the
     -- same names, so no other function of the module can have one.
@@ -195,8 +198,35 @@ lowerProgram primPackage program = do
             <> [GrinGlobal name node GrinPub | (name, node) <- Map.toList (lowerExportGlobals finalState)],
         grinFunctions = reverse (lowerFunctionsRev finalState),
         grinExternFunctions = Map.elems (lowerExternFunctions finalState),
-        grinExportedFunctions = map publicEntryName (Map.elems publicEntries)
+        grinExportedFunctions = map publicEntryName (Map.elems publicEntries),
+        grinSourceLocations = sourceLocations program (lowerFunctionValuesRev finalState)
       }
+
+-- | The source locations of the functions and the constructors of a
+-- program. See 'grinSourceLocations'.
+sourceLocations :: Fc.Program -> [(FunctionName, Fc.Name)] -> Map Text GrinSourceLocation
+sourceLocations program functionValues =
+  Map.fromList
+    ( [ (unFunctionName function, location)
+      | (function, value) <- functionValues,
+        Just location <- [locate value]
+      ]
+        <> [ (constructorTag (Fc.conName con), location)
+           | Fc.DeclType declaration <- Fc.programDecls program,
+             con <- Fc.typeCons declaration,
+             Just location <- [locate (Fc.conName con)]
+           ]
+    )
+  where
+    locate name = grinLocation <$> Map.lookup name (Fc.programLocations program)
+    grinLocation location =
+      GrinSourceLocation
+        { grinLocationFile = Fc.locationFile location,
+          grinLocationStartLine = Fc.locationStartLine location,
+          grinLocationStartColumn = Fc.locationStartColumn location,
+          grinLocationEndLine = Fc.locationEndLine location,
+          grinLocationEndColumn = Fc.locationEndColumn location
+        }
 
 -- | Simplify a program, drop what nothing reaches, and renumber its
 -- variables. Lowering does this, and so does each pass that rewrites a
@@ -3037,7 +3067,13 @@ qualifiedHint value hint
   | otherwise = value <> "_" <> hint
 
 emitFunction :: GrinFunction -> LowerM ()
-emitFunction function = modify' (\state -> state {lowerFunctionsRev = function : lowerFunctionsRev state})
+emitFunction function =
+  modify' $ \state ->
+    state
+      { lowerFunctionsRev = function : lowerFunctionsRev state,
+        lowerFunctionValuesRev =
+          [(grinFunctionName function, value) | Just value <- [lowerCurrentValue state]] <> lowerFunctionValuesRev state
+      }
 
 liftEither :: Either String value -> LowerM value
 liftEither = either throwLower pure

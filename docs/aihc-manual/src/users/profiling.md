@@ -324,6 +324,32 @@ Without `--profile`, a band has the kind and the address of the info table, for 
 The names of functions and thunks are the same as the names of the cost centres.
 Refer to "Names of the cost centres" above.
 
+With `--info-table-map` and without `--profile`, a band also has a name.
+If the compiler knows the source of the table, the name ends with the file and the span:
+
+```text
+CONSTR:exe:Main:Pair@Main.hs:5:13-25    1843200
+```
+
+### Info table map
+
+Build with `--info-table-map` to give each info table its source.
+The source is the binding, the module, the package, the file, and the span.
+The file is the path of the module below its source directory.
+A thunk or a closure has the span of its top-level binding.
+
+The option applies to the packages that you build.
+It does not apply to the dependencies in the store.
+Thus, an object of a dependency has no source.
+
+These parts of the program use the sources:
+
+| Part | Use |
+| --- | --- |
+| `GHC.InfoProv.whereFrom` | Gives the source of a value. `ipTyDesc` is always empty. |
+| The eventlog | Has one `IPE` event for each info table. eventlog2html uses these events. |
+| The `-hi` heap profile | Gives a name to each band. |
+
 ### Change the settings
 
 | Option | Default | Meaning |
