@@ -223,6 +223,7 @@ module GHC.Prim
     compactAllocateBlock#,
     compactFixupPointers#,
     anyToAddr#,
+    aihcInfoSource#,
     addrToAny#,
     aihcCompactAdd#,
     aihcCompactAddWithSharing#,
@@ -859,6 +860,11 @@ foreign import prim anyToAddr# :: a -> State# RealWorld -> (# State# RealWorld, 
 foreign import prim addrToAny# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Addr# -> (# a #)
 
 foreign import prim aihcCompactCanCopy# :: Any -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | The entry of the info table map for the info table of a value, after
+-- its indirections, or the null address. The entry is in static memory, so
+-- the address stays valid. The value is not evaluated.
+foreign import prim aihcInfoSource# :: a -> State# RealWorld -> (# State# RealWorld, Addr# #)
 
 foreign import prim aihcCompactNextPointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
 

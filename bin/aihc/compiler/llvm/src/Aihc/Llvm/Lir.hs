@@ -50,6 +50,7 @@ import Data.Text.Encoding qualified as Text
 import Data.Word (Word8)
 import GHC.Float (castDoubleToWord64, double2Float, float2Double)
 import Numeric (showHex)
+import System.Info qualified as System
 
 -- | The LLVM backend targets 64-bit machines, so a word-scaled address
 -- offset counts eight bytes.
@@ -94,6 +95,7 @@ compileLirModuleFor goal lirModule =
                 <> [renderSymbol symbol <> " = external global i8" | ItemExternData symbol <- items]
                 <> [renderSymbol (globalName global) <> " = internal global " <> renderType (globalType global) <> " " <> zeroValue (globalType global) | ItemGlobal global <- items]
                 <> concatMap renderData [dataItem | ItemData dataItem <- items]
+                <> renderInfoSources [symbol | ItemInfoSources symbol <- items]
                 <> [ "@" <> quote (trapMessageName index) <> " = private constant [" <> tshow (BS.length bytes) <> " x i8] c\"" <> escapeBytes bytes <> "\""
                    | (message, index) <- Map.toAscList traps,
                      let bytes = Text.encodeUtf8 (message <> "\n")
@@ -324,6 +326,28 @@ renderData dataItem =
         DataCode (Just target) -> ("ptr", renderSymbol target)
         DataBytes bytes -> ("[" <> tshow (BS.length bytes) <> " x i8]", "c\"" <> escapeBytes bytes <> "\"")
         DataZero count -> ("[" <> tshow count <> " x i8]", "zeroinitializer")
+
+-- | The address of the table of info table sources of a unit, in the
+-- registry section. See 'InfoSourcesSection' of the native backends. The
+-- @llvm.used@ list keeps each entry, because no code names it. The target
+-- of this backend is the host, so the host decides the section name.
+renderInfoSources :: [Symbol] -> [Text]
+renderInfoSources [] = []
+renderInfoSources symbols =
+  [ entry index <> " = internal constant ptr " <> renderSymbol symbol <> ", section \"" <> sectionName <> "\", align 8"
+  | (index, symbol) <- zip [0 :: Int ..] symbols
+  ]
+    <> [ "@llvm.used = appending global ["
+           <> tshow (length symbols)
+           <> " x ptr] ["
+           <> T.intercalate ", " ["ptr " <> entry index | index <- [0 .. length symbols - 1]]
+           <> "], section \"llvm.metadata\""
+       ]
+  where
+    entry index = "@aihc_info_sources_entry_" <> tshow index
+    sectionName
+      | System.os == "darwin" = "__DATA,__aihc_info_src,regular,no_dead_strip"
+      | otherwise = "aihc_info_sources"
 
 escapeBytes :: BS.ByteString -> Text
 escapeBytes = T.concat . map escapeByte . BS.unpack

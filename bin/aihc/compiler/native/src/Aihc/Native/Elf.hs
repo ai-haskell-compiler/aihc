@@ -310,6 +310,11 @@ sectionKind role =
     ReadOnlySection -> (".rodata", 1, 0x2)
     RelocatedReadOnlySection -> (".data.rel.ro", 1, 0x3)
     DataSection -> (".data", 1, 0x3)
+    -- The name is a C identifier, so the linker defines
+    -- @__start_aihc_info_sources@ and @__stop_aihc_info_sources@. The flags
+    -- are SHF_WRITE, SHF_ALLOC, and SHF_GNU_RETAIN: @--gc-sections@ keeps
+    -- the section, also when no code names it.
+    InfoSourcesSection -> ("aihc_info_sources", 1, 0x200003)
     NoExecuteStackSection -> (".note.GNU-stack", 1, 0)
 
 validateRelocations :: ImageSection -> Either ObjectError ()

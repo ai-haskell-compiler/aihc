@@ -76,6 +76,7 @@ enum {
   AIHC_EVENT_GC_STATS_GHC = 53,
   AIHC_EVENT_GC_GLOBAL_SYNC = 54,
   AIHC_EVENT_USER_MARKER = 58,
+  AIHC_EVENT_IPE = 169,
 };
 
 /* The markers of the file structure. */
@@ -116,6 +117,8 @@ enum {
 #define AIHC_EVENT_PROCESS_BUFFER_BYTES ((size_t)64 << 10)
 /* The largest payload of a variable-size event. */
 #define AIHC_EVENT_PAYLOAD_MAX ((size_t)UINT16_MAX)
+/* The largest payload of an IPE event. The process buffer must hold it. */
+#define AIHC_EVENT_IPE_PAYLOAD_MAX ((size_t)4096)
 /* The capability number of a block with no capability. */
 #define AIHC_EVENT_NO_CAPABILITY UINT16_C(0xffff)
 /* The most capabilities that the runtime makes. Equal to the limit in
@@ -380,6 +383,7 @@ static const AihcEventType aihc_event_types[] = {
     {AIHC_EVENT_GC_STATS_GHC, 58, "GC statistics"},
     {AIHC_EVENT_GC_GLOBAL_SYNC, 0, "Synchronise stop-the-world GC"},
     {AIHC_EVENT_USER_MARKER, AIHC_EVENT_VARIABLE, "User marker"},
+    {AIHC_EVENT_IPE, AIHC_EVENT_VARIABLE, "An IPE entry"},
 };
 
 static void aihc_eventlog_write_header(void) {
@@ -441,6 +445,68 @@ static char *aihc_eventlog_default_path(void) {
   return path;
 }
 
+/* Append a text and its final zero, cut to the room that is left. */
+static uint8_t *aihc_eventlog_put_text(uint8_t *cursor, const uint8_t *end,
+                                       const char *text) {
+  size_t length = strlen(text);
+  if (end <= cursor) {
+    return cursor;
+  }
+  if (length > (size_t)(end - cursor) - 1) {
+    length = (size_t)(end - cursor) - 1;
+  }
+  cursor = aihc_put_bytes(cursor, text, length);
+  *cursor = 0;
+  return cursor + 1;
+}
+
+/* One IPE event for each entry of the info table map, in the format of
+   GHC: the info table address, then the table name, the closure type, the
+   type, the label, the module, and the source location, each a text with a
+   final zero. The source location is the file, a colon, and the span. The
+   caller holds the process buffer. */
+static void aihc_eventlog_info_sources_locked(void) {
+  size_t count = aihc_info_source_count();
+  for (size_t index = 0; index < count; ++index) {
+    const AihcInfoSource *source = aihc_info_source_at(index);
+    char closure_type[24];
+    char location[1024];
+    char span[64];
+    (void)snprintf(closure_type, sizeof(closure_type), "%lld",
+                   (long long)aihc_info_source_closure_type(source));
+    (void)aihc_info_source_span(source, span, sizeof(span));
+    (void)snprintf(location, sizeof(location), "%s:%s",
+                   aihc_info_source_text(source, AIHC_INFO_SOURCE_FILE), span);
+    const char *texts[] = {
+        aihc_info_source_text(source, AIHC_INFO_SOURCE_LABEL),
+        closure_type,
+        "",
+        aihc_info_source_text(source, AIHC_INFO_SOURCE_NAME),
+        aihc_info_source_text(source, AIHC_INFO_SOURCE_MODULE),
+        location,
+    };
+    size_t payload = 8;
+    for (size_t text = 0; text < sizeof(texts) / sizeof(texts[0]); ++text) {
+      payload += strlen(texts[text]) + 1;
+    }
+    if (payload > AIHC_EVENT_IPE_PAYLOAD_MAX) {
+      payload = AIHC_EVENT_IPE_PAYLOAD_MAX;
+    }
+    uint8_t *cursor = aihc_buffer_event(&aihc_eventlog_process_buffer,
+                                        AIHC_EVENT_IPE, 2 + payload);
+    cursor = aihc_put16(cursor, (uint16_t)payload);
+    const uint8_t *end = cursor + payload;
+    cursor = aihc_put64(cursor, (uint64_t)(uintptr_t)source->entry->info);
+    for (size_t text = 0; text < sizeof(texts) / sizeof(texts[0]); ++text) {
+      cursor = aihc_eventlog_put_text(cursor, end, texts[text]);
+    }
+    /* A cut payload ends with zeros. */
+    while (cursor < end) {
+      *cursor++ = 0;
+    }
+  }
+}
+
 /* The process events at the start: the capability set, the runtime name,
    the program arguments, the process IDs, and the clock. */
 static void aihc_eventlog_process_start(const AihcMachine *machine) {
@@ -489,6 +555,7 @@ static void aihc_eventlog_process_start(const AihcMachine *machine) {
   cursor = aihc_put64(cursor, first->nursery_bytes);
   cursor = aihc_put64(cursor, first->nursery_block_bytes);
   (void)aihc_put64(cursor, first->nursery_block_bytes);
+  aihc_eventlog_info_sources_locked();
   /* The process events go to the file at once, so they come before the
      events of the capabilities. */
   aihc_buffer_flush(buffer);
