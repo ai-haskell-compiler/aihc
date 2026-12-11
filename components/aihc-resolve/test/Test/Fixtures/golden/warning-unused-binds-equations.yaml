@@ -1,0 +1,16 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module Main (main) where
+  main = f True
+  f True = used
+  f False = ()
+  used = ()
+  unused True = ()
+  unused False = ()
+annotated:
+- |-
+  TODO
+status: pass
+reason: A function with more than one equation uses the names of each equation, and an unused function gets one warning only.

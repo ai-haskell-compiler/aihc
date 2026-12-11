@@ -458,8 +458,8 @@ eqItems gen constructors
       leftIndex <- freshLocal gen "i"
       rightIndex <- freshLocal gen "j"
       let less first second = applyN gen (referenceExpr gen derivingIntLess) [localExpr gen first, localExpr gen second]
-          bindIndex index value body =
-            caseOf gen (applyN gen (referenceExpr gen derivingDataToTag) [localExpr gen value]) [(atPattern gen (PVar index), body)]
+          bindIndex index value inner =
+            caseOf gen (applyN gen (referenceExpr gen derivingDataToTag) [localExpr gen value]) [(atPattern gen (PVar index), inner)]
           false = (atPattern gen PWildcard, referenceExpr gen derivingFalse)
           body =
             bindIndex leftIndex left $

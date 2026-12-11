@@ -9,7 +9,12 @@
 # aihc test does not give the data directory of the aihc package to its
 # test suites as cabal test does. The suites read the data from the source.
 export aihc_datadir := justfile_directory() / "bin/aihc"
-aihc_test := "nix develop --quiet --command aihc test all -O1 --test-option=--hide-successes"
+# -Wall -Werror makes each warning of the local packages an error.
+# aihc 0.3.6 gives false unused-binds warnings for a function with more than
+# one equation, and a missing-signatures warning for the generated entry
+# module. Remove the three -Wno options when the release has the corrections.
+aihc_warnings := "-Wall -Werror -Wno-unused-top-binds -Wno-unused-local-binds -Wno-missing-signatures"
+aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings + " --test-option=--hide-successes"
 
 # Run all tests with hidden successes (1000 Hedgehog tests per property)
 test:
@@ -54,7 +59,7 @@ docs-examples:
 # Usage: just aihc-dev fuzz replay "<property>" "<seed>"
 [positional-arguments]
 aihc-dev *ARGS:
-  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc-dev --locked -O1 --executable aihc-dev -o .aihc-target/bin >&2; exec .aihc-target/bin/aihc-dev "$@"' aihc-dev "$@"
+  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc-dev --locked -O1 {{aihc_warnings}} --executable aihc-dev -o .aihc-target/bin >&2; exec .aihc-target/bin/aihc-dev "$@"' aihc-dev "$@"
 
 # Build the microhs-self-compile benchmark at -O2 and print the time of each step of its link.
 # Without COMPILER, build the aihc of this checkout at -O1 and use it.

@@ -24,6 +24,10 @@
   systemLibraries ? [],
   # The aihc options for each build, as the optimization level.
   buildFlags ? ["-O0"],
+  # The aihc options for the build of the local packages only, as the
+  # warning options. The builds of the dependencies do not get them. Thus a
+  # change of these options does not build the dependencies again.
+  localBuildFlags ? [],
   # More tools for each build, as the wasm tools of Template Haskell splices.
   extraInputs ? [],
   # More shell commands that set the environment of each build. Each line
@@ -280,7 +284,7 @@
       aihc build ${lib.escapeShellArg input} --locked --offline \
         --target ${platform.target} --store "$TMPDIR/store" --build-root "$TMPDIR/build" \
         --output "$out/bin" \
-        ${lib.escapeShellArgs (buildFlags ++ lib.concatMap (executable: ["--executable" executable]) executables)}
+        ${lib.escapeShellArgs (buildFlags ++ localBuildFlags ++ lib.concatMap (executable: ["--executable" executable]) executables)}
     '';
 in {
   inherit platform runAihc forLock buildPackage;

@@ -1193,7 +1193,7 @@ mergeImages keepNames images = do
             (zip [0 :: Int ..] (imageSymbols image))
       )
       (zip [0 :: Int ..] images)
-  let undefinedNames = Set.toAscList (Set.fromList [name' | entries <- resolved, Right name' <- entries])
+  let undefinedNames = Set.toAscList (Set.fromList [name' | symbols <- resolved, Right name' <- symbols])
       undefinedEntries = Map.fromList (zip undefinedNames [length definitions ..])
       entryOf = either id (undefinedEntries Map.!)
       privateNames =

@@ -11,6 +11,9 @@ A local package is a directory with a `.cabal` file, a package of `cabal.project
 AIHC shows no warnings for a package from Hackage.
 You cannot change the code of such a package, so its warnings do not help you.
 
+AIHC generates an entry module for each executable.
+AIHC shows no warnings for this module, because you cannot change it.
+
 ## How a warning looks
 
 Each warning has a location, the name of its flag, a message, and the source line.

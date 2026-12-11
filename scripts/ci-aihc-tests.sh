@@ -142,7 +142,14 @@ prepare_build() {
   # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
   # compiler that this build makes, and at -O0 that compiler is 10 to 20
   # times slower than at -O1.
-  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
+  # -Wall -Werror makes each warning of the local packages an error. The
+  # warning options do not change the compiled modules. Thus the commands
+  # still share the store and the build root.
+  # aihc 0.3.6 gives false unused-binds warnings for a function with more
+  # than one equation, and a missing-signatures warning for the generated
+  # entry module. This repository corrects both. Remove the three -Wno
+  # options when aihc-release.nix gives a release with the corrections.
+  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" -Wall -Werror -Wno-unused-top-binds -Wno-unused-local-binds -Wno-missing-signatures)
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
   # to each link command. Only the build uses lld: the shards link the

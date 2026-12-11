@@ -875,11 +875,11 @@ simplifyExpr env0 expr =
     ExCast body coercion -> do
       -- The body of a newtype dictionary is its one field, as the field of
       -- a dictionary constructor is. See 'spLazyField'.
-      let bodyEnv = case coercion of
+      let castEnv = case coercion of
             CoSym (CoAxiom axiom _)
               | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> (noOneShot env) {spLazyField = True}
             _ -> env
-      body' <- simplifyExpr bodyEnv body
+      body' <- simplifyExpr castEnv body
       selected <- knownNewtypeDictionary env body' coercion
       case selected of
         Just field -> simplifyExpr env field

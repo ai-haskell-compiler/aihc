@@ -39,7 +39,12 @@
   };
   inherit (lockPackages) platform;
 
-  buildOptions = "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O0";
+  # -Wall -Werror makes each warning of the local packages an error. aihc
+  # 0.3.6 gives false unused-binds warnings for a function with more than
+  # one equation, and a missing-signatures warning for the generated entry
+  # module. Remove the three -Wno options when the release has the
+  # corrections.
+  buildOptions = "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O0 -Wall -Werror -Wno-unused-top-binds -Wno-unused-local-binds -Wno-missing-signatures";
 
   # The packages whose test suites run. The aihc-tests job of CI runs the
   # test suites of the aihc package. A package can give a setup command that

@@ -9,6 +9,7 @@ module Aihc.Cli.Install
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
+    entryModuleName,
     entryTopHandlerModule,
     FcModule (..),
     CompileObservation (..),
@@ -817,6 +818,11 @@ data PhaseOutput = PhaseOutput
 -- | The module of @aihc-base@ that the generated entry module imports.
 entryTopHandlerModule :: Text
 entryTopHandlerModule = "GHC.TopHandler"
+
+-- | The name of the module that the driver generates for the entry of an
+-- executable.
+entryModuleName :: Text
+entryModuleName = "Aihc.Entry"
 
 -- | The modules of a package of 'componentHiddenDependencies' that the
 -- modules of a component see: the module that the generated entry module
@@ -4755,18 +4761,22 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+          -- The user cannot change the generated entry module. Thus the
+          -- warnings of that module, such as the missing signature of
+          -- @entry@, do not help.
+          unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
           warnings =
             [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
-            | taskWarnings context,
+            | unitWarnings,
               source <- sources,
               warning <- sourceModuleParserWarnings source
             ]
               <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                 | taskWarnings context,
+                 | unitWarnings,
                    warning <- resolverWarnings
                  ]
               <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                 | taskWarnings context,
+                 | unitWarnings,
                    diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
                  ]
           success = resolveSuccess && dependencySuccess && typeSuccess
