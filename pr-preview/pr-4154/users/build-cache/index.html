@@ -725,6 +725,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Remote stores">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#compression" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compression
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#layout-of-the-remote-stores" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Layout of the remote stores
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -998,6 +1026,8 @@
       
         
           
+        
+      
         
       
         
@@ -1292,6 +1322,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../developers/info-table-provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Info table provenance design
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../developers/optimization-remarks/" class="md-nav__link">
         
   
@@ -1498,6 +1556,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Remote stores">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#compression" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compression
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#layout-of-the-remote-stores" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Layout of the remote stores
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1714,28 +1800,136 @@ If a different process has the lock, the collector does nothing.</p>
 <tbody>
 <tr>
 <td><code>file:///path</code></td>
-<td>A directory with the layout of a local cache, for example on a shared disk.</td>
-<td>Run <code>aihc cache gc --dir /path</code>. It has no build roots, so it uses only the time of last use.</td>
+<td>The directory <code>/path/zstd</code>, with the layout of a local cache, for example on a shared disk.</td>
+<td>Run <code>aihc cache gc --dir /path/zstd</code>. It has no build roots, so it uses only the time of last use.</td>
 </tr>
 <tr>
 <td><code>http://host/prefix</code>, <code>https://host/prefix</code></td>
-<td>A server with the HTTP cache protocol of Bazel: <code>GET</code>, <code>HEAD</code>, and <code>PUT</code> of <code>ac/KEY</code> and <code>cas/DIGEST</code>. An example is <code>bazel-remote</code>.</td>
+<td>A server with the HTTP cache protocol of Bazel: <code>GET</code>, <code>HEAD</code>, and <code>PUT</code> of <code>zstd/ac/KEY</code> and <code>zstd/cas/DIGEST</code>. An example is <code>bazel-remote</code>.</td>
 <td>The server collects. For example, <code>bazel-remote</code> removes the least recently used files.</td>
 </tr>
 <tr>
 <td><code>s3://bucket/prefix</code></td>
 <td>An S3 bucket. For R2 or a different S3 service, set <code>AWS_ENDPOINT_URL</code>.</td>
-<td>AIHC writes below <code>prefix/gen/YYYY-MM/</code> and reads the current and the previous month. A file that it finds only in the previous month goes into the current month too. Add a lifecycle rule that removes files that are older than 60 days.</td>
+<td>AIHC writes below <code>prefix/gen-zstd/YYYY-MM/</code> and reads the current and the previous month. A file that it finds only in the previous month goes into the current month too. Add a lifecycle rule that removes files that are older than 60 days.</td>
 </tr>
 <tr>
 <td><code>ssh://[user@]host[:port]/path</code></td>
-<td>The command <code>aihc cache serve --stdio --dir /path</code> on the host, through <code>ssh</code>.</td>
+<td>The command <code>aihc cache serve --stdio --dir /path/zstd</code> on the host, through <code>ssh</code>.</td>
 <td><code>aihc cache serve</code> collects the directory when its 24 hours are over.</td>
 </tr>
 </tbody>
 </table>
 <p>A remote store keeps one entry for each key: the last one that a build wrote.</p>
 <p>AIHC gets a blob from a remote store only if the SHA-256 digest of its bytes is the name of the blob.</p>
+<h3 id="compression">Compression<a class="headerlink" href="#compression" title="Permanent link">&para;</a></h3>
+<p>A remote store keeps each blob as one zstd frame at level 3.
+The name of the blob is the SHA-256 digest of the raw bytes, not of the frame.
+AIHC compresses a blob before the upload.
+After a download, it decompresses the blob and then checks the digest and the size.
+If a blob does not decompress, the lookup is a miss.
+AIHC then compiles the unit, and the build continues.</p>
+<p>The local cache keeps the raw bytes.
+AIHC puts a local blob in a build root as a copy-on-write clone.
+A clone must have the same bytes as the artifact.</p>
+<p>AIHC does not compress the entries.
+An entry is a small CBOR record with the stamp and the digests of the blobs.</p>
+<p>The blobs of a build are mostly ELF objects and binary interfaces.
+On 371 unit blobs of a build, zstd at level 3 changes 150 MB to 18 MB.
+The compression of these blobs takes 0.48 s on one processor.</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Size</th>
+<th>Time on one processor</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>None</td>
+<td>150 MB</td>
+<td></td>
+</tr>
+<tr>
+<td>lz4</td>
+<td>36 MB</td>
+<td>0.27 s</td>
+</tr>
+<tr>
+<td>zstd at level 1</td>
+<td>20 MB</td>
+<td>0.41 s</td>
+</tr>
+<tr>
+<td>zstd at level 3</td>
+<td>18 MB</td>
+<td>0.48 s</td>
+</tr>
+<tr>
+<td>zstd at level 9</td>
+<td>15 MB</td>
+<td>2.5 s</td>
+</tr>
+<tr>
+<td>zstd at level 19</td>
+<td>12 MB</td>
+<td>70 s</td>
+</tr>
+</tbody>
+</table>
+<p>For <code>http://</code> and <code>https://</code>, a <code>PUT</code> of a blob has the header <code>Content-Encoding: zstd</code> and the header <code>X-Digest-SizeBytes</code> with the raw size.
+A <code>GET</code> of a blob has the header <code>Accept-Encoding: zstd</code>.
+With these headers, <code>bazel-remote</code> decompresses an upload and checks its digest.
+The server can also give the raw bytes of a blob.
+AIHC accepts the raw bytes when they have the digest.</p>
+<h3 id="layout-of-the-remote-stores">Layout of the remote stores<a class="headerlink" href="#layout-of-the-remote-stores" title="Permanent link">&para;</a></h3>
+<p>The compressed layout is below a <code>zstd</code> part of the path of each store.
+aihc 0.3.6 and older versions keep raw blobs without this part.
+Thus the two layouts do not share objects.
+The action key contains the digest of the compiler.
+Thus two versions of AIHC do not share entries in any layout.</p>
+<table>
+<thead>
+<tr>
+<th>Store</th>
+<th>aihc 0.3.6</th>
+<th>Current layout</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>file:///path</code></td>
+<td><code>/path/blobs/</code>, <code>/path/actions/</code></td>
+<td><code>/path/zstd/blobs/</code>, <code>/path/zstd/actions/</code></td>
+</tr>
+<tr>
+<td><code>http://host/prefix</code></td>
+<td><code>prefix/ac/KEY</code>, <code>prefix/cas/DIGEST</code></td>
+<td><code>prefix/zstd/ac/KEY</code>, <code>prefix/zstd/cas/DIGEST</code></td>
+</tr>
+<tr>
+<td><code>s3://bucket/prefix</code></td>
+<td><code>prefix/gen/YYYY-MM/</code></td>
+<td><code>prefix/gen-zstd/YYYY-MM/</code></td>
+</tr>
+<tr>
+<td><code>ssh://host/path</code></td>
+<td><code>aihc cache serve --dir /path</code></td>
+<td><code>aihc cache serve --dir /path/zstd</code></td>
+</tr>
+</tbody>
+</table>
+<p>The server of an <code>ssh://</code> store keeps the bytes that it gets.
+Thus an older <code>aihc</code> on the host can serve the compressed layout.</p>
+<p><code>bazel-remote</code> ignores the part of the path before <code>ac/</code> and <code>cas/</code>.
+It keeps each blob by the digest of its raw bytes, so the two layouts share its blobs.
+This is safe, because the server checks the digest of each upload.</p>
+<p>When no build uses the old layout, remove it.
+For S3, the lifecycle rule removes <code>prefix/gen/</code> after 60 days.
+For a directory, remove <code>/path/blobs</code>, <code>/path/actions</code>, and the other files of the old layout yourself.</p>
+<p>The size limit of a collection counts the raw size of the blobs.
+A directory of compressed blobs thus uses less disk space than its limit.</p>
 <p>If the remote store fails, AIHC shows one warning and continues the build without the remote store.</p>
 <p>Uploads run in the background, four at a time.
 The build waits for them before it stops.</p>

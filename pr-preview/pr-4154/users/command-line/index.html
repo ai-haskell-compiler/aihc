@@ -969,6 +969,8 @@
       
         
       
+        
+      
     
     
     
@@ -1233,6 +1235,34 @@
     
   
     Info tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developers/info-table-provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Info table provenance design
   
 
     
@@ -1602,6 +1632,10 @@
 <tr>
 <td><code>--profile</code></td>
 <td>Give each function a cost centre. The program writes a time and allocation profile when it stops. See <a href="../profiling/">Profiling</a>.</td>
+</tr>
+<tr>
+<td><code>--info-table-map</code></td>
+<td>Give each info table of the local packages its source: the binding, the module, the file, and the span. <code>GHC.InfoProv.whereFrom</code>, the eventlog, and the <code>-hi</code> heap profile use it. See <a href="../profiling/#info-table-map">Info table map</a>. The <code>wasm32-wasip3</code> target does not have this option.</td>
 </tr>
 <tr>
 <td><code>--no-link</code></td>
