@@ -5403,7 +5403,6 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     )
   where
     lto = compileLto config
-    target = compileTarget config
     -- The modules of the unit read the same interfaces, so the unit
     -- indexes them one time.
     index = Fc.interfaceIndex primPackage interfaces

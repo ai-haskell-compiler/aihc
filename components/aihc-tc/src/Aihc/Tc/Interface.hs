@@ -240,12 +240,6 @@ partitionTcInterfaceByModule package unitNames interface =
     globalOrigin global
       | globalNamePackage global == package = Just (globalNameModule global)
       | otherwise = Nothing
-    axiomOrigin key
-      | axiomKeyPackage key == package = Just (axiomKeyModule key)
-      | otherwise = Nothing
-    instanceOrigin ((instancePackage, instanceModule), _)
-      | instancePackage == packageIdText package = Just instanceModule
-      | otherwise = Nothing
     foreign' :: (key -> Maybe Text) -> key -> value -> Bool
     foreign' origin key _ = maybe True (`notElem` unitNames) (origin key)
     foreignFacts =
