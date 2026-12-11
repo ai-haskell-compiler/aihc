@@ -3,8 +3,8 @@ name: CI
 on:
   pull_request:
   merge_group:
-  # A push to main only saves the aihc build cache. The pull requests and
-  # the merge queue restore it.
+  # A push to main only saves the aihc build caches. The pull requests and
+  # the merge queue read them.
   push:
     branches:
       - main
@@ -44,15 +44,15 @@ jobs:
       - name: Run flake checks
         run: nix flake check --max-jobs 4 --print-build-logs
 
-  # Build aihc with the released aihc. The GitHub cache keeps the aihc
-  # store, the build root, and the Hackage releases, so the released aihc
-  # compiles only the modules that a change affects. The job gives the
-  # executables to the aihc-tests jobs.
+  # Build aihc with the released aihc. The R2 build cache of aihc keeps the
+  # compiled units of the local packages. The GitHub cache keeps the aihc
+  # store and the Hackage releases. Thus the released aihc compiles only the
+  # modules that a change affects. The job gives the executables to the
+  # aihc-tests jobs.
   #
-  # Only a push to main saves the cache. A pull request can restore the
-  # entries of main, but its own entries are only visible to that pull
-  # request. Thus, entries from pull requests would only use the 10 GiB of
-  # the repository. One entry is about 0.2 GB.
+  # Only a push to main writes to the two caches. A pull request only reads
+  # them. A GitHub cache entry of a pull request is only visible to that
+  # pull request, and it would only use the 10 GiB of the repository.
   aihc-build:
     name: aihc build
     runs-on: ubuntu-24.04
@@ -73,27 +73,37 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
+      - name: Setup aihc cache
+        uses: ./.github/actions/setup-aihc-cache
+        with:
+          write: ${{ github.event_name == 'push' }}
+
       # The newest entry of main for the same aihc-release.nix is the nearest
-      # build. Without one, the newest entry of main for any release is used:
+      # store. Without one, the newest entry of main for any release is used:
       # each store entry name has the identity of its compiler, so a new
       # release only skips the entries of an old release. The aihc store
       # keeps each package by the hash of its inputs, so a change to a lock
       # file builds only the packages that changed. The Hackage index is not
       # in the cache, because it is large and a locked plan does not read it.
-      - name: Restore the aihc build
+      # The build root is not in the cache: the R2 build cache gives its
+      # units.
+      - name: Restore the aihc store
         id: restore
         uses: actions/cache/restore@v6
         with:
           path: |
             ${{ env.AIHC_CI_CACHE }}/store
-            ${{ env.AIHC_CI_CACHE }}/build
             ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
-          key: aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
+          key: aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
           restore-keys: |
-            aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
-            aihc-tests-${{ runner.os }}-
+            aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
+            aihc-store-${{ runner.os }}-
 
       - name: Build aihc
+        env:
+          AWS_ENDPOINT_URL: ${{ env.AIHC_CACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AIHC_CACHE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AIHC_CACHE_SECRET_ACCESS_KEY }}
         run: nix develop .#ci --command scripts/ci-aihc-tests.sh build "$RUNNER_TEMP/aihc-bundle"
 
       # On main, the tests do not run. They already passed in the merge
@@ -132,13 +142,12 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-      - name: Save the aihc build
+      - name: Save the aihc store
         if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
             ${{ env.AIHC_CI_CACHE }}/store
-            ${{ env.AIHC_CI_CACHE }}/build
             ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
           key: ${{ steps.restore.outputs.cache-primary-key }}
 

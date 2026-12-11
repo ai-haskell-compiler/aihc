@@ -51,25 +51,33 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
-      # The aihc build job of the CI workflow saves the store and the build
-      # root of each push to main. The released aihc compiles only the
-      # modules that changed after that build. Use the same keys as that
-      # job. This workflow only reads the cache.
-      - name: Restore the aihc build
+      # The aihc build job of the CI workflow writes the units of each push
+      # to main to the R2 build cache, and saves the store in the GitHub
+      # cache. The released aihc compiles only the modules that changed
+      # after that build. Use the same keys as that job. This workflow only
+      # reads the caches.
+      - name: Setup aihc cache
+        if: github.event.action != 'closed'
+        uses: ./.github/actions/setup-aihc-cache
+
+      - name: Restore the aihc store
         if: github.event.action != 'closed'
         uses: actions/cache/restore@v6
         with:
           path: |
             ${{ env.AIHC_CI_CACHE }}/store
-            ${{ env.AIHC_CI_CACHE }}/build
             ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
-          key: aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
+          key: aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
           restore-keys: |
-            aihc-tests-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
-            aihc-tests-${{ runner.os }}-
+            aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
+            aihc-store-${{ runner.os }}-
 
       - name: Build the manual
         if: github.event.action != 'closed'
+        env:
+          AWS_ENDPOINT_URL: ${{ env.AIHC_CACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AIHC_CACHE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AIHC_CACHE_SECRET_ACCESS_KEY }}
         run: nix develop .#ci --command scripts/ci-aihc-tests.sh manual manual-preview
 
       - name: Publish preview

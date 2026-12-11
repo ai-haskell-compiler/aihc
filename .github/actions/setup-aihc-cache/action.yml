@@ -1,0 +1,60 @@
+name: Setup aihc cache
+description: >-
+  Configure the shared build cache of aihc with the R2 bucket. The cache
+  keeps the compiled units of the local packages. It does not keep the store
+  or the Hackage downloads. The action sets AIHC_CACHE_ENDPOINT for the next
+  steps. The step that runs aihc must set AWS_ENDPOINT_URL to
+  AIHC_CACHE_ENDPOINT, and set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+  This action does not export the AWS variables, because other tools, such
+  as Nix, also read them.
+  Without credentials, such as in a pull request from a fork, aihc shows one
+  warning and builds without the remote store.
+
+inputs:
+  write:
+    description: >-
+      Give "true" to put the new units in the remote store. Give "true" only
+      for a push to main. Pull requests only read the remote store.
+    required: false
+    default: "false"
+  url:
+    description: The URL of the remote store.
+    required: false
+    default: s3://aihc-cache/ci
+  endpoint:
+    description: The S3 endpoint of the R2 account.
+    required: false
+    default: https://d4a32894a9531f0a887025623b0bd7ce.r2.cloudflarestorage.com
+
+runs:
+  using: composite
+  steps:
+    - name: Write the aihc cache configuration
+      shell: bash
+      env:
+        WRITE: ${{ inputs.write }}
+        URL: ${{ inputs.url }}
+        ENDPOINT: ${{ inputs.endpoint }}
+      run: |
+        set -euo pipefail
+        case "$WRITE" in
+        true | false) ;;
+        *)
+          echo "::error::The input write must be true or false, not '$WRITE'."
+          exit 1
+          ;;
+        esac
+        # The local cache is outside the store. Thus the GitHub cache of the
+        # store does not also keep the blobs of the local packages.
+        config="${XDG_CONFIG_HOME:-$HOME/.config}/aihc"
+        mkdir -p "$config"
+        cat >"$config/cache.toml" <<EOF
+        [local]
+        path = "$RUNNER_TEMP/aihc-cas"
+
+        [remote]
+        url = "$URL"
+        write = $WRITE
+        EOF
+        cat "$config/cache.toml"
+        echo "AIHC_CACHE_ENDPOINT=$ENDPOINT" >>"$GITHUB_ENV"
