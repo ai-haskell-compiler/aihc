@@ -390,6 +390,7 @@ library
     transformers,
     unix >=2.7 && <2.9,
     vector >=0.13 && <0.14,
+    zstd >=0.1.3 && <0.2,
 
   if flag(hackage)
     hs-source-dirs: hackage/enabled
