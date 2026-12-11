@@ -167,8 +167,9 @@ import Aihc.Cli.TaskGraph
     allocateTaskIds,
     renderDuration,
     renderTaskTimeline,
-    runTaskGraphWith,
+    runTaskGraphWithSlots,
   )
+import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
@@ -1491,6 +1492,13 @@ dependencyPlans locations components = reverse (filter ((storeOnly LazyMap.!) . 
 installPlans :: ModuleCompileConfig -> InstallLocations -> [PackagePlan] -> IO ()
 installPlans config locations plans = void (installGraph (dependencyCompileConfig config) locations plans [])
 
+-- | The threads of the install graph more than its worker slots. A task
+-- that waits for the remote build cache gives back its slot, and one of
+-- these threads can then start a different task. Thus this number of tasks
+-- can wait for the remote build cache at one time with no loss of slots.
+cacheWaitingThreads :: Int
+cacheWaitingThreads = 16
+
 -- | Install the closure of the plans and of the executables in one task
 -- graph. A unit waits on the units it imports and on nothing else of the
 -- packages below. The result is the slots of the roots and of the
@@ -1515,7 +1523,8 @@ installGraph config locations plans components = do
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
-  buildCache <- openBuildCache (compileCacheSettings config) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
+  workerSlots <- newWorkerSlots capabilities
+  buildCache <- openBuildCache (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
           { sharedConfig = config,
@@ -1553,7 +1562,7 @@ installGraph config locations plans components = do
           (hits, misses) <- finishBuild cache
           when (hits + misses > 0) $
             compileVerbose config ("Build cache: " <> show hits <> " hits, " <> show misses <> " misses")
-  outcome <- try (runTaskGraphWith (progressTaskObserver (compileProgress config)) (max 1 capabilities) seed `finally` writeTimingReport `finally` finishCache)
+  outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots cacheWaitingThreads seed `finally` writeTimingReport `finally` finishCache)
   timings <- case outcome of
     Right timings -> do
       publishFinished `finally` removeTemporaryRoots
