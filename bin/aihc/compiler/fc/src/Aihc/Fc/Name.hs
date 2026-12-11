@@ -23,7 +23,7 @@ where
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
 import Control.DeepSeq (NFData (..))
-import Data.Bits (shiftL, xor, (.|.))
+import Data.Bits (shiftL, shiftR, xor, (.|.))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Array (pattern ByteArray)
@@ -116,33 +116,83 @@ nameKey (MkName key _ _ _) = key
 -- the second name. Equal keys give no order, and a full comparison is
 -- then necessary.
 --
--- A local name has the top bit clear and keeps the order of its unique in
--- the other bits. A unique outside the range of these bits gets the
--- nearest value in the range. A top-level name has the top bit set and
--- keeps its first seven text bytes in the other bits, the first byte in
--- the most significant position. A text that has fewer bytes gets zero
--- bytes. Thus the key keeps the byte order of the texts.
+-- A local name has the top bit clear. The next bits keep the order of
+-- its unique in 32 bits, and the last 28 bits keep the first four
+-- characters of its text (see 'textPrefix').
+-- Many local names have the same unique (for example, the desugarer gives
+-- unique 0 to type variables), and the text bits then give their order.
+-- A unique outside the range of the 32 bits gets the smallest or the
+-- largest value, and then the text bits are zero: two different uniques
+-- can get this value, so the text bits must not give an order.
+--
+-- A top-level name has the top bit set and keeps the first nine
+-- characters of its text in the other 63 bits (see 'textPrefix').
 orderKey :: Text -> Origin -> Word64
 orderKey text origin =
   case origin of
     OriginLocal (Unique unique)
-      | unique < negate localBias -> 0
-      | unique >= localBias -> 2 * fromIntegral localBias - 1
-      | otherwise -> fromIntegral (unique + localBias)
-    OriginTop {} -> topBit .|. textPrefix text
-  where
-    localBias = 4611686018427387904 :: Int
-    topBit = 9223372036854775808
+      | unique <= negate uniqueBias -> 0
+      | unique >= uniqueBias - 1 -> uniqueLimit `shiftL` localTextBits
+      | otherwise ->
+          (fromIntegral (unique + uniqueBias) `shiftL` localTextBits)
+            .|. textPrefix localTextCharacters text
+    OriginTop {} -> topBit .|. textPrefix 9 text
 
--- | The first seven bytes of a text, as a big-endian number.
-textPrefix :: Text -> Word64
-textPrefix (TI.Text array offset len) = go 0 0
+-- | The number of text characters in the key of a local name.
+localTextCharacters :: Int
+localTextCharacters = 4
+
+-- | The number of text bits in the key of a local name.
+localTextBits :: Int
+localTextBits = 7 * localTextCharacters
+
+-- | The bias that moves a local unique into the range of the unique bits
+-- of a key. The uniques that are in the range get the values from 1 to
+-- 'uniqueLimit' - 1.
+uniqueBias :: Int
+uniqueBias = 2147483648
+
+-- | The largest value of the unique bits of a key.
+uniqueLimit :: Word64
+uniqueLimit = 4294967295
+
+-- | The top bit of a key. Only the key of a top-level name has this bit.
+topBit :: Word64
+topBit = 9223372036854775808
+
+-- | Whether a key holds the full unique of a local name. Then two names
+-- that have this key are both local and have the same unique, and a
+-- comparison does not read their origins. A unique outside the range of
+-- the key gets the smallest or the largest unique bits, so these two
+-- values do not hold a full unique.
+isExactLocalKey :: Word64 -> Bool
+isExactLocalKey key = key < topBit && uniqueBits /= 0 && uniqueBits /= uniqueLimit
+  where
+    uniqueBits = key `shiftR` localTextBits
+{-# INLINE isExactLocalKey #-}
+
+-- | The first characters of a text, as a big-endian number with seven
+-- bits for each character. The first character is in the most significant
+-- position. Most names are ASCII text, so seven bits keep the order of
+-- their bytes, and a key holds more characters than with eight bits.
+--
+-- A byte that is not less than 127 gets the value 127, and all the bytes
+-- after it get zero. Thus if the numbers of two texts are different, the
+-- first different value has a byte below 127 at least on one side, and
+-- the bytes before it are the same. A text that has fewer bytes gets zero
+-- bytes. Thus the number keeps the byte order of the texts.
+textPrefix :: Int -> Text -> Word64
+textPrefix count (TI.Text array offset len) = go 0 0
   where
     go :: Int -> Word64 -> Word64
     go index acc
-      | index == 7 = acc
-      | index < len = go (index + 1) ((acc `shiftL` 8) .|. fromIntegral (TA.unsafeIndex array (offset + index)))
-      | otherwise = go (index + 1) (acc `shiftL` 8)
+      | index == count = acc
+      | index < len =
+          let byte = TA.unsafeIndex array (offset + index)
+           in if byte < 127
+                then go (index + 1) ((acc `shiftL` 7) .|. fromIntegral byte)
+                else ((acc `shiftL` 7) .|. 127) `shiftL` (7 * (count - index - 1))
+      | otherwise = acc `shiftL` (7 * (count - index))
 
 -- The show and read forms are the forms of a record with the three fields
 -- of the pattern. The key is not in these forms.
@@ -180,14 +230,23 @@ instance NFData Name where
 -- Different local uniques need no text comparison.
 instance Eq Name where
   {-# INLINE (==) #-}
-  left == right = nameKey left == nameKey right && sameName left right
+  left == right = nameKey left == nameKey right && (sameObject left right || sameName left right)
+
+-- | Whether two names are the same heap object. A map lookup often finds
+-- the name object that the program uses for the lookup, so this test
+-- skips the comparison of the fields of most equal names.
+sameObject :: Name -> Name -> Bool
+sameObject left right = isTrue# (reallyUnsafePtrEquality# left right)
+{-# INLINE sameObject #-}
 
 -- | The equality of two names that have the same key.
 sameName :: Name -> Name -> Bool
-sameName left right =
-  sameOrigin (nameOrigin left) (nameOrigin right)
-    && nameSort left == nameSort right
-    && sameText (nameText left) (nameText right)
+sameName (MkName key leftText leftSort leftOrigin) (MkName _ rightText rightSort rightOrigin)
+  | isExactLocalKey key = leftSort == rightSort && sameText leftText rightText
+  | otherwise =
+      sameOrigin leftOrigin rightOrigin
+        && leftSort == rightSort
+        && sameText leftText rightText
 {-# NOINLINE sameName #-}
 
 -- The key gives the order of most pairs of names. Local uniques
@@ -197,23 +256,43 @@ instance Ord Name where
   {-# INLINE compare #-}
   compare left right =
     case compare (nameKey left) (nameKey right) of
-      EQ -> compareName left right
+      EQ
+        | sameObject left right -> EQ
+        | otherwise -> compareName left right
       order -> order
 
 -- | The order of two names that have the same key.
+-- Each step is a separate case expression, and not a chain of '<>'.
+-- Thus the compiled code makes no closure for the later steps.
 compareName :: Name -> Name -> Ordering
-compareName left right =
-  case (nameOrigin left, nameOrigin right) of
-    (OriginLocal unique, OriginLocal other) ->
-      compare unique other <> compareText (nameText left) (nameText right) <> compare (nameSort left) (nameSort right)
-    (OriginLocal {}, OriginTop {}) -> LT
-    (OriginTop {}, OriginLocal {}) -> GT
-    (OriginTop (PackageId leftPackage) leftModule, OriginTop (PackageId rightPackage) rightModule) ->
-      compareText (nameText left) (nameText right)
-        <> compare (nameSort left) (nameSort right)
-        <> compareText leftPackage rightPackage
-        <> compareText leftModule rightModule
+compareName (MkName key leftText leftSort leftOrigin) (MkName _ rightText rightSort rightOrigin)
+  | isExactLocalKey key = thenOrder (compareText leftText rightText) (compare leftSort rightSort)
+  | otherwise =
+      case leftOrigin of
+        OriginLocal (Unique leftUnique) ->
+          case rightOrigin of
+            OriginLocal (Unique rightUnique)
+              | leftUnique < rightUnique -> LT
+              | leftUnique > rightUnique -> GT
+              | otherwise -> thenOrder (compareText leftText rightText) (compare leftSort rightSort)
+            OriginTop {} -> LT
+        OriginTop (PackageId leftPackage) leftModule ->
+          case rightOrigin of
+            OriginLocal {} -> GT
+            OriginTop (PackageId rightPackage) rightModule ->
+              thenOrder (compareText leftText rightText) $
+                thenOrder (compare leftSort rightSort) $
+                  thenOrder (compareText leftPackage rightPackage) (compareText leftModule rightModule)
 {-# NOINLINE compareName #-}
+
+-- | The first order if it is not 'EQ', else the second order. The second
+-- order is evaluated only when the first order is 'EQ'.
+thenOrder :: Ordering -> Ordering -> Ordering
+thenOrder first second =
+  case first of
+    EQ -> second
+    order -> order
+{-# INLINE thenOrder #-}
 
 -- | Whether two texts share their bytes: the same array, offset and
 -- length. Names that come from one interface share the texts of their
