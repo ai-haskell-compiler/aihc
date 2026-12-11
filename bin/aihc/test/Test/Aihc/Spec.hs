@@ -152,6 +152,7 @@ tests =
                        testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
                        testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
+                       testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
@@ -729,6 +730,7 @@ withBuildModuleSandbox getStore prefix action = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -1532,6 +1534,7 @@ withBuildPackageSandbox getStore prefix action = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2208,6 +2211,7 @@ test_buildAsmSources getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2261,6 +2265,7 @@ test_buildForeignExport getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2280,6 +2285,60 @@ test_buildForeignExport getStore = do
     assertEqual "callback exit status" ExitSuccess status
     assertEqual "callback stdout" "142\n(500000500000,5050)\n" stdout
     assertEqual "callback stderr" "" stderr
+
+-- The table of info table sources gives whereFrom the binding, the module,
+-- the file, and the span of a top-level function and of a constructor. The
+-- file is the path below the source directory. The base package was built
+-- without the option, and the build does not build it again.
+test_buildInfoTableMap :: IO SeedStore -> Assertion
+test_buildInfoTableMap getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/info-table-map"
+  withSandbox getStore "aihc-build-info-table-map" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = True,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "provenance"
+    assertEqual "built executables" [executable] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode executable [] ""
+    assertEqual "provenance exit status" ExitSuccess status
+    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\n" stdout
+    assertEqual "provenance stderr" "" stderr
 
 -- The @ghc-options@ of a Cabal executable can give default RTS options
 -- with @-with-rtsopts@. The runtime applies them before the options of the
@@ -2314,6 +2373,7 @@ test_buildRuntimeOptions getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2377,6 +2437,7 @@ test_buildSafeCallHandover getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2436,6 +2497,7 @@ test_buildStmTimerWake getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2493,6 +2555,7 @@ test_buildStmDescriptorWake getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2552,6 +2615,7 @@ test_buildStmDeadlock getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2651,6 +2715,7 @@ test_buildCxxSources getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2723,6 +2788,7 @@ test_buildExtraLibraries getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,

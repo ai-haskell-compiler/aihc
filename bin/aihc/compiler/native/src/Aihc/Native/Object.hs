@@ -84,6 +84,12 @@ data SectionRole
     -- segment, or the executable needs text relocations.
     RelocatedReadOnlySection
   | DataSection
+  | -- | The registry of info table sources. Each unit built with an info
+    -- table map puts the address of its table here. The linker joins the
+    -- sections of all objects into one array, and keeps it, also when no
+    -- code names it. The runtime reads the array between the start and the
+    -- end symbols that the linker gives for the section.
+    InfoSourcesSection
   | NoExecuteStackSection
   deriving (Enum, Eq, Ord, Show)
 

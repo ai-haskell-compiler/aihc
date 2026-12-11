@@ -897,6 +897,7 @@ nativeRuntimePrimitiveCalls =
     machineProcedure "compactResize#" "aihc_compact_resize" [GrinForeignAddr, GrinForeignWord64] GrinForeignWord64,
     call "compactSize#" "aihc_compact_size" [GrinForeignAddr] GrinForeignWord64,
     call "aihcCompactCanCopy#" "aihc_compact_can_copy" [GrinForeignAddr] GrinForeignInt64,
+    call "aihcInfoSource#" "aihc_info_source_of" [GrinForeignAddr] GrinForeignAddr,
     call "aihcCompactNextPointer#" "aihc_compact_next_pointer" [GrinForeignAddr, GrinForeignWord64] GrinForeignInt64,
     call "aihcCompactGetPointer#" "aihc_compact_get_pointer" [GrinForeignAddr, GrinForeignWord64] GrinForeignAddr,
     procedure "aihcCompactSetPointer#" "aihc_compact_set_pointer" [GrinForeignAddr, GrinForeignWord64, GrinForeignAddr] GrinForeignWord64,

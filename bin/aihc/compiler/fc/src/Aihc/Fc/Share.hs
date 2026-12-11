@@ -48,7 +48,8 @@ shareProgram program =
         pure
           Program
             { programImports = imports,
-              programDecls = decls
+              programDecls = decls,
+              programLocations = programLocations program
             }
     )
     (ShareState Map.empty Map.empty 0)

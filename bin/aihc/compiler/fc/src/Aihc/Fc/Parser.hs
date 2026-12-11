@@ -77,7 +77,7 @@ program = do
   when (Map.size table /= length primitives) (fail "duplicate primitive alias")
   local (\environment -> environment {parserPrimitives = table}) $ do
     imports <- foldr ($) emptyImports . concat <$> MP.many importGroup
-    Program imports <$> MP.many declaration
+    (\decls -> Program imports decls Map.empty) <$> MP.many declaration
   where
     emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
 

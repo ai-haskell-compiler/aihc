@@ -191,6 +191,7 @@ item =
       ItemFunction <$> functionItem Internal,
       ItemData <$> dataItem Internal,
       ItemConstant <$> constantItem,
+      ItemInfoSources <$> (keyword "info_sources" *> symbolName),
       ItemInclude <$> (keyword "include" *> lexeme quotedText)
     ]
 

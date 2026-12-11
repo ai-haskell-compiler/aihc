@@ -300,6 +300,7 @@ moduleContext model items =
         ItemData dataItem -> Just (dataName dataItem, linkedName (dataLinkage dataItem) (dataName dataItem))
         ItemExternData symbol -> Just (symbol, unSymbol symbol)
         ItemConstant _ -> Nothing
+        ItemInfoSources _ -> Nothing
         ItemInclude _ -> Nothing
 
 -- | An internal symbol is local to its object. An inline function is

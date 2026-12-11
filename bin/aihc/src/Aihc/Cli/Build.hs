@@ -218,6 +218,8 @@ linkPrograms reporter options adjust targetsOf = do
     ioError (userError "--ticky needs a POSIX target")
   when (buildProfile options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--profile needs a POSIX target")
+  when (buildInfoTableMap options && buildTarget options == Wasm32Wasip3) $
+    ioError (userError "--info-table-map needs a POSIX target")
   storeRoot <- maybe defaultStoreRoot pure (buildStoreRoot options)
   let target = buildTarget options
       targetDirectory = nativeTargetStoreDirectory target
@@ -239,6 +241,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileTicky = buildTicky options,
               compileProfile = buildProfile options,
               compileDebugSymbols = buildDebugSymbols options,
+              compileInfoTableMap = buildInfoTableMap options,
               compileVerbose = verbose,
               compilePrintTimings = printTimings,
               compileTimingReport = buildTimingReport options,

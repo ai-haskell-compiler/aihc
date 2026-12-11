@@ -79,7 +79,7 @@ parseFixture =
     LowerFixture
       <$> D.field "program" D.text
       <*> pure target
-      <*> (ModuleSettings <$> D.fieldOr "check-prim-bounds" False D.bool <*> D.fieldOr "profile-allocations" False D.bool <*> D.fieldOr "ticky" False D.bool <*> D.fieldOr "profile-cost-centres" False D.bool <*> D.fieldOr "copy-continuations" True D.bool <*> pure False)
+      <*> (ModuleSettings <$> D.fieldOr "check-prim-bounds" False D.bool <*> D.fieldOr "profile-allocations" False D.bool <*> D.fieldOr "ticky" False D.bool <*> D.fieldOr "profile-cost-centres" False D.bool <*> D.fieldOr "info-table-map" False D.bool <*> D.fieldOr "copy-continuations" True D.bool <*> pure False)
       <*> D.field "expected" D.text
       <*> D.fieldOr "check-data-references" False D.bool
 

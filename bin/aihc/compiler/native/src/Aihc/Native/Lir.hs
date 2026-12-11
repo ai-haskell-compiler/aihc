@@ -462,9 +462,10 @@ compileNativeChunksWith lint backend lirModule =
         [] ->
           case runStateT (renderTraps backend) state of
             Left err -> [Left err]
-            Right (trapStatements, _) -> [Right (trapStatements <> dataStatements <> globalStatements <> nbAfterObject backend)]
+            Right (trapStatements, _) -> [Right (trapStatements <> dataStatements <> globalStatements <> infoSourceStatements <> nbAfterObject backend)]
     dataStatements = concatMap (compileData backend) [dataItem | ItemData dataItem <- items]
     globalStatements = concatMap (compileGlobal backend) [global | ItemGlobal global <- items]
+    infoSourceStatements = concatMap (compileInfoSources backend) [symbol | ItemInfoSources symbol <- items]
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
     initialState = initialObjectState backend
@@ -505,6 +506,7 @@ compileNativeTo lint backend output endFunction lirModule =
           Right () -> do
             mapM_ (mapM_ output . compileData backend) [value | ItemData value <- items]
             mapM_ (mapM_ output . compileGlobal backend) [value | ItemGlobal value <- items]
+            mapM_ (mapM_ output . compileInfoSources backend) [symbol | ItemInfoSources symbol <- items]
             mapM_ output (nbAfterObject backend)
             pure (Right ())
       item : rest -> do
@@ -520,6 +522,7 @@ compileNativeItemTo backend output signatures item state = case item of
     pure (fmap (\next -> next {objectFunctionIndex = objectFunctionIndex state + 1}) result)
   ItemData value -> mapM_ output (compileData backend value) >> pure (Right state)
   ItemGlobal value -> mapM_ output (compileGlobal backend value) >> pure (Right state)
+  ItemInfoSources symbol -> mapM_ output (compileInfoSources backend symbol) >> pure (Right state)
   _ -> pure (Right state)
 
 finishNativeTo :: (Monad m) => NativeBackend statement register error -> (statement -> m ()) -> ObjectState -> m (Either error ())
@@ -573,6 +576,16 @@ compileData backend dataItem =
     zeroBytes count
       | count <= 0 = []
       | otherwise = nbBytes backend (BS.replicate (fromInteger (min 65536 count)) 0) : zeroBytes (count - 65536)
+
+-- | The address of the table of info table sources of a unit, as one word
+-- of the registry section. The word has no label: only the runtime reads
+-- it, through the start and the end of the section.
+compileInfoSources :: NativeBackend statement register error -> Symbol -> [statement]
+compileInfoSources backend symbol =
+  [ nbSection backend InfoSourcesSection,
+    nbAlign backend 3,
+    nbQuadSymbol backend (nbSymbol backend symbol)
+  ]
 
 -- | A global is one word in the data section of its module.
 compileGlobal :: NativeBackend statement register error -> Global -> [statement]

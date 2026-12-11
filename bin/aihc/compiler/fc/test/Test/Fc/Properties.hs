@@ -166,6 +166,7 @@ identityProgram :: Program
 identityProgram =
   Program
     { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty,
+      programLocations = Map.empty,
       programDecls =
         [ DeclType
             TypeDecl
@@ -205,7 +206,9 @@ identityProgram =
     }
 
 genProgram :: Gen Program
-genProgram = Program <$> genImports <*> Gen.list (Range.linear 0 10) genDecl
+-- The text format does not print source locations. Thus the generator
+-- makes programs without them.
+genProgram = Program <$> genImports <*> Gen.list (Range.linear 0 10) genDecl <*> pure Map.empty
 
 genImports :: Gen Imports
 genImports = do
@@ -456,6 +459,7 @@ genTidyProgram = do
   pure
     Program
       { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty,
+        programLocations = Map.empty,
         programDecls =
           [ DeclVal
               ValDecl

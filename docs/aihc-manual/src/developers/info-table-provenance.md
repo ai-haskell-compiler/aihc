@@ -7,9 +7,10 @@ The source is the binding, the module, the package, the file, and the span that 
 GHC has the same feature with the flag `-finfo-table-map`.
 The section "Observability to port from GHC" in `docs/optimization-practices.md` gives it priority 2.
 
-All of this page is a plan.
-The compiler does not make the table now.
 The [stages](#stages) give the order of the work.
+Stages 1, 2, 3, and most of stage 5 are done.
+Stage 4 is a plan.
+The option is `--info-table-map` of `aihc build`.
 
 ## Goals
 
@@ -36,7 +37,7 @@ The table must obey these rules:
 - A table entry never contains a span that the compiler guessed.
   If the compiler does not know the span, the entry has no span.
 
-## Current state
+## State before the work
 
 | Item | State |
 | --- | --- |
@@ -59,22 +60,22 @@ It has these fields:
 | `info` | The address of the info table. | |
 | `name` | The source binding. For a constructor table, the constructor. | `step` |
 | `label` | The GRIN function, if it is not the same as `name`. | `step_cont2` |
-| `kind` | The kind of object. | `thunk` |
 | `module` | The module of the source binding. | `Main` |
 | `package` | The package of the source binding. | `exe` |
 | `file` | The source file, relative to the root of the package. | `app/Main.hs` |
 | `span` | The start line, the start column, the end line, and the end column. All four are zero if the compiler does not know the span. | `12:5-12:40` |
 
-The `kind` field has one of these values.
-Each value has a closure type of GHC, for `InfoProv.ipDesc`.
+The record has no field for the kind of object.
+The info table already has the object kind and the frame kind.
+The runtime reads them, and it gives the closure type of GHC for `InfoProv.ipDesc` and for the eventlog:
 
-| `kind` | AIHC object | GHC closure type |
-| --- | --- | --- |
-| `function` | A closure that requires arguments | `FUN` |
-| `partial` | A partial application or a partial constructor | `PAP` |
-| `thunk` | A thunk | `THUNK` |
-| `constructor` | A saturated constructor node | `CONSTR` |
-| `frame` | A continuation frame | `RET_SMALL` |
+| AIHC object | GHC closure type |
+| --- | --- |
+| A closure that requires arguments | `FUN` (8) |
+| A partial application or a partial constructor | `PAP` (25) |
+| A thunk | `THUNK` (15) |
+| A saturated constructor node | `CONSTR` (1) |
+| A continuation frame | `RET_SMALL` (30) |
 
 ### Which tables get a record
 
@@ -99,16 +100,28 @@ GRIN must not reconstruct a span from a name.
 
 ### FC
 
-The surface AST already has a span on each binder `Name`.
-FC desugaring copies that span into the FC program.
+The surface AST already has a span on each declaration and each binder.
+FC desugaring copies the spans into the FC program.
 
-Put the span in these places:
+Stage 3 puts the spans of the top-level bindings and the constructors in a side table of the FC program.
+The table is `programLocations :: Map Name SourceLocation`.
+`sourceLocations` in `Aihc.Fc.Desugar` fills it from the declarations of the type-checked module.
+The location of a function covers all of its equations.
+The type checker gives a function declaration only the span of its name, so the spans come from the equations (`matchSourceSpan`).
+A binding with no arguments, such as `main = body`, gets the span from its name to the end of its right-hand side.
+A side table does not change `ValDecl`, so no pass must copy a new field.
+It also does not change the comparison of two terms.
 
-- In `ValDecl`, as a new field.
-  This gives the span of each top-level binding.
-- In each `let` binding and each lambda of an FC `Expr`.
-  A `let` binding makes a thunk or a closure.
-  A lambda makes a closure.
+The file of a location is the path of the module below its source directory, for example `Data/List.hs`.
+Thus the output of a build does not depend on the directory of the build.
+
+The text format of FC does not show the locations, so the FC snapshot tests do not change.
+The binary format (`Aihc.Fc.Binary`) stores them, and its version is 6.
+`mergePrograms` makes the union of the tables.
+
+Stage 4 must put a span in each `let` binding and each lambda of an FC `Expr`.
+A `let` binding makes a thunk or a closure.
+A lambda makes a closure.
 
 Do not put the span on each variable.
 That makes each FC term larger for no gain.
@@ -144,59 +157,63 @@ This change increases the version of the interface format.
 
 ### GRIN
 
-Add one field to `GrinFunction`: its origin.
-The origin is the source binding, its module, its package, its file, and its span.
+`GrinProgram` has a side table too: `grinSourceLocations`.
+It gives the location of each function by its name, and of each constructor by its tag.
 
-- The conversion from FC to GRIN (`Aihc.Grin.Lower`) sets the origin of each function.
-  A function of a top-level value gets the span of its `ValDecl`.
-  A function of a thunk or a closure gets the span of its `let` binding or its lambda.
-- CPS conversion (`Aihc.Grin.Cps`) gives each continuation the origin of its function.
-  Then, `costCentreFunction` does not need to parse the name of a continuation.
-- Each GRIN pass that copies or merges a function keeps its origin.
-- The GRIN printer shows the origin only with an option.
+- The conversion from FC to GRIN (`Aihc.Grin.Lower`) fills the table.
+  It records the top-level value of each function that it makes.
+  A function gets the location of that value.
+  Thus a thunk or a closure has the location of its top-level binding until stage 4.
+- CPS conversion and the GC lowering keep the table, because they change the program with a record update.
+- A continuation has no entry.
+  The Lir lowering maps it to its function with `costCentreFunction`.
+- The GRIN text format does not show the table.
   Thus, the GRIN snapshot tests do not change.
 
 ## The table of a unit
 
-The Lir lowering makes the table of a unit.
+The Lir lowering makes the table of a unit in `lowerInfoSources`.
 It already emits each info table in `lowerInfo`.
-The new field `infoOrigin` of `RuntimeInfo` gives the origin of the table.
+The new field `infoSource` of `RuntimeInfo` gives the source of the table.
+Only a library unit gets a table.
+The entry unit has only runtime code.
 
-The table has this layout in C:
+The table has this layout in C (`aihc_runtime_internal.h`):
 
 ```c
-typedef struct AihcIpeEntry {
+typedef struct AihcInfoSourceEntry {
   const AihcInfo *info;
-  /* Offsets in the strings of the table. */
+  /* Offsets in the strings of the table. Offset zero is the empty text. */
   uint32_t name;
   uint32_t label;
   uint32_t module;
   uint32_t package;
   uint32_t file;
+  /* Zero if the compiler does not know the span. */
   uint32_t start_line;
+  uint32_t end_line;
   uint16_t start_column;
   uint16_t end_column;
-  uint32_t end_line;
-  uint8_t kind;
-} AihcIpeEntry;
+} AihcInfoSourceEntry; /* 40 bytes */
 
-typedef struct AihcIpeTable {
-  uint64_t magic;
+typedef struct AihcInfoSources {
+  uint64_t magic; /* AIHC_INFO_SOURCES_MAGIC */
   uint64_t count;
-  const AihcIpeEntry *entries;
   const char *strings;
-} AihcIpeTable;
+  AihcInfoSourceEntry entries[];
+} AihcInfoSources;
 ```
+
+The entries follow the header, so the header needs no pointer to them.
+An empty label means that the label is the same as the name.
 
 The strings of a unit are in one block.
 Each string is in the block one time, also when many entries use it.
 A merged program at `-O2` has many modules in one unit, so this removes many copies.
 
-The `info` field needs a relocation in a position-independent executable.
-That is one dynamic relocation for each entry.
-If Lir can store the difference of two symbols, use a 32-bit offset from the entry to the info table.
-Then the table has no relocations.
-Measure the two forms before you select one.
+The `info` field is a pointer.
+In a position-independent executable, that is one dynamic relocation for each entry.
+Lir has no difference of two symbols, so a 32-bit offset is not possible now.
 
 ## How the runtime finds the tables
 
@@ -204,21 +221,31 @@ The ticky and allocation tables register at their first count.
 An IPE table has no such event.
 `whereFrom` can ask about a table of a unit that has not run.
 
-Thus, the link step gives the runtime a list of the tables.
-`aihc build` knows each unit of the executable when it links.
-It makes one small data item, `aihc_ipe_units`, with the address of the table of each unit and a null at the end.
-The table of each unit has a global symbol with the identity of the unit in its name.
-A build with `--lto` has one unit, and thus one table.
+A list from the link step does not work.
+The link uses static archives.
+A list that names the table of each unit pulls in each archive member, also the members that the program does not use.
 
-A linker section with start and stop symbols is an alternative.
-ELF, Mach-O, and WebAssembly each do this differently.
-The list from the link step works the same on each backend.
+Thus, each unit puts the address of its table in a registry section.
+The new Lir item `info_sources SYMBOL` emits this address.
+The linker collects the addresses of all units into one array.
+The table of a unit stays internal to the unit.
+
+| Backend | Section | How the runtime finds it |
+| --- | --- | --- |
+| AMD64 and ARM64 on ELF | `aihc_info_sources`, with `SHF_GNU_RETAIN` | `__start_aihc_info_sources` and `__stop_aihc_info_sources` |
+| ARM64 on Mach-O | `__DATA,__aihc_info_src`, with `no_dead_strip` | `section$start$__DATA$__aihc_info_src` and `section$end$__DATA$__aihc_info_src` |
+| LLVM | The same section, from the `section` attribute, and `@llvm.used` | The same symbols |
+| WebAssembly | None | The CLI refuses `--info-table-map` |
+
+The runtime also puts a null address in the section.
+Thus the section exists also when no unit has a table.
 
 ## The runtime
 
-A new file `aihc_ipe.c` has the lookup.
+The file `aihc_info_sources.c` has the lookup.
 
-- At the first lookup, it reads each table in `aihc_ipe_units`.
+- At the first lookup, it reads each table in the registry section.
+  It ignores a null address and a table with the wrong magic word.
   It makes one array of the entries, in the order of the `info` address.
   A lock makes sure that only one thread makes the array.
 - A lookup is a binary search in that array.
@@ -228,17 +255,18 @@ These parts of the runtime use the lookup:
 
 | User | Change |
 | --- | --- |
-| `whereFrom` | A new primitive operation reads the header of the value and does the lookup. `GHC.InfoProv.whereFrom` makes an `InfoProv` from the result. |
-| Eventlog | At the start of the eventlog, the runtime writes one `EVENT_IPE` event for each entry. This is the GHC event format, so eventlog2html can name the bands of a heap profile. |
-| Heap census by info table (`-hi`) | When a table has no cost-centre descriptor, `aihc_heap_profile_info_name` uses the record. Thus `-hi` gives names without `--profile`. The band name also gets the file and the line, as in GHC. |
-| Cost-centre profile | The report can give the file and the line of each cost centre. |
+| `whereFrom` | The primitive operation `aihcInfoSource#` calls `aihc_info_source_of`. It reads the header of the value, follows an indirection, and does the lookup. A primitive is necessary: a boxed `Ptr` to the object is an allocation, and a GC can move the object before the lookup. `GHC.InfoProv.whereFrom` reads the texts of the record with C calls. `ipName` is the name, `ipLabel` is the label, `ipUnitId` is the package, and `ipTyDesc` is empty. |
+| Eventlog | At the start of the eventlog, the runtime writes one `EVENT_IPE` (169) event for each entry. This is the GHC event format, so eventlog2html can name the bands of a heap profile. The closure description is the GHC closure type as a decimal number. The source location is `file:span`. |
+| Heap census by info table (`-hi`) | When a table has no cost-centre descriptor, `aihc_heap_profile_info_name` uses the record. Thus `-hi` gives names without `--profile`. When the span is known, the band name also gets `@file:span`. |
+| Cost-centre profile | Not done. The report can give the file and the line of each cost centre. |
 
 ## The option
 
 The option is `--info-table-map`, as in GHC.
-`aihc build`, `aihc test`, and `aihc install` have it.
+`aihc build` has it.
 The option is part of the identity of a store entry, as `debug-symbols` is.
 Thus, the store keeps a build with the table and a build without it.
+`aihc test` and `aihc install` do not have the option now.
 
 The table is off by default.
 It makes the data of each unit larger.
@@ -247,16 +275,15 @@ The PR of stage 2 must give the increase in executable size for the self-compile
 ## Tests
 
 Each test must fail before its stage.
-Each test is a program that the existing native program tests compile and run.
+Each test is a program that the existing native program tests or CLI tests compile and run.
 A defect in the table is only visible at run time.
 Thus, these are end-to-end tests.
 
 | Stage | Program | Defect that it finds |
 | --- | --- | --- |
-| 2 | Call `whereFrom` on a top-level closure and on a thunk. Print `ipName`, `ipMod`, and `ipDesc`. | The table is missing, or it names the wrong binding. |
-| 3 | Also print `ipSrcFile` and `ipSrcSpan` of a top-level closure. | The span is missing after desugaring. |
+| 2, 3, and 5 | `infoTableMapEventlogTest` in the Lir native suite. It compiles a GRIN program with the table and one source location, runs it with `+RTS -l`, and finds the IPE events of a constructor and of a continuation frame in the eventlog. | The table is missing, the runtime does not find it, it names the wrong binding, or Lir loses the span. |
+| 2 and 3 | `test_buildInfoTableMap` in the CLI suite. It builds a package with `--info-table-map` and prints `whereFrom` of a function with two equations and of a constructor. | `whereFrom` gives nothing, or desugaring loses the file or the span. |
 | 4 | Make a thunk in an inner `let` that full laziness floats out at `-O1`. Print its line. | A pass loses the span of the binding that it makes. |
-| 5 | Run with `+RTS -l` and read the IPE events of the eventlog. | The eventlog does not contain the records. |
 
 Do not assert on the layout of the table.
 Do not add a test that the code is the same with and without the option.
@@ -264,21 +291,21 @@ The GRIN and machine code do not have access to the table, so the types prove th
 
 ## Stages
 
-1. **This design.**
-2. **A table without spans.**
-   Change only the Lir lowering, the link step, and the runtime.
+1. **This design.** Done.
+2. **A table without spans.** Done.
+   Change only the Lir lowering, the object writers, and the runtime.
    The names, modules, and packages come from the GRIN names, as for the cost centres.
    Make `whereFrom` give `ipName`, `ipMod`, `ipUnitId`, and `ipDesc`.
    Make `-hi` use the record when a table has no cost-centre descriptor.
    Then `-hi` gives names without `--profile`.
-3. **Spans of top-level bindings.**
-   Add the span to `ValDecl` and the origin to `GrinFunction`.
+3. **Spans of top-level bindings.** Done.
+   Add the side tables to the FC program and the GRIN program.
    A thunk or a closure gets the span of its top-level binding.
-4. **Spans of `let` bindings and lambdas.**
+4. **Spans of `let` bindings and lambdas.** Not done.
    Add the spans to FC `Expr`, and apply the rules in [FC passes](#fc-passes).
    This is the largest stage.
    Give the change in compile time and allocation of the self-compile in the PR.
-5. **The other users.**
+5. **The other users.** Done, but not the cost-centre report.
    Write the IPE events into the eventlog.
    Add the file and the line to the `-hi` band names and to the cost-centre report.
 
@@ -287,7 +314,7 @@ The GRIN and machine code do not have access to the table, so the types prove th
 - How many info tables does the self-compile have?
   The answer gives the size of the table.
 - Can Lir store the difference of two symbols on each backend?
-  The answer selects the form of the `info` field.
+  If it can, a 32-bit offset can replace the pointer in the `info` field.
 - Must the span of an inlined body be the span of the call site or of the body?
   GHC gives the span of the body.
   This design does the same.

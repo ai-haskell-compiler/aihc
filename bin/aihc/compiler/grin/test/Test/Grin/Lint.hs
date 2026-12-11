@@ -4,6 +4,7 @@ module Test.Grin.Lint (tests) where
 
 import Aihc.Grin (GrinLintError (..), gcGrinProgram, lintCpsProgram, lintGcProgram, lintProgram, lowerGc, parseProgram, toCpsGrin)
 import Aihc.Grin.Syntax
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertEqual, assertFailure, testCase)
@@ -82,6 +83,7 @@ forwardedProgramWith extra =
       grinPrimitives = [],
       grinExternFunctions = [],
       grinExportedFunctions = [],
+      grinSourceLocations = Map.empty,
       grinForeignCalls = [],
       grinGlobals = [pubGlobal "unit" (GrinNode (GrinConstructor "Unit" 0) [])],
       grinFunctions =
@@ -181,6 +183,7 @@ program fieldCount =
       grinPrimitives = [],
       grinExternFunctions = [],
       grinExportedFunctions = [],
+      grinSourceLocations = Map.empty,
       grinForeignCalls = [],
       grinGlobals = [pubGlobal "unit" (GrinNode (GrinConstructor "Unit" 0) [])],
       grinFunctions =

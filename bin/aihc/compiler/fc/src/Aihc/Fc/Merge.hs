@@ -18,7 +18,8 @@ mergePrograms :: [Program] -> Program
 mergePrograms programs =
   Program
     { programImports = imports,
-      programDecls = decls
+      programDecls = decls,
+      programLocations = Map.unions (map programLocations programs)
     }
   where
     decls = concatMap programDecls programs
