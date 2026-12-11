@@ -2485,6 +2485,8 @@ resolveCmd command =
       R.CmdApp <$> resolveCmd inner <*> resolveExpr argument
     CmdPar inner ->
       R.CmdPar <$> resolveCmd inner
+    CmdArrForm {} ->
+      fromParserCmd command <$ unhandledSyntax ResolutionNamespaceTerm "CmdArrForm"
 
 -- | Resolve the statements of a command. The binders of a statement are in
 -- scope in the statements after it.
@@ -2603,6 +2605,7 @@ subCommands command =
     CmdLam _ body -> subCommands body
     CmdApp inner _ -> subCommands inner
     CmdPar inner -> subCommands inner
+    CmdArrForm _ commands -> concatMap subCommands commands
   where
     stmtCommands stmt =
       case stmt of
@@ -2881,6 +2884,9 @@ bindPattern pat =
       expr' <- resolveExpr expr
       (scope, inner') <- bindPattern inner
       pure (scope, R.PView expr' inner')
+    POr {} -> do
+      _ <- unhandledSyntax ResolutionNamespaceTerm "POr"
+      pure (emptyScope, fromParserPattern pat)
     PAs alias inner -> do
       here <- currentSpan
       let aliasKey = unqualifiedNameOccurrence alias
@@ -2985,6 +2991,7 @@ resolvePatternDefinition termDefinition pat =
       resolveInfixChain R.PInfix operands
     PView expr inner ->
       R.PView <$> withResetLocalSupply (resolveExpr expr) <*> resolvePatternDefinition termDefinition inner
+    POr {} -> fromParserPattern pat <$ unhandledSyntax ResolutionNamespaceTerm "POr"
     PAs alias inner -> do
       sp <- currentSpan
       R.PAs <$> resolveTermDefinitionAt sp termDefinition alias <*> resolvePatternDefinition termDefinition inner
