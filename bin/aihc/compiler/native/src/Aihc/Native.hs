@@ -562,6 +562,12 @@ data PositionIndependence
 -- constant data with pointers is in @.data.rel.ro@, not @.rodata@, so the
 -- executable has no text relocations (@DT_TEXTREL@).
 --
+-- The registry of info table sources is a section that the runtime reads
+-- through its start and stop symbols. GNU ld keeps a section that these
+-- symbols name. LLD 13 and later do not, so a link with LLD and
+-- @--gc-sections@ removes the section. The option @-z nostart-stop-gc@
+-- gives the behavior of GNU ld to LLD.
+--
 -- The WebAssembly linker removes unreachable functions without an
 -- argument, and exports only what the link names.
 executableLinkArguments :: PositionIndependence -> NativeTarget -> [String]
@@ -576,7 +582,7 @@ executableLinkArguments independence target =
   where
     appleArguments = ["-Wl,-dead_strip", "-Wl,-no_exported_symbols"]
     elfArguments =
-      "-Wl,--gc-sections" : case independence of
+      "-Wl,--gc-sections" : "-Wl,-z,nostart-stop-gc" : case independence of
         PositionIndependent -> ["-pie", "-Wl,-z,pack-relative-relocs"]
         PositionDependent -> ["-no-pie"]
 
