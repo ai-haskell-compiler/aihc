@@ -73,6 +73,7 @@ tests =
       runtimeProgramTest "-B0 copies nursery survivors into gen2 directly" ["+RTS", "-B0", "-RTS"] (gen1CountSource 0),
       runtimeProgramTest "-B3 keeps survivors in gen1 for three collections" ["+RTS", "-B3", "-RTS"] (gen1CountSource 3),
       runtimeProgramTest "a thread record stays in gen2 at one address" [] globalThreadSource,
+      runtimeProgramTest "a large environment leaves no stale words in the global table" [] largeEnvironmentSource,
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
       runtimeProgramTest "barrier work that reaches the -R budget makes the next reservation collect" ["+RTS", "-R64", "-RTS"] barrierBudgetSource,
@@ -781,6 +782,37 @@ globalThreadSource =
       "    if (kind != AIHC_REGION_GEN1 && kind != AIHC_REGION_GEN2) return 4;",
       "    if (resumed->fields[0] != 42) return 5;",
       "  }",
+      "  return 0;",
+      "}"
+    ]
+
+-- | Each import of the environment puts its strings in a small pinned byte
+-- array, and a collection gives the dead arrays back to the pool of small
+-- pinned blocks. The global table of 'aihc_machine_new' can take one of
+-- them, and the collection for the first thread visits each global. Thus,
+-- the table must start with null globals and not with the old text. The
+-- large environment makes the collections that free the small arrays.
+largeEnvironmentSource :: String
+largeEnvironmentSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <string.h>",
+      "static char small[64];",
+      "static char large[40000];",
+      "int main(void) {",
+      "  char *environment[] = {small, NULL};",
+      "  for (size_t length = 4; length < sizeof(small); ++length) {",
+      "    memset(small, 'x', length);",
+      "    memcpy(small, \"A=\", 2);",
+      "    small[length] = 0;",
+      "    aihc_environment_initialize(environment);",
+      "  }",
+      "  memset(large, 'x', sizeof(large) - 1);",
+      "  memcpy(large, \"A=\", 2);",
+      "  environment[0] = large;",
+      "  aihc_environment_initialize(environment);",
+      "  aihc_machine_new(1);",
       "  return 0;",
       "}"
     ]

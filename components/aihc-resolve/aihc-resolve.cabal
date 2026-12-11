@@ -24,6 +24,9 @@ description:
   and the fixity of each operator. It gives the same syntax tree with a
   resolution on each name, and it gives diagnostics for names that it
   cannot resolve.
+  Version 0.1.0.0 is an early release.
+  The interface can change before version 1.0.0.0.
+  A change that breaks the interface increases the second version number.
 
 homepage: https://github.com/ai-haskell-compiler/aihc
 bug-reports: https://github.com/ai-haskell-compiler/aihc/issues

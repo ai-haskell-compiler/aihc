@@ -12,9 +12,12 @@ module Aihc.Cli.TaskGraph
     renderTaskTimeline,
     runTaskGraph,
     runTaskGraphWith,
+    runTaskGraphWithSlots,
   )
 where
 
+import Aihc.Cli.WorkerSlots (WorkerSlots, giveWorkerSlot, newWorkerSlots, takeWorkerSlot, workerSlotCount)
+import Control.Concurrent (ThreadId, myThreadId)
 import Control.Concurrent.Async (mapConcurrently_)
 import Control.Concurrent.STM
   ( STM,
@@ -133,6 +136,16 @@ runTaskGraph requestedWorkers tasks = runTaskGraphWith noTaskObserver requestedW
 -- workers start, and its tasks add the rest.
 runTaskGraphWith :: TaskObserver -> Int -> (TaskGraph -> IO ()) -> IO [TaskTiming]
 runTaskGraphWith observer requestedWorkers seed = do
+  slots <- newWorkerSlots requestedWorkers
+  runTaskGraphWithSlots observer slots 0 seed
+
+-- | Run a graph with slots that the caller made, and with a number of
+-- threads more than the slots. A task runs only on a thread that holds a
+-- slot. Thus the slots limit the tasks that use the processor, and the
+-- threads more than the slots run the tasks that start while other tasks
+-- wait in 'withoutWorkerSlot'.
+runTaskGraphWithSlots :: TaskObserver -> WorkerSlots -> Int -> (TaskGraph -> IO ()) -> IO [TaskTiming]
+runTaskGraphWithSlots observer slots waitingThreads seed = do
   graph <-
     TaskGraph
       <$> newTVarIO Map.empty
@@ -140,9 +153,9 @@ runTaskGraphWith observer requestedWorkers seed = do
       <*> newTVarIO 0
       <*> newIORef []
   seed graph
-  let workers = max 1 requestedWorkers
+  let workers = workerSlotCount slots
   observeWorkers observer workers
-  mapConcurrently_ (runWorker observer graph) [1 .. workers]
+  mapConcurrently_ (runWorker observer slots graph) [1 .. workers + max 0 waitingThreads]
   sortOn timingStart <$> readIORef (graphTimings graph)
 
 -- | A range of identifiers no other task of the graph has: the first of
@@ -193,9 +206,10 @@ addTaskDependents dependents task =
 readyTask :: Task -> ReadyTask
 readyTask task = ReadyTask (taskKind task) (taskOrder task) (taskId task)
 
-runWorker :: TaskObserver -> TaskGraph -> Int -> IO ()
-runWorker observer graph worker = do
-  next <- atomically (takeReadyTask (graphState graph))
+runWorker :: TaskObserver -> WorkerSlots -> TaskGraph -> Int -> IO ()
+runWorker observer slots graph worker = do
+  thread <- myThreadId
+  next <- atomically (takeReadyTask slots thread (graphState graph))
   case next of
     Nothing -> pure ()
     Just ready@(ReadyTask kind _ identifier) -> do
@@ -210,14 +224,16 @@ runWorker observer graph worker = do
       case result of
         Left exception -> throwIO (exception :: SomeException)
         Right () -> do
-          atomically (completeTask graph ready)
-          runWorker observer graph worker
+          atomically (completeTask graph ready >> giveWorkerSlot slots thread)
+          runWorker observer slots graph worker
 
-takeReadyTask :: TVar TaskState -> STM (Maybe ReadyTask)
-takeReadyTask stateVar = do
+-- | Take a ready task and a slot for it, or nothing when the graph ended.
+takeReadyTask :: WorkerSlots -> ThreadId -> TVar TaskState -> STM (Maybe ReadyTask)
+takeReadyTask slots thread stateVar = do
   state <- readTVar stateVar
   case Set.minView (stateReady state) of
     Just (task, remainingReady) -> do
+      takeWorkerSlot slots thread
       writeTVar stateVar state {stateReady = remainingReady}
       pure (Just task)
     Nothing

@@ -2435,6 +2435,10 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
         aihc_byte_array_new_pinned(capability, bytes);
     capability->machine->globals =
         aihc_byte_array_contents(capability->machine->global_array);
+    /* A new byte array keeps the old bytes of its memory. Each collection
+       visits each global, and the next collection can occur before the
+       program sets them. Thus, each global must start as null. */
+    memset(capability->machine->globals, 0, (size_t)bytes);
   }
   capability->machine->global_count = global_count;
   aihc_gc_ensure(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,
@@ -5327,8 +5331,12 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
     aihc_fail("asynchronous exception without a continuation");
   }
   /* The frames of the thread do not move. The values of the resumption
-     can, so they are roots of each collection. */
-  AihcSlot roots[2] = {(AihcSlot)(uintptr_t)function, value};
+     can, so they are roots of each collection. The collection scans the
+     running stack only from a frame that a root names, and compiled code
+     gives no root here. Thus the top frame that stays is a root too, and
+     the collection scans it and the frames below it. The value is the last
+     root, because it is a root only when it is a pointer. */
+  AihcSlot roots[3] = {(AihcSlot)(uintptr_t)function, 0, value};
   uint64_t mask = thread->mask_state;
   AihcValue *segment = top;
   AihcValue *frame = top;
@@ -5367,12 +5375,13 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
     if ((resumable && (claimed || capability->machine->capability_count == 1 ||
                        aihc_value_is_young(capability->machine, frozen))) ||
         (claimed && kind == AIHC_RESUME_RAISE)) {
+      roots[1] = (AihcSlot)(uintptr_t)segment;
       aihc_gc_refill(capability, aihc_segment_words(segment, frame),
-                     aihc_resume_value_is_pointer(kind, count) ? 2 : 1, roots,
+                     aihc_resume_value_is_pointer(kind, count) ? 3 : 2, roots,
                      NULL);
       AihcValue *ap = aihc_build_ap_stack(capability, segment, frame, kind,
                                           (AihcValue *)(uintptr_t)roots[0],
-                                          roots[1], count, mask);
+                                          roots[2], count, mask);
       for (;;) {
         AihcValue *thunk =
             (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1];
@@ -5380,9 +5389,13 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
             NULL) {
           break;
         }
-        AihcSlot ap_root = (AihcSlot)(uintptr_t)ap;
-        aihc_escape_collect(capability, 1, &ap_root, NULL);
-        ap = (AihcValue *)(uintptr_t)ap_root;
+        /* The copies of the frames above the update frame are in the
+           AP_STACK thunk now. The update frame and the frames below it stay
+           on the stack. */
+        AihcSlot escape_roots[2] = {(AihcSlot)(uintptr_t)ap,
+                                    (AihcSlot)(uintptr_t)frame};
+        aihc_escape_collect(capability, 2, escape_roots, NULL);
+        ap = (AihcValue *)(uintptr_t)escape_roots[0];
       }
     } else if (claimed) {
       aihc_fail("asynchronous exception cannot freeze a claimed thunk");
@@ -5393,7 +5406,7 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
     /* The evaluation below continues with the value of this thunk. */
     kind = AIHC_RESUME_EVAL;
     roots[0] = aihc_value_fields_const(frame)[1];
-    roots[1] = 0;
+    roots[2] = 0;
     count = 0;
     resumable = 1;
     mask = thread->mask_state;

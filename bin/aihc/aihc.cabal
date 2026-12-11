@@ -231,6 +231,7 @@ library
     Aihc.Cli.Test
     Aihc.Cli.TypeArtifact
     Aihc.Cli.Warning
+    Aihc.Cli.WorkerSlots
     Aihc.Fc
     Aihc.Fc.Arity
     Aihc.Fc.Binary
