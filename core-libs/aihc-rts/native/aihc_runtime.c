@@ -2435,6 +2435,10 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
         aihc_byte_array_new_pinned(capability, bytes);
     capability->machine->globals =
         aihc_byte_array_contents(capability->machine->global_array);
+    /* A new pinned array can reuse memory of a dead object. The collection
+       below, for the main thread, visits each global before the program
+       sets it. Thus each global starts as null. */
+    memset(capability->machine->globals, 0, (size_t)bytes);
   }
   capability->machine->global_count = global_count;
   aihc_gc_ensure(capability, aihc_record_words(sizeof(AihcThread)), 0, NULL,

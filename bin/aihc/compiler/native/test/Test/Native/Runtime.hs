@@ -78,6 +78,7 @@ tests =
       runtimeProgramTest "barrier work that reaches the -R budget makes the next reservation collect" ["+RTS", "-R64", "-RTS"] barrierBudgetSource,
       runtimeProgramTest "-T enables the statistics that GHC.Stats reads" ["+RTS", "-T", "-RTS"] (statisticAccessSource True),
       runtimeProgramTest "the statistics of GHC.Stats are off without -T" [] (statisticAccessSource False),
+      runtimeProgramTest "the globals of a new machine start as null" [] freshGlobalsSource,
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the process exits" True EndsWithProcessExit,
       runtimeStatisticsTest "AIHC_RTS_STATS receives the statistics when the capability halts" True EndsWithReturn,
       runtimeStatisticsTest "no statistics file is written without AIHC_RTS_STATS" False EndsWithProcessExit,
@@ -990,6 +991,33 @@ heapLimitSource =
       "    fputs(diagnostic, stderr);",
       "    return 5;",
       "  }",
+      "  return 0;",
+      "}"
+    ]
+
+-- | A pinned global table can reuse the memory of a dead object. Here the
+-- statistics path of the first environment dies, and the large second
+-- environment moves the later allocations so that the table takes its
+-- memory. The collection in 'aihc_machine_new' for the main thread then
+-- visits the global before the program sets it. Without a cleared table,
+-- the collector reads the text of the path as a pointer and crashes.
+freshGlobalsSource :: String
+freshGlobalsSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <string.h>",
+      "static char *const first[] = {\"AIHC_RTS_STATS=crafted\", NULL};",
+      "static char large[40000];",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  aihc_environment_initialize(first);",
+      "  memcpy(large, \"LARGE=\", 6);",
+      "  memset(large + 6, 'x', sizeof(large) - 7);",
+      "  char *const second[] = {large, NULL};",
+      "  aihc_environment_initialize(second);",
+      "  AihcCapability *capability = aihc_machine_new(1);",
+      "  if (capability->machine->globals[0] != 0) return 1;",
       "  return 0;",
       "}"
     ]
