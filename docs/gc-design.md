@@ -50,8 +50,9 @@ compare against the nursery. The kinds are:
 
 An address outside every mapping has the kind `OUTSIDE` and names a static
 object. The header keeps no generation information. Info tables stay 48
-bytes. A released run waits in a free list for reuse, and a mapping whose
-regions are all free goes back to the host.
+bytes. A released run waits in a free list for reuse. A mapping whose
+regions are all free goes back to the host only when the free list holds
+more regions than the runs in use, and more than 64 MiB.
 
 A `LARGE` object takes a whole number of regions. A `GEN2` segment is one
 block of four regions that holds slots of one size class, with a mark

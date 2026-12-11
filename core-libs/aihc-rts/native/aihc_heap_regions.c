@@ -13,10 +13,20 @@
    and regions of a released run wait in a free list for the next run that
    fits. When every region of a mapping is
    free and the free list is above its cache bound, the mapping goes back to
-   the host. */
+   the host.
 
-/* The free regions the table keeps for reuse before it unmaps a free
-   mapping: 1024 regions are 64 MiB. */
+   The cache bound follows the heap. A host mapping costs a system call, a
+   page fault for each page, and a page that the kernel fills with zeros.
+   A large heap releases and acquires many runs in each cycle: a gen2 sweep
+   frees segments, and a large array that grows frees its old copy. Gen2
+   grows by its factor between two full collections, so the free regions
+   are soon necessary again. Thus the table keeps free regions up to the
+   number of regions in use, and at least the minimum below. The cost is
+   memory: after the heap becomes smaller, the process can keep up to twice
+   the regions in use. */
+
+/* The fewest free regions the table keeps for reuse before it unmaps a
+   free mapping: 1024 regions are 64 MiB. */
 #define AIHC_REGION_FREE_CACHE ((size_t)1024)
 
 /* The fewest regions of a new mapping for a run without alignment: 64
@@ -42,6 +52,8 @@ typedef struct AihcRegionFreeRun {
 AihcRegionTop *aihc_region_top;
 static AihcRegionFreeRun *aihc_region_free_runs;
 static size_t aihc_region_free_count;
+/* The regions of the runs that are acquired and not released. */
+static size_t aihc_region_used_count;
 /* The lock of the region table on a machine with workers, or null. */
 static void *aihc_region_lock;
 
@@ -222,6 +234,7 @@ void *aihc_regions_acquire_aligned(size_t count, size_t alignment,
                                    AihcRegionKind kind) {
   aihc_regions_lock();
   void *base = aihc_regions_acquire_locked(count, alignment, kind);
+  aihc_region_used_count += count;
   aihc_regions_unlock();
   return base;
 }
@@ -272,6 +285,14 @@ static void *aihc_regions_acquire_locked(size_t count, size_t alignment,
   return aihc_regions_take(count, alignment, kind);
 }
 
+/* The most free regions that the table keeps before it unmaps a free
+   mapping. */
+static size_t aihc_region_free_bound(void) {
+  return aihc_region_used_count > AIHC_REGION_FREE_CACHE
+             ? aihc_region_used_count
+             : AIHC_REGION_FREE_CACHE;
+}
+
 /* Give a mapping whose regions are all free back to the host. The free list
    holds the mapping as one run, because the regions of one mapping merge. */
 static void aihc_mapping_unmap(AihcRegionMapping *mapping) {
@@ -310,9 +331,10 @@ static void aihc_regions_release_locked(void *base) {
   AihcRegionMapping *mapping = entry->mapping;
   aihc_regions_mark(base, count, mapping, AIHC_REGION_FREE, 0);
   mapping->free_count += count;
+  aihc_region_used_count -= count;
   aihc_free_run_insert(base, count, mapping);
   if (mapping->free_count == mapping->count &&
-      aihc_region_free_count > AIHC_REGION_FREE_CACHE) {
+      aihc_region_free_count > aihc_region_free_bound()) {
     aihc_mapping_unmap(mapping);
   }
 }
