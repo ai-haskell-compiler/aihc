@@ -62,7 +62,7 @@ A smaller interval gives more samples and a larger report.
 A large program can have more cost-centre stacks than the maximum.
 Then a sample with a new stack gives its costs to the deepest stack of its path that the profiler has.
 The `incomplete` line of the report header gives the number of these samples, and their ticks and bytes.
-The total time and the inherited costs stay correct.
+The total time, the inherited costs, and the table of cost centres stay correct.
 To get more stacks, set a larger `AIHC_PROFILE_STACKS`.
 
 ## Measure retired instructions on Apple silicon

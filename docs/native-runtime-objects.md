@@ -699,7 +699,13 @@ MAIN              MAIN     <built-in>  0      0        0    0.0    0.0  100.0  1
 - A tick is one interval of CPU time. `AIHC_PROFILE_INTERVAL_US` sets the
   interval in microseconds. The default is 1000. The report gives the sum of
   the CPU time of all threads that run a capability.
-- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. Each signal is one tick.
+- On Linux, an `ITIMER_PROF` timer sends `SIGPROF`. The kernel examines
+  the timer only at its own clock tick. With `CONFIG_HZ=250`, it sends at
+  most one signal each 4 ms, and a test gave 505 signals for 2 s of CPU
+  time. Thus each signal reads the CPU time of its thread
+  (`CLOCK_THREAD_CPUTIME_ID`), and adds the full intervals since the last
+  signal of the thread to its pending ticks. Before, each signal was one
+  tick, and a report gave approximately a quarter of the CPU time.
   On macOS, a sampler thread sends `SIGPROF` to each thread of the program
   that used an interval of CPU time. macOS examines an `ITIMER_PROF` timer
   only when the thread goes into the kernel. Thus that timer put too many
@@ -765,6 +771,13 @@ a sample with its ticks. An optimization of the compiler with `-O2` filled
 the tree early, and the report lost about 97% of the time. The
 `unassigned` line gives the ticks of a thread that does not run a
 capability. The total time does not include them.
+
+Each tree also has a flat table: the costs of each running cost centre.
+A sample adds its costs to the cost centre of the running function, also
+when its stack is incomplete. The first table of the report comes from the
+flat tables. Thus that table stays correct when a tree is full. A flat
+table holds 131072 cost centres. When a flat table is full, the first table
+comes from the stacks of the tree, as before.
 
 Only the POSIX hosts have the profiler. `aihc build` refuses the flag for
 `wasm32-wasip3`.

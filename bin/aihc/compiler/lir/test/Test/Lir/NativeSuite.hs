@@ -553,7 +553,8 @@ costCentreProfileTest backend = do
 -- | A tree of one stack holds only MAIN, so each sample has a stack that
 -- is not in the tree. The sample must give its costs to MAIN, and the
 -- report must give them as incomplete. Before, the profiler dropped such a
--- sample and its costs.
+-- sample and its costs. The table of cost centres must still give the
+-- allocation to @build@, the running function of each allocation sample.
 costCentreFullTreeTest :: NativeBackend -> IO ()
 costCentreFullTreeTest backend = do
   program <- either (assertFailure . Grin.renderParseError) pure (parseProgram costCentreProgram)
@@ -581,12 +582,17 @@ costCentreFullTreeTest backend = do
             totalTicks = [number n | "total" : "time" : "=" : _ : "secs" : n : "ticks" : _ <- header]
             totalBytes = [number n | "total" : "alloc" : "=" : n : _ <- header]
             incomplete = [(number t, number b) | "incomplete" : "=" : _ : "samples" : t : "ticks," : b : _ <- header]
+            -- The table of cost centres: the name, the module, the
+            -- package, %time, and %alloc.
+            centres = takeWhile (not . T.isPrefixOf "COST CENTRE") (drop 1 (dropWhile (not . T.isPrefixOf "COST CENTRE") (T.lines report)))
+            buildAlloc = [read (T.unpack alloc) :: Double | ["build", _, _, _, alloc] <- map T.words centres]
         case (totalTicks, totalBytes, incomplete) of
           ([ticks], [bytes], [(lostTicks, lostBytes)]) -> do
             -- See costCentreProfileTest for the bytes of build.
             assertBool ("the total bytes: " <> show bytes) (bytes >= 400000)
             assertEqual "the incomplete ticks" ticks lostTicks
             assertEqual "the incomplete bytes" bytes lostBytes
+            assertBool ("the %alloc of build: " <> show buildAlloc <> "\n" <> T.unpack report) (case buildAlloc of [alloc] -> alloc >= 90; _ -> False)
           _ -> assertFailure ("the totals and the incomplete costs:\n" <> T.unpack report)
 
 -- | @main@ builds a list of 20000 cells with a recursion that is not a
