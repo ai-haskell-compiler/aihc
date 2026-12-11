@@ -29,10 +29,12 @@ module Aihc.Tc.Interface
     emptyFactEnv,
     factEnvFromInterface,
     factEnvFromModules,
+    factEnvFromModulesWithIndex,
     factEnvWithBoots,
     factEnvHasModule,
     factEnvUniqueBound,
     factEnvExtra,
+    factEnvInstanceIndex,
     factEnvInterface,
     entityOrigin,
     globalNameOrigin,
@@ -328,19 +330,29 @@ data FactEnv = FactEnv
     -- constructor of the kind whether it is. A key that is not in this
     -- set is not a type synonym, and the question needs no lookup in the
     -- interfaces. The field is lazy, as 'factEnvFamilies' is.
-    factEnvSynonyms :: Set.Set GlobalName
+    factEnvSynonyms :: Set.Set GlobalName,
+    -- | The instances of the extra facts, grouped for a search. A caller
+    -- can give an index that it already has: it must have the instances
+    -- of the extra facts. The field is lazy, as 'factEnvFamilies' is.
+    factEnvInstanceIndex :: InstanceIndex
   }
   deriving (Show)
 
 -- | An environment of the given facts.
 mkFactEnv :: Map.Map ModuleOrigin TcInterface -> TcInterface -> Int -> FactEnv
-mkFactEnv modules extra bound =
+mkFactEnv modules extra = mkFactEnvWithIndex modules extra (instanceIndexFromMap (tcInterfaceInstanceMap extra))
+
+-- | An environment of the given facts, with the index of the instances of
+-- the extra facts.
+mkFactEnvWithIndex :: Map.Map ModuleOrigin TcInterface -> TcInterface -> InstanceIndex -> Int -> FactEnv
+mkFactEnvWithIndex modules extra index bound =
   FactEnv
     { factEnvModules = modules,
       factEnvExtra = extra,
       factEnvUniqueBound = bound,
       factEnvFamilies = Set.unions (map families (extra : Map.elems modules)),
-      factEnvSynonyms = Set.unions (map synonyms (extra : Map.elems modules))
+      factEnvSynonyms = Set.unions (map synonyms (extra : Map.elems modules)),
+      factEnvInstanceIndex = index
     }
   where
     synonyms interface =
@@ -357,8 +369,16 @@ factEnvFromInterface interface = mkFactEnv Map.empty interface (tcInterfaceUniqu
 
 -- | The facts of the given modules, and the extra facts.
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
-factEnvFromModules modules extra =
-  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
+factEnvFromModules modules extra = factEnvFromModulesWithIndex modules extra (instanceIndexFromMap (tcInterfaceInstanceMap extra))
+
+-- | The facts of the given modules, and the extra facts with the index of
+-- their instances. The index must have each instance of the extra facts
+-- and no other instance. Many module groups share most of the instances
+-- that they see, so a caller can build the index from the indexes of the
+-- parts and need not group each instance again.
+factEnvFromModulesWithIndex :: Map.Map ModuleOrigin TcInterface -> TcInterface -> InstanceIndex -> FactEnv
+factEnvFromModulesWithIndex modules extra index =
+  mkFactEnvWithIndex modules extra index (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
 
 -- | Add the facts of boot files to an environment. Each interface has the
 -- facts that the boot file of one module declares. The facts of a module
@@ -370,9 +390,10 @@ factEnvWithBoots :: Map.Map ModuleOrigin TcInterface -> FactEnv -> FactEnv
 factEnvWithBoots boots env
   | Map.null added = env
   | otherwise =
-      mkFactEnv
+      mkFactEnvWithIndex
         (Map.union (factEnvModules env) added)
         (mergeTcInterfaces TrustMergedFacts (factEnvExtra env : map tcInterfaceInstanceFacts (Map.elems added)))
+        (instanceIndexUnions (factEnvInstanceIndex env : map (instanceIndexFromMap . tcInterfaceInstanceMap) (Map.elems added)))
         (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (factEnvUniqueBound env) added)
   where
     added = Map.difference boots (factEnvModules env)

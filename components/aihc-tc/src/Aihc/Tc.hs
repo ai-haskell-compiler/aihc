@@ -57,9 +57,15 @@ module Aihc.Tc
     FactEnv,
     emptyFactEnv,
     factEnvFromModules,
+    factEnvFromModulesWithIndex,
     factEnvFromInterface,
     factEnvInterface,
     factEnvWithBoots,
+    InstanceIndex,
+    emptyInstanceIndex,
+    instanceIndexFromMap,
+    instanceIndexUnion,
+    instanceIndexUnions,
     emptyTcInterface,
     MergeCheck (..),
     mergeTcInterface,
@@ -145,7 +151,7 @@ import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivin
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)
-import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromIndex, instanceEnvSince, InstanceIndex, emptyInstanceIndex, instanceIndexFromMap, instanceIndexUnion, instanceIndexUnions, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity)
 import Aihc.Tc.Interface
@@ -390,13 +396,15 @@ typecheckWithFacts check imported resolved
 -- type constructors, data types, classes, pattern synonyms, and foreign
 -- imports start empty, because a lookup finds an imported fact in the
 -- fact environment. The instances and the family instances come from the
--- extra facts, because a search reads all of them.
+-- extra facts, because a search reads all of them. The environment of the
+-- instances starts from the index of the fact environment, so a module
+-- group does not group each imported instance again.
 initialTcState :: FactEnv -> TcState
 initialTcState facts =
   initTcState
     { tcsNextUnique = factEnvUniqueBound facts,
       tcsFacts = facts,
-      tcsInstances = instanceEnvFromList (tcInterfaceInstances imported),
+      tcsInstances = instanceEnvFromIndex (factEnvInstanceIndex facts),
       tcsDataFamilyInstances = tcInterfaceDataFamilyInstanceMap imported,
       tcsTypeFamilyInstances = tcInterfaceTypeFamilyInstanceMap imported,
       tcsFamilyEquations = tcsFamilyEquations (setTypeFamilyInstances (tcInterfaceTypeFamilyInstanceMap imported) initTcState)

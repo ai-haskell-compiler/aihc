@@ -295,7 +295,12 @@ import Aihc.Tc
     derivingReferenceList,
     emptyTcInterface,
     factEnvFromModules,
+    factEnvFromModulesWithIndex,
     factEnvInterface,
+    InstanceIndex,
+    instanceIndexFromMap,
+    instanceIndexUnion,
+    instanceIndexUnions,
     factEnvWithBoots,
     mergeTcInterfaces,
     mkTcKinds,
@@ -602,6 +607,10 @@ data TypeUnitResult = TypeUnitResult
     -- when an instance anywhere below the unit changes.
     typeUnitFactsDigest :: !Text,
     typeUnitInstanceInterface :: !TcInterface,
+    -- | The index of the instances of 'typeUnitInstanceInterface'. A unit
+    -- above builds its own index from these, so no unit groups all the
+    -- instances it sees again.
+    typeUnitInstanceIndex :: !InstanceIndex,
     -- | The modules whose instances the unit sees, as a consumer in the
     -- same graph takes them.
     typeUnitInstanceProviders :: !(Set.Set InstanceProvider),
@@ -4423,7 +4432,7 @@ unitImportedTypes context runtimes unit = do
       unitNames = map sourceName sources
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
-  (externalInstanceInterface, _) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
+  (externalInstanceInterface, _, _) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
   let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyResults externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
@@ -4507,7 +4516,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
   -- The instances a unit sees from the dependency packages come from the
   -- providers of the modules it imports, which can be in packages below
   -- the dependencies.
-  (externalInstanceInterface, externalInstanceProviders) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
+  (externalInstanceInterface, externalInstanceProviders, externalInstanceIndex) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
   -- The result of a splice can name a module that the unit does not
   -- import, with its package. The check needs the facts of that module.
   --
@@ -4579,6 +4588,9 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       -- Each part has its providers already, so no walk of the closure
       -- is necessary.
       importedInstanceProviders = Set.unions (externalInstanceProviders : map typeUnitInstanceProviders dependencyResults)
+      -- The index of the imported instances, from the indexes of the
+      -- parts in the order of the merge above.
+      importedInstanceIndex = instanceIndexUnions (externalInstanceIndex : map typeUnitInstanceIndex dependencyResults)
       -- The modules that the unit imports, and the modules that the result
       -- of a splice names. The facts of the unit can refer to the facts of
       -- these modules and of the modules below them.
@@ -4590,7 +4602,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       -- No merge of the imported facts: a lookup finds a fact in the
       -- interface of the module that declares it. The instances are the
       -- extra facts, because an instance search reads all of them.
-      importedFacts = factEnvFromModules (Map.map moduleFactsInterface importedModules) importedInstanceInterface
+      importedFacts = factEnvFromModulesWithIndex (Map.map moduleFactsInterface importedModules) importedInstanceInterface importedInstanceIndex
       indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
       ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
       unitReach interfaces =
@@ -4693,6 +4705,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                   typeUnitOwnInstanceInterface = emptyTcInterface,
                   typeUnitFactsDigest = "",
                   typeUnitInstanceInterface = importedInstanceInterface,
+                  typeUnitInstanceIndex = importedInstanceIndex,
                   typeUnitInstanceProviders = importedInstanceProviders,
                   typeUnitDiagnostics = [],
                   typeUnitWarnings = [],
@@ -4721,6 +4734,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitOwnInstanceInterface = ownFacts,
               typeUnitFactsDigest = unitStampFacts recorded,
               typeUnitInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownFacts],
+              typeUnitInstanceIndex = instanceIndexUnion importedInstanceIndex (instanceIndexFromMap (tcInterfaceInstanceMap ownFacts)),
               typeUnitInstanceProviders = providers,
               typeUnitDiagnostics = [],
               typeUnitWarnings = storedWarnings,
@@ -4866,6 +4880,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
               typeUnitOwnInstanceInterface = ownInstanceInterface,
               typeUnitFactsDigest = factsDigest,
               typeUnitInstanceInterface = completeInstanceInterface,
+              typeUnitInstanceIndex = instanceIndexUnion importedInstanceIndex (instanceIndexFromMap (tcInterfaceInstanceMap ownInstanceInterface)),
               typeUnitInstanceProviders = instanceProviders,
               typeUnitDiagnostics = diagnostics,
               typeUnitWarnings = warnings,

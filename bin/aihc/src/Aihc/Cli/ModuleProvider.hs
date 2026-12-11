@@ -38,7 +38,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..))
-import Aihc.Tc (DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface, TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (DataFamilyInstanceInfo (..), InstanceIndex, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceIndexFromMap, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
@@ -128,8 +128,10 @@ data ModuleProvider = ModuleProvider
     -- | The instance facts of the given providers, merged as a unit merges
     -- the facts of the units below it.
     -- The second part is the modules that declare a fact of the first
-    -- part. The provider keeps the result for each set of providers.
-    providerInstanceFacts :: Set InstanceProvider -> IO (TcInterface, Set InstanceProvider),
+    -- part. The third part is the index of the instances of the first
+    -- part, for the instance search of a unit. The provider keeps the
+    -- result for each set of providers.
+    providerInstanceFacts :: Set InstanceProvider -> IO (TcInterface, Set InstanceProvider, InstanceIndex),
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
@@ -319,7 +321,7 @@ newModuleProvider indexOf cache locator dependencies = do
               let paths = nub [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
               forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)
         let merged = mergeTcInterfaces TrustMergedFacts (concat interfaces)
-        evaluate (force (merged, interfaceInstanceProviders merged))
+        evaluate (force (merged, interfaceInstanceProviders merged, instanceIndexFromMap (tcInterfaceInstanceMap merged)))
   pure
     ModuleProvider
       { providerModules = modules,

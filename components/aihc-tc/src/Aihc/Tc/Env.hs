@@ -49,11 +49,20 @@ module Aihc.Tc.Env
     InstanceEnv,
     emptyInstanceEnv,
     instanceEnvFromList,
+    instanceEnvFromIndex,
     addInstanceEnv,
     instanceEnvList,
     instanceEnvSince,
     instanceEnvForClass,
     instanceEnvForClassArguments,
+
+    -- * Index of imported instances
+    InstanceIndex,
+    emptyInstanceIndex,
+    instanceIndexFromMap,
+    instanceIndexUnion,
+    instanceIndexUnions,
+    instanceIndexSize,
 
     -- * Data family instances
     DataFamilyInstanceInfo (..),
@@ -73,6 +82,7 @@ import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.Char (digitToInt, isDigit)
+import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -594,17 +604,28 @@ instanceIsForClass classTyCon instanceInfo =
 
 -- | The class instances in scope.
 --
+-- The environment has two layers. The imported layer is an
+-- 'InstanceIndex': the instances that the module group imports, in the
+-- order of their keys. The local layer holds the instances that the check
+-- adds, most recent first. A local instance is more recent than each
+-- imported instance, and an imported instance with a lower key is more
+-- recent than one with a higher key. This is the order that
+-- 'instanceEnvFromList' gives for the instances of a map, so both layers
+-- together list the instances as one list would.
+--
 -- Instance search looks only at the instances of one class, so the
 -- instances are also grouped by the exact class type constructor. Both
 -- views list the most recent instance first.
 data InstanceEnv = InstanceEnv
-  { instanceEnvSize :: !Int,
+  { instanceEnvImported :: !InstanceIndex,
+    -- | The number of local instances.
+    instanceEnvSize :: !Int,
     instanceEnvAll :: ![InstanceInfo],
     instanceEnvByClass :: !(Map GlobalName ClassInstances)
   }
   deriving (Show)
 
--- | The instances of one class, most recent first.
+-- | The local instances of one class, most recent first.
 --
 -- The instances are also grouped by the type constructor at the head of
 -- the first argument of the instance. An instance whose first argument has
@@ -618,7 +639,12 @@ data ClassInstances = ClassInstances
   deriving (Show)
 
 emptyInstanceEnv :: InstanceEnv
-emptyInstanceEnv = InstanceEnv 0 [] Map.empty
+emptyInstanceEnv = instanceEnvFromIndex emptyInstanceIndex
+
+-- | An environment with the imported instances of an index and no local
+-- instance.
+instanceEnvFromIndex :: InstanceIndex -> InstanceEnv
+instanceEnvFromIndex index = InstanceEnv index 0 [] Map.empty
 
 -- | Build an environment that lists the instances in the given order.
 instanceEnvFromList :: [InstanceInfo] -> InstanceEnv
@@ -626,7 +652,7 @@ instanceEnvFromList = foldr addInstanceEnv emptyInstanceEnv
 
 addInstanceEnv :: InstanceInfo -> InstanceEnv -> InstanceEnv
 addInstanceEnv instanceInfo env =
-  InstanceEnv
+  env
     { instanceEnvSize = position + 1,
       instanceEnvAll = instanceInfo : instanceEnvAll env,
       instanceEnvByClass = Map.alter (Just . add . fromMaybe (ClassInstances [] [] Map.empty)) (tyConKey (iiClass instanceInfo)) (instanceEnvByClass env)
@@ -648,6 +674,90 @@ addInstanceEnv instanceInfo env =
               classInstancesOpen = entry : classInstancesOpen instances
             }
 
+-- | The key of an instance in an interface: the package and the module of
+-- its dictionary, and the name of the dictionary.
+type IndexKey = ((Text, Text), Text)
+
+-- | Instances, by their keys, and grouped for an instance search.
+--
+-- Many module groups see almost the same imported instances. An index is
+-- built once for the instances of a set of modules, and the index of a
+-- module group is the union of the indexes of its parts. A union does not
+-- look at each instance again, as a new environment would.
+data InstanceIndex = InstanceIndex
+  { indexAll :: !(Map IndexKey InstanceInfo),
+    indexByClass :: !(Map GlobalName IndexedClass)
+  }
+  deriving (Show, Generic)
+
+instance NFData InstanceIndex
+
+-- | The instances of one class in an index. As in 'ClassInstances', the
+-- instances are grouped by the type constructor at the head of the first
+-- argument, and an open instance has no such type constructor.
+data IndexedClass = IndexedClass
+  { indexedAll :: !(Map IndexKey InstanceInfo),
+    indexedOpen :: !(Map IndexKey InstanceInfo),
+    indexedByHead :: !(Map GlobalName (Map IndexKey InstanceInfo))
+  }
+  deriving (Show, Generic)
+
+instance NFData IndexedClass
+
+emptyInstanceIndex :: InstanceIndex
+emptyInstanceIndex = InstanceIndex Map.empty Map.empty
+
+instanceIndexSize :: InstanceIndex -> Int
+instanceIndexSize = Map.size . indexAll
+
+-- | The index of the instances of a map. Each key must be the
+-- 'instanceInfoKey' of its instance.
+instanceIndexFromMap :: Map IndexKey InstanceInfo -> InstanceIndex
+instanceIndexFromMap instances =
+  InstanceIndex
+    { indexAll = instances,
+      indexByClass = Map.map indexClass byClass
+    }
+  where
+    -- The fold goes from the highest key, and each new entry goes to the
+    -- front. Thus each list has the order of the keys.
+    byClass = Map.fromListWith (<>) [(tyConKey (iiClass info), [entry]) | entry@(_, info) <- Map.toDescList instances]
+    indexClass entries =
+      IndexedClass
+        { indexedAll = Map.fromDistinctAscList entries,
+          indexedOpen = Map.fromDistinctAscList [entry | entry@(_, info) <- entries, Nothing <- [instanceHead info]],
+          indexedByHead =
+            Map.map Map.fromDistinctAscList (Map.fromListWith (<>) [(key, [entry]) | entry@(_, info) <- reverse entries, Just key <- [instanceHead info]])
+        }
+    instanceHead info =
+      case iiHead info of
+        first : _ -> typeHeadTyCon first
+        [] -> Nothing
+
+-- | The union of two indexes. An instance of both comes from the left
+-- index, as in 'Map.union'.
+instanceIndexUnion :: InstanceIndex -> InstanceIndex -> InstanceIndex
+instanceIndexUnion left right
+  | Map.null (indexAll right) = left
+  | Map.null (indexAll left) = right
+  | otherwise =
+      InstanceIndex
+        { indexAll = Map.union (indexAll left) (indexAll right),
+          indexByClass = Map.unionWith unionClass (indexByClass left) (indexByClass right)
+        }
+  where
+    unionClass a b =
+      IndexedClass
+        { indexedAll = Map.union (indexedAll a) (indexedAll b),
+          indexedOpen = Map.union (indexedOpen a) (indexedOpen b),
+          indexedByHead = Map.unionWith Map.union (indexedByHead a) (indexedByHead b)
+        }
+
+-- | The union of indexes, from left to right.
+instanceIndexUnions :: [InstanceIndex] -> InstanceIndex
+instanceIndexUnions [] = emptyInstanceIndex
+instanceIndexUnions (first : rest) = foldl' instanceIndexUnion first rest
+
 -- | The type constructor at the head of a type, if the type has one.
 --
 -- Two types with different head type constructors do not match, and they
@@ -662,17 +772,22 @@ typeHeadTyCon ty =
 
 -- | Every instance, most recent first.
 instanceEnvList :: InstanceEnv -> [InstanceInfo]
-instanceEnvList = instanceEnvAll
+instanceEnvList env = instanceEnvAll env <> Map.elems (indexAll (instanceEnvImported env))
 
 -- | The instances added after a snapshot, most recent first.
--- The current environment must extend the snapshot without removal or reorder.
+-- The current environment must extend the snapshot without removal or
+-- reorder, and both must have the same imported instances.
 instanceEnvSince :: InstanceEnv -> InstanceEnv -> [InstanceInfo]
 instanceEnvSince current previous =
   take (instanceEnvSize current - instanceEnvSize previous) (instanceEnvAll current)
 
 -- | The instances of the exact class, most recent first.
 instanceEnvForClass :: TyCon -> InstanceEnv -> [InstanceInfo]
-instanceEnvForClass classTyCon = maybe [] classInstancesAll . Map.lookup (tyConKey classTyCon) . instanceEnvByClass
+instanceEnvForClass classTyCon env =
+  maybe [] classInstancesAll (Map.lookup key (instanceEnvByClass env))
+    <> maybe [] (Map.elems . indexedAll) (Map.lookup key (indexByClass (instanceEnvImported env)))
+  where
+    key = tyConKey classTyCon
 
 -- | The instances of the exact class that can match the arguments now or
 -- after a meta variable of the arguments gets a type, most recent first.
@@ -681,21 +796,38 @@ instanceEnvForClass classTyCon = maybe [] classInstancesAll . Map.lookup (tyConK
 -- instance and the first wanted argument have different head type
 -- constructors.
 instanceEnvForClassArguments :: TyCon -> [TcType] -> InstanceEnv -> [InstanceInfo]
-instanceEnvForClassArguments classTyCon arguments env =
-  case Map.lookup (tyConKey classTyCon) (instanceEnvByClass env) of
-    Nothing -> []
-    Just instances ->
-      case arguments of
-        first : _
-          | Just key <- typeHeadTyCon first ->
-              mergeRecent (Map.findWithDefault [] key (classInstancesByHead instances)) (classInstancesOpen instances)
-        _ -> classInstancesAll instances
+instanceEnvForClassArguments classTyCon arguments env = local <> imported
   where
+    classKey = tyConKey classTyCon
+    firstHead =
+      case arguments of
+        first : _ -> typeHeadTyCon first
+        [] -> Nothing
+    local =
+      case Map.lookup classKey (instanceEnvByClass env) of
+        Nothing -> []
+        Just instances ->
+          case firstHead of
+            Just key -> mergeRecent (Map.findWithDefault [] key (classInstancesByHead instances)) (classInstancesOpen instances)
+            Nothing -> classInstancesAll instances
+    -- A lower key is more recent in the imported layer.
+    imported =
+      case Map.lookup classKey (indexByClass (instanceEnvImported env)) of
+        Nothing -> []
+        Just instances ->
+          case firstHead of
+            Just key -> mergeKeys (maybe [] Map.toAscList (Map.lookup key (indexedByHead instances))) (Map.toAscList (indexedOpen instances))
+            Nothing -> Map.elems (indexedAll instances)
     mergeRecent left [] = map snd left
     mergeRecent [] right = map snd right
     mergeRecent left@((leftPosition, leftInstance) : leftRest) right@((rightPosition, rightInstance) : rightRest)
       | leftPosition > rightPosition = leftInstance : mergeRecent leftRest right
       | otherwise = rightInstance : mergeRecent left rightRest
+    mergeKeys left [] = map snd left
+    mergeKeys [] right = map snd right
+    mergeKeys left@((leftKey, leftInstance) : leftRest) right@((rightKey, rightInstance) : rightRest)
+      | leftKey < rightKey = leftInstance : mergeKeys leftRest right
+      | otherwise = rightInstance : mergeKeys left rightRest
 
 -- | A checked standalone data-family instance equation. The representation
 -- type and nominal axiom are compiler-internal names derived from the first
