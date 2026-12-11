@@ -840,6 +840,7 @@ capture scope value
   where
     descend :: Map Text Text -> syntax
     descend scope' = gmapT (capture scope') value
+    withHead :: BinderHead UnqualifiedName -> syntax
     withHead head' = descend (bindTypeVariables (map tyVarBinderName (headBinders head')) scope)
     headBinders head' =
       case head' of
