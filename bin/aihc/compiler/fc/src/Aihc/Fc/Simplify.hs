@@ -4330,7 +4330,7 @@ opaqueVariable env var =
     && Map.notMember var (spLocalDictionaries env)
     && Map.notMember var (spInline env)
     && Map.notMember var (spDone env)
-    && Set.null (MonoidMap.get (ExVar var) (spExcluded env))
+    && MonoidMap.nullKey (ExVar var) (spExcluded env)
     && not (factsMention var (spFacts env))
 
 -- | Pair the value binders of a lambda chain with the value arguments a
