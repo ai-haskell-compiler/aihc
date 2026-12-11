@@ -48,6 +48,7 @@ entryGcProgram =
           grinPrimitives = [],
           grinExternFunctions = [],
           grinExportedFunctions = [],
+          grinSourceLocations = Map.empty,
           grinForeignCalls = [],
           grinGlobals = [],
           grinFunctions = []

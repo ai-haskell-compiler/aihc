@@ -131,7 +131,7 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
 import Data.Graph qualified as Graph
-import Data.List (maximumBy, minimumBy)
+import Data.List (foldl', maximumBy, minimumBy)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.List.NonEmpty (NonEmpty ((:|)))

@@ -992,6 +992,62 @@ typedef struct AihcCostCentre {
   const char *module;
   const char *package;
 } AihcCostCentre;
+/* The table of info table sources of one unit built with --info-table-map.
+   The lowering writes it, and the registry section holds its address. Each
+   text of an entry is an offset in the strings of the table, and offset
+   zero is the empty text. An empty label is the same as the name. A zero
+   start line means that the compiler does not know the span. See "Info
+   table provenance design" in the developer manual. */
+#define AIHC_INFO_SOURCES_MAGIC UINT64_C(0x6169686369737631)
+typedef struct AihcInfoSourceEntry {
+  const AihcInfo *info;
+  uint32_t name;
+  uint32_t label;
+  uint32_t module;
+  uint32_t package;
+  uint32_t file;
+  uint32_t start_line;
+  uint32_t end_line;
+  uint16_t start_column;
+  uint16_t end_column;
+} AihcInfoSourceEntry;
+typedef struct AihcInfoSources {
+  uint64_t magic;
+  uint64_t count;
+  const char *strings;
+  AihcInfoSourceEntry entries[];
+} AihcInfoSources;
+/* One entry of the info table map, with the strings of its table. */
+typedef struct AihcInfoSource {
+  const AihcInfoSourceEntry *entry;
+  const char *strings;
+} AihcInfoSource;
+/* The fields of aihc_info_source_text. */
+enum {
+  AIHC_INFO_SOURCE_NAME = 0,
+  AIHC_INFO_SOURCE_LABEL = 1,
+  AIHC_INFO_SOURCE_MODULE = 2,
+  AIHC_INFO_SOURCE_PACKAGE = 3,
+  AIHC_INFO_SOURCE_FILE = 4,
+};
+/* The source of an info table, or NULL. */
+const AihcInfoSource *aihc_info_source(const AihcInfo *info);
+/* The number of entries of the info table map, and the entry at an index,
+   in the order of the info table address. */
+size_t aihc_info_source_count(void);
+const AihcInfoSource *aihc_info_source_at(size_t index);
+/* The source of the info table of an object, after its indirections. The
+   primitive aihcInfoSource# of GHC.InfoProv.whereFrom calls it. */
+const AihcInfoSource *aihc_info_source_of(const AihcValue *value);
+/* One text of an entry. The result is never NULL. */
+const char *aihc_info_source_text(const AihcInfoSource *source, int64_t field);
+/* The GHC closure type number of the info table of an entry. */
+int64_t aihc_info_source_closure_type(const AihcInfoSource *source);
+/* Write the span of an entry to the buffer, as LINE:COLUMN-COLUMN or
+   LINE:COLUMN-LINE:COLUMN, with a final zero. An unknown span is empty.
+   The result is the length without the zero. */
+int64_t aihc_info_source_span(const AihcInfoSource *source, char *buffer,
+                              int64_t size);
 /* Start the cost-centre profiler. The entry of a program built with
    --profile calls it before the capability starts. */
 void aihc_cost_profile_start(AihcCapability *capability);

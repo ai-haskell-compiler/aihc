@@ -11,6 +11,7 @@ import Aihc.Fc.Name (Name, nameText)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, typeEnvFromProgram, typeHead, viewFun)
 import Aihc.Resolve (PackageId)
+import Data.List (foldl')
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)

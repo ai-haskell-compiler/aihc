@@ -60,7 +60,7 @@ formatMagic = "aihc-system-fc"
 
 -- | The version of the format. Change it when the layout changes.
 formatVersion :: Int
-formatVersion = 5
+formatVersion = 6
 
 -- | The name of the System FC file in the directory of a module.
 --
@@ -139,7 +139,19 @@ encodeBody :: Program -> Encode Builder.Builder
 encodeBody program = do
   imports <- encodeImports (programImports program)
   decls <- encodeList encodeDecl (programDecls program)
-  pure (imports <> decls)
+  locations <- encodeMap encodeLocation (programLocations program)
+  pure (imports <> decls <> locations)
+
+encodeLocation :: SourceLocation -> Encode Builder.Builder
+encodeLocation location = do
+  file <- textIndex (locationFile location)
+  pure
+    ( cborInt file
+        <> cborInt (locationStartLine location)
+        <> cborInt (locationStartColumn location)
+        <> cborInt (locationEndLine location)
+        <> cborInt (locationEndColumn location)
+    )
 
 encodeList :: (value -> Encode Builder.Builder) -> [value] -> Encode Builder.Builder
 encodeList encode values = do
@@ -527,7 +539,17 @@ getProgram = do
   let tables = Decoded texts names types
   imports <- getImports tables
   decls <- getList (getDecl tables)
-  pure $! Program imports decls
+  locations <- Map.fromDistinctAscList <$!> getList ((,) <$!> getName tables <*!> getLocation tables)
+  pure $! Program imports decls locations
+
+getLocation :: Decoded -> Decode SourceLocation
+getLocation tables =
+  SourceLocation
+    <$!> getTextIndex tables
+    <*!> getInt
+    <*!> getInt
+    <*!> getInt
+    <*!> getInt
 
 -- | A list. Each element is evaluated before the next one is read.
 getList :: Decode value -> Decode [value]

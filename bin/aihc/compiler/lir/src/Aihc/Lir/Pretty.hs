@@ -59,6 +59,7 @@ prettyItem item =
         <+> prettyType (globalType global)
     ItemData dataItem -> prettyData dataItem
     ItemExternData symbol -> "extern data" <+> prettySymbol symbol
+    ItemInfoSources symbol -> "info_sources" <+> prettySymbol symbol
     ItemConstant constant -> "const" <+> prettySymbol (constantName constant) <+> "=" <+> prettyConstantExpr (constantValue constant)
     ItemInclude path -> "include" <+> prettyQuoted path
 

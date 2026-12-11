@@ -111,6 +111,7 @@ lirModuleDefinesCode lirModule = any definesCode (moduleItems lirModule)
         ItemFunction _ -> True
         ItemGlobal _ -> True
         ItemData _ -> True
+        ItemInfoSources _ -> True
         ItemExternFunction _ -> False
         ItemExternData _ -> False
         ItemConstant _ -> False

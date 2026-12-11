@@ -19,6 +19,7 @@ import Aihc.Cpp qualified as Cpp
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
 import Control.DeepSeq (NFData (..))
+import Data.List (foldl')
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.MonoidMap (MonoidMap)

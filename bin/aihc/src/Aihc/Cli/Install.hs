@@ -271,6 +271,7 @@ import Aihc.Resolve
     prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
+    resolvedBoots,
     resolvedModules,
     withResolveWarnings,
   )
@@ -339,7 +340,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
+import Data.List (dropWhileEnd, foldl', intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -695,6 +696,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
+    -- | Give each unit a table of the source of each of its info tables,
+    -- as @--info-table-map@ asks.
+    compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
@@ -1064,6 +1068,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfile = False,
         compileTicky = False,
         compileDebugSymbols = False,
+        compileInfoTableMap = False,
         compileNoCode = False,
         compileOptimization = level,
         compileTarget = target,
@@ -1094,11 +1099,14 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the
 -- packages the user named alone, so a dependency in the store is never
--- rejected for lacking those outputs.
+-- rejected for lacking those outputs. The info table map also names only
+-- those packages, as each unit has its own table. Thus a dependency keeps
+-- its store entry.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   config
     { compileKeepCore = False,
+      compileInfoTableMap = False,
       compileRemarks = False,
       compileKeepGrin = False,
       compileKeepLir = False,
@@ -3436,6 +3444,7 @@ backendOptionsKey config =
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]
         <> ["debug-symbols" | compileDebugSymbols config]
+        <> ["info-table-map" | compileInfoTableMap config]
     )
 
 -- | The temporary root of a store package: a directory with the name of
@@ -4106,6 +4115,13 @@ runResolveUnit context runtimes runtime = do
             publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
           else pure Map.empty
+      -- The type-check task of the unit can start much later than this
+      -- task, because the resolves run ahead of the type checks. Each
+      -- unresolved part of the trees keeps the resolve environment, the
+      -- scopes, and the parse trees of the unit until then. Thus, make the
+      -- trees complete before the type input goes to the type-check task.
+      forM_ (either (const []) (\resolved -> resolvedModules resolved <> resolvedBoots resolved) outcome) $ \resolved ->
+        evaluate (rnf (resolvedModuleSyntax resolved))
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
@@ -5596,7 +5612,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An

@@ -119,6 +119,8 @@ data BuildOptions = BuildOptions
     -- | Give each private function of each unit a named symbol in the
     -- object, for a profiler such as @perf@.
     buildDebugSymbols :: !Bool,
+    -- | Give each unit a table of the source of each of its info tables.
+    buildInfoTableMap :: !Bool,
     buildLto :: !Bool,
     buildOptimization :: !OptimizationLevel,
     buildNoLink :: !Bool,
@@ -576,6 +578,10 @@ buildOptionsParser defaultLevel =
     <*> OA.switch
       ( OA.long "debug-symbols"
           <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. The WebAssembly and LLVM targets ignore this option"
+      )
+    <*> OA.switch
+      ( OA.long "info-table-map"
+          <> OA.help "Give each unit, also in the dependencies, a table of the source of each info table. Then GHC.InfoProv.whereFrom, the heap profile -hi, and the eventlog can name the objects. The executables become larger. POSIX targets only"
       )
     <*> ltoOption
     <*> optimizationOptionWith defaultLevel

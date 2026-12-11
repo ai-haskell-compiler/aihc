@@ -22,6 +22,7 @@ import Aihc.Yaml (readYamlFile)
 import Control.Exception (evaluate)
 import Data.Bifunctor (first)
 import Data.List (sort)
+import Data.Map.Strict qualified as Map
 import Data.List qualified as List
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
@@ -442,7 +443,8 @@ appendGrinProgram core fixture =
       grinFunctions = functions,
       -- The fixture calls the entries of the core directly.
       grinExternFunctions = [extern | extern <- grinExternFunctions core <> grinExternFunctions fixture, grinExternName extern `notElem` map grinFunctionName functions],
-      grinExportedFunctions = grinExportedFunctions core <> grinExportedFunctions fixture
+      grinExportedFunctions = grinExportedFunctions core <> grinExportedFunctions fixture,
+      grinSourceLocations = Map.empty
     }
   where
     functions = grinFunctions core <> grinFunctions fixture

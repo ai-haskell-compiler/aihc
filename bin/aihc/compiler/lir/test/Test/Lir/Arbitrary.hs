@@ -43,6 +43,7 @@ genItem =
       (1, ItemGlobal <$> (Global <$> genSymbol <*> genType)),
       (2, ItemData <$> genData),
       (1, ItemExternData <$> genSymbol),
+      (1, ItemInfoSources <$> genSymbol),
       (1, ItemConstant <$> (Constant <$> genSymbol <*> (ConstantInt . abs <$> genInteger))),
       (1, ItemInclude <$> genIncludePath)
     ]

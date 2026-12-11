@@ -3,19 +3,27 @@
 -- | The remote stores of the build cache.
 --
 -- A remote store keeps entries by action key and blobs by digest, as the
--- local cache does. These kinds of stores are available:
+-- local cache does. A remote store keeps each blob as one zstd frame at
+-- level 3, and the name of the blob is the digest of the raw bytes. An
+-- entry is not compressed, because it is small. See 'compressBlob' and
+-- 'decompressBlob'.
 --
--- * @file:///path@: a directory with the layout of a local cache, for
---   example on a shared disk.
+-- Each store keeps the compressed blobs below a @zstd@ part of its
+-- path. aihc 0.3.6 kept raw blobs without this part. Thus the two
+-- layouts do not share objects. These kinds of stores are available:
+--
+-- * @file:///path@: the directory @/path/zstd@ with the layout of a local
+--   cache, for example on a shared disk.
 -- * @http://host/prefix@ and @https://host/prefix@: a server with the HTTP
---   cache protocol of Bazel. An entry is at @ac/KEY@ and a blob is at
---   @cas/DIGEST@. @bazel-remote@ is such a server.
+--   cache protocol of Bazel. An entry is at @zstd/ac/KEY@ and a blob is at
+--   @zstd/cas/DIGEST@. @bazel-remote@ is such a server. It ignores the
+--   @zstd@ part of the path.
 -- * @s3://bucket/prefix@: an S3 bucket, or an R2 bucket through
 --   @AWS_ENDPOINT_URL@. The store writes below a prefix for each month and
 --   reads the current and the previous month. A lifecycle rule of the
 --   bucket removes the old months.
--- * @ssh://host/path@: the command @aihc cache serve --stdio --dir PATH@ on
---   the host, through @ssh@.
+-- * @ssh://host/path@: the command @aihc cache serve --stdio --dir
+--   PATH/zstd@ on the host, through @ssh@.
 module Aihc.Cli.CacheRemote
   ( Remote (..),
     openRemote,
@@ -25,10 +33,13 @@ module Aihc.Cli.CacheRemote
     StoreOperations (..),
     directoryOperations,
     signV4,
+    compressBlob,
+    decompressBlob,
   )
 where
 
 import Aihc.Cli.CacheHttp (cacheHttpRequest)
+import Codec.Compression.Zstd qualified as Zstd
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (IOException, SomeException, try)
 import Control.Monad (unless, when)
@@ -74,13 +85,45 @@ data StoreOperations = StoreOperations
 -- | Open the remote store of a URL.
 openRemote :: String -> IO Remote
 openRemote url
-  | Just path <- stripScheme "file://" url = pure (directoryRemote path)
+  | Just path <- stripScheme "file://" url = pure (directoryRemote (dropTrailingSlash path <> "/" <> layoutName))
   | "http://" `isPrefixOf` url || "https://" `isPrefixOf` url = httpRemote url
   | Just rest <- stripScheme "s3://" url = s3Remote url rest
   | Just rest <- stripScheme "ssh://" url = sshRemote url rest
   | otherwise = ioError (userError ("unknown build cache URL: " <> url <> ": use file://, http://, https://, s3://, or ssh://"))
   where
     stripScheme scheme value = if scheme `isPrefixOf` value then Just (drop (length scheme) value) else Nothing
+
+-- | The name of the part of a remote path that holds the compressed
+-- layout.
+layoutName :: String
+layoutName = "zstd"
+
+-- | The zstd level of the blobs of a remote store. Level 3 makes the
+-- blobs of a typical build 8 times smaller, and it compresses about 300
+-- MB each second on one processor.
+compressionLevel :: Int
+compressionLevel = 3
+
+-- | Compress the bytes of a blob for a remote store.
+compressBlob :: BS.ByteString -> BS.ByteString
+compressBlob = Zstd.compress compressionLevel
+
+-- | The raw bytes of a compressed blob of a remote store, with the size of
+-- its raw bytes. The result is nothing when the bytes are not one zstd
+-- frame of that size. The frame header gives the size, and the function
+-- refuses a different size before it decompresses. Thus a bad header does
+-- not cause a large allocation. The caller must check the digest.
+decompressBlob :: Integer -> BS.ByteString -> Maybe BS.ByteString
+decompressBlob size bytes
+  -- A frame of no bytes has no size in its header. The only blob of this
+  -- size has no bytes.
+  | size == 0 = Just BS.empty
+  | otherwise = case Zstd.decompressedSize bytes of
+      Just frameSize
+        | toInteger frameSize == size -> case Zstd.decompress bytes of
+            Zstd.Decompress raw -> Just raw
+            _ -> Nothing
+      _ -> Nothing
 
 -- | A store in a directory, with the layout of a local cache.
 directoryRemote :: FilePath -> Remote
@@ -142,42 +185,56 @@ directoryOperations root =
             setPermissions temporary (setOwnerWritable False permissions)
           renameFile temporary path
 
--- | A server with the HTTP cache protocol of Bazel.
+-- | A server with the HTTP cache protocol of Bazel. The paths have the
+-- prefix @zstd/@.
+--
+-- A put of a blob says that its body is zstd data, and it gives the size
+-- of the raw bytes. A get of a blob accepts zstd data. Thus @bazel-remote@
+-- decompresses the blob and checks its digest. It can give the raw bytes
+-- of a blob, and the build cache accepts them when they have the digest.
 httpRemote :: String -> IO Remote
 httpRemote url = do
   request <- requireHttp url
-  let base = dropTrailingSlash url
+  let base = dropTrailingSlash url <> "/" <> layoutName
       operations =
         httpOperations
-          (\method path body -> request method (base <> "/" <> path) [] body)
+          [("Accept-Encoding", "zstd")]
+          (\bytes -> [("Content-Encoding", "zstd"), ("X-Digest-SizeBytes", BS8.pack (show (maybe 0 id (Zstd.decompressedSize bytes))))])
+          (\method path headers body -> request method (base <> "/" <> path) headers body)
   pure (Remote url operations (pure ()))
 
 -- | The operations of an HTTP server with paths @ac/KEY@ and @cas/DIGEST@,
--- through a function that makes one request.
-httpOperations :: (BS.ByteString -> String -> BS.ByteString -> IO (Either String (Int, BL.ByteString))) -> StoreOperations
-httpOperations request =
+-- through a function that makes one request. The first argument gives the
+-- headers of a get of a blob. The second one gives the headers of a put of
+-- a blob from its body.
+httpOperations ::
+  [(String, BS.ByteString)] ->
+  (BS.ByteString -> [(String, BS.ByteString)]) ->
+  (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, BL.ByteString))) ->
   StoreOperations
-    { storeGetEntry = \key -> get ("ac/" <> T.unpack key),
-      storePutEntry = \key bytes -> put ("ac/" <> T.unpack key) bytes,
-      storeGetBlob = \digest -> get ("cas/" <> T.unpack digest),
+httpOperations blobGetHeaders blobPutHeaders request =
+  StoreOperations
+    { storeGetEntry = \key -> get ("ac/" <> T.unpack key) [],
+      storePutEntry = \key bytes -> put ("ac/" <> T.unpack key) [] bytes,
+      storeGetBlob = \digest -> get ("cas/" <> T.unpack digest) blobGetHeaders,
       storeHasBlob = \digest -> do
-        answer <- request "HEAD" ("cas/" <> T.unpack digest) BS.empty
+        answer <- request "HEAD" ("cas/" <> T.unpack digest) [] BS.empty
         case answer of
           Right (status, _) -> pure (status >= 200 && status < 300)
           Left message -> ioError (userError message),
-      storePutBlob = \digest bytes -> put ("cas/" <> T.unpack digest) bytes
+      storePutBlob = \digest bytes -> put ("cas/" <> T.unpack digest) (blobPutHeaders bytes) bytes
     }
   where
-    get path = do
-      answer <- request "GET" path BS.empty
+    get path headers = do
+      answer <- request "GET" path headers BS.empty
       case answer of
         Right (status, body)
           | status >= 200 && status < 300 -> pure (Just (BL.toStrict body))
           | status == 404 || status == 403 -> pure Nothing
           | otherwise -> ioError (userError ("HTTP " <> show status <> " for a get of " <> path))
         Left message -> ioError (userError message)
-    put path bytes = do
-      answer <- request "PUT" path bytes
+    put path headers bytes = do
+      answer <- request "PUT" path headers bytes
       case answer of
         Right (status, _)
           | status >= 200 && status < 300 -> pure ()
@@ -197,7 +254,7 @@ dropTrailingSlash = reverse . dropWhile (== '/') . reverse
 -- @AWS_ENDPOINT_URL@, or from the region for AWS. The credentials come from
 -- @AWS_ACCESS_KEY_ID@, @AWS_SECRET_ACCESS_KEY@, and @AWS_SESSION_TOKEN@.
 --
--- The store writes below @PREFIX/gen/YYYY-MM/@ and reads the current and
+-- The store writes below @PREFIX/gen-zstd/YYYY-MM/@ and reads the current and
 -- the previous month. An entry or a blob that it finds only in the
 -- previous month goes into the current month too. Thus a lifecycle rule
 -- that removes the files that are older than 60 days keeps all files that
@@ -229,10 +286,10 @@ s3Remote url rest = do
       generation offset = do
         now <- getCurrentTime
         let month = addGregorianMonthsClip offset (utctDay now)
-        pure ((if null prefix then "" else prefix <> "/") <> "gen/" <> formatTime defaultTimeLocale "%Y-%m" month <> "/")
+        pure ((if null prefix then "" else prefix <> "/") <> "gen-" <> layoutName <> "/" <> formatTime defaultTimeLocale "%Y-%m" month <> "/")
       inGeneration offset = do
         directory <- generation offset
-        pure (httpOperations (\method path body -> signed method (directory <> path) body))
+        pure (httpOperations [] (const []) (\method path _ body -> signed method (directory <> path) body))
       operations =
         StoreOperations
           { storeGetEntry = \key -> readThrough (\store -> storeGetEntry store key) (\store -> storePutEntry store key),
@@ -334,7 +391,10 @@ hexString = concatMap hex . BS.unpack
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 
 -- | A host through @ssh@. The URL is @ssh://[USER@]HOST[:PORT]/PATH@. The
--- host runs @aihc cache serve --stdio --dir /PATH@. The command can be a
+-- host runs @aihc cache serve --stdio --dir /PATH/zstd@. The server keeps
+-- the bytes that it gets, so it does not know about the compression. An
+-- older server thus also keeps the compressed blobs apart from the raw
+-- blobs of an older client. The command can be a
 -- different one through @AIHC_CACHE_SSH_COMMAND@, for example a full path
 -- of @aihc@.
 sshRemote :: String -> String -> IO Remote
@@ -346,7 +406,7 @@ sshRemote url rest = do
   let arguments =
         ["-o", "BatchMode=yes"]
           <> (if null port then [] else ["-p", drop 1 port])
-          <> [host, "--", command, "cache", "serve", "--stdio", "--dir", path]
+          <> [host, "--", command, "cache", "serve", "--stdio", "--dir", dropTrailingSlash path <> "/" <> layoutName]
   (Just input, Just output, _, process) <- createProcess (proc "ssh" arguments) {std_in = CreatePipe, std_out = CreatePipe, std_err = Inherit}
   remote <- streamRemote url output input
   pure
