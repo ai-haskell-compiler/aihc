@@ -377,11 +377,11 @@ library
     aihc-resolve ==0.1.0.0,
     aihc-tc ==0.1.0.0,
     array >=0.5 && <0.6,
-    async >=2.2 && <2.3,
-    base >=4.16 && <5,
+    async >=2.2 && <3,
+    base >=4.16 && <4.23,
     binary >=0.8 && <0.9,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
+    containers >=0.5 && <1,
     cryptohash-sha256 >=0.11 && <0.12,
     deepseq >=1.4 && <1.6,
     directory >=1.2.3 && <1.5,
@@ -389,12 +389,12 @@ library
     megaparsec >=9.0 && <10,
     monoidmap >=0.2.0.0 && <0.3,
     optparse-applicative >=0.16 && <0.19,
-    prettyprinter >=1.7 && <1.8,
+    prettyprinter >=1.7 && <2,
     primitive >=0.9 && <0.10,
     process >=1.6 && <1.8,
     stm >=2.5 && <2.6,
-    text >=2.1.4 && <2.2,
-    time >=1.9 && <1.15,
+    text >=2.1.4 && <3,
+    time >=1.9 && <2,
     transformers >=0.5.6 && <0.7,
     unix >=2.7 && <2.9,
     vector >=0.13 && <0.14,
@@ -409,7 +409,7 @@ library
 
   if flag(pretty-ui)
     hs-source-dirs: pretty-ui/enabled
-    build-depends: terminal-size >=0.3.2 && <0.4
+    build-depends: terminal-size >=0.3.2 && <1
   else
     hs-source-dirs: pretty-ui/disabled
 
@@ -435,12 +435,12 @@ library hackage
   hs-source-dirs: libs/hackage/src
   build-depends:
     aihc-cabal-syntax >=2.0 && <2.1,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
+    containers >=0.5 && <1,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
-    text >=1.2.3 && <2.2,
+    text >=1.2.3 && <3,
 
   ghc-options: -Wall
   default-language: GHC2021
@@ -461,10 +461,10 @@ library json
 
   hs-source-dirs: libs/json/src
   build-depends:
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
-    text >=2.0 && <2.2,
+    containers >=0.5 && <1,
+    text >=2.0 && <3,
 
   default-extensions: OverloadedStrings
   ghc-options: -Wall
@@ -485,15 +485,15 @@ library hackage-fetch
     aihc:hackage,
     aihc:http,
     aihc:json,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
+    containers >=0.5 && <1,
     cryptohash-sha256 >=0.11 && <0.12,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
     tar >=0.5 && <0.7,
-    text >=1.2.3 && <2.2,
-    time >=1.9 && <1.15,
+    text >=1.2.3 && <3,
+    time >=1.9 && <2,
     zlib >=0.5.4 && <0.8,
 
   ghc-options: -Wall
@@ -511,7 +511,7 @@ library http
     Aihc.Http
 
   build-depends:
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
 
   ghc-options: -Wall
@@ -527,10 +527,10 @@ library http
     -- crypton-x509-system before 1.10.2 reads an empty SSL_CERT_FILE as a
     -- file name and trusts no certificate. A Nix shell sets this value.
     build-depends:
-      crypton-x509-system >=1.10.2 && <1.11,
-      http-client >=0.5 && <0.8,
-      http-client-tls ==0.4.*,
-      http-types >=0.9 && <0.13,
+      crypton-x509-system >=1.10.2 && <2,
+      http-client >=0.5 && <1,
+      http-client-tls >=0.4 && <1,
+      http-types >=0.9 && <1,
 
 -- The package-plan library holds the dependency resolution and the source
 -- load functions that the aihc tools share.
@@ -555,17 +555,17 @@ library package-plan
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
+    containers >=0.5 && <1,
     cryptohash-sha256 >=0.11 && <0.12,
     deepseq >=1.4 && <1.6,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
     megaparsec >=9.0 && <10,
     monoidmap >=0.2.0.0 && <0.3,
-    text >=2.1.4 && <2.2,
-    time >=1.9 && <1.15,
+    text >=2.1.4 && <3,
+    time >=1.9 && <2,
     transformers >=0.5.6 && <0.7,
 
   default-extensions: OverloadedStrings
@@ -585,7 +585,7 @@ executable aihc
   hs-source-dirs: exe
   build-depends:
     aihc,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
 
   ghc-options:
     -Wall
@@ -679,21 +679,21 @@ test-suite spec
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
     aihc-resolve ==0.1.0.0,
     aihc-tc ==0.1.0.0,
-    async >=2.2 && <2.3,
-    base >=4.16 && <5,
+    async >=2.2 && <3,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
+    containers >=0.5 && <1,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
-    hedgehog >=1.4 && <1.6,
-    prettyprinter >=1.7 && <1.8,
+    hedgehog >=1.4 && <2,
+    prettyprinter >=1.7 && <2,
     process >=1.6 && <1.8,
-    tasty >=1.4 && <1.6,
+    tasty >=1.4 && <2,
     tasty-hedgehog >=1.4 && <1.5,
-    tasty-hunit >=0.10 && <0.11,
-    temporary >=1.3 && <1.4,
-    text >=2.1.4 && <2.2,
-    time >=1.9 && <1.15,
+    tasty-hunit >=0.10 && <1,
+    temporary >=1.3 && <2,
+    text >=2.1.4 && <3,
+    time >=1.9 && <2,
     transformers >=0.5.6 && <0.7,
     unix >=2.7 && <2.9,
 
@@ -706,16 +706,16 @@ test-suite hackage-spec
     aihc:hackage,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
+    containers >=0.5 && <1,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
-    hedgehog >=1.4 && <1.6,
-    tasty >=1.4 && <1.6,
+    hedgehog >=1.4 && <2,
+    tasty >=1.4 && <2,
     tasty-hedgehog >=1.4 && <1.5,
-    tasty-hunit >=0.10 && <0.11,
-    text >=1.2.3 && <2.2,
+    tasty-hunit >=0.10 && <1,
+    text >=1.2.3 && <3,
 
 test-suite hackage-fetch-spec
   import: test-options
@@ -725,14 +725,14 @@ test-suite hackage-fetch-spec
   build-depends:
     aihc:hackage,
     aihc:hackage-fetch,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
-    hedgehog >=1.4 && <1.6,
-    tasty >=1.4 && <1.6,
+    hedgehog >=1.4 && <2,
+    tasty >=1.4 && <2,
     tasty-hedgehog >=1.4 && <1.5,
-    tasty-hunit >=0.10 && <0.11,
+    tasty-hunit >=0.10 && <1,
 
   if !flag(hackage)
     buildable: False
@@ -748,16 +748,16 @@ test-suite package-plan-spec
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    containers >=0.5 && <0.9,
+    containers >=0.5 && <1,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
-    hedgehog >=1.4 && <1.6,
-    tasty >=1.4 && <1.6,
+    hedgehog >=1.4 && <2,
+    tasty >=1.4 && <2,
     tasty-hedgehog >=1.4 && <1.5,
-    tasty-hunit >=0.10 && <0.11,
-    text >=2.1.4 && <2.2,
+    tasty-hunit >=0.10 && <1,
+    text >=2.1.4 && <3,
 
   if !flag(hackage)
     buildable: False
@@ -769,12 +769,12 @@ test-suite json-spec
   main-is: Spec.hs
   build-depends:
     aihc:json,
-    base >=4.16 && <5,
+    base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
-    hedgehog >=1.4 && <1.6,
-    tasty >=1.4 && <1.6,
+    hedgehog >=1.4 && <2,
+    tasty >=1.4 && <2,
     tasty-hedgehog >=1.4 && <1.5,
-    tasty-hunit >=0.10 && <0.11,
-    text >=2.0 && <2.2,
+    tasty-hunit >=0.10 && <1,
+    text >=2.0 && <3,
 
   default-extensions: OverloadedStrings
