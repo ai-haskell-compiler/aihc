@@ -122,7 +122,8 @@ shareTypeKeyed ty =
           pure (identity, rebuilt)
 
 shareBinder :: Binder -> Share Binder
-shareBinder binder = Binder <$> shareName (binderName binder) <*> shareType (binderType binder)
+-- The record update keeps the place in the source of the binder.
+shareBinder binder = (\name ty -> binder {binderName = name, binderType = ty}) <$> shareName (binderName binder) <*> shareType (binderType binder)
 
 shareImports :: Imports -> Share Imports
 shareImports imports =

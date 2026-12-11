@@ -8,13 +8,10 @@ step :: Int -> Int
 step 0 = 1
 step x = x * 2 + 1
 
-adder :: Int -> Int -> Int
-adder n =
-  let add y = y + n
-   in add
-
-scaler :: Int -> Int -> Int
-scaler n = \y -> y * n
+pieces :: Int -> (Int, Int -> Int)
+pieces n =
+  let total = sum [1 .. n]
+   in (total, \y -> y + total)
 
 describe :: Maybe InfoProv -> String
 describe Nothing = "none"
@@ -26,9 +23,11 @@ main = do
   putStrLn (describe stepSource)
   pairSource <- whereFrom (Pair 1 2)
   putStrLn (describe pairSource)
-  -- A closure of a local binding and a closure of a lambda have their own
+  -- A thunk of a local binding and a closure of a lambda have their own
   -- spans.
-  addSource <- whereFrom $! adder 3
-  putStrLn (describe addSource)
-  scaleSource <- whereFrom $! scaler 3
-  putStrLn (describe scaleSource)
+  case pieces 3 of
+    (total, add) -> do
+      totalSource <- whereFrom total
+      putStrLn (describe totalSource)
+      addSource <- whereFrom add
+      putStrLn (describe addSource)

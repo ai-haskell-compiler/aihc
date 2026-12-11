@@ -7227,6 +7227,15 @@ desugarLocalDecls declarations bodyType body = do
       components <- liftEither (localBindingComponents (zip bindGroups unlifted))
       foldr wrapComponent (pure forcedBody) components
   where
+    -- The span of the binder of each local binding without arguments.
+    nameSpans =
+      Map.fromList
+        [ (Syn.unqualifiedNameText name, span')
+        | declaration <- declarations,
+          Syn.DeclValue (Syn.PatternBind _ pattern' _) <- [Syn.peelDeclSourceSpan declaration],
+          Just name <- [barePatternBinder pattern'],
+          Just span' <- [Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan name)]
+        ]
     isImplicitParamAllocation allocation =
       case allocation of
         LocalImplicitParamAllocation {} -> True
@@ -7250,10 +7259,10 @@ desugarLocalDecls declarations bodyType body = do
       let key = groupKey group
           name = groupName group
           ty = groupType group
-      binder <- noteBinder (valueGroupSpans group) =<< freshBinder name ty
+      binder <- noteBinder (valueGroupSpans nameSpans group) =<< freshBinder name ty
       pure (LocalNamedAllocation key binder ty group Nothing)
     allocateLocal (LocalForcedGroup group force) = do
-      binder <- noteBinder (valueGroupSpans group) =<< freshBinder (groupName group) (groupType group)
+      binder <- noteBinder (valueGroupSpans nameSpans group) =<< freshBinder (groupName group) (groupType group)
       pure (LocalNamedAllocation (groupKey group) binder (groupType group) group (Just force))
     allocateLocal (LocalPatternGroup pattern' rhs rhsType strict) = do
       rhsBinder <- noteBinder (maybeToList (Syn.knownSourceSpan (rhsSourceSpan rhs))) =<< freshBinder "_pat_rhs" rhsType
@@ -7314,13 +7323,14 @@ desugarLocalDecls declarations bodyType body = do
           pure (ExLet (Bind forced applied) forcedValue)
         _ -> success
 
--- | The spans of the equations of a local binding, or of the right-hand
--- side of a binding without arguments.
-valueGroupSpans :: ValueGroup -> [Syn.SourceSpan]
-valueGroupSpans group =
+-- | The spans of the equations of a local binding, or of the binder and
+-- the right-hand side of a binding without arguments. The map gives the
+-- span of the binder of each binding without arguments.
+valueGroupSpans :: Map Text Syn.SourceSpan -> ValueGroup -> [Syn.SourceSpan]
+valueGroupSpans nameSpans group =
   case group of
     FunctionGroup _ _ matches _ -> mapMaybe (Syn.knownSourceSpan . Syn.matchSourceSpan) matches
-    PatternGroup _ _ rhs _ -> maybeToList (Syn.knownSourceSpan (rhsSourceSpan rhs))
+    PatternGroup _ name rhs _ -> maybeToList (Map.lookup name nameSpans) <> maybeToList (Syn.knownSourceSpan (rhsSourceSpan rhs))
 
 rhsSourceSpan :: Syn.Rhs Syn.Expr -> Syn.SourceSpan
 rhsSourceSpan rhs =
