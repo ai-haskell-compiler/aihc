@@ -2706,6 +2706,7 @@ test_buildStmSelectiveWake getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
