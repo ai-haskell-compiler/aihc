@@ -32,7 +32,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          pattern='^(cabal\.project\.ghc-compat|components/aihc-resolve/aihc-resolve\.cabal|components/aihc-tc/aihc-tc\.cabal|\.github/docker/ghc-compat/.+|\.github/workflows/ghc-compat-images\.yml|\.dockerignore)$'
+          pattern='^(cabal\.project\.ghc-compat|components/aihc-resolve/aihc-resolve\.cabal|components/aihc-tc/aihc-tc\.cabal|bin/aihc/aihc\.cabal|\.github/docker/ghc-compat/.+|\.github/workflows/ghc-compat-images\.yml|\.dockerignore)$'
           same_repo=true
           if [ "${{ github.event_name }}" = "pull_request" ] \
             && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
@@ -94,7 +94,7 @@ jobs:
       && needs.prepare.result == 'success'
       && (needs.images.result == 'success' || needs.images.result == 'skipped')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
