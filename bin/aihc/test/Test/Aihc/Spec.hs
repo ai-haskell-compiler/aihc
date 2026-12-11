@@ -1667,7 +1667,9 @@ test_buildCacheSharesUnits getStore =
 -- do. The build with the first store puts its units in the remote cache.
 -- The build with the second store has an empty local cache. It gets each
 -- unit from the remote cache and has no misses. Its objects are the
--- objects of the first build.
+-- objects of the first build. The remote directory keeps each blob as a
+-- zstd frame below @zstd/@, and it has no blob in the layout of aihc
+-- 0.3.6.
 test_buildCacheRemote :: IO SeedStore -> Assertion
 test_buildCacheRemote getStore =
   withBuildPackageSandbox getStore "aihc-build-cache-remote" $ \sandbox firstRoot options -> do
@@ -1698,6 +1700,13 @@ test_buildCacheRemote getStore =
     secondObjects <- objectFiles secondRoot
     assertBool "the build has object files" (not (null firstObjects))
     assertEqual "object files" firstObjects secondObjects
+    oldLayout <- doesDirectoryExist (remote </> "blobs")
+    assertBool "no blobs in the layout of aihc 0.3.6" (not oldLayout)
+    remoteBlobs <- filesUnder (remote </> "zstd" </> "blobs")
+    assertBool "the remote store has blobs" (not (null remoteBlobs))
+    forM_ remoteBlobs $ \path -> do
+      bytes <- BS.readFile (remote </> "zstd" </> "blobs" </> path)
+      assertEqual ("the zstd magic number of " <> path) (BS.pack [0x28, 0xB5, 0x2F, 0xFD]) (BS.take 4 bytes)
   where
     objectFiles buildRoot = do
       paths <- filesUnder buildRoot
