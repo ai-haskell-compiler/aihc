@@ -266,7 +266,7 @@ block optimization work now.
 | 1 | Ticky-ticky counters (`-ticky`) | Entries and allocation per closure, unknown calls, thunk updates | `--profile-allocations` counts per constructor only. The count per site is a local patch. | Allocation per site, entries per function, unknown and over-saturated calls. Design: `docs/design/ticky-counters.md` |
 | Done | Eventlog (`+RTS -l`) and `traceMarker` | GC events, capability activity, and user markers on a time line | `+RTS -l` writes a GHC eventlog with GC, thread, and user events | Phase markers in the compiler |
 | 2 | Heap profile by type and by info table (`-hT`, `-hi`) | Live heap over time, by closure type or by source location | No | A heap census at each major GC, by info table |
-| 2 | Info table provenance (IPE) | The source location of each info table | No. Private names are removed in the object. | A table from info table to source location. It also names the functions in `sample` output. |
+| 2 | Info table provenance (IPE) | The source location of each info table | No. Private names are removed in the object. | A table from info table to source location. Design: `docs/aihc-manual/src/developers/info-table-provenance.md` |
 | 2 | Dumps of each pass (`-ddump-simpl`, `-ddump-stg-final`) | The program after each pass, for one module | `--keep-core` and `--keep-grin` for some modules, `aihc-dev fc-passes` | One flag that writes the FC, GRIN, and Lir of each pass for any module in any package |
 | 3 | Retainer profile (`-hr`) | The objects that keep memory alive | No | After the heap profile |
 | Done | RTS summary (`+RTS -s`) | Allocation, GC count, GC time, peak memory | `AIHC_RTS_STATS` | Nothing |
