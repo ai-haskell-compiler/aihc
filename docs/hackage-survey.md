@@ -29,12 +29,12 @@ compile again the packages that failed with aihc, give the option
 
 ## Summary
 
-- Packages that compile with GHC: 359
-- Packages that compile with aihc: 338
-- Packages that do not compile with GHC: 401
-- Packages whose test suites pass with aihc: 131
-- Packages whose test suites fail with aihc: 71
-- Packages whose test suites fail with GHC: 52
+- Packages that compile with GHC: 453
+- Packages that compile with aihc: 420
+- Packages that do not compile with GHC: 407
+- Packages whose test suites pass with aihc: 163
+- Packages whose test suites fail with aihc: 85
+- Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
 
@@ -42,15 +42,20 @@ compile again the packages that failed with aihc, give the option
 | ------- | ------- | ---- | ----- | ----- |
 | BNFC | 2.9.6.3 | pass | pass |  |
 | Cabal | 3.18.2.0 | pass | none |  |
+| Cabal-syntax | 3.18.2.0 | pass | none |  |
+| Chart | 1.9.5 | pass | none |  |
 | Chart-diagrams | 1.9.5.1 | pass | none |  |
 | Diff | 2.0.1 | pass | pass |  |
 | GLFW-b | 3.3.9.1 | pass | ghc fail |  |
 | GLUT | 2.7.0.16 | pass | none |  |
 | Glob | 0.10.2 | pass | pass |  |
+| HTF | 0.15.0.2 | pass | ghc fail |  |
 | HTTP | 4000.5.0 | pass | pass |  |
 | HUnit | 1.6.2.0 | pass | pass |  |
+| HaTeX | 3.23.0.2 | pass | pass |  |
 | HaXml | 1.25.14 | pass | none |  |
 | HsOpenSSL | 0.11.7.11 | pass | pass |  |
+| IntervalMap | 0.7.0.0 | pass | fail | test/IntervalTests.hs:10:8: error: module ‘Data.IntervalMap.Interval’ not found |
 | JuicyPixels | 3.3.10 | pass | fail | timed out after 1800 seconds |
 | ListLike | 4.7.8.4 | pass | pass |  |
 | MissingH | 1.6.0.3 | pass | pass |  |
@@ -67,24 +72,30 @@ compile again the packages that failed with aihc, give the option
 | aeson-pretty | 0.8.11 | pass | none |  |
 | aivika | 6.2 | pass | none |  |
 | alex | 3.5.4.2 | pass | ghc fail |  |
+| amqp | 0.24.0 | pass | ghc fail |  |
 | ansi-terminal | 1.1.5 | pass | none |  |
 | ansi-terminal-game | 1.9.4.0 | pass | pass |  |
+| ansi-terminal-types | 1.1.3 | pass | none |  |
 | ansi-wl-pprint | 1.1.1 | pass | none |  |
+| appar | 0.1.8 | pass | none |  |
 | arbtt | 0.12.0.3 | pass | fail | The plan needs build tools that aihc cannot supply: |
 | assoc | 1.1.1 | pass | none |  |
 | async | 2.2.6 | pass | fail | timed out after 1800 seconds |
 | attoparsec | 0.14.4 | pass | pass |  |
+| authenticate | 1.3.5.2 | pass | none |  |
 | auto-update | 0.2.8 | pass | pass |  |
 | aws | 0.25.3 | pass | ghc fail |  |
 | base-compat | 0.15.0 | pass | none |  |
 | base-compat-batteries | 0.15.0 | pass | pass |  |
 | base-orphans | 0.9.4 | pass | fail | test/Data/Version/OrphansSpec.hs:18:21: error: unsolved constraint Data Version |
+| base-prelude | 1.6.1.1 | pass | none |  |
 | base-unicode-symbols | 0.2.4.2 | pass | none |  |
 | base16 | 2.0 | pass | fail | Test suite base16-tests: FAIL (exit code 1) |
 | base16-bytestring | 1.0.2.0 | pass | pass |  |
 | base64 | 2.1 | pass | pass |  |
 | base64-bytestring | 1.2.1.0 | pass | pass |  |
 | basement | 0.0.16 | pass | none |  |
+| bencoding | 0.4.5.6 | pass | pass |  |
 | bifunctors | 5.6.3 | pass | fail | tests/BifunctorSpec.hs:158:13: error: stock Functor deriving does not yet support empty data declarations |
 | binary | 0.8.9.3 | pass | ghc fail |  |
 | binary-orphans | 1.0.6 | pass | pass |  |
@@ -94,8 +105,11 @@ compile again the packages that failed with aihc, give the option
 | blaze-markup | 0.8.3.0 | pass | pass |  |
 | bloodhound | 1.0.0.0 | pass | ghc fail |  |
 | brick | 3.1 | pass | fail | timed out after 1800 seconds |
+| bson | 0.4.0.1 | pass | pass |  |
 | bv-sized | 1.0.8 | pass | pass |  |
+| bytes | 0.17.5 | pass | none |  |
 | bytestring | 0.12.2.0 | pass | fail | In filepath-1.4.301.0: The package filepath-1.4.301.0 is installed into the store but depends on the local package bytestring-0.12.2.0. Pass --immutable to inst |
+| bytestring-lexing | 0.5.0.16 | pass | pass |  |
 | c2hs | 0.28.8 | pass | ghc fail |  |
 | cabal-debian | 5.5.1 | pass | - |  |
 | cabal-doctest | 1.0.13 | pass | none |  |
@@ -113,6 +127,7 @@ compile again the packages that failed with aihc, give the option
 | citeproc | 0.14.2 | pass | pass |  |
 | classy-prelude | 1.5.0.3 | pass | pass |  |
 | clay | 0.16.1 | fail | - | timed out after 1800 seconds |
+| clientsession | 0.9.3.0 | pass | pass |  |
 | clock | 0.8.4 | pass | ghc fail |  |
 | cmark | 0.6.1 | pass | pass |  |
 | cmdargs | 0.10.22 | pass | none |  |
@@ -120,6 +135,7 @@ compile again the packages that failed with aihc, give the option
 | cobot-io | 0.1.5.8 | fail | - | src/Bio/Chain/Alignment/Scoring.hs:6:5: error: unbound type name ‘BLOSUM62’ |
 | colour | 2.3.7 | pass | fail | In ansi-terminal-types-1.1.3: The package ansi-terminal-types-1.1.3 is installed into the store but depends on the local package colour-2.3.7. Pass --immutable |
 | combinat | 0.2.10.1 | pass | ghc fail |  |
+| commonmark | 0.3.2 | pass | fail | Test suite test-commonmark: FAIL (exit code 1) |
 | commonmark-extensions | 0.2.8 | pass | pass |  |
 | comonad | 5.0.10 | pass | none |  |
 | concurrent-output | 1.10.21 | pass | none |  |
@@ -138,18 +154,24 @@ compile again the packages that failed with aihc, give the option
 | cql-io | 2.0.0 | pass | - |  |
 | criterion | 1.6.5.0 | pass | fail | tests/Properties.hs:9:8: error: ambiguous: module name ‘Prelude.Compat’ |
 | crypto-api | 0.13.3 | pass | none |  |
+| cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
 | crypton | 2.3.1 | pass | fail | The plan needs build tools this compiler cannot run: |
+| crypton-connection | 0.4.6 | pass | none |  |
 | crypton-x509 | 1.11.1 | pass | pass |  |
 | crypton-x509-store | 1.10.2 | pass | pass |  |
+| crypton-x509-system | 1.10.2 | pass | none |  |
 | crypton-x509-validation | 1.11.0 | pass | pass |  |
 | cryptonite | 0.30 | pass | fail | Test suite test-cryptonite: FAIL (exit code 1) |
+| csound-expression-typed | 0.2.9.0 | pass | none |  |
 | data-accessor | 0.2.3.1 | pass | none |  |
 | data-default | 0.8.0.2 | pass | pass |  |
 | data-default-class | 0.2.0.0 | pass | none |  |
 | data-fix | 0.3.4 | pass | none |  |
 | dataframe | 3.8.0.0 | fail | - | In dataframe-operations-2.7.0.0: FC generation failed: DataFrame.Operations.Subset: missing given dictionary for ClassPred (TyConInternal "Show" (PackageId {pac |
+| debian | 4.1.2 | pass | pass |  |
 | deepseq | 1.5.2.0 | pass | pass |  |
 | deferred-folds | 0.9.18.10 | pass | pass |  |
+| dejafu | 2.4.0.8 | pass | none |  |
 | dependent-sum | 0.7.2.0 | pass | none |  |
 | deriving-compat | 0.6.8 | pass | fail | In spec (test suite): FC lint failed: |
 | dhall | 1.42.3 | pass | ghc fail |  |
@@ -158,14 +180,18 @@ compile again the packages that failed with aihc, give the option
 | diagrams-lib | 1.6.1 | pass | pass |  |
 | diagrams-rasterific | 1.5.0.1 | pass | pass |  |
 | digest | 0.0.2.1 | pass | none |  |
+| digit | 0.15 | pass | ghc fail |  |
 | direct-sqlite | 2.3.29 | pass | fail | Test suite test: FAIL (exit code 1) |
 | directory | 1.3.11.0 | pass | pass |  |
+| discord-haskell | 1.20.0 | pass | none |  |
 | distributed-process | 0.7.10 | pass | none |  |
 | distributive | 0.6.3 | pass | pass |  |
 | dlist | 1.0 | pass | ghc fail |  |
 | dns | 4.2.1 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
+| dobutokO2 | 0.45.3.0 | fail | - | ListQuantizer.hs:58:14: error: ambiguous: it can name GHC.Internal.Base.foldr or GHC.Internal.Foldable.foldr: term name ‘foldr’ |
 | dotenv | 0.12.0.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | double-conversion | 2.0.5.0 | pass | fail | Test suite tests: FAIL (exit code 1) |
+| easy-file | 0.2.6 | pass | pass |  |
 | either | 5.0.3 | pass | pass |  |
 | entropy | 0.4.1.11 | pass | none |  |
 | ersatz | 0.6 | pass | ghc fail |  |
@@ -174,19 +200,23 @@ compile again the packages that failed with aihc, give the option
 | exceptions | 0.10.12 | pass | fail | In filepath-1.4.301.0: The package filepath-1.4.301.0 is installed into the store but depends on the local package exceptions-0.10.12. Pass --immutable to insta |
 | extra | 1.8.1 | pass | pass |  |
 | fast-logger | 3.3.0 | pass | ghc fail |  |
+| fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
 | filepath | 1.5.5.0 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package filepath-1.5.5.0. Pass --immutable to install both into t |
 | fingertree | 0.1.6.3 | pass | fail | tests/ft-properties.hs:7:8: error: module ‘Data.FingerTree’ not found |
+| flatparse | 0.5.6.1 | pass | pass |  |
 | foldl | 1.4.18 | pass | ghc fail |  |
 | force-layout | 0.4.1 | pass | none |  |
 | formatting | 7.2.0 | pass | pass |  |
+| foundation | 0.0.30 | pass | fail | tests/Test/Foundation/Network/IPv6.hs:27:21: error: unsolved constraint Ord (Word16, Word16, Word16, Word16, Word16, Word16, Word16, Word16) |
 | free | 5.2 | pass | none |  |
 | free-functors | 1.3 | fail | - | src/Data/Functor/HCofree.hs:95:19: error: unsolved constraint Comonad (HCofree Comonad g) |
 | fused-effects | 1.1.2.7 | pass | ghc fail |  |
 | generic-deriving | 1.14.7 | pass | fail | In spec (test suite): Template Haskell failed in module ExampleSpec: The compiler does not support the type ListT in a splice result.) |
 | generics-sop | 0.5.1.4 | pass | fail | test/Example.hs:240:3: error: unsolved constraint Show (NS I t0) |
 | ghc-events | 0.21.0.0 | pass | pass |  |
+| ghcid | 1.0.0 | pass | ghc fail |  |
 | ginger | 0.10.6.0 | pass | pass |  |
 | github | 0.30.0.2 | pass | fail | The plan needs build tools this compiler cannot run: |
 | gloss | 1.13.2.2 | pass | none |  |
@@ -197,20 +227,25 @@ compile again the packages that failed with aihc, give the option
 | haddock-library | 1.11.0 | pass | fail | Aihc/Entry.hs:5:19: error: unbound term name ‘main’ |
 | hakyll | 4.17.0.0 | pass | pass |  |
 | half | 0.3.3 | pass | pass |  |
+| hamlet | 1.2.0 | pass | none |  |
 | happstack-server | 7.9.5 | pass | pass |  |
 | happy | 2.2 | pass | ghc fail |  |
 | happy-lib | 2.2 | pass | none |  |
 | hashable | 1.5.1.0 | pass | pass |  |
 | hashtables | 1.4.2 | pass | pass |  |
 | haskeline | 0.8.5.0 | pass | ghc fail |  |
+| haskell-lexer | 1.2.1 | pass | none |  |
 | haskell-src-exts | 1.24.0 | pass | pass |  |
 | haskell-src-meta | 0.8.16 | pass | pass |  |
+| haskoin-core | 3.0.1 | pass | fail | test/Haskoin/Transaction/JudgeSpec.hs:112:1: error: could not match TxOut with SigInput |
 | haskoin-store-data | 4.0.0 | pass | - |  |
 | hasql | 2.2.0.0 | pass | ghc fail |  |
 | hasql-pool | 1.7.0.0 | pass | ghc fail |  |
+| hasql-transaction | 1.2.3.3 | pass | ghc fail |  |
 | hedgehog | 1.7 | pass | pass |  |
 | hedis | 0.16.4 | pass | ghc fail |  |
 | hjsmin | 0.2.1 | pass | ghc fail |  |
+| hkgr | 0.5.1 | pass | none |  |
 | hledger | 2.0 | pass | pass |  |
 | hledger-ui | 2.0 | pass | - |  |
 | hledger-web | 2.0 | fail | - | In hledger-web-2.0: Template Haskell failed in module Hledger.Web.App: The compiler does not support the pattern ViewP in a splice result.) |
@@ -218,58 +253,78 @@ compile again the packages that failed with aihc, give the option
 | hoauth2 | 2.15.2 | fail | - | The plan has packages with known defects: |
 | hpack | 0.39.6 | pass | pass |  |
 | hsc2hs | 0.68.10 | pass | pass |  |
+| hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
 | hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code -6) |
 | hspec-discover | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | hspec-expectations | 0.8.4 | pass | pass |  |
+| hspec-meta | 2.11.18 | pass | none |  |
 | http-api-data | 0.7 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http-client | 0.7.19 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http-client-tls | 0.4.0 | pass | pass |  |
 | http-conduit | 2.3.9.1 | pass | ghc fail |  |
 | http-date | 0.0.13 | pass | pass |  |
+| http-media | 0.8.1.1 | pass | pass |  |
 | http-types | 0.12.6 | pass | ghc fail |  |
 | http2 | 5.4.14 | pass | fail | The plan needs build tools this compiler cannot run: |
 | http3 | 0.1.12 | pass | pass |  |
 | hvega | 0.12.0.7 | pass | pass |  |
+| hw-prim | 0.6.3.2 | pass | ghc fail |  |
+| hxt | 9.3.1.22 | pass | none |  |
 | hyphenation | 0.8.3 | pass | none |  |
 | indexed-traversable | 0.1.5 | pass | none |  |
 | indexed-traversable-instances | 0.1.2.1 | pass | pass |  |
+| insert-ordered-containers | 0.4 | pass | fail | Test suite ins-ord-containers-tests: FAIL (exit code 1) |
 | integer-logarithms | 1.0.5 | pass | pass |  |
 | invariant | 0.6.5 | pass | pass |  |
 | io-streams | 1.5.2.2 | pass | pass |  |
 | iproute | 1.8.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
+| keiro-dsl | 0.27.0.0 | fail | - | src/Effectful/Labeled/Error.hs:92:23: error: unsolved constraint :> (Labeled t0 (Error e)) es |
 | keter | 2.5.0 | pass | pass |  |
+| language-c-quote | 0.13.0.2 | pass | pass |  |
+| language-docker | 16.0.1 | pass | pass |  |
 | lens | 5.3.6 | pass | fail | tests/templates.hs:324:12: error: could not match b with b' |
 | libarchive | 3.0.6.0 | fail | - | src/Codec/Archive/Foreign/Archive/Macros.chs:44:8: error: module ‘Codec.Archive.Types’ not found |
 | lifted-async | 0.11.0 | pass | pass |  |
+| lifted-base | 0.2.3.12 | pass | ghc fail |  |
 | linear | 1.23.3 | pass | pass |  |
 | liquid-fixpoint | 0.9.6.3.8 | fail | - | src/Language/REST/SMT.hs:55:24: error: not exported: term name ‘dataToTag#’ |
 | logict | 0.8.2.0 | pass | pass |  |
 | lsp | 2.8.0.0 | fail | - | In lsp-types-2.4.0.0: Template Haskell failed in module Language.LSP.Protocol.Types.Lens: splice 0 (after reify of ImplementationParams, Maybe, ProgressToken, M |
 | lsp-test | 0.18.0.0 | pass | ghc fail |  |
 | lsp-types | 2.4.0.0 | fail | - | In lsp-types-2.4.0.0: Template Haskell failed in module Language.LSP.Protocol.Types.Lens: splice 0 (after reify of ImplementationParams, Maybe, ProgressToken, M |
+| lucid | 2.11.20260427 | pass | pass |  |
 | math-functions | 0.3.4.4 | pass | fail | Test suite math-function-tests: FAIL (exit code 1) |
 | megaparsec | 9.8.3 | pass | none |  |
 | memory | 0.18.0 | pass | pass |  |
 | microlens | 0.5.0.0 | pass | none |  |
+| microlens-mtl | 0.2.1.1 | pass | none |  |
+| microlens-platform | 0.4.4.2 | pass | none |  |
 | microlens-th | 0.4.3.18 | pass | pass |  |
+| mighttpd2 | 4.0.12 | fail | - | The plan has packages with known defects: |
 | mime-types | 0.1.2.2 | pass | none |  |
 | mmorph | 1.2.2 | pass | none |  |
 | monad-control | 1.0.3.1 | pass | none |  |
 | monad-logger | 0.3.42 | pass | none |  |
 | mongoDB | 2.7.1.4 | fail | - | The plan has packages with known defects: |
 | mono-traversable | 1.0.21.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| monoid-subclasses | 1.2.6.1 | pass | pass |  |
 | msgpack | 1.0.1.0 | pass | pass |  |
 | mtl | 2.3.2 | pass | none |  |
+| mustache | 2.4.3.1 | pass | pass |  |
 | mwc-random | 0.15.3.0 | pass | ghc fail |  |
+| neat-interpolation | 0.5.1.4 | pass | pass |  |
 | network | 3.2.16.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | network-byte-order | 0.1.10 | pass | none |  |
 | network-uri | 2.6.4.2 | pass | pass |  |
 | ngx-export | 1.7.11.1 | pass | none |  |
+| old-time | 1.1.1.0 | pass | fail | clang: error: linker command failed with exit code 1 (use -v to see invocation) |
+| opaleye | 0.10.8.0 | pass | ghc fail |  |
 | optparse-applicative | 0.19.0.0 | pass | fail | tests/Examples/Cabal.hs:44:17: error: unhandled syntax: term name ‘EProc’ |
+| optparse-generic | 1.5.3 | pass | none |  |
 | os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
 | pandoc | 3.14 | pass | ghc fail |  |
 | pandoc-crossref | 0.3.26 | fail | - | lib-internal/Text/Pandoc/CrossRef/Util/Generic.hs:98:1: error: could not match [t0] → WS [t0] with b |
@@ -286,39 +341,52 @@ compile again the packages that failed with aihc, give the option
 | persistent-sqlite | 2.13.3.1 | pass | fail | src/Init.hs:87:8: error: module ‘Control.Monad.Logger’ not found |
 | persistent-template | 2.12.0.0 | pass | none |  |
 | phino | 0.0.173 | pass | ghc fail |  |
+| pointed | 5.0.5 | pass | none |  |
 | pontarius-xmpp | 0.5.7.2 | fail | - | The plan has packages with known defects: |
 | postgresql-binary | 0.15.0.1 | pass | ghc fail |  |
 | postgresql-libpq | 0.11.0.0 | pass | pass |  |
 | postgresql-simple | 0.7.0.1 | pass | ghc fail |  |
+| pretty-show | 1.10 | pass | none |  |
 | pretty-simple | 4.1.4.0 | pass | none |  |
 | prettyprinter | 1.7.2 | pass | ghc fail |  |
 | prettyprinter-ansi-terminal | 1.1.4 | pass | ghc fail |  |
 | primitive | 0.9.1.0 | pass | pass |  |
+| primitive-extras | 0.10.2.2 | pass | pass |  |
 | process | 1.6.30.0 | pass | none |  |
 | profunctors | 5.6.3 | pass | none |  |
 | propellor | 5.18 | fail | - | src/Propellor/Property.hs:302:1: error: unsolved constraint t0 MetaType ~ DemoteRep 'KProxy |
 | protolude | 0.3.5 | pass | none |  |
 | psqueues | 0.2.8.3 | pass | pass |  |
+| pusher-http-haskell | 2.1.0.28 | fail | - | The plan has packages with known defects: |
 | quic | 0.3.27 | pass | pass |  |
 | quickcheck-instances | 0.4 | pass | pass |  |
 | random | 1.3.1 | pass | fail | test/Spec.hs:285:45: error: unsolved constraint StatefulGen g m |
+| ratel | 2.0.0.19 | pass | pass |  |
 | rattletrap | 14.1.4 | pass | ghc fail |  |
 | reactive-banana | 1.3.2.0 | pass | fail | Test suite unit: FAIL (exit code 1) |
+| rebase | 1.23 | pass | none |  |
 | recursion-schemes | 5.2.3 | pass | pass |  |
+| reducers | 3.12.5 | pass | none |  |
 | reflection | 2.1.9 | pass | fail | Test suite spec: FAIL (exit code -11) |
 | regex-base | 0.94.0.3 | pass | none |  |
 | regex-posix | 0.96.0.2 | pass | none |  |
 | regex-tdfa | 1.3.2.7 | pass | fail | Could not resolve dependencies. The plan needs packages that aihc cannot build: |
+| relational-query | 0.12.3.1 | pass | pass |  |
 | resourcet | 1.3.0 | pass | pass |  |
 | retry | 0.9.3.1 | pass | pass |  |
 | safe | 0.3.21 | pass | pass |  |
+| safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
+| sbp | 6.5.2 | pass | pass |  |
 | sbv | 14.9 | pass | ghc fail |  |
 | scientific | 0.3.10.0 | pass | fail | Test suite test-scientific: FAIL (exit code 1) |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
 | servant | 0.20.3.0 | pass | fail | test/Servant/LinksSpec.hs:133:9: error: unsolved constraint Or (IsElem' (:> "hi" (:> (Capture' '[] "name" [Char]) (:> (QueryParam' (': Required '[]) "capital" B |
+| servant-auth-server | 0.4.10.0 | fail | - | In servant-auth-server-0.4.10.0: FC lint failed: |
+| servant-blaze | 0.9.1 | pass | pass |  |
 | servant-client | 0.20.3.0 | pass | fail | README.lhs:1:1: error: unexpected # |
+| servant-client-core | 0.20.3.0 | pass | pass |  |
 | servant-docs | 0.13.1 | pass | fail | test/Servant/DocsSpec.hs:82:15: error: unsolved constraint Or (IsIn (:> (ReqBody' (': Required (': Strict '[])) (': JSON '[]) [Char]) (Verb 'POST 200 (': JSON ' |
 | servant-lucid | 0.9.0.6 | pass | pass |  |
 | servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
@@ -327,6 +395,7 @@ compile again the packages that failed with aihc, give the option
 | shakespeare | 2.2.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | shelly | 1.12.1.1 | pass | fail | test/src/LiftedSpec.hs:20:32: error: unsolved constraint ToFilePath t0 |
 | simple-sendfile | 0.2.34 | pass | fail | timed out after 1800 seconds |
+| singletons | 3.0.4 | pass | fail | tests/ByHand2.hs:240:1: error: kind mismatch: expected a, got Type |
 | skylighting | 0.15.0.1 | pass | none |  |
 | skylighting-core | 0.15.0.1 | pass | pass |  |
 | snap | 1.1.3.3 | fail | - | The plan has packages with known defects: |
@@ -335,23 +404,35 @@ compile again the packages that failed with aihc, give the option
 | some | 1.1 | pass | pass |  |
 | split | 0.2.5.1 | pass | pass |  |
 | splitmix | 0.1.3.2 | pass | pass |  |
+| sqlite-simple | 0.4.19.0 | pass | fail | Test suite test: FAIL (exit code 1) |
 | statistics | 0.16.5.0 | pass | ghc fail |  |
 | stm | 2.5.3.1 | pass | none |  |
+| stm-containers | 1.2.2 | pass | pass |  |
 | stratosphere | 1.0.1 | pass | ghc fail |  |
+| streaming | 0.2.4.0 | pass | pass |  |
+| streaming-bytestring | 0.3.4 | pass | pass |  |
 | streaming-commons | 0.2.3.1 | pass | pass |  |
+| streamly | 0.11.1 | pass | none |  |
 | strict | 0.5.1 | pass | none |  |
 | swagger2 | 2.9.2 | pass | ghc fail |  |
+| swish | 0.10.11.0 | pass | fail | Test suite test-builtinmap: FAIL (exit code 1) |
 | syb | 0.7.4 | pass | pass |  |
+| syntactic | 3.8.5 | fail | - | src/Language/Syntactic/Sugar.hs:137:12: error: unsolved constraint SyntacticN f (SmartFun t0 sig) |
+| system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
 | tagged | 0.9 | pass | none |  |
 | tar | 0.7.2.0 | pass | fail | In properties (test suite): FC lint failed: |
 | tasty | 1.5.5 | pass | none |  |
+| tasty-golden | 2.3.6 | pass | pass |  |
 | tasty-hunit | 0.10.2 | pass | none |  |
 | tasty-quickcheck | 0.11.1 | pass | pass |  |
 | temporary | 1.3 | pass | pass |  |
 | texmath | 0.13.3.5 | pass | fail | Data/Aeson/Types/Internal.hs:130:5: error: not a method of the class Monad: term name ‘fail’ |
 | text | 2.1.5 | pass | ghc fail |  |
+| text-builder | 1.0.0.6 | pass | pass |  |
+| text-icu | 0.8.0.5 | pass | ghc fail |  |
 | text-iso8601 | 0.2.0.0 | pass | pass |  |
 | text-short | 0.1.6.1 | pass | fail | timed out after 1800 seconds |
+| text-show | 3.11.4 | fail | - | In text-show-3.11.4: Template Haskell failed in module TextShow.GHC.Event: The splice cannot use the package ghc-internal of FdKey.) |
 | th-abstraction | 0.7.2.0 | pass | fail | In unit-tests (test suite): FC generation failed: Types: unbound runtime-representation variable: rep314350 |
 | th-compat | 0.1.7 | pass | fail | The plan needs build tools this compiler cannot run: |
 | th-expand-syns | 0.4.12.0 | pass | pass |  |
@@ -364,6 +445,7 @@ compile again the packages that failed with aihc, give the option
 | time-compat | 1.9.9 | pass | pass |  |
 | time-manager | 0.5.2 | pass | pass |  |
 | tls | 2.6.5 | pass | fail | The plan needs build tools this compiler cannot run: |
+| toysolver | 0.10.0 | pass | fail | aihc runtime: collector reached an invalid address |
 | transformers | 0.6.3.0 | pass | none |  |
 | transformers-base | 0.4.6.1 | pass | none |  |
 | transformers-compat | 0.8 | pass | none |  |
@@ -371,32 +453,44 @@ compile again the packages that failed with aihc, give the option
 | turtle | 1.6.2 | pass | ghc fail |  |
 | typed-process | 0.2.13.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | typst | 0.12.1 | pass | fail | Test suite typst-test: FAIL (exit code -6) |
+| unicode-collation | 0.1.3.7 | pass | pass |  |
 | unix | 2.8.8.0 | pass | ghc fail |  |
 | unix-compat | 0.7.4.1 | pass | pass |  |
 | unix-time | 0.6.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | unliftio | 0.2.25.1 | pass | ghc fail |  |
+| unliftio-core | 0.2.1.0 | pass | none |  |
 | unordered-containers | 0.2.21.1 | pass | fail | 0 of 1 test suite passed. |
+| utf8-string | 1.0.2 | pass | pass |  |
 | uuagc | 0.9.57 | pass | none |  |
 | uuid | 1.3.16.1 | pass | pass |  |
 | uuid-types | 1.0.6.1 | pass | pass |  |
 | vault | 0.3.2.0 | pass | pass |  |
 | vector | 0.13.2.0 | pass | ghc fail |  |
 | vector-algorithms | 0.9.1.1 | pass | fail | timed out after 1800 seconds |
+| vector-binary-instances | 0.2.5.2 | pass | pass |  |
 | versions | 6.0.9 | pass | pass |  |
 | void | 0.7.4 | pass | none |  |
 | vty | 6.7 | pass | none |  |
 | wai | 3.2.5 | pass | pass |  |
+| wai-app-file-cgi | 3.3.0 | fail | - | The plan has packages with known defects: |
 | wai-app-static | 3.2.1 | pass | pass |  |
 | wai-extra | 3.1.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | wai-logger | 2.5.1 | pass | pass |  |
 | warp | 3.4.22 | pass | fail | The plan needs build tools this compiler cannot run: |
 | warp-tls | 3.4.19 | pass | pass |  |
 | web-routes | 0.27.17 | pass | pass |  |
+| webauthn | 0.12.0.0 | fail | - | src/Crypto/WebAuthn/AttestationStatementFormat/None.hs:26:1: error: unsolved constraint Exception (AttStmtVerificationError Format) |
 | websockets | 0.13.0.0 | pass | pass |  |
+| witch | 1.4.0.1 | pass | fail | Test suite witch-test-suite: FAIL (exit code 1) |
 | witherable | 0.5 | pass | pass |  |
+| word8 | 0.1.4 | pass | pass |  |
 | x509 | 1.7.7 | pass | pass |  |
+| xcffib | 1.14.0 | pass | pass |  |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
+| xmlhtml | 0.2.5.4 | pass | fail | Test suite testsuite: FAIL (exit code -6) |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
+| yesod-auth-oauth2 | 0.8.0.0 | fail | - | The plan has packages with known defects: |
+| yesod-test | 1.7.0.3 | pass | fail | In test (test suite): Template Haskell failed in module Main: The compiler does not support the pattern ViewP in a splice result.) |
 | zip-archive | 0.5 | pass | pass |  |
 | zlib | 0.7.1.1 | pass | pass |  |
 
@@ -413,6 +507,7 @@ compile again the packages that failed with aihc, give the option
 | DSH | 0.12.0.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: kure => dlist>=0.6 && <1) |
 | Frames | 0.7.4.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: Frames => base>=4.10 && <4.20) |
 | GPipe | 2.2.5 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: GPipe => transformers>=0.5.2 && <0.6) |
+| Gifcurry | 3.0.0.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: Gifcurry => base>=4.9 && <4.10) |
 | HDBC-postgresql | 2.5.0.2 | Error: [Cabal-6666] The program 'pgconfig or pg_config' is required but it could not be found. |
 | HaRe | 0.8.4.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: HaRe => base>=4.8.1.0 && <4.10) |
 | LambdaHack | 0.11.0.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pkg-config package SDL2_ttf>=2.0.12, not found in the pkg-config database) |
@@ -543,6 +638,7 @@ compile again the packages that failed with aihc, give the option
 | control-monad-exception | 0.11.4 | Control/Monad/Loc/Transformers.hs:11:1: error: [GHC-61948] Could not find module ‘Control.Monad.Trans.Error’. |
 | couchdb-conduit | 0.10.6 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: couchdb-conduit => transformers>=0.2 && <0.4) |
 | cpsa | 4.4.9 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: cpsa => deepseq>=1.4.8 && <1.5, bytestring => deepseq==1.5.1.0/installed-e519) |
+| crackNum | 4.8 | Error: [Cabal-7107] Could not resolve dependencies: |
 | creatur | 5.9.30 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: creatur => unix^>=2.7.2) |
 | cryptocipher | 0.6.2 | Crypto/Cipher/Blowfish/Primitive.hs:47:36: error: [GHC-39999] • No instance for ‘MonadFail (Either String)’ |
 | cuda | 0.13.0.0 | Error: setup: |
@@ -589,7 +685,9 @@ compile again the packages that failed with aihc, give the option
 | ghc-lib-parser-ex | 9.14.2.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: hpc => containers>=0.4.1 && <0.8) |
 | ghc-mod | 5.8.0.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: ghc-mod => base<4.10 && >=4.6.0.1) |
 | ghc-prof | 1.4.1.14 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: ghc-prof => base>=4.6 && <4.20) |
+| ghc-tags-plugin | 1.0.0.0 | Error: [Cabal-7107] Could not resolve dependencies: |
 | ghc-tcplugin-api | 0.20.1.1 | Error: [Cabal-7107] Could not resolve dependencies: |
+| ghc-tcplugins-extra | 0.5 | Error: [Cabal-7107] Could not resolve dependencies: |
 | ghc-typelits-extra | 0.5.4 | Error: [Cabal-7107] Could not resolve dependencies: |
 | ghc-typelits-knownnat | 0.8.4 | Error: [Cabal-7107] Could not resolve dependencies: |
 | ghc-typelits-natnormalise | 0.9.7 | Error: [Cabal-7107] Could not resolve dependencies: |
@@ -678,6 +776,7 @@ compile again the packages that failed with aihc, give the option
 | http-proxy | 0.1.2.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: http-proxy => warp-tls>=3.3 && <3.4) |
 | http2-client | 0.10.0.2 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: http2-client => base>=4.7 && <4.20) |
 | husk-scheme | 3.20 | hs-src/Language/Scheme/Plugins/CPUTime.hs:28:8: error: [GHC-88464] Variable not in scope: |
+| hw-json | 1.3.3.1 | /nix/store/v1zb8pqd25hsj0wd748nfczsa8ygciba-clang-wrapper-21.1.8/resource-root/include/immintrin.h:14:2: error: "This header is only meant to be used on x86 and |
 | idris | 1.3.4 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: idris => vector<0.13) |
 | ihaskell | 0.13.0.0 | Error: [Cabal-7107] Could not resolve dependencies: |
 | imm | 2.1.3.0 | src/main/Database/SQLite.hs:146:27: error: [GHC-18872] • Couldn't match type: Database.Beam.Backend.SQL.SQL92.Sql92ExpressionSelectSyntax |
@@ -724,6 +823,7 @@ compile again the packages that failed with aihc, give the option
 | phonetic-languages-simplified-generalized-examples-array | 0.19.0.1 | Phonetic/Languages/Simplified/DataG/Base.hs:107:30: error: [GHC-39999] • Could not deduce ‘Eq b’ |
 | pinboard | 0.10.3.0 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pinboard => vector>=0.10.9 && <0.13) |
 | plot | 0.2.3.12 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: pkg-config package pango>=0 && <1.26.0 \|\| >1.26.2, not found in the pkg-config database) |
+| plugins | 1.6.2.1 | Error: [Cabal-7107] Could not resolve dependencies: |
 | potoki | 2.1.4.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: potoki-core => vector>=0.12 && <0.13) |
 | potoki-core | 2.3.4.1 | Error: [Cabal-7107] Could not resolve dependencies: (conflict: potoki-core => vector>=0.12 && <0.13) |
 | preamble | 0.0.65 | src/Preamble/Prelude.hs:86:20: error: [GHC-87543] Ambiguous occurrence ‘show’. |
