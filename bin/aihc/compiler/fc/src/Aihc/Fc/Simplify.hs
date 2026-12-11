@@ -8148,7 +8148,7 @@ renameBinder :: Map Name Name -> Binder -> FreshM (Binder, Map Name Name)
 renameBinder renaming binder = do
   ty <- renameType renaming (binderType binder)
   name <- freshName (binderName binder)
-  pure (Binder name ty, Map.insert (binderName binder) name renaming)
+  pure (binder {binderName = name, binderType = ty}, Map.insert (binderName binder) name renaming)
 
 renameBinders :: Map Name Name -> [Binder] -> FreshM ([Binder], Map Name Name)
 renameBinders renaming =

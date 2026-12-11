@@ -289,7 +289,10 @@ workerWrapperProgram primPackage home scope whole program =
       -- not tidy the program again.
       if reportWorkers final == 0
         then (program, final)
-        else (tidyProgram (addTupleImports program {programDecls = rewritten}), final)
+        else
+          -- A worker has the location of its original.
+          let locations = inheritLocations workers (programLocations program)
+           in (tidyProgram (addTupleImports program {programDecls = rewritten, programLocations = locations}), final)
 
 addReports :: WorkerWrapperReport -> WorkerWrapperReport -> WorkerWrapperReport
 addReports a b =

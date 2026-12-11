@@ -62,7 +62,11 @@ data LowerEnv = LowerEnv
     -- | The type environment of the top level, without the binders of a
     -- local scope. 'publicEntry' uses it, because an equality in a local
     -- scope can change a representation.
-    lowerTopTypes :: !TypeOf.TypeEnv
+    lowerTopTypes :: !TypeOf.TypeEnv,
+    -- | The place in the source of the innermost local binding or lambda
+    -- that lowering works on, if it has one. A thunk or a closure takes
+    -- this place. See 'grinSourceLocations'.
+    lowerSource :: !(Maybe Fc.SourceLocation)
   }
 
 -- | The function that another unit calls directly for a saturated use of a
@@ -134,10 +138,19 @@ data LowerState = LowerState
     -- | The closure of each foreign export, by the name of its global. The
     -- C function of the export applies it. See 'lowerForeignExport'.
     lowerExportGlobals :: !(Map Text GrinNode),
-    -- | Each function that lowering made, with the top-level value that
-    -- it comes from. See 'grinSourceLocations'.
-    lowerFunctionValuesRev :: ![(FunctionName, Fc.Name)]
+    -- | Each function that lowering made, with the place in the source
+    -- that it comes from. See 'grinSourceLocations'.
+    lowerFunctionValuesRev :: ![(FunctionName, FunctionSource)]
   }
+
+-- | The place in the source of a function that lowering made.
+data FunctionSource
+  = -- | The function comes from a local binding or a lambda with this
+    -- place.
+    FunctionAt !Fc.SourceLocation
+  | -- | The function comes from this top-level value, and from no local
+    -- binding or lambda with a place.
+    FunctionOfValue !Fc.Name
 
 type LowerM = StateT LowerState (Either String)
 
@@ -162,7 +175,7 @@ lowerProgram primPackage program = do
       globals = globalNameTable types
       constructorArities = constructorArityTable types
       declaredValues = Set.fromList [Fc.valName declaration | Fc.DeclVal declaration <- Fc.programDecls program]
-      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty types
+      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty types Nothing
       publicEntries =
         Map.fromList
           [ (Fc.valName declaration, entry)
@@ -204,12 +217,12 @@ lowerProgram primPackage program = do
 
 -- | The source locations of the functions and the constructors of a
 -- program. See 'grinSourceLocations'.
-sourceLocations :: Fc.Program -> [(FunctionName, Fc.Name)] -> Map Text GrinSourceLocation
+sourceLocations :: Fc.Program -> [(FunctionName, FunctionSource)] -> Map Text GrinSourceLocation
 sourceLocations program functionValues =
   Map.fromList
     ( [ (unFunctionName function, location)
-      | (function, value) <- functionValues,
-        Just location <- [locate value]
+      | (function, source) <- functionValues,
+        Just location <- [locateSource source]
       ]
         <> [ (constructorTag (Fc.conName con), location)
            | Fc.DeclType declaration <- Fc.programDecls program,
@@ -218,6 +231,10 @@ sourceLocations program functionValues =
            ]
     )
   where
+    locateSource source =
+      case source of
+        FunctionAt location -> Just (grinLocation location)
+        FunctionOfValue value -> locate value
     locate name = grinLocation <$> Map.lookup name (Fc.programLocations program)
     grinLocation location =
       GrinSourceLocation
@@ -1959,9 +1976,9 @@ lowerLetWith env binding body continuation
           captureNames = lexicalNames (Set.fromList (concatMap expand (Set.toList (freeVariables rhs))))
           captures = [other | other <- captureNames, Map.member other (lowerLocals env)]
       entry <- freshFunction "closure"
-      shape <- closureShape env rhs
+      shape <- closureShape (sourcedBy binder env) rhs
       loweredBody <- lowerExpr (valueParameterEnv (valueParameters env rhs shape) shape) (closureBody shape)
-      emitFunction
+      emitFunctionAt (lowerSource (closureBodyEnv shape))
         GrinFunction
           { grinFunctionName = entry,
             grinFunctionParameters = concatMap (lowerLocals env Map.!) captures <> concat (closureParameters shape),
@@ -1983,9 +2000,12 @@ lowerLetBinding :: LowerEnv -> Fc.Bind -> (LowerEnv -> LowerM GrinExpr) -> Lower
 lowerLetBinding env binding continuation = do
   let binder = Fc.bindBinder binding
       hint = Fc.nameText (Fc.binderName binder)
+      -- The right-hand side has the place of the binding. The body does
+      -- not.
+      rhsEnv = sourcedBy binder env
   representation <- binderRep env binder
   if isLiftedRuntimeRep representation
-    then lowerLazy env hint (Fc.bindRhs binding) $ \case
+    then lowerLazy rhsEnv hint (Fc.bindRhs binding) $ \case
       GrinVarValue variable -> continuation (bindLocal env binder [variable])
       value -> do
         variable <- freshVar hint representation
@@ -1993,7 +2013,7 @@ lowerLetBinding env binding continuation = do
         pure (GrinBind [variable] (GrinConstant [value]) rest)
     else do
       variables <- freshVars hint representation
-      loweredRhs <- lowerExpr env (Fc.bindRhs binding)
+      loweredRhs <- lowerExpr rhsEnv (Fc.bindRhs binding)
       rest <- continuation (bindLocal env binder variables)
       pure (GrinBind variables loweredRhs rest)
 
@@ -2004,7 +2024,7 @@ lowerRec :: LowerEnv -> [Fc.Bind] -> Fc.Expr -> LowerM GrinExpr
 lowerRec env bindings body
   | all (isFunctionExpression . Fc.bindRhs) bindings = do
       let typedEnv = foldr (extendTermBinder . Fc.bindBinder) env bindings
-      shapes <- mapM (closureShape typedEnv . Fc.bindRhs) bindings
+      shapes <- mapM (\binding -> closureShape (sourcedBy (Fc.bindBinder binding) typedEnv) (Fc.bindRhs binding)) bindings
       let arities = Map.fromList (zip (map (Fc.binderName . Fc.bindBinder) bindings) (map (length . closureParameters) shapes))
       if all (saturatedUses arities) (body : map Fc.bindRhs bindings)
         then do
@@ -2024,7 +2044,7 @@ lowerRec env bindings body
           forM_ (zip3 bindings entries shapes) $ \(binding, entry, shape) -> do
             let bodyEnv = (valueParameterEnv (valueParameters typedEnv (Fc.bindRhs binding) shape) shape) {lowerLocalFunctions = lowerLocalFunctions liftedEnv}
             lowered <- lowerExpr bodyEnv (closureBody shape)
-            emitFunction (GrinFunction entry (fields <> concat (closureParameters shape)) (closureResultRep shape) lowered)
+            emitFunctionAt (lowerSource (closureBodyEnv shape)) (GrinFunction entry (fields <> concat (closureParameters shape)) (closureResultRep shape) lowered)
           lowerExpr liftedEnv body
         else lowerRecBindings env bindings (`lowerExpr` body)
   | otherwise = lowerRecBindings env bindings (`lowerExpr` body)
@@ -2162,7 +2182,7 @@ lowerRecBindings env bindings continuation = do
         then (: []) <$> freshVar (Fc.nameText (Fc.binderName binder)) representation
         else throwLower ("GRIN does not support an unlifted recursive binding: " <> show (Fc.binderName binder))
     bindOne current (binding, vars) = bindLocal current (Fc.bindBinder binding) vars
-    makeBindingNode recursiveEnv binding = lazyNode recursiveEnv (Fc.nameText (Fc.binderName (Fc.bindBinder binding))) (Fc.bindRhs binding)
+    makeBindingNode recursiveEnv binding = lazyNode (sourcedBy (Fc.bindBinder binding) recursiveEnv) (Fc.nameText (Fc.binderName (Fc.bindBinder binding))) (Fc.bindRhs binding)
 
 lowerCase :: LowerEnv -> Fc.Expr -> Maybe Fc.Binder -> [Fc.Alt] -> LowerM GrinExpr
 lowerCase env scrutinee binder alternatives = do
@@ -2358,7 +2378,7 @@ makeThunk env hint expression = do
       let captures = capturedVariables env expression
       functionName <- freshFunction (hint <> "_thunk")
       body <- lowerExpr env expression
-      emitFunction
+      emitFunctionAt (lowerSource env)
         GrinFunction
           { grinFunctionName = functionName,
             grinFunctionParameters = captures,
@@ -2463,7 +2483,7 @@ strictVariablesWith everyAlternative = go Set.empty
 
 closureShape :: LowerEnv -> Fc.Expr -> LowerM ClosureShape
 closureShape env expression = do
-  let (bodyEnv0, binders, body) = collectLambdas env expression
+  let (bodyEnv0, binders, body) = collectLambdas (lambdaSourced expression env) expression
   parameterGroups <- mapM (freshVarsForBinder bodyEnv0) binders
   let bodyEnv = foldl bindPair bodyEnv0 (zip binders parameterGroups)
   bodyRep <- expressionResultRep bodyEnv body
@@ -2502,7 +2522,7 @@ makeClosureWith valueFlags env entry expression = do
       parameter <- freshVar "env" liftedGrinRep
       pointer <- freshVar "env" liftedGrinRep
       modify' (\state -> state {lowerEnvironmentConstructorsRev = GrinConstructorDecl environmentName [[grinVarRuntimeRep capture] | capture <- captures] 0 GrinPrivate : lowerEnvironmentConstructorsRev state})
-      emitFunction
+      emitFunctionAt (lowerSource (closureBodyEnv shape))
         GrinFunction
           { grinFunctionName = functionName,
             grinFunctionParameters = parameter : concat (closureParameters shape),
@@ -2514,7 +2534,7 @@ makeClosureWith valueFlags env entry expression = do
           GrinNode (GrinClosure functionName (closureLayouts shape)) [GrinVarValue pointer]
         )
     else do
-      emitFunction
+      emitFunctionAt (lowerSource (closureBodyEnv shape))
         GrinFunction
           { grinFunctionName = functionName,
             grinFunctionParameters = captures <> concat (closureParameters shape),
@@ -3066,14 +3086,43 @@ qualifiedHint value hint
   | hint == value || (value <> "_") `T.isPrefixOf` hint = hint
   | otherwise = value <> "_" <> hint
 
+-- | Emit a function that comes from no local binding or lambda with a
+-- place in the source.
 emitFunction :: GrinFunction -> LowerM ()
-emitFunction function =
+emitFunction = emitFunctionAt Nothing
+
+-- | Emit a function. The function takes the place in the source of its
+-- local binding or lambda. Without that place, it takes the place of its
+-- top-level value.
+emitFunctionAt :: Maybe Fc.SourceLocation -> GrinFunction -> LowerM ()
+emitFunctionAt location function =
   modify' $ \state ->
-    state
-      { lowerFunctionsRev = function : lowerFunctionsRev state,
-        lowerFunctionValuesRev =
-          [(grinFunctionName function, value) | Just value <- [lowerCurrentValue state]] <> lowerFunctionValuesRev state
-      }
+    let source =
+          case location of
+            Just known -> Just (FunctionAt known)
+            Nothing -> FunctionOfValue <$> lowerCurrentValue state
+     in state
+          { lowerFunctionsRev = function : lowerFunctionsRev state,
+            lowerFunctionValuesRev =
+              [(grinFunctionName function, known) | Just known <- [source]] <> lowerFunctionValuesRev state
+          }
+
+-- | Give the environment the place in the source of a binder, if the
+-- binder has one.
+sourcedBy :: Fc.Binder -> LowerEnv -> LowerEnv
+sourcedBy binder env =
+  case Fc.sourceNoteLocation (Fc.binderSource binder) of
+    Just location -> env {lowerSource = Just location}
+    Nothing -> env
+
+-- | Give the environment the place in the source of a lambda, if its first
+-- value binder has one.
+lambdaSourced :: Fc.Expr -> LowerEnv -> LowerEnv
+lambdaSourced expression env =
+  case stripValueWrappers expression of
+    Fc.ExTyLam _ body -> lambdaSourced body env
+    Fc.ExLam binder _ -> sourcedBy binder env
+    _ -> env
 
 liftEither :: Either String value -> LowerM value
 liftEither = either throwLower pure
