@@ -1828,7 +1828,7 @@ Thus the span is on the FC <code>Binder</code>, in the field <code>binderSource 
   The pattern synonym <code>Binder name type</code> makes a binder without a span, and it matches each binder.
   Thus a pass that makes a new binder gives it no span.</li>
 <li>A record update, such as <code>binder {binderName = name}</code>, keeps the span.
-  Tidy and the renaming of the simplifier use a record update.</li>
+  Tidy, <code>Aihc.Fc.Share</code>, and the renaming of the simplifier use a record update.</li>
 <li>The <code>Eq</code> and <code>Ord</code> instances of <code>SourceNote</code> make all spans equal.
   Thus a span does not change the result of a comparison of two terms.
   CSE and <code>Aihc.Fc.Equivalence</code> compare terms.</li>
@@ -1840,7 +1840,7 @@ Thus the span is on the FC <code>Binder</code>, in the field <code>binderSource 
 <p>Desugaring (<code>Aihc.Fc.Desugar.Value</code>) gives the spans:</p>
 <ul>
 <li>A local function gets the span of all of its equations.</li>
-<li>A local binding with no arguments gets the span of its right-hand side.</li>
+<li>A local binding with no arguments gets the span from its binder to the end of its right-hand side.</li>
 <li>A local pattern binding gives the span of its right-hand side to the binder of that right-hand side.</li>
 <li>A lambda gets the span of the lambda expression, on its first value binder.
   This also applies to <code>\case</code> and <code>\cases</code>.</li>
