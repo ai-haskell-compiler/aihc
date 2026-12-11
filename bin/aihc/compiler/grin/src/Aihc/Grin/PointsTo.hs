@@ -37,7 +37,13 @@
 -- operand: each location that reaches the operand can add edges and
 -- locations. The worklist gives each set node only the locations that are
 -- new to it. From time to time, the solver finds the cycles of edges and
--- merges each cycle into one set node.
+-- merges each cycle into one set node. The same search gives a topological
+-- order of the set nodes, and the worklist gives the set nodes in that
+-- order. Thus a set node usually gets the locations of all its predecessors
+-- before it gives them to its successors. On the MicroHs -O2 benchmark, this
+-- order decreased the set nodes that the solver took from 2.05 million to
+-- 0.99 million. Widening depends on the order, so the order also changes
+-- which set nodes the solver widens.
 --
 -- Each location holds one node, from its creation. An @apply@ site makes
 -- one location for each shape of partial application that it makes: a
@@ -756,7 +762,7 @@ cycleSearchEdges :: Int
 cycleSearchEdges = 4096
 
 -- | Search for cycles of edges and merge each cycle into one set node. The
--- search starts when the number of edges grew by half since the last
+-- search starts when the number of edges doubled since the last
 -- search, so the searches take time in proportion to the size of the
 -- graph.
 --
