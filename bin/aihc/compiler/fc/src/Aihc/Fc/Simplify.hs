@@ -88,7 +88,7 @@ where
 import Aihc.Fc.Demand (Signature (..), Signatures, isStrict, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
-import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
+import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, factsMention, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
@@ -3524,7 +3524,9 @@ rebuildCall env headExpr' args' = do
         let combinedArgs = filter isRight prefixArgs <> args',
         takesArgument env name candidate' combinedArgs ->
           inlineSite env name candidate' (rebuildSpine headExpr' args') combinedArgs
-    ExLam {} | not (null args') -> betaReduce env headExpr' args'
+    ExLam {}
+      | not (null args') ->
+          maybe (betaReduce env headExpr' args') pure (applySimplifiedLambda env headExpr' args')
     ExTyLam {} | not (null args') -> betaReduce env headExpr' args'
     -- A let, a case or a recursive group in the head of an application
     -- takes the arguments into its body: @(let x = e in λy. b) a@ is
@@ -4284,6 +4286,57 @@ callDiscount env candidate args =
         any (>= 1) (parameterCallArities (parameterGuidance candidate binder))
       ]
 
+-- | Apply a simplified lambda to variables that give its body no new
+-- fact. Each variable replaces its parameter, and the body is not
+-- simplified again. 'rebuildCall' gets a head that is simplified already,
+-- and 'betaReduce' simplifies the body of the head again. A chain of
+-- binds in a @do@ block puts the continuation of each bind in such a
+-- head. The rest of the block was then simplified again at each bind,
+-- and the time of the block was quadratic in its length.
+--
+-- The body gets no new fact when each of these conditions is true:
+--
+-- * Each argument is a value argument, and it is a local variable that
+--   the scope knows nothing about. See 'opaqueVariable'. The scope can
+--   know that a variable is evaluated, when the parameter is not lifted:
+--   the walk of the lambda knew that about the parameter too.
+-- * The head is a lambda for each argument, so no argument goes to the
+--   result of the body.
+-- * The call has no credit, no case context, and is not in a scrutinee.
+--   The head was simplified with no credit and no case context, see
+--   'noOneShot'. A walk with a credit can move a let into a lambda of
+--   the body that runs once, so it can do more than the first walk did.
+applySimplifiedLambda :: Simpl -> Expr -> [Arg] -> Maybe Expr
+applySimplifiedLambda env expr0 args0
+  | spCredit env /= 0 || isJust (spCaseContext env) || spInScrutinee env = Nothing
+  | otherwise = go Map.empty expr0 args0
+  where
+    go substitution expr args =
+      case (expr, args) of
+        (_, []) -> Just (substExpr substitution expr)
+        (ExLam binder body, Right argument@(ExVar var) : rest)
+          | OriginLocal {} <- nameOrigin var,
+            opaqueVariable env var,
+            Set.notMember var (spEvaluated env) || not (isLiftedBinder (spEnv env) binder),
+            Map.notMember (binderName binder) substitution ->
+              go (Map.insert (binderName binder) argument substitution) body rest
+        _ -> Nothing
+
+-- | Whether the scope knows nothing about a local variable, except that
+-- it is evaluated: no known value, no arity, no partial application, no
+-- dictionary, no candidate, no simplified right-hand side, no excluded
+-- alternative, and no fact.
+opaqueVariable :: Simpl -> Name -> Bool
+opaqueVariable env var =
+  Map.notMember var (spLocals env)
+    && Map.notMember var (spLocalArities env)
+    && Map.notMember var (spLocalPartials env)
+    && Map.notMember var (spLocalDictionaries env)
+    && Map.notMember var (spInline env)
+    && Map.notMember var (spDone env)
+    && Set.null (MonoidMap.get (ExVar var) (spExcluded env))
+    && not (factsMention var (spFacts env))
+
 -- | Pair the value binders of a lambda chain with the value arguments a
 -- call gives them.
 valueArguments :: Expr -> [Arg] -> [(Binder, Expr)]
@@ -4897,14 +4950,21 @@ mkLet env bind body
   --
   -- A lambda under a cast moves only when the call casts it back, so
   -- that the two casts cancel and the lambda lands on its arguments.
+  --
+  -- The right-hand side is simplified already, so the call takes it as
+  -- it is, through 'spDone'. Only the body is simplified again. The
+  -- continuation of a bind in a @do@ block is such a value, and it holds
+  -- the rest of the block. A walk of a substituted copy simplified the
+  -- rest of the block again at each bind. A use that the walk does not
+  -- reach keeps the binding.
   | lifted,
     Occurrences 1 True <- uses,
     (arity, cast) <- movableArity (spLocalArities env `Map.union` spArity (spFixed env)) rhs,
     arity > 0,
     saturatedCalls name 1 body == 1,
     maybe True (\coercion -> castedBackUses (spEnv env) name coercion body == 1) cast = do
-      copy <- freshenExpr rhs
-      simplifyExpr env (substExpr (Map.singleton name copy) body)
+      body' <- simplifyExpr env {spDone = Map.insert name rhs (spDone env)} body
+      pure (if unused name body' then body' else ExLet bind body')
   -- A shared case can reduce at each use under a case on the same variable.
   -- Keep the original binding if the copies exceed the growth allowance.
   | lifted,
