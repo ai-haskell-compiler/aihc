@@ -37,7 +37,7 @@ module Aihc.Fc.Inline
   )
 where
 
-import Aihc.Fc.Demand (Signatures, topLevelSignatures)
+import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
@@ -737,7 +737,7 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
   where
     -- The walks of a level share the facts of the round. They are
     -- evaluated first, so that no two threads evaluate the same fact.
-    shared = evaluateTypeEnv (inEnv st0) `seq` known `seq` knownVersions `seq` knownNames `seq` diverging `seq` blocked `seq` reducing `seq` inTemplates `seq` levelOf
+    shared = evaluateTypeEnv (inEnv st0) `seq` evaluateSignatures (inSignatures st0) `seq` known `seq` knownVersions `seq` knownNames `seq` diverging `seq` blocked `seq` reducing `seq` inTemplates `seq` levelOf
     -- Here we want to include all bodies as nodes, even those that don't
     -- reference any other values.
     -- A value calls the values its unfolding names too, at each copy of

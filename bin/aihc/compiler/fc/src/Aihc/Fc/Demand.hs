@@ -89,6 +89,7 @@ module Aihc.Fc.Demand
     Signature (..),
     Signatures,
     topLevelSignatures,
+    evaluateSignatures,
     functionSignature,
     recursiveSignatures,
     productConstructor,
@@ -101,9 +102,9 @@ where
 
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
+import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Size (isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (castedSpine, collectSpine, exprValueNames, isConstructorName, maxLocalUnique)
@@ -152,6 +153,19 @@ newtype Signature = Signature {signatureDemands :: [Demand]}
 
 type Signatures = Map Name Signature
 
+-- | Evaluate each demand of each signature, and give the signatures. The
+-- signatures of a recursive group refer to each other through lazy
+-- values. Threads that share the signatures must not evaluate them at
+-- the same time, so the caller evaluates them first.
+evaluateSignatures :: Signatures -> Signatures
+evaluateSignatures signatures = Map.foldr (\signature rest -> demands (signatureDemands signature) `seq` rest) () signatures `seq` signatures
+  where
+    demands = List.foldl' (\() demand -> evaluateDemand demand) ()
+    evaluateDemand demand =
+      case demand of
+        StrictFields fields -> demands fields
+        _ -> ()
+
 -- | The rewrites that the pass can use. Strict arguments can need
 -- continuation frames. Closed arguments stay lazy so that their case
 -- binders do not prevent constant lifting of an outer constructor.
@@ -191,7 +205,7 @@ demandProgram primPackage rewrites program =
          in (decl', dsStrictLets final, dsStrictArguments final)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
-      shared = evaluateTypeEnv types `seq` env `seq` signatures
+      shared = evaluateTypeEnv types `seq` evaluateSignatures signatures `seq` maybe () (`seq` ()) (envMentions env)
       rewritten = shared `seq` parallelMap rewriteOne (programDecls program)
       decls = [decl | (decl, _, _) <- rewritten]
       strictLets = sum [count | (_, count, _) <- rewritten]

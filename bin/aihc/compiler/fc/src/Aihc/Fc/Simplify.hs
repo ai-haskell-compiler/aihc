@@ -85,7 +85,7 @@ module Aihc.Fc.Simplify
   )
 where
 
-import Aihc.Fc.Demand (Signature (..), Signatures, isStrict, topLevelSignatures)
+import Aihc.Fc.Demand (Signature (..), Signatures, evaluateSignatures, isStrict, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
 import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, factsMention, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
@@ -205,7 +205,7 @@ simplifyProgram primPackage phase siteLimit program =
          in (decl', ssRulesFired final)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
-      shared = evaluateTypeEnv env `seq` spFixed simpl `seq` callArities `seq` diverging
+      shared = evaluateTypeEnv env `seq` evaluateSignatures (spSignatures (spFixed simpl)) `seq` callArities `seq` diverging
       walked = shared `seq` parallelMap walk (programDecls program)
       decls = map fst walked
       result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
