@@ -270,6 +270,7 @@ import Aihc.Resolve
     prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
+    resolvedBoots,
     resolvedModules,
     withResolveWarnings,
   )
@@ -4100,6 +4101,13 @@ runResolveUnit context runtimes runtime = do
             publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
           else pure Map.empty
+      -- The type-check task of the unit can start much later than this
+      -- task, because the resolves run ahead of the type checks. Each
+      -- unresolved part of the trees keeps the resolve environment, the
+      -- scopes, and the parse trees of the unit until then. Thus, make the
+      -- trees complete before the type input goes to the type-check task.
+      forM_ (either (const []) (\resolved -> resolvedModules resolved <> resolvedBoots resolved) outcome) $ \resolved ->
+        evaluate (rnf (resolvedModuleSyntax resolved))
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
