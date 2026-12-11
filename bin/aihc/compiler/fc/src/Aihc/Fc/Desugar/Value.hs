@@ -6393,7 +6393,7 @@ desugarCmdCase env variables stackType resultType scrutinee alternatives = do
                 environment <- cmdEnvironmentValue env branchVariables
                 input <- arrowPairValue env (environment, cmdEnvironmentType env branchVariables) (ExVar (binderName stack), stackType)
                 inject input
-              additions = Map.fromList [(key, (sumType, branchValue branch inject)) | (branch@(key, _, _), inject) <- zip branches injections]
+              additions = Map.fromList [(key, (sumType, branchValue entry inject)) | (entry@(key, _, _), inject) <- zip branches injections]
           previous <- gets vsCmdBranches
           modify' (\state -> state {vsCmdBranches = Map.union additions previous})
           body <- desugarCase sumType scrutinee alternatives'
@@ -8856,15 +8856,15 @@ shareDictionary evidence dictionaryType build
 closedEvidence :: Ev.EvTerm -> Bool
 closedEvidence evidence =
   case evidence of
-    Ev.EvDict _ _ types subEvidence -> all closedType types && all closedEvidence subEvidence
+    Ev.EvDict _ _ types subEvidence -> all closedEvidenceType types && all closedEvidence subEvidence
     _ -> False
   where
-    closedType ty =
+    closedEvidenceType ty =
       case ty of
-        TcTyCon _ arguments -> all closedType arguments
+        TcTyCon _ arguments -> all closedEvidenceType arguments
         TcArrowTy -> True
-        TcFunTy argument result -> closedType argument && closedType result
-        TcAppTy function argument -> closedType function && closedType argument
+        TcFunTy argument result -> closedEvidenceType argument && closedEvidenceType result
+        TcAppTy function argument -> closedEvidenceType function && closedEvidenceType argument
         TcTyLit _ -> True
         _ -> False
 
@@ -8875,20 +8875,20 @@ closedDictionary expression =
   case expression of
     ExVar name -> isTopName name
     ExApp function argument -> closedDictionary function && closedDictionary argument
-    ExTyApp function argument -> closedDictionary function && closedType argument
+    ExTyApp function argument -> closedDictionary function && closedFcType argument
     _ -> False
   where
     isTopName name =
       case nameOrigin name of
         OriginTop {} -> True
         OriginLocal {} -> False
-    closedType ty =
+    closedFcType ty =
       case ty of
         TyVar _ -> False
         TyCon name -> isTopName name
-        TyApp function argument -> closedType function && closedType argument
-        TyFun r1 r2 argument result -> all closedType [r1, r2, argument, result]
-        TyEq left right -> closedType left && closedType right
+        TyApp function argument -> closedFcType function && closedFcType argument
+        TyFun r1 r2 argument result -> all closedFcType [r1, r2, argument, result]
+        TyEq left right -> closedFcType left && closedFcType right
         TyLit {} -> True
         _ -> False
 

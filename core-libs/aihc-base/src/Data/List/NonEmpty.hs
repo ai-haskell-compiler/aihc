@@ -455,7 +455,7 @@ transpose :: NonEmpty (NonEmpty a) -> NonEmpty (NonEmpty a)
 transpose rows = fromList (mapList fromList (transposeLists (mapList toList (toList rows))))
 
 sortBy :: (a -> a -> Ordering) -> NonEmpty a -> NonEmpty a
-sortBy compareValues values = fromList (sortByList compareValues (toList values))
+sortBy comparison values = fromList (sortByList comparison (toList values))
 
 sortByListToNonEmpty :: (a -> a -> Ordering) -> [a] -> NonEmpty a
 sortByListToNonEmpty compareItems values = fromList (sortByList compareItems values)
@@ -618,7 +618,7 @@ collectColumn ((value : values) : rows) =
     (column, rest) -> (value : column, values : rest)
 
 sortByList :: (a -> a -> Ordering) -> [a] -> [a]
-sortByList compareValues values = mergeAll compareValues (mapList singletonList values)
+sortByList comparison values = mergeAll comparison (mapList singletonList values)
 
 singletonList :: a -> [a]
 singletonList value = [value]
@@ -626,29 +626,29 @@ singletonList value = [value]
 mergeAll :: (a -> a -> Ordering) -> [[a]] -> [a]
 mergeAll _ [] = []
 mergeAll _ [values] = values
-mergeAll compareValues runs = mergeAll compareValues (mergePairs compareValues runs)
+mergeAll comparison runs = mergeAll comparison (mergePairs comparison runs)
 
 mergePairs :: (a -> a -> Ordering) -> [[a]] -> [[a]]
 mergePairs _ [] = []
 mergePairs _ [values] = [values]
-mergePairs compareValues (left : remaining) =
+mergePairs comparison (left : remaining) =
   case remaining of
-    right : runs -> mergeLists compareValues left right : mergePairs compareValues runs
+    right : runs -> mergeLists comparison left right : mergePairs comparison runs
     [] -> [left]
 
 mergeLists :: (a -> a -> Ordering) -> [a] -> [a] -> [a]
 mergeLists _ [] right = right
 mergeLists _ left [] = left
-mergeLists compareValues left@(x : xs) right@(y : ys) =
-  case compareValues x y of
-    GT -> y : mergeLists compareValues left ys
-    _ -> x : mergeLists compareValues xs right
+mergeLists comparison left@(x : xs) right@(y : ys) =
+  case comparison x y of
+    GT -> y : mergeLists comparison left ys
+    _ -> x : mergeLists comparison xs right
 
 insertByList :: (a -> a -> Ordering) -> a -> [a] -> [a]
 insertByList _ value [] = [value]
-insertByList compareValues value values@(next : rest) =
-  case compareValues value next of
-    GT -> next : insertByList compareValues value rest
+insertByList comparison value values@(next : rest) =
+  case comparison value next of
+    GT -> next : insertByList comparison value rest
     _ -> value : values
 
 tailsList :: [a] -> [[a]]

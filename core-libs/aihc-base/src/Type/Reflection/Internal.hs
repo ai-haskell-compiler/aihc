@@ -44,7 +44,6 @@ module Type.Reflection.Internal
 where
 
 import Data.Bool (Bool (..), (&&), (||))
-import Data.Proxy (Proxy (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..), (:~~:) (..))
 import GHC.Classes qualified
 import GHC.Internal.Base (List (..), Maybe (..), String, foldr, unpackCString#, (++), (.))

@@ -85,6 +85,13 @@ lirGrammar :: Grammar
 lirGrammar = parseGrammar $(embedFile "../../editors/grammars/syntaxes/lir.tmLanguage.json")
 {-# NOINLINE lirGrammar #-}
 
+-- aihc 0.3.6 does not count a use in a splice as a use of an import. Thus,
+-- without this binding, -Wunused-imports finds the import of 'embedFile'
+-- redundant. Remove the binding when the released aihc counts the uses in
+-- splices.
+_embedFileUse :: ()
+_embedFileUse = embedFile "" `seq` ()
+
 -- | Read a grammar. A grammar that cannot be read has no rules, so its text
 -- shows without colors.
 parseGrammar :: ByteString -> Grammar

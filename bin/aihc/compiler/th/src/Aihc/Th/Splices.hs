@@ -579,7 +579,7 @@ spliceResultsPath request = spliceRequestBuildRoot request </> "results.tree"
 -- package of a request added with @putDoc@. The build root of a request is
 -- the directory of its module in the directory of the package.
 spliceDocsPath :: SpliceRequest -> Text -> FilePath
-spliceDocsPath request moduleName = takeDirectory (spliceRequestBuildRoot request) </> T.unpack moduleName </> "docs.tree"
+spliceDocsPath request moduleText = takeDirectory (spliceRequestBuildRoot request) </> T.unpack moduleText </> "docs.tree"
 
 -- | The name of the splice module. The package of the splice module is
 -- different for each original module, so one name is sufficient.

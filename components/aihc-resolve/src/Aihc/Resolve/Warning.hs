@@ -206,6 +206,10 @@ isBangPattern pat =
 -- it is a root. A binder is also used when a declaration of a used binder
 -- uses it. Thus two bindings that only use each other are both unused, as
 -- in GHC.
+--
+-- Each equation of a function is one declaration with the same binder. The
+-- uses of all equations are the uses of the binder, and the binder gets at
+-- most one warning, at its first equation.
 unusedBindingWarnings :: Text -> MonoidMap Entity (Sum Int) -> Set.Set Entity -> [R.Decl] -> [ResolveWarning]
 unusedBindingWarnings flag total roots decls =
   [ ResolveWarning flag sourceSpan ("Defined but not used: `" <> name <> "`")
@@ -215,10 +219,14 @@ unusedBindingWarnings flag total roots decls =
   ]
     <> concatMap (unusedPatternBindWarnings "unused-pattern-binds") decls
   where
-    infos = Map.fromList (zip [0 :: Int ..] [(declBinders decl, occurrences decl) | decl <- decls])
-    binders = concatMap fst (Map.elems infos)
-    groupUses = mconcat (map snd (Map.elems infos))
-    owners = Map.fromList [(entity, index) | (index, (declared, _)) <- Map.toList infos, Binder entity _ _ <- declared]
+    infos = [(declBinders decl, occurrences decl) | decl <- decls]
+    binders = firstBinders Set.empty (concatMap fst infos)
+    firstBinders _ [] = []
+    firstBinders seen (binder@(Binder entity _ _) : rest)
+      | Set.member entity seen = firstBinders seen rest
+      | otherwise = binder : firstBinders (Set.insert entity seen) rest
+    groupUses = mconcat (map snd infos)
+    ownerUses = Map.fromListWith (<>) [(entity, uses) | (declared, uses) <- infos, Binder entity _ _ <- declared]
     external entity =
       Set.member entity roots
         || MonoidMap.get entity total > MonoidMap.get entity groupUses
@@ -227,8 +235,8 @@ unusedBindingWarnings flag total roots decls =
     grow seen (entity : rest)
       | Set.member entity seen = grow seen rest
       | otherwise =
-          case Map.lookup entity owners >>= (`Map.lookup` infos) of
-            Just (_, uses) -> grow (Set.insert entity seen) ([used | used <- fst <$> MonoidMap.toList uses, Map.member used owners] <> rest)
+          case Map.lookup entity ownerUses of
+            Just uses -> grow (Set.insert entity seen) ([used | used <- fst <$> MonoidMap.toList uses, Map.member used ownerUses] <> rest)
             Nothing -> grow seen rest
 
 -- | A @-Wunused-pattern-binds@ warning for a pattern binding that binds no

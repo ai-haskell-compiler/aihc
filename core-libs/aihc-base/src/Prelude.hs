@@ -52,7 +52,6 @@ module Prelude
     ($),
     ($!),
     (<$>),
-    (*>),
     (.),
     (++),
     Foldable (elem, foldMap, foldl, foldl', foldl1, foldr, foldr1, length, maximum, minimum, null, product, sum),
@@ -89,8 +88,6 @@ module Prelude
     flip,
     error,
     (=<<),
-    (/=),
-    (==),
     id,
     even,
     fromIntegral,
@@ -183,11 +180,11 @@ import GHC.Internal.Base qualified as GHC.Base
 import GHC.Internal.Char (Char (..))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Foldable (Foldable (..))
-import GHC.Internal.Integer (Integer (..), compareInteger#, eqInteger#, integerAbs, integerQuotRemWord#)
+import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Num (Num (..), subtract)
 import GHC.Internal.Read (Read (..))
 import GHC.Internal.Traversable (Traversable (..))
-import GHC.Prim (Int#, Word#, chr#, eqWord#, int2Word#, minusWord#, ord#, quotRemWord#, seq, word2Int#, word8ToWord#, (+#), (<#), (==#), (>#))
+import GHC.Prim (seq)
 import GHC.Prim.MonadFail (MonadFail (..))
 import GHC.Prim.MonadFix (MonadFix (..))
 import GHC.Prim.Read (ReadS, lexSpelling, minPrec)
@@ -206,7 +203,6 @@ import GHC.Real
     numerator,
     odd,
     realToFrac,
-    (%),
     (^),
     (^^),
   )
@@ -214,8 +210,8 @@ import GHC.ST (ST (..))
 import GHC.Show (Show (..), ShowS, showChar, showLitChar, showLitString, showParen, showString, shows)
 import GHC.Stack.Types (CallStack, SrcLoc (..), getCallStack)
 import GHC.Tuple (Solo (..))
-import GHC.Types (RuntimeRep, TYPE, Type, type (~))
-import GHC.Word (Word (..), Word8 (..))
+import GHC.Types (type (~))
+import GHC.Word (Word (..))
 
 (<$>) :: (Functor f) => (a -> b) -> f a -> f b
 (<$>) = fmap

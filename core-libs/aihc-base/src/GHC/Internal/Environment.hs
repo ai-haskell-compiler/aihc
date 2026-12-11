@@ -173,12 +173,12 @@ withArgumentBuffer :: MutableByteArray# RealWorld -> IO a -> IO a
 withArgumentBuffer buffer (IO action) = IO (\state -> keepAlive# buffer state action)
 
 readBytes :: ArgumentBuffer -> Int -> Int -> IO [Int]
-readBytes buffer offset length =
-  case offset == length of
+readBytes buffer offset count =
+  case offset == count of
     True -> return []
     False -> do
       byte <- readArgumentByte buffer offset
-      rest <- readBytes buffer (offset + 1) length
+      rest <- readBytes buffer (offset + 1) count
       return (byte : rest)
 
 writeBytes :: String -> ArgumentBuffer -> Int -> [Int] -> IO ()

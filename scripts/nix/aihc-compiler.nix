@@ -31,6 +31,12 @@
     # The compiler runs the tests and the Hackage builds. At -O0, the
     # compiler is 10 to 20 times slower than at -O1.
     buildFlags = ["-O1"];
+    # -Wall -Werror makes each warning of the local packages an error.
+    # aihc 0.3.6 gives false unused-binds warnings for a function with more
+    # than one equation, and a missing-signatures warning for the generated
+    # entry module. Remove the three -Wno options when the release has the
+    # corrections.
+    localBuildFlags = ["-Wall" "-Werror" "-Wno-unused-top-binds" "-Wno-unused-local-binds" "-Wno-missing-signatures"];
     # aihc-dev embeds files with Template Haskell. The splices run as
     # wasm32-wasip3 code.
     extraInputs = [

@@ -66,8 +66,8 @@ pattern NatJ# magnitude <- NB (BN# -> magnitude)
 
 -- | Compute a power modulo a natural number.
 powModNatural :: Natural -> Natural -> Natural -> Natural
-powModNatural base exponent modulus =
-  case integerPowMod# (integerFromNatural base) (integerFromNatural exponent) modulus of
+powModNatural base power modulus =
+  case integerPowMod# (integerFromNatural base) (integerFromNatural power) modulus of
     (# result | #) -> result
     (# | () #) -> throw DivideByZero
 

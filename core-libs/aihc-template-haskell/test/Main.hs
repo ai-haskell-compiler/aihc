@@ -43,12 +43,12 @@ main = do
   case result of
     Left _ -> pure ()
     Right _ -> error "reify did not fail outside the compiler"
-  let _ = typedLitInt 42 :: Code Q Integer
-      _ = Language.Haskell.TH.Cpp
-      _ = (CodeDo.>>) :: Q () -> Code Q Integer -> Code Q Integer
-      _ = Language.Haskell.TH.LanguageExtensions.Cpp
-      _ = Language.Haskell.TH.Lib.Internal.intPrimL
-      _ = Language.Haskell.TH.Ppr.pprint :: Exp -> String
-      _ = Language.Haskell.TH.PprLib.empty
-      _ = Language.Haskell.TH.Quote.quoteFile
+  let _typedLit = typedLitInt 42 :: Code Q Integer
+      _cpp = Language.Haskell.TH.Cpp
+      _codeThen = (CodeDo.>>) :: Q () -> Code Q Integer -> Code Q Integer
+      _extensionCpp = Language.Haskell.TH.LanguageExtensions.Cpp
+      _intPrimL = Language.Haskell.TH.Lib.Internal.intPrimL
+      _pprint = Language.Haskell.TH.Ppr.pprint :: Exp -> String
+      _empty = Language.Haskell.TH.PprLib.empty
+      _quoteFile = Language.Haskell.TH.Quote.quoteFile
   pure ()

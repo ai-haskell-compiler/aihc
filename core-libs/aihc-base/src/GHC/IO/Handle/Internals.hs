@@ -47,7 +47,7 @@ module GHC.IO.Handle.Internals
   )
 where
 
-import Data.Bool (Bool (..), not, (||))
+import Data.Bool (Bool (..), (||))
 import Data.Maybe (Maybe (..), isJust)
 import Data.Typeable.Internal (Typeable)
 import GHC.Exception.Type (SomeException)
@@ -70,7 +70,7 @@ import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.IORef (IORef, newIORef, readIORef, writeIORef)
 import GHC.Int (Int)
 import GHC.Internal.Base (Monad (..), String, ($), (++))
-import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..))
 import GHC.Internal.IO.Handle.Read (fillIfEmpty, readChar)
 import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)

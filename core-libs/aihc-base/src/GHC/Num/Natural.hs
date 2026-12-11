@@ -169,8 +169,8 @@ instance Enum Natural where
   fromEnum value = fromInteger (naturalToInteger value)
   enumFrom first = naturalsFromThen (naturalToInteger first) (naturalToInteger first + 1)
   enumFromThen first second = naturalsFromThen (naturalToInteger first) (naturalToInteger second)
-  enumFromTo first last = naturalsFromThenTo (naturalToInteger first) (naturalToInteger first + 1) (naturalToInteger last)
-  enumFromThenTo first second last = naturalsFromThenTo (naturalToInteger first) (naturalToInteger second) (naturalToInteger last)
+  enumFromTo first final = naturalsFromThenTo (naturalToInteger first) (naturalToInteger first + 1) (naturalToInteger final)
+  enumFromThenTo first second final = naturalsFromThenTo (naturalToInteger first) (naturalToInteger second) (naturalToInteger final)
 
 naturalsFromThen :: Integer -> Integer -> [Natural]
 naturalsFromThen first second =
@@ -179,18 +179,18 @@ naturalsFromThen first second =
     False -> naturalsFromThenTo first second 0
 
 naturalsFromThenTo :: Integer -> Integer -> Integer -> [Natural]
-naturalsFromThenTo first second last = go first
+naturalsFromThenTo first second final = go first
   where
     step = second - first
 
     go value =
       case step >= 0 of
         True ->
-          case value <= last of
+          case value <= final of
             True -> naturalFromInteger value : go (value + step)
             False -> []
         False ->
-          case value >= last && value >= 0 of
+          case value >= final && value >= 0 of
             True -> naturalFromInteger value : go (value + step)
             False -> []
 
@@ -219,7 +219,7 @@ instance Bits Natural where
   shift value amount = naturalFromInteger (shift (naturalToInteger value) amount)
   rotate value amount = naturalFromInteger (rotate (naturalToInteger value) amount)
   zeroBits = naturalZero
-  bit index = naturalFromInteger (bit index)
+  bit position = naturalFromInteger (bit position)
   testBit value = testBit (naturalToInteger value)
   bitSizeMaybe _ = Nothing
   bitSize _ = bitSize (0 :: Integer)

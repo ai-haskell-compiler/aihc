@@ -147,6 +147,7 @@ tests =
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
+                       testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
                        testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
@@ -2101,6 +2102,16 @@ test_buildMainModule getStore =
       assertEqual (name <> " exit status") ExitSuccess status
       assertEqual (name <> " stdout") output stdout
       assertEqual (name <> " stderr") "" stderr
+
+-- | The driver generates the entry module of each executable. Its binding
+-- @entry@ has no type signature, but the user cannot change the module.
+-- Thus the build with @-Werror=missing-signatures@ must succeed.
+test_buildEntryWarnings :: IO SeedStore -> Assertion
+test_buildEntryWarnings getStore =
+  withBuildPackageSandbox getStore "aihc-build-entry-warnings" $ \_ _ options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/main-module"
+    outputs <- buildWithConfig (quietProgress SystemIO.stdout) options {buildInput = fixtureRoot} (\config -> config {compileWarningOptions = WarningOptions [WarningError "missing-signatures"]})
+    assertEqual "built executables" 2 (length outputs)
 
 -- | The output of a build does not depend on the directory of the
 -- checkout, of the store, of the build root, or of a dependency in the

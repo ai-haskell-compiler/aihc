@@ -1438,7 +1438,7 @@ livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set
       IStatic slot
         | Set.member slot (liveStatics live) -> go rest live seenSrts
         | otherwise ->
-            let children
+            let staticChildren
                   | slot < staticThunkCount = case mStaticThunks model !! slot of
                       SThunk -> fromSrt (mStaticThunkSrts model !! slot)
                       SInd target -> fromValue target
@@ -1448,12 +1448,12 @@ livenessFrom stacksAreRoots claimedFields model = go initial (Live Set.empty Set
                       let node = slot - staticThunkCount
                        in concatMap fromValue (mStaticNodes model !! node) <> fromSrt (mStaticNodeSrts model !! node)
                   | otherwise = []
-             in go (children <> rest) live {liveStatics = Set.insert slot (liveStatics live)} seenSrts
+             in go (staticChildren <> rest) live {liveStatics = Set.insert slot (liveStatics live)} seenSrts
       ISrt index
         | Set.member index seenSrts -> go rest live seenSrts
         | otherwise ->
-            let (objects, children) = fromMaybe ([], []) (Map.lookup index (mSrts model))
-             in go (map IStatic objects <> map ISrt children <> rest) live (Set.insert index seenSrts)
+            let (objects, srtChildren) = fromMaybe ([], []) (Map.lookup index (mSrts model))
+             in go (map IStatic objects <> map ISrt srtChildren <> rest) live (Set.insert index seenSrts)
 
 waiterValues :: Waiter -> [Value]
 waiterValues waiter = [VHeap (wThread waiter), VFrame (wFrame waiter)] <> maybe [] pure (wValue waiter)

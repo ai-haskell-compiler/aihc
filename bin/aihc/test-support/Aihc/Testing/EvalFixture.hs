@@ -464,8 +464,8 @@ combineModules modules expr =
     -- The resolver also gives internal names to some record fields. They
     -- are not source names, and no import can bring them into scope.
     hiddenItem name
-      | Just (first, _) <- T.uncons name,
-        isAlpha first || first == '_',
+      | Just (initial, _) <- T.uncons name,
+        isAlpha initial || initial == '_',
         T.all isIdentifierChar name =
           Just name
       | not (T.null name), T.all isOperatorChar name = Just ("(" <> name <> ")")

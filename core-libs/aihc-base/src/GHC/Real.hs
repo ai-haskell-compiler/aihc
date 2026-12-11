@@ -106,14 +106,14 @@ class (Real a, Enum a) => Integral a where
   toInteger :: a -> Integer
 
   -- The defaults of GHC: an instance must define 'quotRem' and 'toInteger'.
-  quot numerator denominator = case quotRem numerator denominator of (quotient, _) -> quotient
-  rem numerator denominator = case quotRem numerator denominator of (_, remainder) -> remainder
-  div numerator denominator = case divMod numerator denominator of (quotient, _) -> quotient
-  mod numerator denominator = case divMod numerator denominator of (_, remainder) -> remainder
-  divMod numerator denominator =
-    case quotRem numerator denominator of
-      (quotient, remainder) -> case signum remainder == negate (signum denominator) of
-        True -> (quotient - 1, remainder + denominator)
+  quot dividend divisor = case quotRem dividend divisor of (quotient, _) -> quotient
+  rem dividend divisor = case quotRem dividend divisor of (_, remainder) -> remainder
+  div dividend divisor = case divMod dividend divisor of (quotient, _) -> quotient
+  mod dividend divisor = case divMod dividend divisor of (_, remainder) -> remainder
+  divMod dividend divisor =
+    case quotRem dividend divisor of
+      (quotient, remainder) -> case signum remainder == negate (signum divisor) of
+        True -> (quotient - 1, remainder + divisor)
         False -> (quotient, remainder)
 
 infixl 7 `quot`, `rem`, `div`, `mod`
@@ -157,19 +157,19 @@ instance Real Integer where
   toRational value = value :% 1
 
 instance Integral Int where
-  quot numerator denominator = firstOfPair (intQuotRem numerator denominator)
-  rem numerator denominator = secondOfPair (intQuotRem numerator denominator)
+  quot dividend divisor = firstOfPair (intQuotRem dividend divisor)
+  rem dividend divisor = secondOfPair (intQuotRem dividend divisor)
   div = intDiv
   mod = intMod
   quotRem = intQuotRem
-  divMod numerator denominator = (intDiv numerator denominator, intMod numerator denominator)
+  divMod dividend divisor = (intDiv dividend divisor, intMod dividend divisor)
 
   toInteger (I# value) = IS value
 
 instance Integral Integer where
-  quot numerator denominator = firstOfPair (integerQuotRemChecked numerator denominator)
+  quot dividend divisor = firstOfPair (integerQuotRemChecked dividend divisor)
   rem = integerRemChecked
-  div numerator denominator = firstOfPair (integerDivModChecked numerator denominator)
+  div dividend divisor = firstOfPair (integerDivModChecked dividend divisor)
   mod = integerModChecked
   quotRem = integerQuotRemChecked
   divMod = integerDivModChecked
@@ -312,50 +312,50 @@ int64FromInt (I# value) = I64# (intToInt64# value)
 -- zero divisor raises 'DivideByZero', and @minBound `quot` (-1)@ raises
 -- 'Overflow' while its remainder is zero, as in GHC.
 intQuotRem :: Int -> Int -> (Int, Int)
-intQuotRem (I# numerator) (I# denominator) =
-  case denominator of
+intQuotRem (I# dividend) (I# divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      case (==#) denominator (negateInt# 1#) of
+      case (==#) divisor (negateInt# 1#) of
         1# ->
           -- The only value whose negation is itself, apart from zero, is
           -- minBound.
-          case (==#) numerator (negateInt# numerator) of
+          case (==#) dividend (negateInt# dividend) of
             1# ->
-              case numerator of
+              case dividend of
                 0# -> (I# 0#, I# 0#)
                 _ -> (overflowError, I# 0#)
-            _ -> (I# (negateInt# numerator), I# 0#)
-        _ -> (I# (quotInt# numerator denominator), I# (remInt# numerator denominator))
+            _ -> (I# (negateInt# dividend), I# 0#)
+        _ -> (I# (quotInt# dividend divisor), I# (remInt# dividend divisor))
 
 -- | 'div' on 'Int' with the primop. A zero divisor raises 'DivideByZero',
 -- and @minBound `div` (-1)@ raises 'Overflow', as in GHC.
 intDiv :: Int -> Int -> Int
-intDiv (I# numerator) (I# denominator) =
-  case denominator of
+intDiv (I# dividend) (I# divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      case (==#) denominator (negateInt# 1#) of
+      case (==#) divisor (negateInt# 1#) of
         1# ->
-          case (==#) numerator (negateInt# numerator) of
+          case (==#) dividend (negateInt# dividend) of
             1# ->
-              case numerator of
+              case dividend of
                 0# -> I# 0#
                 _ -> overflowError
-            _ -> I# (negateInt# numerator)
-        _ -> I# (divInt# numerator denominator)
+            _ -> I# (negateInt# dividend)
+        _ -> I# (divInt# dividend divisor)
 {-# INLINE intDiv #-}
 
 -- | 'mod' on 'Int' with the primop. A zero divisor raises 'DivideByZero'.
 -- The remainder has the sign of the divisor.
 intMod :: Int -> Int -> Int
-intMod (I# numerator) (I# denominator) =
-  case denominator of
+intMod (I# dividend) (I# divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      case (==#) denominator (negateInt# 1#) of
+      case (==#) divisor (negateInt# 1#) of
         1# -> I# 0#
-        _ -> I# (modInt# numerator denominator)
+        _ -> I# (modInt# dividend divisor)
 {-# INLINE intMod #-}
 
 divZeroError :: a
@@ -371,146 +371,146 @@ underflowError = raise# underflowException
 -- values use the primops, and other values use the magnitude division. The
 -- body is large, thus each use stays a call.
 integerQuotRemChecked :: Integer -> Integer -> (Integer, Integer)
-integerQuotRemChecked (IS numerator) (IS denominator) =
-  case denominator of
+integerQuotRemChecked (IS dividend) (IS divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      case (==#) denominator (negateInt# 1#) of
+      case (==#) divisor (negateInt# 1#) of
         -- The quotient of the minimum Int and -1 is not an 'IS' value.
-        1# -> integerQuotRem (IS numerator) (IS denominator)
-        _ -> (IS (quotInt# numerator denominator), IS (remInt# numerator denominator))
+        1# -> integerQuotRem (IS dividend) (IS divisor)
+        _ -> (IS (quotInt# dividend divisor), IS (remInt# dividend divisor))
 integerQuotRemChecked _ (IS 0#) = divZeroError
-integerQuotRemChecked numerator denominator = integerQuotRem numerator denominator
+integerQuotRemChecked dividend divisor = integerQuotRem dividend divisor
 {-# NOINLINE integerQuotRemChecked #-}
 
 -- | A remainder without a quotient. A zero divisor raises 'DivideByZero'.
 -- A small divisor uses one word remainder of the magnitude. The magnitude
 -- of a big numerator is always more than the magnitude of a small divisor.
 integerRemChecked :: Integer -> Integer -> Integer
-integerRemChecked (IS numerator) (IS denominator) =
-  case denominator of
+integerRemChecked (IS dividend) (IS divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      case denominator ==# negateInt# 1# of
+      case divisor ==# negateInt# 1# of
         1# -> IS 0#
-        _ -> IS (remInt# numerator denominator)
-integerRemChecked (IP magnitude) (IS denominator) =
-  case denominator of
+        _ -> IS (remInt# dividend divisor)
+integerRemChecked (IP magnitude) (IS divisor) =
+  case divisor of
     0# -> divZeroError
-    _ -> IS (word2Int# (magnitudeRemWord# magnitude (absoluteWord# denominator)))
-integerRemChecked (IN magnitude) (IS denominator) =
-  case denominator of
+    _ -> IS (word2Int# (magnitudeRemWord# magnitude (absoluteWord# divisor)))
+integerRemChecked (IN magnitude) (IS divisor) =
+  case divisor of
     0# -> divZeroError
-    _ -> IS (negateInt# (word2Int# (magnitudeRemWord# magnitude (absoluteWord# denominator))))
-integerRemChecked numerator denominator = integerRem numerator denominator
+    _ -> IS (negateInt# (word2Int# (magnitudeRemWord# magnitude (absoluteWord# divisor))))
+integerRemChecked dividend divisor = integerRem dividend divisor
 
 -- | Compute a modulus without a quotient. The result has the divisor sign.
 integerModChecked :: Integer -> Integer -> Integer
-integerModChecked (IS numerator) (IS denominator) =
-  case denominator of
+integerModChecked (IS dividend) (IS divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      case denominator ==# negateInt# 1# of
+      case divisor ==# negateInt# 1# of
         1# -> IS 0#
         _ ->
-          let remainder = remInt# numerator denominator
+          let remainder = remInt# dividend divisor
            in case remainder of
                 0# -> IS 0#
                 _ ->
-                  case (remainder <# 0#) ==# (denominator <# 0#) of
+                  case (remainder <# 0#) ==# (divisor <# 0#) of
                     1# -> IS remainder
-                    _ -> IS (remainder +# denominator)
-integerModChecked (IP magnitude) (IS denominator) =
-  case denominator of
+                    _ -> IS (remainder +# divisor)
+integerModChecked (IP magnitude) (IS divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      let remainder = word2Int# (magnitudeRemWord# magnitude (absoluteWord# denominator))
+      let remainder = word2Int# (magnitudeRemWord# magnitude (absoluteWord# divisor))
        in case remainder of
             0# -> IS 0#
             _ ->
-              case denominator <# 0# of
-                1# -> IS (denominator +# remainder)
+              case divisor <# 0# of
+                1# -> IS (divisor +# remainder)
                 _ -> IS remainder
-integerModChecked (IN magnitude) (IS denominator) =
-  case denominator of
+integerModChecked (IN magnitude) (IS divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      let remainder = word2Int# (magnitudeRemWord# magnitude (absoluteWord# denominator))
+      let remainder = word2Int# (magnitudeRemWord# magnitude (absoluteWord# divisor))
        in case remainder of
             0# -> IS 0#
             _ ->
-              case denominator <# 0# of
+              case divisor <# 0# of
                 1# -> IS (negateInt# remainder)
-                _ -> IS (denominator -# remainder)
-integerModChecked numerator denominator =
-  case integerRem numerator denominator of
+                _ -> IS (divisor -# remainder)
+integerModChecked dividend divisor =
+  case integerRem dividend divisor of
     remainder ->
-      case signum remainder == negate (signum denominator) of
-        True -> remainder + denominator
+      case signum remainder == negate (signum divisor) of
+        True -> remainder + divisor
         False -> remainder
 
 -- | The remainder of a product. Two small factors and a small divisor do
 -- not allocate the product. The remainder has the sign of the product.
 integerMulRemChecked :: Integer -> Integer -> Integer -> Integer
-integerMulRemChecked (IS left) (IS right) (IS denominator) =
-  case denominator of
+integerMulRemChecked (IS left) (IS right) (IS divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      let remainder = word2Int# (productRemainderWord# left right denominator)
+      let remainder = word2Int# (productRemainderWord# left right divisor)
        in case (left <# 0#) ==# (right <# 0#) of
             1# -> IS remainder
             _ -> IS (negateInt# remainder)
-integerMulRemChecked left right denominator = remainderOfProduct (integerMul left right) denominator
+integerMulRemChecked left right divisor = remainderOfProduct (integerMul left right) divisor
 
 -- | The modulus of a product. Two small factors and a small divisor do
 -- not allocate the product. The result has the divisor sign.
 integerMulModChecked :: Integer -> Integer -> Integer -> Integer
-integerMulModChecked (IS left) (IS right) (IS denominator) =
-  case denominator of
+integerMulModChecked (IS left) (IS right) (IS divisor) =
+  case divisor of
     0# -> divZeroError
     _ ->
-      let remainder = word2Int# (productRemainderWord# left right denominator)
+      let remainder = word2Int# (productRemainderWord# left right divisor)
        in case remainder of
             0# -> IS 0#
             _ ->
               case (left <# 0#) ==# (right <# 0#) of
                 1# ->
-                  case denominator <# 0# of
-                    1# -> IS (denominator +# remainder)
+                  case divisor <# 0# of
+                    1# -> IS (divisor +# remainder)
                     _ -> IS remainder
                 _ ->
-                  case denominator <# 0# of
+                  case divisor <# 0# of
                     1# -> IS (negateInt# remainder)
-                    _ -> IS (denominator -# remainder)
-integerMulModChecked left right denominator = modulusOfProduct (integerMul left right) denominator
+                    _ -> IS (divisor -# remainder)
+integerMulModChecked left right divisor = modulusOfProduct (integerMul left right) divisor
 
 -- | The remainder of the magnitude of a product and the magnitude of a
 -- nonzero divisor. The remainder is less than 2^63, thus it is an 'Int#'.
 productRemainderWord# :: Int# -> Int# -> Int# -> Word#
-productRemainderWord# left right denominator =
-  let divisor = absoluteWord# denominator
+productRemainderWord# left right divisor =
+  let divisorMagnitude = absoluteWord# divisor
    in case timesWord2# (absoluteWord# left) (absoluteWord# right) of
         (# high, low #) ->
-          case quotRemWord2# (remWord# high divisor) low divisor of
+          case quotRemWord2# (remWord# high divisorMagnitude) low divisorMagnitude of
             (# _, remainder #) -> remainder
 
 -- | The general paths of the product functions. The calls must stay calls:
 -- an inlined copy gives the rules below the same application again, and
 -- the rule would then call the product function again.
 remainderOfProduct :: Integer -> Integer -> Integer
-remainderOfProduct product denominator = integerRemChecked product denominator
+remainderOfProduct product divisor = integerRemChecked product divisor
 {-# NOINLINE remainderOfProduct #-}
 
 modulusOfProduct :: Integer -> Integer -> Integer
-modulusOfProduct product denominator = integerModChecked product denominator
+modulusOfProduct product divisor = integerModChecked product divisor
 {-# NOINLINE modulusOfProduct #-}
 
 -- A modular product is frequent in number theory code. The product of two
 -- small values is often too large for 'IS', and the rules then remove an
 -- 'IP' or 'IN' value and its byte array.
 {-# RULES
-"integerRemChecked/integerMul" forall left right denominator. integerRemChecked (integerMul left right) denominator = integerMulRemChecked left right denominator
-"integerModChecked/integerMul" forall left right denominator. integerModChecked (integerMul left right) denominator = integerMulModChecked left right denominator
+"integerRemChecked/integerMul" forall left right divisor. integerRemChecked (integerMul left right) divisor = integerMulRemChecked left right divisor
+"integerModChecked/integerMul" forall left right divisor. integerModChecked (integerMul left right) divisor = integerMulModChecked left right divisor
   #-}
 
 -- | The magnitude of an 'Int#' as a 'Word#'. The magnitude of the minimum
@@ -524,20 +524,20 @@ absoluteWord# value =
 -- | 'divMod' on 'Integer'. The remainder has the sign of the divisor. The
 -- body is large, thus each use stays a call.
 integerDivModChecked :: Integer -> Integer -> (Integer, Integer)
-integerDivModChecked numerator denominator =
-  case integerQuotRemChecked numerator denominator of
+integerDivModChecked dividend divisor =
+  case integerQuotRemChecked dividend divisor of
     (quotient, divisionRemainder) ->
-      case signum divisionRemainder == negate (signum denominator) of
-        True -> (quotient - 1, divisionRemainder + denominator)
+      case signum divisionRemainder == negate (signum divisor) of
+        True -> (quotient - 1, divisionRemainder + divisor)
         False -> (quotient, divisionRemainder)
 {-# NOINLINE integerDivModChecked #-}
 
 integralDivMod :: (Integral a) => a -> a -> (a, a)
-integralDivMod numerator denominator =
-  case quotRem numerator denominator of
+integralDivMod dividend divisor =
+  case quotRem dividend divisor of
     (quotient, divisionRemainder) ->
-      case signum divisionRemainder == negate (signum denominator) of
-        True -> (quotient - 1, divisionRemainder + denominator)
+      case signum divisionRemainder == negate (signum divisor) of
+        True -> (quotient - 1, divisionRemainder + divisor)
         False -> (quotient, divisionRemainder)
 
 firstOfPair :: (a, b) -> a
