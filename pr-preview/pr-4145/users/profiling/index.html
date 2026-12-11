@@ -883,6 +883,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#info-table-map" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Info table map
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#change-the-settings_1" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1596,6 +1607,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#info-table-map" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Info table map
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#change-the-settings_1" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2024,6 +2046,41 @@ A name has the kind, the package, the module, and the name of the constructor or
 <p>Without <code>--profile</code>, a band has the kind and the address of the info table, for example <code>CONSTR@0x104f2c3a8</code>.
 The names of functions and thunks are the same as the names of the cost centres.
 Refer to "Names of the cost centres" above.</p>
+<p>With <code>--info-table-map</code> and without <code>--profile</code>, a band also has a name.
+If the compiler knows the source of the table, the name ends with the file and the span:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>CONSTR:exe:Main:Pair@Main.hs:5:13-25    1843200
+</code></pre></div>
+<h3 id="info-table-map">Info table map<a class="headerlink" href="#info-table-map" title="Permanent link">&para;</a></h3>
+<p>Build with <code>--info-table-map</code> to give each info table its source.
+The source is the binding, the module, the package, the file, and the span.
+The file is the path of the module below its source directory.
+A thunk or a closure has the span of its top-level binding.</p>
+<p>The option applies to the packages that you build.
+It does not apply to the dependencies in the store.
+Thus, an object of a dependency has no source.</p>
+<p>These parts of the program use the sources:</p>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GHC.InfoProv.whereFrom</code></td>
+<td>Gives the source of a value. <code>ipTyDesc</code> is always empty.</td>
+</tr>
+<tr>
+<td>The eventlog</td>
+<td>Has one <code>IPE</code> event for each info table. eventlog2html uses these events.</td>
+</tr>
+<tr>
+<td>The <code>-hi</code> heap profile</td>
+<td>Gives a name to each band.</td>
+</tr>
+</tbody>
+</table>
 <h3 id="change-the-settings_1">Change the settings<a class="headerlink" href="#change-the-settings_1" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2047,7 +2104,7 @@ Refer to "Names of the cost centres" above.</p>
 </tbody>
 </table>
 <p>For example, this command writes a census each 0.5 seconds to <code>/tmp/run.hp</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>./count<span class="w"> </span>+RTS<span class="w"> </span>-hi<span class="w"> </span>-i0.5<span class="w"> </span>-po/tmp/run<span class="w"> </span>-RTS
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>./count<span class="w"> </span>+RTS<span class="w"> </span>-hi<span class="w"> </span>-i0.5<span class="w"> </span>-po/tmp/run<span class="w"> </span>-RTS
 </code></pre></div>
 <h3 id="how-the-census-works">How the census works<a class="headerlink" href="#how-the-census-works" title="Permanent link">&para;</a></h3>
 <p>The collector makes a census at the end of a full collection.
