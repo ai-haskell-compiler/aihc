@@ -51,9 +51,9 @@ jobs:
           r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
-      # The aihc build job of the CI workflow writes the units of each push
-      # to main to the R2 build cache, and saves the store in the GitHub
-      # cache. The released aihc compiles only the modules that changed
+      # The aihc build job of the CI workflow writes the units of each run
+      # to the R2 build cache. A push to main also saves the store in the
+      # GitHub cache. The released aihc compiles only the modules that changed
       # after that build. Use the same keys as that job. This workflow only
       # reads the caches.
       - name: Setup aihc cache

@@ -13,8 +13,8 @@ description: >-
 inputs:
   write:
     description: >-
-      Give "true" to put the new units in the remote store. Give "true" only
-      for a push to main. Pull requests only read the remote store.
+      Give "true" to put the new units in the remote store. Give "false" for
+      a job that does not build the same units as the CI build job.
     required: false
     default: "false"
   url:

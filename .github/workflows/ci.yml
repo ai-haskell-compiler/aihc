@@ -3,8 +3,8 @@ name: CI
 on:
   pull_request:
   merge_group:
-  # A push to main only saves the aihc build caches. The pull requests and
-  # the merge queue read them.
+  # A push to main saves the GitHub cache of the aihc store. Each run of the
+  # aihc build job writes to the R2 build cache.
   push:
     branches:
       - main
@@ -50,9 +50,12 @@ jobs:
   # modules that a change affects. The job gives the executables to the
   # aihc-tests jobs.
   #
-  # Only a push to main writes to the two caches. A pull request only reads
-  # them. A GitHub cache entry of a pull request is only visible to that
-  # pull request, and it would only use the 10 GiB of the repository.
+  # Each run writes its new units to the R2 build cache. Thus a second run
+  # of a pull request, and the next push to it, use the units of the first
+  # run. A pull request from a fork gets no secrets, so it builds without
+  # the R2 cache. Only a push to main saves the GitHub cache of the store.
+  # A GitHub cache entry of a pull request is only visible to that pull
+  # request, and it would only use the 10 GiB of the repository.
   aihc-build:
     name: aihc build
     runs-on: ubuntu-24.04
@@ -76,7 +79,7 @@ jobs:
       - name: Setup aihc cache
         uses: ./.github/actions/setup-aihc-cache
         with:
-          write: ${{ github.event_name == 'push' }}
+          write: "true"
 
       # The newest entry of main for the same aihc-release.nix is the nearest
       # store. Without one, the newest entry of main for any release is used:
