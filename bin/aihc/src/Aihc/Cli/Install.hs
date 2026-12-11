@@ -9,6 +9,7 @@ module Aihc.Cli.Install
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
+    entryModuleName,
     entryTopHandlerModule,
     FcModule (..),
     CompileObservation (..),
@@ -821,6 +822,11 @@ data PhaseOutput = PhaseOutput
 -- | The module of @aihc-base@ that the generated entry module imports.
 entryTopHandlerModule :: Text
 entryTopHandlerModule = "GHC.TopHandler"
+
+-- | The name of the module that the driver generates for the entry of an
+-- executable.
+entryModuleName :: Text
+entryModuleName = "Aihc.Entry"
 
 -- | The modules of a package of 'componentHiddenDependencies' that the
 -- modules of a component see: the module that the generated entry module
@@ -3693,7 +3699,7 @@ attachImportedBoots sources = map attach sources
 takeUnitBootUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takeUnitBootUnits package sources =
   forM (unitBoots sources) $ \boot ->
-    ModuleUnit package (sourceBootExtensions boot) <$> sourceBootLoad boot
+    (\modu -> ModuleUnit package (sourceBootExtensions boot) modu mempty) <$> sourceBootLoad boot
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
 -- and the boot files of the modules of the unit, each one time. The unit
@@ -4281,7 +4287,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged} expandWith
-          pure moduleUnit {moduleUnitAst = expanded}
+          pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
     -- deriving clause.
@@ -4771,18 +4777,22 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+          -- The user cannot change the generated entry module. Thus the
+          -- warnings of that module, such as the missing signature of
+          -- @entry@, do not help.
+          unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
           warnings =
             [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
-            | taskWarnings context,
+            | unitWarnings,
               source <- sources,
               warning <- sourceModuleParserWarnings source
             ]
               <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                 | taskWarnings context,
+                 | unitWarnings,
                    warning <- resolverWarnings
                  ]
               <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                 | taskWarnings context,
+                 | unitWarnings,
                    diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
                  ]
           success = resolveSuccess && dependencySuccess && typeSuccess
@@ -5409,7 +5419,6 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     )
   where
     lto = compileLto config
-    target = compileTarget config
     -- The modules of the unit read the same interfaces, so the unit
     -- indexes them one time.
     index = Fc.interfaceIndex primPackage interfaces

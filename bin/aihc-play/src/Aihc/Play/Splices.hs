@@ -88,7 +88,7 @@ expandUserSplices session host package modu extensions
             Right expanded -> Right expanded
             Left failure -> Left [Problem "splice" Nothing (T.pack (describeFailure (failure :: IOException)))]
   where
-    unit = ModuleUnit package extensions modu
+    unit = ModuleUnit package extensions modu mempty
     preparedUnit = prepareUnit (sessionExports session) [unit]
     visible = preparedVisibleExports preparedUnit
     scope = preparedBuiltins package builtinFunctionModules preparedUnit
@@ -214,7 +214,7 @@ prefixModule modu prefix =
     }
 
 prefixUnit :: Package -> Module -> [Extension] -> [Decl] -> ModuleUnit
-prefixUnit package modu extensions prefix = ModuleUnit package extensions (prefixModule modu prefix)
+prefixUnit package modu extensions prefix = ModuleUnit package extensions (prefixModule modu prefix) mempty
 
 -- | The type facts of the declarations above a splice, with the facts of
 -- the session.
