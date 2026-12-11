@@ -1,0 +1,19 @@
+extensions:
+  - OverloadedLists
+modules:
+  - |
+    module Test where
+
+    import Data.Data (dataTypeName, dataTypeOf, showConstr, toConstr)
+    import Data.Version (Version (..))
+
+    result :: Bool
+    result =
+      dataTypeName (dataTypeOf (Version [1, 2, 3] [])) == "GHC.Internal.Data.Version.Version"
+        && showConstr (toConstr (Version [1] [])) == "Version"
+        && [1, 2, 3] == Version [1, 2, 3] []
+expression: result
+output: |
+  True
+status: pass
+reason: aihc-base has the Data and IsList instances for Version, as GHC has. The tests of base-orphans use both instances.

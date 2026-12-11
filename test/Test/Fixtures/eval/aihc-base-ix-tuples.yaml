@@ -1,0 +1,24 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Ix (inRange, index, range, rangeSize)
+
+    bounds4 :: ((Int, Int, Int, Int), (Int, Int, Int, Int))
+    bounds4 = ((0, 0, 0, 0), (1, 2, 1, 3))
+
+    bounds5 :: ((Int, Char, Bool, Int, Int), (Int, Char, Bool, Int, Int))
+    bounds5 = ((0, 'a', False, 0, 0), (1, 'c', True, 1, 2))
+
+    result :: Bool
+    result =
+      rangeSize bounds4 == 48
+        && index bounds4 (0, 1, 0, 2) == 10
+        && not (inRange bounds4 (1, 3, 0, 0))
+        && map (index bounds4) (range bounds4) == [0 .. 47]
+        && map (index bounds5) (range bounds5) == [0 .. rangeSize bounds5 - 1]
+expression: result
+output: |
+  True
+status: pass
+reason: aihc-base has the Ix instances for tuples with 4 to 15 elements, as GHC has. The index is in row-major order, as the order of range.
