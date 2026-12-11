@@ -132,7 +132,7 @@ tests =
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
-                       testCase "takes a unit from the build cache in the build that installs its store dependency" (test_buildCacheStagedDependency coreStore),
+                       testCase "takes a unit from the build cache in the build that installs a store package" (test_buildCacheStagedDependency coreStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
@@ -1712,80 +1712,32 @@ test_buildCacheRemote getStore =
           )
           entries
 
--- | Two stores share a remote build cache, and the build with each store
--- also installs a store dependency of the package. The install keeps the
--- dependency in its staging directory until the build ends. At @-O1@, the
--- stamp of the executable unit names the interface of the dependency at its
--- place in the store. The second build has no misses. Before, the stamp
--- check looked for the interface only in the store and rejected each unit
--- that imports the dependency. The build of the package without the cache
--- puts aihc-base at @-O1@ in the first store. A copy of that store is the
--- second store, so the two builds install only the dependency.
+-- | Two stores share a remote build cache at @-O1@. The seeded stores have
+-- no aihc-base at @-O1@, so each build also installs aihc-base. The install
+-- keeps aihc-base in its staging directory until the build ends. The stamp
+-- of a unit names the interfaces of aihc-base at their place in the store.
+-- The second build has no misses. Before, the stamp check looked for the
+-- interfaces only in the store, and it rejected each unit from the cache.
 test_buildCacheStagedDependency :: IO SeedStore -> Assertion
 test_buildCacheStagedDependency getStore =
   withBuildPackageSandbox getStore "aihc-build-cache-staged" $ \sandbox _ options -> do
     let root = sandboxRoot sandbox
-        remote = root </> "remote"
-        source = root </> "package"
-        workspace = root </> "workspace"
-        dependency = workspace </> "staged-dependency"
-        firstStore = root </> "store"
-        secondStore = root </> "second-store"
         settings cacheRoot write =
           CacheSettings
             { settingsRoot = Just cacheRoot,
               settingsMaxSize = 1024 * 1024 * 1024,
               settingsGracePeriod = 3600,
-              settingsRemote = Just ("file://" <> remote),
+              settingsRemote = Just ("file://" <> (root </> "remote")),
               settingsRemoteWrite = write
             }
-        optimized = options {buildOptimization = O1}
-        buildPackage store buildRoot cacheRoot write =
+        buildWithCache buildOptions cacheRoot write =
           buildWithConfig
             (quietProgress SystemIO.stderr)
-            optimized
-              { buildInput = source,
-                buildStoreRoot = Just store,
-                buildBuildRoot = Just buildRoot,
-                buildWorkspace = Just workspace
-              }
+            buildOptions {buildOptimization = O1}
             (\config -> config {compileCacheSettings = Just (settings cacheRoot write)})
-    createDirectoryIfMissing True (dependency </> "src")
-    createDirectoryIfMissing True (source </> "app")
-    writeFile
-      (dependency </> "staged-dependency.cabal")
-      ( unlines
-          [ "cabal-version: 3.0",
-            "name: staged-dependency",
-            "version: 0.1.0.0",
-            "build-type: Simple",
-            "library",
-            "  exposed-modules: Staged",
-            "  hs-source-dirs: src",
-            "  build-depends: base",
-            "  default-language: Haskell2010"
-          ]
-      )
-    writeFile (dependency </> "src" </> "Staged.hs") "module Staged (greeting) where\n\ngreeting :: String\ngreeting = \"staged\"\n"
-    writeFile
-      (source </> "staged.cabal")
-      ( unlines
-          [ "cabal-version: 3.0",
-            "name: staged",
-            "version: 0.1.0.0",
-            "build-type: Simple",
-            "executable staged",
-            "  main-is: Main.hs",
-            "  hs-source-dirs: app",
-            "  build-depends: base, staged-dependency",
-            "  default-language: Haskell2010"
-          ]
-      )
-    writeFile (source </> "app" </> "Main.hs") "module Main (main) where\n\nimport Staged (greeting)\n\nmain :: IO ()\nmain = putStrLn greeting\n"
-    _ <- build optimized {buildBuildRoot = Just (root </> "base-build")}
-    copyWritable firstStore secondStore
-    _ <- buildPackage firstStore (root </> "first-build") (root </> "first-cache") True
-    _ <- buildPackage secondStore (root </> "second-build") (root </> "second-cache") False
+    _ <- buildWithCache options (root </> "first-cache") True
+    secondStore <- sandboxStore sandbox "second-store"
+    _ <- buildWithCache options {buildBuildRoot = Just (root </> "second-build"), buildStoreRoot = Just secondStore} (root </> "second-cache") False
     second <- cacheStatistics (root </> "second-cache")
     assertBool "the second build has hits" (statisticsHits second > 0)
     assertEqual "misses of the second build" 0 (statisticsMisses second)
