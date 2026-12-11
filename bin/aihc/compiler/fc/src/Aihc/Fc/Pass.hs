@@ -51,6 +51,7 @@ import Aihc.Resolve (PackageId)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -228,13 +229,17 @@ data Unfoldings
 -- | A program in the passes, with its unfoldings.
 data PassState = PassState
   { passProgram :: !Program,
-    passUnfoldings :: !Unfoldings
+    passUnfoldings :: !Unfoldings,
+    -- | The 'programSize' of the program, when a pass report already
+    -- gave it. The field is lazy: only a report reads the size, and the
+    -- next report then does not measure the same program again.
+    passSize :: Maybe Int
   }
   deriving (Eq, Show)
 
 -- | The state before the first pass.
 startPasses :: Program -> PassState
-startPasses program = PassState {passProgram = program, passUnfoldings = UnfoldingsLater}
+startPasses program = PassState {passProgram = program, passUnfoldings = UnfoldingsLater, passSize = Nothing}
 
 -- | The unfolding of each @INLINE@ value: its body now.
 captureUnfoldings :: Program -> Map Name Expr
@@ -246,46 +251,60 @@ captureUnfoldings program =
     ]
 
 -- | Run one pass in an environment.
+--
+-- The report gives the size of the program before and after the pass.
+-- The size after the pass goes into the next state, so the report of the
+-- next pass does not measure the same program again. Each size is a lazy
+-- value of the program that it measures, so a state keeps no program of
+-- an earlier pass.
 runPass :: PassEnv -> Pass -> PassState -> (PassState, PassReport)
-runPass env pass (PassState program UnfoldingsLater) =
+runPass env pass state@(PassState program UnfoldingsLater known) =
   case pass of
     PassInline policy _ _
       | policySiteLimit policy > 0 ->
-          runPass env pass (PassState program (Unfoldings (captureUnfoldings program)))
+          runPass env pass state {passUnfoldings = Unfoldings (captureUnfoldings program)}
     _ ->
-      let (program', report) = runProgramPass env pass program
-       in (PassState program' UnfoldingsLater, report)
-runPass env pass (PassState program (Unfoldings unfoldings)) =
+      let (program', report) = runProgramPass env pass before after program
+          after = programSize (envPrimPackage env) program'
+       in (PassState program' UnfoldingsLater (Just after), report)
+  where
+    before = fromMaybe (programSize (envPrimPackage env) program) known
+runPass env pass (PassState program (Unfoldings unfoldings) known) =
   case pass of
     PassInline policy rounds phase ->
       let config = InlineConfig {inlinePolicy = policy, inlineRoots = envRoots env, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase, inlineRemarks = envRemarks env}
           (inlined, unfoldings', report) = inlineProgramWith (envPrimPackage env) config unfoldings program
-       in ( PassState inlined (refreshUnfoldings (envPrimPackage env) inlined (keepUnfoldings program inlined unfoldings')),
-            inlineReport pass report
+          after = programSize (envPrimPackage env) inlined
+       in ( PassState inlined (refreshUnfoldings (envPrimPackage env) inlined (keepUnfoldings program inlined unfoldings')) (Just after),
+            inlineReport pass before after report
           )
     PassWorkerWrapper scope ->
       let (split, report) = workerWrapperProgram (envPrimPackage env) (envHome env) scope (Map.keysSet unfoldings) program
-       in ( PassState split (keepUnfoldings program split unfoldings),
+          after = programSize (envPrimPackage env) split
+       in ( PassState split (keepUnfoldings program split unfoldings) (Just after),
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize (envPrimPackage env) program,
-                reportAfter = programSize (envPrimPackage env) split,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = T.pack (show (reportWorkers report)) <> " workers, " <> T.pack (show (reportUnboxedParameters report)) <> " unboxed parameters, " <> T.pack (show (reportConstructedResults report)) <> " constructed results",
                 reportPhase = passPhase pass,
                 reportRemarks = []
               }
           )
     _ ->
-      let (program', report) = runProgramPass env pass program
-       in (PassState program' (refreshUnfoldings (envPrimPackage env) program' (keepUnfoldings program program' unfoldings)), report)
+      let (program', report) = runProgramPass env pass before after program
+          after = programSize (envPrimPackage env) program'
+       in (PassState program' (refreshUnfoldings (envPrimPackage env) program' (keepUnfoldings program program' unfoldings)) (Just after), report)
+  where
+    before = fromMaybe (programSize (envPrimPackage env) program) known
 
 -- | The report of an inliner pass.
-inlineReport :: Pass -> InlineReport -> PassReport
-inlineReport pass report =
+inlineReport :: Pass -> Int -> Int -> InlineReport -> PassReport
+inlineReport pass before after report =
   PassReport
     { reportPass = passName pass,
-      reportBefore = reportSizeBefore report,
-      reportAfter = reportSizeAfter report,
+      reportBefore = before,
+      reportAfter = after,
       reportDetail = T.pack (show (reportInlinedSites report)) <> " sites, " <> T.pack (show (reportDroppedValues report)) <> " values dropped, " <> T.pack (show (reportRulesFired report)) <> " rules fired",
       reportPhase = passPhase pass,
       reportRemarks = remarkList (reportInlineRemarks report)
@@ -327,25 +346,27 @@ refreshUnfoldings primPackage program unfoldings0 =
         _ -> unfolding
 
 -- | Run one pass that does not read the unfoldings.
-runProgramPass :: PassEnv -> Pass -> Program -> (Program, PassReport)
-runProgramPass env pass program =
+-- The report takes the given sizes of the program before and after the
+-- pass. See 'runPass'.
+runProgramPass :: PassEnv -> Pass -> Int -> Int -> Program -> (Program, PassReport)
+runProgramPass env pass before after program =
   case pass of
     PassListFusion ->
       let (rewritten, sites) = listFusionProgram primPackage program
-       in (rewritten, PassReport (passName pass) (programSize primPackage program) (programSize primPackage rewritten) (count sites "producers") (passPhase pass) [])
+       in (rewritten, PassReport (passName pass) (before) (after) (count sites "producers") (passPhase pass) [])
     PassFullLaziness ->
       let (floated, sites) = fullLazinessProgram primPackage home program
-       in (floated, PassReport (passName pass) (programSize primPackage program) (programSize primPackage floated) (count sites "floats") (passPhase pass) [])
+       in (floated, PassReport (passName pass) (before) (after) (count sites "floats") (passPhase pass) [])
     PassFloatRootLets ->
       let (floated, sites) = floatRootLetsProgram primPackage home program
-       in (floated, PassReport (passName pass) (programSize primPackage program) (programSize primPackage floated) (count sites "floats") (passPhase pass) [])
+       in (floated, PassReport (passName pass) (before) (after) (count sites "floats") (passPhase pass) [])
     PassLiftConstants ->
       let (lifted, constants, sites) = liftConstants primPackage home program
        in ( lifted,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage lifted,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count constants "constants" <> ", " <> count sites "sites",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -356,8 +377,8 @@ runProgramPass env pass program =
        in ( unrolled,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage unrolled,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportUnrolledLoops report) "loops" <> ", " <> count (reportUnrollCopies report) "copies",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -368,8 +389,8 @@ runProgramPass env pass program =
        in ( rewritten,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage rewritten,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportReusedReads report) "reads reused" <> ", " <> count (reportMergedTouches report) "touches merged",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -380,8 +401,8 @@ runProgramPass env pass program =
        in ( rewritten,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage rewritten,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportReusedExpressions report) "expressions reused" <> ", " <> count (reportSharedCalls report) "calls shared",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -392,8 +413,8 @@ runProgramPass env pass program =
        in ( rewritten,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage rewritten,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportStrictValues report) "strict values" <> ", " <> count (reportStrictLets report) "strict lets" <> ", " <> count (reportStrictArguments report) "strict arguments",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -404,8 +425,8 @@ runProgramPass env pass program =
        in ( split,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage split,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportWorkers report) "workers" <> ", " <> count (reportUnboxedParameters report) "unboxed parameters" <> ", " <> count (reportConstructedResults report) "constructed results",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -416,8 +437,8 @@ runProgramPass env pass program =
        in ( specialised,
             PassReport
               (passName pass)
-              (programSize primPackage program)
-              (programSize primPackage specialised)
+              (before)
+              (after)
               (count (superCopies report) "copies" <> ", " <> count (superCalls report) "calls" <> ", " <> count (superLimits report) "limits")
               (passPhase pass)
               []
@@ -427,8 +448,8 @@ runProgramPass env pass program =
        in ( specialised,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage specialised,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportSpecialisedBindings report) "bindings" <> ", " <> count (reportCopies report) "copies" <> ", " <> count (reportRewrittenCalls report) "calls",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -439,8 +460,8 @@ runProgramPass env pass program =
        in ( specialised,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage specialised,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportSpecialisedBindings report) "bindings" <> ", " <> count (reportCopies report) "copies" <> ", " <> count (reportRewrittenCalls report) "calls",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -451,8 +472,8 @@ runProgramPass env pass program =
        in ( specialised,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage specialised,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportCallPatternLoops report) "loops" <> ", " <> count (reportCallPatternCalls report) "calls" <> ", " <> count (reportCallPatternRounds report) "rounds",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -463,8 +484,8 @@ runProgramPass env pass program =
        in ( expanded,
             PassReport
               { reportPass = passName pass,
-                reportBefore = programSize primPackage program,
-                reportAfter = programSize primPackage expanded,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (reportExpandedValues report) "values" <> ", " <> count (reportExpandedLocals report) "locals" <> ", " <> count (reportAddedLambdas report) "lambdas added",
                 reportPhase = passPhase pass,
                 reportRemarks = []
@@ -473,14 +494,14 @@ runProgramPass env pass program =
     PassInline policy rounds phase ->
       let config = InlineConfig {inlinePolicy = policy, inlineRoots = roots, inlineImported = envImported env, inlineRounds = rounds, inlinePhase = phase, inlineRemarks = envRemarks env}
           (inlined, _, report) = inlineProgramWith primPackage config Map.empty program
-       in (inlined, inlineReport pass report)
+       in (inlined, inlineReport pass before after report)
     PassSimplify phase ->
       let (simplified, report) = simplifyProgram primPackage phase 0 program
        in ( simplified,
             PassReport
               { reportPass = passName pass,
-                reportBefore = simplifySizeBefore report,
-                reportAfter = simplifySizeAfter report,
+                reportBefore = before,
+                reportAfter = after,
                 reportDetail = count (simplifyRulesFired report) "rules fired",
                 reportPhase = passPhase pass,
                 reportRemarks = []

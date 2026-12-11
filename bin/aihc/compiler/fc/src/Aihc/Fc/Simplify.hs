@@ -95,11 +95,11 @@ import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder, programSize)
+import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
-import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentionsAny, exprValueNames, isConstructorName, maxLocalUnique)
+import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentionsAny, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -127,9 +127,7 @@ import Data.Text qualified as T
 
 -- | What the standalone simplifying pass did.
 data SimplifyReport = SimplifyReport
-  { simplifySizeBefore :: !Int,
-    simplifySizeAfter :: !Int,
-    simplifyRulesFired :: !Int
+  { simplifyRulesFired :: !Int
   }
   deriving (Eq, Show)
 
@@ -196,9 +194,7 @@ simplifyProgram primPackage phase siteLimit program =
           _ -> pure decl
       (decls, final) = runState (mapM simplifyDecl (programDecls program)) (initialSimplState (maxLocalUnique program + 1) 0)
       result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
-   in (result, SimplifyReport size0 (programSize primPackage result) (ssRulesFired final))
-  where
-    size0 = programSize primPackage program
+   in (result, SimplifyReport (ssRulesFired final))
 
 -- * Views of expressions
 
@@ -3147,7 +3143,7 @@ shadowNames names env
     !partials =
       if Map.null (spLocalPartials env)
         then spLocalPartials env
-        else Map.filterWithKey (\name rhs -> Set.notMember name shadowed && Set.disjoint (exprValueNames rhs) shadowed) (spLocalPartials env)
+        else Map.filterWithKey (\name rhs -> Set.notMember name shadowed && not (exprMentionsAny shadowed rhs)) (spLocalPartials env)
     !dictionaries = List.foldl' (flip Map.delete) (spLocalDictionaries env) names
     !done = List.foldl' (flip Map.delete) (spDone env) names
     !cse = if Map.null (spCse env) then spCse env else Map.filter (`Set.notMember` shadowed) (spCse env)
@@ -3886,7 +3882,7 @@ castIntoBranches env inner coercion =
 -- a copy of that right-hand side, or the state token.
 copiable :: Simpl -> Expr -> Bool
 copiable env argument =
-  (isTrivial argument && not (any (`Map.member` spDone env) (Set.toList (exprValueNames argument))))
+  (isTrivial argument && not (exprMentions (`Map.member` spDone env) argument))
     -- Every call of @realWorld#@ gives the same token, so a copy costs
     -- nothing.
     || isStateToken argument

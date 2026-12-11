@@ -89,6 +89,8 @@ module Aihc.Fc.Demand
     Signature (..),
     Signatures,
     topLevelSignatures,
+    topLevelSignaturesWith,
+    topValueNames,
     functionSignature,
     recursiveSignatures,
     productConstructor,
@@ -105,7 +107,7 @@ import Aihc.Fc.Size (isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun)
-import Aihc.Fc.Views (castedSpine, collectSpine, exprValueNames, isConstructorName, maxLocalUnique)
+import Aihc.Fc.Views (castedSpine, collectSpine, exprMentions, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Applicative ((<|>))
@@ -270,14 +272,24 @@ extendTypes env binders =
 -- only some values, as the inliner does, then analyses only these values
 -- and the values that their signatures depend on.
 topLevelSignatures :: TypeEnv -> [Decl] -> Signatures
-topLevelSignatures types decls = List.foldl' addComponent imported (stronglyConnComp graph)
+topLevelSignatures types decls = topLevelSignaturesWith types (topValueNames decls)
+
+-- | Each top-level value with the value names that its body uses
+-- ('exprValueNames'). A pass that needs these names for more than one
+-- purpose computes the list one time and gives it to each user.
+topValueNames :: [Decl] -> [(ValDecl, Set Name)]
+topValueNames decls = [(declaration, exprValueNames (valBody declaration)) | DeclVal declaration <- decls]
+
+-- | 'topLevelSignatures' from the values and the names that their bodies
+-- use, as 'topValueNames' gives them.
+topLevelSignaturesWith :: TypeEnv -> [(ValDecl, Set Name)] -> Signatures
+topLevelSignaturesWith types valueNames = List.foldl' addComponent imported (stronglyConnComp graph)
   where
     imported = Map.map (Signature . map (\strict -> if strict then Strict else Lazy)) (teStrictParameters types)
-    declarations = [declaration | DeclVal declaration <- decls]
-    names = Set.fromList (map valName declarations)
+    names = Set.fromList (map (valName . fst) valueNames)
     graph =
-      [ (declaration, valName declaration, Set.toList (Set.intersection names (exprValueNames (valBody declaration))))
-      | declaration <- declarations
+      [ (declaration, valName declaration, Set.toList (Set.intersection names used))
+      | (declaration, used) <- valueNames
       ]
     addComponent current component =
       case component of
@@ -969,8 +981,9 @@ walkArguments env argumentsAllowed result = go
                 argumentsAllowed,
                 -- The names of the argument are few, and the binders in
                 -- scope can be many. Thus the test looks up each name, and
-                -- does not make the set of the binders.
-                not (Map.null (Map.restrictKeys (teBinders (envTypes env)) (exprValueNames argument'))),
+                -- does not make the set of the binders. The walk stops at
+                -- the first name in scope, and makes no set of the names.
+                exprMentions (`Map.member` teBinders (envTypes env)) argument',
                 isLiftedType (envTypes env) argumentTy,
                 not (isValueLike env argument') -> do
                   name <- freshName
