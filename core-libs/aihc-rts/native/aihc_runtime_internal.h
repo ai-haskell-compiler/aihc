@@ -306,6 +306,24 @@ struct AihcIoBackend {
 
 typedef AihcSlot (*AihcRootVisitor)(AihcSlot root, void *context);
 
+/* Visit one slot of an object, and store the result only when it is not
+   the value that the visit read. The marker and the shade of a gen2 cycle
+   give each value back, and a local collection gives back each value that
+   is not of its local heap. These visits run while other capabilities run,
+   and a capability can change the slot between the read and the store. A
+   store of the value that the visit read would then delete the new value,
+   for example the result of a casMutVar#. A visit changes a value only
+   when it moves the object that the value names, and then no other
+   capability can store into the slot. */
+static inline void aihc_visit_slot(AihcSlot *slot, AihcRootVisitor visitor,
+                                   void *context) {
+  AihcSlot value = __atomic_load_n(slot, __ATOMIC_RELAXED);
+  AihcSlot visited = visitor(value, context);
+  if (visited != value) {
+    *slot = visited;
+  }
+}
+
 int aihc_visit_runtime_object(AihcValue *object, AihcRootVisitor visitor,
                               void *context);
 
