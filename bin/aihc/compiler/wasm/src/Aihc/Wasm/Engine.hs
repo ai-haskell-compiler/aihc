@@ -51,10 +51,11 @@ import Aihc.Wasm.Engine.Protocol
 import Control.Exception (bracket, onException)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
+import Data.ByteString.Char8 qualified as BS8
 import Data.Maybe (fromMaybe, isJust)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.IO (BufferMode (..), Handle, hClose, hGetLine, hIsEOF, hPutStrLn, hSetBuffering)
+import System.IO (BufferMode (..), Handle, hClose, hFlush, hIsEOF, hSetBuffering)
 import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, proc, readProcessWithExitCode, waitForProcess)
 
 -- | The driver script that the Node.js process runs.
@@ -187,7 +188,7 @@ withEngineProcess engineStreams command action = bracket start stop (\(_, engine
       case (input, output) of
         (Just input', Just output') -> do
           hSetBuffering input' LineBuffering
-          let engine = lineEngine (hPutStrLn input') (readLine output') engineStreams
+          let engine = byteLineEngine (sendLine input') (readLine output') engineStreams
           -- The driver writes one reply after it makes the instance.
           void (readReply engine) `onException` (hClose input' >> waitForProcess process)
           pure ((input', output'), engine, process)
@@ -199,4 +200,6 @@ withEngineProcess engineStreams command action = bracket start stop (\(_, engine
       hClose output'
     readLine handle = do
       end <- hIsEOF handle
-      if end then pure Nothing else Just <$> hGetLine handle
+      if end then pure Nothing else Just <$> BS8.hGetLine handle
+    -- The line and its line break go to the engine at once.
+    sendLine handle line = BS8.hPut handle (line <> "\n") >> hFlush handle
