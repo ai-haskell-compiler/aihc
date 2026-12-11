@@ -20,7 +20,7 @@
     };
     mkApps = import ./scripts/nix/apps.nix {
       inherit (core) projectHsPackages;
-      inherit mkWasiSysroot mkAihcCompiler;
+      inherit mkWasiSysroot mkAihcRelease mkAihcCompiler;
     };
     mkChecks = import ./scripts/nix/checks.nix {
       inherit sources mkWasiSysroot mkEditorGrammars mkLirExtension mkAihcRelease mkAihcCompiler;

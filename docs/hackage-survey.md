@@ -7,7 +7,9 @@ not in the tables. For each new package, the script compiles the latest
 release with `cabal build` and GHC. If GHC compiles it, the script compiles
 the same release with `aihc install NAME-VERSION --lint`. Then, the script
 runs the test suites of the release with `cabal test`. If they pass with
-GHC, the script runs them with `aihc test DIR --lint`.
+GHC, the script runs them with `aihc test DIR --lint`. The aihc of these
+commands is the aihc of the checkout. The released aihc runs it with
+`aihc run exe:aihc`.
 
 The Tests column gives one of these values:
 
@@ -21,7 +23,9 @@ Run the script with `nix run .#hackage-survey`. Give the names of packages
 as arguments to survey those packages instead of the download list.
 The script does not compile a package that is in a table again. To compile
 a package again, remove its row. To run only the test suites of the
-packages with the Tests value `-`, give the option `--tests-only`.
+packages with the Tests value `-`, give the option `--tests-only`. To
+compile again the packages that failed with aihc, give the option
+`--recheck-failures`.
 
 ## Summary
 

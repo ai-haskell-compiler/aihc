@@ -1,6 +1,7 @@
 {
   projectHsPackages,
   mkWasiSysroot,
+  mkAihcRelease,
   mkAihcCompiler,
 }: pkgs: let
   # The released aihc builds the aihc, the aihc-dev, and the report tools of
@@ -28,6 +29,13 @@
   fixtureExtensionProgressExe = pkgs.lib.getExe' (aihcBuild "fixture-extension-progress") "fixture-extension-progress";
   aihcDevExe = pkgs.lib.getExe' aihcDevPackage "aihc-dev";
   aihcExe = pkgs.lib.getExe' aihcPackage "aihc";
+  # The pinned release of aihc (aihc-release.nix), not built from this
+  # repository.
+  aihcRelease = mkAihcRelease pkgs;
+  aihcReleaseExe =
+    if aihcRelease != null
+    then pkgs.lib.getExe aihcRelease
+    else throw "aihc has no release for ${pkgs.stdenv.hostPlatform.system}. See scripts/nix/aihc-release.nix for the supported systems.";
   unicode = import ./unicode.nix {inherit pkgs;};
   # The C libraries that packages of docs/self-hosting-packages.md bind to:
   # libffi for the aihc tests, ncurses for terminfo, and zlib for zlib. Clang reads
@@ -416,12 +424,13 @@ in {
     '';
 
   # Compile new Hackage packages with GHC and aihc, and add the results to
-  # docs/hackage-survey.md. The released aihc builds the aihc of the survey.
-  # The survey compiles each package with GHC too, to compare the results.
-  # Only this comparison uses the cabal-install and GHC of the project. The C libraries of surveyCLibraries and pkg-config serve
-  # packages that bind to a C library.
-  hackage-survey =
-    mkAppWithInputs "hackage-survey" [
+  # docs/hackage-survey.md. The pinned release of aihc runs the aihc of this
+  # checkout with `aihc run exe:aihc`. Thus the survey uses the working tree,
+  # and Nix does not build aihc in a sandbox. The survey compiles each
+  # package with GHC too, to compare the results. Only this comparison uses
+  # the cabal-install and GHC of the project. The C libraries of
+  # surveyCLibraries and pkg-config serve packages that bind to a C library.
+  hackage-survey = mkAppWithInputs "hackage-survey" ([
       pkgs.bash
       pkgs.cabal-install
       pkgs.cacert
@@ -431,6 +440,7 @@ in {
       pkgs.gawk
       pkgs.gnugrep
       pkgs.gnused
+      pkgs.lz4
       pkgs.pkg-config
       pkgs.llvmPackages.bintools
       pkgs.llvmPackages.clang
@@ -441,23 +451,26 @@ in {
       # The configure script of postgresql-libpq runs pg_config.
       pkgs.libpq.pg_config
       (projectHsPackages pkgs).ghc
-    ] ''
-      set -euo pipefail
-      ${repoRootGuard}
-      # GHCRTS=-N would stop the ghc-pkg of GHC, which is not threaded, so
-      # the script gives the option to aihc only. The option -M2G limits the
-      # heap of aihc to 2 GiB. Without a limit, one package can use all of
-      # the memory and the swap of the machine, and other compiles fail.
-      export AIHC_GHCRTS="-N -M2G"
-      export LANG=C.UTF-8
-      export LC_ALL=C.UTF-8
-      export AIHC="''${AIHC:-${aihcExe}}"
-      export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" surveyCLibraries}''${CPATH:+:$CPATH}"
-      export LIBRARY_PATH="${pkgs.lib.makeLibraryPath surveyCLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
-      export PKG_CONFIG_PATH="${pkgConfigPath surveyCLibraries}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-      export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
-      exec bash ./scripts/hackage-survey.sh "$@"
-    '';
+    ]
+    ++ wasmSpliceInputs) ''
+    set -euo pipefail
+    ${repoRootGuard}
+    ${wasmSpliceEnvironment}
+    # The script gives these runtime options to the aihc of this checkout
+    # only, with +RTS ... -RTS. GHCRTS=-N would stop the ghc-pkg of GHC,
+    # which is not threaded. The option -M2G limits the heap of aihc to
+    # 2 GiB. Without a limit, one package can use all of the memory and the
+    # swap of the machine, and other compiles fail.
+    export AIHC_RTS="''${AIHC_RTS:--N -M2G}"
+    export LANG=C.UTF-8
+    export LC_ALL=C.UTF-8
+    export AIHC="''${AIHC:-${aihcReleaseExe}}"
+    export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" surveyCLibraries}''${CPATH:+:$CPATH}"
+    export LIBRARY_PATH="${pkgs.lib.makeLibraryPath surveyCLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    export PKG_CONFIG_PATH="${pkgConfigPath surveyCLibraries}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
+    exec bash ./scripts/hackage-survey.sh "$@"
+  '';
 
   # One stage of the self-compile. Stage 0 is the aihc that the released
   # aihc builds, so AIHC defaults to it. To build a later stage, set AIHC to
