@@ -1973,6 +1973,13 @@ The table of a unit stays internal to the unit.</p>
 </table>
 <p>The runtime also puts a null address in the section.
 Thus the section exists also when no unit has a table.</p>
+<p>The link removes unused sections (<code>--gc-sections</code>).
+GNU ld keeps a section that a start or stop symbol names, but LLD does not.
+Thus the ELF link gives <code>-z nostart-stop-gc</code>.
+The null address of the runtime also has the <code>retain</code> attribute.</p>
+<p>A floated binding that an FC pass makes has no location until stage 4.
+For example, full laziness at <code>-O1</code> can move <code>Pair 1 2</code> into a new top-level thunk.
+The record of that thunk has its name and module, but no file and no span.</p>
 <h2 id="the-runtime">The runtime<a class="headerlink" href="#the-runtime" title="Permanent link">&para;</a></h2>
 <p>The file <code>aihc_info_sources.c</code> has the lookup.</p>
 <ul>
