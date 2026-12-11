@@ -32,7 +32,6 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
-import Control.Concurrent (getNumCapabilities)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
@@ -455,13 +454,12 @@ linkExecutable Wasm32Wasip3 output LinkLibraries {linkCxxStdLib, linkArguments} 
 linkExecutable target output libraries objects archives = do
   (compiler, hostArguments) <- backendCompiler target
   arguments <- either (ioError . userError) pure (nativeLinkArguments target libraries (objects <> archives))
-  -- The link generates the code of a link-time optimized program in one
-  -- partition for each capability of this process, when LLD is available;
-  -- see 'llvmLtoPartitionArguments'. A link bundle does not record these
-  -- arguments, because they depend on the machine that links.
-  capabilities <- getNumCapabilities
+  -- The link generates the code of a link-time optimized program in
+  -- parallel partitions, when LLD is available; see
+  -- 'llvmLtoPartitionArguments'. A link bundle does not record these
+  -- arguments, because they depend on the tools of the machine that links.
   lld <- isJust <$> findExecutable "ld.lld"
-  let partitions = llvmLtoPartitionArguments target (not (null (linkLtoArguments libraries))) lld capabilities
+  let partitions = llvmLtoPartitionArguments target (not (null (linkLtoArguments libraries))) lld
   runTool compiler (hostArguments <> arguments <> partitions <> ["-o", output])
 
 -- | Keep input order. System libraries follow all objects and archives.

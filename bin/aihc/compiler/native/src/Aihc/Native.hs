@@ -354,14 +354,24 @@ llvmLtoLinkArguments target lto level =
 -- link uses partitions only when LLD is available, and then it links with
 -- LLD.
 --
--- The arguments are the count of partitions and whether LLD is available.
--- A count of 1 gives no argument. The partitions change the layout of the
--- code, so the executable depends on the count. The linker of macOS takes
--- no partition count, so a link there gives no argument.
-llvmLtoPartitionArguments :: NativeTarget -> Bool -> Bool -> Int -> [String]
-llvmLtoPartitionArguments target lto lld count
-  | llvmLto target lto && System.os /= "darwin" && lld && count > 1 = ["-fuse-ld=lld", "-Wl,--lto-partitions=" <> show count]
+-- The argument tells whether LLD is available. The partitions change the
+-- layout of the code, so the executable depends on their count. Thus the
+-- count is the constant 'llvmLtoPartitions', and it does not depend on the
+-- machine. The same input then gives the same executable on each machine.
+-- LLD generates the code of the partitions on at most one thread for each
+-- core, and the number of threads does not change the output. The linker of
+-- macOS takes no partition count, so a link there gives no argument.
+llvmLtoPartitionArguments :: NativeTarget -> Bool -> Bool -> [String]
+llvmLtoPartitionArguments target lto lld
+  | llvmLto target lto && System.os /= "darwin" && lld = ["-fuse-ld=lld", "-Wl,--lto-partitions=" <> show llvmLtoPartitions]
   | otherwise = []
+
+-- | The count of partitions of a link-time optimized link; see
+-- 'llvmLtoPartitionArguments'. It is a constant, because the executable
+-- depends on it. A machine with fewer cores runs some partitions one after
+-- the other.
+llvmLtoPartitions :: Int
+llvmLtoPartitions = 8
 
 -- | The LLVM code generator options of the @llvm@ target.
 --
