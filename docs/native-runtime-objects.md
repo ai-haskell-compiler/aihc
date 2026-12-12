@@ -500,7 +500,7 @@ runtime statistics of a program. When the program exits normally, the runtime
 writes one JSON object to that file:
 
 ```json
-{"schema": 5, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0}
+{"schema": 5, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0}
 ```
 
 A normal exit is a return from `main` or an `exitWith` call. A runtime failure
@@ -559,6 +559,13 @@ writes no file. An empty value counts as an unset variable.
   the cycle marked, because these objects are live by construction.
 - `gc_swept_free_bytes` adds the gen2 slot bytes that the sweep freed.
   Pinned blocks and large objects are not in this count.
+- `stm_commit_count` counts the STM commits with writes and the expiries of
+  `registerDelay` timers.
+- `stm_wait_count` counts the waits of transactions in `retry`.
+- `stm_wake_count` counts the waits that a commit, the end of a `safe`
+  call, or a deadlock ended. A commit ends only the waits of transactions that read a
+  variable that it wrote, so this count is less than `stm_wait_count` times
+  the commits.
 - The runtime counts the copy and time values for each capability, and it
   adds them when the program stops.
 

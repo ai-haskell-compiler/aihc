@@ -680,8 +680,8 @@ void aihc_runtime_statistics_report(void) {
     mark_time += each->gc_mark_time_ns;
     sweep_time += each->gc_sweep_time_ns;
   }
-  /* The fixed text is less than 620 bytes and the twenty-seven numbers
-     take at most 540. An allocation entry takes its name, which can double
+  /* The fixed text is less than 700 bytes and the thirty numbers take at
+     most 600. An allocation entry takes its name, which can double
      with escapes, and at most 90 more bytes. */
   size_t capacity = 1536;
   uint64_t entry_count = 0;
@@ -748,6 +748,12 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_text(cursor, ", \"gc_swept_free_bytes\": ");
   cursor =
       aihc_append_decimal(cursor, capability->machine->gc_swept_free_bytes);
+  cursor = aihc_append_text(cursor, ", \"stm_commit_count\": ");
+  cursor = aihc_append_decimal(cursor, capability->machine->stm_commit_count);
+  cursor = aihc_append_text(cursor, ", \"stm_wait_count\": ");
+  cursor = aihc_append_decimal(cursor, capability->machine->stm_wait_count);
+  cursor = aihc_append_text(cursor, ", \"stm_wake_count\": ");
+  cursor = aihc_append_decimal(cursor, capability->machine->stm_wake_count);
   if (entries != NULL) {
     cursor = aihc_append_allocations(cursor, entries, entry_count);
     free(entries);
@@ -2901,6 +2907,15 @@ struct AihcStmWaiter {
      next field of the record before it. Thus a removal does not search the
      list. */
   struct AihcStmWaiter **link;
+  /* Not zero when the variables that the transaction read are not known.
+     Then each commit with writes ends the wait. Otherwise only a commit
+     that writes one of the read variables ends it. See
+     aihc_stm_wake_writers. */
+  uint8_t any_commit;
+  uint64_t read_count;
+  /* The addresses of the read variables. Each one is an old object, and
+     an old object does not move. */
+  AihcValue *reads[];
 };
 
 /* Remove a waiter from the list. The caller holds the STM wait lock. */
@@ -2941,13 +2956,30 @@ static void aihc_stm_forget_waiter(AihcMachine *machine,
   aihc_stm_waiters_unlock(machine);
 }
 
+/* End the wait of one transaction that waits in retry. The caller holds
+   the STM wait lock and removed the waiter from the list. The deadline
+   store comes before the read of the idle flag, and the idle wait sets the
+   flag before it reads the deadlines. Thus either the wait sees the
+   deadline, or this function wakes the capability. The stores occur under
+   the lock: aihc_stm_wait_result removes a waiter under the lock, and after
+   that its request can be garbage. */
+static void aihc_stm_end_wait(AihcMachine *machine, AihcStmWaiter *waiter,
+                              int64_t mode) {
+  AihcIoRequest *request = waiter->request;
+  request->stm_waiter = NULL;
+  ++machine->stm_wake_count;
+  __atomic_store_n(&request->mode, mode, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&request->capability->io_timer_woken, 1, __ATOMIC_SEQ_CST);
+  AihcCapability *owner = request->capability;
+  if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
+    aihc_host_wake(owner);
+  }
+  free(waiter);
+}
+
 /* End the wait of each transaction that waits in retry. Each one runs
-   again, or raises BlockedIndefinitelyOnSTM when it is abandoned. The
-   deadline store comes before the read of the idle flag, and the idle wait
-   sets the flag before it reads the deadlines. Thus either the wait sees
-   the deadline, or this function wakes the capability. The stores occur
-   under the lock: aihc_stm_wait_result removes a waiter under the lock,
-   and after that its request can be garbage. */
+   again, or raises BlockedIndefinitelyOnSTM when it is abandoned. */
 static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode) {
   aihc_stm_waiters_lock(machine);
   AihcStmWaiter *waiter = machine->stm_waiters;
@@ -2955,16 +2987,54 @@ static void aihc_stm_wake_waiters(AihcMachine *machine, int64_t mode) {
   machine->stm_forever_count = 0;
   while (waiter != NULL) {
     AihcStmWaiter *next = waiter->next;
-    AihcIoRequest *request = waiter->request;
-    request->stm_waiter = NULL;
-    __atomic_store_n(&request->mode, mode, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&request->deadline, 0, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&request->capability->io_timer_woken, 1, __ATOMIC_SEQ_CST);
-    AihcCapability *owner = request->capability;
-    if (__atomic_load_n(&owner->idle, __ATOMIC_SEQ_CST)) {
-      aihc_host_wake(owner);
+    aihc_stm_end_wait(machine, waiter, mode);
+    waiter = next;
+  }
+  aihc_stm_waiters_unlock(machine);
+}
+
+/* Whether a commit that wrote the variables can change what a waiter
+   read. A written variable can be young, and then it is not in the read
+   set of a waiter that knows its reads: such a waiter read only old
+   objects. */
+static int aihc_stm_waiter_reads_any(const AihcStmWaiter *waiter,
+                                     AihcTransactionWrite *const *writes,
+                                     uint64_t write_count) {
+  if (waiter->any_commit) {
+    return 1;
+  }
+  for (uint64_t read = 0; read < waiter->read_count; ++read) {
+    for (uint64_t write = 0; write < write_count; ++write) {
+      if (waiter->reads[read] == writes[write]->variable) {
+        return 1;
+      }
     }
-    free(waiter);
+  }
+  return 0;
+}
+
+/* End the wait of each transaction in retry that read a variable of a
+   commit. A transaction that read none of them would see the same values
+   and retry again, so its wait continues. This is the watcher list of
+   docs/multi-threaded-rts-design.md, as a scan of the waiters: a commit
+   compares each written variable with each read of each waiter. A waiter
+   whose reads are not known ends its wait at each commit. The caller holds
+   the object lock. Thus the abort of a transaction, which records the
+   commit count, and its wait are not between the writes and this scan. */
+static void aihc_stm_wake_writers(AihcMachine *machine,
+                                  AihcTransactionWrite *const *writes,
+                                  uint64_t write_count) {
+  aihc_stm_waiters_lock(machine);
+  AihcStmWaiter *waiter = machine->stm_waiters;
+  while (waiter != NULL) {
+    AihcStmWaiter *next = waiter->next;
+    if (aihc_stm_waiter_reads_any(waiter, writes, write_count)) {
+      if (waiter->request->deadline == UINT64_MAX) {
+        --machine->stm_forever_count;
+      }
+      aihc_stm_unlink_waiter(waiter);
+      aihc_stm_end_wait(machine, waiter, AIHC_STM_WAIT_WOKEN);
+    }
     waiter = next;
   }
   aihc_stm_waiters_unlock(machine);
@@ -6062,6 +6132,8 @@ uint64_t aihc_stm_begin(AihcCapability *capability) {
     aihc_stm_expire_timers(capability);
     capability->stm_deadline_thread = capability->current_thread->id;
     capability->stm_deadline = UINT64_MAX;
+    capability->stm_read_count = 0;
+    capability->stm_reads_unknown = 0;
   }
   uint64_t words = aihc_record_words(sizeof(AihcTransaction));
   AihcTransaction *transaction =
@@ -6120,6 +6192,41 @@ static int aihc_transaction_valid(const AihcTransaction *transaction) {
   return 1;
 }
 
+/* Add the variables that an aborted transaction read to the reads of the
+   capability. A retry waits for a commit that writes one of them. The
+   reads of an aborted nested transaction count too: the left branch of
+   orElse can read a variable and retry, and a change of that variable can
+   let the branch succeed. A young variable can move, so its address does
+   not identify it. Then the retry waits for any commit, as when the reads
+   belong to another thread. See aihc_stm_wait_request. */
+static void aihc_stm_record_reads(AihcCapability *capability,
+                                  const AihcTransaction *transaction) {
+  if (capability->stm_deadline_thread != capability->current_thread->id ||
+      capability->stm_reads_unknown) {
+    return;
+  }
+  for (const AihcTransactionWrite *read = transaction->reads; read != NULL;
+       read = read->next) {
+    if (aihc_value_is_young(capability->machine, read->variable)) {
+      capability->stm_reads_unknown = 1;
+      return;
+    }
+    if (capability->stm_read_count == capability->stm_read_capacity) {
+      uint64_t capacity = capability->stm_read_capacity == 0
+                              ? 16
+                              : capability->stm_read_capacity * 2;
+      AihcValue **reads =
+          realloc(capability->stm_reads, (size_t)capacity * sizeof(*reads));
+      if (reads == NULL) {
+        aihc_fail("out of memory");
+      }
+      capability->stm_reads = reads;
+      capability->stm_read_capacity = capacity;
+    }
+    capability->stm_reads[capability->stm_read_count++] = read->variable;
+  }
+}
+
 uint64_t aihc_stm_abort(AihcCapability *capability) {
   AihcTransaction *transaction = capability->current_thread->transaction;
   if (transaction == NULL) {
@@ -6127,6 +6234,7 @@ uint64_t aihc_stm_abort(AihcCapability *capability) {
   }
   aihc_object_lock(capability->machine);
   int valid = aihc_transaction_valid(transaction);
+  aihc_stm_record_reads(capability, transaction);
   /* The reads of a valid transaction hold at this commit count. A retry
      that follows waits for a later commit. The count is a field of the
      thread: a context switch can run another thread of this capability
@@ -6263,11 +6371,11 @@ static uint64_t aihc_stm_commit_locked(AihcCapability *capability) {
     __atomic_store_n(&write->variable->fields[1], write->value,
                      __ATOMIC_RELEASE);
   }
-  free(writes);
   if (count != 0) {
     ++capability->machine->stm_commit_count;
-    aihc_stm_wake_waiters(capability->machine, AIHC_STM_WAIT_WOKEN);
+    aihc_stm_wake_writers(capability->machine, writes, count);
   }
+  free(writes);
   capability->current_thread->transaction = NULL;
   return 1;
 }
@@ -6498,9 +6606,22 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
     request->result = 1;
     return request;
   }
-  AihcStmWaiter *waiter = malloc(sizeof(*waiter));
+  /* The reads of the capability belong to this thread only when no other
+     thread began a transaction here since this thread began its own, and
+     this thread did not stop between the two. */
+  int known = capability->stm_deadline_thread == thread->id &&
+              !capability->stm_reads_unknown;
+  uint64_t read_count = known ? capability->stm_read_count : 0;
+  AihcStmWaiter *waiter =
+      malloc(sizeof(*waiter) + (size_t)read_count * sizeof(AihcValue *));
   if (waiter == NULL) {
     aihc_fail("out of memory");
+  }
+  waiter->any_commit = !known;
+  waiter->read_count = read_count;
+  if (read_count != 0) {
+    memcpy(waiter->reads, capability->stm_reads,
+           (size_t)read_count * sizeof(AihcValue *));
   }
   waiter->request = request;
   aihc_stm_waiters_lock(machine);
@@ -6514,6 +6635,7 @@ void *aihc_stm_wait_request(AihcCapability *capability) {
   if (request->deadline == UINT64_MAX) {
     ++machine->stm_forever_count;
   }
+  ++machine->stm_wait_count;
   aihc_stm_waiters_unlock(machine);
   aihc_object_unlock(machine);
   request->state = AIHC_IO_SUBMITTED;
