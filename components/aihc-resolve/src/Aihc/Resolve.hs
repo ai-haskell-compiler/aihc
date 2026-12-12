@@ -3593,6 +3593,10 @@ resolveTermUseAtName name = do
 -- }@ in lsp-types, where an import also gives the @_code@ field of
 -- @Diagnostic@. The label then gets no resolution, and the type checker
 -- selects the data type from the type of the record.
+--
+-- The same rule applies to two fields that modules declare with
+-- NoFieldSelectors. The @value@ fields of @TxOut@ and @SigInput@ in
+-- haskoin-core are an example. The resolver does not select one of them.
 resolveFieldLabelAtName :: Name -> ResolveM R.Name
 resolveFieldLabelAtName name = do
   scope <- currentScope
@@ -3603,7 +3607,9 @@ resolveFieldLabelAtName name = do
       if DuplicateRecordFields `elem` moduleInfoExtensions info && ambiguousTermName moduleScope' name
         then pure (fromParserName name)
         else withScope moduleScope' (resolveTermUseAtName name)
-    (_, entity) : _ -> resolveFieldEntityAtName name entity
+    candidates@((_, entity) : _)
+      | all ((== entity) . snd) candidates -> resolveFieldEntityAtName name entity
+      | otherwise -> pure (fromParserName name)
 
 -- | Whether a term name can name more than one entity of a scope.
 ambiguousTermName :: Scope -> Name -> Bool
