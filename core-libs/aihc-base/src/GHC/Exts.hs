@@ -154,7 +154,7 @@ import GHC.CString (cstringLength#, unpackAppendCString#, unpackAppendCStringUtf
 import GHC.Exception.Type (Exception (toException))
 import GHC.IO.Exception (CompactionFailed (..))
 import GHC.Int (Int16 (..), Int32 (..), Int64 (..), Int8 (..))
-import GHC.Internal.Base (augment, build, iShiftL#, iShiftRA#, iShiftRL#, shiftL#, shiftRL#)
+import GHC.Internal.Base (augment, build, dataToTag#, iShiftL#, iShiftRA#, iShiftRL#, shiftL#, shiftRL#)
 import GHC.Internal.Char (Char (..))
 import GHC.IsList (IsList (..))
 import GHC.Magic (inline, lazy, noinline, oneShot)
@@ -246,11 +246,6 @@ runForeignFinalizer (IO action) state = case action state of
 foreign import ccall "dynamic" callCFinalizer :: FunPtr (Ptr () -> IO ()) -> Ptr () -> IO ()
 
 foreign import ccall "dynamic" callCFinalizerEnvironment :: FunPtr (Ptr () -> Ptr () -> IO ()) -> Ptr () -> Ptr () -> IO ()
-
--- | Return the constructor index after the value is evaluated.
-dataToTag# :: forall a. a -> Int#
-dataToTag# = dataToTagLarge#
-{-# INLINE dataToTag# #-}
 
 -- | The runtime representation of a value that has no bits, for example
 -- @(# #)@.

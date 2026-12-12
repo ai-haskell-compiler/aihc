@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc-tc
-version: 0.1.0.0
+version: 0.2.0.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -103,7 +103,7 @@ library
   hs-source-dirs: src
   build-depends:
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
-    aihc-resolve ==0.1.0.0,
+    aihc-resolve ==0.2.0.0,
     base >=4.16 && <5,
     containers >=0.6 && <0.9,
     deepseq >=1.4 && <1.6,
@@ -134,7 +134,7 @@ test-suite spec
   build-depends:
     aeson,
     aihc-parser:{aihc-parser, data, generic, nfdata},
-    aihc-resolve ==0.1.0.0,
+    aihc-resolve ==0.2.0.0,
     aihc-tc,
     base >=4.16 && <5,
     containers,

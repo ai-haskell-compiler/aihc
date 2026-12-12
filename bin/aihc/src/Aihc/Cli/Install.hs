@@ -47,6 +47,7 @@ module Aihc.Cli.Install
     runInstall,
     runInstallWith,
     sourceFileModuleName,
+    withSearchPath,
 
     -- * The front end, one phase at a time
 
@@ -887,7 +888,10 @@ data CompiledExecutable = CompiledExecutable
     -- | The identity of the @aihc-prim@ package that the executable builds against.
     compiledPrimPackage :: !PackageId,
     -- | See 'componentRuntimeOptions'.
-    compiledRuntimeOptions :: ![Text]
+    compiledRuntimeOptions :: ![Text],
+    -- | The directory of each build tool of the executable, after the
+    -- tool is built. See 'componentBuildTools'.
+    compiledToolDirectories :: ![FilePath]
   }
 
 data CompiledPackageModules = CompiledPackageModules
@@ -1813,7 +1817,8 @@ prepareExecutable shared graph slot = do
                 compiledCCompileInfo = cCompileInfo,
                 compiledPackages = [],
                 compiledPrimPackage = dependencyPrimIdentity package dependencies,
-                compiledRuntimeOptions = componentRuntimeOptions component
+                compiledRuntimeOptions = componentRuntimeOptions component,
+                compiledToolDirectories = toolDirectories
               }
         releaseReaders closure
   addModuleBuild

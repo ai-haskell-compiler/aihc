@@ -4,6 +4,7 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
@@ -17,7 +18,7 @@ import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
-import Aihc.Cli.Test (TestSuiteResult (..), buildTests, renderTestSummary, runTestSuites)
+import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
@@ -137,6 +138,7 @@ tests =
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
+                       testCase "runs a test suite with the executable of its own package on the search path" (test_testSuiteOwnTool coreStore),
                        testCase "parses the test command" test_testCommandOptions,
                        testCase "parses the run command at level 1" test_runCommandOptions,
                        testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
@@ -160,6 +162,7 @@ tests =
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
+                       testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
@@ -1894,6 +1897,41 @@ test_buildCacheSignature = do
     (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
     (lookup "Authorization" headers)
 
+-- | A test suite can name an executable of its own package in
+-- @build-tool-depends@. The build makes the executable first, and the test
+-- suite runs with its directory on the search path, as Cabal runs it.
+test_testSuiteOwnTool :: IO SeedStore -> Assertion
+test_testSuiteOwnTool getStore =
+  withBuildPackageSandbox getStore "aihc-test-own-tool" $ \sandbox _ buildOptions -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/own-tool"
+    let options =
+          TestOptions
+            { testInput = fixtureRoot,
+              testTarget = buildTarget buildOptions,
+              testStoreRoot = buildStoreRoot buildOptions,
+              testBuildRoot = buildBuildRoot buildOptions,
+              testWorkspace = Nothing,
+              testKeepCore = False,
+              testRemarks = False,
+              testKeepGrin = False,
+              testKeepLir = False,
+              testKeepNative = False,
+              testLint = False,
+              testCheckPrimBounds = False,
+              testLto = False,
+              testOptimization = O0,
+              testVerbose = False,
+              testSuites = [],
+              testArguments = [],
+              testPlanOptions = defaultPlanOptions {planProject = ProjectIgnored}
+            }
+    (outputPath, outputHandle) <- openTempFile (sandboxRoot sandbox) "output.txt"
+    programs <- buildTestsWith (quietProgress outputHandle) (withBuildTools withSplices) options
+    results <- runTestSuites outputHandle [] programs
+    hClose outputHandle
+    output <- readFile outputPath
+    assertEqual ("results:\n" <> output) [TestSuiteResult "finds-tool" ExitSuccess] results
+
 -- | The test suites of a package build as its executables do, and each one
 -- runs in the directory of its package with the given arguments. A test
 -- suite that fails gives its exit code. The test suite @pass@ has a @.hsc@
@@ -2689,6 +2727,65 @@ test_buildStmDescriptorWake getStore = do
         assertEqual "stm-descriptor-wake stderr" "" stderr
         assertEqual "stm-descriptor-wake exit status" ExitSuccess status
         assertEqual "stm-descriptor-wake stdout" "readable\n" stdout
+
+-- A commit ends only the waits of the transactions in retry that read a
+-- variable that it wrote. Before, each commit ended every wait, and each
+-- waiting transaction ran again. The fixture makes commits that must not
+-- end a wait, and then a commit that must end it. A lost wake stops the
+-- program. The reads of an aborted orElse branch count too.
+test_buildStmSelectiveWake :: IO SeedStore -> Assertion
+test_buildStmSelectiveWake getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/stm-selective-wake"
+  withSandbox getStore "aihc-build-stm-selective-wake" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "stm-selective-wake"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N4", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual "stm-selective-wake stderr" "" stderr
+          assertEqual "stm-selective-wake exit status" ExitSuccess status
+          assertEqual "stm-selective-wake stdout" "left\ndone\n" stdout
 
 -- At a deadlock, the runtime raises an exception in the newest blocked
 -- thread. The fixture keeps its main thread with a stable pointer, as the

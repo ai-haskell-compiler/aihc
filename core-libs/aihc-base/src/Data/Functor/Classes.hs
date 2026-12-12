@@ -371,6 +371,34 @@ instance (Ord a1) => Ord2 ((,,) a1) where
         other -> other
       other -> other
 
+instance (Read a, Read b) => Read1 ((,,) a b) where
+  liftReadPrec = liftReadPrec2 readPrec readListPrec
+  liftReadListPrec = liftReadListPrecDefault
+  liftReadList = liftReadListDefault
+
+instance (Read a1) => Read2 ((,,) a1) where
+  liftReadPrec2 rp1 _ rp2 _ =
+    parens
+      ( paren
+          ( do
+              u <- readPrec
+              expectP (Punc ",")
+              x <- rp1
+              expectP (Punc ",")
+              y <- rp2
+              return (u, x, y)
+          )
+      )
+  liftReadListPrec2 = liftReadListPrec2Default
+  liftReadList2 = liftReadList2Default
+
+instance (Show a, Show b) => Show1 ((,,) a b) where
+  liftShowsPrec = liftShowsPrec2 showsPrec showList
+
+instance (Show a1) => Show2 ((,,) a1) where
+  liftShowsPrec2 sp1 _ sp2 _ _ (u, x, y) =
+    showChar '(' . showsPrec 0 u . showChar ',' . sp1 0 x . showChar ',' . sp2 0 y . showChar ')'
+
 instance (Eq a, Eq b, Eq c) => Eq1 ((,,,) a b c) where
   liftEq = liftEq2 (==)
 
@@ -390,6 +418,36 @@ instance (Ord a1, Ord a2) => Ord2 ((,,,) a1 a2) where
           other -> other
         other -> other
       other -> other
+
+instance (Read a, Read b, Read c) => Read1 ((,,,) a b c) where
+  liftReadPrec = liftReadPrec2 readPrec readListPrec
+  liftReadListPrec = liftReadListPrecDefault
+  liftReadList = liftReadListDefault
+
+instance (Read a1, Read a2) => Read2 ((,,,) a1 a2) where
+  liftReadPrec2 rp1 _ rp2 _ =
+    parens
+      ( paren
+          ( do
+              u <- readPrec
+              expectP (Punc ",")
+              v <- readPrec
+              expectP (Punc ",")
+              x <- rp1
+              expectP (Punc ",")
+              y <- rp2
+              return (u, v, x, y)
+          )
+      )
+  liftReadListPrec2 = liftReadListPrec2Default
+  liftReadList2 = liftReadList2Default
+
+instance (Show a, Show b, Show c) => Show1 ((,,,) a b c) where
+  liftShowsPrec = liftShowsPrec2 showsPrec showList
+
+instance (Show a1, Show a2) => Show2 ((,,,) a1 a2) where
+  liftShowsPrec2 sp1 _ sp2 _ _ (u, v, x, y) =
+    showChar '(' . showsPrec 0 u . showChar ',' . showsPrec 0 v . showChar ',' . sp1 0 x . showChar ',' . sp2 0 y . showChar ')'
 
 instance Eq2 Either where
   liftEq2 e1 _ (Left x) (Left y) = e1 x y
