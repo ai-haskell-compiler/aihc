@@ -7,5 +7,5 @@ modules:
     First :: { field :: () } -> Tag ()
     Second :: { field :: () } -> Tag ((), ())
 typechecks: [false]
-status: xfail
+status: pass
 reason: The constructors give the shared selector different result indices.

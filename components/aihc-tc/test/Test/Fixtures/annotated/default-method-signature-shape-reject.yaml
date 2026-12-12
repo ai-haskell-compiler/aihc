@@ -8,5 +8,5 @@ modules:
     default run :: () -> ()
     run x = x
 typechecks: [false]
-status: xfail
+status: pass
 reason: The default signature replaces the class parameter with unit.

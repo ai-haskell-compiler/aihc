@@ -9,5 +9,5 @@ modules:
   instance C () where
     type F Flag = ()
 typechecks: [false]
-status: xfail
+status: pass
 reason: The family index differs from the class instance head.
