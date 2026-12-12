@@ -43,9 +43,28 @@ renderHoogleModule modu =
 
 -- | The declarations Hoogle lists: the exported ones in export order with
 -- the subordinates the export list names.
+--
+-- Haddock's Hoogle backend lists no record field of a type that the export
+-- list gives with an explicit subordinate list, as @Tagged (Tagged,
+-- tagOf)@. It shows the constructor as a constructor without fields. The
+-- JSON model keeps the fields.
 exportedDecls :: ModuleDoc -> [(DeclDoc, [DeclDoc])]
 exportedDecls modu =
-  [(decl, flattenSubordinates (declSubordinates decl)) | ExportResolvedItem decl <- moduleDocResolvedExports modu]
+  [ (decl, filter keep (flattenSubordinates (declSubordinates decl)))
+  | ExportResolvedItem decl <- moduleDocResolvedExports modu,
+    let keep sub = declKind sub /= DeclKindField || not (explicitlyListed decl)
+  ]
+  where
+    listed =
+      [ unqualified name
+      | ExportDeclItem name NamespaceType (ExportSomeSubordinates _) <- fromMaybe [] (moduleDocExports modu)
+      ]
+    explicitlyListed decl = declNamespace decl == NamespaceType && declName decl `elem` listed
+    -- The export list can name a type with a module qualifier.
+    unqualified name =
+      case T.breakOnEnd "." name of
+        (qualifier, base) | not (T.null qualifier), not (T.null base) -> base
+        _ -> name
 
 flattenSubordinates :: [DeclDoc] -> [DeclDoc]
 flattenSubordinates = concatMap (\sub -> sub : flattenSubordinates (declSubordinates sub))

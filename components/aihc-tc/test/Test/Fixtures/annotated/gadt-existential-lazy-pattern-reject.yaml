@@ -8,5 +8,5 @@ modules:
   use :: Box -> ()
   use ~(Pack x f) = f x
 typechecks: [false]
-status: xfail
+status: pass
 reason: An irrefutable pattern cannot unpack the existential constructor.
