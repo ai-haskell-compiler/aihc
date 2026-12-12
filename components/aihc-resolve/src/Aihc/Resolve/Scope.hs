@@ -552,11 +552,26 @@ resolvedExportTerm export name =
 exportedScopeFor :: Package -> ModuleExports -> [Extension] -> Module -> Maybe [ExportSpec] -> Scope
 exportedScopeFor package exports extensions modu =
   withoutConflicts . \case
-    Nothing -> ownScope
+    Nothing -> withInstanceFamilies ownScope
     Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
   where
     (ownScope, imported) = ownAndImportedScopes package exports extensions modu
     availableScope = ownScope `combineScope` imported
+
+    -- A module without an export list exports the data family of each
+    -- data instance that it declares, also when it imports the family, as
+    -- in GHC (GHC issue 11164). hledger-web declares @Route App@ in
+    -- @Hledger.Web.App@, and the modules that import it use @Route@.
+    withInstanceFamilies scope =
+      scope {scopeTypes = Map.union (scopeTypes scope) families}
+      where
+        families =
+          Map.fromList
+            [ (familyName, entity)
+            | familyName <- Map.keys (scopeConstructors scope),
+              Map.notMember familyName (scopeTypes scope),
+              entity : _ <- [mapMaybe (Map.lookup familyName . scopeTypes) (imported : Map.elems (scopeQualifiedModules imported))]
+            ]
 
     -- A class item without members exports the class alone, but a
     -- separate item can export a method of it. The method stays a method
