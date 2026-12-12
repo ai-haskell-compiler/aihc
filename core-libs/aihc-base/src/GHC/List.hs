@@ -63,10 +63,10 @@ module GHC.List
   )
 where
 
-import GHC.Internal.Base (build)
+import GHC.Internal.Base (build, foldr)
 import GHC.Internal.Base qualified as GHC.Base
 import GHC.Internal.Foldable (listFoldl', listLength)
-import Prelude hiding (all, and, any, concat, concatMap, elem, foldl', length, notElem, or)
+import Prelude hiding (all, and, any, concat, concatMap, elem, foldl', foldr, length, notElem, or)
 
 -- The list-specialised versions GHC's "GHC.List" exports; "Prelude" and
 -- "Data.List" export the 'Foldable' ones.

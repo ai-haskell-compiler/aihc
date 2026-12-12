@@ -18,9 +18,9 @@
 -- on what the walk did to any other value. The 'InlinePolicy' names the
 -- limits, and the program as a whole has no budget: each accepted site
 -- adds at most the callee limit, each value grows at most to its own
--- multiple, a site that is free of that multiple adds at most its own
--- site limit, each cycle retains a loop breaker, and the rounds are
--- counted, so the growth of the program is bounded by
+-- multiple, the sites that are free of that multiple share a second
+-- multiple of the value, each cycle retains a loop breaker, and the
+-- rounds are counted, so the growth of the program is bounded by
 -- construction.
 --
 -- The desugarer already gives each dictionary method its own top-level
@@ -106,7 +106,15 @@ data InlinePolicy = InlinePolicy
     -- a constructor application or a known top-level value to a parameter
     -- that the callee scrutinises. The callee limit does not apply. Zero
     -- lets such a copy go free only when the program does not grow.
-    policyReducingSiteLimit :: !Int
+    policyReducingSiteLimit :: !Int,
+    -- | How far the sites that are free of the allowance may grow one
+    -- top-level value in the pass, as a percentage of its size when the
+    -- pass began. A free site that does not fit is decided like a
+    -- measured site.
+    policyExemptGrowth :: !Int,
+    -- | Nodes every value may grow by at the free sites in the pass
+    -- whatever its size.
+    policyExemptSlack :: !Int
   }
   deriving (Eq, Show)
 
@@ -125,7 +133,9 @@ shrinkPolicy =
       policyValueGrowth = 0,
       policyValueSlack = 0,
       policyRequestedSiteLimit = 0,
-      policyReducingSiteLimit = 0
+      policyReducingSiteLimit = 0,
+      policyExemptGrowth = 0,
+      policyExemptSlack = 0
     }
 
 -- | Accept a site that makes the program larger, within the limits.
@@ -155,6 +165,16 @@ shrinkPolicy =
 -- copy about 250 nodes with the arithmetic inside it. The copies took the
 -- @sha-digest@ benchmark from 58 ms to 29 ms and its allocation from
 -- 226 MB to 59 MB.
+--
+-- The free sites of one value share an allowance of their own: the size
+-- of the value, plus a slack that holds a few large reducing copies.
+-- Without it, a free copy was free with all the copies inside it. The
+-- parsers of the aihc self-compile, chains of @INLINE@ binds of
+-- @megaparsec@ and @StateT@ that each get a known continuation, took
+-- seventy percent of the growth of the first growing pass in this way.
+-- A half of the size and a slack of 256 made the parser benchmark run 2%
+-- more instructions, and a quarter of the size of a large value made
+-- @sha-digest@ allocate 2.7 times as much.
 growPolicy :: InlinePolicy
 growPolicy =
   InlinePolicy
@@ -165,7 +185,9 @@ growPolicy =
       policyValueGrowth = 100,
       policyValueSlack = 20,
       policyRequestedSiteLimit = 150,
-      policyReducingSiteLimit = 256
+      policyReducingSiteLimit = 256,
+      policyExemptGrowth = 100,
+      policyExemptSlack = 1024
     }
 
 data InlineConfig = InlineConfig
@@ -395,6 +417,9 @@ data StableVisit = StableVisit
     visitDiverging :: !(Map Name (Maybe Int)),
     visitCredit :: !Int,
     visitAllowance :: !Int,
+    visitExemptAllowance :: !Int,
+    -- | What the visit took from the allowance of the free sites.
+    visitExemptPaid :: !Int,
     visitSupply :: !Int,
     visitSites :: !Int,
     visitRules :: !Int,
@@ -425,6 +450,9 @@ data Inliner = Inliner
     -- | The size each value may grow to in this pass: its size when the
     -- pass began, grown by the policy's percentage and slack.
     inLimits :: !(Map Name Int),
+    -- | The growth that the free sites may still give each value in
+    -- this pass. See 'policyExemptGrowth'.
+    inExemptAllowances :: !(Map Name Int),
     -- | How often each top-level value occurs in the live bodies: the
     -- values a root still reaches, as far as the counts tell.
     inCounts :: !(MonoidMap Name (Sum Int)),
@@ -525,6 +553,7 @@ initialInliner config env decls givenUnfoldings supply =
       inRefs = references,
       inUsers = MonoidMap.fromList [(callee, Set.singleton name) | (name, callees) <- MonoidMap.toList references, callee <- Set.toList callees],
       inLimits = Map.map (valueLimit (inlinePolicy config) . guidanceSize) guidance,
+      inExemptAllowances = Map.map (exemptLimit (inlinePolicy config) . guidanceSize) guidance,
       inCounts = fold uses,
       inCalls = fold calls,
       inArities = arities,
@@ -660,6 +689,11 @@ inliningRequested phase spec =
 -- | The size a value of the given size may grow to under a policy.
 valueLimit :: InlinePolicy -> Int -> Int
 valueLimit policy size = size + size * policyValueGrowth policy `div` 100 + policyValueSlack policy
+
+-- | The growth the free sites may give a value of the given size under a
+-- policy.
+exemptLimit :: InlinePolicy -> Int -> Int
+exemptLimit policy size = size * policyExemptGrowth policy `div` 100 + policyExemptSlack policy
 
 valueReferences :: Map Name ValDecl -> Expr -> Set Name
 valueReferences declarations body =
@@ -916,10 +950,12 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
               oldSize = guidanceSize (inGuidance st Map.! name)
               credit = Map.findWithDefault 0 name (inCallArities st)
               allowance = max 0 (Map.findWithDefault 0 name (inLimits st) - oldSize)
+              exemptAllowance = max 0 (Map.findWithDefault 0 name (inExemptAllowances st))
               sameVisit previous =
                 visitCandidates previous == candidateVersions
                   && visitCredit previous == credit
                   && visitAllowance previous == allowance
+                  && visitExemptAllowance previous == exemptAllowance
                   && sameLookups (visitKnown previous) knownVersions
                   && sameLookups (visitArities previous) arities
                   && sameLookups (visitDiverging previous) diverging
@@ -953,6 +989,8 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                   (Map.fromSet (`Map.lookup` diverging) dependencies)
                   credit
                   allowance
+                  exemptAllowance
+                  (exemptAllowance - ssExemptAllowance simplState)
                   (ssSupply simplState - start)
                   (ssInlined simplState)
                   (ssRulesFired simplState)
@@ -999,13 +1037,14 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spEscapes = True,
                                 spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
                               }
-                          (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance)
+                          (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
                           changed = walked /= body
                        in DecisionWalked
                             Walk
                               { walkBody = walked,
                                 walkState = simplState,
                                 walkChanged = changed,
+                                walkExemptPaid = exemptAllowance - ssExemptAllowance simplState,
                                 walkVisit =
                                   if changed || inlineRounds config <= 1
                                     then Nothing
@@ -1049,6 +1088,8 @@ data Walk = Walk
     -- | A comparison walks the whole body, so the thread of the walk
     -- makes it.
     walkChanged :: !Bool,
+    -- | The part of the allowance of free sites that the walk used.
+    walkExemptPaid :: !Int,
     walkVisit :: !(Maybe StableVisit),
     walkFacts :: !(Maybe BodyFacts)
   }
@@ -1106,7 +1147,8 @@ applyDecision config st name decision
               { inSupply = inSupply st + visitSupply previous,
                 inSites = inSites st + visitSites previous,
                 inRulesFired = inRulesFired st + visitRules previous,
-                inLimits = Map.adjust (+ visitExempt previous) name (inLimits st)
+                inLimits = Map.adjust (+ visitExempt previous) name (inLimits st),
+                inExemptAllowances = Map.adjust (subtract (visitExemptPaid previous)) name (inExemptAllowances st)
               }
             (Set.toList (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
         DecisionWalked walk ->
@@ -1132,6 +1174,7 @@ applyDecision config st name decision
                 updated
                   { inVisits = visits,
                     inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
+                    inExemptAllowances = Map.adjust (subtract (walkExemptPaid walk)) name (inExemptAllowances st),
                     inCounts = counts',
                     inCalls = calls',
                     -- A walk that ran against an older state started
