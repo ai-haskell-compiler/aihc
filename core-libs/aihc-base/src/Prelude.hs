@@ -1561,8 +1561,10 @@ thenList (_ : xs) ys = ys ++ thenList xs ys
 curry :: ((a, b) -> c) -> a -> b -> c
 curry function left right = function (left, right)
 
+-- | As in GHC, 'uncurry' does not force the pair before the function needs
+-- one of its fields.
 uncurry :: (a -> b -> c) -> (a, b) -> c
-uncurry function (left, right) = function left right
+uncurry function pair = function (fst pair) (snd pair)
 
 splitAt :: Int -> [a] -> ([a], [a])
 splitAt count values = (take count values, drop count values)
