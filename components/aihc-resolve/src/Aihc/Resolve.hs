@@ -109,6 +109,7 @@ import Data.Ratio (denominator, numerator)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Traversable (mapAccumM)
 
 -- | A compilation unit that is ready for name resolution: its modules, the
 -- exports of its own modules, and all the exports that its modules can see.
@@ -2820,13 +2821,17 @@ declSignatureScope decl signatureScopes =
 -- sees the variables that the patterns before it bind, so
 -- @f egr (find egr -> i)@ and @(x, f x -> y)@ resolve as GHC scopes them.
 bindPatterns :: [Pattern] -> ResolveM (Scope, [R.Pattern])
-bindPatterns = go emptyScope
+bindPatterns = bindLeftToRight bindPattern
+
+-- | Bind the elements of a structure left to right. Each element sees the
+-- variables that the elements before it bind. The result is the union of
+-- all the bound variables.
+bindLeftToRight :: (Traversable t) => (a -> ResolveM (Scope, b)) -> t a -> ResolveM (Scope, t b)
+bindLeftToRight bind = mapAccumM step emptyScope
   where
-    go bound [] = pure (bound, [])
-    go bound (pat : pats) = do
-      (scope, pat') <- extendScope bound (bindPattern pat)
-      (bound', pats') <- go (scope `unionScope` bound) pats
-      pure (bound', pat' : pats')
+    step bound item = do
+      (scope, item') <- extendScope bound (bind item)
+      pure (scope `unionScope` bound, item')
 
 bindPattern :: Pattern -> ResolveM (Scope, R.Pattern)
 bindPattern pat =
@@ -2876,9 +2881,8 @@ bindPattern pat =
       (scope, pats') <- bindPatterns pats
       pure (scope, R.PBuiltinCon builtin typeArgs' pats')
     PInfix {} -> do
-      bound <- traverse bindPattern (flattenInfixPattern pat)
-      let scope = foldr (\(operandScope, _) acc -> unionScope acc operandScope) emptyScope bound
-      pat' <- resolveInfixChain R.PInfix (fmap snd bound)
+      (scope, operands) <- bindLeftToRight bindPattern (flattenInfixPattern pat)
+      pat' <- resolveInfixChain R.PInfix operands
       pure (scope, pat')
     PView expr inner -> do
       expr' <- resolveExpr expr
@@ -2894,7 +2898,8 @@ bindPattern pat =
       warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan alias) <|> spanStartNameSpan here aliasKey) aliasKey
       alias' <- resolveUnqualifiedNameTo (spanStartNameSpan here aliasKey) ResolutionNamespaceTerm (Found aliasEntity) alias
       let aliasScope = termScope aliasKey aliasEntity
-      (innerScope, inner') <- bindPattern inner
+      -- A view pattern in the inner pattern sees the alias.
+      (innerScope, inner') <- extendScope aliasScope (bindPattern inner)
       pure (unionScope innerScope aliasScope, R.PAs alias' inner')
     PStrict inner -> do
       (scope, inner') <- bindPattern inner
@@ -2907,11 +2912,11 @@ bindPattern pat =
       pure (scope, R.PParen inner')
     PRecord name fields wildcard -> do
       name' <- resolveTermUseAtName name
-      (fieldScopes, fields') <-
-        mapAndUnzipM
+      (fieldScope, fields') <-
+        bindLeftToRight
           ( \field -> do
-              (fieldScope, fieldPat') <- bindPattern (recordFieldValue field)
-              pure (fieldScope, R.RecordField (fromParserName (recordFieldName field)) fieldPat' (recordFieldPun field))
+              (scope, fieldPat') <- bindPattern (recordFieldValue field)
+              pure (scope, R.RecordField (fromParserName (recordFieldName field)) fieldPat' (recordFieldPun field))
           )
           fields
       wildcardEntries <- bindRecordWildcardFields name fields wildcard
@@ -2934,7 +2939,7 @@ bindPattern pat =
                   }
           )
           wildcardEntries
-      pure (foldr unionScope wildcardScope fieldScopes, R.PRecord name' (fields' <> wildcardFields) False)
+      pure (unionScope fieldScope wildcardScope, R.PRecord name' (fields' <> wildcardFields) False)
     PTypeSig inner ty -> do
       (scope, inner') <- bindPattern inner
       ty' <- resolveType ty

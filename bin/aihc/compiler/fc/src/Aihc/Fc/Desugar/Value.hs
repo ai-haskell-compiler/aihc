@@ -2513,12 +2513,13 @@ desugarViewPattern resultType fallback argument arguments argumentTypes (match, 
   -- The view function sees the variables that the columns to its left
   -- bind, which the row has collected. Its type does too: a view function
   -- that is only such a variable, as @f@ in @g f (f -> x)@, has the type of
-  -- that local.
+  -- that local. An as-pattern around the view pattern binds the argument,
+  -- and the view function sees that alias too.
+  extra <- patternMatchBindings viewPattern argument ty
   (applied, innerType) <-
-    withLocals (matchLocalBinders locals) $
+    withLocals (matchLocalBinders (locals <> matchBinderLocals extra)) $
       desugarViewApplication viewFunction argument
   viewBinder <- freshPatternBinder inner innerType
-  extra <- patternMatchBindings viewPattern argument ty
   let match' = match {Syn.matchPats = inner : drop 1 (Syn.matchPats match)}
   body <-
     shareFailure resultType failure $ \shared ->

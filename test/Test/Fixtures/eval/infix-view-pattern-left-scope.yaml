@@ -9,6 +9,6 @@ modules:
     result = f (True :*: False)
 expression: result
 output: 'True'
-status: xfail
+status: pass
 reason: >
-  GHC returns True. The resolver does not put the left infix pattern variable in scope for the right view pattern.
+  The left operand variable of an infix pattern is in scope in the right view pattern, as in GHC.
