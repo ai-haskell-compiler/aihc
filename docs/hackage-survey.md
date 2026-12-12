@@ -433,7 +433,7 @@ compile again the packages that failed with aihc, give the option
 | text-iso8601 | 0.2.0.0 | pass | pass |  |
 | text-short | 0.1.6.1 | pass | fail | timed out after 1800 seconds |
 | text-show | 3.11.4 | fail | - | In text-show-3.11.4: Template Haskell failed in module TextShow.GHC.Event: The splice cannot use the package ghc-internal of FdKey.) |
-| th-abstraction | 0.7.2.0 | pass | fail | In unit-tests (test suite): FC generation failed: Types: unbound runtime-representation variable: rep314350 |
+| th-abstraction | 0.7.2.0 | pass | pass |  |
 | th-compat | 0.1.7 | pass | fail | The plan needs build tools this compiler cannot run: |
 | th-expand-syns | 0.4.12.0 | pass | pass |  |
 | th-lift | 0.8.7 | pass | fail | In test (test suite): FC lint failed: |

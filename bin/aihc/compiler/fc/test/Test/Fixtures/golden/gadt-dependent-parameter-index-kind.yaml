@@ -1,0 +1,9 @@
+extensions: [DataKinds, GADTs, KindSignatures, PolyKinds]
+modules:
+- |
+  module Test where
+  import GHC.Types (Bool, Type)
+  data T (k :: Type) :: k -> Type where
+    MkT :: T Bool a
+status: pass
+reason: The kind of the second parameter of T names the first parameter k. The constructor result fixes k to Bool, so the type checker gives the position of k a new universal variable. Before the fix, the kind of the second universal variable still named the old k. The constructor type then had two kind variables, and the FC lint failed with a kind mismatch at the application T k p.
