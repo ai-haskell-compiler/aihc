@@ -671,6 +671,9 @@ lambdaCaseWith sp argTy resTy alts = do
 -- | Pass the expected result into case branches before equality refinement.
 checkExpr :: TcType -> Expr -> TcM (Expr, TcType, [Ct])
 checkExpr expected expression = case expression of
+  ESourceSpan annotation inner | Just check <- spannedCheck (knownSourceSpan annotation) inner -> do
+    (inner', ty, constraints) <- check
+    pure (ESourceSpan annotation inner', ty, constraints)
   ESourceSpan annotation inner | checksExpectedResult inner -> do
     (inner', ty, constraints) <- checkExpr expected inner
     pure (ESourceSpan annotation inner', ty, constraints)
@@ -714,9 +717,23 @@ checkExpr expected expression = case expression of
     (alternatives', ty, constraints) <- checkGuardedRhss inferExpr (checkExpr expected) expected alternatives
     pure (atSpan (exprSpan expression) (EMultiWayIf (Just ty) alternatives'), ty, constraints)
   _
+    | Just check <- spannedCheck (exprSpan expression) expression -> check
     | isAnnotatedApplication expression -> checkApplicationAt Nothing expression >>= etaExpandToExpected (exprSpan expression) expected
     | otherwise -> inferExpr expression >>= etaExpandToExpected (exprSpan expression) expected
   where
+    -- The checks that need the source span of the expression. A record
+    -- update and a list comprehension use it as 'inferExprAt' does. The
+    -- expected type can select the data type of a record update, as in GHC
+    -- (see 'inferRecordUpdateWith'). The element type of an expected list
+    -- type goes to the body of a list comprehension. In @tx {outputs = [o
+    -- {value = o.value - 1} | o <- tx.outputs]}@ of haskoin-core, it
+    -- selects the data type of the inner record update.
+    spannedCheck sp expr = case expr of
+      ERecordUpd record fields ->
+        Just (inferRecordUpdateWith (Just expected) sp record fields >>= etaExpandToExpected sp expected)
+      EListComp _ body quals ->
+        Just (checkListComp expected sp body quals >>= etaExpandToExpected sp expected)
+      _ -> Nothing
     -- The annotations keep their source spans for the spine, as
     -- 'inferExprAt' keeps them.
     checkApplicationAt ambient expr = case expr of
@@ -992,10 +1009,40 @@ inferRecordCon sp name fields wildcard = do
 -- values. A record pattern synonym is one such head, and it has exactly
 -- one alternative.
 inferRecordUpdate :: Maybe SourceSpan -> Expr -> [RecordField Expr] -> TcM (Expr, TcType, [Ct])
-inferRecordUpdate sp record fields = do
+inferRecordUpdate = inferRecordUpdateWith Nothing
+
+-- | A record update with an optional expected type. When the type of the
+-- record is not yet known, the data type of the expected type selects the
+-- heads, as GHC does with the type that the context pushes in. An update
+-- keeps the data type, and it can change only its parameters.
+inferRecordUpdateWith :: Maybe TcType -> Maybe SourceSpan -> Expr -> [RecordField Expr] -> TcM (Expr, TcType, [Ct])
+inferRecordUpdateWith expected ambient record fields =
+  -- An update without a span of its own gets the span of its record, so
+  -- that its diagnostics and its annotation have a location.
+  recordUpdateAt expected (ambient <|> leadingSpan record) record fields
+
+-- | The span of the first part of an expression that has one. A checked
+-- argument can come without its own span.
+leadingSpan :: Expr -> Maybe SourceSpan
+leadingSpan expr = case expr of
+  ESourceSpan annotation inner -> knownSourceSpan annotation <|> leadingSpan inner
+  ETc _ inner -> leadingSpan inner
+  EParen inner -> leadingSpan inner
+  EPragma _ inner -> leadingSpan inner
+  ERecordUpd record _ -> leadingSpan record
+  EApp function _ -> leadingSpan function
+  _ -> Nothing
+
+recordUpdateAt :: Maybe TcType -> Maybe SourceSpan -> Expr -> [RecordField Expr] -> TcM (Expr, TcType, [Ct])
+recordUpdateAt expected sp record fields = do
   (record', recordTy, recordCts) <- inferExprAt sp record
   zonked <- zonkType recordTy
-  heads <- recordUpdateHeads sp (Just zonked) fields
+  zonkedExpected <- traverse zonkType expected
+  let selection = case (zonked, zonkedExpected) of
+        (TcTyCon {}, _) -> zonked
+        (_, Just expectedTy@(TcTyCon {})) -> expectedTy
+        _ -> zonked
+  heads <- recordUpdateHeads sp (Just selection) fields
   alts <- mapM (updateAlternative . fst) heads
   (resTy, shapeCts) <- updateResultType (mapM snd heads) recordTy
   (alts', altCts) <- inferCaseAlts sp recordTy resTy alts
@@ -2643,7 +2690,21 @@ instantiateListConstructor sp select = do
 inferListComp :: Maybe SourceSpan -> Expr -> [CompStmt] -> TcM (Expr, TcType, [Ct])
 inferListComp sp body quals = do
   listTyCon' <- resolvedListTyCon
-  (quals', body', bodyTy, cts) <- inferCompQuals listTyCon' sp quals (inferExpr body)
+  listCompWith listTyCon' sp quals (inferExpr body)
+
+-- | Check a list comprehension against an expected type. When the expected
+-- type is a list type, the body is checked against its element type.
+checkListComp :: TcType -> Maybe SourceSpan -> Expr -> [CompStmt] -> TcM (Expr, TcType, [Ct])
+checkListComp expected sp body quals = do
+  listTyCon' <- resolvedListTyCon
+  zonked <- zonkType expected
+  case zonked of
+    TcTyCon tyCon [elementTy] | tyCon == listTyCon' -> listCompWith listTyCon' sp quals (checkExpr elementTy body)
+    _ -> listCompWith listTyCon' sp quals (inferExpr body)
+
+listCompWith :: TyCon -> Maybe SourceSpan -> [CompStmt] -> TcM (Expr, TcType, [Ct]) -> TcM (Expr, TcType, [Ct])
+listCompWith listTyCon' sp quals checkBody = do
+  (quals', body', bodyTy, cts) <- inferCompQuals listTyCon' sp quals checkBody
   let resultTy = TcTyCon listTyCon' [bodyTy]
       pending = pendingAnnotation resultTy [bodyTy] [] []
   pure (atSpan sp (EListComp (Just (fromTcAnnotation pending)) body' quals'), resultTy, cts)

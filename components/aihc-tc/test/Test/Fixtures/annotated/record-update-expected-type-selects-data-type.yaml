@@ -1,0 +1,16 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DuplicateRecordFields #-}
+  module Test where
+  data Unit = Unit
+  data SigInput = SigInput {value :: Unit, name :: Unit}
+  data TxOut = TxOut {value :: Unit, script :: Unit}
+  data Tx = Tx {outputs :: [TxOut]}
+  pick :: Tx -> [a]
+  pick _ = []
+  tampered :: Tx -> Tx
+  tampered tx = tx {outputs = [o {value = Unit} | o <- pick tx]}
+typechecks: [true]
+reason: the expected element type of a list comprehension selects the data type of a record update with a field that two data types have, as GHC does with the type that the context pushes in; reduced from haskoin-core test/Haskoin/Transaction/VerdictSpec.hs
+status: pass
