@@ -14,6 +14,12 @@
 -- The UTF-8 encoding with the suffix @//ROUNDTRIP@ escapes each byte that
 -- is not valid UTF-8 as a lone surrogate, as in base. The file system
 -- encoding is this encoding.
+--
+-- The other UTF-8 encodings obey their failure mode, as in base. With no
+-- suffix, a byte that is not valid UTF-8 or a surrogate character causes an
+-- 'IOError'. The suffix @//IGNORE@ removes these items. The suffix
+-- @//TRANSLIT@ decodes such a byte to U+FFFD and encodes such a character
+-- to @?@.
 module GHC.Foreign
   ( peekCString,
     peekCStringLen,
@@ -33,7 +39,10 @@ import Foreign.Marshal.Array (peekArray, peekArray0, pokeArray)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import GHC.Char (chr)
 import GHC.IO.Encoding (TextEncoding, textEncodingName)
+import GHC.IO (throwIO)
+import GHC.IO.Encoding.Failure (CodingFailureMode (..), isSurrogate)
 import GHC.Internal.Base (ord)
+import GHC.Internal.IO.Types (IOErrorType (..), IOException (..))
 import GHC.Internal.Utf8 (decodeUtf8Roundtrip, encodeUtf8Roundtrip)
 import Prelude
 
@@ -42,7 +51,8 @@ data ByteOrder = BigEndian | LittleEndian
 
 -- | The codec of an encoding.
 data Codec
-  = Utf8
+  = -- | UTF-8 with a failure mode other than 'RoundtripFailure'.
+    Utf8 CodingFailureMode
   | -- | UTF-8 that escapes each invalid byte as a lone surrogate.
     Utf8Roundtrip
   | -- | A codec with code units of a number of bytes: 2 for UTF-16 and 4
@@ -58,15 +68,27 @@ codecOf encoding =
   case textEncodingName encoding of
     "UTF-8//ROUNDTRIP" -> Utf8Roundtrip
     "UTF8//ROUNDTRIP" -> Utf8Roundtrip
-    name -> codecOfBase (takeWhile (/= '/') name)
+    name ->
+      let (base, suffix) = break (== '/') name
+       in codecOfBase (failureModeOf suffix) base
 
--- | The codec of an encoding name with no failure mode.
-codecOfBase :: String -> Codec
-codecOfBase name =
+-- | The failure mode of the suffix of an encoding name.
+failureModeOf :: String -> CodingFailureMode
+failureModeOf suffix =
+  case suffix of
+    "//IGNORE" -> IgnoreCodingFailure
+    "//TRANSLIT" -> TransliterateCodingFailure
+    "//ROUNDTRIP" -> RoundtripFailure
+    _ -> ErrorOnCodingFailure
+
+-- | The codec of an encoding name with no failure mode. Only the UTF-8
+-- codecs use the failure mode.
+codecOfBase :: CodingFailureMode -> String -> Codec
+codecOfBase mode name =
   case name of
-    "UTF-8" -> Utf8
-    "UTF-8BOM" -> Utf8
-    "UTF8" -> Utf8
+    "UTF-8" -> Utf8 mode
+    "UTF-8BOM" -> Utf8 mode
+    "UTF8" -> Utf8 mode
     "UTF-16" -> Units 2 Nothing
     "UTF-16BE" -> Units 2 (Just BigEndian)
     "UTF-16LE" -> Units 2 (Just LittleEndian)
@@ -78,7 +100,7 @@ codecOfBase name =
 peekCString :: TextEncoding -> CString -> IO String
 peekCString encoding pointer =
   case codecOf encoding of
-    Utf8 -> C.peekCString pointer
+    Utf8 mode -> decodeChecked mode =<< peekArray0 0 (castPtr pointer)
     Utf8Roundtrip -> decodeRoundtrip <$> peekArray0 0 (castPtr pointer)
     Bytes -> C.peekCAString pointer
     Units size order -> do
@@ -88,7 +110,7 @@ peekCString encoding pointer =
 peekCStringLen :: TextEncoding -> CStringLen -> IO String
 peekCStringLen encoding (pointer, byteCount) =
   case codecOf encoding of
-    Utf8 -> C.peekCStringLen (pointer, byteCount)
+    Utf8 mode -> decodeChecked mode =<< peekArray byteCount (castPtr pointer)
     Utf8Roundtrip -> decodeRoundtrip <$> peekArray byteCount (castPtr pointer)
     Bytes -> C.peekCAStringLen (pointer, byteCount)
     Units size order -> decodeUnits size order <$> peekArray byteCount (castPtr pointer)
@@ -96,7 +118,7 @@ peekCStringLen encoding (pointer, byteCount) =
 newCString :: TextEncoding -> String -> IO CString
 newCString encoding string =
   case codecOf encoding of
-    Utf8 -> C.newCString string
+    Utf8 mode -> C.newCString =<< encodeChecked mode string
     Utf8Roundtrip -> newBytes0 (encodeRoundtrip string)
     Bytes -> C.newCAString string
     Units size order -> do
@@ -108,7 +130,7 @@ newCString encoding string =
 newCStringLen :: TextEncoding -> String -> IO CStringLen
 newCStringLen encoding string =
   case codecOf encoding of
-    Utf8 -> C.newCStringLen string
+    Utf8 mode -> C.newCStringLen =<< encodeChecked mode string
     Utf8Roundtrip -> newBytes (encodeRoundtrip string)
     Bytes -> C.newCAStringLen string
     Units size order -> do
@@ -121,7 +143,7 @@ newCStringLen encoding string =
 withCString :: TextEncoding -> String -> (CString -> IO a) -> IO a
 withCString encoding string action =
   case codecOf encoding of
-    Utf8 -> C.withCString string action
+    Utf8 mode -> encodeChecked mode string >>= \checked -> C.withCString checked action
     Utf8Roundtrip -> withBytes0 (encodeRoundtrip string) action
     Bytes -> C.withCAString string action
     Units size order -> do
@@ -133,7 +155,7 @@ withCString encoding string action =
 withCStringLen :: TextEncoding -> String -> (CStringLen -> IO a) -> IO a
 withCStringLen encoding string action =
   case codecOf encoding of
-    Utf8 -> C.withCStringLen string action
+    Utf8 mode -> encodeChecked mode string >>= \checked -> C.withCStringLen checked action
     Utf8Roundtrip -> withBytes (encodeRoundtrip string) action
     Bytes -> C.withCAStringLen string action
     Units size order -> do
@@ -142,6 +164,46 @@ withCStringLen encoding string action =
       allocaBytes byteCount $ \pointer -> do
         pokeArray pointer bytes
         action (castPtr pointer, byteCount)
+
+-- | Decode UTF-8 bytes with a failure mode. The roundtrip decoder escapes
+-- each byte that is not valid UTF-8 as a lone surrogate from U+DC80 to
+-- U+DCFF. A valid sequence never decodes to a surrogate. Thus each
+-- surrogate in the result is a byte that is not valid.
+decodeChecked :: CodingFailureMode -> [Word8] -> IO String
+decodeChecked mode bytes =
+  case mode of
+    ErrorOnCodingFailure
+      | any isSurrogate decoded -> throwIO (codingError "recoverDecode" "invalid byte sequence")
+      | otherwise -> pure decoded
+    IgnoreCodingFailure -> pure (filter (not . isSurrogate) decoded)
+    TransliterateCodingFailure -> pure (map (\character -> if isSurrogate character then '\xFFFD' else character) decoded)
+    RoundtripFailure -> pure decoded
+  where
+    decoded = decodeRoundtrip bytes
+
+-- | Remove or replace the surrogate characters of a string, which UTF-8
+-- cannot encode, as the failure mode tells.
+encodeChecked :: CodingFailureMode -> String -> IO String
+encodeChecked mode string =
+  case mode of
+    ErrorOnCodingFailure
+      | any isSurrogate string -> throwIO (codingError "recoverEncode" "invalid character")
+      | otherwise -> pure string
+    IgnoreCodingFailure -> pure (filter (not . isSurrogate) string)
+    TransliterateCodingFailure -> pure (map (\character -> if isSurrogate character then '?' else character) string)
+    RoundtripFailure -> pure string
+
+-- | The error of a codec that cannot translate its input, as in base.
+codingError :: String -> String -> IOException
+codingError location description =
+  IOError
+    { ioe_handle = Nothing,
+      ioe_type = InvalidArgument,
+      ioe_location = location,
+      ioe_description = description,
+      ioe_errno = Nothing,
+      ioe_filename = Nothing
+    }
 
 decodeRoundtrip :: [Word8] -> String
 decodeRoundtrip bytes = decodeUtf8Roundtrip (map fromIntegral bytes)
