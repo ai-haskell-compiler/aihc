@@ -1,7 +1,7 @@
 extensions: []
 modules:
 - |
-  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, TypeFamilies #-}
   module Test where
   import GHC.Types (Type)
   data N = Z | S N
@@ -9,9 +9,16 @@ modules:
     type Point :: a
   instance P N where
     type Point = 'Z
+  data B = F | T
+  instance P B where
+    type Point = 'T
+  data SN (n :: N) where
+    SZ :: SN 'Z
+  pz :: SN (Point :: N)
+  pz = SZ
 annotated:
 - |-
-  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, PolyKinds, TypeFamilies #-}
   module Test where
   import GHC.Types (Type)
   data N = Z | S N
@@ -25,5 +32,20 @@ annotated:
   instance P N where
   └─ $fPN ∷ () ⇒ P N [associated types: Point = 'Z]
     type Point = 'Z
-reason: an associated family can use a class variable as its result kind, as in GHC, thus each instance gives the kind; reduced from singletons tests/ByHand2.hs
+  data B = F | T
+       │   │   └─ type: B
+       │   └─ type: B
+       └─ type: Type
+  instance P B where
+  └─ $fPB ∷ () ⇒ P B [associated types: Point = 'T]
+    type Point = 'T
+  data SN (n :: N) where
+       └─ type: N → Type
+    SZ :: SN 'Z
+    └─ type: ∀ n. (n ~ 'Z) ⇒ SN n
+  pz :: SN (Point :: N)
+  pz = SZ
+  │    └─ type: SN 'Z; type-args: 'Z; evidence: refl 'Z
+  └─ type: SN Point
+reason: an associated family can use a class variable as its result kind, as in GHC, thus each instance gives the kind, and the kind of a use selects the instance; reduced from singletons tests/ByHand2.hs
 status: pass
