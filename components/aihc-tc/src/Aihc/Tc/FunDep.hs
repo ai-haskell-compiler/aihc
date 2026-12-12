@@ -16,6 +16,9 @@ module Aihc.Tc.FunDep
     atPositions,
     classDependencyArguments,
     dependencyDeterminers,
+    freshenTypes,
+    UnifyOpen (..),
+    unifyOpen,
   )
 where
 
