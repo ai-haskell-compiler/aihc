@@ -7506,7 +7506,13 @@ rejigIndices initialClaimed indices = do
           fresh <- setTyVarKind declaredKind <$> freshSkolemTv (tvName param)
           let kindPredicates = [EqPred declaredKind writtenKind | declaredKind /= writtenKind]
           pure (fresh, kindPredicates <> [EqPred (TcTyVar fresh) writtenArg], kindParams)
-      (universals, restPredicates) <- go kindParams' (universal : claimed) rest
+      -- A later parameter kind can name this parameter, as the @k@ of
+      -- @data T (k :: Type) :: k -> Type@. That kind then names the
+      -- universal variable of this position.
+      let kindParams''
+            | tvUnique universal == tvUnique param = kindParams'
+            | otherwise = Map.insert (tvUnique param) (TcTyVar universal) kindParams'
+      (universals, restPredicates) <- go kindParams'' (universal : claimed) rest
       pure (universal : universals, predicates <> restPredicates)
 
     -- Bind each open meta of a written kind to the part of the declared
