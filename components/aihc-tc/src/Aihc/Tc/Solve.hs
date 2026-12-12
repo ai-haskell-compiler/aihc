@@ -163,11 +163,35 @@ drained inerts
         then do
           givens <- getGivenPredicates
           entailed <- superClassEqualities (inertDicts inerts)
-          improved <- improveStuckEqualities givens entailed (map ctPred stuck)
+          improvedInScope <- improveStuckEqualities givens entailed (map ctPred stuck)
+          -- An equality that left a scope with givens can need them for
+          -- the improvement. The argument @\\(p :: Proxy p) -> ...@ of
+          -- @withSet :: (forall p. MLKEM p => Proxy p -> r) -> r@ gives
+          -- @MLKEM p@, and with it the superclass @EK p ~ MEK p@. The
+          -- wanted @EK t0 ~ EK p@ that leaves the argument then becomes
+          -- @EK t0 ~ MEK p@, which the wanted @MLKEM t0@ with its
+          -- superclass @EK t0 ~ MEK t0@ solves (see crypton
+          -- tests/PubKey/MLKEMSpec.hs).
+          improved <- if improvedInScope then pure True else anyM (improveWithBranchGivens givens entailed) stuck
           if improved
             then solveLoop (foldr addEq emptyWorkList stuck) inerts {inertEqs = []}
             else pure SolveResult {srResidual = stuck, srInerts = inerts {inertEqs = []}}
         else solveLoop (foldr addEq emptyWorkList progressed) inerts {inertEqs = stuck}
+
+-- | Improve one stuck equality that left a scope with givens, with those
+-- givens and the givens in scope.
+improveWithBranchGivens :: [Pred] -> [Pred] -> Ct -> TcM Bool
+improveWithBranchGivens givens entailed ct
+  | null (ctBranchGivens ct) = pure False
+  | otherwise = do
+      branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+      improveStuckEqualities (givens <> branchGivens) entailed [ctPred ct]
+
+anyM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
+anyM _ [] = pure False
+anyM predicate (x : rest) = do
+  result <- predicate x
+  if result then pure True else anyM predicate rest
 
 -- | Improve the stuck equalities from the injectivity annotations of the
 -- families they mention, and from the family applications they share.
