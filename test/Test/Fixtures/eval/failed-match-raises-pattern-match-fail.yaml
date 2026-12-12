@@ -36,12 +36,12 @@ modules:
         Left (RecSelError message) -> putStrLn message
         Right value -> print value
 stdout: |
-  module Test where:12:1-19: Non-exhaustive patterns in function area
-  module Test where:15:1-18: Non-exhaustive patterns in function sign
-  module Test where:27:21-48: Non-exhaustive patterns in case
-  module Test where:28:22-38: Non-exhaustive patterns in lambda
-  module Test where:29:22-41: Non-exhaustive patterns in \case
-  module Test where:30:25-40: Non-exhaustive patterns in pattern binding
+  module Test where:9:1-19: Non-exhaustive patterns in function area
+  module Test where:12:1-18: Non-exhaustive patterns in function sign
+  module Test where:25:21-48: Non-exhaustive patterns in case
+  module Test where:26:21-45: Non-exhaustive patterns in lambda
+  module Test where:27:21-48: Non-exhaustive patterns in \case
+  module Test where:28:25-40: Non-exhaustive patterns in pattern binding
   3
   No match in record selector radius
 output: |
