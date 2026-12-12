@@ -1521,7 +1521,17 @@ foreign import prim mutableByteArrayContents# :: MutableByteArray# d -> Addr#
 
 foreign import prim shrinkMutableByteArray# :: MutableByteArray# d -> Int# -> State# d -> State# d
 
-foreign import prim resizeMutableByteArray# :: MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
+-- | Change the size of a byte array. As in GHC, a size that is not more than
+-- the current size shrinks the array in place and gives the same array. Some
+-- packages use the original array after a shrink, for example base16. A
+-- larger size copies the array into a new array.
+resizeMutableByteArray# :: MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
+resizeMutableByteArray# array size state = case getSizeofMutableByteArray# array state of
+  (# state1, current #) -> case size <=# current of
+    0# -> aihcResizeMutableByteArrayCopy# array size state1
+    _ -> (# shrinkMutableByteArray# array size state1, array #)
+
+foreign import prim "resizeMutableByteArray#" aihcResizeMutableByteArrayCopy# :: MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
 
 foreign import prim unsafeFreezeByteArray# :: MutableByteArray# d -> State# d -> (# State# d, ByteArray# #)
 

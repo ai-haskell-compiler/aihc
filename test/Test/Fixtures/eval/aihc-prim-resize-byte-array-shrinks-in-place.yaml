@@ -1,0 +1,30 @@
+extensions:
+  - MagicHash
+  - UnboxedTuples
+modules:
+  - |
+    module Test where
+
+    import GHC.IO (IO(..))
+    import GHC.Types (Int (I#))
+    import GHC.Prim
+      ( getSizeofMutableByteArray#,
+        newByteArray#,
+        newPinnedByteArray#,
+        resizeMutableByteArray#,
+      )
+    import System.IO.Unsafe (unsafePerformIO)
+
+    test = IO (\state -> case newByteArray# 16# state of
+      (# state1, unpinned #) -> case newPinnedByteArray# 12# state1 of
+        (# state2, pinned #) -> case resizeMutableByteArray# unpinned 5# state2 of
+          (# state3, _ #) -> case resizeMutableByteArray# pinned 7# state3 of
+            (# state4, _ #) -> case getSizeofMutableByteArray# unpinned state4 of
+              (# state5, unpinnedSize #) -> case getSizeofMutableByteArray# pinned state5 of
+                (# state6, pinnedSize #) -> (# state6, (I# unpinnedSize, I# pinnedSize) #))
+output: |
+  ((I# 5),(I# 7))
+expression: |
+  unsafePerformIO test
+status: pass
+reason: a resize to a smaller size shrinks the original array in place, as in GHC, and base16 reads the original array after the resize
