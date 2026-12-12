@@ -993,9 +993,15 @@ validateStockDataType plan dataType
     -- An empty datatype has a Generic representation, @V1@, a Data instance
     -- with no constructors, and a Lift instance with an empty case, as in
     -- GHC. Functor and Traversable take the value apart with an empty case,
-    -- and Foldable folds no elements.
+    -- and Foldable folds no elements. As with GHC EmptyDataDeriving, Eq and
+    -- Ord compare equal, Show takes the value apart with an empty case, and
+    -- Read always fails.
     emptyDataClasses =
-      [ StockGenericMethods,
+      [ StockEqMethods,
+        StockOrdMethods,
+        StockShowMethods,
+        StockReadMethods,
+        StockGenericMethods,
         StockDataMethods,
         StockLiftMethods,
         StockFunctorMethods,

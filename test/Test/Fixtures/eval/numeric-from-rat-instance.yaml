@@ -1,0 +1,33 @@
+extensions:
+- GeneralizedNewtypeDeriving
+- DerivingStrategies
+modules:
+- |
+  {-# LANGUAGE GeneralizedNewtypeDeriving, DerivingStrategies #-}
+  module Test where
+
+  import Data.Ratio ((%))
+  import Numeric (fromRat)
+
+  -- The half package defines fromRational with fromRat in the same way.
+  newtype F = F Float
+    deriving newtype (Eq, Ord, Show, Num, Real, RealFrac, Floating, RealFloat)
+
+  instance Fractional F where
+    F a / F b = F (a / b)
+    fromRational = fromRat
+
+  main :: IO ()
+  main = do
+    print (fromRational (1 % 3) :: F)
+    print (fromRational (-(2 ^ (24 :: Int) + 1)) :: F)
+    print (fromRat (1 % (2 ^ (1076 :: Int))) :: Double)
+stdout: |
+  0.33333334
+  -1.6777216e7
+  0.0
+output: |
+  ()
+expression: main
+status: pass
+reason: Numeric.fromRat does not call fromRational, so an instance can define fromRational with fromRat

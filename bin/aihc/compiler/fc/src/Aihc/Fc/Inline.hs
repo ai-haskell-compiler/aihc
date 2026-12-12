@@ -501,7 +501,7 @@ data Inliner = Inliner
     -- | The size and guidance of each unfolding.
     inUnfoldingGuidance :: !(Map Name Guidance),
     -- | The values each unfolding references.
-    inUnfoldingRefs :: !(Map Name (Set Name)),
+    inUnfoldingRefs :: !(MonoidMap Name (Set Name)),
     -- | The values that some unfolding references. A copy of the
     -- unfolding can put a use of such a value back, so no value of the
     -- set is dead while its count is zero.
@@ -552,7 +552,7 @@ initialInliner config env decls givenUnfoldings supply =
       inUnfoldings = unfoldings,
       inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
       inUnfoldingRefs = unfoldingRefs,
-      inUnfoldingNames = Set.unions (Map.elems unfoldingRefs)
+      inUnfoldingNames = fold unfoldingRefs
     }
   where
     -- An unfolding that names its own value would copy a call of the
@@ -561,7 +561,7 @@ initialInliner config env decls givenUnfoldings supply =
       Map.filterWithKey
         (\name unfolding -> Map.member name declarations && Set.notMember name (exprValueNames unfolding))
         givenUnfoldings
-    unfoldingRefs = Map.map (valueReferences declarations) unfoldings
+    unfoldingRefs = MonoidMap.fromMapWith (valueReferences declarations) unfoldings
     rules = ruleTable (inlinePhase config) decls
     lhsNames = Set.unions [exprValueNames (ruleLhs rule) | entries <- Map.elems rules, rule <- entries]
     declarations = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- decls]
@@ -826,15 +826,14 @@ isTemplate st name =
 -- references at the site, so a value that the unfolding of a live value
 -- names stays live.
 copyReferences :: Inliner -> Name -> Set Name
-copyReferences st name = MonoidMap.get name (inRefs st) <> Map.findWithDefault Set.empty name (inUnfoldingRefs st)
+copyReferences st name = MonoidMap.get name (inRefs st) <> MonoidMap.get name (inUnfoldingRefs st)
 
 -- | The values that a copy of a value references: those of its unfolding,
 -- or else those of its body.
 copiedReferences :: Inliner -> Name -> Set Name
-copiedReferences st name =
-  case Map.lookup name (inUnfoldingRefs st) of
-    Just references -> references
-    Nothing -> MonoidMap.get name (inRefs st)
+copiedReferences st name
+  | Map.member name (inUnfoldings st) = MonoidMap.get name (inUnfoldingRefs st)
+  | otherwise = MonoidMap.get name (inRefs st)
 
 -- | Decide the visit of a value against the given state: keep the body
 -- by its stable visit, leave it alone, or simplify it with the candidates
@@ -995,7 +994,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spTailCost = 0,
                                 spInScrutinee = False,
                                 spLocalCandidates = Map.empty,
-                                spCandidateUsers = Map.empty,
+                                spCandidateUsers = MonoidMap.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
                                 spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
@@ -1266,10 +1265,10 @@ dropUnused st
           inUnfoldings = Map.restrictKeys (inUnfoldings st) called,
           inUnfoldingGuidance = Map.restrictKeys (inUnfoldingGuidance st) called,
           inUnfoldingRefs = liveUnfoldingRefs,
-          inUnfoldingNames = Set.unions (Map.elems liveUnfoldingRefs)
+          inUnfoldingNames = fold liveUnfoldingRefs
         }
   where
-    liveUnfoldingRefs = Map.restrictKeys (inUnfoldingRefs st) called
+    liveUnfoldingRefs = MonoidMap.nullifyKeysNotIn called (inUnfoldingRefs st)
     allReachable = Set.size reachable == Map.size (inBodies st) && Map.keysSet (inUnfoldings st) `Set.isSubsetOf` called
     keep restrict current = if allReachable then current else restrict current
     live = keep (`Map.restrictKeys` reachable) (inBodies st)
@@ -1302,7 +1301,7 @@ dropUnused st
               let visited' = Set.insert name visited
                   referenced' = if isReference then Set.insert name referenced else referenced
                   body = if Set.member name visited then [] else Set.toList (MonoidMap.get name (inRefs st))
-                  unfolding = if isReference then Set.toList (Map.findWithDefault Set.empty name (inUnfoldingRefs st)) else []
+                  unfolding = if isReference then Set.toList (MonoidMap.get name (inUnfoldingRefs st)) else []
                in close visited' referenced' ([(callee, callee /= name) | callee <- body <> unfolding] <> rest)
 
 -- | How often each top-level value of the arity map occurs in the head
