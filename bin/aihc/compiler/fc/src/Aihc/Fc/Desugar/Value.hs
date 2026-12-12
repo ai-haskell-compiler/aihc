@@ -4,6 +4,8 @@
 -- | Direct value desugaring from checked source syntax to System FC.
 module Aihc.Fc.Desugar.Value
   ( desugarValues,
+    RuntimeErrorFunctions (..),
+    noRuntimeErrorFunctions,
     prepareValueInterface,
     PreparedValueInterface,
     ValueFacts (..),
@@ -150,8 +152,28 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
 
+-- | The functions of @Control.Exception.Base@ that the desugared code calls
+-- when a pattern match or a record selection fails. As in GHC, each one
+-- takes a UTF-8 @Addr#@ text and throws an exception that a program can
+-- catch. 'Nothing' keeps the old behavior: the failure stops the program.
+data RuntimeErrorFunctions = RuntimeErrorFunctions
+  { patternErrorFunction :: !(Maybe GlobalName),
+    recordSelectorErrorFunction :: !(Maybe GlobalName)
+  }
+  deriving (Eq, Show)
+
+noRuntimeErrorFunctions :: RuntimeErrorFunctions
+noRuntimeErrorFunctions = RuntimeErrorFunctions Nothing Nothing
+
 data ValueState = ValueState
   { vsNextUnique :: !Int,
+    vsRuntimeErrors :: !RuntimeErrorFunctions,
+    -- | The location and the kind of the match that the desugarer starts
+    -- next, as @location|detail@. The match takes it, and the matches
+    -- inside it do not see it. See 'takeMatchFallback'.
+    vsMatchContext :: !(Maybe Text),
+    -- | The span of the innermost expression that has a known span.
+    vsExprSpan :: !(Maybe Syn.SourceSpan),
     vsModuleOrigin :: !(PackageId, Text),
     vsConvertEnv :: !ConvertEnv,
     -- | The checked types of the bindings of the module, and of the
@@ -484,8 +506,8 @@ prepareValueInterface interface =
           let tyCon = dtiTyCon dataType
         ]
 
-desugarValues :: ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> (PackageId, Text) -> Syn.Module -> Either String [Decl]
-desugarValues convertEnv typeEnv bindings interface moduleOrigin checked = do
+desugarValues :: RuntimeErrorFunctions -> ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> (PackageId, Text) -> Syn.Module -> Either String [Decl]
+desugarValues runtimeErrors convertEnv typeEnv bindings interface moduleOrigin checked = do
   let -- Bindings carry the key they are registered under, so this indexes
       -- them without reattaching a module of its own.
       localTypes =
@@ -496,6 +518,9 @@ desugarValues convertEnv typeEnv bindings interface moduleOrigin checked = do
       initialState =
         ValueState
           { vsNextUnique = 1000,
+            vsRuntimeErrors = runtimeErrors,
+            vsMatchContext = Nothing,
+            vsExprSpan = Nothing,
             vsModuleOrigin = moduleOrigin,
             vsConvertEnv = convertEnv,
             vsBindingTypes = localTypes,
@@ -900,7 +925,16 @@ desugarRecordSelectors declarations = do
       selectorNames = Syn.recordSelectorNames declarations
       selectorOf label = Map.findWithDefault label label selectorNames
       selectable label = Map.member (GlobalTerm package moduleName' (selectorOf label)) bindingTypes
-  mapM (\label -> desugarRecordSelector constructors label (selectorOf label)) (filter selectable labels)
+      constructorCount = sum (map dataConDeclCount declarations)
+  mapM (\label -> desugarRecordSelector constructorCount constructors label (selectorOf label)) (filter selectable labels)
+
+-- | The number of constructors that one constructor declaration declares.
+dataConDeclCount :: Syn.DataConDecl -> Int
+dataConDeclCount declaration =
+  case declaration of
+    Syn.DataConSourceSpan _ inner -> dataConDeclCount inner
+    Syn.GadtCon _ _ _ constructors _ -> length constructors
+    _ -> 1
 
 recordConstructorNames :: Syn.DataConDecl -> [Text]
 recordConstructorNames declaration =
@@ -910,8 +944,8 @@ recordConstructorNames declaration =
     Syn.GadtCon _ _ _ constructors (Syn.GadtRecordBody _ _) -> map Syn.unqualifiedNameText constructors
     _ -> []
 
-desugarRecordSelector :: [DataConInfo] -> Text -> Text -> ValueM Decl
-desugarRecordSelector constructors label selector = do
+desugarRecordSelector :: Int -> [DataConInfo] -> Text -> Text -> ValueM Decl
+desugarRecordSelector constructorCount constructors label selector = do
   moduleOrigin <- gets vsModuleOrigin
   let (package, moduleName') = moduleOrigin
   bindingTypes <- gets vsBindingTypes
@@ -928,7 +962,7 @@ desugarRecordSelector constructors label selector = do
   withTypeVariables typeVariables $ do
     dictionaries <- mapM freshDictionaryBinder predicates
     argument <- freshBinder "$record" scrutineeType
-    selection <- desugarRecordSelection label scrutineeType fieldType argument constructors
+    selection <- desugarRecordSelection constructorCount label scrutineeType fieldType argument constructors
     typeBinders <- convertTypeBinders typeVariables
     selectorType' <- convertCheckedType selectorType
     vis <- termVisibility selector
@@ -943,8 +977,8 @@ desugarRecordSelector constructors label selector = do
             }
       )
 
-desugarRecordSelection :: Text -> TcType -> TcType -> Binder -> [DataConInfo] -> ValueM Expr
-desugarRecordSelection label scrutineeType fieldType argument constructors = do
+desugarRecordSelection :: Int -> Text -> TcType -> TcType -> Binder -> [DataConInfo] -> ValueM Expr
+desugarRecordSelection constructorCount label scrutineeType fieldType argument constructors = do
   facts <- gets vsFacts
   let constructorKey constructor =
         let (package, moduleName') = dciOrigin constructor
@@ -967,7 +1001,8 @@ desugarRecordSelection label scrutineeType fieldType argument constructors = do
           caseBinder <- freshBinder "$record_scrut" (TcTyCon (dfiiRepresentationTyCon info) instanceArguments)
           fieldType' <- convertCheckedType fieldType
           alternatives <- concat <$> mapM (recordSelectorAlternative label scrutineeType fieldType) constructors
-          pure (caseFromList (ExCast record familyCoercion) (Just caseBinder) fieldType' alternatives)
+          failure <- recordSelectorFailure constructorCount label fieldType constructors
+          pure (caseFromList (ExCast record familyCoercion) (Just caseBinder) fieldType' (alternatives <> failure))
     (dataType : _, _) -> do
       typeArguments <-
         case scrutineeType of
@@ -981,7 +1016,24 @@ desugarRecordSelection label scrutineeType fieldType argument constructors = do
       caseBinder <- freshBinder "$record_scrut" scrutineeType
       fieldType' <- convertCheckedType fieldType
       alternatives <- concat <$> mapM (recordSelectorAlternative label scrutineeType fieldType) constructors
-      pure (caseFromList (ExVar (binderName argument)) (Just caseBinder) fieldType' alternatives)
+      failure <- recordSelectorFailure constructorCount label fieldType constructors
+      pure (caseFromList (ExVar (binderName argument)) (Just caseBinder) fieldType' (alternatives <> failure))
+
+-- | The default alternative of a record selector, when a constructor of
+-- the type does not have the field. The count is the number of all
+-- constructors of the type, also those that are not records. As in GHC,
+-- the alternative calls @recSelError@, which throws a 'RecSelError' that a
+-- program can catch.
+recordSelectorFailure :: Int -> Text -> TcType -> [DataConInfo] -> ValueM [Alt]
+recordSelectorFailure constructorCount label fieldType constructors
+  | length (filter (any ((== Just label) . dcfiLabel) . dciFields) constructors) >= constructorCount = pure []
+  | otherwise = do
+      function <- gets (recordSelectorErrorFunction . vsRuntimeErrors)
+      case function of
+        Nothing -> pure []
+        Just global -> do
+          call <- runtimeErrorCall global fieldType label
+          pure [Alt AltDefault [] [] body | Just body <- [call]]
 
 recordSelectorAlternative :: Text -> TcType -> TcType -> DataConInfo -> ValueM [Alt]
 recordSelectorAlternative label scrutineeType fieldType constructor =
@@ -1724,7 +1776,7 @@ desugarCoercedMethod annotation derived method = withTypeVariables (tcCoercedMet
 desugarInstanceMethod :: TcInstanceAnnotation -> Maybe Syn.SourceSpan -> [Dictionary] -> Map Text (TcType, [Syn.Match]) -> Text -> ValueM Expr
 desugarInstanceMethod annotation headSpan dictionaries methods methodName =
   case Map.lookup methodName methods of
-    Just (methodType, matches) -> withDictionaries dictionaries (desugarMatches methodType matches)
+    Just (methodType, matches) -> withDictionaries dictionaries (withFunctionMatchContext methodName matches (desugarMatches methodType matches))
     Nothing
       | methodName `elem` tcInstanceDefaultMethods annotation -> desugarDefaultMethod annotation dictionaries methodName
       | otherwise -> desugarMissingMethod annotation headSpan methodName
@@ -2146,8 +2198,8 @@ desugarTopValue :: Map Text InlineSpec -> TopValue -> ValueM ValDecl
 desugarTopValue specs top = do
   body <-
     case topGroup top of
-      FunctionGroup _ _ matches _ -> desugarMatches (topType top) matches
-      PatternGroup _ _ rhs _ -> desugarMatches (topType top) [emptyMatch rhs]
+      FunctionGroup _ name matches _ -> withFunctionMatchContext name matches (desugarMatches (topType top) matches)
+      PatternGroup _ name rhs _ -> withMatchContext ("function " <> name) (Syn.knownSourceSpan (rhsSourceSpan rhs)) (desugarMatches (topType top) [emptyMatch rhs])
   ty <- convertCheckedType (topType top)
   vis <- termVisibility (nameText (topCoreName top))
   pure
@@ -2201,7 +2253,7 @@ desugarTopPatternGroup (TopPatternGroup pattern' rhs rhsType) = do
     monomorphicSelector rhsName (key, name, ty) = do
       moduleOrigin <- gets vsModuleOrigin
       rhsBinder <- freshBinder "_pat_rhs" rhsType
-      body <- desugarDoPattern ty rhsBinder rhsType pattern' $ do
+      body <- desugarBindingPattern (patternBindingSpan pattern' rhs) ty rhsBinder rhsType pattern' $ do
         (field, _) <- lookupLocal key name
         pure (ExVar (binderName field))
       convertedType <- convertCheckedType ty
@@ -2217,7 +2269,7 @@ desugarTopPatternGroup (TopPatternGroup pattern' rhs rhsType) = do
 
     polymorphicSelector rhsName rhsTyVars rhsBodyType (key, name, ty) = do
       moduleOrigin <- gets vsModuleOrigin
-      selector <- patternSelector pattern' rhsTyVars rhsBodyType (key, name, ty)
+      selector <- patternSelector (patternBindingSpan pattern' rhs) pattern' rhsTyVars rhsBodyType (key, name, ty)
       let selectName = topName moduleOrigin ("$patsel$" <> name)
       selectType <- convertCheckedType (selectorType selector)
       convertedType <- convertCheckedType (selectorBinderType selector)
@@ -2258,13 +2310,13 @@ data PatternSelector = PatternSelector
     selectorUse :: Expr -> Expr -> Expr
   }
 
-patternSelector :: Syn.Pattern -> [TyVarId] -> TcType -> (Entity, Text, TcType) -> ValueM PatternSelector
-patternSelector pattern' rhsTyVars rhsBodyType (key, name, ty) = do
+patternSelector :: Maybe Syn.SourceSpan -> Syn.Pattern -> [TyVarId] -> TcType -> (Entity, Text, TcType) -> ValueM PatternSelector
+patternSelector span' pattern' rhsTyVars rhsBodyType (key, name, ty) = do
   (tyVars, typeArgs) <- patternBinderInstantiation
   selectBinders <- convertTypeBinders rhsTyVars
   (argumentBinder, selectBody) <- withTypeVariables rhsTyVars $ do
     argumentBinder <- freshBinder "_pat_rhs" rhsBodyType
-    body <- desugarDoPattern ty argumentBinder rhsBodyType pattern' selectedBinder
+    body <- desugarBindingPattern span' ty argumentBinder rhsBodyType pattern' selectedBinder
     pure (argumentBinder, body)
   typeBinders <- convertTypeBinders tyVars
   -- A type argument can be @Any@, whose kind only the variable that it
@@ -2364,7 +2416,9 @@ desugarMatches ty matches = do
           case (matches, arguments) of
             ([], [argument]) -> emptyCaseFailure resultType argument
             ([], _) -> failValue "lambda-case with no alternative does not have a function type"
-            _ -> desugarMatchArguments resultType Nothing arguments argumentTypes (map emptyMatchWork matches)
+            _ -> do
+              fallback <- takeMatchFallback resultType
+              desugarMatchArguments resultType fallback arguments argumentTypes (map emptyMatchWork matches)
       -- The dictionary scope stays below each argument lambda, so the
       -- function keeps its arity.
       let (shownArguments, hiddenArguments) = splitAt (length shownTypes) arguments
@@ -3921,8 +3975,8 @@ desugarExpr expression =
       | isLambdaSyntax inner,
         Just known <- Syn.knownSourceSpan span' -> do
           location <- sourceLocationOf known
-          noteLambda location <$> desugarExpr inner
-      | otherwise -> desugarExpr inner
+          noteLambda location <$> withExprSpan (Just known) (desugarExpr inner)
+      | otherwise -> withExprSpan (Syn.knownSourceSpan span') (desugarExpr inner)
     Syn.EVar name
       | Just key <- cmdBranchKey name -> do
           branch <- Map.lookup key <$> gets vsCmdBranches
@@ -4046,11 +4100,11 @@ desugarExpr expression =
       case tcAnnEvidenceTerms annotation of
         [evidence] -> desugarEvidence evidence
         _ -> failValue ("implicit parameter " <> T.unpack name <> " does not have exactly one evidence term")
-    Syn.ELambdaPats functionType patterns body -> desugarLambda functionType patterns body
-    Syn.ELambdaCase (Just functionType) alternatives -> desugarMatches functionType (map caseAlternativeMatch alternatives)
-    Syn.ELambdaCase Nothing alternatives -> desugarLambdaCaseMatches (map caseAlternativeMatch alternatives)
-    Syn.ELambdaCases (Just functionType) alternatives -> desugarMatches functionType (map lambdaCaseAltMatch alternatives)
-    Syn.ELambdaCases Nothing alternatives -> desugarLambdaCaseMatches (map lambdaCaseAltMatch alternatives)
+    Syn.ELambdaPats functionType patterns body -> withExprMatchContext "lambda" (desugarLambda functionType patterns body)
+    Syn.ELambdaCase (Just functionType) alternatives -> withExprMatchContext "\\case" (desugarMatches functionType (map caseAlternativeMatch alternatives))
+    Syn.ELambdaCase Nothing alternatives -> withExprMatchContext "\\case" (desugarLambdaCaseMatches (map caseAlternativeMatch alternatives))
+    Syn.ELambdaCases (Just functionType) alternatives -> withExprMatchContext "\\cases" (desugarMatches functionType (map lambdaCaseAltMatch alternatives))
+    Syn.ELambdaCases Nothing alternatives -> withExprMatchContext "\\cases" (desugarLambdaCaseMatches (map lambdaCaseAltMatch alternatives))
     Syn.EIf (Just resultType) _ condition thenExpression elseExpression ->
       desugarIf resultType condition thenExpression elseExpression
     Syn.EIf Nothing _ condition thenExpression elseExpression -> do
@@ -4060,7 +4114,7 @@ desugarExpr expression =
     -- ends in an empty case on its own test value.
     Syn.EMultiWayIf (Just resultType) alternatives ->
       desugarGuardedRhss resultType Nothing alternatives
-    Syn.ECase (Just resultType) scrutinee alternatives -> desugarCase resultType scrutinee alternatives
+    Syn.ECase (Just resultType) scrutinee alternatives -> withExprMatchContext "case" (desugarCase resultType scrutinee alternatives)
     Syn.ECase Nothing _ _ -> failValue "case expression does not have a checked result type"
     Syn.EDo (Just resultType) statements _ -> desugarDo resultType statements
     Syn.EProc (Just checked) (Just methods) pattern' command -> desugarProc checked methods pattern' command
@@ -6872,6 +6926,105 @@ desugarDoPattern :: TcType -> Binder -> TcType -> Syn.Pattern -> ValueM Expr -> 
 desugarDoPattern resultType binder ty pattern' success =
   desugarPatternWithFailure resultType binder ty pattern' success Nothing
 
+-- | Match the right-hand side of a pattern binding. A failed match raises
+-- 'PatternMatchFail' with the span of the binding, as in GHC.
+desugarBindingPattern :: Maybe Syn.SourceSpan -> TcType -> Binder -> TcType -> Syn.Pattern -> ValueM Expr -> ValueM Expr
+desugarBindingPattern span' resultType binder ty pattern' success = do
+  failure <- withMatchContext "pattern binding" span' (takeMatchFallback resultType)
+  desugarPatternWithFailure resultType binder ty pattern' success failure
+
+-- | The span of a pattern binding: from its pattern to its right-hand side.
+patternBindingSpan :: Syn.Pattern -> Syn.Rhs Syn.Expr -> Maybe Syn.SourceSpan
+patternBindingSpan pattern' rhs =
+  coveringSpan (mapMaybe Syn.knownSourceSpan (patternSpans pattern' <> [rhsSourceSpan rhs]))
+  where
+    patternSpans current =
+      case current of
+        Syn.PSourceSpan span' _ -> [span']
+        Syn.PTc _ inner -> patternSpans inner
+        Syn.PParen inner -> patternSpans inner
+        Syn.PStrict inner -> patternSpans inner
+        _ -> []
+
+-- | The span from the first start to the last end of the spans.
+coveringSpan :: [Syn.SourceSpan] -> Maybe Syn.SourceSpan
+coveringSpan spans =
+  case spans of
+    [] -> Nothing
+    _ ->
+      Just
+        ( mergeSourceSpans
+            (minimumBy (comparing (\s -> (Syn.sourceSpanStartLine s, Syn.sourceSpanStartCol s))) spans)
+            (maximumBy (comparing (\s -> (Syn.sourceSpanEndLine s, Syn.sourceSpanEndCol s))) spans)
+        )
+
+-- | Give a match context to the next match that the action starts. The
+-- context is the location, a @|@, and the kind of the match, as the
+-- run-time error functions of GHC take it.
+withMatchContext :: Text -> Maybe Syn.SourceSpan -> ValueM a -> ValueM a
+withMatchContext detail span' action = do
+  previous <- gets vsMatchContext
+  modify' $ \state -> state {vsMatchContext = Just (maybe "<unknown>" renderSourceSpan span' <> "|" <> detail)}
+  result <- action
+  modify' $ \state -> state {vsMatchContext = previous}
+  pure result
+
+-- | Give a match context with the span of the current expression.
+withExprMatchContext :: Text -> ValueM a -> ValueM a
+withExprMatchContext detail action = do
+  span' <- gets vsExprSpan
+  withMatchContext detail span' action
+
+-- | Give the context of the equations of a function. The span goes from
+-- the first equation to the last equation.
+withFunctionMatchContext :: Text -> [Syn.Match] -> ValueM a -> ValueM a
+withFunctionMatchContext name matches =
+  withMatchContext ("function " <> name) (coveringSpan (mapMaybe (Syn.knownSourceSpan . Syn.matchSourceSpan) matches))
+
+-- | Record the span of the current expression for the action.
+withExprSpan :: Maybe Syn.SourceSpan -> ValueM a -> ValueM a
+withExprSpan Nothing action = action
+withExprSpan span' action = do
+  previous <- gets vsExprSpan
+  modify' $ \state -> state {vsExprSpan = span'}
+  result <- action
+  modify' $ \state -> state {vsExprSpan = previous}
+  pure result
+
+-- | Take the match context and give the expression that a failed match
+-- gives: a call of @patError@ with the context. The matches inside the
+-- current match do not see the context, so each match takes only its own.
+-- Without a context or the function, or for a result that is not a lifted
+-- type, the result is 'Nothing', and a failed match stops the program.
+takeMatchFallback :: TcType -> ValueM (Maybe Expr)
+takeMatchFallback resultType = do
+  context <- gets vsMatchContext
+  modify' $ \state -> state {vsMatchContext = Nothing}
+  function <- gets (patternErrorFunction . vsRuntimeErrors)
+  case (context, function) of
+    (Just text, Just global) -> runtimeErrorCall global resultType text
+    _ -> pure Nothing
+
+-- | A call of a run-time error function of type @forall a. Addr# -> a@ at
+-- the result type. The result type must be a lifted type with no
+-- quantifier, because the function has one lifted type variable.
+runtimeErrorCall :: GlobalName -> TcType -> Text -> ValueM (Maybe Expr)
+runtimeErrorCall global resultType text = do
+  kinds <- valueKinds
+  kindEnv <- gets (ceKindLookup . vsConvertEnv)
+  let lifted = Tc.runtimeRepOfTypeWith kinds kindEnv resultType == Right (Tc.liftedRep kinds)
+      quantified =
+        case resultType of
+          TcForAllTy {} -> True
+          TcQualTy {} -> True
+          _ -> False
+  if not lifted || quantified
+    then pure Nothing
+    else do
+      resultType' <- convertCheckedType resultType
+      coded <- desugarUtf8AddrLiteral text
+      pure (Just (ExApp (ExTyApp (ExVar (globalFcName global)) resultType') coded))
+
 -- | Match one binder against a pattern. The failure expression, when given,
 -- is the default alternative of each constructor case.
 desugarPatternWithFailure :: TcType -> Binder -> TcType -> Syn.Pattern -> ValueM Expr -> Maybe Expr -> ValueM Expr
@@ -7182,6 +7335,8 @@ doBindResultType annotation =
 
 desugarCase :: TcType -> Syn.Expr -> [Syn.CaseAlt Syn.Expr] -> ValueM Expr
 desugarCase resultType scrutinee alternatives = do
+  -- Take the context first: the scrutinee can have matches of its own.
+  fallback <- takeMatchFallback resultType
   scrutinee' <- desugarExpr scrutinee
   scrutineeType <- requiredExprType scrutinee
   convertedType <- convertCheckedType scrutineeType
@@ -7192,10 +7347,10 @@ desugarCase resultType scrutinee alternatives = do
     _ -> do
       let matches = map caseAlternativeMatch alternatives
       case scrutinee' of
-        ExVar name -> desugarMatchArguments resultType Nothing [Binder name convertedType] [scrutineeType] (map emptyMatchWork matches)
+        ExVar name -> desugarMatchArguments resultType fallback [Binder name convertedType] [scrutineeType] (map emptyMatchWork matches)
         _ -> do
           binder <- freshBinder "_case" scrutineeType
-          body <- desugarMatchArguments resultType Nothing [binder] [scrutineeType] (map emptyMatchWork matches)
+          body <- desugarMatchArguments resultType fallback [binder] [scrutineeType] (map emptyMatchWork matches)
           pure (ExLet (Bind binder scrutinee') body)
 
 caseAlternativeMatch :: Syn.CaseAlt Syn.Expr -> Syn.Match
@@ -7276,43 +7431,43 @@ desugarLocalDecls declarations bodyType body = do
     desugarLocal (LocalNamedAllocation _ binder ty group _) = do
       rhs <-
         case group of
-          FunctionGroup _ _ matches _ -> desugarMatches ty matches
-          PatternGroup _ _ sourceRhs _ -> desugarMatches ty [emptyMatch sourceRhs]
+          FunctionGroup _ name matches _ -> withFunctionMatchContext name matches (desugarMatches ty matches)
+          PatternGroup _ name sourceRhs _ -> withMatchContext ("function " <> name) (Syn.knownSourceSpan (rhsSourceSpan sourceRhs)) (desugarMatches ty [emptyMatch sourceRhs])
       pure [Bind binder rhs]
     desugarLocal (LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType binders _) = do
       rhs <- desugarMatches rhsType [emptyMatch sourceRhs]
       selectors <-
         case peelForAlls rhsType of
-          ([], _) -> mapM (desugarPatternSelector pattern' rhsBinder rhsType) binders
+          ([], _) -> mapM (desugarPatternSelector sourceRhs pattern' rhsBinder rhsType) binders
           (rhsTyVars, rhsBodyType) -> do
             specs <- patternBinderSpecs pattern'
-            concat <$> mapM (polymorphicPatternSelector pattern' rhsBinder rhsTyVars rhsBodyType specs) binders
+            concat <$> mapM (polymorphicPatternSelector sourceRhs pattern' rhsBinder rhsTyVars rhsBodyType specs) binders
       pure (Bind rhsBinder rhs : selectors)
     desugarLocal (LocalImplicitParamAllocation name _ _ _) =
       failValue ("implicit parameter binding " <> T.unpack name <> " in a mixed local group")
     -- A binder of a generalized pattern binding selects through a local
     -- function that is generic in the type variables of the right-hand
     -- side, as at the top level.
-    polymorphicPatternSelector pattern' rhsBinder rhsTyVars rhsBodyType specs (key, binder, _) = do
+    polymorphicPatternSelector sourceRhs pattern' rhsBinder rhsTyVars rhsBodyType specs (key, binder, _) = do
       spec <- case [spec | spec@(specKey, _, _) <- specs, specKey == key] of
         spec : _ -> pure spec
         [] -> failValue ("pattern binding selector " <> T.unpack (nameText (binderName binder)) <> " is not a binder of its pattern")
       let (_, name, _) = spec
-      selector <- patternSelector pattern' rhsTyVars rhsBodyType spec
+      selector <- patternSelector (patternBindingSpan pattern' sourceRhs) pattern' rhsTyVars rhsBodyType spec
       selectBinder <- freshBinder ("$patsel$" <> name) (selectorType selector)
       pure
         [ Bind selectBinder (selectorExpr selector),
           Bind binder (selectorUse selector (ExVar (binderName selectBinder)) (ExVar (binderName rhsBinder)))
         ]
-    desugarPatternSelector pattern' rhsBinder rhsType (key, binder, ty) = do
-      selector <- desugarDoPattern ty rhsBinder rhsType pattern' $ do
+    desugarPatternSelector sourceRhs pattern' rhsBinder rhsType (key, binder, ty) = do
+      selector <- desugarBindingPattern (patternBindingSpan pattern' sourceRhs) ty rhsBinder rhsType pattern' $ do
         (field, _) <- lookupLocal key (nameText (binderName binder))
         pure (ExVar (binderName field))
       pure (Bind binder selector)
     forceStrictPattern resultType allocation success =
       case allocation of
-        LocalPatternAllocation pattern' _ rhsBinder rhsType _ True ->
-          desugarDoPattern resultType rhsBinder rhsType pattern' success
+        LocalPatternAllocation pattern' sourceRhs rhsBinder rhsType _ True ->
+          desugarBindingPattern (patternBindingSpan pattern' sourceRhs) resultType rhsBinder rhsType pattern' success
         LocalNamedAllocation _ binder _ _ (Just force) -> do
           -- Apply the binder to the instance of its signature, then force
           -- the value of that instance.
@@ -7609,7 +7764,7 @@ desugarEvidence evidence =
               constructor <- constructorsAt (PackageId package, moduleName') name facts
             ]
       argument <- freshBinder "$record" recordType
-      selection <- desugarRecordSelection label recordType fieldType argument constructors
+      selection <- desugarRecordSelection (length constructors) label recordType fieldType argument constructors
       classTypes <- convertTyConApplicationArguments classTyCon classArguments
       buildDictionary classTyCon classTypes [ExLam argument selection]
     Ev.EvRecursive predicate dictionaryType body -> withoutEvidenceScope $ do

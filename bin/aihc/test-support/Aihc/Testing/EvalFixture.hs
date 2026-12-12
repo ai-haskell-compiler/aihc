@@ -349,7 +349,9 @@ compileEvalCaseWithWrappers env tc = do
         Left ("typecheck error: " <> renderTcErrors tcResults)
       let interface = mergeTcInterfaces CheckMergedFacts [envInterface env, localInterface]
           bindings = envBindings env <> moduleGroupBindings tcResults
-          configs = desugarConfigsByModule fixtureExports packageModules
+          -- A failed match of a fixture calls patError of the core
+          -- libraries. The core libraries themselves keep the trap.
+          configs = Map.map (Fc.withBuiltinRuntimeErrors (envBuiltinScope env)) (desugarConfigsByModule fixtureExports packageModules)
           results = map (\checked -> Fc.desugarModuleFc (evalDesugarConfig configs checked) bindings interface checked) tcResults
       unless (all Fc.dsSuccess results) $
         Left ("desugar error: " <> unlines (concatMap Fc.dsErrors results))

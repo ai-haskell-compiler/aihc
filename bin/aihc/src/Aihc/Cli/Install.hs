@@ -4881,9 +4881,12 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             if compileNoCode config || not success
               then pure Nothing
               else do
-                let desugarConfigs =
+                let -- A failed match calls patError of the builtins, when
+                    -- the unit can see it.
+                    runtimeErrors = Fc.withBuiltinRuntimeErrors (builtinFunctionScope resolvePackage availableExports)
+                    desugarConfigs =
                       Map.fromList
-                        [ (name, withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))
+                        [ (name, runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))
                         | name <- unitNames
                         ]
                     -- A quote can name a top-level name that the module does

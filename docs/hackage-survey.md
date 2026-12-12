@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 426
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 174
-- Packages whose test suites fail with aihc: 74
+- Packages whose test suites pass with aihc: 175
+- Packages whose test suites fail with aihc: 73
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -256,7 +256,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code -6) |
+| hspec-core | 2.11.18 | pass | fail | aihc runtime: no matching case alternative (a missing record field does not throw RecConError) |
 | hspec-discover | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
@@ -487,7 +487,7 @@ compile again the packages that failed with aihc, give the option
 | x509 | 1.7.7 | pass | pass |  |
 | xcffib | 1.14.0 | pass | pass |  |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
-| xmlhtml | 0.2.5.4 | pass | fail | Test suite testsuite: FAIL (exit code -6) |
+| xmlhtml | 0.2.5.4 | pass | pass |  |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
 | yesod-auth-oauth2 | 0.8.0.0 | fail | - | The plan has packages with known defects: |
 | yesod-test | 1.7.0.3 | pass | pass |  |

@@ -75,6 +75,7 @@ module Aihc.Resolve
     -- * Builtins
     Builtins,
     builtins,
+    builtinTermName,
 
     -- * Names in the scope of a module
     moduleTopLevelName,
@@ -166,6 +167,15 @@ withResolveWarnings prepared = prepared {preparedWarnings = True}
 -- export, as the given package sees them.
 preparedBuiltins :: Package -> [Text] -> PreparedUnit -> Builtins
 preparedBuiltins package names prepared = builtins package (preparedVisibleExports prepared) names
+
+-- | The global name of a term of the builtins. The result is 'Nothing'
+-- when the builtins do not have the term, or when the name is ambiguous.
+-- The driver uses this to give the desugarer the run-time error functions.
+builtinTermName :: Text -> Builtins -> Maybe GlobalName
+builtinTermName name (Builtins scope) =
+  case lookupTerm name scope of
+    Found (EntityGlobal global) -> Just global
+    _ -> Nothing
 
 -- | Change the modules of a prepared unit, and keep its exports. Use this
 -- only for a change that keeps the top-level declarations and the export
