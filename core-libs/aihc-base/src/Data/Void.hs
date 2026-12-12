@@ -6,6 +6,7 @@ module Data.Void
 where
 
 import GHC.Internal.Base (Void)
+import GHC.Internal.Exception.Type (Exception)
 import Prelude (Bool (..), Eq (..), Functor (..), Ord (..), Ordering (..), Read (..), Semigroup (..), Show (..), seq)
 
 absurd :: Void -> a
@@ -34,6 +35,10 @@ instance Read Void where
 
 instance Show Void where
   showsPrec _ = absurd
+
+-- | GHC base has this instance. For example, @webauthn@ uses 'Void' as an
+-- error type that has no values.
+instance Exception Void
 
 instance Semigroup Void where
   left <> _ = left

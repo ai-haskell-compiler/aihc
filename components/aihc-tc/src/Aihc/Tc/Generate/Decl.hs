@@ -5964,7 +5964,7 @@ registerTypeFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl =
       (kindParams, paramInfos) <-
         if Map.null sharedKinds
           then familyParamInfos maybeKindScheme params (typeFamilyResultKindType familyDecl)
-          else typeDeclParamInfos maybeKindScheme params
+          else associatedFamilyParamInfos sharedKinds maybeKindScheme params (typeFamilyResultKindType familyDecl)
       forM_ paramInfos $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (`unifyKinds` paramKind param)
       -- A closed family without a standalone kind signature takes the kinds
@@ -6443,6 +6443,35 @@ familyParamInfos maybeKindScheme params maybeResultKind =
       paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
       pure (kindParams, paramInfos)
 
+-- | The parameters of the header of an associated family. A class
+-- parameter that the family uses only in a kind is a kind variable of the
+-- family, as in GHC. In @class PPointed a where type Point :: a@, the
+-- family @Point@ has the kind @forall a. a@. Each use instantiates @a@ again,
+-- and the instance @type Point = 'Zero@ of @PPointed Nat@ gets @a = Nat@.
+-- The kind of the variable is the kind of the class parameter.
+associatedFamilyParamInfos :: Map Text TcType -> Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
+associatedFamilyParamInfos sharedKinds maybeKindScheme params maybeResultKind =
+  case maybeKindScheme of
+    Just {} -> typeDeclParamInfos maybeKindScheme params
+    Nothing -> do
+      -- A class parameter in a parameter kind already has its meaning: the
+      -- parameter kind names the class variable, as in @type Ne (x :: a) (y
+      -- :: a)@. Only a class parameter of the result kind alone is new.
+      let paramNames = map tyVarBinderName params
+          paramKindNames = concatMap (maybe [] freeTypeVars . tyVarBinderKind) params
+          classKindNames =
+            [ name
+            | name <- nub (maybe [] freeTypeVars maybeResultKind),
+              name `notElem` paramNames,
+              name `notElem` paramKindNames,
+              Map.member name sharedKinds
+            ]
+      kindParams <- implicitKindParams [] classKindNames
+      forM_ kindParams $ \param ->
+        forM_ (Map.lookup (paramName param) sharedKinds) (unifyKinds (paramKind param))
+      paramInfos <- makeParamEnv params
+      pure (kindParams, paramInfos)
+
 paramKindEnv :: [ParamInfo] -> TvKindEnv
 paramKindEnv kindParams = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- kindParams]
 
@@ -6786,6 +6815,12 @@ alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
             then pure (result, headTyVars)
             else do
               replaceTermKeyEnvPermanent (tbKey result) (TcIdBinder scheme closedness)
+              -- The visible binders of a GADT constructor are binders of
+              -- its scheme, thus they get the same names. Without this, a
+              -- visible type application of @L :: forall label a. a -> L
+              -- label a@ finds no binder of the scheme.
+              visible <- lookupConVisibleTyVars (tbKey result)
+              forM_ visible (setConVisibleTyVars (tbKey result) . map renameBinder)
               zonkedType <- zonkType (applySubst substitution body)
               pure (result {tbType = zonkedType}, headTyVars)
     _ -> pure (result, unnamedHeadTyVars)

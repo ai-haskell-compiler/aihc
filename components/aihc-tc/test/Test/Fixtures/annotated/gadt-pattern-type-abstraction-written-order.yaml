@@ -1,0 +1,19 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeAbstractions, ScopedTypeVariables, TypeApplications, TypeOperators #-}
+  module Test where
+  import GHC.Types (Symbol, Type)
+  data Name = Name
+  class Named (s :: Symbol) where
+    nameOf :: proxy s -> Name
+  data Proxy (s :: Symbol) = Proxy
+  data Index (rs :: [(Symbol, Type)]) (r :: Type) where
+    ZIdx :: (Named s) => Index ('(s, r) ': rs) r
+    SIdx :: Index rs r -> Index ('(s', r') ': rs) r
+  indexNameOf :: Index xs a -> Name
+  indexNameOf (ZIdx @name) = nameOf (Proxy @name)
+  indexNameOf (SIdx ix) = indexNameOf ix
+typechecks: [true]
+reason: a type abstraction in a pattern of a GADT constructor binds the variables of its signature in the written order, so the name of ZIdx @name is s and not the universal r; reduced from keiki Keiki.Core
+status: pass

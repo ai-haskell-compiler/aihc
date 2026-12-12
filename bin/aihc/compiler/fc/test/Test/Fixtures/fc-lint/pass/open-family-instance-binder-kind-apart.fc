@@ -1,0 +1,33 @@
+scope 1 = "" Test
+scope 2 = "aihc-prim" GHC.Types
+
+import headers
+  2.tLevity :: 2.sType;
+  2.sLiftedRep :: 2.tRuntimeRep;
+  2.tRuntimeRep :: 2.sType;
+  2.tTYPE :: ∀(rep : 2.tRuntimeRep). 2.sType;
+  2.sType :: 2.sType;
+  2.cBoxedRep :: 2.tLevity 2.→ 2.tRuntimeRep;
+  2.cLifted :: 2.tLevity;
+  2.tBool :: 2.sType;
+  2.cTrue :: 2.tBool
+
+import synonyms
+  2.sLiftedRep = 2.cBoxedRep 2.cLifted;
+  2.sType = 2.tTYPE 2.sLiftedRep
+
+pub type 1.tOpts (c : 2.tBool) :: 2.sType {
+    pub 1.cOpts :: ∀(c : 2.tBool). 1.tOpts c
+}
+
+pub type 1.tReqOpts :: 2.sType {
+    pub 1.cReqOpts :: 1.tReqOpts
+}
+
+pub type 1.tJSON (a : 2.sType) :: 2.sType {}
+
+axiom 1.$ax$JSON$0 (f : 2.sType 2.→ 2.sType) (a : 2.sType) : 1.tJSON (f a) ~N f (1.tJSON a)
+axiom 1.$ax$JSON$1 : 1.tJSON (1.tOpts 2.cTrue) ~N 1.tReqOpts
+
+val 1.vrequest :: 1.tJSON (1.tOpts 2.cTrue)
+ = 1.cReqOpts

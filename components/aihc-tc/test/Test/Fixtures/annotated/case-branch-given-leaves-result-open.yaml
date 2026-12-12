@@ -1,0 +1,76 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, RebindableSyntax #-}
+  module Test where
+  data CK = Reg | Auth
+  data SCK (c :: CK) where
+    SReg :: SCK 'Reg
+    SAuth :: SCK 'Auth
+  data ACD (c :: CK) where
+    ACD :: ACD 'Reg
+    NoACD :: ACD 'Auth
+  newtype M a = M a
+  (>>=) :: M a -> (a -> M b) -> M b
+  M a >>= f = f a
+  reg :: M (ACD 'Reg)
+  reg = M ACD
+  decode :: SCK c -> M (ACD c)
+  decode s = do
+    r <- case s of
+      SReg -> reg
+      SAuth -> M NoACD
+    M r
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, RebindableSyntax #-}
+  module Test where
+  data CK = Reg | Auth
+       │    │     └─ type: CK
+       │    └─ type: CK
+       └─ type: Type
+  data SCK (c :: CK) where
+       └─ type: CK → Type
+    SReg :: SCK 'Reg
+    └─ type: ∀ c. (c ~ 'Reg) ⇒ SCK c
+    SAuth :: SCK 'Auth
+    └─ type: ∀ c. (c ~ 'Auth) ⇒ SCK c
+  data ACD (c :: CK) where
+       └─ type: CK → Type
+    ACD :: ACD 'Reg
+    └─ type: ∀ c. (c ~ 'Reg) ⇒ ACD c
+    NoACD :: ACD 'Auth
+    └─ type: ∀ c. (c ~ 'Auth) ⇒ ACD c
+  newtype M a = M a
+          │     └─ type: ∀ a. a → M a
+          └─ type: Type → Type
+  (>>=) :: M a -> (a -> M b) -> M b
+  M a >>= f = f a
+  ││ │     └─ type: a → M b
+  ││ └─ type: a
+  └─ type: M a
+  └─ type: ∀ a b. M a → (a → M b) → M b
+  reg :: M (ACD 'Reg)
+  reg = M ACD
+  │     │ └─ type: ACD 'Reg; type-args: 'Reg; evidence: refl 'Reg
+  │     └─ type: ACD 'Reg → M (ACD 'Reg); type-args: ACD 'Reg
+  └─ type: M (ACD 'Reg)
+  decode :: SCK c -> M (ACD c)
+  decode s = do
+  │      │   └─ type: M (ACD c)
+  │      └─ type: SCK c
+  └─ type: ∀ c. SCK c → M (ACD c)
+    r <- case s of
+    ││    └─ type: M (ACD c)
+    └─ type: M (ACD c) → (ACD c → M (ACD c)) → M (ACD c); type-args: ACD c, ACD c
+    └─ type: ACD c
+      SReg -> reg
+      └─ type: SCK c; type-args: c; evidence: given c ~ 'Reg
+      SAuth -> M NoACD
+      │        │ └─ type: ACD 'Auth; type-args: 'Auth; evidence: refl 'Auth
+      │        └─ type: ACD 'Auth → M (ACD 'Auth); type-args: ACD 'Auth
+      └─ type: SCK c; type-args: c; evidence: given c ~ 'Auth
+    M r
+    └─ type: ACD c → M (ACD c); type-args: ACD c
+reason: a case scrutinee of a do bind with GADT branches does not fix its type from the first branch, because the equality of a branch keeps its givens and the solver puts it after the plain equalities; reduced from webauthn Crypto.WebAuthn.Encoding.Binary
+status: pass

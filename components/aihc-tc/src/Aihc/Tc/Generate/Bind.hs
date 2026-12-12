@@ -756,13 +756,18 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
 -- pattern hold meta variables that only a later solve fixes.
 prepareScrutinee :: [Ct] -> TcM ()
 prepareScrutinee constraints = do
-  mapM_ prepare constraints
+  -- An equality that left a branch with its givens stays with the solver.
+  -- The scrutinee @case s of SReg -> reg; SAuth -> pure NoACD@ of a do
+  -- bind gives one equality for each branch. A solve here would fix the
+  -- result type from the first branch, and the second branch then fails.
+  -- The solver puts such an equality after the plain equalities.
+  mapM_ prepare [constraint | constraint <- constraints, null (ctBranchGivens constraint)]
   givens <- getGivenPredicates
   let dictionaries = [constraint | constraint@Ct {ctPred = ClassPred {}} <- constraints]
   improved <- if null dictionaries then pure False else improveFunDeps givens dictionaries
   -- An equality that waits for the givens of an argument, as the type of
-  -- the argument @r@ of @r \\ d@ waits for the given @c@, stays with the
-  -- solver. The improvement can give @c@ its form, but a unification
+  -- the argument @r@ of @r \\ d@ waits for the given @c@, also stays with
+  -- the solver. The improvement can give @c@ its form, but a unification
   -- here would fix the type of the scrutinee without the givens.
   when improved (mapM_ prepare [constraint | constraint <- constraints, null (ctBranchGivens constraint)])
   where
@@ -886,13 +891,16 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
               [ unique
               | ct <- residualCts,
                 not (abstractable (ctPred ct)),
-                unique <- predMetaVars (ctPred ct),
+                unique <- predKindedMetaVars (ctPred ct),
                 unique `Set.notMember` envMetaSet
               ]
           )
       envMetaSet = Set.fromList envMetaVars
       fixedMetaSet = Set.fromList (envMetaVars ++ monoMetaVars)
-      generalizableMetas predicate = filter (`Set.notMember` fixedMetaSet) (predMetaVars predicate)
+      -- A kind argument of a predicate is a part of it too. In @SingKind
+      -- ('KProxy :: KProxy k)@ only the kind @k@ is open, and the binder
+      -- whose type has a variable of kind @k@ owns the predicate.
+      generalizableMetas predicate = filter (`Set.notMember` fixedMetaSet) (predKindedMetaVars predicate)
       -- A binder also owns the type variables that a class constraint
       -- connects to its own type variables, as GHC grows the quantified
       -- variables. In @f v = composeFilter addHeader@ with @f :: () -> m
@@ -958,12 +966,37 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       case predicate of
         ClassPred {} -> True
         IrredPred {} -> True
-        EqPred left right -> quantifiableEquality isFamily left right
+        EqPred left right -> quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right
         _ -> False
+    -- The kinds of the type variables of a binder are a part of its type.
     binderMetaInfo placeholderMap name = do
       key <- resolvedLocalTermKey name
       ty <- maybe (pure Nothing) (fmap Just . zonkType) (Map.lookup key placeholderMap)
-      pure (key, maybe [] typeMetaVars ty)
+      metas <- reachableKindMetas (maybe [] typeMetaVars ty)
+      pure (key, metas)
+
+-- | Whether an equality waits on a type family application that has a
+-- meta-variable only in a kind argument, as @DemoteRep ('KProxy :: KProxy
+-- k) ~ t MetaType@ in @propellor@. A use of the binder gives the kind, as
+-- for 'quantifiableEquality'.
+kindedFamilyEquality :: (TyCon -> Bool) -> TcType -> TcType -> Bool
+kindedFamilyEquality isFamily left right = any familyOfMeta [left, right]
+  where
+    familyOfMeta ty =
+      case ty of
+        TcTyConApp tyCon kindArguments arguments -> isFamily tyCon && not (null (concatMap typeMetaVars (kindArguments <> arguments)))
+        _ -> False
+
+-- | The meta-variables of a predicate, with the meta-variables of its kind
+-- arguments.
+predKindedMetaVars :: Pred -> [Unique]
+predKindedMetaVars predicate =
+  case predicate of
+    ClassPred _ arguments -> concatMap typeMetaVars arguments
+    EqPred left right -> typeMetaVars left <> typeMetaVars right
+    IParamPred _ payload -> typeMetaVars payload
+    IrredPred constraint -> typeMetaVars constraint
+    QuantifiedPred _ antecedents consequent -> concatMap predKindedMetaVars antecedents <> predKindedMetaVars consequent
 
 -- | Binders that the monomorphism restriction applies to: pattern bindings
 -- and function bindings without arguments.

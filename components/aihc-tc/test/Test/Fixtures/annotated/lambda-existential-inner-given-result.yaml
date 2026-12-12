@@ -1,0 +1,81 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data Eq2 a b where
+    Refl :: Eq2 a a
+  data U = U
+  data M a = No | Yes a
+  data Ty a where
+    TU :: Ty U
+  eqTy :: Ty a -> Ty b -> M (Eq2 a b)
+  eqTy TU TU = Yes Refl
+  data Val a = Val (Ty a) a
+  data Some (f :: Type -> Type) where
+    Some :: f x -> Some f
+  pick :: Some Val -> Some Val -> Some Val
+  pick s r = case s of
+    Some (Val t _) -> Some (Val t ((\(Some (Val u v)) -> case eqTy u t of
+      Yes Refl -> v) r))
+annotated:
+- |-
+  {-# LANGUAGE GADTs, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data Eq2 a b where
+       └─ type: Type → Type → Type
+    Refl :: Eq2 a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Eq2 a b
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  data M a = No | Yes a
+       │     │    └─ type: ∀ a. a → M a
+       │     └─ type: ∀ a. M a
+       └─ type: Type → Type
+  data Ty a where
+       └─ type: Type → Type
+    TU :: Ty U
+    └─ type: ∀ a. (a ~ U) ⇒ Ty a
+  eqTy :: Ty a -> Ty b -> M (Eq2 a b)
+  eqTy TU TU = Yes Refl
+  │    │  │    │   └─ type: Eq2 a b; type-args: a, b; evidence: trans (given b ~ U) (sym (given a ~ U))
+  │    │  │    └─ type: Eq2 a b → M (Eq2 a b); type-args: Eq2 a b
+  │    │  └─ type: Ty b; type-args: b; evidence: given b ~ U
+  │    └─ type: Ty a; type-args: a; evidence: given a ~ U
+  └─ type: ∀ a b. Ty a → Ty b → M (Eq2 a b)
+  data Val a = Val (Ty a) a
+       │       └─ type: ∀ a. Ty a → a → Val a
+       └─ type: Type → Type
+  data Some (f :: Type -> Type) where
+       └─ type: (Type → Type) → Type
+    Some :: f x -> Some f
+    └─ type: ∀ f x. f x → Some f
+  pick :: Some Val -> Some Val -> Some Val
+  pick s r = case s of
+  │    │ │   └─ type: Some Val
+  │    │ └─ type: Some Val
+  │    └─ type: Some Val
+  └─ type: Some Val → Some Val → Some Val
+    Some (Val t _) -> Some (Val t ((\(Some (Val u v)) -> case eqTy u t of
+    │     │   │ │     │     │       │││     │   │ │      │    └─ type: Ty x → Ty x → M (Eq2 x x); type-args: x, x
+    │     │   │ │     │     │       │││     │   │ │      └─ type: x
+    │     │   │ │     │     │       │││     │   │ └─ type: x
+    │     │   │ │     │     │       │││     │   └─ type: Ty x
+    │     │   │ │     │     │       │││     └─ type: Val x
+    │     │   │ │     │     │       ││└─ type: Val x → Some Val; type-args: Val, x
+    │     │   │ │     │     │       │└─ type: Some Val
+    │     │   │ │     │     │       └─ type: Some Val → x
+    │     │   │ │     │     └─ type: Ty x → x → Val x; type-args: x
+    │     │   │ │     └─ type: Val x → Some Val; type-args: Val, x
+    │     │   │ └─ type: x
+    │     │   └─ type: Ty x
+    │     └─ type: Val x
+    └─ type: Val x → Some Val; type-args: Val, x
+      Yes Refl -> v) r))
+      │   └─ type: Eq2 x x; type-args: x, x; evidence: given x ~ x
+      └─ type: M (Eq2 x x)
+reason: an inner GADT given can make the existential of a lambda pattern equal to an outer type, thus the result of the lambda does not escape; reduced from copilot-theorem Copilot.Theorem.What4
+status: pass

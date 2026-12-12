@@ -59,7 +59,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
@@ -727,6 +727,11 @@ applyFamilyEquations env equations source = snd <$> select equations
     select [] = Nothing
     select (equation : rest)
       | Just result <- applyNominalAxiom env equation source = Just (equation, result)
+      -- An equation whose types match but whose binder kinds do not is
+      -- apart from the application, as in GHC. The instance @JSON (f a) =
+      -- f (JSON a)@ with @f :: Type -> Type@ does not block @JSON (Opts
+      -- 'Auth)@ with @Opts :: CK -> Type@ (webauthn).
+      | apartByKinds equation = select rest
       | axiomRole equation == Nominal,
         (patternHead, patternArguments) <- spine [] (reduceSynonyms env (axiomLeft equation)),
         (sourceHead, sourceArguments) <- spine [] source,
@@ -749,6 +754,15 @@ applyFamilyEquations env equations source = snd <$> select equations
       | otherwise = select rest
     spine arguments (TyApp function argument) = spine (argument : arguments) function
     spine arguments headType = (headType, arguments)
+    apartByKinds equation =
+      axiomRole equation == Nominal
+        && case matchAxiomTypes env (Map.fromList [(binderName binder, Nothing) | binder <- axiomBinders equation]) (reduceSynonyms env (axiomLeft equation)) source of
+          Just substitution
+            | all isJust (Map.elems substitution) ->
+                case matchBinderKinds env (axiomBinders equation) substitution of
+                  Nothing -> True
+                  Just _ -> False
+          _ -> False
     compatible earlier later =
       case unifyPatterns Map.empty [(reduceSynonyms env (axiomLeft earlier), reduceSynonyms env laterLeft)] of
         Nothing -> True
