@@ -99,6 +99,7 @@ library
     Aihc.Tc.Tidy
     Aihc.Tc.Unify
     Aihc.Tc.Unpack
+    Aihc.Tc.Validity
 
   hs-source-dirs: src
   build-depends:

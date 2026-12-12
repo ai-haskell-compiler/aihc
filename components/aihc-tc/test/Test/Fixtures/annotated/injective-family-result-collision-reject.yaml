@@ -9,5 +9,5 @@ modules:
   type instance F A = A
   type instance F B = A
 typechecks: [false]
-status: xfail
+status: pass
 reason: The same result type cannot identify two distinct arguments.

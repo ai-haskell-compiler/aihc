@@ -7,6 +7,7 @@ extensions:
   - UndecidableInstances
 modules:
   - |
+    {-# LANGUAGE UndecidableInstances #-}
     module Test where
 
     import Prelude

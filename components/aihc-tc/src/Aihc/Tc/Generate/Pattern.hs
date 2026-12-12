@@ -81,7 +81,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, when)
+import Control.Monad (foldM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List qualified as List
@@ -533,6 +533,10 @@ checkPatternCore sp pat scrutTy =
     PTypeSig inner tyAnn -> checkTypeSigPattern sp inner tyAnn scrutTy
     PIrrefutable inner -> do
       innerCheck <- checkPattern sp inner scrutTy
+      -- A lazy match takes the existential types of a constructor before
+      -- the match is done. GHC rejects it, and so does this check.
+      unless (null (pcSkolems innerCheck)) $
+        emitError (patternOwnSpan inner <|> sp) (OtherError "an irrefutable pattern cannot match a constructor with existential type variables")
       pure innerCheck {pcPatterns = [PIrrefutable (checkedPattern innerCheck)]}
     PCon name _typeArgs subPats ->
       checkConPattern sp pat name subPats scrutTy

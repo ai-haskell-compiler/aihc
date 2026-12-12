@@ -6,5 +6,5 @@ modules:
   type role Box phantom
   data Box a = Box a
 typechecks: [false]
-status: xfail
+status: pass
 reason: The stored field prevents a phantom role.

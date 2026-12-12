@@ -1123,7 +1123,12 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
       else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = []} rhsTy [ct | (_, _, ct) <- casts]
   let castTypes = [(name, target) | (name, target, _) <- casts]
       bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
+      escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]
       (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
+  -- A binder of a pattern binding is in scope outside the match. Thus its
+  -- type cannot mention an existential type variable of the pattern.
+  unless (null escaping) $
+    emitError sourceSpan (OtherError ("an existential type variable escapes the pattern binding of " <> T.unpack (T.intercalate ", " escaping)))
   cts <- foldM (tiePatternPlaceholder placeholders) patternCts monomorphic
   schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
   let castPattern = castPatternBinders [(name, (target, ctEvVar ct)) | (name, target, ct) <- casts] (checkedPattern patCheck)
