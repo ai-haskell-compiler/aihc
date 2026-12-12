@@ -72,6 +72,8 @@ import Control.Monad.Trans.State.Strict (get, put)
 import Data.List (find, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -251,7 +253,13 @@ data DerivingEnv = DerivingEnv
     -- instance builds a new dictionary, so a reused plan that the search
     -- finds below it does not stand on itself. 'Nothing' keeps the
     -- contexts as they are.
-    derivingEnvGuardedContexts :: !(Maybe (Map PlanKey (Either Pred [Pred])))
+    derivingEnvGuardedContexts :: !(Maybe (Map PlanKey (Either Pred [Pred]))),
+    -- | The predicates that the search simplifies now through an instance
+    -- that builds a new dictionary. When the search finds one of them
+    -- again, the predicate holds by the cycle, as in the solver of GHC.
+    -- @Show (Fix P)@ needs @Show (P (Fix P))@ through @instance Show (f
+    -- (Fix f)) => Show (Fix f)@, and that needs @Show (Fix P)@ again.
+    derivingEnvVisiting :: !(Set Pred)
   }
 
 derivingEnv :: TcKinds -> [(UnliftedFieldType, UnliftedFieldReferences)] -> InstanceEnv -> [(TcType, TcType)] -> [TcDerivingPlan] -> TcM DerivingEnv
@@ -265,7 +273,8 @@ derivingEnv kinds unlifted existingInstances forwarded plans = do
           derivingEnvPlans = groupByClass (tyConKey . tcDerivingClassTyCon) plans,
           derivingEnvContexts = Map.empty,
           derivingEnvForwarded = forwarded,
-          derivingEnvGuardedContexts = Nothing
+          derivingEnvGuardedContexts = Nothing,
+          derivingEnvVisiting = Set.empty
         }
     -- The values of a class keep their order. The walk starts at the last
     -- value and puts each value in front of its group, so each step is
@@ -666,6 +675,10 @@ simplifyReducedPredicate kinds environment owner predicate
   | ClassPred typeableTyCon _ <- predicate,
     Just arguments <- typeableArguments predicate =
       simplifyPredicates kinds environment owner (map (ClassPred typeableTyCon . (: [])) arguments)
+  -- The search found the predicate again below an instance that builds a
+  -- new dictionary. The recursive dictionary gives the predicate, so it
+  -- needs no context. Without this case, the search does not stop.
+  | Set.member predicate (derivingEnvVisiting environment) = pure (Right [])
   | otherwise = do
       existing <- mapM withInstanceKinds matchingExisting
       matched <- firstSuccessful (map simplifyExisting (concat existing) <> map simplifyDerived matchingDerived)
@@ -696,15 +709,21 @@ simplifyReducedPredicate kinds environment owner predicate
       maybe [] (\kinded -> [(instanceInfo, kinded)]) <$> matchInstanceKinds (iiTyVars instanceInfo) substitution
     simplifyExisting (instanceInfo, substitution) = do
       context <- improveContextVariables instanceInfo substitution
-      simplifyPredicates kinds guardedEnvironment owner context
+      simplifyPredicates kinds (visiting guardedEnvironment) owner context
     guardedEnvironment =
       case derivingEnvGuardedContexts environment of
         Nothing -> environment
         Just contexts -> environment {derivingEnvContexts = contexts, derivingEnvGuardedContexts = Nothing}
+    visiting env = env {derivingEnvVisiting = Set.insert predicate (derivingEnvVisiting env)}
     simplifyDerived (candidate, substitution) =
       case candidateContext candidate of
         Left blocked -> pure (Left blocked)
-        Right context -> simplifyPredicates kinds environment owner (map (applySubstPred substitution) context)
+        Right context -> simplifyPredicates kinds (derivedEnvironment candidate) owner (map (applySubstPred substitution) context)
+    -- Only a structural instance builds a new dictionary. A reused instance
+    -- would stand on itself in a cycle.
+    derivedEnvironment candidate
+      | reusesInstance (tcDerivingStrategy candidate) = environment
+      | otherwise = visiting environment
     candidateContext candidate =
       case tcDerivingContext candidate of
         TcDerivingExplicitContext context -> Right context

@@ -106,6 +106,10 @@ data InlineReason
   | -- | The expected growth is above the growth that the subject can
     -- still use. The fields are the growth and the allowance.
     GrowthAboveAllowance !Int !Int
+  | -- | The site reduces the callee, but its expected growth is above the
+    -- growth that the subject can still use for such sites. The fields
+    -- are the growth and the allowance of these sites.
+    GrowthAboveExemptAllowance !Int !Int
   | -- | The copy multiplies its context, and the total growth is above
     -- the allowance. The fields are the growth of the copy, the growth
     -- of the context, and the allowance.
@@ -162,6 +166,7 @@ reasonCode (ReasonInline reason) =
     BoringLazyField -> "boring-lazy-field"
     GrowthAboveSiteLimit {} -> "growth-above-site-limit"
     GrowthAboveAllowance {} -> "growth-above-allowance"
+    GrowthAboveExemptAllowance {} -> "growth-above-exempt-allowance"
     ContextAboveAllowance {} -> "context-above-allowance"
 
 -- | The values that made the decision, by key, in the order of the keys.
@@ -174,6 +179,7 @@ reasonDetail (ReasonInline reason) =
     CalleeAboveLimit size limit -> [("size", DetailInt size), ("limit", DetailInt limit)]
     GrowthAboveSiteLimit growth limit -> [("growth", DetailInt growth), ("limit", DetailInt limit)]
     GrowthAboveAllowance growth allowance -> [("growth", DetailInt growth), ("allowance", DetailInt allowance)]
+    GrowthAboveExemptAllowance growth allowance -> [("growth", DetailInt growth), ("allowance", DetailInt allowance)]
     ContextAboveAllowance growth extra allowance -> [("growth", DetailInt growth), ("extra", DetailInt extra), ("allowance", DetailInt allowance)]
     _ -> []
 

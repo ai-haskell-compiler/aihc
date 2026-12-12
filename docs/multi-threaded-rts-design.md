@@ -137,7 +137,12 @@ Thus a read of the variable finds the deadline of the timer.
 The capability keeps the earliest deadline of the reads of the top transaction that began last on it, with the number of its thread.
 The scheduler clears this value when a thread stops.
 If another thread used the capability between the begin and the retry, the retry waits until the earliest deadline of all the timers.
-This first version does not keep a watcher list on each `TVar`: each commit with writes ends every wait, and each woken transaction runs again.
+The abort of a transaction adds the addresses of the variables that it read to a list of the capability, with the same owner thread as the earliest deadline.
+The reads of an aborted nested transaction go into the list too, so a retry in both branches of `orElse` waits for the variables of both branches.
+A commit with writes ends the wait of each transaction that read one of the written variables, and the other waits continue.
+The runtime keeps no watcher list on each `TVar`: the commit compares each written variable with the reads of each waiter.
+An old object does not move, so its address identifies the variable while the transaction waits.
+A young variable can move. When the reads include a young variable, or the list of the capability belongs to another thread, each commit with writes ends the wait.
 A timer expiry ends no wait: the deadline of each waiter that read the variable is not after the expiry.
 Thus a thread in `threadDelay` does not run again when the timer of another thread expires.
 The machine keeps the pending timers in a binary heap that the deadlines order.

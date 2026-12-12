@@ -1,0 +1,16 @@
+modules:
+  - |
+    {-# LANGUAGE NoImplicitPrelude #-}
+
+    module Test where
+
+    import GHC.Base
+    import GHC.List
+
+    result :: Bool
+    result = foldr (\value rest -> value : rest) [] [True] == [True]
+expression: result
+output: |
+  True
+status: pass
+reason: GHC.List exports the list foldr of GHC.Base, as GHC does. A module that imports GHC.Base and GHC.List can use foldr. The package quantizer imports both modules.

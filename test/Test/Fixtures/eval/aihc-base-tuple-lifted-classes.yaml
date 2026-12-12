@@ -1,0 +1,17 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Functor.Classes (readsPrec1, showsPrec1)
+
+    result :: Bool
+    result =
+      showsPrec1 11 ('a', 'b', Just 'c') "" == "('a','b',Just 'c')"
+        && showsPrec1 0 (1 :: Int, 2 :: Int, 3 :: Int, 4 :: Int) "" == "(1,2,3,4)"
+        && map fst (readsPrec1 0 " ( 1 , 2 , 3 ) " :: [((Int, Int, Int), String)]) == [(1, 2, 3)]
+        && map fst (readsPrec1 0 "(1,2,3,4)" :: [((Int, Int, Int, Int), String)]) == [(1, 2, 3, 4)]
+expression: result
+output: |
+  True
+status: pass
+reason: aihc-base has the Show1, Read1, Show2, and Read2 instances for tuples with 3 and 4 elements, as GHC has.

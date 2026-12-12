@@ -79,7 +79,7 @@ import GHC.IO.StdHandles (stdin)
 import GHC.IORef (readIORef, writeIORef)
 import GHC.Int (Int)
 import GHC.Integer (Integer)
-import GHC.Internal.Base (Monad (..), String, ($), (++), (.))
+import GHC.Internal.Base (Monad (..), String, ($), ($!), (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Handle.Read (fillIfEmpty)
 import GHC.Internal.IO.Types (BufferedIO, IODevice (..), IOErrorType (..), IOException (..), RawIO, SeekMode (..), ioException)
@@ -203,7 +203,7 @@ hSetBuffering handle mode =
             flushCharBuffer handle_
             let state = initBufferState haType
             newBuffer <- newCharBuffer dEFAULT_CHAR_BUFFER_SIZE state
-            writeIORef haCharBuffer newBuffer
+            writeIORef haCharBuffer $! newBuffer
             return handle_ {haBufferMode = mode}
 
 hGetBuffering :: Handle -> IO BufferMode
