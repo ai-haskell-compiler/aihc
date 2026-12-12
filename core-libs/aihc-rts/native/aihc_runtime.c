@@ -5229,6 +5229,12 @@ const AihcResume *aihc_throw_to(AihcCapability *capability, AihcThread *target,
   AihcMachine *machine = capability->machine;
   aihc_object_lock(machine);
   if (target->blocked_kind == AIHC_BLOCKED_FINISHED) {
+    /* The message is not queued, but it can stay in the remembered set.
+       The frame is popped later and other frames can then use its address,
+       so the message must not name the frame. */
+    aihc_write_barrier(capability, (AihcValue *)message);
+    message->thread = NULL;
+    message->continuation = NULL;
     aihc_object_unlock(machine);
     return aihc_resume_current(capability, continuation);
   }
