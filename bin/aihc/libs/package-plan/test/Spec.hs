@@ -84,6 +84,7 @@ main =
       testCase "parses constraint arguments" test_parsesConstraints,
       testCase "plans local packages and honours a lock" test_plansLocalPackages,
       testCase "plans the build tools of a library for the host" test_plansBuildTools,
+      testCase "plans an executable of a local root as a tool of its test suite" test_plansOwnExecutableTool,
       testCase "refuses a plan with a package that has known defects" test_refusesKnownBadPackage,
       testCase "package lock fixtures" test_packageLockFixtures,
       testCase "parses a project file" test_parsesProjectFile,
@@ -1160,6 +1161,60 @@ test_plansBuildTools =
     case unknown of
       Right _ -> assertFailure "a build-tools entry without a package must stay a plan error"
       Left err -> assertBool (show err) ("frobnicate" `isInfixOf` show (err :: IOException))
+
+-- A test suite can run an executable of its own package, as arbtt does.
+-- Cabal builds the executable first. The plan of the tool takes the
+-- package from the directory of the root, also when the name of the
+-- directory is not the name of the package. A library cannot run an
+-- executable of its own package.
+test_plansOwnExecutableTool :: Assertion
+test_plansOwnExecutableTool =
+  withTempDir "aihc-package-plan" $ \directory -> do
+    let root = directory </> "root-0.1"
+        withTool library =
+          cabalFile "root" "0.1" [] (["build-depends: base"] <> library)
+            <> unlines ["executable root-exe", "  default-language: Haskell2010", "  main-is: Main.hs", "  build-depends: base"]
+            <> unlines ["test-suite spec", "  type: exitcode-stdio-1.0", "  default-language: Haskell2010", "  main-is: Spec.hs", "  build-depends: base", "  build-tool-depends: root:root-exe"]
+    createDirectoryIfMissing True root
+    writeFile (root </> "root.cabal") (withTool [])
+    queries <- newHackageQueries offlineQueries
+    let request =
+          PlanRequest
+            { requestRoots = [RootLocal root],
+              requestGoals = [],
+              requestExecutables = Just [],
+              requestTestSuites = True,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Just (hackageSourceFor queries),
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestCoreLibs = CoreLibsFlexible,
+              requestPins = Map.empty,
+              requestLockFile = Nothing,
+              requestLockMode = LockNormal,
+              requestAllowKnownBad = False,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
+            }
+    planned <- planPackages request
+    rootPlan <- case plannedRoots planned of
+      [plan] -> pure plan
+      _ -> assertFailure "the plan has no root"
+    assertEqual
+      "the test suite runs the executable of the root, from the directory of the root"
+      [("root", "root-exe", root, PlanLocal)]
+      [ (unPackageName (planName toolRoot), T.unpack (buildToolExecutable (toolPlanTool toolPlan)), planSourcePath toolRoot, planOrigin toolRoot)
+      | toolPlan <- planComponentBuildTools rootPlan,
+        let toolRoot = toolPlanRoot toolPlan
+      ]
+    writeFile (root </> "root.cabal") (withTool ["build-tool-depends: root:root-exe"])
+    refused <- try (planPackages request)
+    case refused of
+      Right _ -> assertFailure "a library that runs an executable of its own package must stay a plan error"
+      Left err -> assertBool (show err) ("a library cannot run one" `isInfixOf` show (err :: IOException))
 
 -- A root beside a sibling package plans without asking Hackage: the
 -- siblings and the core libraries are the only candidates. The plan is the

@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 427
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 197
-- Packages whose test suites fail with aihc: 51
+- Packages whose test suites pass with aihc: 199
+- Packages whose test suites fail with aihc: 49
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -78,7 +78,7 @@ compile again the packages that failed with aihc, give the option
 | ansi-terminal-types | 1.1.3 | pass | none |  |
 | ansi-wl-pprint | 1.1.1 | pass | none |  |
 | appar | 0.1.8 | pass | none |  |
-| arbtt | 0.12.0.3 | pass | fail | The plan needs build tools that aihc cannot supply: |
+| arbtt | 0.12.0.3 | pass | pass |  |
 | assoc | 1.1.1 | pass | none |  |
 | async | 2.2.6 | pass | pass |  |
 | attoparsec | 0.14.4 | pass | pass |  |
@@ -404,7 +404,7 @@ compile again the packages that failed with aihc, give the option
 | some | 1.1 | pass | pass |  |
 | split | 0.2.5.1 | pass | pass |  |
 | splitmix | 0.1.3.2 | pass | pass |  |
-| sqlite-simple | 0.4.19.0 | pass | fail | Test suite test: FAIL (exit code 1) |
+| sqlite-simple | 0.4.19.0 | pass | fail | FC lint failed after simplify [1] Debug: UnevaluatedStrictField (SQLError) |
 | statistics | 0.16.5.0 | pass | ghc fail |  |
 | stm | 2.5.3.1 | pass | none |  |
 | stm-containers | 1.2.2 | pass | pass |  |
@@ -444,8 +444,8 @@ compile again the packages that failed with aihc, give the option
 | time | 1.16.0.1 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package time-1.16.0.1. Pass --immutable to install both into the  |
 | time-compat | 1.9.9 | pass | pass |  |
 | time-manager | 0.5.2 | pass | pass |  |
-| tls | 2.6.5 | pass | fail | The plan needs build tools this compiler cannot run: |
-| toysolver | 0.10.0 | pass | fail | timed out after 600 seconds |
+| tls | 2.6.5 | pass | pass |  |
+| toysolver | 0.10.0 | pass | fail | aihc runtime: collector reached an invalid address |
 | transformers | 0.6.3.0 | pass | none |  |
 | transformers-base | 0.4.6.1 | pass | none |  |
 | transformers-compat | 0.8 | pass | none |  |
