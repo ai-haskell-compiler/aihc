@@ -831,10 +831,9 @@ copyReferences st name = MonoidMap.get name (inRefs st) <> Map.findWithDefault S
 -- | The values that a copy of a value references: those of its unfolding,
 -- or else those of its body.
 copiedReferences :: Inliner -> Name -> Set Name
-copiedReferences st name =
-  case Map.lookup name (inUnfoldingRefs st) of
-    Just references -> references
-    Nothing -> MonoidMap.get name (inRefs st)
+copiedReferences st name
+  | Map.member name (inUnfoldings st) = Map.findWithDefault Set.empty name (inUnfoldingRefs st)
+  | otherwise = MonoidMap.get name (inRefs st)
 
 -- | Decide the visit of a value against the given state: keep the body
 -- by its stable visit, leave it alone, or simplify it with the candidates
