@@ -1,0 +1,96 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures, RankNTypes, TypeFamilies, TypeOperators, TypeApplications, ScopedTypeVariables, RoleAnnotations, PolyKinds, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+
+  newtype Identity a = Identity a
+  type Effect = (Type -> Type) -> Type -> Type
+  type role Eff nominal representational
+  data Eff (es :: [Effect]) a = Eff
+  type family (xs :: [k]) ++ (ys :: [k]) :: [k] where
+    '[] ++ ys = ys
+    (x : xs) ++ ys = x : (xs ++ ys)
+
+  newtype LocalEnv (es :: [Effect]) = LocalEnv ()
+  unlifting :: LocalEnv localEs -> ((forall r. Eff localEs r -> Eff es r) -> Eff es a) -> Eff es a
+  unlifting _ _ = Eff
+
+  lending :: forall lentEs es localEs a. LocalEnv localEs -> ((forall r. Eff (lentEs ++ localEs) r -> Eff localEs r) -> Eff es a) -> Eff es a
+  lending _ _ = Eff
+
+  data Provider (e :: Effect) (m :: Type -> Type) r where
+    ProvideWith :: Eff (e : es) a -> Provider e (Eff es) (Identity a)
+
+  handler :: forall e es. (forall r. Eff (e : es) r -> Eff es r) -> (forall localEs r. LocalEnv localEs -> Provider e (Eff localEs) r -> Eff es r)
+  handler provider env (ProvideWith action) = provider (unlifting env (\unlift -> lending @'[e] env (\lend -> unlift (lend (coerce action)))))
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures, RankNTypes, TypeFamilies, TypeOperators, TypeApplications, ScopedTypeVariables, RoleAnnotations, PolyKinds, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  │        └─ type: a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, a, b
+  └─ type: ∀ a b. (GHC.Types.Coercible a b) ⇒ a → b
+
+  newtype Identity a = Identity a
+          │            └─ type: ∀ a. a → Identity a
+          └─ type: Type → Type
+  type Effect = (Type -> Type) -> Type -> Type
+       └─ type: Type
+  type role Eff nominal representational
+  data Eff (es :: [Effect]) a = Eff
+       │                        └─ type: ∀ k0 es a. Eff es a
+       └─ type: [(Type → Type) → Type → Type] → k0 → Type
+  type family (xs :: [k]) ++ (ys :: [k]) :: [k] where
+                          └─ type: [k] → [k] → [k]
+    '[] ++ ys = ys
+    (x : xs) ++ ys = x : (xs ++ ys)
+
+  newtype LocalEnv (es :: [Effect]) = LocalEnv ()
+          │                           └─ type: ∀ es. () → LocalEnv es
+          └─ type: [(Type → Type) → Type → Type] → Type
+  unlifting :: LocalEnv localEs -> ((forall r. Eff localEs r -> Eff es r) -> Eff es a) -> Eff es a
+  unlifting _ _ = Eff
+  │         │ │   └─ type: Eff es a; type-args: k0, es, a
+  │         │ └─ type: (∀ r. Eff localEs r → Eff es r) → Eff es a
+  │         └─ type: LocalEnv localEs
+  └─ type: ∀ k0 localEs es a. LocalEnv localEs → ((∀ r. Eff localEs r → Eff es r) → Eff es a) → Eff es a
+
+  lending :: forall lentEs es localEs a. LocalEnv localEs -> ((forall r. Eff (lentEs ++ localEs) r -> Eff localEs r) -> Eff es a) -> Eff es a
+  lending _ _ = Eff
+  │       │ │   └─ type: Eff es a; type-args: k0, es, a
+  │       │ └─ type: (∀ r. Eff (++ lentEs localEs) r → Eff localEs r) → Eff es a
+  │       └─ type: LocalEnv localEs
+  └─ type: ∀ k0 lentEs es localEs a. LocalEnv localEs → ((∀ r. Eff (++ lentEs localEs) r → Eff localEs r) → Eff es a) → Eff es a
+
+  data Provider (e :: Effect) (m :: Type -> Type) r where
+       └─ type: ((Type → Type) → Type → Type) → (Type → Type) → Type → Type
+    ProvideWith :: Eff (e : es) a -> Provider e (Eff es) (Identity a)
+    └─ type: ∀ e m r es a. (m ~ (Eff es), r ~ (Identity a)) ⇒ Eff ('GHC.Types.: e es) a → Provider e m r
+
+  handler :: forall e es. (forall r. Eff (e : es) r -> Eff es r) -> (forall localEs r. LocalEnv localEs -> Provider e (Eff localEs) r -> Eff es r)
+  handler provider env (ProvideWith action) = provider (unlifting env (\unlift -> lending @'[e] env (\lend -> unlift (lend (coerce action)))))
+  │       │        │    │           │         │         │              ││         │                  ││       │       │     └─ type: Eff ('GHC.Types.: e es) a → Eff ('GHC.Types.: e localEs) (Identity a); type-args: Eff (': e es) a, Eff (': e localEs) (Identity a); evidence: coercible @Eff (': e es) a @Eff (': e localEs) (Identity a)
+  │       │        │    │           │         │         │              ││         │                  ││       │       └─ type: Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) (Identity a) → Eff localEs (Identity a); type-args: Identity a
+  │       │        │    │           │         │         │              ││         │                  ││       └─ type: Eff localEs (Identity a) → Eff ('GHC.Types.: e es) (Identity a); type-args: Identity a
+  │       │        │    │           │         │         │              ││         │                  │└─ type: ∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r
+  │       │        │    │           │         │         │              ││         │                  └─ type: (∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r) → Eff ('GHC.Types.: e es) (Identity a)
+  │       │        │    │           │         │         │              ││         └─ type: LocalEnv localEs → ((∀ r. Eff (++ ('GHC.Types.: e 'GHC.Types.[]) localEs) r → Eff localEs r) → Eff ('GHC.Types.: e es) (Identity a)) → Eff ('GHC.Types.: e es) (Identity a); type-args: Type, ': e '[], ': e es, localEs, Identity a
+  │       │        │    │           │         │         │              │└─ type: ∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r
+  │       │        │    │           │         │         │              └─ type: (∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) (Identity a)
+  │       │        │    │           │         │         └─ type: LocalEnv localEs → ((∀ r. Eff localEs r → Eff ('GHC.Types.: e es) r) → Eff ('GHC.Types.: e es) (Identity a)) → Eff ('GHC.Types.: e es) (Identity a); type-args: Type, localEs, ': e es, Identity a
+  │       │        │    │           │         └─ type: Eff ('GHC.Types.: e es) (Identity a) → Eff es (Identity a); type-args: Identity a
+  │       │        │    │           └─ type: Eff ('GHC.Types.: e es) a
+  │       │        │    └─ type: Eff ('GHC.Types.: e es) a → Provider e (Eff localEs) r; type-args: e, Eff localEs, r, es, a; evidence: given Eff localEs ~ Eff es, given r ~ Identity a
+  │       │        └─ type: LocalEnv localEs
+  │       └─ type: ∀ r. Eff ('GHC.Types.: e es) r → Eff es r
+  └─ type: ∀ e es localEs r. (∀ r. Eff ('GHC.Types.: e es) r → Eff es r) → LocalEnv localEs → Provider e (Eff localEs) r → Eff es r
+reason: a given equality of two applications of one type constructor makes their arguments equal for Coercible, so the given Eff localEs ~ Eff es proves that the nominal list arguments with the cell e are equal; reduced from effectful-core Effectful.Provider
+status: pass
