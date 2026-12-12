@@ -12,7 +12,7 @@ modules:
     main = do
       result <- try (evaluate (toEnum 7 :: Colour))
       case result of
-        Left exception -> putStrLn ("raised " ++ either (const "") id (Right (const "exception" (exception :: SomeException))))
+        Left exception -> putStrLn (const "raised exception" (exception :: SomeException))
         Right _ -> putStrLn "no exception"
 stdout: |
   raised exception
