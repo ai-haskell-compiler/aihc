@@ -936,9 +936,9 @@ exportBundledMemberName = nameOccurrence . ieBundledMemberName
 topLevelScope :: Scope -> Package -> [Extension] -> Module -> Scope
 topLevelScope imported package extensions modu
   | FieldSelectors `elem` extensions =
-      List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectors (moduleDecls modu))
+      withUniqueOccurrences (List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectors (moduleDecls modu)))
   | otherwise =
-      List.foldl' addFieldOnly (List.foldl' addDecl emptyScope (moduleDecls modu)) (concatMap declRecordFieldOwners (moduleDecls modu))
+      withUniqueOccurrences (List.foldl' addFieldOnly (List.foldl' addDecl emptyScope (moduleDecls modu)) (concatMap declRecordFieldOwners (moduleDecls modu)))
   where
     moduleKeyText = moduleKey modu
     -- A field label that two declarations of the module declare names two
@@ -1764,6 +1764,40 @@ insertTerm name resolved scope =
         { scopeTerms = Map.insert key resolved (scopeTerms current),
           scopeTermConflicts = Map.delete key (scopeTermConflicts current)
         }
+
+-- | Add the occurrence name of each top-level binder with a unique name
+-- from a splice. GHC finds a top-level binder from @newName@ by its
+-- occurrence name, and an export item can name it so. The quasi-quoter
+-- @matrix@ of cobot declares the type @BLOSUM62@ with @newName@, and
+-- @Bio.Chain.Alignment.Scoring@ exports @BLOSUM62 (..)@. A binder of the
+-- occurrence name itself hides the unique binder. If two unique binders
+-- have the same occurrence name, the occurrence name stays unbound.
+withUniqueOccurrences :: Scope -> Scope
+withUniqueOccurrences scope =
+  scope
+    { scopeTerms = Map.union (scopeTerms scope) (Map.mapMaybe (`Map.lookup` scopeTerms scope) termKeys),
+      scopeTypes = Map.union (scopeTypes scope) (Map.mapMaybe (`Map.lookup` scopeTypes scope) typeKeys),
+      scopeConstructors = Map.union (scopeConstructors scope) (Map.mapMaybe (`Map.lookup` scopeConstructors scope) typeKeys),
+      scopeMethods = Map.union (scopeMethods scope) (Map.mapMaybe (`Map.lookup` scopeMethods scope) typeKeys),
+      scopeAssociatedTypes = Map.union (scopeAssociatedTypes scope) (Map.mapMaybe (`Map.lookup` scopeAssociatedTypes scope) typeKeys)
+    }
+  where
+    termKeys = occurrenceKeys (scopeTerms scope)
+    typeKeys = occurrenceKeys (scopeTypes scope)
+    -- Each occurrence name with exactly one unique binder, and the key of
+    -- that binder.
+    occurrenceKeys :: Map.Map Text a -> Map.Map Text Text
+    occurrenceKeys entries =
+      Map.mapMaybe
+        (\keys -> case keys of [key] -> Just key; _ -> Nothing)
+        ( Map.fromListWith
+            (<>)
+            [ (occurrence, [key])
+            | key <- Map.keys entries,
+              Just occurrence <- [uniqueOccurrence key],
+              Map.notMember occurrence entries
+            ]
+        )
 
 -- | The occurrence name of the text of a unique name from a splice, as
 -- the Template Haskell conversion makes it: @x#u<number>@.
