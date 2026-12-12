@@ -30,10 +30,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 420
+- Packages that compile with aihc: 424
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 163
-- Packages whose test suites fail with aihc: 85
+- Packages whose test suites pass with aihc: 165
+- Packages whose test suites fail with aihc: 83
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -213,7 +213,7 @@ compile again the packages that failed with aihc, give the option
 | free | 5.2 | pass | none |  |
 | free-functors | 1.3 | fail | - | src/Data/Functor/HCofree.hs:95:19: error: unsolved constraint Comonad (HCofree Comonad g) |
 | fused-effects | 1.1.2.7 | pass | ghc fail |  |
-| generic-deriving | 1.14.7 | pass | fail | In spec (test suite): Template Haskell failed in module ExampleSpec: The compiler does not support the type ListT in a splice result.) |
+| generic-deriving | 1.14.7 | pass | fail | In spec (test suite): Template Haskell failed in module ExampleSpec: splice 9 (after reify of Either): the engine failed: Generics.Deriving.TH.reifyDataInfo:  C |
 | generics-sop | 0.5.1.4 | pass | fail | test/Example.hs:240:3: error: unsolved constraint Show (NS I t0) |
 | ghc-events | 0.21.0.0 | pass | pass |  |
 | ghcid | 1.0.0 | pass | ghc fail |  |
@@ -248,7 +248,7 @@ compile again the packages that failed with aihc, give the option
 | hkgr | 0.5.1 | pass | none |  |
 | hledger | 2.0 | pass | pass |  |
 | hledger-ui | 2.0 | pass | - |  |
-| hledger-web | 2.0 | fail | - | In hledger-web-2.0: Template Haskell failed in module Hledger.Web.App: The compiler does not support the pattern ViewP in a splice result.) |
+| hledger-web | 2.0 | fail | - | Hledger/Web/Test.hs:111:13: error: unbound type name ‘Route’ |
 | hmatrix | 0.20.2 | pass | none |  |
 | hoauth2 | 2.15.2 | fail | - | The plan has packages with known defects: |
 | hpack | 0.39.6 | pass | pass |  |
@@ -293,9 +293,9 @@ compile again the packages that failed with aihc, give the option
 | linear | 1.23.3 | pass | pass |  |
 | liquid-fixpoint | 0.9.6.3.8 | fail | - | src/Language/REST/SMT.hs:55:24: error: not exported: term name ‘dataToTag#’ |
 | logict | 0.8.2.0 | pass | pass |  |
-| lsp | 2.8.0.0 | fail | - | In lsp-types-2.4.0.0: Template Haskell failed in module Language.LSP.Protocol.Types.Lens: splice 0 (after reify of ImplementationParams, Maybe, ProgressToken, M |
+| lsp | 2.8.0.0 | pass | - |  |
 | lsp-test | 0.18.0.0 | pass | ghc fail |  |
-| lsp-types | 2.4.0.0 | fail | - | In lsp-types-2.4.0.0: Template Haskell failed in module Language.LSP.Protocol.Types.Lens: splice 0 (after reify of ImplementationParams, Maybe, ProgressToken, M |
+| lsp-types | 2.4.0.0 | pass | - |  |
 | lucid | 2.11.20260427 | pass | pass |  |
 | math-functions | 0.3.4.4 | pass | fail | Test suite math-function-tests: FAIL (exit code 1) |
 | megaparsec | 9.8.3 | pass | none |  |
@@ -328,13 +328,13 @@ compile again the packages that failed with aihc, give the option
 | os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
 | pandoc | 3.14 | pass | ghc fail |  |
 | pandoc-crossref | 0.3.26 | fail | - | lib-internal/Text/Pandoc/CrossRef/Util/Generic.hs:98:1: error: could not match [t0] → WS [t0] with b |
-| pandoc-plot | 1.9.2 | fail | - | In pandoc-types-1.23.1.2: Template Haskell failed in module Text.Pandoc.Definition: splice 0 (after reify of MetaValue, MetaValue, Map, Text, MetaValue, Map, Me |
+| pandoc-plot | 1.9.2 | pass | - |  |
 | pandoc-types | 1.23.1.2 | pass | fail | clang: error: linker command failed with exit code 1 (use -v to see invocation) |
 | parallel | 3.3.0.0 | pass | none |  |
 | parsec | 3.1.18.0 | pass | fail | Test suite parsec-issue171: FAIL (exit code 1) |
 | parser-combinators | 1.4.0 | pass | pass |  |
 | parsers | 0.12.12 | pass | pass |  |
-| patat | 0.15.2.0 | fail | - | In pandoc-types-1.23.1.2: Template Haskell failed in module Text.Pandoc.Definition: splice 0 (after reify of MetaValue, MetaValue, Map, Text, MetaValue, Map, Me |
+| patat | 0.15.2.0 | pass | - |  |
 | persistent | 2.18.1.0 | pass | pass |  |
 | persistent-mongoDB | 2.13.1.0 | fail | - | The plan has packages with known defects: |
 | persistent-postgresql | 2.14.3.0 | pass | ghc fail |  |
@@ -438,7 +438,7 @@ compile again the packages that failed with aihc, give the option
 | th-expand-syns | 0.4.12.0 | pass | pass |  |
 | th-lift | 0.8.7 | pass | fail | In test (test suite): FC lint failed: |
 | th-lift-instances | 0.1.20 | pass | pass |  |
-| th-orphans | 0.13.17 | pass | fail | In test (test suite): Template Haskell failed in module Main: In aihc-splice-test-0: Template Haskell failed in module AihcSplice: splice 0: the engine failed: |
+| th-orphans | 0.13.17 | pass | pass |  |
 | these | 1.2.1 | pass | none |  |
 | tidal | 1.10.3 | pass | pass |  |
 | time | 1.16.0.1 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package time-1.16.0.1. Pass --immutable to install both into the |
@@ -490,7 +490,7 @@ compile again the packages that failed with aihc, give the option
 | xmlhtml | 0.2.5.4 | pass | fail | Test suite testsuite: FAIL (exit code -6) |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
 | yesod-auth-oauth2 | 0.8.0.0 | fail | - | The plan has packages with known defects: |
-| yesod-test | 1.7.0.3 | pass | fail | In test (test suite): Template Haskell failed in module Main: The compiler does not support the pattern ViewP in a splice result.) |
+| yesod-test | 1.7.0.3 | pass | pass |  |
 | zip-archive | 0.5 | pass | pass |  |
 | zlib | 0.7.1.1 | pass | pass |  |
 
