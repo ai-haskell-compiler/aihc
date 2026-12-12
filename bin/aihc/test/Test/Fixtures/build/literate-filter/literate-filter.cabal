@@ -9,5 +9,10 @@ executable literate-filter
   main-is: Main.lhs
   hs-source-dirs: app
   build-depends: base
-  ghc-options: -pgmL sh -optL unlit.sh
+  ghc-options:
+    -pgmL
+    sh
+    -optL
+    unlit.sh
+
   default-language: Haskell2010
