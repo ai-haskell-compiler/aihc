@@ -1,0 +1,51 @@
+extensions:
+  - LambdaCase
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (PatternMatchFail (..), RecSelError (..), evaluate, try)
+    import Prelude
+
+    data Shape = Circle {radius :: Int} | Square
+
+    area :: Shape -> Int
+    area (Circle r) = r
+
+    sign :: Int -> Int
+    sign x | x > 0 = 1
+
+    report :: IO Int -> IO ()
+    report action = do
+      result <- try action
+      case result of
+        Left (PatternMatchFail message) -> putStr message
+        Right value -> print value
+
+    main :: IO ()
+    main = do
+      report (evaluate (area Square))
+      report (evaluate (sign 0))
+      report (evaluate (case Square of Circle r -> r))
+      report (evaluate ((\(Circle r) -> r) Square))
+      report (evaluate ((\case Circle r -> r) Square))
+      report (evaluate (let Just n = Nothing in n))
+      report (evaluate (area (Circle 3)))
+      selected <- try (evaluate (radius Square))
+      case selected of
+        Left (RecSelError message) -> putStrLn message
+        Right value -> print value
+stdout: |
+  module Test where:9:1-19: Non-exhaustive patterns in function area
+  module Test where:12:1-18: Non-exhaustive patterns in function sign
+  module Test where:25:21-49: Non-exhaustive patterns in case
+  module Test where:26:21-45: Non-exhaustive patterns in lambda
+  module Test where:27:21-48: Non-exhaustive patterns in \case
+  module Test where:28:25-40: Non-exhaustive patterns in pattern binding
+  3
+  No match in record selector radius
+output: |
+  ()
+expression: main
+status: pass
+reason: A failed pattern match throws PatternMatchFail with the GHC location and kind, and a failed record selection throws RecSelError, so a program can catch them.

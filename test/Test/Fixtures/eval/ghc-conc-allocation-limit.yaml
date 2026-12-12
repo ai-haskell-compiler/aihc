@@ -1,0 +1,20 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.Conc (disableAllocationLimit, enableAllocationLimit, getAllocationCounter, setAllocationCounter)
+
+    main :: IO ()
+    main = do
+      setAllocationCounter 100
+      enableAllocationLimit
+      disableAllocationLimit
+      _ <- getAllocationCounter
+      putStrLn "done"
+stdout: |
+  done
+output: |
+  ()
+expression: main
+status: pass
+reason: GHC.Conc exports enableAllocationLimit and disableAllocationLimit as GHC does

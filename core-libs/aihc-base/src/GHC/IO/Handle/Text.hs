@@ -54,7 +54,7 @@ import GHC.IO.Handle.Internals
 import GHC.IO.Unsafe (unsafeInterleaveIO)
 import GHC.IORef (readIORef, writeIORef)
 import GHC.Int (Int (..))
-import GHC.Internal.Base (Monad (..), String, otherwise, ($), (++), (.))
+import GHC.Internal.Base (Monad (..), String, otherwise, ($), ($!), (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Handle.Read (byteMode, fillIfEmpty, readByte, readChar)
 import GHC.Internal.IO.Types
@@ -154,7 +154,7 @@ writeChars handle_@Handle__ {haByteBuffer} = fill False
       Encoded rest offset newline' <-
         withRawBuffer (bufRaw buffer') $ \pointer ->
           encodeChars (byteMode handle_) pointer (bufSize buffer' - 4) (bufR buffer') newline text
-      writeIORef haByteBuffer buffer' {bufR = offset}
+      writeIORef haByteBuffer $! buffer' {bufR = offset}
       fill newline' rest
 
 -- | The result of 'encodeChars': the characters that did not fit, the
@@ -255,26 +255,94 @@ hGetChar handle =
     result <- readChar handle_
     maybe ioe_EOF return result
 
+-- | Read a line. The line decodes the bytes of the byte buffer up to the
+-- newline in one step, and it stores the buffer once for each step, as
+-- 'lazyReadBuffer' does. A store for each character made a promotion for
+-- each character when the handle was global.
 hGetLine :: Handle -> IO String
 hGetLine handle =
   wantReadableHandle_ "hGetLine" handle $ \handle_ -> do
     flushCharReadBuffer handle_
-    first <- readChar handle_
-    case first of
+    line <- readLine handle_ []
+    case line of
       Nothing -> ioe_EOF
-      Just character -> readLine handle_ character
+      Just text -> return text
 
-readLine :: Handle__ -> Char -> IO String
-readLine handle_ character =
-  case character == '\n' of
-    True -> return []
-    False -> do
-      next <- readChar handle_
-      case next of
-        Nothing -> return [character]
-        Just following -> do
-          rest <- readLine handle_ following
-          return (character : rest)
+-- | One step of a line: the last part, a part before the newline, or one
+-- character that 'readChar' read across a refill.
+data LineStep = LineEnd String | LinePart String | LineCharacter (Maybe Char)
+
+-- | Read the rest of a line. A step decodes the bytes of the byte buffer up
+-- to the newline, or up to the end of the buffer. The parts of the line are
+-- in reverse order. The result is 'Nothing' when the input ends before the
+-- first character.
+readLine :: Handle__ -> [String] -> IO (Maybe String)
+readLine handle_@Handle__ {haByteBuffer} parts = do
+  filled <- fillIfEmpty handle_
+  case filled of
+    False -> case parts of
+      [] -> return Nothing
+      _ -> return (Just (joinParts parts))
+    True -> do
+      buffer@Buffer {bufRaw, bufL, bufR} <- readIORef haByteBuffer
+      step <- withRawBuffer bufRaw $ \pointer -> do
+        newline <- findNewline pointer bufL bufR
+        case newline < bufR of
+          -- A newline byte is never part of a UTF-8 sequence, so the bytes
+          -- before it end at a character boundary.
+          True -> do
+            writeIORef haByteBuffer $! buffer {bufL = newline + 1}
+            part <- decodePart pointer bufL newline
+            return (LineEnd part)
+          False -> do
+            stop <- case byteMode handle_ of
+              True -> return bufR
+              False -> completeUtf8 pointer bufL bufR
+            case stop == bufL of
+              -- The bytes of the first character are not all in the buffer.
+              -- 'readChar' reads them across the refill.
+              True -> do
+                next <- readChar handle_
+                return (LineCharacter next)
+              False -> do
+                writeIORef haByteBuffer $! buffer {bufL = stop}
+                part <- decodePart pointer bufL stop
+                return (LinePart part)
+      case step of
+        LineEnd part -> return (Just (joinParts (part : parts)))
+        LinePart part -> readLine handle_ (part : parts)
+        LineCharacter Nothing -> readLine handle_ parts
+        LineCharacter (Just '\n') -> return (Just (joinParts parts))
+        LineCharacter (Just character) -> readLine handle_ ([character] : parts)
+  where
+    decodePart pointer from to =
+      case byteMode handle_ of
+        True -> decodeBytes pointer from to []
+        False -> decodeUtf8 pointer from to []
+
+-- | The parts of a line in reverse order, joined.
+joinParts :: [String] -> String
+joinParts = go []
+  where
+    go line [] = line
+    go line (part : parts) = go (part ++ line) parts
+
+-- | The offset of the first newline byte from @index@ to @end@, or @end@.
+findNewline :: Ptr Word8 -> Int -> Int -> IO Int
+findNewline (Ptr address) (I# index) (I# end) =
+  IO
+    ( \state -> case findNewline# address index end state of
+        (# state', offset #) -> (# state', I# offset #)
+    )
+
+findNewline# :: Addr# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
+findNewline# address index end state =
+  case index >=# end of
+    1# -> (# state, end #)
+    _ -> case readUtf8Byte# address index state of
+      (# state1, byte #) -> case byte ==# 10# of
+        1# -> (# state1, index #)
+        _ -> findNewline# address (index +# 1#) end state1
 
 -- | Read the rest of the input lazily and semi-close the handle.
 hGetContents :: Handle -> IO String
@@ -300,7 +368,7 @@ lazyReadBuffer handle_@Handle__ {haByteBuffer} = do
       withRawBuffer bufRaw $ \pointer -> case byteMode handle_ of
         -- Each byte is one character.
         True -> do
-          writeIORef haByteBuffer buffer {bufL = bufR}
+          writeIORef haByteBuffer $! buffer {bufL = bufR}
           decodeBytes pointer bufL bufR rest
         False -> do
           stop <- completeUtf8 pointer bufL bufR
@@ -311,7 +379,7 @@ lazyReadBuffer handle_@Handle__ {haByteBuffer} = do
               next <- readChar handle_
               return (maybe [] (: rest) next)
             False -> do
-              writeIORef haByteBuffer buffer {bufL = stop}
+              writeIORef haByteBuffer $! buffer {bufL = stop}
               decodeUtf8 pointer bufL stop rest
 
 -- | The characters of the bytes from @index@ to @stop@ in front of @rest@,
@@ -458,12 +526,12 @@ bufReadNonEmpty handle_@Handle__ {haByteBuffer} buffer@Buffer {bufRaw, bufR, buf
   case count < available of
     True -> do
       copyFromRawBuffer pointer bufRaw bufL count
-      writeIORef haByteBuffer buffer {bufL = bufL + count}
+      writeIORef haByteBuffer $! buffer {bufL = bufL + count}
       return (soFar + count)
     False -> do
       copyFromRawBuffer pointer bufRaw bufL available
       let buffer' = buffer {bufR = 0, bufL = 0}
-      writeIORef haByteBuffer buffer'
+      writeIORef haByteBuffer $! buffer'
       let remaining = count - available
           soFar' = soFar + available
           pointer' = pointer `plusPtr` available
@@ -490,7 +558,7 @@ bufReadEmpty handle_@Handle__ {haByteBuffer, haDevice} buffer pointer soFar coun
       case transferred == 0 of
         True -> return soFar
         False -> do
-          writeIORef haByteBuffer buffer'
+          writeIORef haByteBuffer $! buffer'
           bufReadNonEmpty handle_ buffer' pointer soFar count
 
 hGetBufSome :: Handle -> Ptr a -> Int -> IO Int
@@ -507,7 +575,7 @@ hGetBufSome handle pointer count
             case transferred == 0 of
               True -> return 0
               False -> do
-                writeIORef haByteBuffer buffer'
+                writeIORef haByteBuffer $! buffer'
                 bufReadNBNonEmpty handle_ buffer' (castPtr pointer) 0 count
           False -> bufReadNBNonEmpty handle_ buffer (castPtr pointer) 0 count
 
@@ -521,11 +589,11 @@ bufReadNBNonEmpty Handle__ {haByteBuffer} buffer@Buffer {bufRaw, bufR, bufL} poi
   case count < available of
     True -> do
       copyFromRawBuffer pointer bufRaw bufL count
-      writeIORef haByteBuffer buffer {bufL = bufL + count}
+      writeIORef haByteBuffer $! buffer {bufL = bufL + count}
       return (soFar + count)
     False -> do
       copyFromRawBuffer pointer bufRaw bufL available
-      writeIORef haByteBuffer buffer {bufR = 0, bufL = 0}
+      writeIORef haByteBuffer $! buffer {bufR = 0, bufL = 0}
       return (soFar + available)
 
 -- | Copy @count@ bytes from the raw buffer at @offset@ to the pointer.
@@ -569,18 +637,18 @@ bufWrite handle_@Handle__ {haByteBuffer, haDevice} pointer count canBlock = do
     True -> do
       -- The data fits in the buffer.
       copyToRawBuffer bufRaw bufR pointer count
-      writeIORef haByteBuffer old {bufR = bufR + count}
+      writeIORef haByteBuffer $! old {bufR = bufR + count}
       return count
     False -> do
       -- Flush the buffer. Data that fits in the empty buffer goes into
       -- it. Larger data goes to the device at once.
       old' <- Buffered.flushWriteBuffer haDevice old
-      writeIORef haByteBuffer old'
+      writeIORef haByteBuffer $! old'
       case count < bufSize of
         True -> bufWrite handle_ pointer count canBlock
         False -> do
           RawIO.write haDevice pointer (bufOffset old') count
-          writeIORef haByteBuffer old' {bufOffset = bufOffset old' + fromIntegral count}
+          writeIORef haByteBuffer $! old' {bufOffset = bufOffset old' + fromIntegral count}
           return count
 
 illegalBufferSize :: Handle -> String -> Int -> IO a

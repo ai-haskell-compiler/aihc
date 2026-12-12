@@ -303,26 +303,10 @@ isLetter value =
     OtherLetter -> True
     _ -> False
 
-isMark :: Char -> Bool
-isMark value =
-  case generalCategory value of
-    NonSpacingMark -> True
-    SpacingCombiningMark -> True
-    EnclosingMark -> True
-    _ -> False
-
 isNumber :: Char -> Bool
 isNumber value =
   case generalCategory value of
     DecimalNumber -> True
     LetterNumber -> True
     OtherNumber -> True
-    _ -> False
-
-isSeparator :: Char -> Bool
-isSeparator value =
-  case generalCategory value of
-    Space -> True
-    LineSeparator -> True
-    ParagraphSeparator -> True
     _ -> False

@@ -109,20 +109,20 @@ expected: |-
               cI# lit (0#cIntRep) :: tInt#
         };
       let next : tEff tInt =
-        (λ(eta{3} : tState# tRealWorld).
+        (λ(eta{2} : tState# tRealWorld).
           case x of {
             cTrue →
-              ((vstep (cI# lit (1#cIntRep) :: tInt#)) ▷ axiom-co $ax$Eff @tInt) eta{3};
+              ((vstep (cI# lit (1#cIntRep) :: tInt#)) ▷ axiom-co $ax$Eff @tInt) eta{2};
             cFalse →
-              ((vstep (cI# lit (2#cIntRep) :: tInt#)) ▷ axiom-co $ax$Eff @tInt) eta{3}
+              ((vstep (cI# lit (2#cIntRep) :: tInt#)) ▷ axiom-co $ax$Eff @tInt) eta{2}
           }) ▷ sym (axiom-co $ax$Eff @tInt);
       c(,) @(tInt → tInt) @(tEff tInt) (λ(y : tInt).
-        pick (pick y)) (vandThen next ((λ(eta{4} : tState# tRealWorld).
+        pick (pick y)) (vandThen next ((λ(eta{3} : tState# tRealWorld).
         case x of {
           cTrue →
-            (next ▷ axiom-co $ax$Eff @tInt) eta{4};
+            (next ▷ axiom-co $ax$Eff @tInt) eta{3};
           cFalse →
-            ((vstep (cI# lit (3#cIntRep) :: tInt#)) ▷ axiom-co $ax$Eff @tInt) eta{4}
+            ((vstep (cI# lit (3#cIntRep) :: tInt#)) ▷ axiom-co $ax$Eff @tInt) eta{3}
         }) ▷ sym (axiom-co $ax$Eff @tInt)))
 status: pass
 reason: A local binding and an argument expand as a top-level value does. 'next' is a case on a variable whose alternatives are partial applications of an Eff action, so it takes the state token and becomes a closure, not a thunk. The second argument of 'andThen' is a case of the same kind and expands too. The scrutinee of 'pick' is a call, and its lambda is not one-shot, so an expansion would repeat that call and 'pick' stays as it is.

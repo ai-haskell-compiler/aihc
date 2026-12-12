@@ -33,6 +33,7 @@ import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (State, runState, state)
 import Data.Functor.Const (Const (..))
+import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Monoid (Sum)

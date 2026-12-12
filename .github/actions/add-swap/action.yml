@@ -1,0 +1,35 @@
+name: Add swap
+description: >-
+  Add a swap file on a Linux runner. A self-compile of aihc at -O2 can use
+  more than the memory of a GitHub-hosted runner. Much of that memory is
+  heap that the garbage collector did not free yet, and the compiler does not
+  read it again. Thus the kernel can put these pages in swap at a low cost,
+  and the job does not stop because of insufficient memory.
+
+inputs:
+  size:
+    description: Size of the swap file, as fallocate accepts it.
+    required: false
+    default: 16G
+
+runs:
+  using: composite
+  steps:
+    - name: Add swap
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        SWAP_SIZE: ${{ inputs.size }}
+      run: |
+        set -euo pipefail
+        # The temporary disk at /mnt has more free space than the root disk.
+        directory=/mnt
+        if ! mountpoint -q /mnt; then
+          directory=/
+        fi
+        file="$directory/aihc-swapfile"
+        sudo fallocate -l "$SWAP_SIZE" "$file"
+        sudo chmod 600 "$file"
+        sudo mkswap "$file" >/dev/null
+        sudo swapon "$file"
+        free -h

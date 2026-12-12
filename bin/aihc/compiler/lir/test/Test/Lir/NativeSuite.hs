@@ -107,7 +107,8 @@ tests backend = do
               testCase "blocks and wakes threads that enter a shared blackhole" (programTest backend "TA" blackholeSchedulerProgram),
               testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
-              testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend)
+              testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend),
+              testCase "writes the info table map of a program to the eventlog" (infoTableMapEventlogTest backend)
             ]
         ]
     )
@@ -549,6 +550,30 @@ costCentreProfileTest backend = do
             -- refill are not in a sample.
             assertBool ("the bytes of build: " <> T.unpack bytes) (read (T.unpack bytes) >= (400000 :: Integer))
           other -> assertFailure ("the stacks of MAIN, main, and build: " <> show other <> "\n" <> T.unpack report)
+
+-- | A unit built with an info table map puts the address of its table in
+-- the registry section, and the eventlog gives one IPE event for each
+-- entry. An event holds the info table address and six texts with a final
+-- zero: the table name, the closure type, the type, the label, the
+-- module, and the source location. The constructor @Cons@ has a node
+-- table, closure type 1. The call of @build@ that is not a tail call
+-- returns to a continuation of @build@, closure type 30. Without the map,
+-- the eventlog has no IPE event.
+infoTableMapEventlogTest :: NativeBackend -> IO ()
+infoTableMapEventlogTest backend = do
+  parsed <- either (assertFailure . Grin.renderParseError) pure (parseProgram costCentreProgram)
+  let program = parsed {grinSourceLocations = Map.fromList [("$build", GrinSourceLocation "Build.hs" 3 1 9 47)]}
+  units <- compileProgramUnitsWith backend defaultModuleSettings {moduleInfoTableMap = True} False program
+  when (backendRuns backend) $
+    withProgramExecutable backend units $ \executablePath ->
+      withTempDirectory "aihc-info-table-map" $ \directory -> do
+        let eventlogPath = directory </> "program.eventlog"
+        (programExit, _, programErr) <- readProcessWithExitCode executablePath ["+RTS", "-l", "-ol" <> eventlogPath, "-RTS"] ""
+        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+        eventlog <- BS.readFile eventlogPath
+        let texts = BS.concat . map (<> "\0")
+        assertBool "the IPE event of the table of Cons" (texts ["Cons", "1", "", "Cons", "", ":"] `BS.isInfixOf` eventlog)
+        assertBool "the IPE event of a continuation of build" (texts ["30", "", "build", "", "Build.hs:3:1-9:47"] `BS.isInfixOf` eventlog)
 
 -- | A tree of one stack holds only MAIN, so each sample has a stack that
 -- is not in the tree. The sample must give its costs to MAIN, and the

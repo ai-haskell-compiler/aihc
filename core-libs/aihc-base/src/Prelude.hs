@@ -574,6 +574,78 @@ instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g) => Ord (a, b, c, d, e
   max = maxBy compareSeptuple
   min = minBy compareSeptuple
 
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h) => Ord (a, b, c, d, e, f, g, h) where
+  compare = compareOctuple
+  left < right = lessBy compareOctuple left right
+  left <= right = lessOrEqualBy compareOctuple left right
+  left > right = greaterBy compareOctuple left right
+  left >= right = greaterOrEqualBy compareOctuple left right
+  max = maxBy compareOctuple
+  min = minBy compareOctuple
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i) => Ord (a, b, c, d, e, f, g, h, i) where
+  compare = compareNonuple
+  left < right = lessBy compareNonuple left right
+  left <= right = lessOrEqualBy compareNonuple left right
+  left > right = greaterBy compareNonuple left right
+  left >= right = greaterOrEqualBy compareNonuple left right
+  max = maxBy compareNonuple
+  min = minBy compareNonuple
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j) => Ord (a, b, c, d, e, f, g, h, i, j) where
+  compare = compareDecuple
+  left < right = lessBy compareDecuple left right
+  left <= right = lessOrEqualBy compareDecuple left right
+  left > right = greaterBy compareDecuple left right
+  left >= right = greaterOrEqualBy compareDecuple left right
+  max = maxBy compareDecuple
+  min = minBy compareDecuple
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k) => Ord (a, b, c, d, e, f, g, h, i, j, k) where
+  compare = compareUndecuple
+  left < right = lessBy compareUndecuple left right
+  left <= right = lessOrEqualBy compareUndecuple left right
+  left > right = greaterBy compareUndecuple left right
+  left >= right = greaterOrEqualBy compareUndecuple left right
+  max = maxBy compareUndecuple
+  min = minBy compareUndecuple
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l) => Ord (a, b, c, d, e, f, g, h, i, j, k, l) where
+  compare = compareDuodecuple
+  left < right = lessBy compareDuodecuple left right
+  left <= right = lessOrEqualBy compareDuodecuple left right
+  left > right = greaterBy compareDuodecuple left right
+  left >= right = greaterOrEqualBy compareDuodecuple left right
+  max = maxBy compareDuodecuple
+  min = minBy compareDuodecuple
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  compare = compareTredecuple
+  left < right = lessBy compareTredecuple left right
+  left <= right = lessOrEqualBy compareTredecuple left right
+  left > right = greaterBy compareTredecuple left right
+  left >= right = greaterOrEqualBy compareTredecuple left right
+  max = maxBy compareTredecuple
+  min = minBy compareTredecuple
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  compare = compareQuattuordecuple
+  left < right = lessBy compareQuattuordecuple left right
+  left <= right = lessOrEqualBy compareQuattuordecuple left right
+  left > right = greaterBy compareQuattuordecuple left right
+  left >= right = greaterOrEqualBy compareQuattuordecuple left right
+  max = maxBy compareQuattuordecuple
+  min = minBy compareQuattuordecuple
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n, Ord o) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  compare = compareQuindecuple
+  left < right = lessBy compareQuindecuple left right
+  left <= right = lessOrEqualBy compareQuindecuple left right
+  left > right = greaterBy compareQuindecuple left right
+  left >= right = greaterOrEqualBy compareQuindecuple left right
+  max = maxBy compareQuindecuple
+  min = minBy compareQuindecuple
+
 compareList :: (Ord a) => [a] -> [a] -> Ordering
 compareList [] [] = EQ
 compareList [] (_ : _) = LT
@@ -654,6 +726,122 @@ compareSeptuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG) (rightA, right
     `thenCompare` compare leftE rightE
     `thenCompare` compare leftF rightF
     `thenCompare` compare leftG rightG
+
+compareOctuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h) => (a, b, c, d, e, f, g, h) -> (a, b, c, d, e, f, g, h) -> Ordering
+compareOctuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+
+compareNonuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i) => (a, b, c, d, e, f, g, h, i) -> (a, b, c, d, e, f, g, h, i) -> Ordering
+compareNonuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH, leftI) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH, rightI) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+    `thenCompare` compare leftI rightI
+
+compareDecuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j) => (a, b, c, d, e, f, g, h, i, j) -> (a, b, c, d, e, f, g, h, i, j) -> Ordering
+compareDecuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH, leftI, leftJ) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH, rightI, rightJ) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+    `thenCompare` compare leftI rightI
+    `thenCompare` compare leftJ rightJ
+
+compareUndecuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k) => (a, b, c, d, e, f, g, h, i, j, k) -> (a, b, c, d, e, f, g, h, i, j, k) -> Ordering
+compareUndecuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH, leftI, leftJ, leftK) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH, rightI, rightJ, rightK) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+    `thenCompare` compare leftI rightI
+    `thenCompare` compare leftJ rightJ
+    `thenCompare` compare leftK rightK
+
+compareDuodecuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l) => (a, b, c, d, e, f, g, h, i, j, k, l) -> (a, b, c, d, e, f, g, h, i, j, k, l) -> Ordering
+compareDuodecuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH, leftI, leftJ, leftK, leftL) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH, rightI, rightJ, rightK, rightL) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+    `thenCompare` compare leftI rightI
+    `thenCompare` compare leftJ rightJ
+    `thenCompare` compare leftK rightK
+    `thenCompare` compare leftL rightL
+
+compareTredecuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m) => (a, b, c, d, e, f, g, h, i, j, k, l, m) -> (a, b, c, d, e, f, g, h, i, j, k, l, m) -> Ordering
+compareTredecuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH, leftI, leftJ, leftK, leftL, leftM) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH, rightI, rightJ, rightK, rightL, rightM) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+    `thenCompare` compare leftI rightI
+    `thenCompare` compare leftJ rightJ
+    `thenCompare` compare leftK rightK
+    `thenCompare` compare leftL rightL
+    `thenCompare` compare leftM rightM
+
+compareQuattuordecuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n) => (a, b, c, d, e, f, g, h, i, j, k, l, m, n) -> (a, b, c, d, e, f, g, h, i, j, k, l, m, n) -> Ordering
+compareQuattuordecuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH, leftI, leftJ, leftK, leftL, leftM, leftN) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH, rightI, rightJ, rightK, rightL, rightM, rightN) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+    `thenCompare` compare leftI rightI
+    `thenCompare` compare leftJ rightJ
+    `thenCompare` compare leftK rightK
+    `thenCompare` compare leftL rightL
+    `thenCompare` compare leftM rightM
+    `thenCompare` compare leftN rightN
+
+compareQuindecuple :: (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n, Ord o) => (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) -> (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) -> Ordering
+compareQuindecuple (leftA, leftB, leftC, leftD, leftE, leftF, leftG, leftH, leftI, leftJ, leftK, leftL, leftM, leftN, leftO) (rightA, rightB, rightC, rightD, rightE, rightF, rightG, rightH, rightI, rightJ, rightK, rightL, rightM, rightN, rightO) =
+  compare leftA rightA
+    `thenCompare` compare leftB rightB
+    `thenCompare` compare leftC rightC
+    `thenCompare` compare leftD rightD
+    `thenCompare` compare leftE rightE
+    `thenCompare` compare leftF rightF
+    `thenCompare` compare leftG rightG
+    `thenCompare` compare leftH rightH
+    `thenCompare` compare leftI rightI
+    `thenCompare` compare leftJ rightJ
+    `thenCompare` compare leftK rightK
+    `thenCompare` compare leftL rightL
+    `thenCompare` compare leftM rightM
+    `thenCompare` compare leftN rightN
+    `thenCompare` compare leftO rightO
 
 lessBy :: (a -> a -> Ordering) -> a -> a -> Bool
 lessBy cmp x y =
@@ -1092,6 +1280,12 @@ instance Functor (Either e) where
 instance Functor ((,) a) where
   fmap f (first, second) = (first, f second)
 
+instance Functor ((,,) a b) where
+  fmap f (first, second, third) = (first, second, f third)
+
+instance Functor ((,,,) a b c) where
+  fmap f (first, second, third, fourth) = (first, second, third, f fourth)
+
 instance Functor Solo where
   fmap f (MkSolo value) = MkSolo (f value)
 
@@ -1123,6 +1317,25 @@ instance (Monoid a) => Monad ((,) a) where
   (leftLog, value) >>= next =
     case next value of
       (rightLog, result) -> (leftLog <> rightLog, result)
+
+instance (Monoid a, Monoid b) => Applicative ((,,) a b) where
+  pure value = (mempty, mempty, value)
+  (leftA, leftB, function) <*> (rightA, rightB, value) = (leftA <> rightA, leftB <> rightB, function value)
+
+instance (Monoid a, Monoid b) => Monad ((,,) a b) where
+  (leftA, leftB, value) >>= next =
+    case next value of
+      (rightA, rightB, result) -> (leftA <> rightA, leftB <> rightB, result)
+
+instance (Monoid a, Monoid b, Monoid c) => Applicative ((,,,) a b c) where
+  pure value = (mempty, mempty, mempty, value)
+  (leftA, leftB, leftC, function) <*> (rightA, rightB, rightC, value) =
+    (leftA <> rightA, leftB <> rightB, leftC <> rightC, function value)
+
+instance (Monoid a, Monoid b, Monoid c) => Monad ((,,,) a b c) where
+  (leftA, leftB, leftC, value) >>= next =
+    case next value of
+      (rightA, rightB, rightC, result) -> (leftA <> rightA, leftB <> rightB, leftC <> rightC, result)
 
 instance Traversable ((,) a) where
   traverse f (first, second) = fmap (first,) (f second)
@@ -1348,8 +1561,10 @@ thenList (_ : xs) ys = ys ++ thenList xs ys
 curry :: ((a, b) -> c) -> a -> b -> c
 curry function left right = function (left, right)
 
+-- | As in GHC, 'uncurry' does not force the pair before the function needs
+-- one of its fields.
 uncurry :: (a -> b -> c) -> (a, b) -> c
-uncurry function (left, right) = function left right
+uncurry function pair = function (fst pair) (snd pair)
 
 splitAt :: Int -> [a] -> ([a], [a])
 splitAt count values = (take count values, drop count values)

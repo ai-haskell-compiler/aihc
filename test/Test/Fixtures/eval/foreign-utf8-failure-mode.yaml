@@ -1,0 +1,45 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (IOException, try)
+    import Data.Char (chr)
+    import Data.Word (Word8)
+    import Foreign.Marshal.Array (peekArray, withArrayLen)
+    import Foreign.Ptr (castPtr)
+    import qualified GHC.Foreign as GHC
+    import GHC.IO.Encoding (mkTextEncoding, utf8)
+
+    encode :: String -> String -> IO (Either IOException [Word8])
+    encode name string = do
+      encoding <- mkTextEncoding name
+      try (GHC.withCStringLen encoding string (\(pointer, count) -> peekArray count (castPtr pointer)))
+
+    decode :: String -> [Word8] -> IO (Either IOException String)
+    decode name bytes = do
+      encoding <- mkTextEncoding name
+      try (withArrayLen bytes (\count pointer -> GHC.peekCStringLen encoding (castPtr pointer, count)))
+
+    main :: IO ()
+    main = do
+      encode "UTF-8" ("a" ++ [chr 55296] ++ "b") >>= print . either (const Nothing) Just
+      encode "UTF-8//IGNORE" ("a" ++ [chr 55296] ++ "b") >>= print . either (const Nothing) Just
+      encode "UTF-8//TRANSLIT" ("a" ++ [chr 55296] ++ "b") >>= print . either (const Nothing) Just
+      decode "UTF-8" [97, 255, 98] >>= print . either (const Nothing) Just
+      decode "UTF-8//IGNORE" [97, 255, 98] >>= print . either (const Nothing) Just
+      decode "UTF-8//TRANSLIT" [97, 255, 98] >>= print . either (const Nothing) Just
+      r <- try (GHC.withCStringLen utf8 [chr 55296] (\_ -> pure ())) :: IO (Either IOException ())
+      print (either (const "error") (const "no error") r)
+expression: main
+stdout: |
+  Nothing
+  Just [97,98]
+  Just [97,63,98]
+  Nothing
+  Just "ab"
+  Just "a\65533b"
+  "error"
+output: |
+  ()
+status: pass
+reason: the UTF-8 codecs of GHC.Foreign obey the failure mode of the encoding, as in base, and os-string encodeUtf and decodeUtf need the error mode

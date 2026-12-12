@@ -205,6 +205,437 @@ instance (Ix a, Ix b, Ix c) => Ix (a, b, c) where
   unsafeRangeSize ((lowerA, lowerB, lowerC), (upperA, upperB, upperC)) =
     rangeSize (lowerA, upperA) * rangeSize (lowerB, upperB) * rangeSize (lowerC, upperC)
 
+instance (Ix a, Ix b, Ix c, Ix d) => Ix (a, b, c, d) where
+  range ((lowerA, lowerB, lowerC, lowerD), (upperA, upperB, upperC, upperD)) =
+    [(a, b, c, d) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD), (upperA, upperB, upperC, upperD)) (a, b, c, d) =
+    indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD), (upperA, upperB, upperC, upperD)) (a, b, c, d) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD), (upperA, upperB, upperC, upperD)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e) => Ix (a, b, c, d, e) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE), (upperA, upperB, upperC, upperD, upperE)) =
+    [(a, b, c, d, e) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE), (upperA, upperB, upperC, upperD, upperE)) (a, b, c, d, e) =
+    indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE), (upperA, upperB, upperC, upperD, upperE)) (a, b, c, d, e) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE), (upperA, upperB, upperC, upperD, upperE)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f) => Ix (a, b, c, d, e, f) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF), (upperA, upperB, upperC, upperD, upperE, upperF)) =
+    [(a, b, c, d, e, f) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF), (upperA, upperB, upperC, upperD, upperE, upperF)) (a, b, c, d, e, f) =
+    indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF), (upperA, upperB, upperC, upperD, upperE, upperF)) (a, b, c, d, e, f) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF), (upperA, upperB, upperC, upperD, upperE, upperF)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g) => Ix (a, b, c, d, e, f, g) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG), (upperA, upperB, upperC, upperD, upperE, upperF, upperG)) =
+    [(a, b, c, d, e, f, g) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG), (upperA, upperB, upperC, upperD, upperE, upperF, upperG)) (a, b, c, d, e, f, g) =
+    indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG), (upperA, upperB, upperC, upperD, upperE, upperF, upperG)) (a, b, c, d, e, f, g) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG), (upperA, upperB, upperC, upperD, upperE, upperF, upperG)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h) => Ix (a, b, c, d, e, f, g, h) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH)) =
+    [(a, b, c, d, e, f, g, h) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH)) (a, b, c, d, e, f, g, h) =
+    indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH)) (a, b, c, d, e, f, g, h) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i) => Ix (a, b, c, d, e, f, g, h, i) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI)) =
+    [(a, b, c, d, e, f, g, h, i) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI)) (a, b, c, d, e, f, g, h, i) =
+    indexStep (lowerI, upperI) i
+      . indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI)) (a, b, c, d, e, f, g, h, i) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+      && inRange (lowerI, upperI) i
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+      * rangeSize (lowerI, upperI)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j) => Ix (a, b, c, d, e, f, g, h, i, j) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ)) =
+    [(a, b, c, d, e, f, g, h, i, j) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ)) (a, b, c, d, e, f, g, h, i, j) =
+    indexStep (lowerJ, upperJ) j
+      . indexStep (lowerI, upperI) i
+      . indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ)) (a, b, c, d, e, f, g, h, i, j) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+      && inRange (lowerI, upperI) i
+      && inRange (lowerJ, upperJ) j
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+      * rangeSize (lowerI, upperI)
+      * rangeSize (lowerJ, upperJ)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k) => Ix (a, b, c, d, e, f, g, h, i, j, k) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK)) =
+    [(a, b, c, d, e, f, g, h, i, j, k) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK)) (a, b, c, d, e, f, g, h, i, j, k) =
+    indexStep (lowerK, upperK) k
+      . indexStep (lowerJ, upperJ) j
+      . indexStep (lowerI, upperI) i
+      . indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK)) (a, b, c, d, e, f, g, h, i, j, k) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+      && inRange (lowerI, upperI) i
+      && inRange (lowerJ, upperJ) j
+      && inRange (lowerK, upperK) k
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+      * rangeSize (lowerI, upperI)
+      * rangeSize (lowerJ, upperJ)
+      * rangeSize (lowerK, upperK)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l) => Ix (a, b, c, d, e, f, g, h, i, j, k, l) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL)) =
+    [(a, b, c, d, e, f, g, h, i, j, k, l) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL)) (a, b, c, d, e, f, g, h, i, j, k, l) =
+    indexStep (lowerL, upperL) l
+      . indexStep (lowerK, upperK) k
+      . indexStep (lowerJ, upperJ) j
+      . indexStep (lowerI, upperI) i
+      . indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL)) (a, b, c, d, e, f, g, h, i, j, k, l) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+      && inRange (lowerI, upperI) i
+      && inRange (lowerJ, upperJ) j
+      && inRange (lowerK, upperK) k
+      && inRange (lowerL, upperL) l
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+      * rangeSize (lowerI, upperI)
+      * rangeSize (lowerJ, upperJ)
+      * rangeSize (lowerK, upperK)
+      * rangeSize (lowerL, upperL)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l, Ix m) => Ix (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM)) =
+    [(a, b, c, d, e, f, g, h, i, j, k, l, m) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL), m <- range (lowerM, upperM)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM)) (a, b, c, d, e, f, g, h, i, j, k, l, m) =
+    indexStep (lowerM, upperM) m
+      . indexStep (lowerL, upperL) l
+      . indexStep (lowerK, upperK) k
+      . indexStep (lowerJ, upperJ) j
+      . indexStep (lowerI, upperI) i
+      . indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM)) (a, b, c, d, e, f, g, h, i, j, k, l, m) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+      && inRange (lowerI, upperI) i
+      && inRange (lowerJ, upperJ) j
+      && inRange (lowerK, upperK) k
+      && inRange (lowerL, upperL) l
+      && inRange (lowerM, upperM) m
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+      * rangeSize (lowerI, upperI)
+      * rangeSize (lowerJ, upperJ)
+      * rangeSize (lowerK, upperK)
+      * rangeSize (lowerL, upperL)
+      * rangeSize (lowerM, upperM)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l, Ix m, Ix n) => Ix (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN)) =
+    [(a, b, c, d, e, f, g, h, i, j, k, l, m, n) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL), m <- range (lowerM, upperM), n <- range (lowerN, upperN)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN)) (a, b, c, d, e, f, g, h, i, j, k, l, m, n) =
+    indexStep (lowerN, upperN) n
+      . indexStep (lowerM, upperM) m
+      . indexStep (lowerL, upperL) l
+      . indexStep (lowerK, upperK) k
+      . indexStep (lowerJ, upperJ) j
+      . indexStep (lowerI, upperI) i
+      . indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN)) (a, b, c, d, e, f, g, h, i, j, k, l, m, n) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+      && inRange (lowerI, upperI) i
+      && inRange (lowerJ, upperJ) j
+      && inRange (lowerK, upperK) k
+      && inRange (lowerL, upperL) l
+      && inRange (lowerM, upperM) m
+      && inRange (lowerN, upperN) n
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+      * rangeSize (lowerI, upperI)
+      * rangeSize (lowerJ, upperJ)
+      * rangeSize (lowerK, upperK)
+      * rangeSize (lowerL, upperL)
+      * rangeSize (lowerM, upperM)
+      * rangeSize (lowerN, upperN)
+
+instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l, Ix m, Ix n, Ix o) => Ix (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN, lowerO), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN, upperO)) =
+    [(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL), m <- range (lowerM, upperM), n <- range (lowerN, upperN), o <- range (lowerO, upperO)]
+  unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN, lowerO), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN, upperO)) (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) =
+    indexStep (lowerO, upperO) o
+      . indexStep (lowerN, upperN) n
+      . indexStep (lowerM, upperM) m
+      . indexStep (lowerL, upperL) l
+      . indexStep (lowerK, upperK) k
+      . indexStep (lowerJ, upperJ) j
+      . indexStep (lowerI, upperI) i
+      . indexStep (lowerH, upperH) h
+      . indexStep (lowerG, upperG) g
+      . indexStep (lowerF, upperF) f
+      . indexStep (lowerE, upperE) e
+      . indexStep (lowerD, upperD) d
+      . indexStep (lowerC, upperC) c
+      . indexStep (lowerB, upperB) b
+      $ unsafeIndex (lowerA, upperA) a
+  inRange ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN, lowerO), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN, upperO)) (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) =
+    inRange (lowerA, upperA) a
+      && inRange (lowerB, upperB) b
+      && inRange (lowerC, upperC) c
+      && inRange (lowerD, upperD) d
+      && inRange (lowerE, upperE) e
+      && inRange (lowerF, upperF) f
+      && inRange (lowerG, upperG) g
+      && inRange (lowerH, upperH) h
+      && inRange (lowerI, upperI) i
+      && inRange (lowerJ, upperJ) j
+      && inRange (lowerK, upperK) k
+      && inRange (lowerL, upperL) l
+      && inRange (lowerM, upperM) m
+      && inRange (lowerN, upperN) n
+      && inRange (lowerO, upperO) o
+  unsafeRangeSize ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN, lowerO), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN, upperO)) =
+    rangeSize (lowerA, upperA)
+      * rangeSize (lowerB, upperB)
+      * rangeSize (lowerC, upperC)
+      * rangeSize (lowerD, upperD)
+      * rangeSize (lowerE, upperE)
+      * rangeSize (lowerF, upperF)
+      * rangeSize (lowerG, upperG)
+      * rangeSize (lowerH, upperH)
+      * rangeSize (lowerI, upperI)
+      * rangeSize (lowerJ, upperJ)
+      * rangeSize (lowerK, upperK)
+      * rangeSize (lowerL, upperL)
+      * rangeSize (lowerM, upperM)
+      * rangeSize (lowerN, upperN)
+      * rangeSize (lowerO, upperO)
+
+-- | Add the index of one more component to the index of the components
+-- before it, in row-major order.
+indexStep :: (Ix a) => (a, a) -> a -> Int -> Int
+indexStep bounds value previous = previous * rangeSize bounds + unsafeIndex bounds value
+
 enumBounds :: (Enum a) => (a, a) -> [a]
 enumBounds (lower, upper) = enumFromTo lower upper
 

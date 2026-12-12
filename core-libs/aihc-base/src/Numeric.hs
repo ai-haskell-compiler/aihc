@@ -28,11 +28,12 @@ where
 
 import Data.Char (digitToInt, isDigit, isHexDigit, isOctDigit, isSpace)
 import GHC.Float (FFFormat (..), Floating (..), floatToDigits, formatRealFloat, formatRealFloatAlt, showFloat)
+import GHC.Num.Integer (integerLogBase)
 import GHC.Read.Lex (Lexeme (..), lexP, numberToRational)
-import GHC.Real (showSigned)
+import GHC.Real (denominator, numerator, showSigned)
 import GHC.Show (intToDigit)
 import Text.ParserCombinators.ReadPrec (readPrec_to_S)
-import Prelude (Bool (..), Char, Eq (..), Fractional (..), Int, Integral (..), Maybe, Num (..), Ord (..), Rational, ReadS, Real (..), RealFloat (..), RealFrac, Show (..), ShowS, String, dropWhile, errorWithoutStackTrace, fromIntegral, id, negate, otherwise, readParen, showChar, showParen, showString, span, (&&), (++), (.), (||))
+import Prelude (Bool (..), Char, Eq (..), Fractional (..), Int, Integral (..), Maybe, Num (..), Ord (..), Rational, ReadS, Real (..), RealFloat (..), RealFrac (..), Show (..), ShowS, String, dropWhile, errorWithoutStackTrace, fromIntegral, fst, id, negate, otherwise, readParen, showChar, showParen, showString, span, (&&), (++), (.), (^), (||))
 
 showInt :: (Integral a) => a -> ShowS
 showInt = showIntAtBase 10 intToDigit
@@ -143,9 +144,47 @@ readFloat :: (RealFrac a) => ReadS a
 readFloat input =
   [(fromRational (numberToRational token), rest) | (Number token, rest) <- readPrec_to_S lexP 0 input]
 
--- | Convert a rational number to a floating-point number.
+-- | Convert a rational number to the nearest floating-point number. A tie
+-- goes to the even mantissa. The function uses only the 'RealFloat' methods.
+-- Thus, an instance can define 'fromRational' as 'fromRat', as the half
+-- package does.
 fromRat :: (RealFloat a) => Rational -> a
-fromRat = fromRational
+fromRat value
+  | denominator' == 0 =
+      if numerator' > 0 then 1 / 0 else if numerator' < 0 then -1 / 0 else 0 / 0
+  | numerator' > 0 = fromPositiveRat value
+  | numerator' < 0 = negate (fromPositiveRat (negate value))
+  | otherwise = encodeFloat 0 0
+  where
+    numerator' = numerator value
+    denominator' = denominator value
+
+-- | Convert a positive rational number. The methods 'floatRadix',
+-- 'floatDigits', and 'floatRange' do not examine their argument. Thus, the
+-- result can give its own type to them.
+fromPositiveRat :: (RealFloat a) => Rational -> a
+fromPositiveRat value = result
+  where
+    result = encodeFloat (round mantissa) exponent'
+    radix = floatRadix result
+    digits = floatDigits result
+    minExponent = fst (floatRange result) - digits
+    lowest = toRational (radix ^ (digits - 1))
+    highest = toRational (radix ^ digits)
+    logBase' = fromIntegral . integerLogBase radix
+    estimate = max minExponent (logBase' (numerator value) - logBase' (denominator value) - digits)
+    start
+      | estimate < 0 = value * toRational (radix ^ negate estimate)
+      | otherwise = value / toRational (radix ^ estimate)
+    (mantissa, exponent') = normalize estimate start
+    -- Make the mantissa less than radix ^ digits. Then make it at least
+    -- radix ^ (digits - 1), but keep the exponent at minExponent or more.
+    -- A smaller mantissa gives a subnormal number.
+    normalize current scaled
+      | scaled >= highest = normalize (current + 1) (scaled / toRational radix)
+      | current <= minExponent = (scaled, current)
+      | scaled < lowest = normalize (current - 1) (scaled * toRational radix)
+      | otherwise = (scaled, current)
 
 -- | Show a floating-point number in hexadecimal notation, as in C99.
 -- For example, @showHFloat (212.21 :: Double) ""@ gives

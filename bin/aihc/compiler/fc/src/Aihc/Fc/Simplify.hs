@@ -43,6 +43,7 @@ module Aihc.Fc.Simplify
     CandidateSites (..),
     Guidance (..),
     candidateGuidance,
+    forceGuidance,
     refreshGuidance,
     simplifyExpr,
     callPatternBodyLimit,
@@ -85,7 +86,7 @@ module Aihc.Fc.Simplify
   )
 where
 
-import Aihc.Fc.Demand (Signature (..), Signatures, isStrict, topLevelSignatures)
+import Aihc.Fc.Demand (Signature (..), Signatures, evaluateSignatures, isStrict, topLevelSignatures)
 import Aihc.Fc.Diverge (Diverging, bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
 import Aihc.Fc.Facts (Facts, decideComparison, emptyFacts, factsMention, finiteValues, forgetNames, knownValue, learnAlternative, learnBinding, possibleLiteral)
@@ -98,11 +99,12 @@ import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
+import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, extendBinder, extendBinders, freshTypeVariableName, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentionsAny, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
@@ -168,7 +170,7 @@ simplifyProgram primPackage phase siteLimit program =
             spTailCost = 0,
             spInScrutinee = False,
             spLocalCandidates = Map.empty,
-            spCandidateUsers = Map.empty,
+            spCandidateUsers = MonoidMap.empty,
             spFacts = emptyFacts,
             spEscapes = True,
             spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
@@ -192,9 +194,21 @@ simplifyProgram primPackage phase siteLimit program =
             let credit = Map.findWithDefault 0 (valName declaration) callArities
              in (\body -> DeclVal declaration {valBody = body}) <$> (simplifyExpr (bodyEnv simpl credit (valBody declaration)) (valBody declaration) >>= shareAlternatives env)
           _ -> pure decl
-      (decls, final) = runState (mapM simplifyDecl (programDecls program)) (initialSimplState (maxLocalUnique program + 1) 0)
+      -- Each declaration gets its own walk, with its own supply from the
+      -- same start. A local name only has to be unique in its own
+      -- declaration, and the tidy at the end gives each local name the
+      -- same number as a walk with one supply for all the declarations.
+      supply = maxLocalUnique program + 1
+      walk decl =
+        let (decl', final) = runState (simplifyDecl decl) (initialSimplState supply 0 unlimitedExemptAllowance)
+         in (decl', ssRulesFired final)
+      -- The threads share the facts of the program. They are evaluated
+      -- first, so that no two threads evaluate the same fact.
+      shared = evaluateTypeEnv env `seq` evaluateSignatures (spSignatures (spFixed simpl)) `seq` callArities `seq` diverging
+      walked = shared `seq` parallelMap walk (programDecls program)
+      decls = map fst walked
       result = tidyProgram (addTupleImports (floatBottoms env diverging program {programDecls = decls}))
-   in (result, SimplifyReport (ssRulesFired final))
+   in (result, SimplifyReport (sum (map snd walked)))
 
 -- * Views of expressions
 
@@ -417,6 +431,15 @@ bodyParameters body = Map.fromList [(binderName binder, parameter binder) | bind
         }
       where
         name = binderName binder
+
+-- | Evaluate the lazy parts of a guidance, so that the threads that
+-- read it later do not evaluate it again.
+forceGuidance :: Guidance -> ()
+forceGuidance guidance =
+  Map.foldr
+    (\parameter rest -> parameterScrutinised parameter `seq` parameterUsedOnce parameter `seq` sum (parameterCallArities parameter) `seq` rest)
+    ()
+    (guidanceParameters guidance)
 
 -- | Update the guidance that depends on other bodies.
 refreshGuidance :: TypeEnv -> Map Name Int -> Expr -> Guidance -> Guidance
@@ -652,7 +675,7 @@ data Simpl = Simpl
     -- then finds the candidates that it removes without a look at every
     -- candidate in scope. An entry stays when its candidate goes away,
     -- so a reader must test it against 'spLocalCandidates'.
-    spCandidateUsers :: !(Map Name (Set Name)),
+    spCandidateUsers :: !(MonoidMap Name (Set Name)),
     -- | The results of the comparisons around the expression under
     -- simplification. They decide a later comparison of the same operands
     -- and remove alternatives that a case on a variable cannot select.
@@ -678,6 +701,11 @@ data SimplState = SimplState
     -- limit of the value grows by it, so that a later round does not
     -- charge it either.
     ssExempt :: !Int,
+    -- | The growth that the remaining sites may still take free of the
+    -- allowance. A site that is free of the allowance and does not fit
+    -- in it is decided as a measured site. Thus the sites that are free
+    -- of the allowance cannot grow a value without a bound.
+    ssExemptAllowance :: !Int,
     ssRulesFired :: !Int,
     -- | The number of times that a top-level known value gave its
     -- constructor to a case. The case can then select a method or a
@@ -704,14 +732,16 @@ data SimplState = SimplState
     ssRemarks :: ![(Name, InlineReason)]
   }
 
--- | The state of one walk, with the unique supply and the growth allowance.
-initialSimplState :: Int -> Int -> SimplState
-initialSimplState supply allowance =
+-- | The state of one walk, with the unique supply, the growth allowance,
+-- and the growth allowance of the sites that are free of the first one.
+initialSimplState :: Int -> Int -> Int -> SimplState
+initialSimplState supply allowance exemptAllowance =
   SimplState
     { ssSupply = supply,
       ssAllowance = allowance,
       ssInlined = 0,
       ssExempt = 0,
+      ssExemptAllowance = exemptAllowance,
       ssRulesFired = 0,
       ssKnownUsed = 0,
       ssCopied = MonoidMap.empty,
@@ -724,6 +754,12 @@ initialSimplState supply allowance =
 -- | How many rules may fire in one walk over one body.
 ruleFuel :: Int
 ruleFuel = 1000
+
+-- | The growth allowance of the free sites of a walk that has no bound on
+-- them. The standalone walk has no allowance, and only its reducing sites
+-- within the site limit grow a body.
+unlimitedExemptAllowance :: Int
+unlimitedExemptAllowance = maxBound `div` 2
 
 type SimplM = State SimplState
 
@@ -1464,7 +1500,7 @@ impliedLiteralAlternatives env scrutinee binder alternatives
   where
     (defaults, others) = List.partition ((== AltDefault) . altCon) (NE.toList alternatives)
     literals = [(literal, rhs) | Alt (AltLit literal) [] [] rhs <- others]
-    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = Map.empty}
+    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = MonoidMap.empty}
     covered name scrutineeType defaultRhs (literal, rhs) = do
       let value = ExLit literal scrutineeType
           withValue = substExpr (Map.fromList ((name, value) : [(binderName named, value) | named <- foldr (:) [] binder]))
@@ -2283,11 +2319,19 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
               alternatives' <- mapM (simplifyAlt caseEnv inlined binder alternatives) remaining
               pure (mkCase (spEnv env) inlined binder alternatives')
 
--- | The allowance the sites inside a copy took, from the state before
--- the copy. The site around them takes it off its growth: that growth
--- is in its result, and it must not be charged twice.
-nestedPaid :: SimplState -> SimplState -> Int
-nestedPaid before after = ssAllowance before - ssAllowance after
+-- | What the sites inside a copy took, from the state before the copy:
+-- the allowance, the growth that was free of the allowance, and the
+-- allowance of the free sites. The site around them puts it back, and
+-- charges its own growth in its place: that growth is in its result,
+-- and it must not be charged twice.
+data Paid = Paid !Int !Int !Int
+
+nestedPaid :: SimplState -> SimplState -> Paid
+nestedPaid before after =
+  Paid
+    (ssAllowance before - ssAllowance after)
+    (ssExempt after - ssExempt before)
+    (ssExemptAllowance before - ssExemptAllowance after)
 
 -- | How a taken site is charged, once its copy is made.
 data Charge
@@ -2645,6 +2689,13 @@ hasRecursiveGroup expr =
 -- pragma asks for the copy, and a copy of a few nodes must not starve
 -- the other sites of the value. Any other site is taken when its
 -- expected growth fits the site limit and the allowance.
+--
+-- The free sites share their own allowance, see 'ssExemptAllowance'. A
+-- free site that does not fit in it is decided like a measured site. A
+-- parser of @megaparsec@ is a chain of @INLINE@ binds that each get a
+-- known continuation. Each copy was free, and the copies inside each
+-- copy were free too. One value of the aihc self-compile, a parser of
+-- its lock file, grew by fifty thousand nodes in one pass.
 decideSite :: Simpl -> Candidate -> Reduction -> Int -> Int -> SimplM (Either InlineReason Charge)
 decideSite env candidate reduction growth extra = do
   verdict <- localVerdict
@@ -2657,21 +2708,25 @@ decideSite env candidate reduction growth extra = do
       pure (if fits then verdict else Left (ContextAboveAllowance growth extra allowance))
     _ -> pure verdict
   where
-    localVerdict
-      | reduction /= NoReduction,
-        candidateSites candidate /= SitesUnconditional,
-        growth <= reducingLimit =
-          pure (Right ChargeExempt)
-      | otherwise =
-          case candidateSites candidate of
-            SitesUnconditional -> pure (Right ChargeAllowance)
-            SitesRequested
-              | growth <= spRequestedSiteLimit (spFixed env) -> pure (Right ChargeExempt)
-              | otherwise -> measured
-            SitesMeasured -> measured
-            SitesReducing
-              | reduction == NoReduction -> pure (Left NotReducing)
-              | otherwise -> pure (Left (GrowthAboveSiteLimit growth reducingLimit))
+    localVerdict = do
+      exemptAllowance <- gets ssExemptAllowance
+      -- A site that does not grow the program always fits.
+      let exemptFits = growth <= 0 || growth <= exemptAllowance
+      if reduction /= NoReduction
+        && candidateSites candidate /= SitesUnconditional
+        && growth <= reducingLimit
+        && exemptFits
+        then pure (Right ChargeExempt)
+        else case candidateSites candidate of
+          SitesUnconditional -> pure (Right ChargeAllowance)
+          SitesRequested
+            | growth <= spRequestedSiteLimit (spFixed env) && exemptFits -> pure (Right ChargeExempt)
+            | otherwise -> measured
+          SitesMeasured -> measured
+          SitesReducing
+            | reduction == NoReduction -> pure (Left NotReducing)
+            | growth <= reducingLimit -> pure (Left (GrowthAboveExemptAllowance growth exemptAllowance))
+            | otherwise -> pure (Left (GrowthAboveSiteLimit growth reducingLimit))
     reducingLimit
       | reduction == StrongReduction && candidateRequested candidate = spReducingSiteLimit (spFixed env)
       | otherwise = spSiteLimit (spFixed env)
@@ -2698,13 +2753,18 @@ remarkSite env name reason
 -- the allowance, also at a site that is free of it: the policy that makes
 -- a site free looks at the copy, not at the continuation the copy
 -- multiplies.
-recordSite :: Charge -> Int -> Int -> Int -> SimplM ()
-recordSite charge paid growth extra =
+--
+-- The growth of the copy contains the growth of the sites inside it. Thus
+-- the charges of the sites inside it go back, and the site charges its
+-- own growth. A site that is free of the allowance charges its growth to
+-- the allowance of the free sites.
+recordSite :: Charge -> Paid -> Int -> Int -> SimplM ()
+recordSite charge (Paid paid exempted exemptPaid) growth extra =
   case charge of
     ChargeExempt ->
-      modify' (\st -> st {ssAllowance = ssAllowance st + paid - extra, ssInlined = ssInlined st + 1, ssExempt = ssExempt st + max 0 growth})
+      modify' (\st -> st {ssAllowance = ssAllowance st + paid - extra, ssInlined = ssInlined st + 1, ssExempt = ssExempt st - exempted + max 0 growth, ssExemptAllowance = ssExemptAllowance st + exemptPaid - max 0 growth})
     ChargeAllowance ->
-      modify' (\st -> st {ssAllowance = ssAllowance st - (growth + extra - paid), ssInlined = ssInlined st + 1})
+      modify' (\st -> st {ssAllowance = ssAllowance st - (growth + extra - paid), ssInlined = ssInlined st + 1, ssExempt = ssExempt st - exempted, ssExemptAllowance = ssExemptAllowance st + exemptPaid})
 
 -- | How a call reduces its callee. A call reduces its callee when it gives
 -- a known constructor to a parameter that the callee scrutinises. The
@@ -2776,7 +2836,7 @@ knownArgument env argument =
 -- no name of the discarded copy is handed out again.
 restoreSite :: SimplState -> SimplM ()
 restoreSite before =
-  modify' (\st -> st {ssAllowance = ssAllowance before, ssInlined = ssInlined before, ssExempt = ssExempt before, ssRemarks = ssRemarks before})
+  modify' (\st -> st {ssAllowance = ssAllowance before, ssInlined = ssInlined before, ssExempt = ssExempt before, ssExemptAllowance = ssExemptAllowance before, ssRemarks = ssRemarks before})
 
 -- | Whether every tail of an expression is a known constructor
 -- application or a literal, so that a case on the expression resolves
@@ -2971,7 +3031,7 @@ localCandidateEnv env binder rhs body
       env
         { spInline = Map.insert name (Candidate rhs (if reducing then SitesReducing else SitesUnconditional) False guidance) (spInline env),
           spLocalCandidates = Map.insert name mentioned (spLocalCandidates env),
-          spCandidateUsers = Set.foldl' (\users free -> Map.insertWith Set.union free (Set.singleton name) users) (spCandidateUsers env) mentioned
+          spCandidateUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.insert name) free users) (spCandidateUsers env) mentioned
         }
   | otherwise = env
   where
@@ -3161,7 +3221,7 @@ shadowNames names env
             [name | name <- names, Map.member name (spLocalCandidates env)]
               <> [ candidate
                  | name <- names,
-                   candidate <- maybe [] Set.toList (Map.lookup name (spCandidateUsers env)),
+                   candidate <- Set.toList (MonoidMap.get name (spCandidateUsers env)),
                    Just mentioned <- [Map.lookup candidate (spLocalCandidates env)],
                    Set.member name mentioned
                  ]
@@ -4330,7 +4390,7 @@ opaqueVariable env var =
     && Map.notMember var (spLocalDictionaries env)
     && Map.notMember var (spInline env)
     && Map.notMember var (spDone env)
-    && Set.null (MonoidMap.get (ExVar var) (spExcluded env))
+    && MonoidMap.nullKey (ExVar var) (spExcluded env)
     && not (factsMention var (spFacts env))
 
 -- | Pair the value binders of a lambda chain with the value arguments a
@@ -4475,7 +4535,7 @@ constantCallPattern env headExpr' args' =
                 spTailCost = 0,
                 spInScrutinee = False,
                 spLocalCandidates = Map.empty,
-                spCandidateUsers = Map.empty,
+                spCandidateUsers = MonoidMap.empty,
                 spFacts = emptyFacts,
                 spEscapes = True,
                 spFixed = (spFixed env) {spBodies = Map.empty}
@@ -6136,15 +6196,28 @@ letOfCase env bind body
 -- a known constructor or literal selects the path through the context.
 -- The result stands when the size rule accepts it. Let bindings around
 -- the inner case move out first.
+--
+-- The growth is measured as the lowered code has it ('inlineSize'). The
+-- CPS conversion shares a large context of a case in a join point. Thus
+-- each copy of a large context is new code, and the push must pay for
+-- it. 'exprSize' already counts the context once for each alternative,
+-- so a push of a large context grew nothing by that measure. In the
+-- register allocator of aihc, a do block made three bit sets, and each
+-- one took a case from @max@. The rest of the block was copied into
+-- each alternative of each case, and the function became eighteen times
+-- larger. A rejected push gives back what the sites in its copies took.
 pushIntoCase :: Simpl -> Expr -> (Expr -> Expr) -> Expr -> SimplM Expr
 pushIntoCase env scrutinee context fallback = do
+  before <- get
   pushed <- pushIntoCaseRaw env scrutinee context
   case pushed of
     Nothing -> pure fallback
     Just result -> do
-      let growth = exprSize (spEnv env) result - exprSize (spEnv env) fallback
+      let growth = inlineSize (spEnv env) result - inlineSize (spEnv env) fallback
       accepted <- acceptGrowth env growth
-      pure (if accepted then result else fallback)
+      if accepted
+        then pure result
+        else fallback <$ restoreSite before
 
 -- | 'pushIntoCase' before the size rule: 'Nothing' when the scrutinee is
 -- not a case under its let bindings.
@@ -8135,7 +8208,7 @@ renameBinder :: Map Name Name -> Binder -> FreshM (Binder, Map Name Name)
 renameBinder renaming binder = do
   ty <- renameType renaming (binderType binder)
   name <- freshName (binderName binder)
-  pure (Binder name ty, Map.insert (binderName binder) name renaming)
+  pure (binder {binderName = name, binderType = ty}, Map.insert (binderName binder) name renaming)
 
 renameBinders :: Map Name Name -> [Binder] -> FreshM ([Binder], Map Name Name)
 renameBinders renaming =

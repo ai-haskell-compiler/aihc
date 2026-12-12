@@ -73,8 +73,8 @@ loadPackageDoc headerDir root dependencies = do
   parsed <- mapM (parseInterfaceFile headerDir root versions) files
   bootFiles <- catMaybes <$> mapM bootFileInfo files
   boots <- mapM (parseInterfaceFile headerDir root versions) bootFiles
-  let bootUnits = [ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) | file <- boots]
-      modules = resolveDocumentation package dependencies bootUnits [(ModuleUnit package (parsedFileExtensions file) (parsedFileModule file), buildParsedModule root exposed file) | file <- parsed]
+  let bootUnits = [ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty | file <- boots]
+      modules = resolveDocumentation package dependencies bootUnits [(ModuleUnit package (parsedFileExtensions file) (parsedFileModule file) mempty, buildParsedModule root exposed file) | file <- parsed]
   pure
     PackageDoc
       { packageDocFormatVersion = docModelFormatVersion,

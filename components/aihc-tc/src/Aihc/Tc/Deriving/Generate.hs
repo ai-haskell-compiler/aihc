@@ -451,6 +451,10 @@ referencesAvailable gen = do
 -- 'ordItems'.
 eqItems :: Gen -> [(DataConInfo, [TcType])] -> TcM [InstanceDeclItem]
 eqItems gen constructors
+  -- An empty datatype has no value to compare. As in GHC, @(==)@ is
+  -- 'True' and does not force its arguments.
+  | null constructors =
+      pure [methodBind gen "==" [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard] (referenceExpr gen derivingTrue)]]
   | length constructors >= 4,
     all (null . dciFields . fst) constructors = do
       left <- freshLocal gen "x"
@@ -534,6 +538,10 @@ primitiveTest gen test =
 ordItems :: Gen -> [(DataConInfo, [TcType])] -> TcM [InstanceDeclItem]
 ordItems gen constructors =
   case constructors of
+    -- An empty datatype has no value to compare. As in GHC, @compare@ is
+    -- 'EQ' and does not force its arguments.
+    [] ->
+      pure [methodBind gen "compare" [simpleMatch gen [atPattern gen PWildcard, atPattern gen PWildcard] (referenceExpr gen derivingEQ)]]
     [(constructor, fieldTypes)] -> do
       lefts <- fieldLocals gen "a" constructor
       rights <- fieldLocals gen "b" constructor
@@ -632,9 +640,15 @@ ordItems gen constructors =
 -- * Show
 
 showItems :: Gen -> [(DataConInfo, [TcType])] -> TcM [InstanceDeclItem]
-showItems gen constructors = do
-  matches <- mapM constructorMatch constructors
-  pure [methodBind gen "showsPrec" matches]
+showItems gen constructors
+  -- An empty datatype has no constructor to match. As in GHC, @showsPrec@
+  -- takes its argument apart with an empty case.
+  | null constructors = do
+      value <- freshLocal gen "x"
+      pure [methodBind gen "showsPrec" [simpleMatch gen [atPattern gen PWildcard, atPattern gen (PVar value)] (caseOf gen (localExpr gen value) [])]]
+  | otherwise = do
+      matches <- mapM constructorMatch constructors
+      pure [methodBind gen "showsPrec" matches]
   where
     constructorMatch (constructor, fieldTypes)
       | null (dciFields constructor) = do

@@ -19,8 +19,9 @@ Usage: scripts/hackage-survey.sh [OPTION]... [PACKAGE]...
   --target TARGET Compile with aihc for TARGET (default: llvm)
   -O LEVEL        Compile with aihc at optimization level LEVEL: 0, 1, 2 or s
                   (default: 0)
-  --store DIR     Use DIR as the aihc package store
-                  (default: a temporary directory)
+  --store DIR     Use DIR as the aihc package store. The build cache of
+                  aihc is in the store. (default: the default store of
+                  aihc, ~/.cache/aihc/store)
   --log-dir DIR   Keep the GHC and aihc logs of each package in DIR
   --timeout SECONDS
                   Stop one compile after SECONDS (default: 1800)
@@ -176,10 +177,13 @@ if [ -z "$log_dir" ]; then
 	log_dir="$work_directory/logs"
 fi
 mkdir -p "$log_dir"
-if [ -z "$store" ]; then
-	store="$work_directory/store"
+# Without --store, aihc uses its default store and the build cache in it.
+# Thus a survey uses the packages and the cache of the earlier builds.
+store_options=()
+if [ -n "$store" ]; then
+	mkdir -p "$store"
+	store_options=(--store "$store")
 fi
-mkdir -p "$store"
 
 # The rows of the two tables, as tab separated lines. The GHC table has the
 # columns "name version aihc tests error". The other table has
@@ -557,7 +561,7 @@ test_package() {
 	echo "Running the test suites of $name-$version with aihc"
 	status=0
 	run_with_timeout "${checkout_aihc[@]}" test "$source_directory" --ignore-project \
-		--store "$store" --lint --target "$target" -O "$level" \
+		"${store_options[@]}" --lint --target "$target" -O "$level" \
 		>"$aihc_test_log" 2>&1 || status=$?
 	if [ "$status" -eq 0 ]; then
 		echo "  ok"
@@ -631,7 +635,7 @@ survey_package() {
 	# The option --ignore-project keeps aihc from the cabal.project and
 	# aihc.lock of this repository.
 	run_with_timeout "${checkout_aihc[@]}" install "$name-$version" --ignore-project \
-		--store "$store" --lint --target "$target" -O "$level" \
+		"${store_options[@]}" --lint --target "$target" -O "$level" \
 		>"$aihc_log" 2>&1 || status=$?
 	if [ "$status" -ne 0 ]; then
 		echo "  failed, last lines of the log:"

@@ -223,6 +223,7 @@ module GHC.Prim
     compactAllocateBlock#,
     compactFixupPointers#,
     anyToAddr#,
+    aihcInfoSource#,
     addrToAny#,
     aihcCompactAdd#,
     aihcCompactAddWithSharing#,
@@ -586,6 +587,8 @@ module GHC.Prim
     coshFloat#,
     tanhFloat#,
     asinhFloat#,
+    expm1Float#,
+    log1pFloat#,
     acoshFloat#,
     atanhFloat#,
     divideFloat#,
@@ -620,6 +623,8 @@ module GHC.Prim
     coshDouble#,
     tanhDouble#,
     asinhDouble#,
+    expm1Double#,
+    log1pDouble#,
     acoshDouble#,
     atanhDouble#,
     (/##),
@@ -859,6 +864,11 @@ foreign import prim anyToAddr# :: a -> State# RealWorld -> (# State# RealWorld, 
 foreign import prim addrToAny# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). Addr# -> (# a #)
 
 foreign import prim aihcCompactCanCopy# :: Any -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | The entry of the info table map for the info table of a value, after
+-- its indirections, or the null address. The entry is in static memory, so
+-- the address stays valid. The value is not evaluated.
+foreign import prim aihcInfoSource# :: a -> State# RealWorld -> (# State# RealWorld, Addr# #)
 
 foreign import prim aihcCompactNextPointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
 
@@ -1280,6 +1290,10 @@ foreign import prim tanhFloat# :: Float# -> Float#
 
 foreign import prim asinhFloat# :: Float# -> Float#
 
+foreign import prim expm1Float# :: Float# -> Float#
+
+foreign import prim log1pFloat# :: Float# -> Float#
+
 foreign import prim acoshFloat# :: Float# -> Float#
 
 foreign import prim atanhFloat# :: Float# -> Float#
@@ -1371,6 +1385,10 @@ foreign import prim coshDouble# :: Double# -> Double#
 foreign import prim tanhDouble# :: Double# -> Double#
 
 foreign import prim asinhDouble# :: Double# -> Double#
+
+foreign import prim expm1Double# :: Double# -> Double#
+
+foreign import prim log1pDouble# :: Double# -> Double#
 
 foreign import prim acoshDouble# :: Double# -> Double#
 
@@ -1515,7 +1533,17 @@ foreign import prim mutableByteArrayContents# :: MutableByteArray# d -> Addr#
 
 foreign import prim shrinkMutableByteArray# :: MutableByteArray# d -> Int# -> State# d -> State# d
 
-foreign import prim resizeMutableByteArray# :: MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
+-- | Change the size of a byte array. As in GHC, a size that is not more than
+-- the current size shrinks the array in place and gives the same array. Some
+-- packages use the original array after a shrink, for example base16. A
+-- larger size copies the array into a new array.
+resizeMutableByteArray# :: MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
+resizeMutableByteArray# array size state = case getSizeofMutableByteArray# array state of
+  (# state1, current #) -> case size <=# current of
+    0# -> aihcResizeMutableByteArrayCopy# array size state1
+    _ -> (# shrinkMutableByteArray# array size state1, array #)
+
+foreign import prim "resizeMutableByteArray#" aihcResizeMutableByteArrayCopy# :: MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
 
 foreign import prim unsafeFreezeByteArray# :: MutableByteArray# d -> State# d -> (# State# d, ByteArray# #)
 

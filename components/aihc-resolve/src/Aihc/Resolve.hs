@@ -75,11 +75,13 @@ module Aihc.Resolve
     -- * Builtins
     Builtins,
     builtins,
+    builtinTermName,
 
     -- * Names in the scope of a module
     moduleTopLevelName,
     resolveSpliceBodies,
     spliceBodyImports,
+    spliceBodyUses,
     ownPackageImport,
   )
 where
@@ -108,6 +110,7 @@ import Data.Ratio (denominator, numerator)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Traversable (mapAccumM)
 
 -- | A compilation unit that is ready for name resolution: its modules, the
 -- exports of its own modules, and all the exports that its modules can see.
@@ -164,6 +167,15 @@ withResolveWarnings prepared = prepared {preparedWarnings = True}
 -- export, as the given package sees them.
 preparedBuiltins :: Package -> [Text] -> PreparedUnit -> Builtins
 preparedBuiltins package names prepared = builtins package (preparedVisibleExports prepared) names
+
+-- | The global name of a term of the builtins. The result is 'Nothing'
+-- when the builtins do not have the term, or when the name is ambiguous.
+-- The driver uses this to give the desugarer the run-time error functions.
+builtinTermName :: Text -> Builtins -> Maybe GlobalName
+builtinTermName name (Builtins scope) =
+  case lookupTerm name scope of
+    Found (EntityGlobal global) -> Just global
+    _ -> Nothing
 
 -- | Change the modules of a prepared unit, and keep its exports. Use this
 -- only for a change that keeps the top-level declarations and the export
@@ -227,7 +239,7 @@ resolveUnit findWarnings (Builtins builtinScope) exports bootUnits packageModule
         packageModules
         spliceChecks
     step warnings currentNextLocal unit =
-      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) currentNextLocal (moduleUnitAst unit)
+      resolveModule warnings builtinScope (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) currentNextLocal (moduleUnitAst unit)
     (nextLocal, resolved) = mapAccumL (step findWarnings) 0 packageModules
     (_, resolvedBootUnits) = mapAccumL (step False) nextLocal (map withoutBootBodies bootUnits)
     errors =
@@ -353,8 +365,7 @@ spliceBodyImports :: Builtins -> ModuleExports -> ModuleUnit -> [Expr] -> [Impor
 spliceBodyImports builtinsScope exports unit bodies =
   filter needed
   where
-    resolutions = collectResolutions Just (resolveSpliceBodies builtinsScope exports unit bodies)
-    used = Set.fromList [global | ResolutionOk Resolved {resolutionTarget = EntityGlobal global} <- resolutions]
+    used = spliceBodyUses builtinsScope exports unit bodies
     needed importDecl =
       case importDeclSpec importDecl of
         _ | importDeclModule importDecl == "Prelude" -> True
@@ -367,6 +378,14 @@ spliceBodyImports builtinsScope exports unit bodies =
                in any (\entity -> case entity of EntityGlobal global -> global `Set.member` used; _ -> False) entities
             _ -> True
 
+-- | The top-level entities that the bodies of the splices of a module use.
+-- The compiler resolves the bodies in the scope of the module. A name in a
+-- quote of a body is also a use, as in GHC. A name that does not resolve is
+-- not a use.
+spliceBodyUses :: Builtins -> ModuleExports -> ModuleUnit -> [Expr] -> Set.Set GlobalName
+spliceBodyUses builtinsScope exports unit bodies =
+  Set.fromList [global | ResolutionOk Resolved {resolutionTarget = EntityGlobal global} <- collectResolutions Just (resolveSpliceBodies builtinsScope exports unit bodies)]
+
 -- | Whether an import names a module of the package of the unit.
 ownPackageImport :: ModuleExports -> ModuleUnit -> ImportDecl -> Bool
 ownPackageImport exports unit importDecl =
@@ -376,8 +395,8 @@ ownPackageImport exports unit importDecl =
         <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
     )
 
-resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
-resolveModule findWarnings builtinScope package exports extensions nextLocal modu =
+resolveModule :: Bool -> Scope -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> Int -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning]))
+resolveModule findWarnings builtinScope package exports extensions spliceUses nextLocal modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
       (scope, topLevelScope) = moduleScopeWithTopLevel builtinScope package exports extensions modu
       info =
@@ -397,7 +416,7 @@ resolveModule findWarnings builtinScope package exports extensions nextLocal mod
         | visibleScope <- scope : Map.elems (scopeQualifiedModules scope),
           EntityGlobal global <- Map.elems (scopeTerms visibleScope)
         ]
-      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu)
+      resolvedExports = resolveExportList exports (ModuleUnit package extensions modu spliceUses)
       exportErrors = maybe [] (concatMap resolvedExportErrors) resolvedExports
       resolvedTree = resolveModuleHeadMembers resolvedExports (resolvedModuleTree modu imports' decls')
       warnings
@@ -411,6 +430,7 @@ resolveModule findWarnings builtinScope package exports extensions nextLocal mod
                   warningInputExportList = resolvedExports,
                   warningInputModule = resolvedTree,
                   warningInputLocalGroups = localGroups,
+                  warningInputSpliceUses = Set.map EntityGlobal spliceUses,
                   warningInputShadowing = shadowWarnings
                 }
         | otherwise = []
@@ -2476,6 +2496,8 @@ resolveCmd command =
       R.CmdApp <$> resolveCmd inner <*> resolveExpr argument
     CmdPar inner ->
       R.CmdPar <$> resolveCmd inner
+    CmdArrForm {} ->
+      fromParserCmd command <$ unhandledSyntax ResolutionNamespaceTerm "CmdArrForm"
 
 -- | Resolve the statements of a command. The binders of a statement are in
 -- scope in the statements after it.
@@ -2594,6 +2616,7 @@ subCommands command =
     CmdLam _ body -> subCommands body
     CmdApp inner _ -> subCommands inner
     CmdPar inner -> subCommands inner
+    CmdArrForm _ commands -> concatMap subCommands commands
   where
     stmtCommands stmt =
       case stmt of
@@ -2808,13 +2831,17 @@ declSignatureScope decl signatureScopes =
 -- sees the variables that the patterns before it bind, so
 -- @f egr (find egr -> i)@ and @(x, f x -> y)@ resolve as GHC scopes them.
 bindPatterns :: [Pattern] -> ResolveM (Scope, [R.Pattern])
-bindPatterns = go emptyScope
+bindPatterns = bindLeftToRight bindPattern
+
+-- | Bind the elements of a structure left to right. Each element sees the
+-- variables that the elements before it bind. The result is the union of
+-- all the bound variables.
+bindLeftToRight :: (Traversable t) => (a -> ResolveM (Scope, b)) -> t a -> ResolveM (Scope, t b)
+bindLeftToRight bind = mapAccumM step emptyScope
   where
-    go bound [] = pure (bound, [])
-    go bound (pat : pats) = do
-      (scope, pat') <- extendScope bound (bindPattern pat)
-      (bound', pats') <- go (scope `unionScope` bound) pats
-      pure (bound', pat' : pats')
+    step bound item = do
+      (scope, item') <- extendScope bound (bind item)
+      pure (scope `unionScope` bound, item')
 
 bindPattern :: Pattern -> ResolveM (Scope, R.Pattern)
 bindPattern pat =
@@ -2864,14 +2891,16 @@ bindPattern pat =
       (scope, pats') <- bindPatterns pats
       pure (scope, R.PBuiltinCon builtin typeArgs' pats')
     PInfix {} -> do
-      bound <- traverse bindPattern (flattenInfixPattern pat)
-      let scope = foldr (\(operandScope, _) acc -> unionScope acc operandScope) emptyScope bound
-      pat' <- resolveInfixChain R.PInfix (fmap snd bound)
+      (scope, operands) <- bindLeftToRight bindPattern (flattenInfixPattern pat)
+      pat' <- resolveInfixChain R.PInfix operands
       pure (scope, pat')
     PView expr inner -> do
       expr' <- resolveExpr expr
       (scope, inner') <- bindPattern inner
       pure (scope, R.PView expr' inner')
+    POr {} -> do
+      _ <- unhandledSyntax ResolutionNamespaceTerm "POr"
+      pure (emptyScope, fromParserPattern pat)
     PAs alias inner -> do
       here <- currentSpan
       let aliasKey = unqualifiedNameOccurrence alias
@@ -2879,7 +2908,8 @@ bindPattern pat =
       warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan alias) <|> spanStartNameSpan here aliasKey) aliasKey
       alias' <- resolveUnqualifiedNameTo (spanStartNameSpan here aliasKey) ResolutionNamespaceTerm (Found aliasEntity) alias
       let aliasScope = termScope aliasKey aliasEntity
-      (innerScope, inner') <- bindPattern inner
+      -- A view pattern in the inner pattern sees the alias.
+      (innerScope, inner') <- extendScope aliasScope (bindPattern inner)
       pure (unionScope innerScope aliasScope, R.PAs alias' inner')
     PStrict inner -> do
       (scope, inner') <- bindPattern inner
@@ -2892,11 +2922,11 @@ bindPattern pat =
       pure (scope, R.PParen inner')
     PRecord name fields wildcard -> do
       name' <- resolveTermUseAtName name
-      (fieldScopes, fields') <-
-        mapAndUnzipM
+      (fieldScope, fields') <-
+        bindLeftToRight
           ( \field -> do
-              (fieldScope, fieldPat') <- bindPattern (recordFieldValue field)
-              pure (fieldScope, R.RecordField (fromParserName (recordFieldName field)) fieldPat' (recordFieldPun field))
+              (scope, fieldPat') <- bindPattern (recordFieldValue field)
+              pure (scope, R.RecordField (fromParserName (recordFieldName field)) fieldPat' (recordFieldPun field))
           )
           fields
       wildcardEntries <- bindRecordWildcardFields name fields wildcard
@@ -2919,7 +2949,7 @@ bindPattern pat =
                   }
           )
           wildcardEntries
-      pure (foldr unionScope wildcardScope fieldScopes, R.PRecord name' (fields' <> wildcardFields) False)
+      pure (unionScope fieldScope wildcardScope, R.PRecord name' (fields' <> wildcardFields) False)
     PTypeSig inner ty -> do
       (scope, inner') <- bindPattern inner
       ty' <- resolveType ty
@@ -2976,6 +3006,7 @@ resolvePatternDefinition termDefinition pat =
       resolveInfixChain R.PInfix operands
     PView expr inner ->
       R.PView <$> withResetLocalSupply (resolveExpr expr) <*> resolvePatternDefinition termDefinition inner
+    POr {} -> fromParserPattern pat <$ unhandledSyntax ResolutionNamespaceTerm "POr"
     PAs alias inner -> do
       sp <- currentSpan
       R.PAs <$> resolveTermDefinitionAt sp termDefinition alias <*> resolvePatternDefinition termDefinition inner
@@ -3562,6 +3593,10 @@ resolveTermUseAtName name = do
 -- }@ in lsp-types, where an import also gives the @_code@ field of
 -- @Diagnostic@. The label then gets no resolution, and the type checker
 -- selects the data type from the type of the record.
+--
+-- The same rule applies to two fields that modules declare with
+-- NoFieldSelectors. The @value@ fields of @TxOut@ and @SigInput@ in
+-- haskoin-core are an example. The resolver does not select one of them.
 resolveFieldLabelAtName :: Name -> ResolveM R.Name
 resolveFieldLabelAtName name = do
   scope <- currentScope
@@ -3572,7 +3607,9 @@ resolveFieldLabelAtName name = do
       if DuplicateRecordFields `elem` moduleInfoExtensions info && ambiguousTermName moduleScope' name
         then pure (fromParserName name)
         else withScope moduleScope' (resolveTermUseAtName name)
-    (_, entity) : _ -> resolveFieldEntityAtName name entity
+    candidates@((_, entity) : _)
+      | all ((== entity) . snd) candidates -> resolveFieldEntityAtName name entity
+      | otherwise -> pure (fromParserName name)
 
 -- | Whether a term name can name more than one entity of a scope.
 ambiguousTermName :: Scope -> Name -> Bool

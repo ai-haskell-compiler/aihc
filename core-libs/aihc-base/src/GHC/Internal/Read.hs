@@ -468,3 +468,267 @@ instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g) => Read (a, b,
       )
   readListPrec = readListPrecDefault
   readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h) => Read (a, b, c, d, e, f, g, h) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i) => Read (a, b, c, d, e, f, g, h, i) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              expectP (Punc ",")
+              ninth <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j) => Read (a, b, c, d, e, f, g, h, i, j) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              expectP (Punc ",")
+              ninth <- readPrec
+              expectP (Punc ",")
+              tenth <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k) => Read (a, b, c, d, e, f, g, h, i, j, k) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              expectP (Punc ",")
+              ninth <- readPrec
+              expectP (Punc ",")
+              tenth <- readPrec
+              expectP (Punc ",")
+              eleventh <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l) => Read (a, b, c, d, e, f, g, h, i, j, k, l) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              expectP (Punc ",")
+              ninth <- readPrec
+              expectP (Punc ",")
+              tenth <- readPrec
+              expectP (Punc ",")
+              eleventh <- readPrec
+              expectP (Punc ",")
+              twelfth <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              expectP (Punc ",")
+              ninth <- readPrec
+              expectP (Punc ",")
+              tenth <- readPrec
+              expectP (Punc ",")
+              eleventh <- readPrec
+              expectP (Punc ",")
+              twelfth <- readPrec
+              expectP (Punc ",")
+              thirteenth <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              expectP (Punc ",")
+              ninth <- readPrec
+              expectP (Punc ",")
+              tenth <- readPrec
+              expectP (Punc ",")
+              eleventh <- readPrec
+              expectP (Punc ",")
+              twelfth <- readPrec
+              expectP (Punc ",")
+              thirteenth <- readPrec
+              expectP (Punc ",")
+              fourteenth <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n, Read o) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  readPrec =
+    parens
+      ( paren
+          ( do
+              first <- readPrec
+              expectP (Punc ",")
+              second <- readPrec
+              expectP (Punc ",")
+              third <- readPrec
+              expectP (Punc ",")
+              fourth <- readPrec
+              expectP (Punc ",")
+              fifth <- readPrec
+              expectP (Punc ",")
+              sixth <- readPrec
+              expectP (Punc ",")
+              seventh <- readPrec
+              expectP (Punc ",")
+              eighth <- readPrec
+              expectP (Punc ",")
+              ninth <- readPrec
+              expectP (Punc ",")
+              tenth <- readPrec
+              expectP (Punc ",")
+              eleventh <- readPrec
+              expectP (Punc ",")
+              twelfth <- readPrec
+              expectP (Punc ",")
+              thirteenth <- readPrec
+              expectP (Punc ",")
+              fourteenth <- readPrec
+              expectP (Punc ",")
+              fifteenth <- readPrec
+              return (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth)
+          )
+      )
+  readListPrec = readListPrecDefault
+  readList = readListDefault

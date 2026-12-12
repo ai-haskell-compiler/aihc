@@ -11,6 +11,7 @@ on:
       - cabal.project.ghc-compat
       - components/aihc-resolve/aihc-resolve.cabal
       - components/aihc-tc/aihc-tc.cabal
+      - bin/aihc/aihc.cabal
   workflow_dispatch:
   workflow_call:
     inputs:

@@ -69,7 +69,7 @@ import GHC.IO.IOMode (IOMode (..))
 import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.IORef (IORef, newIORef, readIORef, writeIORef)
 import GHC.Int (Int)
-import GHC.Internal.Base (Monad (..), String, ($), (++))
+import GHC.Internal.Base (Monad (..), String, ($), ($!), (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..))
 import GHC.Internal.IO.Handle.Read (fillIfEmpty, readChar)
@@ -166,10 +166,10 @@ checkWritableHandle action handle_@Handle__ {haType, haByteBuffer, haCharBuffer,
           flushCharReadBuffer handle_
           flushByteReadBuffer handle_
           charBuffer' <- readIORef haCharBuffer
-          writeIORef haCharBuffer charBuffer' {bufState = WriteBuffer}
+          writeIORef haCharBuffer $! charBuffer' {bufState = WriteBuffer}
           byteBuffer <- readIORef haByteBuffer
           byteBuffer' <- Buffered.emptyWriteBuffer haDevice byteBuffer
-          writeIORef haByteBuffer byteBuffer'
+          writeIORef haByteBuffer $! byteBuffer'
       action handle_
     _ -> action handle_
 
@@ -200,9 +200,9 @@ checkReadableHandle action handle_@Handle__ {haType, haByteBuffer, haCharBuffer}
             True -> flushWriteBuffer handle_
             False -> return ()
           charBuffer <- readIORef haCharBuffer
-          writeIORef haCharBuffer charBuffer {bufState = ReadBuffer}
+          writeIORef haCharBuffer $! charBuffer {bufState = ReadBuffer}
           byteBuffer' <- readIORef haByteBuffer
-          writeIORef haByteBuffer byteBuffer' {bufState = ReadBuffer}
+          writeIORef haByteBuffer $! byteBuffer' {bufState = ReadBuffer}
       action handle_
     _ -> action handle_
 
@@ -269,7 +269,7 @@ flushByteWriteBuffer Handle__ {haByteBuffer, haDevice} = do
     True -> return ()
     False -> do
       byteBuffer' <- Buffered.flushWriteBuffer haDevice byteBuffer
-      writeIORef haByteBuffer byteBuffer'
+      writeIORef haByteBuffer $! byteBuffer'
 
 -- | Text goes to the byte buffer at once, so the character buffer of a
 -- write handle is always empty.
@@ -278,14 +278,14 @@ flushCharBuffer handle_@Handle__ {haCharBuffer} = do
   charBuffer <- readIORef haCharBuffer
   case bufState charBuffer of
     ReadBuffer -> flushCharReadBuffer handle_
-    WriteBuffer -> writeIORef haCharBuffer charBuffer {bufL = 0, bufR = 0}
+    WriteBuffer -> writeIORef haCharBuffer $! charBuffer {bufL = 0, bufR = 0}
 
 -- | Text reads take their bytes from the byte buffer at once, so the
 -- character buffer of a read handle is always empty.
 flushCharReadBuffer :: Handle__ -> IO ()
 flushCharReadBuffer Handle__ {haCharBuffer} = do
   charBuffer <- readIORef haCharBuffer
-  writeIORef haCharBuffer charBuffer {bufL = 0, bufR = 0}
+  writeIORef haCharBuffer $! charBuffer {bufL = 0, bufR = 0}
 
 -- | Drop the unread bytes. A seekable device moves back by the same
 -- count.
@@ -301,7 +301,7 @@ flushByteReadBuffer Handle__ {haByteBuffer, haDevice} = do
           _ <- seek haDevice RelativeSeek (negate (fromIntegral (bufferElems byteBuffer)))
           return ()
         False -> return ()
-      writeIORef haByteBuffer byteBuffer {bufL = 0, bufR = 0}
+      writeIORef haByteBuffer $! byteBuffer {bufL = 0, bufR = 0}
 
 -- ---------------------------------------------------------------------
 -- Handle construction
@@ -464,8 +464,8 @@ hClose_handle_ handle_@Handle__ {haDevice, haOtherSide, haBuffers, haCharBuffer,
       Nothing -> trymaybe (close haDevice)
       Just _ -> return Nothing
   writeIORef haBuffers BufferListNil
-  writeIORef haCharBuffer noCharBuffer
-  writeIORef haByteBuffer noByteBuffer
+  writeIORef haCharBuffer $! noCharBuffer
+  writeIORef haByteBuffer $! noByteBuffer
   return (handle_ {haType = ClosedHandle}, closeException)
 
 noCharBuffer :: CharBuffer
@@ -510,7 +510,7 @@ hLookAhead_ handle_@Handle__ {haByteBuffer} = do
       case result of
         Nothing -> ioe_EOF
         Just character -> do
-          writeIORef haByteBuffer buffer
+          writeIORef haByteBuffer $! buffer
           return character
 
 -- | Decode characters from the byte buffer of a readable handle into the

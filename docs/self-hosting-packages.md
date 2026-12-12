@@ -32,7 +32,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | appar | 0.1.8 | hackage:0 | bytestring |
 | base16-bytestring | 1.0.2.0 | hackage:1 | bytestring |
 | base64-bytestring | 1.2.1.0 | hackage:1 | bytestring |
-| containers | 0.7 | hackage:0 | array, deepseq |
+| containers | 0.8.1 | hackage:0 | array, deepseq |
 | binary | 0.8.9.3 | hackage:0 | array, bytestring, containers |
 | cereal | 0.5.8.3 | hackage:0 | array, bytestring, containers |
 | commutative-semigroups | 0.2.0.2 | hackage:0 | containers |
@@ -42,7 +42,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | data-default-class | 0.2.0.0 | hackage:0 | data-default |
 | erf | 2.0.0.0 | hackage:0 |  |
 | groups | 0.5.3 | hackage:0 |  |
-| half | 0.3.3 | hackage:3 | binary, deepseq |
+| half | 0.3.4 | hackage:0 | binary, deepseq |
 | haskell-lexer | 1.2.1 | hackage:0 |  |
 | integer-gmp | 1.1 | hackage:0 |  |
 | integer-logarithms | 1.0.5 | hackage:0 | array |
@@ -62,7 +62,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | prettyprinter | 1.7.2 | hackage:0 | text |
 | prettyprinter-ansi-terminal | 1.1.4 | hackage:0 | ansi-terminal, prettyprinter, text |
 | th-compat | 0.1.7 | hackage:0 |  |
-| time | 1.14 | hackage:1 | deepseq |
+| time | 1.15 | hackage:0 | deepseq |
 | cookie | 0.5.1 | hackage:0 | bytestring, data-default-class, deepseq, text, time |
 | time-hourglass | 0.3.0 | hackage:0 | deepseq |
 | transformers | 0.6.3.0 | hackage:2 |  |
@@ -82,13 +82,13 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | network-uri | 2.6.4.2 | hackage:1 | deepseq, parsec, th-compat |
 | pretty-show | 1.10 | hackage:0 | array, filepath, haskell-lexer, pretty, text |
 | primitive | 0.9.1.0 | hackage:1 | deepseq, transformers |
-| cborg | 0.2.10.0 | hackage:3 | array, bytestring, containers, deepseq, half, primitive, text |
+| cborg | 0.2.10.0 | hackage:4 | array, bytestring, containers, deepseq, half, primitive, text |
 | random | 1.3.1 | hackage:1 | bytestring, deepseq, mtl, splitmix, transformers |
 | safe-exceptions | 0.1.7.4 | hackage:1 | deepseq, exceptions, transformers |
 | scientific | 0.3.10.0 | hackage:0 | binary, bytestring, containers, deepseq, hashable, integer-logarithms, primitive, text |
 | megaparsec | 9.8.3 | hackage:0 | array, bytestring, case-insensitive, containers, deepseq, mtl, parser-combinators, scientific, text, transformers |
 | aihc-cabal-syntax | 2.0.0.0 | hackage:0 | bytestring, containers, megaparsec, parser-combinators, text |
-| aihc-parser | 8.0.1.0 | hackage:0 | bytestring, containers, deepseq, megaparsec, prettyprinter, text |
+| aihc-parser | 9.0.0.0 | hackage:0 | bytestring, containers, deepseq, megaparsec, prettyprinter, text |
 | text-short | 0.1.6.1 | hackage:0 | binary, bytestring, deepseq, hashable, text |
 | base16 | 2.0 | hackage:0 | bytestring, deepseq, primitive, text, text-short |
 | base64 | 2.1 | hackage:0 | bytestring, deepseq, text, text-short |
@@ -136,7 +136,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | monoidmap | 0.2.0.1 | hackage:0 | containers, deepseq, groups, monoid-subclasses, monoidmap-internal |
 | aihc-resolve | 0.1.0.0 | local:components/aihc-resolve | aihc-parser, containers, deepseq, monoidmap, text |
 | aihc-tc | 0.1.0.0 | local:components/aihc-tc | aihc-parser, aihc-resolve, containers, deepseq, monoidmap, text, transformers |
-| serialise | 0.2.6.1 | hackage:5 | array, bytestring, cborg, containers, half, hashable, primitive, strict, text, these, time, unordered-containers, vector |
+| serialise | 0.2.6.1 | hackage:6 | array, bytestring, cborg, containers, half, hashable, primitive, strict, text, these, time, unordered-containers, vector |
 | wl-pprint-annotated | 0.1.0.3 | hackage:2 | containers, deepseq, text |
 | hedgehog | 1.7 | hackage:1 | ansi-terminal, async, barbies, bytestring, concurrent-output, containers, deepseq, directory, erf, exceptions, lifted-async, mmorph, monad-control, mtl, pretty-show, primitive, random, resourcet, safe-exceptions, stm, text, time, transformers, transformers-base, wl-pprint-annotated |
 | tasty-hedgehog | 1.4.0.2 | hackage:9 | hedgehog, tagged, tasty |
@@ -146,4 +146,5 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | tls | 2.6.5 | hackage:0 | base16-bytestring, bytestring, cereal, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-x509, crypton-x509-store, crypton-x509-validation, data-default, ech-config, hpke, mtl, network, ram, random, serialise, stm, transformers, unix-time, zlib |
 | crypton-connection | 0.4.6 | hackage:4 | bytestring, containers, crypton-socks, crypton-x509-store, crypton-x509-system, data-default, network, tls |
 | http-client-tls | 0.4.0 | hackage:0 | base16, bytestring, case-insensitive, containers, cryptohash-md5, crypton-connection, data-default, exceptions, http-client, http-types, network, network-uri, text, tls, transformers |
-| aihc | 0.3.6 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib |
+| zstd | 0.1.4.0 | hackage:0 | bytestring, deepseq |
+| aihc | 0.3.6 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |

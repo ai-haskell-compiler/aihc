@@ -73,6 +73,7 @@ tests =
       runtimeProgramTest "-B0 copies nursery survivors into gen2 directly" ["+RTS", "-B0", "-RTS"] (gen1CountSource 0),
       runtimeProgramTest "-B3 keeps survivors in gen1 for three collections" ["+RTS", "-B3", "-RTS"] (gen1CountSource 3),
       runtimeProgramTest "a thread record stays in gen2 at one address" [] globalThreadSource,
+      runtimeProgramTest "a large environment leaves no stale words in the global table" [] largeEnvironmentSource,
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
       runtimeProgramTest "barrier work that reaches the -R budget makes the next reservation collect" ["+RTS", "-R64", "-RTS"] barrierBudgetSource,
@@ -785,6 +786,37 @@ globalThreadSource =
       "}"
     ]
 
+-- | Each import of the environment puts its strings in a small pinned byte
+-- array, and a collection gives the dead arrays back to the pool of small
+-- pinned blocks. The global table of 'aihc_machine_new' can take one of
+-- them, and the collection for the first thread visits each global. Thus,
+-- the table must start with null globals and not with the old text. The
+-- large environment makes the collections that free the small arrays.
+largeEnvironmentSource :: String
+largeEnvironmentSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <string.h>",
+      "static char small[64];",
+      "static char large[40000];",
+      "int main(void) {",
+      "  char *environment[] = {small, NULL};",
+      "  for (size_t length = 4; length < sizeof(small); ++length) {",
+      "    memset(small, 'x', length);",
+      "    memcpy(small, \"A=\", 2);",
+      "    small[length] = 0;",
+      "    aihc_environment_initialize(environment);",
+      "  }",
+      "  memset(large, 'x', sizeof(large) - 1);",
+      "  memcpy(large, \"A=\", 2);",
+      "  environment[0] = large;",
+      "  aihc_environment_initialize(environment);",
+      "  aihc_machine_new(1);",
+      "  return 0;",
+      "}"
+    ]
+
 -- | A minor collection scans each young stack chunk, so a stack growth
 -- charges its chunk to the nursery. The program grows the stack by whole
 -- chunks without an allocation, and the heap limit goes down by one chunk
@@ -1016,7 +1048,7 @@ runtimeStatisticsTest name requested ending =
           assertBool "the statistics file exists" present
           members <- readJsonObject "statistics" (statisticsFile directory)
           statistics <- Map.fromList <$> traverse (integerMember "statistics") members :: IO (Map String Integer)
-          assertEqual "field names" ["allocated_bytes", "escape_count", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "live_bytes", "peak_heap_bytes", "push_count", "schema"] (Map.keys statistics)
+          assertEqual "field names" ["allocated_bytes", "escape_count", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "live_bytes", "peak_heap_bytes", "push_count", "schema", "stm_commit_count", "stm_wait_count", "stm_wake_count"] (Map.keys statistics)
           assertEqual "schema" (Just 5) (Map.lookup "schema" statistics)
           -- After the counter reset, one leaf and 1000 cells use 8 + 1000 * 16 bytes.
           assertEqual "allocated_bytes" (Just 16008) (Map.lookup "allocated_bytes" statistics)

@@ -30,6 +30,7 @@ library
     native/aihc_gc.c
     native/aihc_heap_profile.c
     native/aihc_heap_regions.c
+    native/aihc_info_sources.c
     native/aihc_limbs.c
     native/aihc_runtime.c
     native/aihc_ticky.c

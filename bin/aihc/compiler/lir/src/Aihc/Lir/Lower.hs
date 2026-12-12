@@ -198,6 +198,12 @@ data LowerOptions = LowerOptions
     -- code of an optimized unit. Each unit holds its own descriptors, so
     -- the units do not need a whole-program build.
     lowerProfileCostCentres :: !Bool,
+    -- | Give the unit a table of the source of each of its info tables,
+    -- and put the address of the table in the registry section. The
+    -- runtime reads the registry for 'GHC.InfoProv.whereFrom', the heap
+    -- profile by info table, and the eventlog. The table does not change
+    -- the code. See 'lowerInfoSources'.
+    lowerInfoTableMap :: !Bool,
     -- | Copy small continuations into the functions that call them by
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
@@ -215,6 +221,8 @@ data ModuleSettings = ModuleSettings
     moduleTicky :: !Bool,
     -- | See 'lowerProfileCostCentres'.
     moduleProfileCostCentres :: !Bool,
+    -- | See 'lowerInfoTableMap'.
+    moduleInfoTableMap :: !Bool,
     -- | See 'lowerCopyContinuations'.
     moduleCopyContinuations :: !Bool,
     -- | Give each private function a named symbol in the object, so that a
@@ -227,7 +235,7 @@ data ModuleSettings = ModuleSettings
 -- | No bounds checks, no profile, copies of continuations, and no debug
 -- symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleCopyContinuations = True, moduleDebugSymbols = False}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleDebugSymbols = False}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -239,6 +247,7 @@ libraryOptions target settings =
       lowerProfileAllocations = moduleProfileAllocations settings,
       lowerTicky = moduleTicky settings,
       lowerProfileCostCentres = moduleProfileCostCentres settings,
+      lowerInfoTableMap = moduleInfoTableMap settings,
       lowerCopyContinuations = moduleCopyContinuations settings
     }
 
@@ -257,7 +266,7 @@ lowerModule target settings =
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerCopyContinuations = False} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -298,12 +307,12 @@ consumeActions env output = consume Set.empty
 newtype LowerPartUses = LowerPartUses (Set Symbol)
 
 -- | Whether 'lowerModulePartsTo' can lower a module with these settings.
--- The profiles and the ticky counters keep one table for the whole unit,
--- and each part would make its own table. Thus a unit with a profile or
--- with ticky counters is lowered in one part.
+-- The profiles, the ticky counters, and the info table map keep one table
+-- for the whole unit, and each part would make its own table. Thus a unit
+-- with one of them is lowered in one part.
 lowerPartitionable :: ModuleSettings -> Bool
 lowerPartitionable settings =
-  not (moduleProfileAllocations settings || moduleTicky settings || moduleProfileCostCentres settings)
+  not (moduleProfileAllocations settings || moduleTicky settings || moduleProfileCostCentres settings || moduleInfoTableMap settings)
 
 -- | Lower one module in parts that are independent of each other, thus
 -- they can run at the same time. The first list holds the parts. Each part
@@ -447,7 +456,22 @@ data RuntimeInfo = RuntimeInfo
     infoConstructorIndex :: !Int,
     -- | The function or constructor whose cost centre the table names when
     -- the unit has cost centres. See 'lowerProfileCostCentres'.
-    infoCostCentre :: !(Maybe FunctionName)
+    infoCostCentre :: !(Maybe FunctionName),
+    -- | The source of the table, for the info table map. See
+    -- 'lowerInfoTableMap'.
+    infoSource :: !(Maybe InfoSource)
+  }
+
+-- | The source of an info table: the source binding or the constructor,
+-- and the GRIN function of the code. CPS conversion makes a continuation
+-- function for a binding, and the continuation has the binding as its
+-- source. A constructor table has the constructor as both.
+data InfoSource = InfoSource
+  { sourceBinding :: !FunctionName,
+    sourceLabel :: !FunctionName,
+    -- | The location of the binding or the constructor in its source
+    -- file, if the compiler knows it.
+    sourceLocation :: !(Maybe GrinSourceLocation)
   }
 
 -- | Function bodies are separate from the shared conversion metadata.
@@ -608,6 +632,11 @@ data LowerState = LowerState
     -- | The descriptor of each cost centre so far, by the name of the
     -- function that the cost centre names.
     stateCostCentres :: !(Map FunctionName Symbol),
+    -- | See 'lowerInfoTableMap'.
+    stateInfoTableMap :: !Bool,
+    -- | Each info table of the unit so far with its source, latest first.
+    -- See 'lowerInfoSources'.
+    stateInfoSources :: ![(Symbol, InfoSource)],
     -- | The allocation counter of each info table so far: its index and
     -- the name the profile shows.
     stateProfileSites :: !(Map Symbol (Int, Text)),
@@ -729,6 +758,8 @@ initialLowerState options env gcProgram =
       stateProfileAllocations = lowerProfileAllocations options,
       stateProfileCostCentres = lowerProfileCostCentres options,
       stateCostCentres = Map.empty,
+      stateInfoTableMap = lowerInfoTableMap options,
+      stateInfoSources = [],
       stateProfileSites = Map.empty,
       stateTickyFunctions = Map.empty,
       -- An extern function of the program is an entry of another unit.
@@ -873,7 +904,8 @@ lowerEnvironment options gcProgram =
               -- with the name of the constructor, so a heap profile by info
               -- table can name its objects. The partial table has its next
               -- stage in that word.
-              infoCostCentre = if stage == SaturatedConstructor then Just (FunctionName name) else Nothing
+              infoCostCentre = if stage == SaturatedConstructor then Just (FunctionName name) else Nothing,
+              infoSource = Just (InfoSource (FunctionName name) (FunctionName name) (Map.lookup name (grinSourceLocations program)))
             }
         )
       | (name, layouts) <- constructorLayouts,
@@ -904,7 +936,10 @@ lowerEnvironment options gcProgram =
               infoObjectKind = runtimeInfoKeyObjectKind key,
               infoSrt = Map.lookup name srtSymbols,
               infoConstructorIndex = 0,
-              infoCostCentre = if name `Set.member` forwardingFunctions then Nothing else Just (costCentreFunction continuationFunctions name)
+              infoCostCentre = if name `Set.member` forwardingFunctions then Nothing else Just (costCentreFunction continuationFunctions name),
+              infoSource =
+                let binding = costCentreFunction continuationFunctions name
+                 in Just (InfoSource binding name (Map.lookup (unFunctionName binding) (grinSourceLocations program)))
             }
         )
       | (key, symbol) <- Map.toAscList infoSymbols,
@@ -1681,6 +1716,7 @@ lowerUnitActions env program =
     <> [lowerAllocationProfile | lowerProfileAllocations (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerTickyTable | lowerTicky (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerCostCentres | lowerProfileCostCentres (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerInfoSources | lowerInfoTableMap (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
   where
     actions = unitActions env program
 
@@ -1698,7 +1734,7 @@ data UnitActions = UnitActions
   }
 
 unitActions :: LowerEnv -> GrinProgram -> UnitActions
-unitActions env program@(GrinProgram _ _ _ _ functions _ _) =
+unitActions env program@(GrinProgram _ _ _ _ functions _ _ _) =
   UnitActions
     { unitChecks = [mapM_ validateRuntimeRep (programRuntimeReps program), mapM_ validateSlotRep (programSlotReps program)],
       unitGroups =
@@ -1984,6 +2020,10 @@ lowerInfo info = do
     failWith (LowerUnsupportedValue ("an info table with a next stage that its kind does not allow: " <> unSymbol (infoSymbol info)))
   bitmap <- internBitmap (infoBitmap info)
   entry <- traverse (enterFunction (infoSymbol info)) (infoEnter info)
+  mapping <- gets stateInfoTableMap
+  forM_ (infoSource info) $ \source ->
+    when mapping $
+      modify' (\state -> state {stateInfoSources = (infoSymbol info, source) : stateInfoSources state})
   profiling <- gets stateProfileCostCentres
   costCentre <- case infoCostCentre info of
     Just name | profiling, not hasNext -> Just <$> costCentreSymbol name
@@ -2086,7 +2126,8 @@ continuationInfoItems spec = lowerInfo info
           infoObjectKind = runtimeObjectClosure,
           infoSrt = Nothing,
           infoConstructorIndex = 0,
-          infoCostCentre = Nothing
+          infoCostCentre = Nothing,
+          infoSource = Nothing
         }
     -- Info tables carry pointer bitmaps, so recover a representation from
     -- the Lir type.
@@ -2384,21 +2425,107 @@ costCentreMagic = 0x6169686363637631
 lowerCostCentres :: LowerM ()
 lowerCostCentres = do
   centres <- gets (List.sortOn snd . Map.toList . stateCostCentres)
-  let (scopes, bases) = unzip [(scope, base) | (name, _) <- centres, let (scope, base) = costCentreParts name]
+  let (scopes, bases) = unzip [functionNameParts name | (name, _) <- centres]
       texts = Map.fromList (zip (List.nub (concat [[moduleName, packageName] | (packageName, moduleName) <- scopes] <> bases)) [0 :: Int ..])
       textSymbol text = Symbol ("aihc_cost_centre_text_" <> T.pack (show (texts Map.! text)))
   forM_ (List.sortOn snd (Map.toList texts)) $ \(text, _) ->
     emitItem (ItemData (DataItem (textSymbol text) Internal False 1 [DataBytes (TE.encodeUtf8 text), DataInt I8 0]))
   forM_ (zip centres (zip scopes bases)) $ \((_, symbol), ((packageName, moduleName), base)) ->
     emitItem (ItemData (DataItem symbol Internal False 8 [DataInt I64 costCentreMagic, DataSymbol (textSymbol base) 0, DataSymbol (textSymbol moduleName) 0, DataSymbol (textSymbol packageName) 0]))
+
+-- | The package, the module, and the name of a GRIN function or
+-- constructor, as the profiles show them. A name without a scope has an
+-- empty package and module.
+functionNameParts :: FunctionName -> ((Text, Text), Text)
+functionNameParts name =
+  case grinNameScope (unFunctionName name) of
+    Just (GrinScope packageName moduleName, base) -> ((printable packageName, printable moduleName), printable (dropSigil base))
+    Nothing -> (("", ""), printable (dropSigil (unFunctionName name)))
   where
-    costCentreParts name =
-      case grinNameScope (unFunctionName name) of
-        Just (GrinScope packageName moduleName, base) -> ((printable packageName, printable moduleName), printable (dropSigil base))
-        Nothing -> (("", ""), printable (dropSigil (unFunctionName name)))
     -- A GRIN function of a value has the name of the value after a sigil.
     dropSigil text = fromMaybe text (T.stripPrefix "$" text)
     printable = T.map (\c -> if c < ' ' then ':' else c)
+
+-- | The value in the first word of the table of info table sources of a
+-- unit. The runtime reads a table only when this word is in it. The
+-- runtime has the same value in @AIHC_INFO_SOURCES_MAGIC@.
+infoSourcesMagic :: Integer
+infoSourcesMagic = 0x6169686369737631
+
+-- | The table of info table sources of a unit, and its entry in the
+-- registry section. See @AihcInfoSources@ in the runtime. The table holds
+-- the magic word, the number of entries, and the address of the strings of
+-- the unit. Each entry then holds the address of its info table and the
+-- offsets of its texts in the strings: the name, the label, the module,
+-- the package, and the file. The span follows: the start line, the end
+-- line, the start column, and the end column. Offset zero is the empty
+-- text. A label that is the same as the name is empty, and a span that
+-- the compiler does not know is zero. Each text is in the strings once.
+lowerInfoSources :: LowerM ()
+lowerInfoSources = do
+  sources <- gets (reverse . stateInfoSources)
+  unless (null sources) $ do
+    let rows = [(symbol, infoSourceTexts source, sourceLocation source) | (symbol, source) <- sources]
+        texts =
+          uniqueTexts
+            ( ""
+                : concat
+                  [ [name, label, moduleName, packageName] <> maybe [] (pure . grinLocationFile) location
+                  | (_, (name, label, moduleName, packageName), location) <- rows
+                  ]
+            )
+        offsets = Map.fromList (zip texts (scanl (\offset text -> offset + BS.length (TE.encodeUtf8 text) + 1) 0 texts))
+        offset text = DataInt I32 (toInteger (offsets Map.! text))
+        entry (symbol, (name, label, moduleName, packageName), location) =
+          [ DataSymbol symbol 0,
+            offset name,
+            offset label,
+            offset moduleName,
+            offset packageName,
+            offset (maybe "" grinLocationFile location),
+            DataInt I32 (spanField 32 grinLocationStartLine location),
+            DataInt I32 (spanField 32 grinLocationEndLine location),
+            DataInt I16 (spanField 16 grinLocationStartColumn location),
+            DataInt I16 (spanField 16 grinLocationEndColumn location)
+          ]
+        -- A field that does not fit in its word is zero, which is the
+        -- value of an unknown span.
+        spanField :: Int -> (GrinSourceLocation -> Int) -> Maybe GrinSourceLocation -> Integer
+        spanField bits select location =
+          case toInteger . select <$> location of
+            Just value | value > 0 && value < 2 ^ bits -> value
+            _ -> 0
+    emitItem (ItemData (DataItem infoSourcesStringsSymbol Internal False 1 [DataBytes (BS.concat [TE.encodeUtf8 text <> BS.singleton 0 | text <- texts])]))
+    emitItem
+      ( ItemData
+          ( DataItem
+              infoSourcesSymbol
+              Internal
+              False
+              8
+              ([DataInt I64 infoSourcesMagic, DataInt I64 (toInteger (length rows)), DataSymbol infoSourcesStringsSymbol 0] <> concatMap entry rows)
+          )
+      )
+    emitItem (ItemInfoSources infoSourcesSymbol)
+  where
+    -- Each text once, in the order of its first use.
+    uniqueTexts = go Set.empty
+      where
+        go _ [] = []
+        go seen (text : rest)
+          | text `Set.member` seen = go seen rest
+          | otherwise = text : go (Set.insert text seen) rest
+    infoSourceTexts source =
+      let ((packageName, moduleName), name) = functionNameParts (sourceBinding source)
+          (_, label) = functionNameParts (sourceLabel source)
+       in (name, if label == name then "" else label, moduleName, packageName)
+
+-- | The symbols of the table and its strings. The table symbol must not be
+-- the name of the registry section: an assembler makes a symbol with the
+-- name of each ELF section.
+infoSourcesSymbol, infoSourcesStringsSymbol :: Symbol
+infoSourcesSymbol = Symbol "aihc_info_sources_table"
+infoSourcesStringsSymbol = Symbol "aihc_info_sources_strings"
 
 varBase :: GrinVar -> Text
 varBase var = T.filter (\character -> character /= '"' && character /= '\\') (grinVarName var)

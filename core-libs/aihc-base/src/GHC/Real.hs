@@ -532,14 +532,6 @@ integerDivModChecked numerator denominator =
         False -> (quotient, divisionRemainder)
 {-# NOINLINE integerDivModChecked #-}
 
-integralDivMod :: (Integral a) => a -> a -> (a, a)
-integralDivMod numerator denominator =
-  case quotRem numerator denominator of
-    (quotient, divisionRemainder) ->
-      case signum divisionRemainder == negate (signum denominator) of
-        True -> (quotient - 1, divisionRemainder + denominator)
-        False -> (quotient, divisionRemainder)
-
 firstOfPair :: (a, b) -> a
 firstOfPair (first, _) = first
 

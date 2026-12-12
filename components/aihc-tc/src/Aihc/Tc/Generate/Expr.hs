@@ -3344,6 +3344,11 @@ checkCmd ambient env stackTy resultTy command =
       prepareScrutinee scrutineeCts
       results <- mapM (checkCmdAlt ambient env stackTy resultTy scrutineeTy) alternatives
       pure (typed (CmdCase scrutinee' (map fst results)), scrutineeCts <> concatMap snd results)
+    -- The resolver gives an error for the control operator form. Thus, the
+    -- type checker does not get this form from a resolved module.
+    CmdArrForm {} -> do
+      emitError ambient (OtherError "unsupported command form in TC MVP: CmdArrForm")
+      pure (command, [])
   where
     -- The parser gives no span to some commands. The checked command then
     -- gets the span of the syntax around it, as a checked expression does.

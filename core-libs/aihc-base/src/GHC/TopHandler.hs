@@ -125,9 +125,23 @@ topHandler exception = catch (handleException safeExit exception) topHandler
 topHandlerFastExit :: SomeException -> IO a
 topHandlerFastExit exception = catch (handleException fastExit exception) topHandlerFastExit
 
+-- | Handle an exception of the main action. The callers catch an exception
+-- of this handler and call the handler again, as in GHC. But a report to
+-- the standard error can fail each time, for example when the standard
+-- error is a pipe without a reader. Thus, as the disaster handler of GHC
+-- does, the handler ends the program with the exit status 1 when the report
+-- fails. Without this, the handler and its callers make a loop that does
+-- not stop, and the stack of the loop grows without a limit.
 handleException :: (Int -> IO a) -> SomeException -> IO a
 handleException exit exception = do
   flushStdHandles
+  catch (exitForException exit exception) (exitOnReportFailure exit)
+
+exitOnReportFailure :: (Int -> IO a) -> SomeException -> IO a
+exitOnReportFailure exit _ = exit 1
+
+exitForException :: (Int -> IO a) -> SomeException -> IO a
+exitForException exit exception =
   case (fromException exception :: Maybe ExitCode) of
     Just ExitSuccess -> exit 0
     Just (ExitFailure status) -> exit status

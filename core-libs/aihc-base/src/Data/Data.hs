@@ -52,6 +52,7 @@ import Data.Functor.Product (Product (..))
 import Data.Functor.Sum (Sum (..))
 import Data.Maybe (Maybe (..))
 import Data.Semigroup (Arg (..), First (..), Last (..), Max (..), Min (..), WrappedMonoid (..))
+import Data.Version (Version (..))
 import Data.Typeable
 import Data.Void (Void, absurd)
 import GHC.Err (errorWithoutStackTrace)
@@ -905,6 +906,19 @@ argConstr = mkConstr argDataType "Arg" [] Prefix
 
 argDataType :: DataType
 argDataType = mkDataType "Data.Semigroup.Arg" [argConstr]
+
+instance Data Version where
+  gfoldl k z (Version branch tags) = z Version `k` branch `k` tags
+  gunfold k z _ = k (k (z Version))
+  toConstr _ = versionConstr
+  dataTypeOf _ = versionDataType
+
+versionConstr :: Constr
+versionConstr = mkConstr versionDataType "Version" ["versionBranch", "versionTags"] Prefix
+
+-- | GHC 9.10 and later give the module of "ghc-internal" in this name.
+versionDataType :: DataType
+versionDataType = mkDataType "GHC.Internal.Data.Version.Version" [versionConstr]
 
 instance forall k l (f :: k -> Type) (g :: l -> k) (a :: l). (Typeable k, Typeable l, Typeable f, Typeable g, Typeable a, Data (f (g a))) => Data (Compose f g a) where
   gfoldl k z (Compose x) = z Compose `k` x

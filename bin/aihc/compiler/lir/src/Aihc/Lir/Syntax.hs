@@ -84,6 +84,12 @@ data Item
   | ItemData !DataItem
   | ItemExternData !Symbol
   | ItemConstant !Constant
+  | -- | @info_sources \@table@: the unit puts the address of its table of
+    -- info table sources in the registry that the runtime reads. The
+    -- registry is one section of the executable, so the link keeps the
+    -- address of each unit that it takes. See "Info table provenance
+    -- design" in the developer manual.
+    ItemInfoSources !Symbol
   | -- | @include "path"@: the constants of another file, whose path is
     -- relative to the directory of the including file.
     -- "Aihc.Lir.Resolve" replaces the item with those constants.

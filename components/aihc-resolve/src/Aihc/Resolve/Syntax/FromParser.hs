@@ -34,6 +34,7 @@ module Aihc.Resolve.Syntax.FromParser
     fromParserDecl,
     fromParserExpr,
     fromParserPattern,
+    fromParserCmd,
     fromParserType,
     fromParserTyVarBinder,
     fromParserTypeFamilyInjectivity,
@@ -170,6 +171,9 @@ fromParserExpr = plain convertExpr
 
 fromParserPattern :: P.Pattern -> Pattern
 fromParserPattern = plain convertPattern
+
+fromParserCmd :: P.Cmd -> Cmd
+fromParserCmd = plain convertCmd
 
 fromParserType :: P.Type -> Type
 fromParserType = plain convertType
@@ -336,6 +340,7 @@ convertPattern hooks pat =
     P.PBuiltinCon builtin tys pats -> PBuiltinCon builtin <$> traverse (convertType hooks) tys <*> traverse (convertPattern hooks) pats
     P.PInfix left op right -> (\left' right' -> PInfix left' (fromParserName op) right') <$> convertPattern hooks left <*> convertPattern hooks right
     P.PView expr inner -> PView <$> convertExpr hooks expr <*> convertPattern hooks inner
+    P.POr alts -> POr <$> traverse (convertPattern hooks) alts
     P.PAs name inner -> PAs (fromParserUnqualifiedName name) <$> convertPattern hooks inner
     P.PStrict inner -> PStrict <$> convertPattern hooks inner
     P.PIrrefutable inner -> PIrrefutable <$> convertPattern hooks inner
@@ -739,6 +744,7 @@ convertCmd hooks cmd =
     P.CmdLam pats body -> CmdLam <$> traverse (convertPattern hooks) pats <*> go body
     P.CmdApp inner arg -> CmdApp <$> go inner <*> expr arg
     P.CmdPar inner -> CmdPar <$> go inner
+    P.CmdArrForm operator commands -> CmdArrForm <$> expr operator <*> traverse go commands
   where
     go = convertCmd hooks
     expr = convertExpr hooks

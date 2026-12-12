@@ -55,11 +55,13 @@ The generated code has this shape:
 if-whnf value
   call after_eval parent captures... value
 else
-  continuation <- store after_eval_frame(parent, captures...)
+  continuation <- store after_eval(parent, captures...)
   cps-eval value continuation
 ```
 
 Both branches use the same generated continuation function.
+Its parameters are the parent continuation, the captures in the order of the frame fields, and the value.
+Thus the function is also the entry of the frame.
 The ready branch passes captures directly and creates no heap frame.
 The slow branch stores captures in the normal continuation frame.
 A continuation frame is on the thread stack and not in the managed heap.

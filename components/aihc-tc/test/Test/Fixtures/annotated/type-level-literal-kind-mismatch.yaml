@@ -9,5 +9,6 @@ modules:
   data Tagged (name :: Symbol) = Tagged
   type Wrong :: Type
   type Wrong = Tagged 'x'
-status: xfail
+typechecks: [false]
+status: pass
 reason: a character literal has kind Char, which is not the Symbol the parameter demands

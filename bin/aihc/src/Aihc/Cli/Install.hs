@@ -9,6 +9,7 @@ module Aihc.Cli.Install
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
+    entryModuleName,
     entryTopHandlerModule,
     FcModule (..),
     CompileObservation (..),
@@ -46,6 +47,7 @@ module Aihc.Cli.Install
     runInstall,
     runInstallWith,
     sourceFileModuleName,
+    withSearchPath,
 
     -- * The front end, one phase at a time
 
@@ -167,8 +169,9 @@ import Aihc.Cli.TaskGraph
     allocateTaskIds,
     renderDuration,
     renderTaskTimeline,
-    runTaskGraphWith,
+    runTaskGraphWithSlots,
   )
+import Aihc.Cli.WorkerSlots (newWorkerSlots)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, warningAction)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
@@ -269,6 +272,7 @@ import Aihc.Resolve
     prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
+    resolvedBoots,
     resolvedModules,
     withResolveWarnings,
   )
@@ -337,7 +341,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
+import Data.List (dropWhileEnd, foldl', intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -693,6 +697,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
+    -- | Give each unit a table of the source of each of its info tables,
+    -- as @--info-table-map@ asks.
+    compileInfoTableMap :: !Bool,
     compileNoCode :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
@@ -817,6 +824,11 @@ data PhaseOutput = PhaseOutput
 entryTopHandlerModule :: Text
 entryTopHandlerModule = "GHC.TopHandler"
 
+-- | The name of the module that the driver generates for the entry of an
+-- executable.
+entryModuleName :: Text
+entryModuleName = "Aihc.Entry"
+
 -- | The modules of a package of 'componentHiddenDependencies' that the
 -- modules of a component see: the module that the generated entry module
 -- imports, and the modules that the desugared syntax uses without an
@@ -855,7 +867,10 @@ data ExecutableComponent = ExecutableComponent
     componentBuildTools :: ![ToolPlan],
     -- | The source files and the C inputs of the executable, given every
     -- package below it as it builds.
-    componentInputs :: [InstalledPackage] -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo)
+    componentInputs :: [InstalledPackage] -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo),
+    -- | The source file of a module that the component imports but does
+    -- not list. See 'moduleBuildFindModule'.
+    componentFindModule :: Text -> IO (Maybe HackageCabal.FileInfo)
   }
 
 -- | An executable after the install graph: its objects, and the packages
@@ -873,7 +888,10 @@ data CompiledExecutable = CompiledExecutable
     -- | The identity of the @aihc-prim@ package that the executable builds against.
     compiledPrimPackage :: !PackageId,
     -- | See 'componentRuntimeOptions'.
-    compiledRuntimeOptions :: ![Text]
+    compiledRuntimeOptions :: ![Text],
+    -- | The directory of each build tool of the executable, after the
+    -- tool is built. See 'componentBuildTools'.
+    compiledToolDirectories :: ![FilePath]
   }
 
 data CompiledPackageModules = CompiledPackageModules
@@ -1057,6 +1075,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfile = False,
         compileTicky = False,
         compileDebugSymbols = False,
+        compileInfoTableMap = False,
         compileNoCode = False,
         compileOptimization = level,
         compileTarget = target,
@@ -1087,11 +1106,14 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the
 -- packages the user named alone, so a dependency in the store is never
--- rejected for lacking those outputs.
+-- rejected for lacking those outputs. The info table map also names only
+-- those packages, as each unit has its own table. Thus a dependency keeps
+-- its store entry.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   config
     { compileKeepCore = False,
+      compileInfoTableMap = False,
       compileRemarks = False,
       compileKeepGrin = False,
       compileKeepLir = False,
@@ -1491,6 +1513,13 @@ dependencyPlans locations components = reverse (filter ((storeOnly LazyMap.!) . 
 installPlans :: ModuleCompileConfig -> InstallLocations -> [PackagePlan] -> IO ()
 installPlans config locations plans = void (installGraph (dependencyCompileConfig config) locations plans [])
 
+-- | The threads of the install graph more than its worker slots. A task
+-- that waits for the remote build cache gives back its slot, and one of
+-- these threads can then start a different task. Thus this number of tasks
+-- can wait for the remote build cache at one time with no loss of slots.
+cacheWaitingThreads :: Int
+cacheWaitingThreads = 16
+
 -- | Install the closure of the plans and of the executables in one task
 -- graph. A unit waits on the units it imports and on nothing else of the
 -- packages below. The result is the slots of the roots and of the
@@ -1515,7 +1544,8 @@ installGraph config locations plans components = do
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
-  buildCache <- openBuildCache (compileCacheSettings config) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
+  workerSlots <- newWorkerSlots capabilities
+  buildCache <- openBuildCache (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
           { sharedConfig = config,
@@ -1553,7 +1583,7 @@ installGraph config locations plans components = do
           (hits, misses) <- finishBuild cache
           when (hits + misses > 0) $
             compileVerbose config ("Build cache: " <> show hits <> " hits, " <> show misses <> " misses")
-  outcome <- try (runTaskGraphWith (progressTaskObserver (compileProgress config)) (max 1 capabilities) seed `finally` writeTimingReport `finally` finishCache)
+  outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots cacheWaitingThreads seed `finally` writeTimingReport `finally` finishCache)
   timings <- case outcome of
     Right timings -> do
       publishFinished `finally` removeTemporaryRoots
@@ -1776,7 +1806,8 @@ prepareExecutable shared graph slot = do
                 compiledCCompileInfo = cCompileInfo,
                 compiledPackages = [],
                 compiledPrimPackage = dependencyPrimIdentity package dependencies,
-                compiledRuntimeOptions = componentRuntimeOptions component
+                compiledRuntimeOptions = componentRuntimeOptions component,
+                compiledToolDirectories = toolDirectories
               }
         releaseReaders closure
   addModuleBuild
@@ -1790,6 +1821,7 @@ prepareExecutable shared graph slot = do
         moduleBuildReexports = Map.empty,
         moduleBuildItem = componentItem component,
         moduleBuildFiles = files,
+        moduleBuildFindModule = fmap (fmap (appendIncludeDirs headerDirs)) . componentFindModule component,
         moduleBuildVersions = versions,
         moduleBuildCapiOptions = capiStubOptions files cCompileInfo,
         moduleBuildPrimIdentity = dependencyPrimIdentity package dependencies,
@@ -1887,6 +1919,9 @@ packageModuleBuild shared slot installed build =
       moduleBuildReexports = buildReexports build,
       moduleBuildItem = item,
       moduleBuildFiles = buildFiles build,
+      -- Cabal does not put a module that a library does not list into the
+      -- library. Thus a library build finds no other module.
+      moduleBuildFindModule = const (pure Nothing),
       moduleBuildVersions = dependencyVersionsFromManifests [(installedName dependency, installedVersion dependency) | dependency <- dependencies],
       moduleBuildCapiOptions = capiStubOptions (buildFiles build) (buildCCompileInfo build),
       moduleBuildPrimIdentity = dependencyPrimIdentity package dependencies,
@@ -2645,6 +2680,10 @@ data ModuleBuild = ModuleBuild
     -- | What the progress names the package.
     moduleBuildItem :: !ProgressItem,
     moduleBuildFiles :: ![HackageCabal.FileInfo],
+    -- | The source file of a module that the modules import but that
+    -- 'moduleBuildFiles' does not have. The partition task parses this
+    -- file when no dependency has the module.
+    moduleBuildFindModule :: !(Text -> IO (Maybe HackageCabal.FileInfo)),
     moduleBuildVersions :: !DependencyVersions,
     moduleBuildCapiOptions :: !CapiStubOptions,
     moduleBuildPrimIdentity :: !PackageId,
@@ -2703,15 +2742,7 @@ addModuleBuild graph shared build = do
               taskKind = TaskParse,
               taskOrder = order,
               taskDependencies = Set.empty,
-              taskAction = inItem $ do
-                ((parsedSource, parsedModule), parseNs) <- measureTime (parseSource (compileHeaderDirectory config) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
-                let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
-                spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
-                -- The header fields of the module are strict, so the import
-                -- list is known once the source exists. The declarations
-                -- stay suspended: see 'sourceModuleLoad'.
-                source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest, sourceModuleParseNs = parseNs}
-                atomically (putTMVar slot source)
+              taskAction = inItem (parseBuildFile shared build file >>= atomically . putTMVar slot)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
         ]
@@ -2724,6 +2755,37 @@ addModuleBuild graph shared build = do
             taskAction = inItem (partitionModules graph shared build sourceSlots)
           }
   addTasks graph (parseTasks <> [partitionTask])
+
+-- | Parse one source file of a module build.
+parseBuildFile :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> IO SourceModule
+parseBuildFile shared build file = do
+  ((parsedSource, parsedModule), parseNs) <- measureTime (parseSource (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
+  spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
+  -- The header fields of the module are strict, so the import list is
+  -- known once the source exists. The declarations stay suspended: see
+  -- 'sourceModuleLoad'.
+  evaluate quoted {sourceModuleSpliceRequest = spliceRequest, sourceModuleParseNs = parseNs}
+
+-- | Add the modules that the parsed modules import but that the build
+-- does not list, and give the files of these modules. GHC finds such a
+-- module on its search path. Thus a test suite can import a module of its
+-- @hs-source-dirs@ that its @other-modules@ does not list. A module that
+-- a dependency has is not searched for, so the listed modules keep the
+-- modules of their dependencies.
+addUnlistedModules :: InstallShared -> ModuleBuild -> [PreparedDependency] -> [SourceModule] -> IO ([SourceModule], [HackageCabal.FileInfo])
+addUnlistedModules shared build dependencies listed =
+  go (Set.fromList (map sourceModuleName listed)) listed
+  where
+    provided = Set.unions [dependencyExposed dependency <> Map.keysSet (dependencyReexports dependency) | dependency <- dependencies]
+    go _ [] = pure ([], [])
+    go known (source : pending) = do
+      let wanted = nub [name | (Nothing, name) <- sourceModuleImports source, name `Set.notMember` known, name `Set.notMember` provided]
+      files <- catMaybes <$> mapM (moduleBuildFindModule build) wanted
+      added <- mapM (parseBuildFile shared build) files
+      let known' = known <> Set.fromList wanted <> Set.fromList (map sourceModuleName added)
+      (moreSources, moreFiles) <- go known' (pending <> added)
+      pure (added <> moreSources, files <> moreFiles)
 
 -- | The request that runs the splices of a module, when the build runs
 -- splices and the module has a splice. The resolve task of the unit adds
@@ -2859,7 +2921,21 @@ moduleBuildDependenciesFor build sources = do
 -- imports, and on the units of the dependencies that hold the modules it
 -- imports.
 partitionModules :: TaskGraph -> InstallShared -> ModuleBuild -> [TMVar SourceModule] -> IO ()
-partitionModules graph shared build sourceSlots = do
+partitionModules graph shared listedBuild sourceSlots = do
+  listed <- mapM (atomically . readTMVar) sourceSlots
+  listedDependencies <- moduleBuildDependenciesFor listedBuild listed
+  (unlisted, unlistedFiles) <- addUnlistedModules shared listedBuild listedDependencies listed
+  if null unlisted
+    then partitionParsedModules graph shared listedBuild listedDependencies listed
+    else do
+      let build = listedBuild {moduleBuildFiles = moduleBuildFiles listedBuild <> unlistedFiles}
+          parsed = listed <> unlisted
+      dependencies <- moduleBuildDependenciesFor build parsed
+      partitionParsedModules graph shared build dependencies parsed
+
+-- | The part of 'partitionModules' after all the modules are parsed.
+partitionParsedModules :: TaskGraph -> InstallShared -> ModuleBuild -> [PreparedDependency] -> [SourceModule] -> IO ()
+partitionParsedModules graph shared build dependencies parsed = do
   let config = moduleBuildConfig build
       resolvePackage = moduleBuildPackage build
       order = moduleBuildOrder build
@@ -2869,8 +2945,6 @@ partitionModules graph shared build sourceSlots = do
       -- dependents of the package. As in GHC, the modules of the package do
       -- not see it.
       externalReexports = Map.filter ((/= packageIdText (packageId resolvePackage)) . fst) reexports
-  parsed <- mapM (atomically . readTMVar) sourceSlots
-  dependencies <- moduleBuildDependenciesFor build parsed
   units <- evaluate (sourceModuleUnits (packageName resolvePackage) parsed)
   -- The graph this task builds is which units there are and which units
   -- each waits on. The modules in them are its input, forced when they
@@ -3421,6 +3495,7 @@ backendOptionsKey config =
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]
         <> ["debug-symbols" | compileDebugSymbols config]
+        <> ["info-table-map" | compileInfoTableMap config]
     )
 
 -- | The temporary root of a store package: a directory with the name of
@@ -3675,7 +3750,7 @@ attachImportedBoots sources = map attach sources
 takeUnitBootUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takeUnitBootUnits package sources =
   forM (unitBoots sources) $ \boot ->
-    ModuleUnit package (sourceBootExtensions boot) <$> sourceBootLoad boot
+    (\modu -> ModuleUnit package (sourceBootExtensions boot) modu mempty) <$> sourceBootLoad boot
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
 -- and the boot files of the modules of the unit, each one time. The unit
@@ -4091,6 +4166,13 @@ runResolveUnit context runtimes runtime = do
             publishToCache context cacheKeyOfUnit stampPath files
             pure (Map.fromList digests)
           else pure Map.empty
+      -- The type-check task of the unit can start much later than this
+      -- task, because the resolves run ahead of the type checks. Each
+      -- unresolved part of the trees keeps the resolve environment, the
+      -- scopes, and the parse trees of the unit until then. Thus, make the
+      -- trees complete before the type input goes to the type-check task.
+      forM_ (either (const []) (\resolved -> resolvedModules resolved <> resolvedBoots resolved) outcome) $ \resolved ->
+        evaluate (rnf (resolvedModuleSyntax resolved))
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
@@ -4256,7 +4338,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged} expandWith
-          pure moduleUnit {moduleUnitAst = expanded}
+          pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
     -- deriving clause.
@@ -4746,18 +4828,22 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+          -- The user cannot change the generated entry module. Thus the
+          -- warnings of that module, such as the missing signature of
+          -- @entry@, do not help.
+          unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
           warnings =
             [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
-            | taskWarnings context,
+            | unitWarnings,
               source <- sources,
               warning <- sourceModuleParserWarnings source
             ]
               <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                 | taskWarnings context,
+                 | unitWarnings,
                    warning <- resolverWarnings
                  ]
               <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                 | taskWarnings context,
+                 | unitWarnings,
                    diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
                  ]
           success = resolveSuccess && dependencySuccess && typeSuccess
@@ -4795,9 +4881,12 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             if compileNoCode config || not success
               then pure Nothing
               else do
-                let desugarConfigs =
+                let -- A failed match calls patError of the builtins, when
+                    -- the unit can see it.
+                    runtimeErrors = Fc.withBuiltinRuntimeErrors (builtinFunctionScope resolvePackage availableExports)
+                    desugarConfigs =
                       Map.fromList
-                        [ (name, withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))
+                        [ (name, runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))
                         | name <- unitNames
                         ]
                     -- A quote can name a top-level name that the module does
@@ -5384,7 +5473,6 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     )
   where
     lto = compileLto config
-    target = compileTarget config
     -- The modules of the unit read the same interfaces, so the unit
     -- indexes them one time.
     index = Fc.interfaceIndex primPackage interfaces
@@ -5419,9 +5507,9 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 -- call types: equal calls are equal values.
 --
 -- The result also has the time of each pass, in the order of the plan.
--- The times are zero when the build prints no timings. When it prints
--- timings, the program is forced after each pass, so that the work of a
--- pass is not counted in the pass that comes after it.
+-- The times are zero when the build prints no timings. The program is
+-- forced after each pass, so the work of a pass is not counted in the
+-- pass that comes after it.
 optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO (Fc.Program, [(Text, Word64)])
 optimizeFcProgram env config verbose name remarksPath input = do
   (output, reports, times) <- foldM step (Fc.startPasses input, [], []) (compilePasses config)
@@ -5431,10 +5519,11 @@ optimizeFcProgram env config verbose name remarksPath input = do
     primPackage = Fc.envPrimPackage env
     timed = isJust (compilePrintTimings config)
     step (state, reports, times) pass = do
-      ((state', report), elapsed) <-
-        if timed
-          then measureTime (evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (force (Fc.passProgram next)))
-          else pure (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state, 0)
+      -- Each state is evaluated completely before the next pass runs. A
+      -- part that is not evaluated keeps the input and the state of its
+      -- pass. See 'Fc.forcePassState'.
+      let run = evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (Fc.forcePassState next)
+      ((state', report), elapsed) <- if timed then measureTime run else (,0) <$> run
       verbose (renderPassReport name report)
       -- The passes keep the imports that the program no longer reaches,
       -- and the lint rejects such an import, so the lint sees the program
@@ -5443,7 +5532,16 @@ optimizeFcProgram env config verbose name remarksPath input = do
       -- The records are evaluated here, so that the list does not keep
       -- the state of each pass.
       let records = [Fc.remarkRecord name (Fc.reportPass report) (Fc.reportPhase report) (length reports) remark | compileRemarks config, remark <- Fc.reportRemarks report]
-      pure (state', length records `seq` records : reports, (Fc.reportPass report, elapsed) : times)
+      -- A report of the inliner keeps the last state of the inliner
+      -- until its remarks are read.
+      () <$ evaluate (length records)
+      -- The name comes from the pass and not from the report. Without
+      -- --verbose, nothing evaluates the report, and the report keeps the
+      -- programs before and after the pass until something reads it. A
+      -- name from the report would keep the program of each pass for the
+      -- rest of the build.
+      let !label = Fc.passName pass
+      pure (state', records : reports, (label, elapsed) : times)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.
@@ -5518,7 +5616,9 @@ renderPointsToReport name stats rewrites analysisNs rewriteNs =
     <> show (Grin.statsSingleEntryThunks stats)
     <> " single-entry thunks, "
     <> show (Grin.statsWidenedNodes stats)
-    <> " widened), rewrites "
+    <> " widened, "
+    <> show (Grin.statsMergedNodes stats)
+    <> " merged), rewrites "
     <> renderDuration rewriteNs
     <> " ("
     <> show (Grin.rewritesDeadAlternatives rewrites)
@@ -5570,31 +5670,38 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    -- Only the name and the program of the module go to the lowering.
+    -- After the lowering, nothing refers to the module, so the collector
+    -- can free its System FC while GRIN, Lir, and the object are made. An
+    -- observer keeps the System FC, because it receives it.
     compileOne total fcModule = do
+      let !name = fcModuleName fcModule
+          program = fcProgram fcModule
       timings <-
-        if null (Fc.programDecls (fcProgram fcModule))
+        if null (Fc.programDecls program)
           then do
-            (_, elapsed) <- measureTime (writeEmptyModule fcModule)
+            (_, elapsed) <- measureTime (writeEmptyModule name)
             pure mempty {lowerNativeNs = elapsed}
           else do
-            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule fcModule)
-            forM_ (compileObserver config) $ \observe ->
-              observe
-                ( ObservedPhases
-                    PhaseOutput
-                      { phasePackage = Nothing,
-                        phaseModule = fcModuleName fcModule,
-                        phaseFc = fcProgram fcModule,
-                        phaseGrin = plainProgram,
-                        phaseCpsGrin = Grin.cpsGrinProgram cpsProgram,
-                        phaseGcGrin = gcProgram,
-                        phaseLirSettings = lirSettings
-                      }
-                )
-            (_, nativeElapsed) <- measureTime (writeModule (fcModuleName fcModule) gcProgram)
+            let !observeFc = (\observe plain cps gc -> observe (phaseOutput name program plain cps gc)) <$> compileObserver config
+            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule name program)
+            forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
+            (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
             pure (LowerTimings grinElapsed analysisNs rewriteNs nativeElapsed)
       pure $! total <> timings
+
+    phaseOutput name program plainProgram cpsProgram gcProgram =
+      ObservedPhases
+        PhaseOutput
+          { phasePackage = Nothing,
+            phaseModule = name,
+            phaseFc = program,
+            phaseGrin = plainProgram,
+            phaseCpsGrin = Grin.cpsGrinProgram cpsProgram,
+            phaseGcGrin = gcProgram,
+            phaseLirSettings = lirSettings
+          }
 
     writeModule name gcProgram = do
       let paths = outputPaths name
@@ -5612,9 +5719,8 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
         unless keepNative (removeFile (outputNativePath paths))
       verbose ("Write object: " <> T.unpack name)
 
-    writeEmptyModule fcModule = do
-      let name = fcModuleName fcModule
-          paths = outputPaths name
+    writeEmptyModule name = do
+      let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
       BS.writeFile (outputObjectPath paths) ""
       when (compileKeepGrin config) $ do
@@ -5625,18 +5731,17 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
       when keepNative (writeFile (outputNativePath paths) "")
       verbose ("Write empty object: " <> T.unpack name)
 
-    lowerGrinModule fcModule = do
-      let name = fcModuleName fcModule
-          paths = outputPaths name
-      verbose ("Lower GRIN: " <> T.unpack (fcModuleName fcModule))
-      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage (fcProgram fcModule))
+    lowerGrinModule name program = do
+      let paths = outputPaths name
+      verbose ("Lower GRIN: " <> T.unpack name)
+      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
       (plainProgram, analysisNs, rewriteNs) <-
         if compileGrinPointsTo config
           then optimizeGrinPointsTo verbose name loweredProgram
           else pure (loweredProgram, 0, 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
-        unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show plainErrors)))
+        unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack name <> ": " <> show plainErrors)))
       when keepGrin $ do
         writeGrinFile (outputGrinPath paths) plainProgram
         verbose ("Write GRIN: " <> T.unpack name)
@@ -5647,7 +5752,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
       let gcProgram = Grin.mergeIdenticalFunctions (Grin.lowerGc cpsProgram)
       when (compileLint config) $ do
         let gcErrors = Grin.lintGcProgram gcProgram
-        unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack (fcModuleName fcModule) <> ": " <> show gcErrors)))
+        unless (null gcErrors) (ioError (userError ("GC-GRIN lint failed in " <> T.unpack name <> ": " <> show gcErrors)))
       when keepGrin $ do
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)

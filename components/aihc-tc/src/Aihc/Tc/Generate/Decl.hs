@@ -171,6 +171,7 @@ import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType, typeSchemeFromTy
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
+import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDataFamilyInstanceOverlap, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkInjectiveEquation, checkInstanceTermination, checkRoleAnnotation, checkSharedFieldResults)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
@@ -557,15 +558,20 @@ registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
   DeclRoleAnnotation annotation -> do
     info <- lookupDeclaredTyCon (roleAnnotationName annotation)
     case info of
-      Just constructor -> lift $ modify' $ \state ->
+      Just constructor -> do
         let key = tyConKey (tciTyCon constructor)
             roles = roleAnnotationRoles annotation
-         in state
-              { tcsDataTypes =
-                  Map.adjust (\dataType -> dataType {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
-                tcsClasses =
-                  Map.adjust (\classInfo -> classInfo {ciRepresentationalRoles = map (== RoleRepresentational) roles}) key (tcsClasses state)
-              }
+        -- The check compares the annotation with the roles that the
+        -- declaration needs. Thus it comes before the annotation is stored.
+        dataType <- lookupDataType (tciTyCon constructor)
+        forM_ dataType $ \info -> checkRoleAnnotation (tciName constructor) info roles
+        lift $ modify' $ \state ->
+          state
+            { tcsDataTypes =
+                Map.adjust (\info -> info {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
+              tcsClasses =
+                Map.adjust (\classInfo -> classInfo {ciRepresentationalRoles = map (== RoleRepresentational) roles}) key (tcsClasses state)
+            }
       Nothing -> pure ()
   _ -> pure ()
 
@@ -5142,6 +5148,32 @@ classFunDep paramNames dependency =
   where
     position name = elemIndex name paramNames
 
+-- | Report a class whose superclasses lead back to the class, as GHC does
+-- without UndecidableSuperClasses. The check follows the classes at the
+-- head of each superclass constraint. Each class of a cycle is registered
+-- after the classes before it, so the last class of the cycle finds it.
+checkSuperClassCycle :: Maybe SourceSpan -> Text -> TyCon -> [TcType] -> TcM ()
+checkSuperClassCycle loc className classTyCon superClassTypes = do
+  undecidable <- tcUndecidableSuperClasses
+  unless undecidable $ do
+    cyclic <- reaches Set.empty (mapMaybe superClassHead superClassTypes)
+    when cyclic $
+      emitError loc (OtherError ("the superclasses of class " <> T.unpack className <> " contain a cycle (UndecidableSuperClasses permits it)"))
+  where
+    reaches _ [] = pure False
+    reaches seen (tyCon : rest)
+      | tyConKey tyCon == tyConKey classTyCon = pure True
+      | Set.member (tyConKey tyCon) seen = reaches seen rest
+      | otherwise = do
+          info <- lookupClass tyCon
+          let next = maybe [] (mapMaybe superClassHead . ciSuperClassTypes) info
+          reaches (Set.insert (tyConKey tyCon) seen) (next <> rest)
+    superClassHead ty =
+      case fst (collectTypeApplications ty) of
+        TcTyCon tyCon _ -> Just tyCon
+        TcKindedTyCon tyCon _ -> Just tyCon
+        _ -> Nothing
+
 registerClassDecl :: (Text, Text) -> ClassDecl -> TcM [TcBindingResult]
 registerClassDecl origin classDecl = do
   let classBinder = binderHeadName (classDeclHead classDecl)
@@ -5180,6 +5212,8 @@ registerClassDecl origin classDecl = do
   methodResults <- concat <$> mapM (registerClassItem polyKinds classPred paramTvEnv allClassTyVars) (classDeclItems classDecl)
   methods <- mapM (registeredMethod classTyCon) (classDeclMethodNames classDecl)
   defaultSignatures <- catMaybes <$> mapM (registerClassDefaultSignature paramTvEnv allClassTyVars) (classDeclItems classDecl)
+  forM_ defaultSignatures $ \(methodName, defaultScheme) ->
+    forM_ (lookup methodName methods) $ \methodScheme -> checkDefaultSignatureShape methodName methodScheme defaultScheme
   let defaults = classDeclDefaultMethodNames classDecl
   defaultResults <- mapM (registerDefaultMethod classTyCon defaults defaultSignatures) methods
   associatedTypes <-
@@ -5210,6 +5244,7 @@ registerClassDecl origin classDecl = do
         ciFunDeps = funDeps,
         ciRepresentationalRoles = []
       }
+  checkSuperClassCycle (unqualifiedNameSpan classBinder) className classTyCon superClassTypes
   pure (methodResults <> catMaybes defaultResults)
   where
     registeredMethod classTyCon methodName = do
@@ -5299,7 +5334,7 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
   -- :: Type) a)@, the equation @type Body (R ct a) = Bytes@ has @ct ::
   -- Type@. Without the head kind, the equation quantifies a kind variable
   -- and also matches @R '() a@ of another instance.
-  mapM_ (\familyInst -> registerTypeFamilyEquationIn instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
+  mapM_ (\familyInst -> registerTypeFamilyEquationWith checkIndices instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
   mapM_
     (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
     [ (info, defaultEquation)
@@ -5307,6 +5342,17 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
       tyConName (atiTyCon info) `notElem` explicitNames,
       Just defaultEquation <- [atiDefault info]
     ]
+  where
+    -- The class arguments of an explicit equation must be the head types.
+    checkIndices equation =
+      case tfiiLeft equation of
+        TcTyConApp familyTyCon _ _ ->
+          forM_ (find ((== familyTyCon) . atiTyCon) (ciAssociatedTypes classInfo)) $ \info ->
+            checkAssociatedInstanceIndices
+              [(familyPosition, classPosition) | (familyPosition, Just classPosition) <- zip [0 ..] (atiClassParams info)]
+              headTys
+              (tfiiLeft equation)
+        _ -> pure ()
 
 -- | Instantiate the default equation of an associated type family at the
 -- head types of an instance. A family parameter that is not a class
@@ -5457,6 +5503,25 @@ classSignatureScheme classTvEnv classTyVars ty = do
   let (floatedTyVars, floatedPreds, methodBody) = floatResultQuantifiers checkedBody
   pure (specifiedScheme (classTyVars <> extraTyVars <> explicitTyVars <> floatedTyVars) (contextPreds <> floatedPreds) methodBody)
 
+-- | Report a type family application in an instance head, as GHC does. A
+-- type family can reduce to the head of another instance, so an instance
+-- on it can overlap with any instance.
+checkInstanceHeadFamilies :: Maybe SourceSpan -> [TcType] -> TcM ()
+checkInstanceHeadFamilies loc headTys = do
+  families <- filterM isTypeFamily (concatMap appliedTyCons headTys)
+  forM_ (take 1 families) $ \family ->
+    emitError loc (OtherError ("an instance head cannot contain the type family application " <> T.unpack (tyConName family)))
+  where
+    isTypeFamily tyCon = maybe False ((== TypeFamilyTyCon) . tciFlavor) <$> lookupTyConByIdentity tyCon
+    appliedTyCons ty =
+      case ty of
+        TcTyConApp tyCon _ arguments -> tyCon : concatMap appliedTyCons arguments
+        TcFunTy argument result -> appliedTyCons argument <> appliedTyCons result
+        TcForAllTy _ body -> appliedTyCons body
+        TcQualTy _ body -> appliedTyCons body
+        TcAppTy function argument -> appliedTyCons function <> appliedTyCons argument
+        _ -> []
+
 registerInstanceDecl :: (Text, Text) -> InstanceDecl -> TcM [TcBindingResult]
 registerInstanceDecl origin instanceDecl =
   case instanceHeadName (instanceDeclHead instanceDecl) of
@@ -5466,10 +5531,12 @@ registerInstanceDecl origin instanceDecl =
       (rawTvIds, tvEnv) <- makeInstanceTyVarEnv instanceDecl headArgs
       let classNameText = nameText className
       headTys <- checkInstanceHeadTypes className tvEnv headArgs
+      checkInstanceHeadFamilies (knownSourceSpan (nameSourceSpan className)) headTys
       classInfo <- lookupClassNamed className >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
       bootName <- bootInstanceDictName origin (ciTyCon classInfo) headTys
       dictName <- maybe (allocateInstanceDictName origin classNameText headTys) pure bootName
       context <- surfaceContextToPreds tvEnv (instanceDeclContext instanceDecl)
+      checkInstanceTermination (knownSourceSpan (nameSourceSpan className)) headTys context
       -- The head check fixed the kinds; the same order as the annotation
       -- pass keeps the dictionary's type arguments aligned with its
       -- type lambdas.
@@ -5712,6 +5779,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- The constructors belong to the module of the instance, which
               -- the representation type constructor names.
               constructors <- concat <$> mapM (checkedDataConInfos (dataFamilyInstIsNewtype familyInst) representationTyCon) (dataFamilyInstConstructors familyInst)
+              checkDataFamilyInstanceOverlap representationTyCon familyType familyTyCon
               addDataFamilyInstance
                 DataFamilyInstanceInfo
                   { dfiiFamilyName = familyName,
@@ -6115,9 +6183,18 @@ registerTypeFamilyEquation = registerTypeFamilyEquationIn []
 -- scope, as the variables of an associated equation from the head of its
 -- instance.
 registerTypeFamilyEquationIn :: [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
-registerTypeFamilyEquationIn scopeKinds origin isClosed extraBinders equation =
-  checkTypeFamilyEquationIn scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ addTypeFamilyInstance <=< distinctAxiomName)
+registerTypeFamilyEquationIn = registerTypeFamilyEquationWith (const (pure ()))
+
+-- | 'registerTypeFamilyEquationIn' with one more check of the checked
+-- equation, as the check of the class arguments of an associated equation.
+registerTypeFamilyEquationWith :: (TypeFamilyInstanceInfo -> TcM ()) -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
+registerTypeFamilyEquationWith extraCheck scopeKinds origin isClosed extraBinders equation =
+  checkTypeFamilyEquationIn scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ register <=< distinctAxiomName)
   where
+    register info = do
+      extraCheck info
+      unless isClosed (checkInjectiveEquation info)
+      addTypeFamilyInstance info
     -- Open family instances can differ only in an invisible kind
     -- argument: @type instance MEmpty = 'EQ@ and @type instance MEmpty =
     -- 'Nothing@ for @type family MEmpty :: a@. Their left sides have the
@@ -6220,6 +6297,7 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
   wildcardParams <- bindWildcardParams familyKindMetas rawLhs
   lhs <- zonkType rawLhs
   rhs <- zonkType rawRhs
+  checkFamilyEquationPatterns lhs
   -- A closed family's declared parameters are in scope for every
   -- equation, but an equation binds only the variables it mentions:
   -- @OrdCond 'LT lt _ _ = lt@ binds @lt@ and the wildcards, not @eq@ and
@@ -6654,6 +6732,7 @@ registerNewtypeConstructor origin newtypeDecl = do
       let constructor = fst <$> aligned
           tyVars = maybe writtenTyVars snd aligned
       constructors <- maybe (pure []) (checkedDataConInfos True (tciTyCon info)) (newtypeDeclConstructor newtypeDecl)
+      mapM_ (emitError (newtypeConstructorSpan newtypeDecl) . OtherError) (concatMap newtypeConstructorErrors constructors)
       mapM_ registerTypeLevelDataCon constructors
       selectorBindings <- registerRecordSelectors origin (maybeToList (newtypeDeclConstructor newtypeDecl)) constructors
       -- The newtype and its field have one representation, so they have one
@@ -6782,6 +6861,40 @@ alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
     pairedRight leftKinds rightKinds = map snd (pairedKindArguments leftKinds rightKinds)
 
 -- | The source span of a newtype's constructor, if the parser gave one.
+-- | The reasons that a newtype constructor is not valid, as GHC gives
+-- them. A newtype and its field have one representation, so the
+-- constructor cannot force the field, store a dictionary, hide a type, or
+-- refine the result type.
+newtypeConstructorErrors :: DataConInfo -> [String]
+newtypeConstructorErrors constructor =
+  [ "a newtype constructor cannot have a strictness annotation, but " <> name <> " has one"
+  | any (\field -> dcfiBang field || dcfiLazy field) (dciFields constructor)
+  ]
+    <> [ "a newtype constructor cannot have a context in its type, but " <> name <> " has one"
+       | not (null (dciTheta constructor))
+       ]
+    <> [ "a newtype constructor cannot have existential type variables, but " <> name <> " has some"
+       | not (null existentials)
+       ]
+    <> [ "the result type of the newtype constructor " <> name <> " must be the newtype applied to distinct type variables"
+       | not refinesNothing
+       ]
+  where
+    name = T.unpack (dciName constructor)
+    -- A kind variable of a universal variable is not in the result type
+    -- but it is not existential.
+    existentials =
+      [ tyVar
+      | tyVar <- dciExTyVars constructor,
+        not (any (typeMentionsTyVar tyVar . tvKind) (dciUnivTyVars constructor))
+      ]
+    refinesNothing =
+      case collectTypeApplications (dciResTy constructor) of
+        (TcTyConApp _ _ arguments, applied) ->
+          let variables = [tvUnique tyVar | TcTyVar tyVar <- arguments <> applied]
+           in length variables == length (arguments <> applied) && length (nub variables) == length variables
+        _ -> True
+
 newtypeConstructorSpan :: NewtypeDecl -> Maybe SourceSpan
 newtypeConstructorSpan = dataConSpan <=< newtypeDeclConstructor
   where
@@ -6866,6 +6979,8 @@ registerRecordSelectors origin declarations constructors = do
       -- fixed variable out of the context equality along such a path.
       determinedExistentials constructor =
         filter (fixedBy family (selectorResultType constructor)) (dciExTyVars constructor)
+  forM_ (Map.toList (selectors determinedExistentials)) $ \(label, fields) ->
+    checkSharedFieldResults label [(constructor, selectorResultType constructor) | (constructor, _) <- reverse fields]
   mapM (registerSelector determinedExistentials) (Map.toList (selectors determinedExistentials))
   where
     -- A field whose type mentions an existential variable has no selector.

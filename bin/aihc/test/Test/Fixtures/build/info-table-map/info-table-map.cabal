@@ -1,0 +1,10 @@
+cabal-version: 3.0
+name: info-table-map
+version: 0.1.0.0
+build-type: Simple
+
+executable provenance
+  main-is: Main.hs
+  hs-source-dirs: app
+  build-depends: base
+  default-language: Haskell2010

@@ -6,6 +6,7 @@ module GHC.IsList
 where
 
 import Data.Kind (Type)
+import Data.Version (Version (..), makeVersion)
 import GHC.Err (errorWithoutStackTrace)
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import Prelude (Int)
@@ -32,3 +33,8 @@ instance IsList (NonEmpty a) where
   fromList [] = errorWithoutStackTrace "NonEmpty.fromList: empty list"
   fromList (value : values) = value :| values
   toList (value :| values) = value : values
+
+instance IsList Version where
+  type Item Version = Int
+  fromList = makeVersion
+  toList = versionBranch

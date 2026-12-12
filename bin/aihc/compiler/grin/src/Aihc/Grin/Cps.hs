@@ -588,50 +588,31 @@ reifyContinuation parent bound resultRep outerContinuation resultVars body = do
       GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
   (rematerializedBody, freeCaptures) <- rematerialize bound (Set.singleton parentContinuation) transformedBody
   let others = Set.toAscList (Set.delete parentContinuation freeCaptures)
-      frameFields = parentContinuation : others
-  -- The direct entry takes the captures in the order of the parameters of
-  -- the function, so that the ready path of an evaluation keeps each value
-  -- in its register. The frame keeps the parent continuation in field
-  -- zero, as the runtime requires. When the two orders differ, a small
-  -- frame entry takes the fields and calls the continuation.
-  -- A forwarding frame passes its result to the parent without an entry
-  -- call, so it keeps the order of its fields.
-  let frameKind = case forwardedResultUses rematerializedBody of
+      -- The frame keeps the parent continuation in field zero, as the
+      -- runtime requires. The direct entry of an evaluation takes the
+      -- captures in the same order as the frame. Thus the function is also
+      -- the entry of its frame, and the pass makes no second function that
+      -- only puts the fields in a different order. Such an entry was in
+      -- each frame of an evaluation that captures a parameter, which was
+      -- about a third of the functions of a whole program. The direct entry
+      -- then moves some registers. The fgl-queries and string-metrics
+      -- benchmarks did not run more instructions because of these moves.
+      captures = parentContinuation : others
+      frameKind = case forwardedResultUses rematerializedBody of
         Just _ -> ContinuationFrameForward
         Nothing -> ContinuationFrameNormal
-  captures <- case frameKind of
-    ContinuationFrameForward -> pure frameFields
-    _ -> orderCaptures frameFields
-  let continuationFunction =
-        GrinFunction
-          { grinFunctionName = continuationName,
-            grinFunctionParameters = captures <> resultVars,
-            grinFunctionResultRep = resultRep,
-            grinFunctionBody = rematerializedBody
-          }
-  addContinuationFunction frameKind continuationFunction
-  frameFunction <-
-    if captures == frameFields
-      then pure continuationName
-      else do
-        entryName <- freshFunctionName (unFunctionName continuationName <> "_frame")
-        fieldVars <- mapM (\var -> freshVar (grinVarName var) (grinVarRuntimeRep var)) frameFields
-        resultParameters <- mapM (\var -> freshVar (grinVarName var) (grinVarRuntimeRep var)) resultVars
-        let renamed = Map.fromList (zip frameFields fieldVars)
-            argument var = GrinVarValue (Map.findWithDefault var var renamed)
-        addContinuationFunction
-          frameKind
-          GrinFunction
-            { grinFunctionName = entryName,
-              grinFunctionParameters = fieldVars <> resultParameters,
-              grinFunctionResultRep = resultRep,
-              grinFunctionBody = GrinCall (ResultRep cpsResultRep) continuationName (map argument captures <> map GrinVarValue resultParameters)
-            }
-        pure entryName
+  addContinuationFunction
+    frameKind
+    GrinFunction
+      { grinFunctionName = continuationName,
+        grinFunctionParameters = captures <> resultVars,
+        grinFunctionResultRep = resultRep,
+        grinFunctionBody = rematerializedBody
+      }
   let continuationNode =
         GrinNode
-          (GrinClosure frameFunction [map grinVarRuntimeRep resultVars])
-          (map GrinVarValue frameFields)
+          (GrinClosure continuationName [map grinVarRuntimeRep resultVars])
+          (map GrinVarValue captures)
   pure (ReifiedContinuation pointer continuationName (map GrinVarValue captures) continuationNode)
 
 -- | The body of a continuation, and the values that it captures from the

@@ -13,5 +13,6 @@ modules:
   -- application has no binder left to instantiate.
   value :: Proxy Type
   value = Proxy @Type @Type
-status: xfail
+typechecks: [false]
+status: pass
 reason: an inferred binder cannot be instantiated by a visible type application, so the constructor has one specified binder, not two

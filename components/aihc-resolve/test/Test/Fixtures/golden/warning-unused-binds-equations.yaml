@@ -1,0 +1,45 @@
+extensions: []
+warnings: true
+modules:
+- |
+  module Main (main) where
+  data B = T | F
+  main = f T
+  f T = used
+  f F = ()
+  used = ()
+  unused T = ()
+  unused F = ()
+annotated:
+- |-
+  module Main (main) where
+  data B = T | F
+       │   │   └─ v Main
+       │   └─ v Main
+       └─ t Main
+  main = f T
+  │      │ └─ v Main
+  │      └─ v Main
+  └─ v Main
+  f T = used
+  │ │   └─ v Main
+  │ └─ v Main
+  └─ v Main
+  f F = ()
+  │ │   └─ v Builtin ()
+  │ └─ v Main
+  └─ v Main
+  used = ()
+  │      └─ v Builtin ()
+  └─ v Main
+  unused T = ()
+  ││      │   └─ v Builtin ()
+  ││      └─ v Main
+  └─ v Main
+  └─ warning: [-Wunused-top-binds] Defined but not used: `unused`
+  unused F = ()
+  │      │   └─ v Builtin ()
+  │      └─ v Main
+  └─ v Main
+status: pass
+reason: A function with more than one equation uses the names of each equation, and an unused function gets one warning only.

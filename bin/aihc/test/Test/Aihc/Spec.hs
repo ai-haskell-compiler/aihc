@@ -4,6 +4,7 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
@@ -17,7 +18,7 @@ import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
-import Aihc.Cli.Test (TestSuiteResult (..), buildTests, renderTestSummary, runTestSuites)
+import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
@@ -132,10 +133,12 @@ tests =
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
+                       testCase "takes a unit from the build cache in the build that installs a store package" (test_buildCacheStagedDependency coreStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
+                       testCase "runs a test suite with the executable of its own package on the search path" (test_testSuiteOwnTool coreStore),
                        testCase "parses the test command" test_testCommandOptions,
                        testCase "parses the run command at level 1" test_runCommandOptions,
                        testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
@@ -143,19 +146,23 @@ tests =
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
+                       testCase "builds the modules that an executable imports but does not list" (test_buildUnlistedModules coreStore),
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
+                       testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
                        testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
                        testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
+                       testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
+                       testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
                        testCase "links the extra-libraries of a package" (test_buildExtraLibraries coreStore),
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
@@ -170,6 +177,7 @@ tests =
                            [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
                              testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                              testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                             testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                              testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                            ],
                        -- The --lto builds need core libraries built with the flag,
@@ -729,6 +737,7 @@ withBuildModuleSandbox getStore prefix action = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -1005,6 +1014,46 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A name that only a splice body uses is a use, as in GHC. The import
+-- of @lift@ and @varE@ is used only in splices, and the binding @helper@
+-- is used only in a name quote of a splice. Before, the compiler resolved
+-- the module after it expanded the splices. Thus, the warnings did not see
+-- the splice bodies, and @-Werror@ stopped the build.
+test_buildSpliceUsesNames :: IO SeedStore -> Assertion
+test_buildSpliceUsesNames getStore =
+  withBuildModuleSandbox getStore "aihc-splice-uses" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        output = sandboxRoot sandbox </> "program"
+    createDirectoryIfMissing True sourceRoot
+    writeFile
+      (sourceRoot </> "Main.hs")
+      ( unlines
+          [ "{-# LANGUAGE TemplateHaskell #-}",
+            "module Main (main) where",
+            "import Language.Haskell.TH (varE)",
+            "import Language.Haskell.TH.Syntax (lift)",
+            "helper :: Int",
+            "helper = 35",
+            "main :: IO ()",
+            "main = print ($(lift (7 :: Int)) + $(varE 'helper))"
+          ]
+      )
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = sourceRoot </> "Main.hs",
+            buildSourceDirectories = [sourceRoot],
+            buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+            buildOutput = Just output
+          }
+        ( (\config -> config {compileWarningOptions = WarningOptions [WarningError "unused-imports", WarningError "unused-top-binds"]})
+            . withNativeSplices [(mkPackageName "program", Nothing)]
+        )
+    (status, out, _) <- readProcessWithExitCode output [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n" out
 
 -- | A build that runs splices in the WebAssembly sandbox by default
 -- reuses the core libraries of a store that a build with no splices
@@ -1532,6 +1581,7 @@ withBuildPackageSandbox getStore prefix action = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -1666,7 +1716,9 @@ test_buildCacheSharesUnits getStore =
 -- do. The build with the first store puts its units in the remote cache.
 -- The build with the second store has an empty local cache. It gets each
 -- unit from the remote cache and has no misses. Its objects are the
--- objects of the first build.
+-- objects of the first build. The remote directory keeps each blob as a
+-- zstd frame below @zstd/@, and it has no blob in the layout of aihc
+-- 0.3.6.
 test_buildCacheRemote :: IO SeedStore -> Assertion
 test_buildCacheRemote getStore =
   withBuildPackageSandbox getStore "aihc-build-cache-remote" $ \sandbox firstRoot options -> do
@@ -1697,6 +1749,13 @@ test_buildCacheRemote getStore =
     secondObjects <- objectFiles secondRoot
     assertBool "the build has object files" (not (null firstObjects))
     assertEqual "object files" firstObjects secondObjects
+    oldLayout <- doesDirectoryExist (remote </> "blobs")
+    assertBool "no blobs in the layout of aihc 0.3.6" (not oldLayout)
+    remoteBlobs <- filesUnder (remote </> "zstd" </> "blobs")
+    assertBool "the remote store has blobs" (not (null remoteBlobs))
+    forM_ remoteBlobs $ \path -> do
+      bytes <- BS.readFile (remote </> "zstd" </> "blobs" </> path)
+      assertEqual ("the zstd magic number of " <> path) (BS.pack [0x28, 0xB5, 0x2F, 0xFD]) (BS.take 4 bytes)
   where
     objectFiles buildRoot = do
       paths <- filesUnder buildRoot
@@ -1710,6 +1769,36 @@ test_buildCacheRemote getStore =
               if isDirectory then map (entry </>) <$> filesUnder (directory </> entry) else pure [entry]
           )
           entries
+
+-- | Two stores share a remote build cache at @-O1@. The seeded stores have
+-- no aihc-base at @-O1@, so each build also installs aihc-base. The install
+-- keeps aihc-base in its staging directory until the build ends. The stamp
+-- of a unit names the interfaces of aihc-base at their place in the store.
+-- The second build has no misses. Before, the stamp check looked for the
+-- interfaces only in the store, and it rejected each unit from the cache.
+test_buildCacheStagedDependency :: IO SeedStore -> Assertion
+test_buildCacheStagedDependency getStore =
+  withBuildPackageSandbox getStore "aihc-build-cache-staged" $ \sandbox _ options -> do
+    let root = sandboxRoot sandbox
+        settings cacheRoot write =
+          CacheSettings
+            { settingsRoot = Just cacheRoot,
+              settingsMaxSize = 1024 * 1024 * 1024,
+              settingsGracePeriod = 3600,
+              settingsRemote = Just ("file://" <> (root </> "remote")),
+              settingsRemoteWrite = write
+            }
+        buildWithCache buildOptions cacheRoot write =
+          buildWithConfig
+            (quietProgress SystemIO.stderr)
+            buildOptions {buildOptimization = O1}
+            (\config -> config {compileCacheSettings = Just (settings cacheRoot write)})
+    _ <- buildWithCache options (root </> "first-cache") True
+    secondStore <- sandboxStore sandbox "second-store"
+    _ <- buildWithCache options {buildBuildRoot = Just (root </> "second-build"), buildStoreRoot = Just secondStore} (root </> "second-cache") False
+    second <- cacheStatistics (root </> "second-cache")
+    assertBool "the second build has hits" (statisticsHits second > 0)
+    assertEqual "misses of the second build" 0 (statisticsMisses second)
 
 -- | A unit that comes from the build cache replaces the object of the unit.
 -- The archive of the package must then contain the new object. The library
@@ -1806,6 +1895,41 @@ test_buildCacheSignature = do
     "authorization"
     (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
     (lookup "Authorization" headers)
+
+-- | A test suite can name an executable of its own package in
+-- @build-tool-depends@. The build makes the executable first, and the test
+-- suite runs with its directory on the search path, as Cabal runs it.
+test_testSuiteOwnTool :: IO SeedStore -> Assertion
+test_testSuiteOwnTool getStore =
+  withBuildPackageSandbox getStore "aihc-test-own-tool" $ \sandbox _ buildOptions -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/own-tool"
+    let options =
+          TestOptions
+            { testInput = fixtureRoot,
+              testTarget = buildTarget buildOptions,
+              testStoreRoot = buildStoreRoot buildOptions,
+              testBuildRoot = buildBuildRoot buildOptions,
+              testWorkspace = Nothing,
+              testKeepCore = False,
+              testRemarks = False,
+              testKeepGrin = False,
+              testKeepLir = False,
+              testKeepNative = False,
+              testLint = False,
+              testCheckPrimBounds = False,
+              testLto = False,
+              testOptimization = O0,
+              testVerbose = False,
+              testSuites = [],
+              testArguments = [],
+              testPlanOptions = defaultPlanOptions {planProject = ProjectIgnored}
+            }
+    (outputPath, outputHandle) <- openTempFile (sandboxRoot sandbox) "output.txt"
+    programs <- buildTestsWith (quietProgress outputHandle) (withBuildTools withSplices) options
+    results <- runTestSuites outputHandle [] programs
+    hClose outputHandle
+    output <- readFile outputPath
+    assertEqual ("results:\n" <> output) [TestSuiteResult "finds-tool" ExitSuccess] results
 
 -- | The test suites of a package build as its executables do, and each one
 -- runs in the directory of its package with the given arguments. A test
@@ -2030,6 +2154,22 @@ test_buildTransitiveModuleName getStore =
     assertEqual "transitive stdout" "7\n" stdout
     assertEqual "transitive stderr" "" stderr
 
+-- | An executable finds an imported module in its @hs-source-dirs@ when
+-- its @other-modules@ does not list the module, as GHC does. The module
+-- gets the @cpp-options@ of the executable, and it can import a module
+-- that is also not listed.
+test_buildUnlistedModules :: IO SeedStore -> Assertion
+test_buildUnlistedModules getStore =
+  withBuildPackageSandbox getStore "aihc-build-unlisted-modules" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/unlisted-modules"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "unlisted"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "unlisted") [] ""
+    assertEqual "unlisted exit status" ExitSuccess status
+    assertEqual "unlisted stdout" "42\n" stdout
+    assertEqual "unlisted stderr" "" stderr
+
 -- | An executable that does not name @base@ does not see the modules of
 -- @aihc-base@, as with Cabal. The entry module imports a module of
 -- @aihc-base@, but a dependency that reexports a module as @Prelude@ gives
@@ -2101,6 +2241,16 @@ test_buildMainModule getStore =
       assertEqual (name <> " exit status") ExitSuccess status
       assertEqual (name <> " stdout") output stdout
       assertEqual (name <> " stderr") "" stderr
+
+-- | The driver generates the entry module of each executable. Its binding
+-- @entry@ has no type signature, but the user cannot change the module.
+-- Thus the build with @-Werror=missing-signatures@ must succeed.
+test_buildEntryWarnings :: IO SeedStore -> Assertion
+test_buildEntryWarnings getStore =
+  withBuildPackageSandbox getStore "aihc-build-entry-warnings" $ \_ _ options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/main-module"
+    outputs <- buildWithConfig (quietProgress SystemIO.stdout) options {buildInput = fixtureRoot} (\config -> config {compileWarningOptions = WarningOptions [WarningError "missing-signatures"]})
+    assertEqual "built executables" 2 (length outputs)
 
 -- | The output of a build does not depend on the directory of the
 -- checkout, of the store, of the build root, or of a dependency in the
@@ -2208,6 +2358,7 @@ test_buildAsmSources getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2261,6 +2412,7 @@ test_buildForeignExport getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2280,6 +2432,60 @@ test_buildForeignExport getStore = do
     assertEqual "callback exit status" ExitSuccess status
     assertEqual "callback stdout" "142\n(500000500000,5050)\n" stdout
     assertEqual "callback stderr" "" stderr
+
+-- The table of info table sources gives whereFrom the binding, the module,
+-- the file, and the span of a top-level function and of a constructor. The
+-- file is the path below the source directory. The base package was built
+-- without the option, and the build does not build it again.
+test_buildInfoTableMap :: IO SeedStore -> Assertion
+test_buildInfoTableMap getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/info-table-map"
+  withSandbox getStore "aihc-build-info-table-map" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = True,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "provenance"
+    assertEqual "built executables" [executable] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode executable [] ""
+    assertEqual "provenance exit status" ExitSuccess status
+    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\npieces_total_thunk Main Main.hs 13:7-27\npieces_closure Main Main.hs 14:15-30\n" stdout
+    assertEqual "provenance stderr" "" stderr
 
 -- The @ghc-options@ of a Cabal executable can give default RTS options
 -- with @-with-rtsopts@. The runtime applies them before the options of the
@@ -2314,6 +2520,7 @@ test_buildRuntimeOptions getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2377,6 +2584,7 @@ test_buildSafeCallHandover getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2436,6 +2644,7 @@ test_buildStmTimerWake getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2493,6 +2702,7 @@ test_buildStmDescriptorWake getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2516,6 +2726,65 @@ test_buildStmDescriptorWake getStore = do
         assertEqual "stm-descriptor-wake stderr" "" stderr
         assertEqual "stm-descriptor-wake exit status" ExitSuccess status
         assertEqual "stm-descriptor-wake stdout" "readable\n" stdout
+
+-- A commit ends only the waits of the transactions in retry that read a
+-- variable that it wrote. Before, each commit ended every wait, and each
+-- waiting transaction ran again. The fixture makes commits that must not
+-- end a wait, and then a commit that must end it. A lost wake stops the
+-- program. The reads of an aborted orElse branch count too.
+test_buildStmSelectiveWake :: IO SeedStore -> Assertion
+test_buildStmSelectiveWake getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/stm-selective-wake"
+  withSandbox getStore "aihc-build-stm-selective-wake" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildWasmImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "stm-selective-wake"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N4", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual "stm-selective-wake stderr" "" stderr
+          assertEqual "stm-selective-wake exit status" ExitSuccess status
+          assertEqual "stm-selective-wake stdout" "left\ndone\n" stdout
 
 -- At a deadlock, the runtime raises an exception in the newest blocked
 -- thread. The fixture keeps its main thread with a stable pointer, as the
@@ -2552,6 +2821,7 @@ test_buildStmDeadlock getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2651,6 +2921,7 @@ test_buildCxxSources getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,
@@ -2723,6 +2994,7 @@ test_buildExtraLibraries getStore = do
               buildTicky = False,
               buildProfile = False,
               buildDebugSymbols = False,
+              buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
               buildNoLink = False,

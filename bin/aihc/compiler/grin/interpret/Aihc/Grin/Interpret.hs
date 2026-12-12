@@ -380,7 +380,7 @@ interpretProgramBindingWith enterValue streams name program = withMachine stream
 -- that gives anything but literals is a type error here.
 evalLiteralPrimitive :: Text -> [GrinLiteral] -> IO (Either InterpretError [GrinLiteral])
 evalLiteralPrimitive name arguments =
-  withMachine streams (GrinProgram [] [] [] [] [] [] []) $ \machine -> do
+  withMachine streams (GrinProgram [] [] [] [] [] [] [] Map.empty) $ \machine -> do
     (result, _) <- runStateT (runExceptT action) machine
     pure $ case result of
       Right literals -> Right literals
@@ -1418,6 +1418,8 @@ evalPrimitive "sinhDouble#" [value] = evalDoubleUnary "sinhDouble#" sinh value
 evalPrimitive "coshDouble#" [value] = evalDoubleUnary "coshDouble#" cosh value
 evalPrimitive "tanhDouble#" [value] = evalDoubleUnary "tanhDouble#" tanh value
 evalPrimitive "asinhDouble#" [value] = evalDoubleUnary "asinhDouble#" asinh value
+evalPrimitive "expm1Double#" [value] = evalDoubleUnary "expm1Double#" expm1 value
+evalPrimitive "log1pDouble#" [value] = evalDoubleUnary "log1pDouble#" log1p value
 evalPrimitive "acoshDouble#" [value] = evalDoubleUnary "acoshDouble#" acosh value
 evalPrimitive "atanhDouble#" [value] = evalDoubleUnary "atanhDouble#" atanh value
 evalPrimitive "/##" [left, right] = evalDoubleBinary "/##" (/) left right
@@ -1443,6 +1445,8 @@ evalPrimitive "sinhFloat#" [value] = evalFloatUnary "sinhFloat#" sinh value
 evalPrimitive "coshFloat#" [value] = evalFloatUnary "coshFloat#" cosh value
 evalPrimitive "tanhFloat#" [value] = evalFloatUnary "tanhFloat#" tanh value
 evalPrimitive "asinhFloat#" [value] = evalFloatUnary "asinhFloat#" asinh value
+evalPrimitive "expm1Float#" [value] = evalFloatUnary "expm1Float#" expm1 value
+evalPrimitive "log1pFloat#" [value] = evalFloatUnary "log1pFloat#" log1p value
 evalPrimitive "acoshFloat#" [value] = evalFloatUnary "acoshFloat#" acosh value
 evalPrimitive "atanhFloat#" [value] = evalFloatUnary "atanhFloat#" atanh value
 evalPrimitive "divideFloat#" [left, right] = evalFloatBinary "divideFloat#" (/) left right
@@ -1553,6 +1557,8 @@ evalPrimitive "compactContains#" [RuntimeCompact owner, value] = do
 evalPrimitive "compactContainsAny#" [value] = do
   member <- compactOwner value
   pure [intRuntimeValue (if member == Nothing then 0 else 1)]
+-- The interpreter has no info tables, thus no info table map.
+evalPrimitive "aihcInfoSource#" [_] = pure [RuntimeAddress nullPtr]
 evalPrimitive "aihcCompactCanCopy#" [value] = do
   node <- compactNode value
   allowed <- case node of

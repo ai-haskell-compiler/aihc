@@ -20,5 +20,5 @@ output: |
   True
 expression: |
   result
-status: xfail
+status: pass
 reason: Stock deriving accepts an empty data declaration.

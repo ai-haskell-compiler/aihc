@@ -214,8 +214,8 @@ evaluateResolverCase meta =
    in case (,) <$> sequence parsedModules <*> sequence parsedBoots of
         Left errMsg -> (OutcomeFail, "parse error: " <> errMsg)
         Right (parsed, bootAsts) ->
-          let modules = [ModuleUnit package (fixtureExtensions fixtureLanguageEdition ast) ast | (package, ast) <- parsed]
-              boots = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition ast) ast | ast <- bootAsts]
+          let modules = [ModuleUnit package (fixtureExtensions fixtureLanguageEdition ast) ast mempty | (package, ast) <- parsed]
+              boots = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition ast) ast mempty | ast <- bootAsts]
               prepared = (if caseWarnings meta then withResolveWarnings else id) (prepareUnitWithBoots mempty boots modules)
               builtinScope = preparedBuiltins unnamedPackage builtinModuleNames prepared
               resolved = either failureModules resolvedModules (resolvePreparedUnit builtinScope prepared)

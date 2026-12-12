@@ -23,7 +23,7 @@ where
 
 import Aihc.Lir.Syntax (Block (..), Label, Target (..), terminatorTargets)
 import Aihc.Util.Occurrences qualified as Occurrences
-import Data.List (sortOn)
+import Data.List (foldl', sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Monoid (Sum)

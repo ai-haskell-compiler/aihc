@@ -58,8 +58,10 @@ where
 import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, decodeCbor, encodeCbor, expectArray, getBytes, getText, (<*!>))
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
-import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), openRemote)
+import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), compressBlob, decompressBlob, openRemote)
+import Aihc.Cli.WorkerSlots (WorkerSlots, withoutWorkerSlot)
 import Control.Concurrent (forkIO)
+import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, retry)
@@ -127,7 +129,13 @@ data BuildCache = BuildCache
     cacheRemote :: !(MVar RemoteState),
     -- | The uploads to the remote store that did not end.
     cacheUploads :: !(TVar Int),
-    cacheUploadSlots :: !QSem
+    cacheUploadSlots :: !QSem,
+    -- | The downloads of blobs from the remote store that can run at one
+    -- time, for all workers together. See 'fetchRemoteEntry'.
+    cacheDownloadSlots :: !QSem,
+    -- | The slots of the task graph that uses the cache. A request to the
+    -- remote store gives back the slot of its task. See 'withRemote'.
+    cacheWorkerSlots :: !(Maybe WorkerSlots)
   }
 
 data RemoteState
@@ -236,9 +244,10 @@ defaultGracePeriod = 3600
 
 -- | Open the cache of a store root for a build root, or nothing when the
 -- cache is off. A cache that AIHC cannot make is off, so that a read-only
--- file system does not stop a build.
-openBuildCache :: Maybe CacheSettings -> FilePath -> FilePath -> IO (Maybe BuildCache)
-openBuildCache given storeRoot buildRoot = do
+-- file system does not stop a build. The worker slots are those of the
+-- task graph that does the lookups, if there is one.
+openBuildCache :: Maybe CacheSettings -> Maybe WorkerSlots -> FilePath -> FilePath -> IO (Maybe BuildCache)
+openBuildCache given workerSlots storeRoot buildRoot = do
   settings <- maybe (readCacheSettings storeRoot) pure given
   case settingsRoot settings of
     Nothing -> pure Nothing
@@ -254,7 +263,14 @@ openBuildCache given storeRoot buildRoot = do
           remote <- newMVar (maybe RemoteNone RemoteClosed (settingsRemote settings))
           uploads <- newTVarIO 0
           slots <- newQSem 4
-          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots))
+          downloads <- newQSem maxConcurrentDownloads
+          pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots downloads workerSlots))
+
+-- | The most blob downloads from the remote store at one time. A request
+-- to a remote store takes a long time and uses little processor time.
+-- Thus this limit is larger than the number of workers.
+maxConcurrentDownloads :: Int
+maxConcurrentDownloads = 16
 
 -- | The action key of a list of parts. Each part has a length prefix, so two
 -- lists give the same key only when they are equal.
@@ -363,7 +379,12 @@ lookupEntries cache key = do
     _ -> fetchRemoteEntry cache key
 
 -- | Get the entry of a key and its blobs from the remote store into the
--- local cache. A blob whose bytes do not have its digest is refused.
+-- local cache. A blob whose bytes do not have its digest is refused. A blob
+-- that does not decompress is refused too. Then the lookup is a miss.
+--
+-- The blobs of the entry download at the same time, because each request
+-- waits mostly for the network. 'cacheDownloadSlots' limits the downloads
+-- of all workers together.
 fetchRemoteEntry :: BuildCache -> Text -> IO [CacheEntry]
 fetchRemoteEntry cache key = do
   fetched <- withRemote cache $ \remote -> do
@@ -372,20 +393,12 @@ fetchRemoteEntry cache key = do
     case decodeCbor . BL.fromStrict =<< maybe (Left "absent") Right bytes of
       Left _ -> pure Nothing
       Right entry -> do
-        complete <- flip allM (entryFiles entry) $ \file -> do
-          let blob = blobPath (cacheRoot cache) (cacheFileDigest file)
-          exists <- doesFileExist blob
-          if exists
-            then pure True
-            else do
-              content <- storeGetBlob store (cacheFileDigest file)
-              case content of
-                Just value
-                  | hexDigest value == cacheFileDigest file && toInteger (BS.length value) == cacheFileSize file -> do
-                      writeBlob cache blob value
-                      pure True
-                _ -> pure False
-        if not complete
+        -- Two files of an entry can have the same blob. Each blob then
+        -- downloads one time.
+        let files = Map.elems (Map.fromList [(cacheFileDigest file, file) | file <- entryFiles entry])
+        missing <- filterM (fmap not . doesFileExist . blobPath (cacheRoot cache) . cacheFileDigest) files
+        fetched <- mapConcurrently (bracket_ (waitQSem (cacheDownloadSlots cache)) (signalQSem (cacheDownloadSlots cache)) . fetchBlob store) missing
+        if not (and fetched)
           then pure Nothing
           else do
             let directory = actionDirectory (cacheRoot cache) key
@@ -394,6 +407,18 @@ fetchRemoteEntry cache key = do
             writeAtomic cache path (encodeCbor entry)
             pure (Just entry {entryLocation = path})
   pure (maybe [] pure (join fetched))
+  where
+    fetchBlob store file = do
+      content <- storeGetBlob store (cacheFileDigest file)
+      -- An HTTP server can give the raw bytes in place of the zstd data,
+      -- as bazel-remote can do. The digest check accepts these bytes.
+      let valid value = toInteger (BS.length value) == cacheFileSize file && hexDigest value == cacheFileDigest file
+          candidates value = maybe [] pure (decompressBlob (cacheFileSize file) value) <> [value]
+      case filter valid . candidates =<< maybe [] pure content of
+        value : _ -> do
+          writeBlob cache (blobPath (cacheRoot cache) (cacheFileDigest file)) value
+          pure True
+        [] -> pure False
 
 -- | Write a new blob into the local cache as a read-only file.
 writeBlob :: BuildCache -> FilePath -> BS.ByteString -> IO ()
@@ -412,6 +437,10 @@ allM predicate = foldM (\ok item -> if ok then predicate item else pure False) T
 -- | Run an action with the remote store. The store opens at the first use.
 -- When the store fails one time, AIHC shows a warning and does not use the
 -- store again in this process. The result is nothing then.
+--
+-- The action waits mostly for the network. The zstd step of a blob takes
+-- about 3 ms for each MB. Thus a task of the graph gives back its worker
+-- slot while it runs.
 withRemote :: BuildCache -> (Remote -> IO a) -> IO (Maybe a)
 withRemote cache action = do
   state <- modifyMVar (cacheRemote cache) $ \current -> case current of
@@ -425,7 +454,7 @@ withRemote cache action = do
     other -> pure (other, other)
   case state of
     RemoteOpen remote -> do
-      result <- trySync (action remote)
+      result <- trySync (maybe id withoutWorkerSlot (cacheWorkerSlots cache) (action remote))
       case result of
         Right value -> pure (Just value)
         Left (failure :: SomeException) -> do
@@ -535,7 +564,7 @@ publishEntry cache key compiler packageDirectory stampPath files = ignoreErrors 
       let store = remoteOperations remote
       forM_ files $ \file -> do
         present <- storeHasBlob store (cacheFileDigest file)
-        unless present $ BS.readFile (blobPath (cacheRoot cache) (cacheFileDigest file)) >>= storePutBlob store (cacheFileDigest file)
+        unless present $ BS.readFile (blobPath (cacheRoot cache) (cacheFileDigest file)) >>= storePutBlob store (cacheFileDigest file) . compressBlob
       storePutEntry store key (BL.toStrict (encodeCbor entry))
 
 -- | Run an upload in the background. At most four uploads run at one time.

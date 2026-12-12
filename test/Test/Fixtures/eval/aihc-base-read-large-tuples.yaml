@@ -1,0 +1,14 @@
+modules:
+  - |
+    module Test where
+
+    result :: Bool
+    result =
+      read " ( 1 , 'x' , True , 4 , 5 , 6 , 7 , \"s\" ) " == (1 :: Int, 'x', True, 4 :: Int, 5 :: Int, 6 :: Int, 7 :: Int, "s")
+        && read "(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15)"
+          == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 :: Int)
+expression: result
+output: |
+  True
+status: pass
+reason: aihc-base has the Read instances for tuples with 8 to 15 elements, as GHC has.

@@ -15,7 +15,7 @@ module System.Mem
   )
 where
 
-import GHC.Conc.Sync (getAllocationCounter, setAllocationCounter)
+import GHC.Conc.Sync (disableAllocationLimit, enableAllocationLimit, getAllocationCounter, setAllocationCounter)
 import Prelude
 
 -- | Request a major garbage collection.
@@ -37,13 +37,3 @@ performBlockingMajorGC = return ()
 -- On aihc, this operation does nothing.
 performMinorGC :: IO ()
 performMinorGC = return ()
-
--- | Enable the allocation limit of the current thread.
--- On aihc, this operation does nothing.
-enableAllocationLimit :: IO ()
-enableAllocationLimit = return ()
-
--- | Disable the allocation limit of the current thread.
--- On aihc, this operation does nothing.
-disableAllocationLimit :: IO ()
-disableAllocationLimit = return ()

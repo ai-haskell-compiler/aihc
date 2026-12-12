@@ -12,7 +12,7 @@ module FcGolden
   )
 where
 
-import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program, SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runPasses, shrinkPolicy)
+import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runPasses, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftInterfaces, moduleInterface, stripInterfaces)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
@@ -53,6 +53,7 @@ import Data.Bifunctor (first)
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, sort)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -428,9 +429,10 @@ renderFcCase tc =
             Left parseError -> Left ("System FC round-trip parse error:\n" <> renderParseError parseError <> "\n" <> T.unpack rendered)
             Right parsed
               | canonical /= rendered -> Left ("System FC round trip changed canonical syntax:\n" <> T.unpack canonical <> "\noriginal:\n" <> T.unpack rendered)
-              -- The text keeps each part of the program, so the parser
-              -- gives back the same program, not only the same text.
-              | parsed /= program -> Left ("System FC round trip changed the program:\n" <> T.unpack rendered)
+              -- The text keeps each part of the program but the source
+              -- locations, so the parser gives back the same program, not
+              -- only the same text. The binary format keeps the locations.
+              | parsed /= program {programLocations = Map.empty} -> Left ("System FC round trip changed the program:\n" <> T.unpack rendered)
               | decodeProgram (BL.toStrict (encodeProgram program)) /= Right program -> Left ("System FC binary round trip changed the program:\n" <> T.unpack rendered)
               | otherwise -> Right (T.unpack rendered)
               where

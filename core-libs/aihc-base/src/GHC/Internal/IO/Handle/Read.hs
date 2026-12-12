@@ -18,7 +18,7 @@ import GHC.IO.Buffer (Buffer (..), isEmptyBuffer, readWord8Buf)
 import GHC.IO.Encoding.Types (TextEncoding (..))
 import GHC.IORef (readIORef, writeIORef)
 import GHC.Int (Int)
-import GHC.Internal.Base (Monad (..), String, ord)
+import GHC.Internal.Base (Monad (..), String, ord, ($!))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Types (Handle__ (..))
 import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer)
@@ -41,7 +41,7 @@ fillIfEmpty Handle__ {haByteBuffer, haDevice} = do
                 bufOffset = bufOffset buffer + fromIntegral (bufR buffer)
               }
       (count, buffer') <- Buffered.fillReadBuffer haDevice empty
-      writeIORef haByteBuffer buffer'
+      writeIORef haByteBuffer $! buffer'
       return (count > 0)
 
 -- | Take one byte from the byte buffer.
@@ -53,7 +53,7 @@ readByte handle_@Handle__ {haByteBuffer} = do
     True -> do
       buffer <- readIORef haByteBuffer
       value <- readWord8Buf (bufRaw buffer) (bufL buffer)
-      writeIORef haByteBuffer buffer {bufL = bufL buffer + 1}
+      writeIORef haByteBuffer $! buffer {bufL = bufL buffer + 1}
       return (Just (fromIntegral value))
 
 -- | Whether a handle reads and writes one byte for each character. As in

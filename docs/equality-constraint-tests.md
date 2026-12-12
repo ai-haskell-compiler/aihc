@@ -21,14 +21,13 @@ The TC, FC, and GRIN fixtures use the project libraries without a substitute equ
 
 All ten resolver fixtures pass.
 Equality syntax uses the exported `GHC.Types` identity without an explicit import.
-The current fixture counts include ten additional TC cases and four additional cases in each downstream stage.
 
 | Stage | PASS | XFAIL |
 | --- | ---: | ---: |
 | Resolve | 10 | 0 |
-| TC | 34 | 8 |
-| FC | 21 | 9 |
-| GRIN evaluation | 23 | 7 |
+| TC | 54 | 0 |
+| FC | 49 | 0 |
+| GRIN evaluation | 43 | 0 |
 
 The additional positive fixtures test a user class named `~` and transitivity with reversed constraint order.
 GHC 9.12.4 accepts both programs.
@@ -40,7 +39,6 @@ GHC 9.12.4 and AIHC reject both casts.
 Constructor instantiation preserves the indices from the scrutinee.
 All TC decomposition paths use the same nominal rules.
 
-The closed-family and explicit GADT programs pass evaluation but still fail their FC assertions.
 An evaluation result does not establish valid FC evidence.
 
 ## Compiler evidence
@@ -64,7 +62,7 @@ A family-congruence fixture checks the valid direction of equality under a non-i
 A TC fixture checks parent evidence after a child constraint defers.
 An instance-method result fixture checks congruence from an instance context at all three compiler stages.
 Two further TC fixtures cover instance-method arguments and the overloaded-string instance shape.
-These two fixtures retain XFAIL status.
+These two fixtures pass.
 Six additional FC fixtures check application and function proofs, including invalid kinds and roles.
 
 Further work must preserve proofs through constructor decomposition, nested scopes, and superclass projection.
