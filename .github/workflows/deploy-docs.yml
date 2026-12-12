@@ -68,9 +68,8 @@ jobs:
           path: |
             ${{ env.AIHC_CI_CACHE }}/store
             ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
-          key: aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-${{ github.sha }}
+          key: aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix', 'bin/aihc/aihc.lock', 'bin/aihc-dev/aihc.lock', 'bin/aihc-play/aihc.lock') }}
           restore-keys: |
-            aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix') }}-
             aihc-store-${{ runner.os }}-
 
       # Wrangler reads the site from docs/aihc-manual/site.
