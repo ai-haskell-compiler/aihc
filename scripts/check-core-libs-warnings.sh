@@ -9,10 +9,6 @@
 # --build-root. Without arguments, the store and the build root are in
 # .aihc-target/core-libs-warnings. The libraries then do not go into the
 # default store.
-#
-# aihc 0.3.6 gives false unused-binds warnings for a function with more
-# than one equation. Remove the two -Wno options when aihc-release.nix
-# gives a release with the correction.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -24,7 +20,6 @@ status=0
 for directory in core-libs/*/; do
   library="$(basename "$directory")"
   echo "Check the warnings of $library"
-  aihc install "core-libs/$library" --no-code -O0 \
-    -Wall -Werror -Wno-unused-top-binds -Wno-unused-local-binds "$@" || status=1
+  aihc install "core-libs/$library" --no-code -O0 -Wall -Werror "$@" || status=1
 done
 exit "$status"

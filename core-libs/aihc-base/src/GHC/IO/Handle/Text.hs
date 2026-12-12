@@ -51,7 +51,7 @@ import GHC.IO.Handle.Internals
 import GHC.IO.Unsafe (unsafeInterleaveIO)
 import GHC.IORef (readIORef, writeIORef)
 import GHC.Int (Int (..))
-import GHC.Internal.Base (Monad (..), String, otherwise, ($), ($!), (++), (.))
+import GHC.Internal.Base (Monad (..), String, otherwise, ($), ($!), (++))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Handle.Read (byteMode, fillIfEmpty, readChar)
 import GHC.Internal.IO.Types

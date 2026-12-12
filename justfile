@@ -10,10 +10,7 @@
 # test suites as cabal test does. The suites read the data from the source.
 export aihc_datadir := justfile_directory() / "bin/aihc"
 # -Wall -Werror makes each warning of the local packages an error.
-# aihc 0.3.6 gives false unused-binds warnings for a function with more than
-# one equation, and a missing-signatures warning for the generated entry
-# module. Remove the three -Wno options when the release has the corrections.
-aihc_warnings := "-Wall -Werror -Wno-unused-top-binds -Wno-unused-local-binds -Wno-missing-signatures"
+aihc_warnings := "-Wall -Werror"
 aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings + " --test-option=--hide-successes"
 
 # Run all tests with hidden successes (1000 Hedgehog tests per property)
