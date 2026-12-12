@@ -925,6 +925,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1209,6 +1213,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../developers/info-table-provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Info table provenance design
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../developers/optimization-remarks/" class="md-nav__link">
         
   
@@ -1245,6 +1277,34 @@
     
   
     Template Haskell design
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developers/weak-pointers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Weak pointers and finalizers design
   
 
     
@@ -1401,6 +1461,8 @@ AIHC uses the warning flag names of GHC.</p>
 A local package is a directory with a <code>.cabal</code> file, a package of <code>cabal.project</code>, or a main module.</p>
 <p>AIHC shows no warnings for a package from Hackage.
 You cannot change the code of such a package, so its warnings do not help you.</p>
+<p>AIHC generates an entry module for each executable.
+AIHC shows no warnings for this module, because you cannot change it.</p>
 <h2 id="how-a-warning-looks">How a warning looks<a class="headerlink" href="#how-a-warning-looks" title="Permanent link">&para;</a></h2>
 <p>Each warning has a location, the name of its flag, a message, and the source line.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>src/Demo.hs:13:15: warning: [-Woperator-whitespace-ext-conflict] The prefix operator `$` starts ...
