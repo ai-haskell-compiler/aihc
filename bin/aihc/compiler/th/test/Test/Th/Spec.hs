@@ -42,6 +42,7 @@ tests =
       testCase "converts a data and a newtype family instance" dataInstanceTest,
       testCase "converts a foreign import and a foreign export" foreignTest,
       testCase "converts a do expression, a comprehension, and an operator chain" statementsTest,
+      testCase "converts a view pattern" viewPatternTest,
       testCase "names a construct that it does not support" unsupportedTest,
       testCase "decodes the requests of a splice" requestTest,
       testCase "finds and replaces the splices of a module" splicesTest,
@@ -132,11 +133,24 @@ convertTest = do
     )
 
 typeTest :: IO ()
-typeTest =
+typeTest = do
+  let apply function argument = TreeNode "AppT" [function, argument]
+      constructor text = TreeNode "ConT" [name text]
+      variableType text = TreeNode "VarT" [name text]
   assertEqual
     "a promoted constructor applied to a type-level literal"
     (Right (TApp (TCon "Just" Promoted) (TTypeLit (TypeLitInteger 255 "255"))))
     (typeResultFromTree (TreeNode "AppT" [TreeNode "PromotedT" [name "Just"], TreeNode "LitT" [TreeNode "NumTyLit" [TreeInteger 255]]]))
+  -- The package generic-deriving gives the list constructor with no
+  -- argument, as in @Functor []@.
+  assertEqual
+    "the list constructor with no argument"
+    (Right "Functor []")
+    (render <$> typeResultFromTree (apply (constructor "Functor") (TreeNode "ListT" [])))
+  assertEqual
+    "a pair constructor and an arrow with one argument"
+    (Right "Either ((,) a) ((->) a)")
+    (render <$> typeResultFromTree (apply (apply (constructor "Either") (apply (TreeNode "TupleT" [TreeInteger 2]) (variableType "a"))) (apply (TreeNode "ArrowT" []) (variableType "a"))))
 
 -- | As in GHC, @mkName "()"@, @mkName "(,)"@, and @mkName "[]"@ are the
 -- built-in constructors. The library haskell-src-meta makes these names.
@@ -600,6 +614,33 @@ statementsTest = do
     "an operator chain"
     (Right "a + b * (c - d)")
     (convert (chain (chain (variable "a") "+" (variable "b")) "*" (infixTree (Just (variable "c")) "-" (Just (variable "d")))))
+
+-- | The packages hledger-web and yesod-test give a view pattern. The
+-- declaration is for:
+--
+-- > f (g -> Just x) = x
+viewPatternTest :: IO ()
+viewPatternTest =
+  assertEqual
+    "a function with a view pattern"
+    (Right "f (g -> Just x) = x")
+    (T.unwords . map render <$> declarationsFromTree tree)
+  where
+    tree =
+      list
+        [ TreeNode
+            "FunD"
+            [ name "f",
+              list
+                [ TreeNode
+                    "Clause"
+                    [ list [TreeNode "ViewP" [variable "g", TreeNode "ConP" [name "Just", list [], list [TreeNode "VarP" [name "x"]]]]],
+                      TreeNode "NormalB" [variable "x"],
+                      list []
+                    ]
+                ]
+            ]
+        ]
 
 unsupportedTest :: IO ()
 unsupportedTest = do
