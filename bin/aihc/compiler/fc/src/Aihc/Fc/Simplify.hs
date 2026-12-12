@@ -170,7 +170,7 @@ simplifyProgram primPackage phase siteLimit program =
             spTailCost = 0,
             spInScrutinee = False,
             spLocalCandidates = Map.empty,
-            spCandidateUsers = Map.empty,
+            spCandidateUsers = MonoidMap.empty,
             spFacts = emptyFacts,
             spEscapes = True,
             spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
@@ -675,7 +675,7 @@ data Simpl = Simpl
     -- then finds the candidates that it removes without a look at every
     -- candidate in scope. An entry stays when its candidate goes away,
     -- so a reader must test it against 'spLocalCandidates'.
-    spCandidateUsers :: !(Map Name (Set Name)),
+    spCandidateUsers :: !(MonoidMap Name (Set Name)),
     -- | The results of the comparisons around the expression under
     -- simplification. They decide a later comparison of the same operands
     -- and remove alternatives that a case on a variable cannot select.
@@ -1487,7 +1487,7 @@ impliedLiteralAlternatives env scrutinee binder alternatives
   where
     (defaults, others) = List.partition ((== AltDefault) . altCon) (NE.toList alternatives)
     literals = [(literal, rhs) | Alt (AltLit literal) [] [] rhs <- others]
-    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = Map.empty}
+    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = MonoidMap.empty}
     covered name scrutineeType defaultRhs (literal, rhs) = do
       let value = ExLit literal scrutineeType
           withValue = substExpr (Map.fromList ((name, value) : [(binderName named, value) | named <- foldr (:) [] binder]))
@@ -2994,7 +2994,7 @@ localCandidateEnv env binder rhs body
       env
         { spInline = Map.insert name (Candidate rhs (if reducing then SitesReducing else SitesUnconditional) False guidance) (spInline env),
           spLocalCandidates = Map.insert name mentioned (spLocalCandidates env),
-          spCandidateUsers = Set.foldl' (\users free -> Map.insertWith Set.union free (Set.singleton name) users) (spCandidateUsers env) mentioned
+          spCandidateUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.insert name) free users) (spCandidateUsers env) mentioned
         }
   | otherwise = env
   where
@@ -3184,7 +3184,7 @@ shadowNames names env
             [name | name <- names, Map.member name (spLocalCandidates env)]
               <> [ candidate
                  | name <- names,
-                   candidate <- maybe [] Set.toList (Map.lookup name (spCandidateUsers env)),
+                   candidate <- Set.toList (MonoidMap.get name (spCandidateUsers env)),
                    Just mentioned <- [Map.lookup candidate (spLocalCandidates env)],
                    Set.member name mentioned
                  ]
@@ -4498,7 +4498,7 @@ constantCallPattern env headExpr' args' =
                 spTailCost = 0,
                 spInScrutinee = False,
                 spLocalCandidates = Map.empty,
-                spCandidateUsers = Map.empty,
+                spCandidateUsers = MonoidMap.empty,
                 spFacts = emptyFacts,
                 spEscapes = True,
                 spFixed = (spFixed env) {spBodies = Map.empty}

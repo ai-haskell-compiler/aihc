@@ -8,5 +8,5 @@ modules:
   data Box f = Box (f ())
   type T = Box F
 typechecks: [false]
-status: xfail
+status: pass
 reason: A type family must receive its declared argument.

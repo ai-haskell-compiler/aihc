@@ -355,6 +355,13 @@ typeFromTree tree =
     (TreeNode "ListT" [], [element]) -> (\element' -> TList Unpromoted [element']) <$> typeFromTree element
     (TreeNode "TupleT" [TreeInteger size], fields)
       | toInteger (length fields) == size -> TTuple Boxed Unpromoted <$> mapM typeFromTree fields
+    -- A built-in constructor with fewer arguments than its arity is a
+    -- prefix constructor, as in @Functor []@ or @(,) a@.
+    (TreeNode "ArrowT" [], arguments) -> foldl TApp (TBuiltinCon BuiltinArrow Unpromoted) <$> mapM typeFromTree arguments
+    (TreeNode "ListT" [], arguments) -> foldl TApp (TBuiltinCon BuiltinList Unpromoted) <$> mapM typeFromTree arguments
+    (TreeNode "TupleT" [TreeInteger size], arguments)
+      | size == 0 -> foldl TApp (TTuple Boxed Unpromoted []) <$> mapM typeFromTree arguments
+      | size >= 2 -> foldl TApp (TBuiltinCon (BuiltinTuple Boxed (fromInteger size)) Unpromoted) <$> mapM typeFromTree arguments
     (TreeNode "ConT" [name], arguments)
       | Just special <- specialName name -> foldl TApp (specialType special) <$> mapM typeFromTree arguments
       | otherwise -> foldl TApp . (`TCon` Unpromoted) <$> nameFromTree name <*> mapM typeFromTree arguments
@@ -618,6 +625,7 @@ patternFromTree tree =
     TreeNode "TildeP" [inner] -> PIrrefutable <$> patternFromTree inner
     TreeNode "ListP" [elements] -> PList <$> (list elements >>= mapM patternFromTree)
     TreeNode "SigP" [inner, signature] -> PTypeSig <$> patternFromTree inner <*> typeFromTree signature
+    TreeNode "ViewP" [view, inner] -> PView <$> expression view <*> patternFromTree inner
     TreeNode "RecP" [name, fields] -> (\name' fields' -> PRecord name' fields' False) <$> nameFromTree name <*> (list fields >>= mapM field)
     TreeNode "LitP" [TreeNode "IntegerL" [TreeInteger number]]
       | number >= 0 -> Right (PLit (LitInt number TInteger (T.pack (show number))))
