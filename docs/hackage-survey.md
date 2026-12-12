@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 426
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 175
-- Packages whose test suites fail with aihc: 73
+- Packages whose test suites pass with aihc: 176
+- Packages whose test suites fail with aihc: 72
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -445,7 +445,7 @@ compile again the packages that failed with aihc, give the option
 | time-compat | 1.9.9 | pass | pass |  |
 | time-manager | 0.5.2 | pass | pass |  |
 | tls | 2.6.5 | pass | pass |  |
-| toysolver | 0.10.0 | pass | fail | aihc runtime: collector reached an invalid address |
+| toysolver | 0.10.0 | pass | pass |  |
 | transformers | 0.6.3.0 | pass | none |  |
 | transformers-base | 0.4.6.1 | pass | none |  |
 | transformers-compat | 0.8 | pass | none |  |
