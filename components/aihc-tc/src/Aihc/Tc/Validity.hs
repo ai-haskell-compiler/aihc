@@ -50,7 +50,10 @@ checkInstanceTermination loc headTypes context = do
   unless undecidable $ do
     heads <- mapM normalized headTypes
     let headSize = sum (map typeSize heads)
-        headVariables = concatMap visibleVariables heads
+        -- The head also counts the variables of its kinds. In @SingI
+        -- ('WrapSing (s :: Sing a))@ the head names @a@ only in a kind. This
+        -- makes the check lenient where GHC can count otherwise.
+        headVariables = concatMap allVariables heads
     forM_ context $ \predicate ->
       case predicate of
         ClassPred classTyCon arguments
@@ -103,6 +106,19 @@ visibleVariables ty =
     TcAppTy function argument -> visibleVariables function <> visibleVariables argument
     TcForAllTy variable body -> filter (/= tvUnique variable) (visibleVariables body)
     TcQualTy _ body -> visibleVariables body
+    _ -> []
+
+-- | The type variables of a type, with the variables of its kind arguments
+-- and of the kinds of its type variables, one entry for each occurrence.
+allVariables :: TcType -> [Unique]
+allVariables ty =
+  case ty of
+    TcTyVar variable -> tvUnique variable : allVariables (tvKind variable)
+    TcTyConApp _ kindArguments arguments -> concatMap allVariables (kindArguments <> arguments)
+    TcFunTy argument result -> allVariables argument <> allVariables result
+    TcAppTy function argument -> allVariables function <> allVariables argument
+    TcForAllTy variable body -> allVariables (tvKind variable) <> filter (/= tvUnique variable) (allVariables body)
+    TcQualTy _ body -> allVariables body
     _ -> []
 
 -- | The type constructors that a type applies, in its visible parts.
