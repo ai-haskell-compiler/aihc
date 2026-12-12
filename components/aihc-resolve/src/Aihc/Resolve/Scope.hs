@@ -1493,25 +1493,42 @@ filterImportSpec maybeSpec scope =
       let allowedTypes = Set.fromList (allowedTypeNames scope importSpecItems)
           allowedTerms = Set.fromList (allowedTermNames scope importSpecItems)
           allowedConstructors = Map.restrictKeys (scopeConstructors scope) allowedTypes
+          -- Each import item names the fields of its own type. Two items
+          -- can name types that have fields with the same label:
+          -- @import Data.Bytes.Types (Bytes (Bytes, array), BytesN (BytesN))@
+          -- in byteslice. The label @array@ then names the field of
+          -- @Bytes@ only, because only that item names it.
+          itemFields =
+            [ (label, constructors)
+            | item <- importSpecItems,
+              Just itemName <- [importItemTypeName item],
+              let itemTerms = Set.fromList (allowedTermNamesForItem scope item)
+                  constructors = Map.findWithDefault [] (unqualifiedNameOccurrence itemName) allowedConstructors,
+              label <- List.nub (concatMap (\constructor -> Map.findWithDefault [] constructor (scopeRecordFields scope)) constructors),
+              label `Set.member` itemTerms
+            ]
           -- An item such as @T(f)@ imports the field @f@ but not the
           -- constructor of @T@. The field stays a field of the constructor,
           -- so that a separate export item @f@ keeps it a member of @T@.
+          importedLabels =
+            Map.fromListWith
+              Set.union
+              [(constructor, Set.singleton label) | (label, constructors) <- itemFields, constructor <- constructors]
           importedFields =
             Map.filter
               (not . null)
-              ( Map.map
-                  (filter (`Set.member` allowedTerms))
-                  (Map.restrictKeys (scopeRecordFields scope) (Set.fromList (concat (Map.elems allowedConstructors))))
+              ( Map.intersectionWith
+                  (\fields labels -> filter (`Set.member` labels) fields)
+                  (scopeRecordFields scope)
+                  importedLabels
               )
           -- A duplicate field label of the exporting module names only one
           -- of its selectors. A field of an imported type names the
           -- selector of that type, as an export item does.
           fieldSelectors =
             [ (label, selector, entity)
-            | constructors <- Map.elems allowedConstructors,
+            | (label, constructors) <- itemFields,
               constructor <- constructors,
-              label <- Map.findWithDefault [] constructor (scopeRecordFields scope),
-              label `Set.member` allowedTerms,
               let selector = fieldSelectorName label constructor,
               Just entity <- [Map.lookup selector (scopeTerms scope)]
             ]
@@ -1521,9 +1538,7 @@ filterImportSpec maybeSpec scope =
           -- its label stays out of the term namespace.
           fieldOnlyEntries =
             [ (selector, entity)
-            | constructors <- Map.elems allowedConstructors,
-              label <- List.nub (concatMap (\constructor -> Map.findWithDefault [] constructor (scopeRecordFields scope)) constructors),
-              label `Set.member` allowedTerms,
+            | (label, constructors) <- itemFields,
               constructor <- constructors,
               let selector = fieldOnlyName label constructor,
               Just entity <- [Map.lookup selector (scopeTerms scope)]
