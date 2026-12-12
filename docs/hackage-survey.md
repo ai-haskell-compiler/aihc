@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 420
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 163
-- Packages whose test suites fail with aihc: 85
+- Packages whose test suites pass with aihc: 165
+- Packages whose test suites fail with aihc: 83
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -62,7 +62,7 @@ compile again the packages that failed with aihc, give the option
 | MonadRandom | 0.6.2.1 | pass | none |  |
 | OneTuple | 0.4.3 | pass | pass |  |
 | QuickCheck | 2.19.0.0 | pass | ghc fail |  |
-| SHA | 1.6.4.4 | pass | fail | src/Test.hs:6:8: error: module ‘Data.Digest.Pure.SHA’ not found |
+| SHA | 1.6.4.4 | pass | pass |  |
 | StateVar | 1.2.2 | pass | none |  |
 | Yampa | 0.15.1 | pass | ghc fail |  |
 | acid-state | 0.17.0 | pass | pass |  |
@@ -204,7 +204,7 @@ compile again the packages that failed with aihc, give the option
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
 | filepath | 1.5.5.0 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package filepath-1.5.5.0. Pass --immutable to install both into t |
-| fingertree | 0.1.6.3 | pass | fail | tests/ft-properties.hs:7:8: error: module ‘Data.FingerTree’ not found |
+| fingertree | 0.1.6.3 | pass | pass |  |
 | flatparse | 0.5.6.1 | pass | pass |  |
 | foldl | 1.4.18 | pass | ghc fail |  |
 | force-layout | 0.4.1 | pass | none |  |
