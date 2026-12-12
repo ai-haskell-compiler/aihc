@@ -75,6 +75,7 @@ module Aihc.Resolve
     -- * Builtins
     Builtins,
     builtins,
+    builtinTermName,
 
     -- * Names in the scope of a module
     moduleTopLevelName,
@@ -166,6 +167,15 @@ withResolveWarnings prepared = prepared {preparedWarnings = True}
 -- export, as the given package sees them.
 preparedBuiltins :: Package -> [Text] -> PreparedUnit -> Builtins
 preparedBuiltins package names prepared = builtins package (preparedVisibleExports prepared) names
+
+-- | The global name of a term of the builtins. The result is 'Nothing'
+-- when the builtins do not have the term, or when the name is ambiguous.
+-- The driver uses this to give the desugarer the run-time error functions.
+builtinTermName :: Text -> Builtins -> Maybe GlobalName
+builtinTermName name (Builtins scope) =
+  case lookupTerm name scope of
+    Found (EntityGlobal global) -> Just global
+    _ -> Nothing
 
 -- | Change the modules of a prepared unit, and keep its exports. Use this
 -- only for a change that keeps the top-level declarations and the export
@@ -3583,6 +3593,10 @@ resolveTermUseAtName name = do
 -- }@ in lsp-types, where an import also gives the @_code@ field of
 -- @Diagnostic@. The label then gets no resolution, and the type checker
 -- selects the data type from the type of the record.
+--
+-- The same rule applies to two fields that modules declare with
+-- NoFieldSelectors. The @value@ fields of @TxOut@ and @SigInput@ in
+-- haskoin-core are an example. The resolver does not select one of them.
 resolveFieldLabelAtName :: Name -> ResolveM R.Name
 resolveFieldLabelAtName name = do
   scope <- currentScope
@@ -3593,7 +3607,9 @@ resolveFieldLabelAtName name = do
       if DuplicateRecordFields `elem` moduleInfoExtensions info && ambiguousTermName moduleScope' name
         then pure (fromParserName name)
         else withScope moduleScope' (resolveTermUseAtName name)
-    (_, entity) : _ -> resolveFieldEntityAtName name entity
+    candidates@((_, entity) : _)
+      | all ((== entity) . snd) candidates -> resolveFieldEntityAtName name entity
+      | otherwise -> pure (fromParserName name)
 
 -- | Whether a term name can name more than one entity of a scope.
 ambiguousTermName :: Scope -> Name -> Bool

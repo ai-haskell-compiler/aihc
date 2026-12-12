@@ -552,11 +552,26 @@ resolvedExportTerm export name =
 exportedScopeFor :: Package -> ModuleExports -> [Extension] -> Module -> Maybe [ExportSpec] -> Scope
 exportedScopeFor package exports extensions modu =
   withoutConflicts . \case
-    Nothing -> ownScope
+    Nothing -> withInstanceFamilies ownScope
     Just specs -> withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (List.foldl' unionScope emptyScope (map exportSpecScope specs))))
   where
     (ownScope, imported) = ownAndImportedScopes package exports extensions modu
     availableScope = ownScope `combineScope` imported
+
+    -- A module without an export list exports the data family of each
+    -- data instance that it declares, also when it imports the family, as
+    -- in GHC (GHC issue 11164). hledger-web declares @Route App@ in
+    -- @Hledger.Web.App@, and the modules that import it use @Route@.
+    withInstanceFamilies scope =
+      scope {scopeTypes = Map.union (scopeTypes scope) families}
+      where
+        families =
+          Map.fromList
+            [ (familyName, entity)
+            | familyName <- Map.keys (scopeConstructors scope),
+              Map.notMember familyName (scopeTypes scope),
+              entity : _ <- [mapMaybe (Map.lookup familyName . scopeTypes) (imported : Map.elems (scopeQualifiedModules imported))]
+            ]
 
     -- A class item without members exports the class alone, but a
     -- separate item can export a method of it. The method stays a method
@@ -936,9 +951,9 @@ exportBundledMemberName = nameOccurrence . ieBundledMemberName
 topLevelScope :: Scope -> Package -> [Extension] -> Module -> Scope
 topLevelScope imported package extensions modu
   | FieldSelectors `elem` extensions =
-      List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectors (moduleDecls modu))
+      withUniqueOccurrences (List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectors (moduleDecls modu)))
   | otherwise =
-      List.foldl' addFieldOnly (List.foldl' addDecl emptyScope (moduleDecls modu)) (concatMap declRecordFieldOwners (moduleDecls modu))
+      withUniqueOccurrences (List.foldl' addFieldOnly (List.foldl' addDecl emptyScope (moduleDecls modu)) (concatMap declRecordFieldOwners (moduleDecls modu)))
   where
     moduleKeyText = moduleKey modu
     -- A field label that two declarations of the module declare names two
@@ -1478,25 +1493,42 @@ filterImportSpec maybeSpec scope =
       let allowedTypes = Set.fromList (allowedTypeNames scope importSpecItems)
           allowedTerms = Set.fromList (allowedTermNames scope importSpecItems)
           allowedConstructors = Map.restrictKeys (scopeConstructors scope) allowedTypes
+          -- Each import item names the fields of its own type. Two items
+          -- can name types that have fields with the same label:
+          -- @import Data.Bytes.Types (Bytes (Bytes, array), BytesN (BytesN))@
+          -- in byteslice. The label @array@ then names the field of
+          -- @Bytes@ only, because only that item names it.
+          itemFields =
+            [ (label, constructors)
+            | item <- importSpecItems,
+              Just itemName <- [importItemTypeName item],
+              let itemTerms = Set.fromList (allowedTermNamesForItem scope item)
+                  constructors = Map.findWithDefault [] (unqualifiedNameOccurrence itemName) allowedConstructors,
+              label <- List.nub (concatMap (\constructor -> Map.findWithDefault [] constructor (scopeRecordFields scope)) constructors),
+              label `Set.member` itemTerms
+            ]
           -- An item such as @T(f)@ imports the field @f@ but not the
           -- constructor of @T@. The field stays a field of the constructor,
           -- so that a separate export item @f@ keeps it a member of @T@.
+          importedLabels =
+            Map.fromListWith
+              Set.union
+              [(constructor, Set.singleton label) | (label, constructors) <- itemFields, constructor <- constructors]
           importedFields =
             Map.filter
               (not . null)
-              ( Map.map
-                  (filter (`Set.member` allowedTerms))
-                  (Map.restrictKeys (scopeRecordFields scope) (Set.fromList (concat (Map.elems allowedConstructors))))
+              ( Map.intersectionWith
+                  (\fields labels -> filter (`Set.member` labels) fields)
+                  (scopeRecordFields scope)
+                  importedLabels
               )
           -- A duplicate field label of the exporting module names only one
           -- of its selectors. A field of an imported type names the
           -- selector of that type, as an export item does.
           fieldSelectors =
             [ (label, selector, entity)
-            | constructors <- Map.elems allowedConstructors,
+            | (label, constructors) <- itemFields,
               constructor <- constructors,
-              label <- Map.findWithDefault [] constructor (scopeRecordFields scope),
-              label `Set.member` allowedTerms,
               let selector = fieldSelectorName label constructor,
               Just entity <- [Map.lookup selector (scopeTerms scope)]
             ]
@@ -1506,9 +1538,7 @@ filterImportSpec maybeSpec scope =
           -- its label stays out of the term namespace.
           fieldOnlyEntries =
             [ (selector, entity)
-            | constructors <- Map.elems allowedConstructors,
-              label <- List.nub (concatMap (\constructor -> Map.findWithDefault [] constructor (scopeRecordFields scope)) constructors),
-              label `Set.member` allowedTerms,
+            | (label, constructors) <- itemFields,
               constructor <- constructors,
               let selector = fieldOnlyName label constructor,
               Just entity <- [Map.lookup selector (scopeTerms scope)]
@@ -1764,6 +1794,40 @@ insertTerm name resolved scope =
         { scopeTerms = Map.insert key resolved (scopeTerms current),
           scopeTermConflicts = Map.delete key (scopeTermConflicts current)
         }
+
+-- | Add the occurrence name of each top-level binder with a unique name
+-- from a splice. GHC finds a top-level binder from @newName@ by its
+-- occurrence name, and an export item can name it so. The quasi-quoter
+-- @matrix@ of cobot declares the type @BLOSUM62@ with @newName@, and
+-- @Bio.Chain.Alignment.Scoring@ exports @BLOSUM62 (..)@. A binder of the
+-- occurrence name itself hides the unique binder. If two unique binders
+-- have the same occurrence name, the occurrence name stays unbound.
+withUniqueOccurrences :: Scope -> Scope
+withUniqueOccurrences scope =
+  scope
+    { scopeTerms = Map.union (scopeTerms scope) (Map.mapMaybe (`Map.lookup` scopeTerms scope) termKeys),
+      scopeTypes = Map.union (scopeTypes scope) (Map.mapMaybe (`Map.lookup` scopeTypes scope) typeKeys),
+      scopeConstructors = Map.union (scopeConstructors scope) (Map.mapMaybe (`Map.lookup` scopeConstructors scope) typeKeys),
+      scopeMethods = Map.union (scopeMethods scope) (Map.mapMaybe (`Map.lookup` scopeMethods scope) typeKeys),
+      scopeAssociatedTypes = Map.union (scopeAssociatedTypes scope) (Map.mapMaybe (`Map.lookup` scopeAssociatedTypes scope) typeKeys)
+    }
+  where
+    termKeys = occurrenceKeys (scopeTerms scope)
+    typeKeys = occurrenceKeys (scopeTypes scope)
+    -- Each occurrence name with exactly one unique binder, and the key of
+    -- that binder.
+    occurrenceKeys :: Map.Map Text a -> Map.Map Text Text
+    occurrenceKeys entries =
+      Map.mapMaybe
+        (\keys -> case keys of [key] -> Just key; _ -> Nothing)
+        ( Map.fromListWith
+            (<>)
+            [ (occurrence, [key])
+            | key <- Map.keys entries,
+              Just occurrence <- [uniqueOccurrence key],
+              Map.notMember occurrence entries
+            ]
+        )
 
 -- | The occurrence name of the text of a unique name from a splice, as
 -- the Template Haskell conversion makes it: @x#u<number>@.

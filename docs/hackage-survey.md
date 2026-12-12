@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 429
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 172
-- Packages whose test suites fail with aihc: 76
+- Packages whose test suites pass with aihc: 176
+- Packages whose test suites fail with aihc: 72
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -90,7 +90,7 @@ compile again the packages that failed with aihc, give the option
 | base-orphans | 0.9.4 | pass | pass |  |
 | base-prelude | 1.6.1.1 | pass | none |  |
 | base-unicode-symbols | 0.2.4.2 | pass | none |  |
-| base16 | 2.0 | pass | fail | Test suite base16-tests: FAIL (exit code 1) |
+| base16 | 2.0 | pass | pass |  |
 | base16-bytestring | 1.0.2.0 | pass | pass |  |
 | base64 | 2.1 | pass | pass |  |
 | base64-bytestring | 1.2.1.0 | pass | pass |  |
@@ -256,7 +256,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code -6) |
+| hspec-core | 2.11.18 | pass | fail | aihc runtime: no matching case alternative (a missing record field does not throw RecConError) |
 | hspec-discover | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
@@ -378,7 +378,7 @@ compile again the packages that failed with aihc, give the option
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
 | sbp | 6.5.2 | pass | pass |  |
 | sbv | 14.9 | pass | ghc fail |  |
-| scientific | 0.3.10.0 | pass | fail | Test suite test-scientific: FAIL (exit code 1) |
+| scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
@@ -415,7 +415,7 @@ compile again the packages that failed with aihc, give the option
 | streamly | 0.11.1 | pass | none |  |
 | strict | 0.5.1 | pass | none |  |
 | swagger2 | 2.9.2 | pass | ghc fail |  |
-| swish | 0.10.11.0 | pass | fail | Test suite test-builtinmap: FAIL (exit code 1) |
+| swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
 | syntactic | 3.8.5 | fail | - | src/Language/Syntactic/Sugar.hs:137:12: error: unsolved constraint SyntacticN f (SmartFun t0 sig) |
 | system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
@@ -487,7 +487,7 @@ compile again the packages that failed with aihc, give the option
 | x509 | 1.7.7 | pass | pass |  |
 | xcffib | 1.14.0 | pass | pass |  |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
-| xmlhtml | 0.2.5.4 | pass | fail | Test suite testsuite: FAIL (exit code -6) |
+| xmlhtml | 0.2.5.4 | pass | pass |  |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
 | yesod-auth-oauth2 | 0.8.0.0 | fail | - | The plan has packages with known defects: |
 | yesod-test | 1.7.0.3 | pass | pass |  |

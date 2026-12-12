@@ -1,0 +1,49 @@
+extensions:
+  - DuplicateRecordFields
+modules:
+  - |
+    module Internal (Arr (..), Bytes (..)) where
+    data Arr = Arr
+    data Bytes = Bytes { array :: Arr, offset :: Arr }
+  - |
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module Types (Bytes (..), BytesN (..), ByteArrayN (..)) where
+    import Internal (Arr, Bytes (..))
+    data BytesN = BytesN { array :: Arr }
+    data ByteArrayN = ByteArrayN { array :: Arr }
+  - |
+    module Test where
+    import Types (Bytes (Bytes, array), BytesN (BytesN))
+    copy b = Bytes (array b)
+annotated:
+  - |-
+    module Internal (Arr (..), Bytes (..)) where
+    data Arr = Arr
+         │     └─ v Internal
+         └─ t Internal
+    data Bytes = Bytes { array :: Arr, offset :: Arr }
+         │       └─ v Internal    └─ t Internal  └─ t Internal
+         └─ t Internal
+  - |-
+    module Test where
+    import Types (Bytes (Bytes, array), BytesN (BytesN))
+    copy b = Bytes (array b)
+    │    │   │      │     └─ v 0
+    │    │   │      └─ v Internal
+    │    │   └─ v Internal
+    │    └─ v 0
+    └─ v Test
+  - |-
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module Types (Bytes (..), BytesN (..), ByteArrayN (..)) where
+    import Internal (Arr, Bytes (..))
+    data BytesN = BytesN { array :: Arr }
+         │        │        │        └─ t Internal
+         │        │        └─ v Types
+         │        └─ v Types
+         └─ t Types
+    data ByteArrayN = ByteArrayN { array :: Arr }
+         └─ t Types   └─ v Types   │        └─ t Internal
+                                   └─ v Types
+status: pass
+reason: An import item T (f) names the field f of T only. Another item of the same import does not give its own field with the label f. Reduced from byteslice Data.Bytes.

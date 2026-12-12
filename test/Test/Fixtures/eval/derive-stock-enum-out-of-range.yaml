@@ -2,13 +2,22 @@ modules:
   - |
     module Test where
 
+    import Control.Exception (SomeException, evaluate, try)
+    import Prelude
+
     data Colour = Red | Green | Blue
       deriving (Enum)
 
-    result :: Colour
-    result = toEnum 7
-expression: result
-output: ""
-error: InterpretNoMatchingAlternative (RuntimeLit (GrinLitInt IntRep 7))
-status: fail
-reason: a tag outside a derived enumeration matches no alternative of toEnum
+    main :: IO ()
+    main = do
+      result <- try (evaluate (toEnum 7 :: Colour))
+      case result of
+        Left exception -> putStrLn (const "raised exception" (exception :: SomeException))
+        Right _ -> putStrLn "no exception"
+stdout: |
+  raised exception
+output: |
+  ()
+expression: main
+status: pass
+reason: A tag outside a derived enumeration matches no alternative of toEnum. The failed match throws an exception that a program can catch. GHC throws an ErrorCall here, aihc throws PatternMatchFail.
