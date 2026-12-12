@@ -484,16 +484,6 @@ foldrList :: (a -> b -> b) -> b -> [a] -> b
 foldrList _ initial [] = initial
 foldrList f initial (value : values) = f value (foldrList f initial values)
 
-foldlList :: (b -> a -> b) -> b -> [a] -> b
-foldlList _ initial [] = initial
-foldlList f initial (value : values) = foldlList f (f initial value) values
-
-foldlStrictList :: (b -> a -> b) -> b -> [a] -> b
-foldlStrictList _ initial [] = initial
-foldlStrictList f initial (value : values) =
-  case f initial value of
-    result -> foldlStrictList f result values
-
 lengthList :: [a] -> Int
 lengthList [] = 0
 lengthList (_ : values) = 1 + lengthList values

@@ -562,6 +562,12 @@ data PositionIndependence
 -- constant data with pointers is in @.data.rel.ro@, not @.rodata@, so the
 -- executable has no text relocations (@DT_TEXTREL@).
 --
+-- The registry of info table sources is a section that the runtime reads
+-- through its start and stop symbols. GNU ld keeps a section that these
+-- symbols name. LLD 13 and later do not, so a link with LLD and
+-- @--gc-sections@ removes the section. The option @-z nostart-stop-gc@
+-- gives the behavior of GNU ld to LLD.
+--
 -- The WebAssembly linker removes unreachable functions without an
 -- argument, and exports only what the link names.
 executableLinkArguments :: PositionIndependence -> NativeTarget -> [String]
@@ -576,7 +582,7 @@ executableLinkArguments independence target =
   where
     appleArguments = ["-Wl,-dead_strip", "-Wl,-no_exported_symbols"]
     elfArguments =
-      "-Wl,--gc-sections" : case independence of
+      "-Wl,--gc-sections" : "-Wl,-z,nostart-stop-gc" : case independence of
         PositionIndependent -> ["-pie", "-Wl,-z,pack-relative-relocs"]
         PositionDependent -> ["-no-pie"]
 
@@ -897,6 +903,7 @@ nativeRuntimePrimitiveCalls =
     machineProcedure "compactResize#" "aihc_compact_resize" [GrinForeignAddr, GrinForeignWord64] GrinForeignWord64,
     call "compactSize#" "aihc_compact_size" [GrinForeignAddr] GrinForeignWord64,
     call "aihcCompactCanCopy#" "aihc_compact_can_copy" [GrinForeignAddr] GrinForeignInt64,
+    call "aihcInfoSource#" "aihc_info_source_of" [GrinForeignAddr] GrinForeignAddr,
     call "aihcCompactNextPointer#" "aihc_compact_next_pointer" [GrinForeignAddr, GrinForeignWord64] GrinForeignInt64,
     call "aihcCompactGetPointer#" "aihc_compact_get_pointer" [GrinForeignAddr, GrinForeignWord64] GrinForeignAddr,
     procedure "aihcCompactSetPointer#" "aihc_compact_set_pointer" [GrinForeignAddr, GrinForeignWord64, GrinForeignAddr] GrinForeignWord64,
@@ -981,6 +988,8 @@ nativeRuntimePrimitiveCalls =
     call "coshDouble#" "cosh" [GrinForeignDouble] GrinForeignDouble,
     call "tanhDouble#" "tanh" [GrinForeignDouble] GrinForeignDouble,
     call "asinhDouble#" "asinh" [GrinForeignDouble] GrinForeignDouble,
+    call "expm1Double#" "expm1" [GrinForeignDouble] GrinForeignDouble,
+    call "log1pDouble#" "log1p" [GrinForeignDouble] GrinForeignDouble,
     call "acoshDouble#" "acosh" [GrinForeignDouble] GrinForeignDouble,
     call "atanhDouble#" "atanh" [GrinForeignDouble] GrinForeignDouble,
     call "**##" "pow" [GrinForeignDouble, GrinForeignDouble] GrinForeignDouble,
@@ -996,6 +1005,8 @@ nativeRuntimePrimitiveCalls =
     call "coshFloat#" "coshf" [GrinForeignFloat] GrinForeignFloat,
     call "tanhFloat#" "tanhf" [GrinForeignFloat] GrinForeignFloat,
     call "asinhFloat#" "asinhf" [GrinForeignFloat] GrinForeignFloat,
+    call "expm1Float#" "expm1f" [GrinForeignFloat] GrinForeignFloat,
+    call "log1pFloat#" "log1pf" [GrinForeignFloat] GrinForeignFloat,
     call "acoshFloat#" "acoshf" [GrinForeignFloat] GrinForeignFloat,
     call "atanhFloat#" "atanhf" [GrinForeignFloat] GrinForeignFloat,
     call "powerFloat#" "powf" [GrinForeignFloat, GrinForeignFloat] GrinForeignFloat

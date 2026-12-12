@@ -11,6 +11,7 @@ import Aihc.Grin.Syntax
 import Data.ByteString qualified as BS
 import Data.Function (on)
 import Data.List (nubBy)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Hedgehog (Gen, Property, annotate, failure, forAll, property, (===))
@@ -56,7 +57,8 @@ genGrinProgram = do
         grinGlobals = globals,
         grinFunctions = map snd functions,
         grinExternFunctions = externs,
-        grinExportedFunctions = [grinFunctionName function | (GrinPub, function) <- functions]
+        grinExportedFunctions = [grinFunctionName function | (GrinPub, function) <- functions],
+        grinSourceLocations = Map.empty
       }
   where
     functionName (_, function) = grinFunctionName function

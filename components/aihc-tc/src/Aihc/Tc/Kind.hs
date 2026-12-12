@@ -739,11 +739,35 @@ applyOneArgument tvEnv (functionType, functionKind) argument = do
           pure (mkAppTy functionType argumentType, resultKind')
     _ -> do
       (argumentType, argumentKind) <- convertSurfaceTypeWithKinds tvEnv argument
+      checkSaturatedFamily (surfaceTypeSpan argument) argumentType
       resultKind <- freshKindMeta
       unifyKindsAt (surfaceTypeSpan argument) functionKind' (KFun argumentKind resultKind)
       bindVisibleDependentArgument functionType argumentType
       resultKind' <- zonkKind resultKind
       pure (mkAppTy functionType argumentType, resultKind')
+
+-- | Report a type family that a type argument does not give all of its
+-- parameters, as GHC does. A type family is not a type constructor, so it
+-- cannot be an argument without its parameters.
+checkSaturatedFamily :: Maybe SourceSpan -> TcType -> TcM ()
+checkSaturatedFamily loc ty =
+  case collectTypeApplications ty of
+    (TcTyConApp tyCon _ arguments, applied) -> do
+      found <- lookupTyConByIdentity tyCon
+      forM_ found $ \info ->
+        when (tciFlavor info == TypeFamilyTyCon && length (arguments <> applied) < tciArity info) $
+          emitError
+            loc
+            ( OtherError
+                ( "the type family "
+                    <> T.unpack (tciName info)
+                    <> " must have "
+                    <> show (tciArity info)
+                    <> " arguments, but it has "
+                    <> show (length (arguments <> applied))
+                )
+            )
+    _ -> pure ()
 
 -- | Give a visible dependent binder of the head constructor its argument.
 -- The function is the application before this argument. @Raw :: forall (a

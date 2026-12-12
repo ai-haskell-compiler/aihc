@@ -1,0 +1,19 @@
+cabal-version: 3.0
+name: own-tool
+version: 0.1.0.0
+build-type: Simple
+
+executable own-tool-hello
+  main-is: Hello.hs
+  hs-source-dirs: app
+  build-depends: base
+  default-language: Haskell2010
+
+-- The test suite needs the executable of its own package.
+test-suite finds-tool
+  type: exitcode-stdio-1.0
+  main-is: FindsTool.hs
+  hs-source-dirs: test
+  build-depends: base
+  build-tool-depends: own-tool:own-tool-hello
+  default-language: Haskell2010

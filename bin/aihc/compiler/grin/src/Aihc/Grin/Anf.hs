@@ -51,6 +51,7 @@ module Aihc.Grin.Anf
 where
 
 import Aihc.Grin.Syntax
+import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set

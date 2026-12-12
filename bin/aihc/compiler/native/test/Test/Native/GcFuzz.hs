@@ -1049,12 +1049,15 @@ applyCommand command model = case command of
   CStable value
     | resolve model value `elem` map (resolve model) (mStable model) -> model
     | otherwise -> model {mStable = value : mStable model}
+  -- A promotion that collects is a pause of the running thread. The pause
+  -- claims the thunk of each update frame, and a later raise updates the
+  -- claimed thunks.
   CPromote identity index -> case promotionOf model identity of
     Nothing -> failed
     Just (reached, collect, seen) ->
       let stored = model {mGlobals = setAt index (VHeap identity) (mGlobals model), mPromoted = Set.union seen (mPromoted model)}
        in if collect
-            then stored
+            then pause stored
             else stored {mAges = foldr (`Map.insert` 2) (mAges model) (Set.toList reached)}
   CPush fid spec -> pushFrame fid spec model
   CEnter fid value -> case Map.lookup fid (mFrames model) of

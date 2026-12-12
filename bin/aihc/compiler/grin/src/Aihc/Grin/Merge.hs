@@ -22,13 +22,18 @@ where
 
 import Aihc.Grin.Gc (GcGrinProgram (..))
 import Aihc.Grin.Syntax
+import Aihc.Util.Parallel (parallelMap)
+import Control.DeepSeq (NFData (..))
 import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
+import Data.Bits (xor)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
+import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
@@ -59,18 +64,19 @@ mergeIdenticalFunctions gc
     exported = Set.fromList (grinExportedFunctions program)
     -- The candidates in program order. The first function of a group in
     -- program order stays.
+    --
+    -- The key of each function is a walk of its body, so the keys are made
+    -- on all the capabilities.
+    eligible = [(index, function) | (index, function) <- zip [0 ..] (grinFunctions program), not (Set.member (grinFunctionName function) exported)]
     candidates =
       IntMap.fromList
-        [ (index, (grinFunctionName function, functionKey gc function))
-        | (index, function) <- zip [0 ..] (grinFunctions program),
-          not (Set.member (grinFunctionName function) exported)
-        ]
+        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (parallelMap (hashedKey . functionKey gc . snd) eligible)))
     groups = positionsByKey candidates
     users =
       MonoidMap.fromList
         [ (referenced, IntSet.singleton index)
         | (index, (_, key)) <- IntMap.toList candidates,
-          referenced <- keyFunctions key
+          referenced <- keyFunctions (unhashedKey key)
         ]
     replacements = mergeRounds candidates groups users (MonoidMap.nonNullKeys groups) Map.empty
 
@@ -78,10 +84,10 @@ mergeIdenticalFunctions gc
 -- position in the program, the candidates of each key, and the candidates
 -- whose keys refer to each function.
 mergeRounds ::
-  IntMap (FunctionName, Key) ->
-  MonoidMap Key IntSet ->
+  IntMap (FunctionName, HashedKey) ->
+  MonoidMap HashedKey IntSet ->
   MonoidMap FunctionName IntSet ->
-  Set Key ->
+  Set HashedKey ->
   Map FunctionName FunctionName ->
   Map FunctionName FunctionName
 mergeRounds keys groups users dirty done
@@ -112,7 +118,7 @@ mergeRounds keys groups users dirty done
         keysLeft
         (foldMap (`MonoidMap.get` users) (Map.keysSet merged))
     renamed =
-      IntMap.map (\(name, old) -> (name, renameKey name rename old)) affected
+      IntMap.map (\(name, old) -> (name, hashedKey (renameKey name rename (unhashedKey old)))) affected
     keys' = IntMap.union renamed keysLeft
     groups'' = groups' `MonoidMap.monus` positionsByKey affected <> moved
     moved = positionsByKey renamed
@@ -125,7 +131,7 @@ mergeRounds keys groups users dirty done
     dirty' = MonoidMap.nonNullKeys moved
 
 -- | The positions of each key.
-positionsByKey :: IntMap (FunctionName, Key) -> MonoidMap Key IntSet
+positionsByKey :: IntMap (FunctionName, HashedKey) -> MonoidMap HashedKey IntSet
 positionsByKey m =
   MonoidMap.fromList
     [(key, IntSet.singleton index) | (index, (_, key)) <- IntMap.toList m]
@@ -222,6 +228,52 @@ data Key
   | KeySelf
   | KeyVar !Int !GrinRep
   deriving (Eq, Ord)
+
+instance NFData Key where
+  rnf key =
+    case key of
+      KeyNode _ parts -> rnf parts
+      _ -> ()
+
+-- | A key with a hash of it. Two keys of different functions are often
+-- large and have the same start, so a comparison of two keys first
+-- compares their hashes. The hash is a fixed function of the key, so the
+-- order of the keys does not change from one run to the next.
+data HashedKey = HashedKey !Int !Key
+  deriving (Eq, Ord)
+
+instance NFData HashedKey where
+  rnf (HashedKey _ key) = rnf key
+
+hashedKey :: Key -> HashedKey
+hashedKey key = HashedKey (hashKey key) key
+
+unhashedKey :: HashedKey -> Key
+unhashedKey (HashedKey _ key) = key
+
+-- | An FNV-1a style hash of the structure of a key.
+hashKey :: Key -> Int
+hashKey = go 0x0bf29ce484222325
+  where
+    mix :: Int -> Int -> Int
+    mix hash value = (hash `xor` value) * 0x100000001b3
+    text :: Int -> Text -> Int
+    text = T.foldl' (\current char -> mix current (fromEnum char))
+    go :: Int -> Key -> Int
+    go hash key =
+      case key of
+        KeyNode index parts -> List.foldl' go (mix (mix hash 1) index) parts `mix` length parts
+        KeyInt value -> mix (mix hash 2) (fromInteger value)
+        KeyChar value -> mix (mix hash 3) (fromEnum value)
+        KeyText value -> text (mix hash 4) value
+        KeyBytes value -> BS.foldl' (\current byte -> mix current (fromIntegral byte)) (mix hash 5) value
+        -- A representation is not hashed: the comparison of two keys
+        -- with the same hash compares it.
+        KeyRep _ -> mix hash 6
+        KeyResult _ -> mix hash 7
+        KeyFunction name -> text (mix hash 8) (unFunctionName name)
+        KeySelf -> mix hash 9
+        KeyVar number _ -> mix (mix hash 10) number
 
 -- | The number of each variable, in the order of its first occurrence.
 type KeyM = State (Map GrinVar Int)

@@ -42,6 +42,8 @@ module GHC.Conc.Sync
     modifyMVar_,
     setAllocationCounter,
     getAllocationCounter,
+    enableAllocationLimit,
+    disableAllocationLimit,
     setUncaughtExceptionHandler,
     getUncaughtExceptionHandler,
     reportError,
@@ -486,3 +488,13 @@ setAllocationCounter _ = return ()
 -- On aihc, the value is always 0.
 getAllocationCounter :: IO Int64
 getAllocationCounter = return 0
+
+-- | Enable the allocation limit of the current thread.
+-- On aihc, this operation does nothing.
+enableAllocationLimit :: IO ()
+enableAllocationLimit = return ()
+
+-- | Disable the allocation limit of the current thread.
+-- On aihc, this operation does nothing.
+disableAllocationLimit :: IO ()
+disableAllocationLimit = return ()

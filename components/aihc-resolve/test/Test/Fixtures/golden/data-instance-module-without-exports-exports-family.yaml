@@ -1,0 +1,57 @@
+extensions:
+  - TypeFamilies
+modules:
+  - |
+    module Routes (RenderRoute (..)) where
+    class RenderRoute a where
+      data Route a
+  - |
+    module App where
+    import Routes
+    data App = App
+    instance RenderRoute App where
+      data Route App = HomeR
+  - |
+    module Import (module Import) where
+    import Routes as Import hiding (Route (..))
+    import App as Import
+  - |
+    module Test where
+    import Import
+    home :: Route App
+    home = HomeR
+annotated:
+  - |-
+    module App where
+    import Routes
+    data App = App
+         │     └─ v App
+         └─ t App
+    instance RenderRoute App where
+             └─ t Routes └─ t App
+      data Route App = HomeR
+           │     │     └─ v App
+           │     └─ t App
+           └─ t Routes
+  - |-
+    module Import (module Import) where
+    import Routes as Import hiding (Route (..))
+    import App as Import
+  - |-
+    module Routes (RenderRoute (..)) where
+    class RenderRoute a where
+          └─ t Routes
+      data Route a
+           └─ t Routes
+  - |-
+    module Test where
+    import Import
+    home :: Route App
+    │       │     └─ t App
+    │       └─ t Routes
+    └─ v Test
+    home = HomeR
+    │      └─ v App
+    └─ v Test
+status: pass
+reason: A module without an export list exports the data family of each data instance that it declares, as in GHC. A module X export item then re-exports the family. Reduced from hledger-web Hledger.Web.Import.

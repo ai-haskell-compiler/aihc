@@ -507,6 +507,14 @@ struct AihcCapability {
      a commit. See aihc_stm_wait_request. */
   uint64_t stm_deadline_thread;
   uint64_t stm_deadline;
+  /* The addresses of the variables that the aborted transactions of that
+     thread read since its top transaction began, for the wait of a retry.
+     Not zero in stm_reads_unknown when one of them was young. See
+     aihc_stm_record_reads. */
+  uint64_t stm_read_count;
+  uint64_t stm_read_capacity;
+  uint64_t stm_reads_unknown;
+  AihcValue **stm_reads;
 };
 
 /* The reason that starts a collection. The statistics report a count for
@@ -586,6 +594,10 @@ struct AihcMachine {
   struct AihcStmWaiter *stm_waiters;
   uint64_t stm_forever_count;
   uint64_t stm_commit_count;
+  /* The waits that began and the waits that a commit or a wake of every
+     waiter ended. stm_wait_lock guards both. The statistics report them. */
+  uint64_t stm_wait_count;
+  uint64_t stm_wake_count;
   void *stm_wait_lock;
   /* The capability that keeps the deadlock exception, or null before the
      first aihc_set_deadlock_exception. */

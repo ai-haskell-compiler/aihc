@@ -16,6 +16,7 @@ import Control.Monad (guard, void, when)
 import Control.Monad.Trans.Reader (ReaderT, ask, runReaderT)
 import Data.ByteString qualified as BS
 import Data.Char (isAlphaNum, isSpace, ord)
+import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -87,6 +88,7 @@ emptyProgram =
       grinPrimitives = [],
       grinExternFunctions = [],
       grinExportedFunctions = [],
+      grinSourceLocations = Map.empty,
       grinForeignCalls = [],
       grinGlobals = [],
       grinFunctions = []

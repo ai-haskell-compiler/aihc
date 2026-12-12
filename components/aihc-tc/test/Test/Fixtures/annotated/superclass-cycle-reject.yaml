@@ -6,5 +6,5 @@ modules:
   class Root a
   class C a => C a
 typechecks: [false]
-status: xfail
+status: pass
 reason: The superclass graph contains a cycle.

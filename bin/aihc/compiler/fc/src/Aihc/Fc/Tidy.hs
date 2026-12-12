@@ -17,6 +17,7 @@ import Aihc.Fc.TypeOf (TypeEnv (..))
 import Aihc.Tc.Types (Unique (..))
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
+import Data.List (foldl')
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -417,7 +418,8 @@ tidyBinder env binder =
       name'
         | nameOrigin newName == nameOrigin oldName = Same
         | otherwise = Changed newName
-      binder' = rebuild2 Binder oldName name' (binderType binder) (tidyType env (binderType binder))
+      -- The record update keeps the place in the source of the binder.
+      binder' = rebuild2 (\name ty -> binder {binderName = name, binderType = ty}) oldName name' (binderType binder) (tidyType env (binderType binder))
    in (binder', bindName env oldName newName)
 
 tidyBinderName :: TidyEnv -> Name -> Name

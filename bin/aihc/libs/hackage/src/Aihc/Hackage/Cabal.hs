@@ -8,6 +8,7 @@ module Aihc.Hackage.Cabal
 
     -- * Component file discovery
     ExecutableInfo (..),
+    unlistedProgramModuleFile,
     lirSourcesField,
     collectComponentFiles,
     collectExecutablesFor,
@@ -535,9 +536,32 @@ data ExecutableInfo = ExecutableInfo
     executableInfoMainFile :: Maybe FileInfo,
     -- | The RTS options that the @-with-rtsopts@ option in the
     -- @ghc-options@ of the executable gives, one option in each element.
-    executableInfoRuntimeOptions :: [String]
+    executableInfoRuntimeOptions :: [String],
+    -- | The @hs-source-dirs@ of the executable, in order.
+    executableInfoSourceDirs :: [FilePath]
   }
   deriving (Show)
+
+-- | The source file of a module that a program imports from its
+-- @hs-source-dirs@ but does not list in its @other-modules@. GHC finds
+-- such a module on its search path, and Cabal only gives a warning. The
+-- module gets the settings of the @main-is@ file, for example its
+-- @cpp-options@. As in GHC, the search covers only plain Haskell files:
+-- Cabal runs a preprocessor only on a module that the Cabal file lists.
+unlistedProgramModuleFile :: FilePath -> ExecutableInfo -> Text -> IO (Maybe FileInfo)
+unlistedProgramModuleFile packageRoot program name =
+  case executableInfoMainFile program of
+    Nothing -> pure Nothing
+    Just mainFile -> do
+      paths <- existingPaths [dir </> moduleNameFilePath name <.> ext | dir <- executableInfoSourceDirs program, ext <- ["hs", "lhs"]]
+      pure (fileAt mainFile <$> listToMaybe paths)
+  where
+    fileAt mainFile path =
+      mainFile
+        { fileInfoPath = path,
+          fileInfoName = packageRelativeName packageRoot path,
+          fileInfoPreprocessor = Nothing
+        }
 
 -- | The buildable executables of a package for one platform, in the order
 -- the Cabal file declares them.
@@ -581,7 +605,8 @@ programInfo context package packageRoot suffix exeName tree = do
           executableInfoDependencies = [mkPackageName (T.unpack (dependencyPackage dependency)) | dependency <- dependencies build],
           executableInfoCCompileInfo = cInfo,
           executableInfoMainFile = withPlatformCppOptions context package <$> listToMaybe mainFiles,
-          executableInfoRuntimeOptions = ghcOptionsRuntimeOptions (map T.unpack (ghcOptions build))
+          executableInfoRuntimeOptions = ghcOptionsRuntimeOptions (map T.unpack (ghcOptions build)),
+          executableInfoSourceDirs = sourceDirs packageRoot build
         }
     | isBuildable build
     ]

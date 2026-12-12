@@ -483,10 +483,16 @@ rememberFileDigest roots relative digest = do
 -- recorded digest. Any other file is read again. A file that a build
 -- rewrote has a new digest, so a build that stopped between writing an
 -- artifact and its stamp does not pass off the new artifact as the old.
+--
+-- A store package of this install stays in the staging directory until the
+-- install ends. The stamp names its files at their place in the store, see
+-- 'stampExternalFiles'. Thus, when such a file is not in the store yet, the
+-- check reads it in the staging directory.
 filesMatchStamps :: StampRoots -> FilePath -> [FileStamp] -> IO Bool
 filesMatchStamps roots stampPath stamps = do
   recorded <- readTimes stampPath
-  results <- mapM (matches recorded) stamps
+  staging <- stampRootStaging roots
+  results <- mapM (matches staging recorded) stamps
   let matched = all fst results
       refreshed = catMaybes (map snd results)
   -- A file that only got a new modification time, for example from a
@@ -497,8 +503,8 @@ filesMatchStamps roots stampPath stamps = do
     pure ()
   pure matched
   where
-    matches recorded stamp = do
-      let path = stampedPath roots stamp
+    matches staging recorded stamp = do
+      path <- currentPath staging stamp
       exists <- doesFileExist path
       if not exists
         then pure (False, Nothing)
@@ -516,3 +522,10 @@ filesMatchStamps roots stampPath stamps = do
                   time@(FileTime _ _ digest) <- fileTime roots path
                   let same = digest == fileStampDigest stamp
                   pure (same, if same then Just (TimeEntry (fileStampBase stamp) (fileStampPath stamp) time) else Nothing)
+    currentPath staging stamp = do
+      let path = stampedPath roots stamp
+      case (fileStampBase stamp, staging) of
+        (BaseStore, Just directory) -> do
+          exists <- doesFileExist path
+          pure (if exists then path else directory </> fileStampPath stamp)
+        _ -> pure path

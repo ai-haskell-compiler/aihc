@@ -6,6 +6,7 @@ module Aihc.Testing.ExceptionProgram
 where
 
 import Aihc.Grin.Syntax
+import Data.Map.Strict qualified as Map
 
 -- | Raise while evaluating a thunk, catch it, rethrow from that handler, and
 -- print from an outer handler. This exercises normal, update, and nested catch
@@ -17,6 +18,7 @@ synchronousExceptionProgram =
       grinPrimitives = [],
       grinExternFunctions = [],
       grinExportedFunctions = [],
+      grinSourceLocations = Map.empty,
       grinForeignCalls = [putcharCall],
       grinGlobals =
         [ pubGlobal (grinVarName mainClosure) (GrinNode (GrinClosure mainFunction [[]]) []),

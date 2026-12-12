@@ -1,0 +1,40 @@
+extensions:
+  - DuplicateRecordFields
+modules:
+  - |
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module A where
+    data TxOut = TxOut { value :: TxOut }
+  - |
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module B where
+    data SigInput = SigInput { value :: SigInput }
+  - |
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module Test where
+    import A
+    import B
+    set o v = o { value = v }
+annotated:
+  - |-
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module A where
+    data TxOut = TxOut { value :: TxOut }
+         └─ t A  └─ v A  └─ v A   └─ t A
+  - |-
+    {-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+    module B where
+    data SigInput = SigInput { value :: SigInput }
+         └─ t B     └─ v B     └─ v B   └─ t B
+  - |-
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module Test where
+    import A
+    import B
+    set o v = o { value = v }
+    │   │ │   └─ v 0      └─ v 1
+    │   │ └─ v 1
+    │   └─ v 0
+    └─ v Test
+status: pass
+reason: Two imported types declare a field with the same label and NoFieldSelectors. A record update with only that label gets no resolution, and the type checker selects the type. Reduced from haskoin-core JudgeSpec.

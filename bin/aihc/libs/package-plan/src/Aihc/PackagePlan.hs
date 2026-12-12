@@ -721,6 +721,10 @@ checkBuildTools request inputs config solution = do
 -- siblings of the local roots and the workspaces stay candidates. The
 -- plans of one tool are made one time, however many packages need it.
 --
+-- A component of a local root can run an executable of its own package.
+-- The plan of that tool takes the package from the same directory, as
+-- Cabal does, and not from Hackage.
+--
 -- The plan of a package is the plan of its library. See
 -- 'installDependencies' in 'planPackagesFor'. Thus the tools of the
 -- executables and the test suites of a root are in a different map. A
@@ -761,7 +765,7 @@ solveBuildTools toolPath request inputs roots solution = do
               ( planPackagesFor
                   (tool : toolPath)
                   request
-                    { requestRoots = [RootHackage (unPackageName (buildToolPackage tool)) Nothing],
+                    { requestRoots = [toolRoot (buildToolPackage tool)],
                       requestGoals = [],
                       requestExecutables = Just [T.unpack (buildToolExecutable tool)],
                       requestTestSuites = False,
@@ -781,6 +785,8 @@ solveBuildTools toolPath request inputs roots solution = do
               [root] -> pure (ToolPlan tool root (plannedPlans toolPlanned))
               _ -> ioError (userError ("The plan of the build tool " <> describeTool tool <> " has no root"))
     describeTool tool = unPackageName (buildToolPackage tool) <> ":" <> T.unpack (buildToolExecutable tool)
+    localRoots = Map.fromList [(name, path) | (name, assignment) <- Map.toList solution, Map.member name roots, CandidateLocal path <- [assignmentSource assignment]]
+    toolRoot name = maybe (RootHackage (unPackageName name) Nothing) RootLocal (Map.lookup name localRoots)
     displayIOError :: IOException -> String
     displayIOError = displayException
 

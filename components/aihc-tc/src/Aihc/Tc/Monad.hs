@@ -119,6 +119,7 @@ module Aihc.Tc.Monad
     tcMonomorphismRestriction,
     tcPostfixOperators,
     tcStrictData,
+    tcUndecidableSuperClasses,
     localDefaultTypes,
     getDefaultTypes,
     getOverloadedStrings,
@@ -312,6 +313,9 @@ data TcEnv = TcEnv
     -- | Whether UndecidableInstances is on. It relaxes the coverage
     -- condition that a functional dependency puts on an instance.
     tcEnvUndecidableInstances :: !Bool,
+    -- | Whether UndecidableSuperClasses is on. Without it, the superclass
+    -- graph of the classes must have no cycle.
+    tcEnvUndecidableSuperClasses :: !Bool,
     -- | Whether PostfixOperators is on. With it, the left section
     -- @(e op)@ is the application @op e@ and not a function.
     tcEnvPostfixOperators :: !Bool,
@@ -595,6 +599,7 @@ emptyTcEnv config =
       tcEnvExtendedDefaultRules = False,
       tcEnvScopedTypeVariables = False,
       tcEnvUndecidableInstances = False,
+      tcEnvUndecidableSuperClasses = False,
       tcEnvPostfixOperators = False,
       tcEnvStrictData = False,
       tcEnvPolyKindOrigins = [],
@@ -1770,6 +1775,7 @@ setModuleExtensions extensions env =
       tcEnvMonomorphismRestriction = MonomorphismRestriction `elem` extensions,
       tcEnvScopedTypeVariables = ScopedTypeVariables `elem` extensions,
       tcEnvUndecidableInstances = UndecidableInstances `elem` extensions,
+      tcEnvUndecidableSuperClasses = UndecidableSuperClasses `elem` extensions,
       tcEnvPostfixOperators = PostfixOperators `elem` extensions,
       tcEnvStrictData = StrictData `elem` extensions || Strict `elem` extensions
     }
@@ -1883,6 +1889,9 @@ tcPostfixOperators = asks tcEnvPostfixOperators
 
 tcStrictData :: TcM Bool
 tcStrictData = asks tcEnvStrictData
+
+tcUndecidableSuperClasses :: TcM Bool
+tcUndecidableSuperClasses = asks tcEnvUndecidableSuperClasses
 
 -- | Emit a diagnostic (error or warning).
 emitDiagnostic :: TcDiagnostic -> TcM ()

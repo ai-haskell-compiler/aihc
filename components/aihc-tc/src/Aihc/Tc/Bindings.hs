@@ -303,6 +303,8 @@ patternBinderNames pat =
     PRecord _ fields _ -> concatMap (patternBinderNames . recordFieldValue) fields
     PTypeSig inner _ -> patternBinderNames inner
     PSplice _ -> []
+    -- The alternatives of an or-pattern must not bind a term variable.
+    POr _ -> []
 
 -- | The variables that the statements of a recursive @do@ group bind, in
 -- source order and without repeats. The knot of the group is a tuple of

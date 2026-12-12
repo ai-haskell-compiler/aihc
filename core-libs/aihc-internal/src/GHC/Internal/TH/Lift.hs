@@ -54,6 +54,7 @@ import Data.Ratio
 import Data.Void
 import Data.Word
 import GHC.Exts
+import GHC.ForeignPtr (ForeignPtr)
 import GHC.Internal.TH.Syntax
 import GHC.IsList qualified as IsList
 import Numeric.Natural
@@ -393,6 +394,11 @@ rightName = libraryConstructorName (Proxy :: Proxy (Either () ())) "Right"
 nonemptyName :: Name
 nonemptyName = libraryConstructorName (Proxy :: Proxy (NonEmpty ())) ":|"
 
+-- | The name of a constructor of the module that defines 'ForeignPtr' and
+-- its contents.
+foreignPtrName :: String -> Name
+foreignPtrName = libraryConstructorName (Proxy :: Proxy (ForeignPtr Word8))
+
 -- | The name of a constructor of the type of the proxy. The name has the
 -- package and the module that define the type in these libraries. The
 -- modules of GHC that define these types are not in these libraries.
@@ -497,10 +503,24 @@ instance Lift Type where
   lift = liftSyntax
   liftTyped = unsafeCodeCoerce . lift
 
--- | @since template-haskell-2.22.1.0
+-- | As in GHC, the expression keeps the bytes in a primitive bytes literal.
+-- The foreign pointer of the expression points to the literal, so it has
+-- no finalizers and its offset is 0.
+--
+-- @since template-haskell-2.22.1.0
 instance Lift Bytes where
   liftTyped x = unsafeCodeCoerce (lift x)
-  lift _ = error "Template Haskell Bytes lifting is not available"
+  lift bytes =
+    return
+      ( AppE
+          ( AppE
+              (AppE (ConE (thSyntaxDataName "Bytes")) pointer)
+              (LitE (IntegerL 0))
+          )
+          (LitE (IntegerL (toInteger (bytesSize bytes))))
+      )
+    where
+      pointer = AppE (AppE (ConE (foreignPtrName "ForeignPtr")) (LitE (BytesPrimL bytes))) (ConE (foreignPtrName "FinalPtr"))
 
 -- | @since template-haskell-2.22.1.0
 instance Lift Lit where

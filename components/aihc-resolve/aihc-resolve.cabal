@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc-resolve
-version: 0.1.0.0
+version: 0.2.0.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -24,6 +24,9 @@ description:
   and the fixity of each operator. It gives the same syntax tree with a
   resolution on each name, and it gives diagnostics for names that it
   cannot resolve.
+  Version 0.1.0.0 is an early release.
+  The interface can change before version 1.0.0.0.
+  A change that breaks the interface increases the second version number.
 
 homepage: https://github.com/ai-haskell-compiler/aihc
 bug-reports: https://github.com/ai-haskell-compiler/aihc/issues
@@ -51,7 +54,7 @@ library
 
   hs-source-dirs: src
   build-depends:
-    aihc-parser:{aihc-parser, generic, nfdata} ^>=8.0.1.0,
+    aihc-parser:{aihc-parser, generic, nfdata} ^>=9.0.0.0,
     base >=4.19 && <5,
     containers >=0.6 && <0.9,
     deepseq >=1.5 && <1.6,
@@ -75,7 +78,7 @@ test-suite spec
 
   build-depends:
     aeson >=2.2 && <2.4,
-    aihc-parser,
+    aihc-parser:{aihc-parser, data},
     aihc-resolve,
     base,
     containers,

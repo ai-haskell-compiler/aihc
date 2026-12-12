@@ -8,5 +8,5 @@ modules:
   type family G a
   type instance F (G a) = ()
 typechecks: [false]
-status: xfail
+status: pass
 reason: A type family application cannot occur in a type family pattern.

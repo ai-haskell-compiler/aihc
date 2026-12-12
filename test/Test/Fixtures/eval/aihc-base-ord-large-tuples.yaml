@@ -1,0 +1,23 @@
+modules:
+  - |
+    module Test where
+
+    tuple8 :: (Int, Int, Int, Int, Int, Int, Int, Int)
+    tuple8 = (1, 2, 3, 4, 5, 6, 7, 8)
+
+    tuple15 :: (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+    tuple15 = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+
+    tuple15Changed :: (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+    tuple15Changed = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0)
+
+    result :: Bool
+    result =
+      compare tuple8 (1, 2, 3, 4, 5, 6, 7, 9) == LT
+        && compare tuple15 tuple15Changed == GT
+        && max tuple15 tuple15Changed == tuple15
+expression: result
+output: |
+  True
+status: pass
+reason: aihc-base has the Ord instances for tuples with 8 to 15 elements, as GHC has. The tests of foundation compare tuples of 8 Word16 values.

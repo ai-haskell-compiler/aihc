@@ -108,7 +108,9 @@ mainModuleExecutable reporter options sourceRoot outputRoot request = do
           validateInstalledDependencies moduleIndex sources
           let names = sourceName sourceRoot (takeDirectory (buildInput options)) sourceDirectories
           files <- sourceFiles outputRoot names (map (packageManifestName . installedManifest) packages) sources
-          pure (files, noCCompileInfo)
+          pure (files, noCCompileInfo),
+        -- The inputs already have each module that the main module reaches.
+        componentFindModule = const (pure Nothing)
       }
 
 -- | A main module has no Cabal file, so it has no C inputs.

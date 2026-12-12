@@ -9,6 +9,6 @@ modules:
     result = f (Pair True False)
 expression: result
 output: 'True'
-status: xfail
+status: pass
 reason: >
-  GHC returns True. The resolver does not put an earlier record field variable in scope for a later view pattern.
+  An earlier record field variable is in scope in a later view pattern, as in GHC.

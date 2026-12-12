@@ -59,10 +59,13 @@ import Aihc.Fc.TypeOf (substType, substTypes, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Occurrences qualified as Occurrences
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (zipWithM)
+import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, execState, get, modify', put, runState, state)
 import Data.Either (lefts, rights)
+import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -87,6 +90,10 @@ data SpecialiseReport = SpecialiseReport
 instance Semigroup SpecialiseReport where
   SpecialiseReport a b c <> SpecialiseReport d e f = SpecialiseReport (a + d) (b + e) (c + f)
 
+-- | The fields are strict, so the normal form is the weak head normal form.
+instance NFData SpecialiseReport where
+  rnf report = report `seq` ()
+
 instance Monoid SpecialiseReport where
   mempty = SpecialiseReport 0 0 0
 
@@ -103,7 +110,15 @@ type SpecM = State (Int, SpecialiseReport)
 -- group, recursive or not.
 specialiseProgram :: Program -> (Program, SpecialiseReport)
 specialiseProgram program =
-  let (decls, (_, report)) = runState (mapM onDecl (programDecls program)) (maxLocalUnique program + 1, mempty)
+  let -- Each declaration gets its own supply from the same start. The
+      -- tidy at the end gives the same names as one supply for all.
+      supply = maxLocalUnique program + 1
+      walkDecl decl =
+        let (decl', (_, declReport)) = runState (onDecl decl) (supply, mempty)
+         in (decl', declReport)
+      walked = parallelMap walkDecl (programDecls program)
+      decls = map fst walked
+      report = foldMap snd walked
    in -- A pass that makes no copy leaves each body as it is, so it does
       -- not tidy the program again.
       if report == mempty then (program, report) else (tidyProgram program {programDecls = decls}, report)
@@ -130,7 +145,14 @@ specialiseTopProgram :: PackageId -> Home -> Program -> (Program, SpecialiseRepo
 specialiseTopProgram primPackage home program =
   let initial = TopState (maxLocalUnique program + 1) names Map.empty MonoidMap.empty Set.empty allowance mempty Map.empty
       (decls, final) = runState (rounds 3 (programDecls program) >>= partialRounds 2) initial
-   in if topReport final == mempty then (program, topReport final) else (tidyProgram program {programDecls = decls}, topReport final)
+      -- A copy has the location of its original.
+      origins =
+        Map.fromList
+          ( [(copy, original) | ((original, _), copy) <- Map.toList (topCopies final)]
+              <> [(copy, original) | (PartialKey original _ _, copy) <- Map.toList (topPartial final)]
+          )
+      locations = inheritLocations origins (programLocations program)
+   in if topReport final == mempty then (program, topReport final) else (tidyProgram program {programDecls = decls, programLocations = locations}, topReport final)
   where
     names = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
     allowance = max 32 (programSize primPackage program `div` 4)

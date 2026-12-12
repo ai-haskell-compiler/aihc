@@ -1,0 +1,32 @@
+extensions: [TypeOperators]
+modules:
+  - |
+    {-# LANGUAGE TypeOperators #-}
+    module Test where
+
+    import Data.Typeable (Proxy (..), typeRep)
+
+    data a :*: b = Pair a b
+
+    main :: IO ()
+    main = do
+      print (typeRep (Proxy :: Proxy [Char]))
+      print (typeRep (Proxy :: Proxy (Int, [Bool])))
+      print (typeRep (Proxy :: Proxy ()))
+      print (typeRep (Proxy :: Proxy ((Int -> Int) -> Maybe (Int -> ()))))
+      print (typeRep (Proxy :: Proxy (Int :*: Bool)))
+      print (typeRep (Proxy :: Proxy (,)))
+      print (typeRep (Proxy :: Proxy ((,) Int)))
+stdout: |
+  [Char]
+  (Int,[Bool])
+  ()
+  (Int -> Int) -> Maybe (Int -> ())
+  (:*:) Int Bool
+  (,)
+  Tuple2 Int
+output: |
+  ()
+expression: main
+status: pass
+reason: The Show instance of TypeRep uses the list, tuple, unit, and function syntax and puts an operator name in parentheses, as GHC does

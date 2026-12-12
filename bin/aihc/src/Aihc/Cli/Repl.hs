@@ -312,7 +312,7 @@ splitBind text = go (0 :: Int) (0 :: Int) ' '
 -- members of the types and the classes.
 definedNames :: Text -> [Text]
 definedNames declarations =
-  nub (concatMap names (exportsEntries (moduleDeclarationExports mempty (ModuleUnit package probeExtensions modu))))
+  nub (concatMap names (exportsEntries (moduleDeclarationExports mempty (ModuleUnit package probeExtensions modu mempty))))
   where
     (_, modu) = parseModule probeConfig ("module AihcReplProbe where\n" <> declarations)
     package = Package sessionPackage (PackageId sessionPackageId)
@@ -763,6 +763,7 @@ buildImage reporter adjust options root = do
           buildTicky = False,
           buildProfile = False,
           buildDebugSymbols = False,
+          buildInfoTableMap = False,
           buildLto = False,
           buildOptimization = O0,
           buildNoLink = False,

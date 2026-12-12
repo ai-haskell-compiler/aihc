@@ -406,6 +406,7 @@ instance Walkable Pattern where
     PBuiltinCon builtin types pats -> PBuiltinCon builtin <$> walk w types <*> walk w pats
     PInfix lhs name rhs -> PInfix <$> walk w lhs <*> walk w name <*> walk w rhs
     PView expr inner -> PView <$> walk w expr <*> walk w inner
+    POr alts -> POr <$> walk w alts
     PAs name inner -> PAs <$> walk w name <*> walk w inner
     PStrict inner -> PStrict <$> walk w inner
     PIrrefutable inner -> PIrrefutable <$> walk w inner
@@ -765,6 +766,7 @@ instance Walkable Cmd where
     CmdLam pats inner -> CmdLam <$> walk w pats <*> walk w inner
     CmdApp inner argument -> CmdApp <$> walk w inner <*> walk w argument
     CmdPar inner -> CmdPar <$> walk w inner
+    CmdArrForm operator commands -> CmdArrForm <$> walk w operator <*> walk w commands
 
 instance Walkable CompStmt where
   walk w = walkCompStmt w $ \case

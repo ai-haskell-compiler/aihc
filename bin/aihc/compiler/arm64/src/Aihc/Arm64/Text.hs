@@ -47,6 +47,7 @@ section role =
     ReadOnlySection -> indent ".section __TEXT,__const"
     RelocatedReadOnlySection -> indent ".section __TEXT,__const"
     DataSection -> indent ".data"
+    InfoSourcesSection -> indent ".section __DATA,__aihc_info_src,regular,no_dead_strip"
     NoExecuteStackSection -> indent ".section __DATA,__nx_stack"
 
 widthDirective :: Int -> String

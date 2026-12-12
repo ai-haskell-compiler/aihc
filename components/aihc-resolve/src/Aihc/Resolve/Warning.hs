@@ -37,7 +37,7 @@ import Control.Applicative ((<|>))
 import Data.Char (isAlpha)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing, mapMaybe)
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -59,7 +59,11 @@ data WarningInput = WarningInput
     -- | The declarations of each @let@ and @where@ group.
     warningInputLocalGroups :: [[R.Decl]],
     -- | The warnings that the resolver monad found.
-    warningInputShadowing :: [ResolveWarning]
+    warningInputShadowing :: [ResolveWarning],
+    -- | The entities that the Template Haskell splices of the module use.
+    -- The compiler expanded the splices, thus the module does not have
+    -- these uses.
+    warningInputSpliceUses :: Set.Set Entity
   }
 
 -- | All the warnings of a module, in source order.
@@ -83,7 +87,7 @@ moduleWarnings input =
           let scope = resolvedExportScope resolvedExport,
           entity <- Map.elems (exportedTerms scope) <> Map.elems (exportedTypes scope)
         ]
-    used = MonoidMap.nonNullKeys total `Set.union` exported
+    used = Set.unions [MonoidMap.nonNullKeys total, exported, warningInputSpliceUses input]
     topLevelDecls = filter isTopLevelGroupDecl (R.moduleDecls modu)
     topLevelWarnings
       -- A module head without an export list exports each top-level
@@ -91,10 +95,12 @@ moduleWarnings input =
       | warningInputHasHead input && isNothing (warningInputExportList input) =
           concatMap (unusedPatternBindWarnings "unused-pattern-binds") topLevelDecls
       | otherwise = unusedBindingWarnings "unused-top-binds" total roots topLevelDecls
-    -- A module without a head is @module Main (main) where@.
+    -- A module without a head is @module Main (main) where@. A binding
+    -- that a splice uses is also a root: the splice ran, thus the use
+    -- counts, as in GHC.
     roots
-      | warningInputHasHead input = exported
-      | otherwise = Set.fromList [entity | decl <- topLevelDecls, Binder entity "main" _ <- declBinders decl]
+      | warningInputHasHead input = exported `Set.union` warningInputSpliceUses input
+      | otherwise = Set.fromList [entity | decl <- topLevelDecls, Binder entity "main" _ <- declBinders decl] `Set.union` warningInputSpliceUses input
 
 -- | The start of a span, to sort the warnings.
 spanKey :: SourceSpan -> (Text, Int, Int)
@@ -260,9 +266,13 @@ unusedPatternBindWarnings flag decl =
 -- instances, and it gets no warning. An entity that two imports give
 -- makes both imports used. Thus the warning is only for an import that
 -- gives no entity that the module uses.
+--
+-- An import with no source span gets no warning. The compiler added it,
+-- for example for the Template Haskell quotes, and the user cannot remove
+-- it.
 unusedImportWarnings :: WarningInput -> Set.Set Entity -> [ResolveWarning]
 unusedImportWarnings input used =
-  concatMap check (warningInputImports input)
+  concatMap check (filter (isJust . knownSourceSpan . importDeclSourceSpan) (warningInputImports input))
   where
     check importDecl =
       case importMatches (warningInputPackage input) (warningInputExports input) importDecl of

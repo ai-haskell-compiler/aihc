@@ -27,6 +27,7 @@ import Aihc.Fc.TypeOf
   )
 import Aihc.Fc.Wired (equalityRep, unboxedTupleArity, unboxedTupleDecl)
 import Aihc.Resolve (PackageId)
+import Data.List (foldl')
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -450,7 +451,7 @@ addTupleImports program
 tupleImportsFor :: (PackageId, Int) -> Imports
 tupleImportsFor (package, arity) =
   let declaration = unboxedTupleDecl package arity
-      env = typeEnvFromProgram package (Program emptyImports [DeclType declaration])
+      env = typeEnvFromProgram package (Program emptyImports [DeclType declaration] Map.empty)
    in importsForNames env (Set.fromList (typeName declaration : map conName (typeCons declaration)))
 
 -- | Keep only the imports that the declarations reach. Normalization and

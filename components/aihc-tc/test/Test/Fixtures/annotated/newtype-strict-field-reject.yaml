@@ -4,5 +4,5 @@ modules:
   module Test where
   newtype Box a = Box !a
 typechecks: [false]
-status: xfail
+status: pass
 reason: A newtype field cannot have a strictness annotation.

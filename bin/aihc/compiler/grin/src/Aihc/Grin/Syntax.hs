@@ -49,6 +49,7 @@ module Aihc.Grin.Syntax
     grinForeignCallResultReps,
     foreignTypeRuntimeRep,
     GrinScope (..),
+    GrinSourceLocation (..),
     grinScopedName,
     grinNameScope,
     grinProgramScopes,
@@ -188,9 +189,26 @@ data GrinProgram = GrinProgram
     -- Each one is the entry of a public value, and its name comes from the
     -- type of that value. The importing unit calls it as an extern
     -- function.
-    grinExportedFunctions :: ![FunctionName]
+    grinExportedFunctions :: ![FunctionName],
+    -- | The source location of the functions and the constructors, by the
+    -- name of the function or the tag of the constructor. A function has
+    -- the location of the top-level value that it comes from. The info
+    -- table map of the runtime uses these locations. The text format of
+    -- GRIN does not show them.
+    grinSourceLocations :: !(Map.Map Text GrinSourceLocation)
   }
   deriving (Eq, Show, Read)
+
+-- | A location in a source file. The file is the path below the source
+-- directory. Lines and columns start at one.
+data GrinSourceLocation = GrinSourceLocation
+  { grinLocationFile :: !Text,
+    grinLocationStartLine :: !Int,
+    grinLocationStartColumn :: !Int,
+    grinLocationEndLine :: !Int,
+    grinLocationEndColumn :: !Int
+  }
+  deriving (Eq, Ord, Show, Read)
 
 -- | Whether another unit can name a definition. GRIN inherits this from the
 -- export visibility of the System FC declaration it was lowered from, so

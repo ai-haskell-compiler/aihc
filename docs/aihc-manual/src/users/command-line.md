@@ -42,6 +42,7 @@ aihc build INPUT [OPTIONS]
 | `--lto` | Compile each module to System FC only, and compile the merged program once. |
 | `-WFLAG`, `-w` | Select the warnings of the local packages. See [Warnings](warnings.md). |
 | `--profile` | Give each function a cost centre. The program writes a time and allocation profile when it stops. See [Profiling](profiling.md). |
+| `--info-table-map` | Give each info table of the local packages its source: the binding, the module, the file, and the span. `GHC.InfoProv.whereFrom`, the eventlog, and the `-hi` heap profile use it. See [Info table map](profiling.md#info-table-map). The `wasm32-wasip3` target does not have this option. |
 | `--no-link` | Compile only. Write the objects and a `link.args` response file to a bundle directory. |
 | `--ticky` | Count the entries of each function. See [Ticky counters](ticky-counters.md). |
 | `--verbose` | Print each build step. |

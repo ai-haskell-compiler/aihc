@@ -126,13 +126,13 @@ module Data.List
   )
 where
 
-import Data.Foldable (find, foldl', length, maximumBy, minimumBy)
+import Data.Foldable (find, foldl', foldr, length, maximumBy, minimumBy)
 import Data.Traversable (mapAccumL, mapAccumR)
--- @foldl'@ and @length@ come from 'Data.Foldable' here, as they do in
--- @base@: the rest of the fold vocabulary this module re-exports is already
--- the 'Foldable' method, and only 'GHC.List' keeps a list-only @foldl'@ and
--- @length@.
-import GHC.List hiding (all, and, any, concat, concatMap, elem, foldl', length, notElem, or)
+-- @foldl'@, @foldr@, and @length@ come from 'Data.Foldable' here, as they
+-- do in @base@: the rest of the fold vocabulary this module re-exports is
+-- already the 'Foldable' method, and only 'GHC.List' keeps a list-only
+-- @foldl'@, @foldr@, and @length@.
+import GHC.List hiding (all, and, any, concat, concatMap, elem, foldl', foldr, length, notElem, or)
 import Prelude
   ( Bool (..),
     Eq (..),

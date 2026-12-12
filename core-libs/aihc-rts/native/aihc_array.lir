@@ -25,6 +25,7 @@ extern func @aihc_array_copy_escaping(ptr, ptr, i64, ptr, i64, i64) -> i64 cc c
 extern func @aihc_array_length(ptr) -> i64 cc c
 extern func @aihc_array_words(i64) -> i64 cc c
 extern func @aihc_memory_move(ptr, ptr, i64) cc c
+extern func @aihc_memory_set(ptr, i64, i64) cc c
 
 ; The info table of every array. The collector reaches an array's elements
 ; from the length rather than from field_is_pointer, which stays null as it
@@ -200,7 +201,11 @@ entry:
 
 ; Drop the tail of a mutable array. The length lives in the object, and the
 ; collector reaches the elements from it, so the dropped slots stop being
-; roots as soon as the length changes.
+; roots as soon as the length changes. The heap walks compute the words of
+; the object from the length. The dropped slots become zero, which a heap
+; walk skips. Otherwise a walk reads an old element as the header of an
+; object. The zeros are written before the new length, and a release store
+; publishes the length.
 export func @aihc_array_shrink(%array: ptr, %count: i64) -> i64 cc c {
 entry:
   %length = call @aihc_array_length(%array)
@@ -214,7 +219,13 @@ invalid_size:
   trap "boxed-array size is invalid"
 
 shrink:
-  store i64 %count, [%array + 8] align 8
+  %kept = mul i64 %count, 8
+  %tail = ptr.add %array, %kept
+  %dropped = sub i64 %length, %count
+  %freed = mul i64 %dropped, 8
+  %elements = ptr.add %tail, 16
+  call @aihc_memory_set(%elements, 0, %freed)
+  store.atomic release i64 %count, [%array + 8]
   return 0
 }
 

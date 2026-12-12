@@ -81,7 +81,12 @@ unnamedPackage = Package "" (PackageId "main")
 data ModuleUnit = ModuleUnit
   { moduleUnitPackage :: !Package,
     moduleUnitExtensions :: ![Extension],
-    moduleUnitAst :: !Module
+    moduleUnitAst :: !Module,
+    -- | The top-level entities that the Template Haskell splices of the
+    -- module used before the compiler expanded them. The expanded module
+    -- does not have the splice bodies, thus the warnings count these
+    -- entities as used.
+    moduleUnitSpliceUses :: !(Set.Set GlobalName)
   }
   deriving (Show)
 
@@ -89,7 +94,7 @@ data ModuleUnit = ModuleUnit
 modulesInPackage :: Package -> [(Module, [Extension])] -> [ModuleUnit]
 modulesInPackage package = map unitInPackage
   where
-    unitInPackage (modu, extensions) = ModuleUnit package extensions modu
+    unitInPackage (modu, extensions) = ModuleUnit package extensions modu mempty
 
 -- | The identity of one top-level entity: the package and the module that
 -- define it, its name there, and the namespace it lives in. Every phase

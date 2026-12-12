@@ -188,7 +188,7 @@ The eventlog has these events:
 
 | Class | Events |
 | --- | --- |
-| Always | The capability set, the runtime name, the program arguments, the process IDs, the wall clock time, each capability, and the heap parameters. |
+| Always | The capability set, the runtime name, the program arguments, the process IDs, the wall clock time, each capability, and the heap parameters. A program built with `--info-table-map` also has one `IPE` event for each info table. |
 | `s` | `CREATE_THREAD`, `RUN_THREAD`, `STOP_THREAD`, and `MIGRATE_THREAD`. |
 | `g` | `GC_START`, `GC_END`, `GC_STATS_GHC`, `HEAP_ALLOCATED`, `HEAP_SIZE`, and `HEAP_LIVE`. A collection that stops all capabilities also has `REQUEST_PAR_GC` and `GC_GLOBAL_SYNC`. |
 | `u` | `USER_MSG` and `USER_MARKER`. |

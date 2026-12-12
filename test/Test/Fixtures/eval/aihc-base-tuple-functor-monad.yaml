@@ -1,0 +1,17 @@
+modules:
+  - |
+    module Test where
+
+    result :: Bool
+    result =
+      fmap not ('a', 'b', True) == ('a', 'b', False)
+        && fmap not ('a', 'b', 'c', True) == ('a', 'b', 'c', False)
+        && (("x", "y", (+ 1)) <*> ("z", "w", 41 :: Int)) == ("xz", "yw", 42)
+        && (("a", "b", 'c') >>= \c -> ("d", "e", [c, c])) == ("ad", "be", "cc")
+        && (("a", "b", "c", 'q') >>= \c -> ("d", "e", "f", [c])) == ("ad", "be", "cf", "q")
+        && (pure 'q' :: (String, String, String, Char)) == ("", "", "", 'q')
+expression: result
+output: |
+  True
+status: pass
+reason: aihc-base has the Functor, Applicative, and Monad instances for tuples with 3 and 4 elements, as GHC has.

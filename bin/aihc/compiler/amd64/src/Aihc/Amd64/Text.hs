@@ -48,6 +48,7 @@ section role =
     ReadOnlySection -> indent ".section .rodata"
     RelocatedReadOnlySection -> indent ".section .data.rel.ro,\"aw\""
     DataSection -> indent ".data"
+    InfoSourcesSection -> indent ".section aihc_info_sources,\"awR\""
     NoExecuteStackSection -> indent ".section .note.GNU-stack"
 
 indent :: String -> String

@@ -2,7 +2,7 @@
 
 # GHC compatibility toolchain.
 # One image holds one GHC version, Cabal, and Hackage libraries.
-# The image does not compile aihc-resolve or aihc-tc.
+# The image does not compile aihc-resolve, aihc-tc, or aihc.
 
 ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171
 
@@ -79,6 +79,7 @@ WORKDIR /src
 COPY cabal.project.ghc-compat ./
 COPY components/aihc-resolve/aihc-resolve.cabal components/aihc-resolve/LICENSE components/aihc-resolve/
 COPY components/aihc-tc/aihc-tc.cabal components/aihc-tc/LICENSE components/aihc-tc/
+COPY bin/aihc/aihc.cabal bin/aihc/LICENSE bin/aihc/
 
 RUN mkdir -p components/aihc-resolve/src components/aihc-tc/src \
  && cabal update \

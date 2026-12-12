@@ -6,6 +6,7 @@ modules:
     module Test where
 
     import GHC.IO (IO(..))
+    import GHC.Types (Int (I#))
     import GHC.Prim
       ( getSizeofMutableByteArray#,
         isByteArrayPinned#,
@@ -33,15 +34,15 @@ modules:
                   (# state7, frozen #) -> case unsafeThawByteArray# frozen state7 of
                     (# state8, thawed #) ->
                       (# state8,
-                         isMutableByteArrayPinned# unpinned
+                         I# (isMutableByteArrayPinned# unpinned
                            +# isMutableByteArrayPinned# pinned
                            +# isByteArrayPinned# frozen
                            +# mutableSize
                            +# sizeofByteArray# frozen
-                           +# isMutableByteArrayPinned# thawed #))
+                           +# isMutableByteArrayPinned# thawed) #))
 output: |
-  12
+  I# 12
 expression: |
   unsafePerformIO test
-status: xfail
+status: pass
 reason: tracks byte-array size, pinning, resize, shrink, freeze, and thaw through the GHC primitive API

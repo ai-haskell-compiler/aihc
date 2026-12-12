@@ -54,6 +54,7 @@ module GHC.Internal.Base
     mapFB,
     otherwise,
     getTag,
+    dataToTag#,
     shiftL#,
     shiftRL#,
     iShiftL#,
@@ -95,6 +96,12 @@ infixl 3 <|>
 getTag :: a -> Int#
 getTag = dataToTagLarge#
 {-# INLINE getTag #-}
+
+-- | Return the constructor index after the value is evaluated.
+-- GHC exports this name from "GHC.Base" and from "GHC.Exts".
+dataToTag# :: forall a. a -> Int#
+dataToTag# = dataToTagLarge#
+{-# INLINE dataToTag# #-}
 
 prepend :: a -> [a] -> [a]
 prepend value values = value : values

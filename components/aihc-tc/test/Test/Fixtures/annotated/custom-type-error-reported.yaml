@@ -1,3 +1,38 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, ExistentialQuantification, KindSignatures, PolyKinds, StandaloneKindSignatures, TypeFamilies, TypeOperators #-}
+  module GHC.TypeError where
+  import GHC.Types (Bool (..), Constraint, Symbol, Type)
+  type ErrorMessage :: Type
+  data ErrorMessage
+       └─ type: Type
+    = Text Symbol
+      └─ type: GHC.Types.Symbol → ErrorMessage
+    | forall t. ShowType t
+      └─ type: ∀ t. t → ErrorMessage
+    | ErrorMessage :<>: ErrorMessage
+      └─ type: ErrorMessage → ErrorMessage → ErrorMessage
+    | ErrorMessage :$$: ErrorMessage
+      └─ type: ErrorMessage → ErrorMessage → ErrorMessage
+  type TypeError :: forall b. ErrorMessage -> b
+  type family TypeError a where
+              └─ type: ErrorMessage → b
+  type Assert :: Bool -> Constraint -> Constraint
+  type family Assert check errMsg where
+              └─ type: GHC.Types.Bool → GHC.Types.Constraint → GHC.Types.Constraint
+    Assert 'True _ = ()
+    Assert _ errMsg = errMsg
+- |-
+  {-# LANGUAGE DataKinds, FlexibleContexts, TypeFamilies, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.TypeError (Assert, ErrorMessage (..), TypeError)
+  import GHC.Types (Bool (..))
+  needs :: Assert 'False (TypeError ('Text "cannot use " ':<>: 'ShowType Bool)) => Bool
+  needs = True
+  └─ type: (GHC.TypeError.Assert 'GHC.Types.False (GHC.TypeError.TypeError ('GHC.TypeError.:<>: ('GHC.TypeError.Text "cannot use ") ('GHC.TypeError.ShowType GHC.Types.Bool)))) ⇒ GHC.Types.Bool
+  use :: Bool
+  use = needs
+        └─ error: cannot use Bool
 extensions:
 - DataKinds
 - FlexibleContexts
@@ -31,5 +66,5 @@ modules:
   needs = True
   use :: Bool
   use = needs
-status: xfail
+status: pass
 reason: the assertion fails, so its message constraint is demanded and reported as the text it spells rather than as an unsolved constraint
