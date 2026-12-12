@@ -96,6 +96,9 @@ declaration tree =
       constructor'' <- dataConstructor constructor'
       clauses' <- list clauses >>= mapM derivingClause
       pure (DeclNewtype (NewtypeDecl Nothing head' context' kind' (Just constructor'') clauses'))
+    TreeNode "DataFamilyD" [name, binders, kind] -> do
+      head' <- PrefixBinderHead <$> binderFromTree name <*> (list binders >>= mapM typeVariableBinder)
+      DeclDataFamilyDecl . DataFamilyDecl head' <$> optional typeFromTree kind
     TreeNode "DataInstD" _ -> DeclDataFamilyInst <$> dataFamilyInstance tree
     TreeNode "NewtypeInstD" _ -> DeclDataFamilyInst <$> dataFamilyInstance tree
     TreeNode "InstanceD" [overlap, context, instanceHead, members] -> do
@@ -440,6 +443,11 @@ expression tree =
     TreeNode "SigE" [inner, signature] -> ETypeSig <$> expression inner <*> typeFromTree signature
     TreeNode "RecConE" [name, fields] -> (\name' fields' -> ERecordCon name' fields' False) <$> nameFromTree name <*> (list fields >>= mapM field)
     TreeNode "RecUpdE" [record, fields] -> ERecordUpd <$> expression record <*> (list fields >>= mapM field)
+    -- A field selection @e.f@ and a projection @(.f.g)@ of
+    -- @OverloadedRecordDot@. A field name is a variable with no module.
+    TreeNode "GetFieldE" [record, TreeString fieldName] -> (`EGetField` fieldVariable fieldName) <$> expression record
+    TreeNode "ProjectionE" [TreeNode ":|" [TreeString first, rest]] ->
+      (\rest' -> EGetFieldProjection (map fieldVariable (first : rest'))) <$> (list rest >>= mapM fieldText)
     -- Template Haskell gives a chain of @UInfixE@ with no fixity. The
     -- nesting of the nodes has no meaning: GHC reads all the operands of
     -- the chain in sequence. The parser gives a chain that nests on the
@@ -785,6 +793,17 @@ byteCode tree =
     TreeInteger number
       | number >= 0 && number < 256 -> Right (fromInteger number)
     _ -> unsupported "byte" tree
+
+-- | The name of a field in a field selection or a projection.
+fieldVariable :: Text -> Name
+fieldVariable = mkName Nothing NameVarId
+
+-- | The text of a field name in the list of a projection.
+fieldText :: Tree -> Either Text Text
+fieldText tree =
+  case tree of
+    TreeString text -> Right text
+    _ -> unsupported "field name" tree
 
 list :: Tree -> Either Text [Tree]
 list tree =

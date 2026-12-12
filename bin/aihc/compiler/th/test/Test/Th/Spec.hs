@@ -43,6 +43,7 @@ tests =
       testCase "converts a foreign import and a foreign export" foreignTest,
       testCase "converts a do expression, a comprehension, and an operator chain" statementsTest,
       testCase "converts a view pattern" viewPatternTest,
+      testCase "converts a field selection and a projection" recordDotTest,
       testCase "names a construct that it does not support" unsupportedTest,
       testCase "decodes the requests of a splice" requestTest,
       testCase "finds and replaces the splices of a module" splicesTest,
@@ -562,7 +563,8 @@ dataInstanceTest = do
           ]
       tree =
         list
-          [ TreeNode "InstanceD" [TreeNode "Nothing" [], list [], apply (TreeNode "ConT" [name "Unbox"]) (TreeNode "ConT" [name "Point"]), list [newtypeInstance]],
+          [ TreeNode "DataFamilyD" [name "Family", list [TreeNode "PlainTV" [name "f", TreeNode "BndrReq" []]], TreeNode "Nothing" []],
+            TreeNode "InstanceD" [TreeNode "Nothing" [], list [], apply (TreeNode "ConT" [name "Unbox"]) (TreeNode "ConT" [name "Point"]), list [newtypeInstance]],
             TreeNode
               "DataInstD"
               [ list [],
@@ -574,8 +576,8 @@ dataInstanceTest = do
               ]
           ]
   assertEqual
-    "a newtype instance in an instance body and a data instance"
-    (Right "instance Unbox Point where newtype Vector Point = V_Point (Vector Int) data instance forall a. Family (Maybe a) = FamilyNone | FamilyJust a deriving (Eq)")
+    "a data family, a newtype instance in an instance body, and a data instance"
+    (Right "data family Family f instance Unbox Point where newtype Vector Point = V_Point (Vector Int) data instance forall a. Family (Maybe a) = FamilyNone | FamilyJust a deriving (Eq)")
     (T.unwords . map render <$> declarationsFromTree tree)
 
 -- | The @deriveJSON@ of @aeson@ gives a do expression in its parsers.
@@ -641,6 +643,19 @@ viewPatternTest =
                 ]
             ]
         ]
+
+-- | The package shakespeare gives a field selection of
+-- @OverloadedRecordDot@ in the result of a quasi-quote.
+recordDotTest :: IO ()
+recordDotTest = do
+  assertEqual
+    "a field selection in an argument"
+    (Right "fromEnum z.field2")
+    (render <$> expressionFromTree (TreeNode "AppE" [variable "fromEnum", TreeNode "GetFieldE" [variable "z", TreeString "field2"]]))
+  assertEqual
+    "a projection with two fields"
+    (Right "(.outer.inner)")
+    (render <$> expressionFromTree (TreeNode "ProjectionE" [TreeNode ":|" [TreeString "outer", list [TreeString "inner"]]]))
 
 unsupportedTest :: IO ()
 unsupportedTest = do
