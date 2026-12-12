@@ -43,6 +43,7 @@ module Aihc.Fc.Simplify
     CandidateSites (..),
     Guidance (..),
     candidateGuidance,
+    forceGuidance,
     refreshGuidance,
     simplifyExpr,
     callPatternBodyLimit,
@@ -93,7 +94,6 @@ import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
-import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedRepresentation, isLiftedType, isStrictBinder)
@@ -104,6 +104,7 @@ import Aihc.Fc.Views (Arg, castedSpine, collectSpine, exprMentions, exprMentions
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard, mapAndUnzipM, when, zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
@@ -169,7 +170,7 @@ simplifyProgram primPackage phase siteLimit program =
             spTailCost = 0,
             spInScrutinee = False,
             spLocalCandidates = Map.empty,
-            spCandidateUsers = Map.empty,
+            spCandidateUsers = MonoidMap.empty,
             spFacts = emptyFacts,
             spEscapes = True,
             spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
@@ -431,6 +432,15 @@ bodyParameters body = Map.fromList [(binderName binder, parameter binder) | bind
       where
         name = binderName binder
 
+-- | Evaluate the lazy parts of a guidance, so that the threads that
+-- read it later do not evaluate it again.
+forceGuidance :: Guidance -> ()
+forceGuidance guidance =
+  Map.foldr
+    (\parameter rest -> parameterScrutinised parameter `seq` parameterUsedOnce parameter `seq` sum (parameterCallArities parameter) `seq` rest)
+    ()
+    (guidanceParameters guidance)
+
 -- | Update the guidance that depends on other bodies.
 refreshGuidance :: TypeEnv -> Map Name Int -> Expr -> Guidance -> Guidance
 refreshGuidance env arities body guidance =
@@ -665,7 +675,7 @@ data Simpl = Simpl
     -- then finds the candidates that it removes without a look at every
     -- candidate in scope. An entry stays when its candidate goes away,
     -- so a reader must test it against 'spLocalCandidates'.
-    spCandidateUsers :: !(Map Name (Set Name)),
+    spCandidateUsers :: !(MonoidMap Name (Set Name)),
     -- | The results of the comparisons around the expression under
     -- simplification. They decide a later comparison of the same operands
     -- and remove alternatives that a case on a variable cannot select.
@@ -1477,7 +1487,7 @@ impliedLiteralAlternatives env scrutinee binder alternatives
   where
     (defaults, others) = List.partition ((== AltDefault) . altCon) (NE.toList alternatives)
     literals = [(literal, rhs) | Alt (AltLit literal) [] [] rhs <- others]
-    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = Map.empty}
+    trialEnv = env {spSpeculative = True, spInline = Map.empty, spLocalCandidates = Map.empty, spCandidateUsers = MonoidMap.empty}
     covered name scrutineeType defaultRhs (literal, rhs) = do
       let value = ExLit literal scrutineeType
           withValue = substExpr (Map.fromList ((name, value) : [(binderName named, value) | named <- foldr (:) [] binder]))
@@ -2984,7 +2994,7 @@ localCandidateEnv env binder rhs body
       env
         { spInline = Map.insert name (Candidate rhs (if reducing then SitesReducing else SitesUnconditional) False guidance) (spInline env),
           spLocalCandidates = Map.insert name mentioned (spLocalCandidates env),
-          spCandidateUsers = Set.foldl' (\users free -> Map.insertWith Set.union free (Set.singleton name) users) (spCandidateUsers env) mentioned
+          spCandidateUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.insert name) free users) (spCandidateUsers env) mentioned
         }
   | otherwise = env
   where
@@ -3174,7 +3184,7 @@ shadowNames names env
             [name | name <- names, Map.member name (spLocalCandidates env)]
               <> [ candidate
                  | name <- names,
-                   candidate <- maybe [] Set.toList (Map.lookup name (spCandidateUsers env)),
+                   candidate <- Set.toList (MonoidMap.get name (spCandidateUsers env)),
                    Just mentioned <- [Map.lookup candidate (spLocalCandidates env)],
                    Set.member name mentioned
                  ]
@@ -4488,7 +4498,7 @@ constantCallPattern env headExpr' args' =
                 spTailCost = 0,
                 spInScrutinee = False,
                 spLocalCandidates = Map.empty,
-                spCandidateUsers = Map.empty,
+                spCandidateUsers = MonoidMap.empty,
                 spFacts = emptyFacts,
                 spEscapes = True,
                 spFixed = (spFixed env) {spBodies = Map.empty}
@@ -8148,7 +8158,7 @@ renameBinder :: Map Name Name -> Binder -> FreshM (Binder, Map Name Name)
 renameBinder renaming binder = do
   ty <- renameType renaming (binderType binder)
   name <- freshName (binderName binder)
-  pure (Binder name ty, Map.insert (binderName binder) name renaming)
+  pure (binder {binderName = name, binderType = ty}, Map.insert (binderName binder) name renaming)
 
 renameBinders :: Map Name Name -> [Binder] -> FreshM ([Binder], Map Name Name)
 renameBinders renaming =

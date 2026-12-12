@@ -432,6 +432,7 @@ instance FromResolved R.Pattern where
       R.PBuiltinCon x1 x2 x3 -> PBuiltinCon (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.PInfix x1 x2 x3 -> PInfix (fromResolved x1) (fromResolved x2) (fromResolved x3)
       R.PView x1 x2 -> PView (fromResolved x1) (fromResolved x2)
+      R.POr x1 -> POr (fromResolved x1)
       R.PAs x1 x2 -> PAs (fromResolved x1) (fromResolved x2)
       R.PStrict x1 -> PStrict (fromResolved x1)
       R.PIrrefutable x1 -> PIrrefutable (fromResolved x1)
@@ -749,6 +750,7 @@ instance FromResolved R.Cmd where
       R.CmdLam x1 x2 -> CmdLam (fromResolved x1) (fromResolved x2)
       R.CmdApp x1 x2 -> CmdApp (fromResolved x1) (fromResolved x2)
       R.CmdPar x1 -> CmdPar (fromResolved x1)
+      R.CmdArrForm x1 x2 -> CmdArrForm (fromResolved x1) (fromResolved x2)
 
 instance FromResolved R.CompStmt where
   type ToTc R.CompStmt = CompStmt

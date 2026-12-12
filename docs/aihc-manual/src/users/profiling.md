@@ -336,7 +336,9 @@ CONSTR:exe:Main:Pair@Main.hs:5:13-25    1843200
 Build with `--info-table-map` to give each info table its source.
 The source is the binding, the module, the package, the file, and the span.
 The file is the path of the module below its source directory.
-A thunk or a closure has the span of its top-level binding.
+A thunk or a closure of a local binding has the span of that binding.
+A closure of a lambda has the span of the lambda.
+Another thunk or closure has the span of its top-level binding.
 
 The option applies to the packages that you build.
 It does not apply to the dependencies in the store.

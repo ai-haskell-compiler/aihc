@@ -18,7 +18,7 @@ where
 
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value (PreparedValueInterface, ValueFacts (..), desugarValues, prepareValueInterface)
+import Aihc.Fc.Desugar.Value (PreparedValueInterface, ValueFacts (..), desugarValues, joinSourceLocations, prepareValueInterface, spanSourceLocation)
 import Aihc.Fc.Imports (emptyImports, importsForProgramLookup, pruneImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeProgram)
@@ -1295,7 +1295,7 @@ resolvedModuleOrigin checked =
 -- a function covers all of its equations.
 sourceLocations :: (PackageId, Text) -> [Syn.Decl] -> Map.Map Name SourceLocation
 sourceLocations (packageId, currentModule) =
-  Map.fromListWith joinLocations . concatMap (declLocations Nothing)
+  Map.fromListWith joinSourceLocations . concatMap (declLocations Nothing)
   where
     origin = OriginTop packageId currentModule
     declLocations outer decl =
@@ -1335,28 +1335,4 @@ sourceLocations (packageId, currentModule) =
         _ -> []
     constructorLocation outer name =
       located (Name (Syn.unqualifiedNameText name) SortDataConstructor origin) (outer <|> Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan name))
-    located name = maybe [] (\span' -> [(name, spanLocation span')])
-    spanLocation span' =
-      SourceLocation
-        { locationFile = moduleRelativeFile (Syn.sourceSpanSourceName span'),
-          locationStartLine = Syn.sourceSpanStartLine span',
-          locationStartColumn = Syn.sourceSpanStartCol span',
-          locationEndLine = Syn.sourceSpanEndLine span',
-          locationEndColumn = Syn.sourceSpanEndCol span'
-        }
-    -- The file is the path below the source directory. Thus the build
-    -- output does not depend on the directory of the build.
-    moduleRelativeFile file =
-      let modulePath = T.replace "." "/" currentModule
-          suffixes = [modulePath <> extension | extension <- [".hs", ".lhs", ".hsig", ".hs-boot"]]
-       in case [suffix | suffix <- suffixes, suffix `T.isSuffixOf` file] of
-            suffix : _ -> suffix
-            [] -> snd (T.breakOnEnd "/" file)
-    joinLocations new old
-      | (locationStartLine new, locationStartColumn new) < (locationStartLine old, locationStartColumn old) =
-          new {locationEndLine = max (locationEndLine new) (locationEndLine old), locationEndColumn = endColumn new old}
-      | otherwise = old {locationEndLine = max (locationEndLine new) (locationEndLine old), locationEndColumn = endColumn new old}
-    endColumn new old
-      | locationEndLine new > locationEndLine old = locationEndColumn new
-      | locationEndLine new < locationEndLine old = locationEndColumn old
-      | otherwise = max (locationEndColumn new) (locationEndColumn old)
+    located name = maybe [] (\span' -> [(name, spanSourceLocation currentModule span')])

@@ -104,7 +104,6 @@ where
 
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Size (isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
@@ -112,6 +111,7 @@ import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, coercionEndpoints, exprTyp
 import Aihc.Fc.Views (castedSpine, collectSpine, exprMentions, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, evalState, modify', runState, state)
