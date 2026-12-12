@@ -65,7 +65,11 @@ checkInstanceTermination loc headTypes context = do
                 else
                   if not (null excess)
                     then report "mentions a type variable more often than the instance head"
-                    else when (sum (map typeSize arguments') >= headSize) (report "is no smaller than the instance head")
+                    -- A constraint without type variables cannot make the
+                    -- solver loop. GHC still counts its size, but this
+                    -- check accepts it, as a standalone deriving context
+                    -- @Show Int => Show Weight@ from Template Haskell.
+                    else when (not (null variables) && sum (map typeSize arguments') >= headSize) (report "is no smaller than the instance head")
         _ -> pure ()
   where
     count variable = length . filter (== variable)
