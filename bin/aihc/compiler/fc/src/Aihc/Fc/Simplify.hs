@@ -2994,7 +2994,7 @@ localCandidateEnv env binder rhs body
       env
         { spInline = Map.insert name (Candidate rhs (if reducing then SitesReducing else SitesUnconditional) False guidance) (spInline env),
           spLocalCandidates = Map.insert name mentioned (spLocalCandidates env),
-          spCandidateUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.union (Set.singleton name)) free users) (spCandidateUsers env) mentioned
+          spCandidateUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.insert name) free users) (spCandidateUsers env) mentioned
         }
   | otherwise = env
   where
