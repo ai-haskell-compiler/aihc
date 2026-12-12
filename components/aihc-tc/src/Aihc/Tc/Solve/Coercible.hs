@@ -282,15 +282,15 @@ solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft w
           if direct then pure True else nominalParts left right
     -- Two applications of one type constructor are equal when the givens
     -- make their arguments equal, as @e ': localEs@ and @e ': es@ with the
-    -- part @localEs ~ es@ of a given (see 'givenParts').
+    -- part @localEs ~ es@ of a given (see 'givenParts'). This is also true
+    -- for a type family, as @providedEs ++ localEs@ and @providedEs ++
+    -- es@ of @effectful-core@ Effectful.Provider.List.
     nominalParts left right = do
       left' <- normalize left
       right' <- normalize right
-      family <- isTypeFamilyTyCon
       case (left', right') of
         (TcTyConApp constructor kindArguments arguments, TcTyConApp constructor' kindArguments' arguments')
           | constructor == constructor',
-            not (family constructor),
             length kindArguments == length kindArguments',
             length arguments == length arguments',
             not (null kindArguments && null arguments) ->
