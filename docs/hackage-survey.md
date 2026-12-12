@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 426
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 171
-- Packages whose test suites fail with aihc: 77
+- Packages whose test suites pass with aihc: 173
+- Packages whose test suites fail with aihc: 75
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -133,7 +133,7 @@ compile again the packages that failed with aihc, give the option
 | cmdargs | 0.10.22 | pass | none |  |
 | cndict | 0.10.0 | pass | none |  |
 | cobot-io | 0.1.5.8 | fail | - | src/Bio/Chain/Alignment/Scoring.hs:6:5: error: unbound type name ‘BLOSUM62’ |
-| colour | 2.3.7 | pass | fail | In ansi-terminal-types-1.1.3: The package ansi-terminal-types-1.1.3 is installed into the store but depends on the local package colour-2.3.7. Pass --immutable |
+| colour | 2.3.7 | pass | pass |  |
 | combinat | 0.2.10.1 | pass | ghc fail |  |
 | commonmark | 0.3.2 | pass | fail | Test suite test-commonmark: FAIL (exit code 1) |
 | commonmark-extensions | 0.2.8 | pass | pass |  |
@@ -197,13 +197,13 @@ compile again the packages that failed with aihc, give the option
 | ersatz | 0.6 | pass | ghc fail |  |
 | esqueleto | 3.6.0.3 | pass | ghc fail |  |
 | exception-transformers | 0.4.0.12 | pass | pass |  |
-| exceptions | 0.10.12 | pass | fail | In filepath-1.4.301.0: The package filepath-1.4.301.0 is installed into the store but depends on the local package exceptions-0.10.12. Pass --immutable to insta |
+| exceptions | 0.10.12 | pass | pass |  |
 | extra | 1.8.1 | pass | pass |  |
 | fast-logger | 3.3.0 | pass | ghc fail |  |
 | fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
-| filepath | 1.5.5.0 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package filepath-1.5.5.0. Pass --immutable to install both into t |
+| filepath | 1.5.5.0 | pass | fail | In generic-random-1.5.0.1: src/Generic/Random/Internal/BaseCase.hs:210:1: error: unsolved constraint Alternative (IfM (\|\|? 'Nothing 'Nothing) Weighted Proxy) |
 | fingertree | 0.1.6.3 | pass | pass |  |
 | flatparse | 0.5.6.1 | pass | pass |  |
 | foldl | 1.4.18 | pass | ghc fail |  |

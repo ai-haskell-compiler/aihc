@@ -1693,16 +1693,27 @@ configureSlot shared slot = do
       locations = sharedLocations shared
       plan = slotPlan slot
       root
-        | storeBound locations plan = locationStoreRoot locations
+        | slotStoreBound locations slot = locationStoreRoot locations
         | otherwise = locationBuildRoot locations
   inputs <- readPackageInputs config plan
   configured <- runConfigureScript config (root </> ".configure") inputs
   atomically (putTMVar (slotConfigured slot) (inputs, configured))
 
--- | Whether a package of the plan goes into the store, or builds in place
--- under the build root.
+-- | Whether the origin of a package of the plan lets it go into the store.
+-- Its dependencies can still keep it out. See 'slotStoreBound'.
 storeBound :: InstallLocations -> PackagePlan -> Bool
 storeBound locations plan = locationImmutable locations || planOrigin plan /= PlanLocal
+
+-- | Whether a package of the graph goes into the store, or builds in place
+-- under the build root.
+--
+-- A store entry must not depend on a local package, because a local
+-- package changes. Thus a Hackage release or a core library above a local
+-- package builds in place under the build root, as Cabal builds it. An
+-- example is the test suite of bytestring: it needs binary, and binary
+-- depends on the local bytestring.
+slotStoreBound :: InstallLocations -> PackageSlot -> Bool
+slotStoreBound locations slot = all (storeBound locations . slotPlan) (slot : slotClosure slot)
 
 -- | The packages below the slots and the slots themselves, each once, in
 -- the order of the plan.
@@ -1864,7 +1875,7 @@ preparePackage shared graph slot = do
   (inputs, configured) <- atomically (readTMVar (slotConfigured slot))
   let tools = buildToolDirectories shared config plan
   (installed, build) <-
-    if storeBound locations plan
+    if slotStoreBound locations slot
       then prepareStorePackage shared config (slotRoot slot) reinstall dependencies headerPackages plan inputs configured tools
       else prepareLocalPackage config reinstall (locationBuildRoot locations) dependencies headerPackages plan inputs configured tools
   let identity = PackageId (packageManifestUnitId (installedManifest installed))

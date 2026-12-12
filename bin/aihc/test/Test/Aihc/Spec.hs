@@ -7,7 +7,7 @@ import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
@@ -27,7 +27,7 @@ import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
-import Aihc.PackagePlan (CoreProvider (..), coreProviderSourcePath, coreProviders)
+import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Aihc.PackagePlan.Source (moduleDepsDigest, parseInterfaceFile, parsedFileDeps)
 import Aihc.Parser.Syntax qualified as Syntax
@@ -219,6 +219,7 @@ tests =
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
                        testCase "core-libs versions match the emulated GHC release" test_coreLibsMatchRelease,
                        testCase "selects Cabal source dirs by target architecture" (test_installArchSourceDirs primStore),
+                       testCase "builds a Hackage release above a local package in place" (test_installHackageAboveLocal primStore),
                        testCase "applies the warning flags to stored warnings and compiles no module again" (test_installStoredWarnings coreStore),
                        -- This one installs aihc-prim into an empty store on purpose: it is
                        -- the test that covers the install the seed store performs.
@@ -3205,6 +3206,24 @@ test_installStoredWarnings getStore = do
     reused "stored warning" again
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
     assertBool ("a reused module shows its stored parser warning:\n" <> againOutput) (": warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` againOutput)
+
+-- A Hackage release that depends on a local package cannot go into the
+-- store, because the local package changes. It builds in place under the
+-- build root, as Cabal builds it. The test suite of bytestring is an
+-- example: it needs binary, and binary depends on the local bytestring.
+-- Here the root demo takes the part of the Hackage release, and its sibling
+-- dep is the local package.
+test_installHackageAboveLocal :: IO SeedStore -> Assertion
+test_installHackageAboveLocal getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/local-dependencies"
+  withSandbox getStore "aihc-install-hackage-above-local" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let buildRoot = sandboxRoot sandbox </> "build"
+        options = InstallOptions (fixtureRoot </> "demo") (Just storeRoot) (Just buildRoot) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+        reporter = quietProgress SystemIO.stdout
+    plan <- planInstall reporter options
+    result <- installPlanned reporter options id plan {planOrigin = PlanHackage}
+    assertBool ("the release builds under the build root: " <> installStorePath result) ((buildRoot <> "/") `isPrefixOf` installStorePath result)
 
 test_installArchSourceDirs :: IO SeedStore -> Assertion
 test_installArchSourceDirs getStore = do
