@@ -30,7 +30,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 426
+- Packages that compile with aihc: 427
 - Packages that do not compile with GHC: 407
 - Packages whose test suites pass with aihc: 175
 - Packages whose test suites fail with aihc: 73
@@ -383,7 +383,7 @@ compile again the packages that failed with aihc, give the option
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
 | servant | 0.20.3.0 | pass | fail | test/Servant/LinksSpec.hs:133:9: error: unsolved constraint Or (IsElem' (:> "hi" (:> (Capture' '[] "name" [Char]) (:> (QueryParam' (': Required '[]) "capital" B |
-| servant-auth-server | 0.4.10.0 | fail | - | In servant-auth-server-0.4.10.0: FC lint failed: |
+| servant-auth-server | 0.4.10.0 | pass | - |  |
 | servant-blaze | 0.9.1 | pass | pass |  |
 | servant-client | 0.20.3.0 | pass | fail | README.lhs:1:1: error: unexpected # |
 | servant-client-core | 0.20.3.0 | pass | pass |  |
