@@ -1,10 +1,12 @@
 ---
 # A copy of 'pick' has three tail leaves. When a copy is in the
-# right-hand side of a strict let, the simplifier pushes the rest of
-# 'chain' into each tail of the copy. Thus, each copy multiplies the rest
-# of the chain, and five copies give 3^5 tails. The growing inliner
-# charges a site for this growth in the context of the let. It takes the
-# copies for 'p' and 'q', and the copies for 'r', 's', and 't' stay calls.
+# right-hand side of a strict let, a push of the rest of 'chain' into
+# each tail of the copy multiplies the rest of the chain, and five copies
+# give 3^5 tails. The growing inliner charges a site for this growth in
+# the context of the let. It takes the copies for 'p' and 'q', and the
+# copies for 'r', 's', and 't' stay calls. The simplifier does not push
+# the rest of the chain into the tails, because the copies are larger
+# than the one rest that the lowered code shares.
 extensions:
 - MagicHash
 modules:
@@ -65,96 +67,30 @@ expected: |-
 
   pub val 1.vchain :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#))))
     = λ(x : tInt#) (y : tInt#) (z : tInt#) (x1 : tInt#) (x2 : tInt#).
-      case x of {
-        0#cIntRep →
-          case y of {
-            0#cIntRep →
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# lit (2#cIntRep) :: tInt# (prim *# r r)) (prim *# s s)) (prim *# t t);
-            1#cIntRep →
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# lit (5#cIntRep) :: tInt# (prim *# r r)) (prim *# s s)) (prim *# t t);
-            _ →
-              let q : tInt# =
-                prim *# y y;
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# (prim +# lit (1#cIntRep) :: tInt# (prim *# q q)) (prim *# r r)) (prim *# s s)) (prim *# t t)
-          };
-        1#cIntRep →
-          case y of {
-            0#cIntRep →
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# lit (5#cIntRep) :: tInt# (prim *# r r)) (prim *# s s)) (prim *# t t);
-            1#cIntRep →
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# lit (8#cIntRep) :: tInt# (prim *# r r)) (prim *# s s)) (prim *# t t);
-            _ →
-              let q : tInt# =
-                prim *# y y;
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# (prim +# lit (4#cIntRep) :: tInt# (prim *# q q)) (prim *# r r)) (prim *# s s)) (prim *# t t)
-          };
-        _ →
-          let p : tInt# =
-            prim *# x x;
-          case y of {
-            0#cIntRep →
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# (prim +# (prim *# p p) lit (1#cIntRep) :: tInt#) (prim *# r r)) (prim *# s s)) (prim *# t t);
-            1#cIntRep →
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# (prim +# (prim *# p p) lit (4#cIntRep) :: tInt#) (prim *# r r)) (prim *# s s)) (prim *# t t);
-            _ →
-              let q : tInt# =
-                prim *# y y;
-              let r : tInt# =
-                vpick z;
-              let s : tInt# =
-                vpick x1;
-              let t : tInt# =
-                vpick x2;
-              prim +# (prim +# (prim +# (prim +# (prim *# p p) (prim *# q q)) (prim *# r r)) (prim *# s s)) (prim *# t t)
-          }
-      }
+      let p : tInt# =
+        case x of {
+          0#cIntRep →
+            lit (1#cIntRep) :: tInt#;
+          1#cIntRep →
+            lit (2#cIntRep) :: tInt#;
+          _ →
+            prim *# x x
+        };
+      let q : tInt# =
+        case y of {
+          0#cIntRep →
+            lit (1#cIntRep) :: tInt#;
+          1#cIntRep →
+            lit (2#cIntRep) :: tInt#;
+          _ →
+            prim *# y y
+        };
+      let r : tInt# =
+        vpick z;
+      let s : tInt# =
+        vpick x1;
+      let t : tInt# =
+        vpick x2;
+      prim +# (prim +# (prim +# (prim +# (prim *# p p) (prim *# q q)) (prim *# r r)) (prim *# s s)) (prim *# t t)
 status: pass
-reason: Each copy of 'pick' in the right-hand side of a strict let multiplies the rest of 'chain'. The inliner charges this growth, so only two of the five calls become copies.
+reason: Each copy of 'pick' in the right-hand side of a strict let multiplies the rest of 'chain'. The inliner charges this growth, so only two of the five calls become copies. The simplifier keeps the rest of 'chain' after the two copies, because the lowered code shares it.
