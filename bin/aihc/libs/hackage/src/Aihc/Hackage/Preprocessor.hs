@@ -14,11 +14,13 @@ module Aihc.Hackage.Preprocessor
   ( Preprocessor (..),
     preprocessorForExtension,
     preprocessorExtensions,
+    cppSourceExtension,
     preprocessorToolName,
     preprocessorEnvironmentVariable,
     c2hsImports,
     SourceFilter (..),
     sourceFilter,
+    literateFilter,
   )
 where
 
@@ -58,6 +60,14 @@ preprocessorForExtension extension =
 -- | The suffixes that select a preprocessor, in the order Cabal tries them.
 preprocessorExtensions :: [String]
 preprocessorExtensions = ["chs", "hsc", "x", "y", "ly"]
+
+-- | The suffix of a Haskell source that needs CPP. Cabal gives a @.cpphs@
+-- file to the C preprocessor of GHC and compiles the output. aihc needs no
+-- tool for this. It reads the file as a Haskell source and runs its own CPP
+-- pass on it, also when the extensions do not enable CPP. Cabal tries this
+-- suffix after the suffixes in 'preprocessorExtensions'.
+cppSourceExtension :: String
+cppSourceExtension = "cpphs"
 
 -- | The name of the executable, which is also the name Cabal files use in
 -- @build-tool-depends@.
@@ -126,6 +136,24 @@ sourceFilter source =
           | Just value <- stripPrefix "-pgmF" option, not (null value) -> collect (enabled, Just value, options) rest
           | Just value <- stripPrefix "-optF" option, not (null value) -> collect (enabled, program, value : options) rest
           | otherwise -> collect (enabled, program, options) rest
+
+-- | The literate preprocessor that the @ghc-options@ of a component ask
+-- for. GHC gives each literate source to the program of @-pgmL@ in place of
+-- its own unlit program. A test suite of a README file uses this with
+-- @-pgmL markdown-unlit@. GHC gives the values of @-optL@ to the program
+-- before the other arguments. A later @-pgmL@ replaces an earlier one.
+literateFilter :: [String] -> Maybe SourceFilter
+literateFilter = collect (Nothing, [])
+  where
+    collect (program, options) [] = (`SourceFilter` reverse options) <$> program
+    collect (program, options) (option : rest) =
+      case option of
+        "-pgmL" | value : rest' <- rest -> collect (Just value, options) rest'
+        "-optL" | value : rest' <- rest -> collect (program, value : options) rest'
+        _
+          | Just value <- stripPrefix "-pgmL" option, not (null value) -> collect (Just value, options) rest
+          | Just value <- stripPrefix "-optL" option, not (null value) -> collect (program, value : options) rest
+          | otherwise -> collect (program, options) rest
 
 -- | The words of each @OPTIONS_GHC@ and @OPTIONS@ pragma before the first
 -- token of the module that is not a comment or a pragma.

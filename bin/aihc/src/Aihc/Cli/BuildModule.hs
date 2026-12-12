@@ -264,7 +264,8 @@ sourceFileInfo dependencyNames path name =
       HackageCabal.fileInfoIncludeDirs = [],
       HackageCabal.fileInfoLanguage = Nothing,
       HackageCabal.fileInfoDependencies = dependencyNames,
-      HackageCabal.fileInfoPreprocessor = Nothing
+      HackageCabal.fileInfoPreprocessor = Nothing,
+      HackageCabal.fileInfoLiterateFilter = Nothing
     }
 
 -- | Write the generated entry module of an executable and describe it the

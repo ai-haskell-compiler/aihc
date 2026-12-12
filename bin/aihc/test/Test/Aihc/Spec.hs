@@ -151,6 +151,7 @@ tests =
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
+                       testCase "removes the literate markup with the unlit program of the component" (test_buildLiterateFilter coreStore),
                        testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
@@ -213,6 +214,7 @@ tests =
                        testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
                        testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
                        testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
+                       testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
@@ -492,7 +494,8 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoIncludeDirs = [includeDir],
               HackageCabal.fileInfoLanguage = Just "Haskell2010",
               HackageCabal.fileInfoDependencies = [],
-              HackageCabal.fileInfoPreprocessor = Nothing
+              HackageCabal.fileInfoPreprocessor = Nothing,
+              HackageCabal.fileInfoLiterateFilter = Nothing
             }
         -- The module includes a header of its own, so the compiler headers
         -- are not needed and their directory stays empty.
@@ -2222,6 +2225,22 @@ test_buildSharedCSymbol getStore =
     assertEqual "shared-c-symbol stdout" "14\n" stdout
     assertEqual "shared-c-symbol stderr" "" stderr
 
+-- | A component can name its own unlit program with @-pgmL@. GHC gives
+-- each literate source to that program, and does not use its own unlit
+-- program. The README test suite of @servant-client@ uses
+-- @markdown-unlit@ in this manner.
+test_buildLiterateFilter :: IO SeedStore -> Assertion
+test_buildLiterateFilter getStore =
+  withBuildPackageSandbox getStore "aihc-build-literate-filter" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/literate-filter"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "literate-filter"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "literate-filter") [] ""
+    assertEqual "literate-filter exit status" ExitSuccess status
+    assertEqual "literate-filter stdout" "literate-filter\n" stdout
+    assertEqual "literate-filter stderr" "" stderr
+
 -- | The main module of an executable is the module that its @main-is@
 -- file declares, and the entry calls its function @main@. One main module
 -- has a module header that CPP selects.
@@ -3309,6 +3328,45 @@ test_installRtsHeaderInclude getStore =
             "#include \"rts/Signals.h\"",
             "defaultAction :: Int",
             "defaultAction = STG_SIG_DFL"
+          ]
+      )
+    target <- hostBackendTarget
+    result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+    assertEqual "written modules" ["Demo"] (installWrittenModules result)
+
+-- | GHC gives @ghcversion.h@ to the compile of each C source, so C code
+-- sees @__GLASGOW_HASKELL__@. @old-time@ puts all of @cbits/timeUtils.c@
+-- in a condition on this macro, and its Haskell imports the functions of
+-- the file.
+test_installCSourceGhcVersion :: IO SeedStore -> Assertion
+test_installCSourceGhcVersion getStore =
+  withSandbox getStore "aihc-install-c-source-ghc-version" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let sourceRoot = sandboxRoot sandbox </> "source"
+    createDirectoryIfMissing True (sourceRoot </> "src")
+    createDirectoryIfMissing True (sourceRoot </> "cbits")
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: Demo",
+            "  hs-source-dirs: src",
+            "  c-sources: cbits/version.c",
+            "  build-depends: base",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (sourceRoot </> "src" </> "Demo.hs") "module Demo where\n"
+    writeFile
+      (sourceRoot </> "cbits" </> "version.c")
+      ( unlines
+          [ "#if !defined(__GLASGOW_HASKELL__) || !MIN_VERSION_GLASGOW_HASKELL(9,0,0,0)",
+            "#error \"the C source does not see the GHC version\"",
+            "#endif",
+            "int demo_ghc_version(void) { return __GLASGOW_HASKELL__; }"
           ]
       )
     target <- hostBackendTarget

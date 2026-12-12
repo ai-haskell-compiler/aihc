@@ -23,6 +23,7 @@ module Aihc.Hackage.Headers
   )
 where
 
+import Aihc.Hackage.Cpp (ghcVersionHeaderLines)
 import Control.Monad (unless)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
@@ -83,6 +84,8 @@ compilerHeaderTexts target =
     ("HsBaseConfig.h", header "HSBASECONFIG_H" ["#include \"ghcautoconf.h\""] (baseTypeMacros target)),
     ("EventConfig.h", header "EVENTCONFIG_H" ["#include \"ghcautoconf.h\""] (eventMacros target)),
     ("ghcplatform.h", ghcplatformHeader target),
+    -- GHC gives this header to each C compile with @-include@.
+    ("ghcversion.h", headerLines "__GHCVERSION_H__" [] ghcVersionHeaderLines),
     ("MachDeps.h", machDepsHeader target),
     ("HsFFI.h", hsFfiHeader),
     ("Stg.h", stgHeader),
