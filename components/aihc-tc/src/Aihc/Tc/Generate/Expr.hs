@@ -93,7 +93,7 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -2133,30 +2133,6 @@ visibleTypeArgs expr =
       EParen inner -> occurrenceName inner
       EPragma _ inner -> occurrenceName inner
       _ -> Nothing
-
--- | The visible binders of a data constructor, when they are not the
--- specified binders of its term scheme. A constructor of this module
--- has them in the checker state, and an imported one in its metadata.
-constructorVisibleTyVars :: Entity -> TcType -> TcM (Maybe [TyVarId])
-constructorVisibleTyVars target constructorType = do
-  local <- lookupConVisibleTyVars target
-  case (local, target, resultOf constructorType) of
-    (Just tyVars, _, _) -> pure (Just tyVars)
-    (Nothing, EntityGlobal global, TcTyCon tyCon _) -> do
-      dataType <- lookupDataType tyCon
-      familyInstances <- getDataFamilyInstances
-      let constructors =
-            maybe [] dtiConstructors dataType
-              <> concatMap dfiiConstructors familyInstances
-          matches constructor =
-            dciName constructor == globalNameText global
-              && dciOrigin constructor == (globalNamePackage global, globalNameModule global)
-      pure (listToMaybe [tyVars | constructor <- constructors, matches constructor, Just tyVars <- [dciVisibleTyVars constructor]])
-    _ -> pure Nothing
-  where
-    resultOf ty = case ty of
-      TcFunTy _ result -> resultOf result
-      _ -> ty
 
 pendingTypeArgs :: Expr -> [TcType]
 pendingTypeArgs expr =

@@ -4,6 +4,7 @@
 -- | Shared type-checking support for term patterns.
 module Aihc.Tc.Generate.Pattern
   ( PatternCheck (..),
+    constructorVisibleTyVars,
     PatternTyVar (..),
     bindPatternTyVar,
     withPatternTyVars,
@@ -87,7 +88,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -1194,8 +1195,17 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
               EqError err -> [err]
           else pure [scrutCt]
       let Scheme inferred _ _ _ = scheme
+          ForAll schemeTyVars _ schemeBody = scheme
           explicitTypeArguments = patternTypeArguments originalPat
-          specifiedTypes = drop (length inferred) typeArgs
+      -- A GADT constructor can have other visible binders than the
+      -- specified binders of its scheme: the variables of its signature in
+      -- the written order. In @ZIdx \@name@ with @ZIdx :: KnownSymbol s =>
+      -- Index ('(s, r) ': rs) r@, the name @name@ is @s@ (keiki).
+      visible <- constructorVisibleTyVars target schemeBody
+      let argumentOf = Map.fromList (zip (map tvUnique schemeTyVars) typeArgs)
+          specifiedTypes = case visible of
+            Just visibleTyVars | length schemeTyVars == length typeArgs -> mapMaybe ((`Map.lookup` argumentOf) . tvUnique) visibleTyVars
+            _ -> drop (length inferred) typeArgs
       (argumentTyVars, typeArgCts) <- checkConTypeArguments sp conName explicitTypeArguments specifiedTypes
       binderTyVars <- bindConTypeBinders sp conName typeBinders (drop (length explicitTypeArguments) specifiedTypes)
       let boundTyVars = argumentTyVars <> binderTyVars
@@ -1431,6 +1441,30 @@ checkConTypeArguments sp conName typeArguments instantiated
       kind <- tcTypeKind =<< zonkType instantiatedTy
       argumentTy <- checkSurfaceType scoped typeArgument kind
       wantedEq sp instantiatedTy argumentTy
+
+-- | The visible binders of a data constructor, when they are not the
+-- specified binders of its term scheme. A constructor of this module
+-- has them in the checker state, and an imported one in its metadata.
+constructorVisibleTyVars :: Entity -> TcType -> TcM (Maybe [TyVarId])
+constructorVisibleTyVars target constructorType = do
+  local <- lookupConVisibleTyVars target
+  case (local, target, resultOf constructorType) of
+    (Just tyVars, _, _) -> pure (Just tyVars)
+    (Nothing, EntityGlobal global, TcTyCon tyCon _) -> do
+      dataType <- lookupDataType tyCon
+      familyInstances <- getDataFamilyInstances
+      let constructors =
+            maybe [] dtiConstructors dataType
+              <> concatMap dfiiConstructors familyInstances
+          matches constructor =
+            dciName constructor == globalNameText global
+              && dciOrigin constructor == (globalNamePackage global, globalNameModule global)
+      pure (listToMaybe [tyVars | constructor <- constructors, matches constructor, Just tyVars <- [dciVisibleTyVars constructor]])
+    _ -> pure Nothing
+  where
+    resultOf ty = case ty of
+      TcFunTy _ result -> resultOf result
+      _ -> ty
 
 -- | Separate the type abstractions of a constructor pattern from its
 -- fields. The type abstractions come first in the source.
