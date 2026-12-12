@@ -6454,14 +6454,22 @@ associatedFamilyParamInfos sharedKinds maybeKindScheme params maybeResultKind =
   case maybeKindScheme of
     Just {} -> typeDeclParamInfos maybeKindScheme params
     Nothing -> do
+      -- A class parameter in a parameter kind already has its meaning: the
+      -- parameter kind names the class variable, as in @type Ne (x :: a) (y
+      -- :: a)@. Only a class parameter of the result kind alone is new.
       let paramNames = map tyVarBinderName params
-          kindNames =
-            nub (maybe [] freeTypeVars maybeResultKind <> concatMap (maybe [] freeTypeVars . tyVarBinderKind) params)
-          classKindNames = [name | name <- kindNames, name `notElem` paramNames, Map.member name sharedKinds]
+          paramKindNames = concatMap (maybe [] freeTypeVars . tyVarBinderKind) params
+          classKindNames =
+            [ name
+            | name <- nub (maybe [] freeTypeVars maybeResultKind),
+              name `notElem` paramNames,
+              name `notElem` paramKindNames,
+              Map.member name sharedKinds
+            ]
       kindParams <- implicitKindParams [] classKindNames
       forM_ kindParams $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (unifyKinds (paramKind param))
-      paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
+      paramInfos <- makeParamEnv params
       pure (kindParams, paramInfos)
 
 paramKindEnv :: [ParamInfo] -> TvKindEnv
