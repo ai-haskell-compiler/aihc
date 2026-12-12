@@ -7,7 +7,7 @@ import Aihc.Hackage.Cpp (builtinCppMacros, cabalMacrosHeader, cppMacrosFromOptio
 import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts)
 import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, mkFlagName, mkPackageName, osName, parsePackageDescription)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
-import Aihc.Hackage.Preprocessor (SourceFilter (..), sourceFilter)
+import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter)
 import Control.Exception (bracket)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
@@ -45,6 +45,7 @@ main =
       testCase "turns text's simdutf flag off for wasm32" test_wasmTextSimdutfOverride,
       testCase "reads the Configure build type and merges a configure buildinfo" test_configureBuildInfo,
       testCase "finds preprocessor sources by suffix after the plain ones" test_findsPreprocessorSources,
+      testCase "reads the unlit program of a component" test_readsLiterateFilter,
       testCase "reads the source filter of the OPTIONS_GHC pragmas of a module" test_readsSourceFilter,
       testCase "adds the pkg-config flags of pkgconfig-depends" test_pkgconfigDepends,
       testCase "defines the platform macros of the target for Haskell CPP" test_platformCppMacros,
@@ -503,7 +504,8 @@ platformDemoCabal =
 -- A module found as @.hsc@ is marked for hsc2hs, one found as @.x@ for
 -- alex, and one found as @.y@ for happy; one that also ships as
 -- plain Haskell takes the plain file, as under Cabal. Nothing in the cabal
--- file has to name the tool.
+-- file has to name the tool. A module found as @.cpphs@ needs no tool,
+-- because the CPP pass of aihc reads it.
 test_findsPreprocessorSources :: Assertion
 test_findsPreprocessorSources =
   withTempDir "aihc-hackage-preprocessor" $ \root -> do
@@ -517,7 +519,7 @@ test_findsPreprocessorSources =
             "version: 0.1.0.0",
             "",
             "library",
-            "  exposed-modules: Generated, Grammar, Lexer, Plain",
+            "  exposed-modules: Generated, Grammar, Lexer, Plain, Template",
             "  hs-source-dirs: src",
             "  default-language: Haskell2010"
           ]
@@ -527,11 +529,12 @@ test_findsPreprocessorSources =
     writeFile (srcDir </> "Lexer.x") "{\nmodule Lexer where\n}\n"
     writeFile (srcDir </> "Plain.hsc") "module Plain where\n"
     writeFile (srcDir </> "Plain.hs") "module Plain where\n"
+    writeFile (srcDir </> "Template.cpphs") "module Template where\n"
     gpd <- parseTestCabal =<< readFile (root </> "demo.cabal")
     files <- HC.collectLibraryFiles gpd root
     assertEqual
       "sources and their preprocessors"
-      [(srcDir </> "Generated.hsc", Just HC.Hsc2hs), (srcDir </> "Grammar.y", Just HC.Happy), (srcDir </> "Lexer.x", Just HC.Alex), (srcDir </> "Plain.hs", Nothing)]
+      [(srcDir </> "Generated.hsc", Just HC.Hsc2hs), (srcDir </> "Grammar.y", Just HC.Happy), (srcDir </> "Lexer.x", Just HC.Alex), (srcDir </> "Plain.hs", Nothing), (srcDir </> "Template.cpphs", Nothing)]
       (sort [(HC.fileInfoPath file, HC.fileInfoPreprocessor file) | file <- files])
 
 configureCabal :: String
@@ -566,6 +569,14 @@ test_readsSourceFilter = do
     (sourceFilter (T.pack "-- | Main.\n{- a {- nested -} comment -}\n{-# LANGUAGE CPP #-}\n{-# OPTIONS_GHC -F #-}\n{-# OPTIONS_GHC -pgmFtool -optF --a -optF--b #-}\nmodule Main where\n"))
   assertEqual "no -F" Nothing (sourceFilter (T.pack "{-# OPTIONS_GHC -pgmF tool #-}\n"))
   assertEqual "a pragma after the header" Nothing (sourceFilter (T.pack "module Main where\n{-# OPTIONS_GHC -F -pgmF tool #-}\n"))
+
+-- A component selects its own unlit program with @-pgmL@ in its
+-- @ghc-options@, as the README test suite of @servant-client@ does.
+test_readsLiterateFilter :: Assertion
+test_readsLiterateFilter = do
+  assertEqual "the option of markdown-unlit" (Just (SourceFilter "markdown-unlit" [])) (literateFilter ["-Wall", "-pgmL", "markdown-unlit"])
+  assertEqual "a later program and the -optL values" (Just (SourceFilter "second" ["--a", "--b"])) (literateFilter ["-pgmLfirst", "-optL", "--a", "-pgmL", "second", "-optL--b"])
+  assertEqual "no -pgmL" Nothing (literateFilter ["-optL", "--a"])
 
 test_detectsCustomPreprocessorOptions :: Assertion
 test_detectsCustomPreprocessorOptions = do

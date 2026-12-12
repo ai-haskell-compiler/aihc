@@ -1,0 +1,13 @@
+cabal-version: 3.0
+name: literate-filter
+version: 0.1.0.0
+build-type: Simple
+
+-- The component names its own unlit program, as a test suite that runs
+-- the code of a Markdown README file does with markdown-unlit.
+executable literate-filter
+  main-is: Main.lhs
+  hs-source-dirs: app
+  build-depends: base
+  ghc-options: -pgmL sh -optL unlit.sh
+  default-language: Haskell2010

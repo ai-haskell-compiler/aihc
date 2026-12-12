@@ -5924,6 +5924,10 @@ compilePackageCFiles target level lto headerDirectory verbose packageRoot storeP
               -- header relative to its directory, so that the objects do
               -- not depend on where the package and the store are.
               <> filePrefixMapArguments [packageRoot, storePath, headerDirectory]
+          -- GHC gives @ghcversion.h@ to each compile of a C or C++ source.
+          -- Thus a source such as @cbits/timeUtils.c@ of @old-time@ sees
+          -- @__GLASGOW_HASKELL__@.
+          versionArguments = ["-include", headerDirectory </> "ghcversion.h"]
           ltoArguments = llvmLtoArguments target lto
           objectRoot = storePath </> "cbits"
       createDirectoryIfMissing True objectRoot
@@ -5946,6 +5950,7 @@ compilePackageCFiles target level lto headerDirectory verbose packageRoot storeP
               <> HackageCabal.cCompileCcOptions info
               <> handwrittenCOverrideArguments level
               <> includeArguments
+              <> versionArguments
               <> ["-c", source, "-o", object]
           )
         pure object
@@ -5966,6 +5971,7 @@ compilePackageCFiles target level lto headerDirectory verbose packageRoot storeP
               <> options
               <> handwrittenCOverrideArguments level
               <> includeArguments
+              <> versionArguments
               <> ["-x", foreignLanguageName language, "-c", source, "-o", object]
           )
         pure object
@@ -6382,6 +6388,9 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
     -- module. GHC gives the filter the output of CPP. Here the filter gets
     -- the module as it is, which is the same for a module without CPP.
     filterFile file
+      | takeExtension input == ".lhs",
+        Just requested <- HackageCabal.fileInfoLiterateFilter file =
+          unlitFile file requested
       | takeExtension input /= ".hs" = pure (file, Nothing)
       | otherwise = do
           bytes <- BS.readFile input
@@ -6403,6 +6412,24 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
                 pure (file {HackageCabal.fileInfoPath = output}, Nothing)
       where
         input = HackageCabal.fileInfoPath file
+
+    -- A component can name its own unlit program with @-pgmL@. GHC gives
+    -- the program the values of @-optL@, then @-h@, the name of the file
+    -- for its line directives, the input, and the output. The output is a
+    -- plain Haskell source. As with a source filter, the program runs each
+    -- time.
+    unlitFile file requested = do
+      let input = HackageCabal.fileInfoPath file
+          output = stemFor file <.> "hs"
+          relativeInput = makeRelative root input
+          directory = if isRelative relativeInput then root else takeDirectory input
+      executable <- sourceFilterExecutable toolDirectories (sourceFilterProgram requested)
+      environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
+      createDirectoryIfMissing True (takeDirectory output)
+      let arguments = sourceFilterOptions requested <> ["-h", HackageCabal.fileInfoName file, relativeInput, output]
+      verbose ("Unlit: " <> unwords (executable : arguments))
+      runToolIn directory environment executable arguments
+      pure (file {HackageCabal.fileInfoPath = output}, Nothing)
 
 -- | The path of the program of a source filter. A name without a directory
 -- is first looked for in the directories of the build tools, then on the
