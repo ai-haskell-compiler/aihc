@@ -30,7 +30,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 428
+- Packages that compile with aihc: 429
 - Packages that do not compile with GHC: 407
 - Packages whose test suites pass with aihc: 172
 - Packages whose test suites fail with aihc: 76
@@ -155,7 +155,7 @@ compile again the packages that failed with aihc, give the option
 | criterion | 1.6.5.0 | pass | fail | tests/Properties.hs:9:8: error: ambiguous: module name ‘Prelude.Compat’ |
 | crypto-api | 0.13.3 | pass | none |  |
 | cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
-| crypton | 2.3.1 | pass | fail | The plan needs build tools this compiler cannot run: |
+| crypton | 2.3.1 | pass | fail | timed out after 900 seconds |
 | crypton-connection | 0.4.6 | pass | none |  |
 | crypton-x509 | 1.11.1 | pass | pass |  |
 | crypton-x509-store | 1.10.2 | pass | pass |  |
@@ -282,7 +282,7 @@ compile again the packages that failed with aihc, give the option
 | iproute | 1.8.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
-| keiro-dsl | 0.27.0.0 | fail | - | src/Effectful/Provider.hs:175:25: error: unsolved constraint Coercible (Eff (': e es) a) (Eff (': e localEs) (Identity a)) |
+| keiro-dsl | 0.27.0.0 | fail | - | src/Kiroku/Store/Subscription/DeadLetter/SQL.hs:133:40: error: unsolved constraint IsLabel "subscriptionName" ((SubscriptionName → Const SubscriptionName Subscr |
 | keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
@@ -479,7 +479,7 @@ compile again the packages that failed with aihc, give the option
 | warp | 3.4.22 | pass | fail | The plan needs build tools this compiler cannot run: |
 | warp-tls | 3.4.19 | pass | pass |  |
 | web-routes | 0.27.17 | pass | pass |  |
-| webauthn | 0.12.0.0 | fail | - | src/Crypto/WebAuthn/Encoding/Binary.hs:510:7: error: could not match 'Authentication with 'Registration |
+| webauthn | 0.12.0.0 | pass | - |  |
 | websockets | 0.13.0.0 | pass | pass |  |
 | witch | 1.4.0.1 | pass | fail | Test suite witch-test-suite: FAIL (exit code 1) |
 | witherable | 0.5 | pass | pass |  |
