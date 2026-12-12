@@ -1,0 +1,19 @@
+extensions:
+  - MagicHash
+modules:
+  - |
+    module Test where
+
+    import GHC.Base (dataToTag#, isTrue#, (<#))
+    import qualified GHC.Exts as Exts
+
+    result :: Bool
+    result =
+      isTrue# (dataToTag# False <# dataToTag# True)
+        && isTrue# (dataToTag# (Just ()) <# 2#)
+        && isTrue# (Exts.dataToTag# LT <# dataToTag# GT)
+expression: result
+output: |
+  True
+status: pass
+reason: GHC.Base and GHC.Exts export the same dataToTag#, as GHC does. The package rest-rewrite imports dataToTag# from GHC.Base.
