@@ -319,15 +319,87 @@ instance Show TyCon where
 instance Show SomeTypeRep where
   showsPrec precedence (SomeTypeRep rep) = showsPrec precedence rep
 
+-- | The rendering of @showTypeable@ in GHC. A saturated list, tuple, or
+-- function type uses its special syntax. The name of an operator type
+-- constructor is in parentheses. Unlike GHC, the kind arguments do not
+-- show.
 instance forall k (a :: k). Show (TypeRep a) where
   showsPrec precedence (TypeRep con _ args) =
-    case args of
-      [] -> showString (tyConName con)
-      _ -> showParen (precedence > 9) (showString (tyConName con) . showArguments args)
+    case (isListTyCon con, tupleTyConArity con, isArrowTyCon con, args) of
+      (True, _, _, [argument]) -> showChar '[' . showsPrec 0 argument . showChar ']'
+      (_, Just arity, _, _)
+        | lengthIs arity args -> showChar '(' . showTupleArguments args . showChar ')'
+        | null args -> showChar '(' . showString (replicateComma (arity GHC.Internal.Num.- 1)) . showChar ')'
+      (_, _, True, [argument, result]) ->
+        showParen (precedence > 8) (showsPrec 9 argument . showString " -> " . showsPrec 8 result)
+      (_, _, _, []) -> showTyCon con
+      _ -> showParen (precedence > 9) (showTyCon con . showArguments args)
 
 showArguments :: [SomeTypeRep] -> ShowS
 showArguments [] = showString ""
 showArguments (x : xs) = showChar ' ' . showsPrec 10 x . showArguments xs
+
+-- | The elements of a tuple type, with a comma between each two. GHC
+-- shows each element at precedence 10.
+showTupleArguments :: [SomeTypeRep] -> ShowS
+showTupleArguments [] = showString ""
+showTupleArguments [x] = showsPrec 10 x
+showTupleArguments (x : xs) = showsPrec 10 x . showChar ',' . showTupleArguments xs
+
+-- | The name of a type constructor, in parentheses if it is an operator.
+showTyCon :: TyCon -> ShowS
+showTyCon con = showParen (isOperatorName (tyConName con)) (showString (tyConName con))
+
+-- | Whether a name starts with an operator symbol. GHC uses the same
+-- approximation, which does not find Unicode operators.
+isOperatorName :: String -> Bool
+isOperatorName [] = False
+isOperatorName (symbol : _) = elemChar symbol "!#$%&*+./<=>?@\\^|-~:"
+
+elemChar :: Char -> String -> Bool
+elemChar _ [] = False
+elemChar char (x : xs) = char == x || elemChar char xs
+
+isListTyCon :: TyCon -> Bool
+isListTyCon con = eqString (tyConModule con) "GHC.Types" && eqString (tyConName con) "[]"
+
+isArrowTyCon :: TyCon -> Bool
+isArrowTyCon con = eqString (tyConModule con) "GHC.Types" && eqString (tyConName con) "(->)"
+
+-- | The arity of a boxed tuple type constructor: 0 for @Unit@ and the
+-- number in the name for @Tuple2@ to @Tuple64@.
+tupleTyConArity :: TyCon -> Maybe GHC.Types.Int
+tupleTyConArity con =
+  if eqString (tyConModule con) "GHC.Tuple"
+    then case tyConName con of
+      "Unit" -> Just 0
+      'T' : 'u' : 'p' : 'l' : 'e' : digits@(_ : _) -> readDigits 0 digits
+      _ -> Nothing
+    else Nothing
+
+readDigits :: GHC.Types.Int -> String -> Maybe GHC.Types.Int
+readDigits value [] = Just value
+readDigits value (char : rest) =
+  case digitValue char of
+    Just digit -> readDigits (value GHC.Internal.Num.* 10 GHC.Internal.Num.+ digit) rest
+    Nothing -> Nothing
+
+digitValue :: Char -> Maybe GHC.Types.Int
+digitValue char = findDigit 0 "0123456789"
+  where
+    findDigit _ [] = Nothing
+    findDigit index (x : xs) = if char == x then Just index else findDigit (index GHC.Internal.Num.+ 1) xs
+
+lengthIs :: GHC.Types.Int -> [a] -> Bool
+lengthIs count [] = count == 0
+lengthIs count (_ : xs) = count > 0 && lengthIs (count GHC.Internal.Num.- 1) xs
+
+null :: [a] -> Bool
+null [] = True
+null (_ : _) = False
+
+replicateComma :: GHC.Types.Int -> String
+replicateComma count = if count > 0 then ',' : replicateComma (count GHC.Internal.Num.- 1) else []
 
 -- | The rendering helpers of "GHC.Show". They are repeated here because
 -- that module sits above this one: it uses 'GHC.Err.error', which raises an
