@@ -7,6 +7,7 @@
 module Aihc.Cli.Test
   ( TestSuiteResult (..),
     buildTests,
+    buildTestsWith,
     runTestSuites,
     renderTestSummary,
     runTest,
@@ -15,7 +16,7 @@ module Aihc.Cli.Test
 where
 
 import Aihc.Cli.Build (BuiltProgram (..), buildTestSuites)
-import Aihc.Cli.Install (ModuleCompileConfig)
+import Aihc.Cli.Install (ModuleCompileConfig, withSearchPath)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..), TestOptions (..))
 import Aihc.Cli.Progress (ProgressReporter, withProgress)
 import Aihc.Cli.Splice (withSplices)
@@ -72,7 +73,8 @@ buildTestsWith reporter adjust options
 
 -- | Run each test suite in the directory of its package, with its output
 -- on the handle, and give its exit code. The test suite also gets the
--- environment variables of 'builtEnvironment'. The handle is flushed before each
+-- environment variables of 'builtEnvironment', and the directories of its
+-- build tools first on the search path. The handle is flushed before each
 -- run, so that the lines of the command and of the test suite keep their
 -- order.
 runTestSuites :: Handle -> [String] -> [BuiltProgram] -> IO [TestSuiteResult]
@@ -87,7 +89,7 @@ runTestSuites handle arguments programs =
     err <- stream
     inherited <- getEnvironment
     let added = builtEnvironment program
-        environment = added <> [entry | entry@(key, _) <- inherited, key `notElem` map fst added]
+        environment = withSearchPath (builtToolDirectories program) (added <> [entry | entry@(key, _) <- inherited, key `notElem` map fst added])
     -- The test suite runs in another directory, so a relative path of the
     -- program must not reach the process.
     executable <- makeAbsolute (builtOutput program)

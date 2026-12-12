@@ -4,6 +4,7 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
@@ -17,7 +18,7 @@ import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
-import Aihc.Cli.Test (TestSuiteResult (..), buildTests, renderTestSummary, runTestSuites)
+import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
@@ -137,6 +138,7 @@ tests =
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
+                       testCase "runs a test suite with the executable of its own package on the search path" (test_testSuiteOwnTool coreStore),
                        testCase "parses the test command" test_testCommandOptions,
                        testCase "parses the run command at level 1" test_runCommandOptions,
                        testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
@@ -1891,6 +1893,41 @@ test_buildCacheSignature = do
     "authorization"
     (Just "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
     (lookup "Authorization" headers)
+
+-- | A test suite can name an executable of its own package in
+-- @build-tool-depends@. The build makes the executable first, and the test
+-- suite runs with its directory on the search path, as Cabal runs it.
+test_testSuiteOwnTool :: IO SeedStore -> Assertion
+test_testSuiteOwnTool getStore =
+  withBuildPackageSandbox getStore "aihc-test-own-tool" $ \sandbox _ buildOptions -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/own-tool"
+    let options =
+          TestOptions
+            { testInput = fixtureRoot,
+              testTarget = buildTarget buildOptions,
+              testStoreRoot = buildStoreRoot buildOptions,
+              testBuildRoot = buildBuildRoot buildOptions,
+              testWorkspace = Nothing,
+              testKeepCore = False,
+              testRemarks = False,
+              testKeepGrin = False,
+              testKeepLir = False,
+              testKeepNative = False,
+              testLint = False,
+              testCheckPrimBounds = False,
+              testLto = False,
+              testOptimization = O0,
+              testVerbose = False,
+              testSuites = [],
+              testArguments = [],
+              testPlanOptions = defaultPlanOptions {planProject = ProjectIgnored}
+            }
+    (outputPath, outputHandle) <- openTempFile (sandboxRoot sandbox) "output.txt"
+    programs <- buildTestsWith (quietProgress outputHandle) (withBuildTools withSplices) options
+    results <- runTestSuites outputHandle [] programs
+    hClose outputHandle
+    output <- readFile outputPath
+    assertEqual ("results:\n" <> output) [TestSuiteResult "finds-tool" ExitSuccess] results
 
 -- | The test suites of a package build as its executables do, and each one
 -- runs in the directory of its package with the given arguments. A test

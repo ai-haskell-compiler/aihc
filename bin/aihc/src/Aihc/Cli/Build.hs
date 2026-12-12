@@ -36,7 +36,8 @@ where
 import Aihc.Cli.BuildModule (mainModuleExecutable, plannedPackage, writeEntryModule)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.Install
-  ( ExecutableComponent (..),
+  ( CompiledExecutable (..),
+    ExecutableComponent (..),
     InstallLocations (..),
     InstalledPackage (..),
     ModuleCompileConfig (..),
@@ -137,7 +138,11 @@ data BuiltProgram = BuiltProgram
     -- | The environment variables that a run of the program adds: the
     -- @<name>_datadir@ variables of 'dataDirectoryVariables'. Thus the
     -- @Paths_@ module of each package finds the data files of the package.
-    builtEnvironment :: ![(String, String)]
+    builtEnvironment :: ![(String, String)],
+    -- | The directory of each build tool of the program. A test suite runs
+    -- with them first on the search path, as Cabal runs it. Thus a test
+    -- suite can run an executable that its @build-tool-depends@ names.
+    builtToolDirectories :: ![FilePath]
   }
   deriving (Eq, Show)
 
@@ -268,7 +273,7 @@ linkPrograms reporter options adjust targetsOf = do
           inProgressItem (componentItem component) $
             linkCompiledExecutable config (positionIndependence options) (buildWasmImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
           report (ProgressDone (componentItem component))
-          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component) (executableEnvironment executable))
+          pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component) (executableEnvironment executable) (compiledToolDirectories compiledExecutable))
 
 -- | The source directories of the local packages that a component reads.
 -- The source directory of the component is the first. A development build

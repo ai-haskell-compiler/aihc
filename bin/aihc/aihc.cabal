@@ -62,6 +62,9 @@ extra-source-files:
   test/Test/Fixtures/build/main-module/app/App/Cpp.hs
   test/Test/Fixtures/build/main-module/app/App/Run.hs
   test/Test/Fixtures/build/main-module/main-module.cabal
+  test/Test/Fixtures/build/own-tool/app/Hello.hs
+  test/Test/Fixtures/build/own-tool/own-tool.cabal
+  test/Test/Fixtures/build/own-tool/test/FindsTool.hs
   test/Test/Fixtures/build/runtime-options/app/Main.hs
   test/Test/Fixtures/build/runtime-options/runtime-options.cabal
   test/Test/Fixtures/build/safe-call-handover/app/Main.hs
