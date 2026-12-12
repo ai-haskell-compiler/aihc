@@ -438,7 +438,8 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
                 -- @-main-is@ for a main module that is not @Main@.
                 mainModule <- maybe (pure "Main") (sourceFileModuleName config root packages) (executableInfoMainFile executable)
                 entry <- writeEntryModule outputRoot mainModule (map (packageManifestName . installedManifest) packages)
-                pure (executableInfoFiles executable <> [entry], executableInfoCCompileInfo executable)
+                pure (executableInfoFiles executable <> [entry], executableInfoCCompileInfo executable),
+              componentFindModule = HackageCabal.unlistedProgramModuleFile root executable
             }
     pure (ExecutableTarget name component (outputDirectory </> executableFileName target name) environment)
 

@@ -95,6 +95,10 @@ extra-source-files:
   test/Test/Fixtures/build/test-suites/plain/src/Plain.hs
   test/Test/Fixtures/build/transitive-module-name/app/Main.hs
   test/Test/Fixtures/build/transitive-module-name/transitive-module-name.cabal
+  test/Test/Fixtures/build/unlisted-modules/app/Count.hs
+  test/Test/Fixtures/build/unlisted-modules/app/Greeting.hs
+  test/Test/Fixtures/build/unlisted-modules/app/Main.hs
+  test/Test/Fixtures/build/unlisted-modules/unlisted-modules.cabal
   test/Test/Fixtures/build/workspace/duplicate/System/IO.hs
   test/Test/Fixtures/build/workspace/duplicate/duplicate.cabal
   test/Test/Fixtures/build/workspace/same-a/Shared/Types.hs

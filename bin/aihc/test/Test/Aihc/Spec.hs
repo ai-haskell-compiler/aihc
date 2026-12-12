@@ -144,6 +144,7 @@ tests =
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
+                       testCase "builds the modules that an executable imports but does not list" (test_buildUnlistedModules coreStore),
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
@@ -2114,6 +2115,22 @@ test_buildTransitiveModuleName getStore =
     assertEqual "transitive exit status" ExitSuccess status
     assertEqual "transitive stdout" "7\n" stdout
     assertEqual "transitive stderr" "" stderr
+
+-- | An executable finds an imported module in its @hs-source-dirs@ when
+-- its @other-modules@ does not list the module, as GHC does. The module
+-- gets the @cpp-options@ of the executable, and it can import a module
+-- that is also not listed.
+test_buildUnlistedModules :: IO SeedStore -> Assertion
+test_buildUnlistedModules getStore =
+  withBuildPackageSandbox getStore "aihc-build-unlisted-modules" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/unlisted-modules"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "unlisted"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "unlisted") [] ""
+    assertEqual "unlisted exit status" ExitSuccess status
+    assertEqual "unlisted stdout" "42\n" stdout
+    assertEqual "unlisted stderr" "" stderr
 
 -- | An executable that does not name @base@ does not see the modules of
 -- @aihc-base@, as with Cabal. The entry module imports a module of
