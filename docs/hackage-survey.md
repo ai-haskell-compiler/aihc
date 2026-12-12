@@ -30,10 +30,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 426
+- Packages that compile with aihc: 428
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 171
-- Packages whose test suites fail with aihc: 77
+- Packages whose test suites pass with aihc: 172
+- Packages whose test suites fail with aihc: 76
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -147,7 +147,7 @@ compile again the packages that failed with aihc, give the option
 | containers | 0.8.1 | pass | none |  |
 | contravariant | 1.5.6 | pass | none |  |
 | cookie | 0.5.1 | pass | pass |  |
-| copilot | 4.8.2 | fail | - | src/What4/Expr/Builder.hs:3360:5: error: could not match IO (Expr t ('BaseArrayType ('::> idx itp) 'BaseRealType)) with IO (Expr t ('BaseArrayType ('::> idx itp |
+| copilot | 4.8.2 | pass | - |  |
 | copilot-c99 | 4.8.2 | pass | fail | tests/Test/Copilot/Compile/C99.hs:371:1: error: could not match b with a |
 | copilot-core | 4.8.2 | pass | pass |  |
 | cpphs | 1.20.10 | pass | none |  |
@@ -282,7 +282,7 @@ compile again the packages that failed with aihc, give the option
 | iproute | 1.8.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
-| keiro-dsl | 0.27.0.0 | fail | - | src/Effectful/Labeled/Error.hs:92:23: error: unsolved constraint :> (Labeled t0 (Error e)) es |
+| keiro-dsl | 0.27.0.0 | fail | - | src/Effectful/Provider.hs:175:25: error: unsolved constraint Coercible (Eff (': e es) a) (Eff (': e localEs) (Identity a)) |
 | keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
@@ -327,7 +327,7 @@ compile again the packages that failed with aihc, give the option
 | optparse-generic | 1.5.3 | pass | none |  |
 | os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
 | pandoc | 3.14 | pass | ghc fail |  |
-| pandoc-crossref | 0.3.26 | fail | - | lib-internal/Text/Pandoc/CrossRef/Util/Generic.hs:98:1: error: could not match [t0] → WS [t0] with b |
+| pandoc-crossref | 0.3.26 | fail | - | aihc ran out of memory (more than 13 GB) when it compiled pandoc-crossref |
 | pandoc-plot | 1.9.2 | pass | - |  |
 | pandoc-types | 1.23.1.2 | pass | fail | clang: error: linker command failed with exit code 1 (use -v to see invocation) |
 | parallel | 3.3.0.0 | pass | none |  |
@@ -354,7 +354,7 @@ compile again the packages that failed with aihc, give the option
 | primitive-extras | 0.10.2.2 | pass | pass |  |
 | process | 1.6.30.0 | pass | none |  |
 | profunctors | 5.6.3 | pass | none |  |
-| propellor | 5.18 | fail | - | src/Propellor/Property.hs:302:1: error: unsolved constraint t0 MetaType ~ DemoteRep 'KProxy |
+| propellor | 5.18 | pass | - |  |
 | protolude | 0.3.5 | pass | none |  |
 | psqueues | 0.2.8.3 | pass | pass |  |
 | pusher-http-haskell | 2.1.0.28 | fail | - | The plan has packages with known defects: |
@@ -395,7 +395,7 @@ compile again the packages that failed with aihc, give the option
 | shakespeare | 2.2.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | shelly | 1.12.1.1 | pass | fail | test/src/LiftedSpec.hs:20:32: error: unsolved constraint ToFilePath t0 |
 | simple-sendfile | 0.2.34 | pass | fail | timed out after 1800 seconds |
-| singletons | 3.0.4 | pass | fail | tests/ByHand2.hs:240:1: error: kind mismatch: expected a, got Type |
+| singletons | 3.0.4 | pass | pass |  |
 | skylighting | 0.15.0.1 | pass | none |  |
 | skylighting-core | 0.15.0.1 | pass | pass |  |
 | snap | 1.1.3.3 | fail | - | The plan has packages with known defects: |
@@ -479,7 +479,7 @@ compile again the packages that failed with aihc, give the option
 | warp | 3.4.22 | pass | fail | The plan needs build tools this compiler cannot run: |
 | warp-tls | 3.4.19 | pass | pass |  |
 | web-routes | 0.27.17 | pass | pass |  |
-| webauthn | 0.12.0.0 | fail | - | src/Crypto/WebAuthn/AttestationStatementFormat/None.hs:26:1: error: unsolved constraint Exception (AttStmtVerificationError Format) |
+| webauthn | 0.12.0.0 | fail | - | src/Crypto/WebAuthn/Encoding/Binary.hs:510:7: error: could not match 'Authentication with 'Registration |
 | websockets | 0.13.0.0 | pass | pass |  |
 | witch | 1.4.0.1 | pass | fail | Test suite witch-test-suite: FAIL (exit code 1) |
 | witherable | 0.5 | pass | pass |  |
