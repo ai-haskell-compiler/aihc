@@ -4,6 +4,7 @@ extensions:
   - UndecidableInstances
 modules:
   - |
+    {-# LANGUAGE FlexibleContexts, StandaloneDeriving, UndecidableInstances #-}
     module Test where
     import GHC.Classes (Eq, Ord)
     import GHC.Prim.Show (Show)
