@@ -1529,14 +1529,20 @@ allLibraryTrees gpd = [tree | Component (Library _) tree <- packageComponents gp
 -- executables and requested stanzas as well. The set gives the
 -- sub-libraries that other packages of the plan depend on.
 contributingBuildInfos :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> [BuildInfo]
-contributingBuildInfos (os, arch) flags demanded root gpd =
+contributingBuildInfos platform flags demanded root gpd =
+  map snd (taggedBuildInfos platform flags demanded root gpd)
+
+-- | The contributing build infos, each with 'True' for a library and
+-- 'False' for an executable, a test suite, or a benchmark.
+taggedBuildInfos :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> [(Bool, BuildInfo)]
+taggedBuildInfos (os, arch) flags demanded root gpd =
   filter
-    isBuildable
-    ( map (merged . snd) (installedLibraryTrees evalCond demanded gpd)
+    (isBuildable . snd)
+    ( [(True, merged tree) | (_, tree) <- installedLibraryTrees evalCond demanded gpd]
         <> concat
-          [ map merged (selectedExecutableTrees stanzas gpd)
-              <> [merged tree | stanzasTests stanzas, tree <- testSuiteTrees gpd]
-              <> [merged tree | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
+          [ map ((False,) . merged) (selectedExecutableTrees stanzas gpd)
+              <> [(False, merged tree) | stanzasTests stanzas, tree <- testSuiteTrees gpd]
+              <> [(False, merged tree) | stanzasBenchmarks stanzas, tree <- benchmarkTrees gpd]
           | Just stanzas <- [root]
           ]
     )
@@ -1647,13 +1653,18 @@ data BuildToolNeed
 -- the plan builds that executable. A @build-tools@ entry names only the
 -- tool. Cabal reads it as the executable of the package with the same name
 -- if the name is in a fixed list of known tools. Cabal expects each other
--- name on the search path, and aihc does not supply such a tool. An
--- executable of the package itself is not a tool that aihc can build.
+-- name on the search path, and aihc does not supply such a tool.
+--
+-- An executable, a test suite, or a benchmark can run an executable of
+-- its own package. Cabal builds that executable first, and so does aihc:
+-- the tool has a plan of its own, as each other tool has. A library cannot
+-- run an executable of its own package, because the executable usually
+-- needs the library.
 buildToolNeeds :: (OS, Arch) -> FlagAssignment -> Set Text -> Maybe Stanzas -> Package -> [(Text, BuildToolNeed)]
 buildToolNeeds platform flags demanded root gpd =
   nub
-    [ (toolName dependency, need dependency)
-    | build <- contributingBuildInfos platform flags demanded root gpd,
+    [ (toolName dependency, need library dependency)
+    | (library, build) <- taggedBuildInfos platform flags demanded root gpd,
       dependency <- buildTools build
     ]
   where
@@ -1663,18 +1674,20 @@ buildToolNeeds platform flags demanded root gpd =
     -- The tools that Cabal reads as a package of the same name. The four
     -- preprocessors are also in the list of Cabal.
     knownLegacyTools = ["hscolour", "haddock", "cpphs", "greencard", "hspec-discover"]
-    need dependency =
+    need library dependency =
       case toolPackage dependency of
         _ | toolName dependency `elem` preprocessors -> ToolPreprocessor
         Just package
-          | mkPackageName (T.unpack package) == self -> ownExecutable
+          | mkPackageName (T.unpack package) == self -> ownExecutable library dependency
           | otherwise -> ToolExecutable (BuildTool (mkPackageName (T.unpack package)) (toolName dependency) (toolRange dependency))
         Nothing
-          | toolName dependency `elem` ownExecutables -> ownExecutable
+          | toolName dependency `elem` ownExecutables -> ownExecutable library dependency
           | toolName dependency `elem` knownLegacyTools ->
               ToolExecutable (BuildTool (mkPackageName (T.unpack (toolName dependency))) (toolName dependency) (toolRange dependency))
           | otherwise -> ToolUnsupported "it is not a known tool, and build-tools does not name its package"
-    ownExecutable = ToolUnsupported "it is an executable of the same package"
+    ownExecutable library dependency
+      | library = ToolUnsupported "it is an executable of the same package, and a library cannot run one"
+      | otherwise = ToolExecutable (BuildTool self (toolName dependency) (toolRange dependency))
 
 -- | Check that an assignment, from a lock file say, still solves the
 -- configuration: every root and goal is present in the demanded range,

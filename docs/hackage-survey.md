@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 426
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 170
-- Packages whose test suites fail with aihc: 78
+- Packages whose test suites pass with aihc: 171
+- Packages whose test suites fail with aihc: 77
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -78,7 +78,7 @@ compile again the packages that failed with aihc, give the option
 | ansi-terminal-types | 1.1.3 | pass | none |  |
 | ansi-wl-pprint | 1.1.1 | pass | none |  |
 | appar | 0.1.8 | pass | none |  |
-| arbtt | 0.12.0.3 | pass | fail | The plan needs build tools that aihc cannot supply: |
+| arbtt | 0.12.0.3 | pass | pass |  |
 | assoc | 1.1.1 | pass | none |  |
 | async | 2.2.6 | pass | fail | timed out after 1800 seconds |
 | attoparsec | 0.14.4 | pass | pass |  |

@@ -1,3 +1,25 @@
+annotated:
+- |-
+  {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, KindSignatures, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Constraint)
+  class Unsatisfied
+  └─ class methods:
+  type family Assert (b :: Bool) (c :: Constraint) :: Constraint where
+              └─ type: GHC.Types.Bool → GHC.Types.Constraint → GHC.Types.Constraint
+    Assert 'True c = ()
+    Assert b c = c
+  class Assert (Big g) Unsatisfied => Sized g where
+  └─ class methods:
+    type Big g :: Bool
+         └─ type: Type → GHC.Types.Bool
+  data S = S
+       │   └─ type: S
+       └─ type: Type
+  instance Sized S where
+  └─ $fSizedS ∷ () ⇒ Sized S [superclasses: unsolved] [associated types: Big S = 'False]
+  └─ error: unsolved constraint Unsatisfied
+    type Big S = 'False
 extensions:
 - ConstraintKinds
 - DataKinds
@@ -19,5 +41,5 @@ modules:
   data S = S
   instance Sized S where
     type Big S = 'False
-status: xfail
+status: pass
 reason: the failing branch of the assertion reduces to the constraint it demands, and that constraint is reported unsolved -- the point where a TypeError would be rendered
