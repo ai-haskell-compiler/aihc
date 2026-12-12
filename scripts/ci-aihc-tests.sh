@@ -142,7 +142,9 @@ prepare_build() {
   # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
   # compiler that this build makes, and at -O0 that compiler is 10 to 20
   # times slower than at -O1.
-  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
+  # The released aihc runs on one capability by default. +RTS -N gives it
+  # all processors. GHCRTS does not change the default.
+  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" +RTS -N -RTS)
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
   # to each link command. Only the build uses lld: the shards link the
@@ -166,9 +168,6 @@ build() {
   prepare_build
   summary_header "aihc build"
   local package
-  for package in aihc aihc-dev; do
-    step "Install the dependencies of $package" install_dependencies "$package"
-  done
   for package in aihc aihc-dev; do
     step "Build $package" aihc build "$package" "${aihc_flags[@]}" --build-root "$(build_root)"
   done
@@ -249,7 +248,6 @@ manual() {
   local site="$1"
   prepare_build
   summary_header "aihc manual"
-  step "Install the dependencies of aihc-dev" install_dependencies aihc-dev || return 1
   step "Build aihc-dev" aihc build aihc-dev "${aihc_flags[@]}" --build-root "$(build_root)" || return 1
   local aihc_dev
   aihc_dev="$(component_path aihc-dev:exe:aihc-dev)"
