@@ -3,9 +3,9 @@
 ## Summary
 
 - Total Extensions: 91
-- Supported: 68
-- In Progress: 23
-- Fixtures (eval): 783
+- Supported: 73
+- In Progress: 18
+- Fixtures (eval): 796
 - Fixtures (fc): 717
 
 ## Extension Status
@@ -27,12 +27,12 @@
 | DeriveFunctor              |   🟢    | 5/5           |
 | DeriveGeneric              |   🟢    | 11/11         |
 | DeriveTraversable          |   🟢    | 2/2           |
-| DerivingStrategies         |   🟡    | 48/50         |
+| DerivingStrategies         |   🟡    | 49/51         |
 | DerivingVia                |   🟡    | 22/24         |
 | DuplicateRecordFields      |   🟢    | 1/1           |
 | EmptyCase                  |   🟢    | 7/7           |
-| EmptyDataDecls             |   🔴    | 3/4           |
-| EmptyDataDeriving          |   🔴    | 0/1           |
+| EmptyDataDecls             |   🟢    | 4/4           |
+| EmptyDataDeriving          |   🟢    | 1/1           |
 | ExistentialQuantification  |   🟢    | 16/16         |
 | ExplicitForAll             |   🔴    | 17/19         |
 | ExplicitNamespaces         |   🟢    | 4/4           |
@@ -44,16 +44,16 @@
 | FunctionalDependencies     |   🟢    | 32/32         |
 | GADTs                      |   🟡    | 168/169       |
 | GADTSyntax                 |   🟢    | 2/2           |
-| GeneralizedNewtypeDeriving |   🟢    | 22/22         |
-| GHCForeignImportPrim       |   🔴    | 7/9           |
+| GeneralizedNewtypeDeriving |   🟢    | 23/23         |
+| GHCForeignImportPrim       |   🟢    | 7/7           |
 | ImplicitParams             |   🟢    | 6/6           |
 | ImportQualifiedPost        |   🟢    | 2/2           |
 | ImpredicativeTypes         |   🔴    | 0/1           |
 | InstanceSigs               |   🟢    | 3/3           |
 | InterruptibleFFI           |   🟢    | 1/1           |
 | KindSignatures             |   🟢    | 104/104       |
-| LambdaCase                 |   🟢    | 6/6           |
-| MagicHash                  |   🟡    | 390/392       |
+| LambdaCase                 |   🟢    | 7/7           |
+| MagicHash                  |   🟡    | 393/394       |
 | MonadComprehensions        |   🟢    | 3/3           |
 | MonoLocalBinds             |   🟢    | 1/1           |
 | MultiParamTypeClasses      |   🟢    | 51/51         |
@@ -63,7 +63,7 @@
 | NumDecimals                |   🟢    | 1/1           |
 | OrPatterns                 |   🔴    | 0/1           |
 | OverloadedLabels           |   🟢    | 2/2           |
-| OverloadedLists            |   🟢    | 10/10         |
+| OverloadedLists            |   🟢    | 11/11         |
 | OverloadedRecordDot        |   🟢    | 4/4           |
 | OverloadedStrings          |   🟢    | 4/4           |
 | PackageImports             |   🟢    | 1/1           |
@@ -94,12 +94,12 @@
 | TypeApplications           |   🟡    | 30/31         |
 | TypeFamilies               |   🟡    | 155/156       |
 | TypeFamilyDependencies     |   🟢    | 2/2           |
-| TypeOperators              |   🟢    | 136/136       |
+| TypeOperators              |   🟢    | 137/137       |
 | UnboxedSums                |   🟢    | 12/12         |
-| UnboxedTuples              |   🟡    | 116/117       |
+| UnboxedTuples              |   🟢    | 118/118       |
 | UndecidableInstances       |   🟢    | 35/35         |
 | UndecidableSuperClasses    |   🟢    | 6/6           |
 | UnliftedDatatypes          |   🟢    | 1/1           |
 | UnliftedFFITypes           |   🟢    | 2/2           |
 | UnliftedNewtypes           |   🟢    | 4/4           |
-| ViewPatterns               |   🔴    | 17/20         |
+| ViewPatterns               |   🟢    | 20/20         |
