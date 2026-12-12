@@ -1,0 +1,88 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, KindSignatures, FlexibleContexts, GADTs #-}
+  module Test where
+  import GHC.Types (Type, Bool (..))
+  data KProxy (t :: Type) = KProxy
+  data family Sing (a :: k)
+  class (p ~ 'KProxy) => SingKind (p :: KProxy k) where
+    type DemoteRep p :: Type
+    fromSing :: Sing (a :: k) -> DemoteRep p
+  class Container f where
+    isEmpty :: f a -> Bool
+  data M = A | B
+  data L a = Nil | Cons a (L a)
+  newtype Tagged (x :: k) = Tagged (Sing x)
+  untag :: Tagged x -> Sing x
+  untag (Tagged s) = s
+  both
+    :: ( SingKind ('KProxy :: KProxy ka), SingKind ('KProxy :: KProxy kb)
+       , DemoteRep ('KProxy :: KProxy ka) ~ L M, DemoteRep ('KProxy :: KProxy kb) ~ L M )
+    => Tagged (a :: ka) -> Tagged (b :: kb) -> (Bool, Bool)
+  both a b = (empty a, empty b)
+    where
+      empty p = isEmpty (fromSing (untag p))
+  instance Container L where
+    isEmpty Nil = True
+    isEmpty _ = False
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, KindSignatures, FlexibleContexts, GADTs #-}
+  module Test where
+  import GHC.Types (Type, Bool (..))
+  data KProxy (t :: Type) = KProxy
+       └─ type: Type → Type └─ type: ∀ t. KProxy t
+  data family Sing (a :: k)
+              └─ type: k → Type
+  class (p ~ 'KProxy) => SingKind (p :: KProxy k) where
+  └─ class methods: fromSing ∷ ∀ k p a. (SingKind p) ⇒ Sing a → DemoteRep p
+    type DemoteRep p :: Type
+         └─ type: KProxy k → Type
+    fromSing :: Sing (a :: k) -> DemoteRep p
+  class Container f where
+  └─ class methods: isEmpty ∷ ∀ k0 f a. (Container f) ⇒ f a → Bool
+    isEmpty :: f a -> Bool
+  data M = A | B
+       │   │   └─ type: M
+       │   └─ type: M
+       └─ type: Type
+  data L a = Nil | Cons a (L a)
+       │     │     └─ type: ∀ a. a → L a → L a
+       │     └─ type: ∀ a. L a
+       └─ type: Type → Type
+  newtype Tagged (x :: k) = Tagged (Sing x)
+          └─ type: k → Type └─ type: ∀ k x. Sing x → Tagged x
+  untag :: Tagged x -> Sing x
+  untag (Tagged s) = s
+  │      │      └─ type: Sing x
+  │      └─ type: Tagged x
+  └─ type: ∀ k0 x. Tagged x → Sing x
+  both
+    :: ( SingKind ('KProxy :: KProxy ka), SingKind ('KProxy :: KProxy kb)
+       , DemoteRep ('KProxy :: KProxy ka) ~ L M, DemoteRep ('KProxy :: KProxy kb) ~ L M )
+    => Tagged (a :: ka) -> Tagged (b :: kb) -> (Bool, Bool)
+  both a b = (empty a, empty b)
+  │    │ │   ││        └─ type: Tagged b → GHC.Types.Bool; type-args: kb, b, L, M; evidence: sym (given DemoteRep 'KProxy ~ L M), $fContainerL, given SingKind 'KProxy
+  │    │ │   │└─ type: Tagged a → GHC.Types.Bool; type-args: ka, a, L, M; evidence: sym (given DemoteRep 'KProxy ~ L M), $fContainerL, given SingKind 'KProxy
+  │    │ │   └─ type: (GHC.Types.Bool, GHC.Types.Bool); type-args: Bool, Bool
+  │    │ └─ type: Tagged b
+  │    └─ type: Tagged a
+  └─ type: ∀ ka kb a b. (SingKind 'KProxy, SingKind 'KProxy, (DemoteRep 'KProxy) ~ (L M), (DemoteRep 'KProxy) ~ (L M)) ⇒ Tagged a → Tagged b → (GHC.Types.Bool, GHC.Types.Bool)
+    where
+      empty p = isEmpty (fromSing (untag p))
+      │     │   │        │         └─ type: Tagged a → Sing a; type-args: k0, a
+      │     │   │        └─ type: Sing a → DemoteRep 'KProxy; type-args: k0, 'KProxy, a; evidence: given SingKind 'KProxy
+      │     │   └─ type: b c → GHC.Types.Bool; type-args: Type, b, c; evidence: given Container b
+      │     └─ type: Tagged a
+      └─ type: ∀ k0 a b c. ((b c) ~ (DemoteRep 'KProxy), Container b, SingKind 'KProxy) ⇒ Tagged a → GHC.Types.Bool
+  instance Container L where
+  └─ $fContainerL ∷ () ⇒ Container L
+    isEmpty Nil = True
+    │       └─ type: L a
+    └─ isEmpty ∷ ∀ a. L a → Bool
+    isEmpty _ = False
+    │       └─ type: L a
+    └─ isEmpty ∷ ∀ a. L a → Bool
+reason: a local binding without a signature abstracts over a predicate that has a meta-variable only in a kind argument, and quantifies that kind, as in GHC, thus two uses at two kinds type check; reduced from propellor Propellor.Property.pickOS
+status: pass

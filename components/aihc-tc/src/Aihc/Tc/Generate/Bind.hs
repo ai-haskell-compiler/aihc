@@ -886,13 +886,16 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
               [ unique
               | ct <- residualCts,
                 not (abstractable (ctPred ct)),
-                unique <- predMetaVars (ctPred ct),
+                unique <- predKindedMetaVars (ctPred ct),
                 unique `Set.notMember` envMetaSet
               ]
           )
       envMetaSet = Set.fromList envMetaVars
       fixedMetaSet = Set.fromList (envMetaVars ++ monoMetaVars)
-      generalizableMetas predicate = filter (`Set.notMember` fixedMetaSet) (predMetaVars predicate)
+      -- A kind argument of a predicate is a part of it too. In @SingKind
+      -- ('KProxy :: KProxy k)@ only the kind @k@ is open, and the binder
+      -- whose type has a variable of kind @k@ owns the predicate.
+      generalizableMetas predicate = filter (`Set.notMember` fixedMetaSet) (predKindedMetaVars predicate)
       -- A binder also owns the type variables that a class constraint
       -- connects to its own type variables, as GHC grows the quantified
       -- variables. In @f v = composeFilter addHeader@ with @f :: () -> m
@@ -958,12 +961,37 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       case predicate of
         ClassPred {} -> True
         IrredPred {} -> True
-        EqPred left right -> quantifiableEquality isFamily left right
+        EqPred left right -> quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right
         _ -> False
+    -- The kinds of the type variables of a binder are a part of its type.
     binderMetaInfo placeholderMap name = do
       key <- resolvedLocalTermKey name
       ty <- maybe (pure Nothing) (fmap Just . zonkType) (Map.lookup key placeholderMap)
-      pure (key, maybe [] typeMetaVars ty)
+      metas <- reachableKindMetas (maybe [] typeMetaVars ty)
+      pure (key, metas)
+
+-- | Whether an equality waits on a type family application that has a
+-- meta-variable only in a kind argument, as @DemoteRep ('KProxy :: KProxy
+-- k) ~ t MetaType@ in @propellor@. A use of the binder gives the kind, as
+-- for 'quantifiableEquality'.
+kindedFamilyEquality :: (TyCon -> Bool) -> TcType -> TcType -> Bool
+kindedFamilyEquality isFamily left right = any familyOfMeta [left, right]
+  where
+    familyOfMeta ty =
+      case ty of
+        TcTyConApp tyCon kindArguments arguments -> isFamily tyCon && not (null (concatMap typeMetaVars (kindArguments <> arguments)))
+        _ -> False
+
+-- | The meta-variables of a predicate, with the meta-variables of its kind
+-- arguments.
+predKindedMetaVars :: Pred -> [Unique]
+predKindedMetaVars predicate =
+  case predicate of
+    ClassPred _ arguments -> concatMap typeMetaVars arguments
+    EqPred left right -> typeMetaVars left <> typeMetaVars right
+    IParamPred _ payload -> typeMetaVars payload
+    IrredPred constraint -> typeMetaVars constraint
+    QuantifiedPred _ antecedents consequent -> concatMap predKindedMetaVars antecedents <> predKindedMetaVars consequent
 
 -- | Binders that the monomorphism restriction applies to: pattern bindings
 -- and function bindings without arguments.

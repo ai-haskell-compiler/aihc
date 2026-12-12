@@ -1,0 +1,29 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data N = Z | S N
+  class P a where
+    type Point :: a
+  instance P N where
+    type Point = 'Z
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data N = Z | S N
+       │   │   └─ type: N → N
+       │   └─ type: N
+       └─ type: Type
+  class P a where
+  └─ class methods:
+    type Point :: a
+         └─ type: a
+  instance P N where
+  └─ $fPN ∷ () ⇒ P N [associated types: Point = 'Z]
+    type Point = 'Z
+reason: an associated family can use a class variable as its result kind, as in GHC, thus each instance gives the kind; reduced from singletons tests/ByHand2.hs
+status: pass
