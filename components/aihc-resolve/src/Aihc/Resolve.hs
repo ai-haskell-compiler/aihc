@@ -1535,7 +1535,8 @@ resolveExpr expr =
       R.ETHTypedQuote <$> withExpressionQuote True (resolveExpr inner)
     -- The names of a declaration quote with only value bindings, type
     -- signatures, instances, standalone deriving declarations, data
-    -- declarations, newtype declarations, and data instances have the
+    -- declarations, newtype declarations, data families, and data
+    -- instances have the
     -- scope of the quote, as the names of an expression quote. The binders
     -- of the quote are local to the quote, as the binders of a let. The
     -- change of the quote reads the resolutions. The body of a different
@@ -1579,8 +1580,8 @@ resolveExpr expr =
 
 -- | Whether the resolver resolves a declaration of a declaration quote:
 -- a value binding, a type signature, an instance, a standalone deriving
--- declaration, a data declaration, a newtype declaration, or a data
--- instance.
+-- declaration, a data declaration, a newtype declaration, a data family,
+-- or a data instance.
 resolvedQuoteDecl :: Decl -> Bool
 resolvedQuoteDecl decl =
   case snd (peelDeclSpan decl) of
@@ -1590,13 +1591,14 @@ resolvedQuoteDecl decl =
     DeclStandaloneDeriving {} -> True
     DeclData {} -> True
     DeclNewtype {} -> True
+    DeclDataFamilyDecl {} -> True
     DeclDataFamilyInst {} -> True
     _ -> False
 
 -- | The local binders of the data declarations, the newtype declarations,
--- and the data instances of a declaration quote: each type, each
--- constructor, and each record field. A data instance in an instance also
--- gives local binders. The declarations of the quote can use them.
+-- the data families, and the data instances of a declaration quote: each
+-- type, each constructor, and each record field. A data instance in an
+-- instance also gives local binders. The declarations of the quote can use them.
 allocateQuoteTypeBinders :: [Decl] -> ResolveM Scope
 allocateQuoteTypeBinders decls = do
   fieldScope <- currentScope
@@ -1606,6 +1608,7 @@ allocateQuoteTypeBinders decls = do
       case snd (peelDeclSpan decl) of
         inner@DeclData {} -> binders fieldScope scope inner
         inner@DeclNewtype {} -> binders fieldScope scope inner
+        inner@DeclDataFamilyDecl {} -> binders fieldScope scope inner
         inner@DeclDataFamilyInst {} -> binders fieldScope scope inner
         DeclInstance instanceDecl ->
           foldM (binders fieldScope) scope (concatMap itemDataInstances (instanceDeclItems instanceDecl))
