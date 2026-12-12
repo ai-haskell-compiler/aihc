@@ -32,6 +32,7 @@ Usage: scripts/self-compile-stage.sh --work-dir DIR --output FILE [OPTION]...
   --help          Show this message
 
 The compiler is taken from $AIHC, and defaults to `aihc` on PATH.
+The compiler gets the runtime options of $AIHC_RTS, with +RTS ... -RTS.
 The build uses the flags of cabal.project and the default flags of aihc.
 The logs are in DIR/logs.
 USAGE
@@ -146,6 +147,15 @@ aihc_build=(
 	--store "$work_directory/store" --build-root "$work_directory/build"
 	--target "$target" -O "$level"
 )
+
+# The runtime options of $AIHC_RTS go to the compiler of this stage. The link
+# step of aihc runs in this process, so a heap limit such as -M applies to it.
+# Without a limit, the heap can grow past the memory of the machine, and the
+# kernel stops the build.
+if [ -n "${AIHC_RTS:-}" ]; then
+	read -r -a aihc_rts <<<"$AIHC_RTS"
+	aihc_build+=(+RTS "${aihc_rts[@]}" -RTS)
+fi
 
 # The embedded sources are a C file that the embed-core-libs flag of
 # the aihc package compiles. Each stage generates the same file.
