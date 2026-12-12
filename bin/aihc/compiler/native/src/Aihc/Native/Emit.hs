@@ -141,11 +141,14 @@ writeGrinObjectPartsWith backend lint settings threads dumpPath gcProgram path
       let (parts, tables) = Lower.lowerModulePartsTo (obLowerTarget backend) settings gcProgram
       results <- runConcurrently threads [writePart (fmap (fmap Just) . part . output) | part <- parts]
       (tableImage, _, tableDump) <- writePart (fmap (fmap (const Nothing)) . tables [uses | (_, Just uses, _) <- results] . output)
-      image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
-      bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
       forM_ dumpPath $ \dump ->
         withFile dump WriteMode $ \handle ->
           mapM_ (mapM_ (TIO.hPutStrLn handle . renderModule . Module . pure)) ([partDump | (_, _, partDump) <- results] <> [tableDump])
+      -- The join is evaluated in full, so the images of the parts are free
+      -- before the object is written. The writer makes the bytes of the
+      -- object as it writes them to the file.
+      image <- either (ioError . userError . (path <>) . (": " <>) . show) pure (mergeImages debugSymbols ([partImage | (partImage, _, _) <- results] <> [tableImage]))
+      bytes <- ObjectWriter.checked (obImage backend debugSymbols image)
       writeObjectBytes path bytes
   where
     native = obNative backend

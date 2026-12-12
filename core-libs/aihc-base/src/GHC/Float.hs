@@ -64,6 +64,10 @@ import GHC.Prim
     asinFloat#,
     asinhDouble#,
     asinhFloat#,
+    expm1Double#,
+    expm1Float#,
+    log1pDouble#,
+    log1pFloat#,
     atanDouble#,
     atanFloat#,
     atanhDouble#,
@@ -537,10 +541,10 @@ instance Floating Float where
   asinh (F# value) = F# (asinhFloat# value)
   acosh (F# value) = F# (acoshFloat# value)
   atanh (F# value) = F# (atanhFloat# value)
-  log1p value = log (1 + value)
-  expm1 value = exp value - 1
-  log1pexp value = log1p (exp value)
-  log1mexp value = log1p (negate (exp value))
+  log1p (F# value) = F# (log1pFloat# value)
+  expm1 (F# value) = F# (expm1Float# value)
+  log1pexp value = log1pexpOrd value
+  log1mexp value = log1mexpOrd value
 
 instance Floating Double where
   pi = D# (castWord64ToDouble# (wordToWord64# 0x400921FB54442D18##))
@@ -561,10 +565,25 @@ instance Floating Double where
   asinh (D# value) = D# (asinhDouble# value)
   acosh (D# value) = D# (acoshDouble# value)
   atanh (D# value) = D# (atanhDouble# value)
-  log1p value = log (1 + value)
-  expm1 value = exp value - 1
-  log1pexp value = log1p (exp value)
-  log1mexp value = log1p (negate (exp value))
+  log1p (D# value) = D# (log1pDouble# value)
+  expm1 (D# value) = D# (expm1Double# value)
+  log1pexp value = log1pexpOrd value
+  log1mexp value = log1mexpOrd value
+
+-- | The 'log1pexp' of GHC: @log (1 + exp a)@. For a large @a@, the
+-- result is near @a@, and @exp a@ can overflow.
+log1pexpOrd :: (Ord a, Floating a) => a -> a
+log1pexpOrd value
+  | value <= 18 = log1p (exp value)
+  | value <= 100 = value + exp (negate value)
+  | otherwise = value
+
+-- | The 'log1mexp' of GHC: @log (1 - exp a)@ for a negative @a@. Near 0,
+-- 'expm1' keeps the precision.
+log1mexpOrd :: (Ord a, Floating a) => a -> a
+log1mexpOrd value
+  | value > negate (log 2) = log (negate (expm1 value))
+  | otherwise = log1p (negate (exp value))
 
 -- | The mantissa and the exponent of a double, like decodeFloat.
 decodeDouble :: Double -> (Integer, Int)
