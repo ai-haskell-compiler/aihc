@@ -1,4 +1,15 @@
-annotated: []
+annotated:
+- |-
+  module Test where
+  data Pair a = MkPair {px :: a, py :: a}
+       │        └─ type: ∀ a. a → a → Pair a
+       └─ type: Type → Type
+  mk :: a -> a -> Pair a
+  mk x y = MkPair {px = x, py = y}
+  │  │ │   └─ type: a → a → Pair a; type-args: a
+  │  │ └─ type: a
+  │  └─ type: a
+  └─ type: ∀ a. a → a → Pair a
 extensions: []
 modules:
 - |
@@ -6,5 +17,5 @@ modules:
   data Pair a = MkPair {px :: a, py :: a}
   mk :: a -> a -> Pair a
   mk x y = MkPair {px = x, py = y}
-reason: record construction syntax is unsupported in the type checker, for data constructors and for record pattern synonyms alike
-status: xfail
+reason: record construction syntax gives the constructor type and its type arguments
+status: pass
