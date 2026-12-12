@@ -55,9 +55,9 @@ stateTokenProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
       -- The walk of a declaration makes no new name, so the declarations
       -- are independent.
-      rewritten = evaluateTypeEnv env `seq` parallelMap (\decl -> let (decl', StateTokenReport reads touches) = runState (rewriteDecl env decl) (StateTokenReport 0 0) in (decl', reads, touches)) (programDecls program)
+      rewritten = evaluateTypeEnv env `seq` parallelMap (\decl -> let (decl', StateTokenReport readCount touches) = runState (rewriteDecl env decl) (StateTokenReport 0 0) in (decl', readCount, touches)) (programDecls program)
       decls = [decl | (decl, _, _) <- rewritten]
-      report = StateTokenReport (sum [reads | (_, reads, _) <- rewritten]) (sum [touches | (_, _, touches) <- rewritten])
+      report = StateTokenReport (sum [readCount | (_, readCount, _) <- rewritten]) (sum [touches | (_, _, touches) <- rewritten])
    in (program {programDecls = decls}, report)
 
 rewriteDecl :: TypeEnv -> Decl -> Rewrite Decl

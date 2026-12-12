@@ -2474,7 +2474,7 @@ lowerInfoSources = do
                   | (_, (name, label, moduleName, packageName), location) <- rows
                   ]
             )
-        offsets = Map.fromList (zip texts (scanl (\offset text -> offset + BS.length (TE.encodeUtf8 text) + 1) 0 texts))
+        offsets = Map.fromList (zip texts (scanl (\position text -> position + BS.length (TE.encodeUtf8 text) + 1) 0 texts))
         offset text = DataInt I32 (toInteger (offsets Map.! text))
         entry (symbol, (name, label, moduleName, packageName), location) =
           [ DataSymbol symbol 0,
