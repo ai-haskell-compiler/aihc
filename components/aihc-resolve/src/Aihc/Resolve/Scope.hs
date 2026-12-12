@@ -410,7 +410,7 @@ exportedScope package exports extensions modu =
 -- | The identities and relationships of declarations in this module.
 -- Imports supply facts for record wildcard patterns, but do not become declarations.
 moduleDeclarationExports :: ModuleExports -> ModuleUnit -> Exports
-moduleDeclarationExports exports (ModuleUnit package extensions modu) =
+moduleDeclarationExports exports (ModuleUnit package extensions modu _) =
   Exports (exportedScopeFor package exports extensions modu Nothing)
 
 -- | One export item, its entities, any complete module exports, and its
@@ -434,7 +434,7 @@ data ResolvedExport = ResolvedExport
 -- Give the final exports of the unit. The errors are only correct when the
 -- scopes of all the modules of the unit are complete.
 resolveExportList :: ModuleExports -> ModuleUnit -> Maybe [ResolvedExport]
-resolveExportList exports (ModuleUnit package extensions modu) =
+resolveExportList exports (ModuleUnit package extensions modu _) =
   map resolve <$> moduleExports modu
   where
     select = exportedScopeFor package exports extensions modu
@@ -1910,6 +1910,8 @@ collectPatVarBinders fieldScope ambient pat =
     PNegLit _ -> []
     PQuasiQuote _ _ -> []
     PSplice _ -> []
+    -- The alternatives of an or-pattern must not bind a term variable.
+    POr _ -> []
   where
     go = collectPatVarBinders fieldScope ambient
     binderAt name = (spanStartNameSpan ambient (unqualifiedNameOccurrence name), name)

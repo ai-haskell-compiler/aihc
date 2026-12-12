@@ -8,6 +8,8 @@ module Aihc.Fc.Desugar.Value
     PreparedValueInterface,
     ValueFacts (..),
     singleValueFacts,
+    spanSourceLocation,
+    joinSourceLocations,
   )
 where
 
@@ -2511,12 +2513,13 @@ desugarViewPattern resultType fallback argument arguments argumentTypes (match, 
   -- The view function sees the variables that the columns to its left
   -- bind, which the row has collected. Its type does too: a view function
   -- that is only such a variable, as @f@ in @g f (f -> x)@, has the type of
-  -- that local.
+  -- that local. An as-pattern around the view pattern binds the argument,
+  -- and the view function sees that alias too.
+  extra <- patternMatchBindings viewPattern argument ty
   (applied, innerType) <-
-    withLocals (matchLocalBinders locals) $
+    withLocals (matchLocalBinders (locals <> matchBinderLocals extra)) $
       desugarViewApplication viewFunction argument
   viewBinder <- freshPatternBinder inner innerType
-  extra <- patternMatchBindings viewPattern argument ty
   let match' = match {Syn.matchPats = inner : drop 1 (Syn.matchPats match)}
   body <-
     shareFailure resultType failure $ \shared ->
@@ -3912,7 +3915,14 @@ desugarExpr expression =
           case resultType of
             Just _ -> desugarRebindableIf method condition thenExpression elseExpression
             Nothing -> failValue "rebindable if expression is missing its checked result type"
-    Syn.ESourceSpan _ inner -> desugarExpr inner
+    -- A lambda keeps its span on its first binder. The info table of its
+    -- closure then gives the span.
+    Syn.ESourceSpan span' inner
+      | isLambdaSyntax inner,
+        Just known <- Syn.knownSourceSpan span' -> do
+          location <- sourceLocationOf known
+          noteLambda location <$> desugarExpr inner
+      | otherwise -> desugarExpr inner
     Syn.EVar name
       | Just key <- cmdBranchKey name -> do
           branch <- Map.lookup key <$> gets vsCmdBranches
@@ -7218,6 +7228,15 @@ desugarLocalDecls declarations bodyType body = do
       components <- liftEither (localBindingComponents (zip bindGroups unlifted))
       foldr wrapComponent (pure forcedBody) components
   where
+    -- The span of the binder of each local binding without arguments.
+    nameSpans =
+      Map.fromList
+        [ (Syn.unqualifiedNameText name, span')
+        | declaration <- declarations,
+          Syn.DeclValue (Syn.PatternBind _ pattern' _) <- [Syn.peelDeclSourceSpan declaration],
+          Just name <- [barePatternBinder pattern'],
+          Just span' <- [Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan name)]
+        ]
     isImplicitParamAllocation allocation =
       case allocation of
         LocalImplicitParamAllocation {} -> True
@@ -7241,13 +7260,13 @@ desugarLocalDecls declarations bodyType body = do
       let key = groupKey group
           name = groupName group
           ty = groupType group
-      binder <- freshBinder name ty
+      binder <- noteBinder (valueGroupSpans nameSpans group) =<< freshBinder name ty
       pure (LocalNamedAllocation key binder ty group Nothing)
     allocateLocal (LocalForcedGroup group force) = do
-      binder <- freshBinder (groupName group) (groupType group)
+      binder <- noteBinder (valueGroupSpans nameSpans group) =<< freshBinder (groupName group) (groupType group)
       pure (LocalNamedAllocation (groupKey group) binder (groupType group) group (Just force))
     allocateLocal (LocalPatternGroup pattern' rhs rhsType strict) = do
-      rhsBinder <- freshBinder "_pat_rhs" rhsType
+      rhsBinder <- noteBinder (maybeToList (Syn.knownSourceSpan (rhsSourceSpan rhs))) =<< freshBinder "_pat_rhs" rhsType
       specs <- patternBinderSchemes pattern'
       binders <- mapM (\(key, name, ty) -> (key,,ty) <$> freshBinder name ty) specs
       pure (LocalPatternAllocation pattern' rhs rhsBinder rhsType binders strict)
@@ -7304,6 +7323,95 @@ desugarLocalDecls declarations bodyType body = do
           forcedValue <- forceDefaultPattern resultType forced Syn.PWildcard =<< success
           pure (ExLet (Bind forced applied) forcedValue)
         _ -> success
+
+-- | The spans of the equations of a local binding, or of the binder and
+-- the right-hand side of a binding without arguments. The map gives the
+-- span of the binder of each binding without arguments.
+valueGroupSpans :: Map Text Syn.SourceSpan -> ValueGroup -> [Syn.SourceSpan]
+valueGroupSpans nameSpans group =
+  case group of
+    FunctionGroup _ _ matches _ -> mapMaybe (Syn.knownSourceSpan . Syn.matchSourceSpan) matches
+    PatternGroup _ name rhs _ -> maybeToList (Map.lookup name nameSpans) <> maybeToList (Syn.knownSourceSpan (rhsSourceSpan rhs))
+
+rhsSourceSpan :: Syn.Rhs Syn.Expr -> Syn.SourceSpan
+rhsSourceSpan rhs =
+  case rhs of
+    Syn.UnguardedRhs span' _ _ _ -> span'
+    Syn.GuardedRhss span' _ _ _ -> span'
+
+-- | Give a local binder the place in the source that covers the spans. A
+-- binder without a known span keeps no place.
+noteBinder :: [Syn.SourceSpan] -> Binder -> ValueM Binder
+noteBinder spans binder =
+  case spans of
+    [] -> pure binder
+    first : rest -> do
+      locations <- mapM sourceLocationOf (first :| rest)
+      pure binder {binderSource = SourceNote (Just (foldr1 joinSourceLocations locations))}
+
+-- | Whether an expression is a lambda below its wrappers.
+isLambdaSyntax :: Syn.Expr -> Bool
+isLambdaSyntax expression =
+  case expression of
+    Syn.ELambdaPats {} -> True
+    Syn.ELambdaCase {} -> True
+    Syn.ELambdaCases {} -> True
+    Syn.ETc _ inner -> isLambdaSyntax inner
+    Syn.EParen inner -> isLambdaSyntax inner
+    Syn.ESourceSpan _ inner -> isLambdaSyntax inner
+    _ -> False
+
+-- | Give the first value binder of a desugared lambda a place in the
+-- source, if it has none. An inner span of the same lambda is more exact,
+-- so it stays.
+noteLambda :: SourceLocation -> Expr -> Expr
+noteLambda location expression =
+  case expression of
+    ExTyLam binder body -> ExTyLam binder (noteLambda location body)
+    ExCast inner coercion -> ExCast (noteLambda location inner) coercion
+    ExLam binder body
+      | Nothing <- sourceNoteLocation (binderSource binder) ->
+          ExLam binder {binderSource = SourceNote (Just location)} body
+    _ -> expression
+
+-- | The place in the source of a span in the module that desugaring works
+-- on.
+sourceLocationOf :: Syn.SourceSpan -> ValueM SourceLocation
+sourceLocationOf span' = do
+  (_, moduleName') <- gets vsModuleOrigin
+  pure (spanSourceLocation moduleName' span')
+
+-- | The place in the source of a span in a module. The file is the path
+-- below the source directory. Thus the build output does not depend on the
+-- directory of the build.
+spanSourceLocation :: Text -> Syn.SourceSpan -> SourceLocation
+spanSourceLocation moduleName' span' =
+  SourceLocation
+    { locationFile = moduleRelativeFile (Syn.sourceSpanSourceName span'),
+      locationStartLine = Syn.sourceSpanStartLine span',
+      locationStartColumn = Syn.sourceSpanStartCol span',
+      locationEndLine = Syn.sourceSpanEndLine span',
+      locationEndColumn = Syn.sourceSpanEndCol span'
+    }
+  where
+    moduleRelativeFile file =
+      let modulePath = T.replace "." "/" moduleName'
+          suffixes = [modulePath <> extension | extension <- [".hs", ".lhs", ".hsig", ".hs-boot"]]
+       in case [suffix | suffix <- suffixes, suffix `T.isSuffixOf` file] of
+            suffix : _ -> suffix
+            [] -> snd (T.breakOnEnd "/" file)
+
+-- | The smallest place that covers two places in one file.
+joinSourceLocations :: SourceLocation -> SourceLocation -> SourceLocation
+joinSourceLocations new old
+  | (locationStartLine new, locationStartColumn new) < (locationStartLine old, locationStartColumn old) =
+      new {locationEndLine = max (locationEndLine new) (locationEndLine old), locationEndColumn = endColumn}
+  | otherwise = old {locationEndLine = max (locationEndLine new) (locationEndLine old), locationEndColumn = endColumn}
+  where
+    endColumn
+      | locationEndLine new > locationEndLine old = locationEndColumn new
+      | locationEndLine new < locationEndLine old = locationEndColumn old
+      | otherwise = max (locationEndColumn new) (locationEndColumn old)
 
 -- | One dependency component of a local binding group.
 data LocalBindingComponent

@@ -43,7 +43,6 @@ import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Parallel (parallelMap)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
@@ -52,6 +51,7 @@ import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
+import Aihc.Util.Parallel (parallelMap)
 import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, runState, state)
 import Data.Foldable (fold)
@@ -426,24 +426,6 @@ data StableVisit = StableVisit
     visitExempt :: !Int
   }
 
--- | A walk of a body against the state at the start of its level: the
--- version of the body that it walked, the supply it started from, the
--- new body, and the state at its end. See 'inlineRound'.
-data Speculation = Speculation
-  { speculationVersion :: !Int,
-    speculationStart :: !Int,
-    speculationBody :: !Expr,
-    -- | Whether the new body differs from the body. A comparison walks
-    -- the whole body, so the thread of the walk makes it.
-    speculationChanged :: !Bool,
-    speculationState :: !SimplState
-  }
-
--- | The fields of a walk state are strict, so the body is the rest of
--- the normal form.
-instance NFData Speculation where
-  rnf speculation = rnf (speculationBody speculation)
-
 data Inliner = Inliner
   { inEnv :: !TypeEnv,
     inDecls :: !(Map Name ValDecl),
@@ -547,7 +529,7 @@ data Inliner = Inliner
     -- | The size and guidance of each unfolding.
     inUnfoldingGuidance :: !(Map Name Guidance),
     -- | The values each unfolding references.
-    inUnfoldingRefs :: !(Map Name (Set Name)),
+    inUnfoldingRefs :: !(MonoidMap Name (Set Name)),
     -- | The values that some unfolding references. A copy of the
     -- unfolding can put a use of such a value back, so no value of the
     -- set is dead while its count is zero.
@@ -599,7 +581,7 @@ initialInliner config env decls givenUnfoldings supply =
       inUnfoldings = unfoldings,
       inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
       inUnfoldingRefs = unfoldingRefs,
-      inUnfoldingNames = Set.unions (Map.elems unfoldingRefs)
+      inUnfoldingNames = fold unfoldingRefs
     }
   where
     -- An unfolding that names its own value would copy a call of the
@@ -608,7 +590,7 @@ initialInliner config env decls givenUnfoldings supply =
       Map.filterWithKey
         (\name unfolding -> Map.member name declarations && Set.notMember name (exprValueNames unfolding))
         givenUnfoldings
-    unfoldingRefs = Map.map (valueReferences declarations) unfoldings
+    unfoldingRefs = MonoidMap.fromMapWith (valueReferences declarations) unfoldings
     rules = ruleTable (inlinePhase config) decls
     lhsNames = Set.unions [exprValueNames (ruleLhs rule) | entries <- Map.elems rules, rule <- entries]
     declarations = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- decls]
@@ -752,13 +734,13 @@ runRounds config rounds st
 --
 -- The values go in the order of their level in the call graph: a value
 -- that calls no other value of the round has level zero, and each other
--- value has a level one above the highest level of its callees. No value
--- calls a value of the same level, so the walks of one level are
--- independent. They run in parallel against the state at the start of
--- the level, and the results then go into the state in the order of the
+-- value has a level one above the highest level of its callees. Only the
+-- members of a recursive group call a value of the same level. The walks
+-- of one level run in parallel against the state at the start of the
+-- level, and the results then go into the state in the order of the
 -- level. Thus a walk does not see the changes that the other values of
--- its level make to the use counts. The result does not depend on the
--- number of threads.
+-- its level make, also not those of the other members of its recursive
+-- group. The result does not depend on the number of threads.
 inlineRound :: InlineConfig -> Inliner -> Inliner
 inlineRound config st0 = shared `seq` List.foldl' level st0 levels
   where
@@ -787,22 +769,19 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
       map (map snd) $
         List.groupBy (\left right -> fst left == fst right) $
           List.sortOn fst [(levelOf Map.! head (flattenSCC scc), scc) | scc <- sccs]
-    -- The walks of each component of a level run against the state at the
-    -- start of the level. The values of a recursive group go in order,
-    -- each against the state that the earlier ones give.
+    -- The walks of each value of a level run against the state at the
+    -- start of the level. A recursive group can hold one large body for
+    -- each member, so its members also walk in parallel.
+    --
+    -- A thread decides each visit, and it walks the body and counts the
+    -- data of the new body too. The main thread only puts the decisions
+    -- into the state, in the order of the level. Thus a decision to keep
+    -- a body by its stable visit also uses the state at the start of the
+    -- level.
     level st group =
-      let speculate names =
-            snd $
-              List.foldl'
-                ( \(current, found) name ->
-                    case visitValue config known knownVersions knownNames diverging blocked reducing inTemplates Map.empty current name of
-                      (next, Just speculation) -> (next, (name, speculation) : found)
-                      (next, Nothing) -> (next, found)
-                )
-                (st, [])
-                names
-          speculations = Map.fromList (concat (parallelMap speculate (map flattenSCC group)))
-       in List.foldl' (step speculations) st group
+      let names = concatMap flattenSCC group
+          decisions = parallelMap (decideValue config known knownVersions knownNames diverging blocked reducing inTemplates st) names
+       in List.foldl' (\current (name, decision) -> applyDecision config current name decision) st (zip names decisions)
     known = knownValues st0
     -- Known values use the round-start bodies, so their versions must match.
     knownVersions = Map.restrictKeys (inVersions st0) (Map.keysSet known)
@@ -825,10 +804,6 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
           let calls = MonoidMap.get name (inCalls st0),
           calls > 0
         ]
-    step speculations st scc =
-      case scc of
-        AcyclicSCC name -> fst (visitValue config known knownVersions knownNames diverging blocked reducing inTemplates speculations st name)
-        CyclicSCC names -> List.foldl' (\current name -> fst (visitValue config known knownVersions knownNames diverging blocked reducing inTemplates speculations current name)) st names
 
 -- | Keep enough calls opaque to break every cycle. Prefer a value that
 -- cannot be copied, then a large body without an INLINE request.
@@ -885,28 +860,26 @@ isTemplate st name =
 -- references at the site, so a value that the unfolding of a live value
 -- names stays live.
 copyReferences :: Inliner -> Name -> Set Name
-copyReferences st name = MonoidMap.get name (inRefs st) <> Map.findWithDefault Set.empty name (inUnfoldingRefs st)
+copyReferences st name = MonoidMap.get name (inRefs st) <> MonoidMap.get name (inUnfoldingRefs st)
 
 -- | The values that a copy of a value references: those of its unfolding,
 -- or else those of its body.
 copiedReferences :: Inliner -> Name -> Set Name
-copiedReferences st name =
-  case Map.lookup name (inUnfoldingRefs st) of
-    Just references -> references
-    Nothing -> MonoidMap.get name (inRefs st)
+copiedReferences st name
+  | Map.member name (inUnfoldings st) = MonoidMap.get name (inUnfoldingRefs st)
+  | otherwise = MonoidMap.get name (inRefs st)
 
--- | Simplify one body with the candidates it references.
---
--- The result also has the walk of the body, when the visit walked it. The
--- given walks are results of earlier walks against the state at the
--- start of the level. The visit uses such a walk of the same body in
--- place of a new walk. See 'inlineRound'.
-visitValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Map Name Speculation -> Inliner -> Name -> (Inliner, Maybe Speculation)
-visitValue config known knownVersions knownNames diverging blocked reducing inTemplates speculations st name
-  | name `Set.member` inDead st = (st, Nothing)
+-- | Decide the visit of a value against the given state: keep the body
+-- by its stable visit, leave it alone, or simplify it with the candidates
+-- that it references. The decision holds the walk and the facts of the
+-- new body, so that the thread that decides also does the work. See
+-- 'applyDecision'.
+decideValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Inliner -> Name -> Decision
+decideValue config known knownVersions knownNames diverging blocked reducing inTemplates st name
+  | name `Set.member` inDead st = DecisionNone
   | otherwise =
       case Map.lookup name (inBodies st) of
-        Nothing -> (st, Nothing)
+        Nothing -> DecisionNone
         Just body ->
           let references = MonoidMap.get name (inRefs st)
               -- A copy of a candidate brings the calls of its own body. They
@@ -1031,22 +1004,11 @@ visitValue config known knownVersions knownNames diverging blocked reducing inTe
                   && not (hasLocalCandidate body)
                   && not (hasLiteralPrimitiveCall body)
                   && not (any (`Map.member` inRules st) (Set.toList (exprValueNames body)))
-              version = inVersions st Map.! name
            in case cached of
-                Just previous ->
-                  flip (,) Nothing $
-                  killDead
-                    st
-                      { inSupply = inSupply st + visitSupply previous,
-                        inSites = inSites st + visitSites previous,
-                        inRulesFired = inRulesFired st + visitRules previous,
-                        inLimits = Map.adjust (+ visitExempt previous) name (inLimits st),
-                        inExemptAllowances = Map.adjust (subtract (visitExemptPaid previous)) name (inExemptAllowances st)
-                      }
-                    (Set.toList (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
+                Just previous -> DecisionCached previous
                 Nothing ->
                   if skip
-                    then (st, Nothing)
+                    then DecisionNone
                     else
                       let simpl =
                             Simpl
@@ -1070,55 +1032,25 @@ visitValue config known knownVersions knownNames diverging blocked reducing inTe
                                 spTailCost = 0,
                                 spInScrutinee = False,
                                 spLocalCandidates = Map.empty,
-                                spCandidateUsers = Map.empty,
+                                spCandidateUsers = MonoidMap.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
                                 spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
                               }
-                          speculation =
-                            case Map.lookup name speculations of
-                              Just previous
-                                | speculationVersion previous == version -> previous
-                              _ ->
-                                let (walked, walkState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
-                                 in Speculation version (inSupply st) walked (walked /= body) walkState
-                          body' = speculationBody speculation
-                          simplState = speculationState speculation
-                          changed = speculationChanged speculation
-                          (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
-                          isInlined reason = case reason of
-                            Inlined {} -> True
-                            _ -> False
-                          visits
-                            | inlineRounds config <= 1 = inVisits st
-                            | changed = Map.delete name (inVisits st)
-                            | otherwise = Map.insert name (visit (speculationStart speculation) simplState) (inVisits st)
-                          updated = if changed then updateBody st name body' else st
-                          oldUses = MonoidMap.get name (inBodyUses st)
-                          newUses = MonoidMap.get name (inBodyUses updated)
-                          counts' = (inCounts st <> newUses) `MonoidMap.minus` oldUses
-                          calls' = (inCalls st <> MonoidMap.get name (inBodyCalls updated)) `MonoidMap.minus` MonoidMap.get name (inBodyCalls st)
-                       in flip (,) (Just speculation) $
-                          killDead
-                            updated
-                              { inVisits = visits,
-                                inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
-                                inExemptAllowances = Map.adjust (subtract (exemptAllowance - ssExemptAllowance simplState)) name (inExemptAllowances st),
-                                inCounts = counts',
-                                inCalls = calls',
-                                -- A walk that ran against an older state
-                                -- started from an older supply. Its names
-                                -- are new in its own body, and the supply
-                                -- stays above every name.
-                                inSupply = max (inSupply st) (ssSupply simplState),
-                                inSites = inSites st + ssInlined simplState,
-                                inRulesFired = inRulesFired st + ssRulesFired simplState,
-                                inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
-                                inChanged = inChanged st || changed,
-                                inApplied = if inlineRemarks config then MonoidMap.adjust (applied <>) name (inApplied st) else inApplied st,
-                                inMissed = if inlineRemarks config then MonoidMap.set name missed (inMissed st) else inMissed st
+                          (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
+                          changed = walked /= body
+                       in DecisionWalked
+                            Walk
+                              { walkBody = walked,
+                                walkState = simplState,
+                                walkChanged = changed,
+                                walkExemptPaid = exemptAllowance - ssExemptAllowance simplState,
+                                walkVisit =
+                                  if changed || inlineRounds config <= 1
+                                    then Nothing
+                                    else Just (visit (inSupply st) simplState),
+                                walkFacts = if changed then Just (bodyFacts st name walked) else Nothing
                               }
-                            (Set.toList (MonoidMap.nonNullKeys oldUses))
   where
     policy = inlinePolicy config
     arities = inBodyArities st
@@ -1138,19 +1070,140 @@ visitValue config known knownVersions knownNames diverging blocked reducing inTe
             in calls >= uses && uses * (size - 1) - (size + 1) <= 0
     removable callee = callee `Set.notMember` inRoots st
 
+-- | What the visit of a value decided. See 'decideValue'.
+data Decision
+  = -- | The visit leaves the state as it is.
+    DecisionNone
+  | -- | The body stays, by the stable visit of an earlier walk.
+    DecisionCached !StableVisit
+  | -- | The body was walked.
+    DecisionWalked !Walk
+
+-- | A walk of a body: the new body, the state at the end of the walk,
+-- whether the body changed, the record of a walk that changed nothing,
+-- and the facts of a changed body.
+data Walk = Walk
+  { walkBody :: !Expr,
+    walkState :: !SimplState,
+    -- | A comparison walks the whole body, so the thread of the walk
+    -- makes it.
+    walkChanged :: !Bool,
+    -- | The part of the allowance of free sites that the walk used.
+    walkExemptPaid :: !Int,
+    walkVisit :: !(Maybe StableVisit),
+    walkFacts :: !(Maybe BodyFacts)
+  }
+
+-- | The fields of the walk state, the stable visit, and the facts are
+-- strict, so the body and the guidance are the rest of the normal form.
+instance NFData Decision where
+  rnf decision =
+    case decision of
+      DecisionNone -> ()
+      DecisionCached previous -> previous `seq` ()
+      DecisionWalked walk -> rnf (walkBody walk) `seq` maybe () forceFacts (walkFacts walk)
+    where
+      forceFacts facts = forceGuidance (factGuidance facts)
+
+-- | The data of a changed body that 'updateBodyWith' keeps. A body of a level
+-- names only values of lower levels, and the data of those values stays
+-- the same through the level. Thus the thread that walks the body can
+-- also count its data.
+data BodyFacts = BodyFacts
+  { factArity :: !Int,
+    factUses :: !(MonoidMap Name (Sum Int)),
+    factCalls :: !(MonoidMap Name (Sum Int)),
+    factGuidance :: !Guidance,
+    factReferences :: !(Set Name),
+    factTopUses :: !(Map Name Use),
+    factKnown :: !Bool
+  }
+
+-- | The data of a new body of the given value.
+bodyFacts :: Inliner -> Name -> Expr -> BodyFacts
+bodyFacts st name body =
+  BodyFacts
+    { factArity = arity,
+      factUses = countTopUses body,
+      factCalls = countTopCalls (inArities st) body,
+      factGuidance = candidateGuidance (inEnv st) (Map.insert name arity (inBodyArities st)) body,
+      factReferences = valueReferences (inDecls st) body,
+      factTopUses = topUses body,
+      factKnown = isKnownValue body
+    }
+  where
+    arity = functionArity body
+
+-- | Put the result of a visit into the state.
+applyDecision :: InlineConfig -> Inliner -> Name -> Decision -> Inliner
+applyDecision config st name decision
+  | name `Set.member` inDead st = st
+  | otherwise =
+      case decision of
+        DecisionNone -> st
+        DecisionCached previous ->
+          killDead
+            st
+              { inSupply = inSupply st + visitSupply previous,
+                inSites = inSites st + visitSites previous,
+                inRulesFired = inRulesFired st + visitRules previous,
+                inLimits = Map.adjust (+ visitExempt previous) name (inLimits st),
+                inExemptAllowances = Map.adjust (subtract (visitExemptPaid previous)) name (inExemptAllowances st)
+              }
+            (Set.toList (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
+        DecisionWalked walk ->
+          let simplState = walkState walk
+              changed = walkChanged walk
+              (applied, missed) = MonoidMap.partitionKeys (\(_, reason) -> isInlined reason) (Occurrences.count (ssRemarks simplState))
+              isInlined reason = case reason of
+                Inlined {} -> True
+                _ -> False
+              visits = case walkVisit walk of
+                Just stable -> Map.insert name stable (inVisits st)
+                Nothing
+                  | changed -> Map.delete name (inVisits st)
+                  | otherwise -> inVisits st
+              updated = case walkFacts walk of
+                Just facts | changed -> updateBodyWith st name (walkBody walk) facts
+                _ -> st
+              oldUses = MonoidMap.get name (inBodyUses st)
+              newUses = MonoidMap.get name (inBodyUses updated)
+              counts' = (inCounts st <> newUses) `MonoidMap.minus` oldUses
+              calls' = (inCalls st <> MonoidMap.get name (inBodyCalls updated)) `MonoidMap.minus` MonoidMap.get name (inBodyCalls st)
+           in killDead
+                updated
+                  { inVisits = visits,
+                    inLimits = Map.adjust (+ ssExempt simplState) name (inLimits st),
+                    inExemptAllowances = Map.adjust (subtract (walkExemptPaid walk)) name (inExemptAllowances st),
+                    inCounts = counts',
+                    inCalls = calls',
+                    -- A walk that ran against an older state started
+                    -- from an older supply. Its names are new in its own
+                    -- body, and the supply stays above every name.
+                    inSupply = max (inSupply st) (ssSupply simplState),
+                    inSites = inSites st + ssInlined simplState,
+                    inRulesFired = inRulesFired st + ssRulesFired simplState,
+                    inKnownUsed = inKnownUsed st + ssKnownUsed simplState,
+                    inChanged = inChanged st || changed,
+                    inApplied = if inlineRemarks config then MonoidMap.adjust (applied <>) name (inApplied st) else inApplied st,
+                    inMissed = if inlineRemarks config then MonoidMap.set name missed (inMissed st) else inMissed st
+                  }
+                (Set.toList (MonoidMap.nonNullKeys oldUses))
+
 -- | Whether each key of the stored lookups gives the same answer in the
 -- given map. The check makes no new map.
 sameLookups :: (Eq value) => Map Name (Maybe value) -> Map Name value -> Bool
 sameLookups stored current = Map.foldrWithKey (\key seen rest -> Map.lookup key current == seen && rest) True stored
 
--- | Update a changed body and its data before the next value.
-updateBody :: Inliner -> Name -> Expr -> Inliner
-updateBody st name body =
+-- | Update a changed body and its data before the next value. The data
+-- of the new body comes from 'bodyFacts'.
+updateBodyWith :: Inliner -> Name -> Expr -> BodyFacts -> Inliner
+updateBodyWith st name body facts =
   List.foldl' refresh updated (Set.toList affected)
   where
-    arity = functionArity body
+    arity = factArity facts
     arities = Map.insert name arity (inBodyArities st)
-    references = valueReferences (inDecls st) body
+    references = factReferences facts
     oldReferences = MonoidMap.get name (inRefs st)
     users =
       Set.foldl'
@@ -1163,16 +1216,17 @@ updateBody st name body =
           { inBodies = Map.insert name body (inBodies st),
             inVersions = Map.adjust (+ 1) name (inVersions st),
             inVisits = Map.delete name (inVisits st),
-            inBodyUses = MonoidMap.set name (countTopUses body) (inBodyUses st),
-            inBodyCalls = MonoidMap.set name (countTopCalls (inArities st) body) (inBodyCalls st),
+            inBodyUses = MonoidMap.set name (factUses facts) (inBodyUses st),
+            inBodyCalls = MonoidMap.set name (factCalls facts) (inBodyCalls st),
             inBodyArities = arities,
-            inGuidance = Map.insert name (candidateGuidance (inEnv st) arities body) (inGuidance st),
+            inGuidance = Map.insert name (factGuidance facts) (inGuidance st),
             inRefs = MonoidMap.set name references (inRefs st),
             inUsers = users,
-            inTopUses = Map.insert name (topUses body) (inTopUses st)
+            inTopUses = Map.insert name (factTopUses facts) (inTopUses st)
           }
         name
         body
+        (factKnown facts)
     -- An arity change can change the guidance and known constructors of its users.
     affected
       | arity == inBodyArities st Map.! name = Set.empty
@@ -1183,10 +1237,11 @@ updateBody st name body =
             current {inGuidance = Map.adjust (refreshGuidance (inEnv st) arities userBody) user (inGuidance current)}
             user
             userBody
-    updateKnown current user userBody =
+            (isKnownValue userBody)
+    updateKnown current user userBody isKnown =
       current
         { inKnown =
-            if isKnownValue userBody
+            if isKnown
               then Map.insert user userBody (inKnown current)
               else Map.delete user (inKnown current)
         }
@@ -1253,10 +1308,10 @@ dropUnused st
           inUnfoldings = Map.restrictKeys (inUnfoldings st) called,
           inUnfoldingGuidance = Map.restrictKeys (inUnfoldingGuidance st) called,
           inUnfoldingRefs = liveUnfoldingRefs,
-          inUnfoldingNames = Set.unions (Map.elems liveUnfoldingRefs)
+          inUnfoldingNames = fold liveUnfoldingRefs
         }
   where
-    liveUnfoldingRefs = Map.restrictKeys (inUnfoldingRefs st) called
+    liveUnfoldingRefs = MonoidMap.nullifyKeysNotIn called (inUnfoldingRefs st)
     allReachable = Set.size reachable == Map.size (inBodies st) && Map.keysSet (inUnfoldings st) `Set.isSubsetOf` called
     keep restrict current = if allReachable then current else restrict current
     live = keep (`Map.restrictKeys` reachable) (inBodies st)
@@ -1289,7 +1344,7 @@ dropUnused st
               let visited' = Set.insert name visited
                   referenced' = if isReference then Set.insert name referenced else referenced
                   body = if Set.member name visited then [] else Set.toList (MonoidMap.get name (inRefs st))
-                  unfolding = if isReference then Set.toList (Map.findWithDefault Set.empty name (inUnfoldingRefs st)) else []
+                  unfolding = if isReference then Set.toList (MonoidMap.get name (inUnfoldingRefs st)) else []
                in close visited' referenced' ([(callee, callee /= name) | callee <- body <> unfolding] <> rest)
 
 -- | How often each top-level value of the arity map occurs in the head

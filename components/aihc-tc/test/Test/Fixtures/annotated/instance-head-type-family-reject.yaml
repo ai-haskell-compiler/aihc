@@ -8,5 +8,5 @@ modules:
   type family F a
   instance C (F a)
 typechecks: [false]
-status: xfail
+status: pass
 reason: The instance head contains a type family application.

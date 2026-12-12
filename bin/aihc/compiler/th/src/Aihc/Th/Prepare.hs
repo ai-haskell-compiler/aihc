@@ -37,6 +37,7 @@ import Aihc.Resolve
     resolveSpliceBodies,
     resolvedModules,
     spliceBodyImports,
+    spliceBodyUses,
     ownPackageImport,
   )
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText, exactNameText)
@@ -45,6 +46,7 @@ import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, mod
 import Aihc.Th.Walk (gmapT)
 import Data.Data (Data)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
 import Data.Text (Text)
 import Data.Typeable (eqT, (:~:) (Refl))
 
@@ -59,7 +61,10 @@ data PreparedSplices = PreparedSplices
     -- | The source span of each splice.
     preparedSpans :: ![Maybe SourceSpan],
     -- | The imports of the module that the splice bodies need.
-    preparedImports :: ![ImportDecl]
+    preparedImports :: ![ImportDecl],
+    -- | The top-level entities that the splice bodies use, also in their
+    -- quotes. The warnings of the expanded module count them as used.
+    preparedUses :: !(Set GlobalName)
   }
 
 -- | Prepare the splices of a module unit. The arguments are the scope of
@@ -96,7 +101,10 @@ prepareSplices builtinScope exports unit imports =
       preparedImports =
         if any (expressionHasSplice . spliceBody) desugared
           then filter (\importDecl -> importDecl `elem` bodyImports || ownPackageImport exports boundUnit importDecl) imports
-          else bodyImports
+          else bodyImports,
+      -- The bodies before the name quotes are bound. A bound name quote is
+      -- an expression that makes a name, and it does not use the entity.
+      preparedUses = spliceBodyUses builtinScope exports unit (map spliceBody (moduleSplices original))
     }
   where
     original = moduleUnitAst unit

@@ -6,5 +6,5 @@ modules:
   newtype Box a where
     Box :: b -> Box a
 typechecks: [false]
-status: xfail
+status: pass
 reason: The field introduces an existential type variable.

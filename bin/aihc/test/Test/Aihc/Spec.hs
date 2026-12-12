@@ -144,10 +144,12 @@ tests =
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
+                       testCase "builds the modules that an executable imports but does not list" (test_buildUnlistedModules coreStore),
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
+                       testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
                        testCase "assembles asm-sources and links their objects" (test_buildAsmSources coreStore),
@@ -172,6 +174,7 @@ tests =
                            [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
                              testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                              testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
+                             testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                              testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                            ],
                        -- The --lto builds need core libraries built with the flag,
@@ -1008,6 +1011,46 @@ test_buildReusesSpliceModule getStore =
     assertEqual "stdout" "7\n" out
     count <- length . lines <$> readFile runs
     assertEqual "the number of splice runs" 1 count
+
+-- | A name that only a splice body uses is a use, as in GHC. The import
+-- of @lift@ and @varE@ is used only in splices, and the binding @helper@
+-- is used only in a name quote of a splice. Before, the compiler resolved
+-- the module after it expanded the splices. Thus, the warnings did not see
+-- the splice bodies, and @-Werror@ stopped the build.
+test_buildSpliceUsesNames :: IO SeedStore -> Assertion
+test_buildSpliceUsesNames getStore =
+  withBuildModuleSandbox getStore "aihc-splice-uses" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        output = sandboxRoot sandbox </> "program"
+    createDirectoryIfMissing True sourceRoot
+    writeFile
+      (sourceRoot </> "Main.hs")
+      ( unlines
+          [ "{-# LANGUAGE TemplateHaskell #-}",
+            "module Main (main) where",
+            "import Language.Haskell.TH (varE)",
+            "import Language.Haskell.TH.Syntax (lift)",
+            "helper :: Int",
+            "helper = 35",
+            "main :: IO ()",
+            "main = print ($(lift (7 :: Int)) + $(varE 'helper))"
+          ]
+      )
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = sourceRoot </> "Main.hs",
+            buildSourceDirectories = [sourceRoot],
+            buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"],
+            buildOutput = Just output
+          }
+        ( (\config -> config {compileWarningOptions = WarningOptions [WarningError "unused-imports", WarningError "unused-top-binds"]})
+            . withNativeSplices [(mkPackageName "program", Nothing)]
+        )
+    (status, out, _) <- readProcessWithExitCode output [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n" out
 
 -- | A build that runs splices in the WebAssembly sandbox by default
 -- reuses the core libraries of a store that a build with no splices
@@ -2073,6 +2116,22 @@ test_buildTransitiveModuleName getStore =
     assertEqual "transitive stdout" "7\n" stdout
     assertEqual "transitive stderr" "" stderr
 
+-- | An executable finds an imported module in its @hs-source-dirs@ when
+-- its @other-modules@ does not list the module, as GHC does. The module
+-- gets the @cpp-options@ of the executable, and it can import a module
+-- that is also not listed.
+test_buildUnlistedModules :: IO SeedStore -> Assertion
+test_buildUnlistedModules getStore =
+  withBuildPackageSandbox getStore "aihc-build-unlisted-modules" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/unlisted-modules"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "unlisted"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "unlisted") [] ""
+    assertEqual "unlisted exit status" ExitSuccess status
+    assertEqual "unlisted stdout" "42\n" stdout
+    assertEqual "unlisted stderr" "" stderr
+
 -- | An executable that does not name @base@ does not see the modules of
 -- @aihc-base@, as with Cabal. The entry module imports a module of
 -- @aihc-base@, but a dependency that reexports a module as @Prelude@ gives
@@ -2144,6 +2203,16 @@ test_buildMainModule getStore =
       assertEqual (name <> " exit status") ExitSuccess status
       assertEqual (name <> " stdout") output stdout
       assertEqual (name <> " stderr") "" stderr
+
+-- | The driver generates the entry module of each executable. Its binding
+-- @entry@ has no type signature, but the user cannot change the module.
+-- Thus the build with @-Werror=missing-signatures@ must succeed.
+test_buildEntryWarnings :: IO SeedStore -> Assertion
+test_buildEntryWarnings getStore =
+  withBuildPackageSandbox getStore "aihc-build-entry-warnings" $ \_ _ options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/main-module"
+    outputs <- buildWithConfig (quietProgress SystemIO.stdout) options {buildInput = fixtureRoot} (\config -> config {compileWarningOptions = WarningOptions [WarningError "missing-signatures"]})
+    assertEqual "built executables" 2 (length outputs)
 
 -- | The output of a build does not depend on the directory of the
 -- checkout, of the store, of the build root, or of a dependency in the
@@ -2377,7 +2446,7 @@ test_buildInfoTableMap getStore = do
     assertEqual "built executables" [executable] outputs
     (status, stdout, stderr) <- readProcessWithExitCode executable [] ""
     assertEqual "provenance exit status" ExitSuccess status
-    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\n" stdout
+    assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\npieces_total_thunk Main Main.hs 13:7-27\npieces_closure Main Main.hs 14:15-30\n" stdout
     assertEqual "provenance stderr" "" stderr
 
 -- The @ghc-options@ of a Cabal executable can give default RTS options

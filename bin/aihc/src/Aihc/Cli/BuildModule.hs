@@ -12,6 +12,7 @@ where
 
 import Aihc.Cli.Install
   ( ExecutableComponent (..),
+    entryModuleName,
     entryTopHandlerModule,
     InstalledPackage (..),
     planPackagesChecked,
@@ -107,7 +108,9 @@ mainModuleExecutable reporter options sourceRoot outputRoot request = do
           validateInstalledDependencies moduleIndex sources
           let names = sourceName sourceRoot (takeDirectory (buildInput options)) sourceDirectories
           files <- sourceFiles outputRoot names (map (packageManifestName . installedManifest) packages) sources
-          pure (files, noCCompileInfo)
+          pure (files, noCCompileInfo),
+        -- The inputs already have each module that the main module reaches.
+        componentFindModule = const (pure Nothing)
       }
 
 -- | A main module has no Cabal file, so it has no C inputs.
@@ -146,7 +149,7 @@ discoverSources sourceDirectories moduleIndex mainPath = do
   mainSource <- parseSource mainPath
   unless (sourceModuleName mainSource == "Main") (ioError (userError ("The input file does not define module Main: " <> mainPath)))
   discovered <- visit Map.empty mainSource
-  when (Map.member "Aihc.Entry" discovered) (ioError (userError "Source module conflicts with generated module Aihc.Entry"))
+  when (Map.member entryModuleName discovered) (ioError (userError ("Source module conflicts with generated module " <> T.unpack entryModuleName)))
   entrySource <- parseSourceText entrySourceName generatedEntryText
   pure (Map.elems discovered <> [entrySource])
   where
@@ -184,7 +187,7 @@ entryModuleText :: Text -> Text
 entryModuleText mainModule =
   T.unlines
     [ "{-# LANGUAGE NoImplicitPrelude #-}",
-      "module Aihc.Entry where",
+      "module " <> entryModuleName <> " where",
       "import qualified " <> mainModule,
       "import " <> entryTopHandlerModule <> " (runMainIO)",
       "entry = runMainIO " <> mainModule <> ".main"

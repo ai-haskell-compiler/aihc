@@ -8,8 +8,7 @@ GHC has the same feature with the flag `-finfo-table-map`.
 The section "Observability to port from GHC" in `docs/optimization-practices.md` gives it priority 2.
 
 The [stages](#stages) give the order of the work.
-Stages 1, 2, 3, and most of stage 5 are done.
-Stage 4 is a plan.
+Stages 1, 2, 3, 4, and most of stage 5 are done.
 The option is `--info-table-map` of `aihc build`.
 
 ## Goals
@@ -116,23 +115,43 @@ The file of a location is the path of the module below its source directory, for
 Thus the output of a build does not depend on the directory of the build.
 
 The text format of FC does not show the locations, so the FC snapshot tests do not change.
-The binary format (`Aihc.Fc.Binary`) stores them, and its version is 6.
+The binary format (`Aihc.Fc.Binary`) stores them.
 `mergePrograms` makes the union of the tables.
 
-Stage 4 must put a span in each `let` binding and each lambda of an FC `Expr`.
+Stage 4 puts a span in each `let` binding and each lambda of an FC `Expr`.
 A `let` binding makes a thunk or a closure.
 A lambda makes a closure.
 
-Do not put the span on each variable.
-That makes each FC term larger for no gain.
-Do not add a separate tick node to `Expr`, as GHC does with source notes.
-Each pass must then look through the tick node to match an expression.
+A side table does not work for local names.
+`Aihc.Fc.Tidy` changes the unique of a local name after each pass.
+Two top-level bindings can also use the same local name.
+Thus the span is on the FC `Binder`, in the field `binderSource :: SourceNote`.
 
-The span must not change the result of a comparison of two terms.
-CSE and `Aihc.Fc.Equivalence` compare terms.
-A derived `Eq` instance compares each field.
-Thus, give the span a type whose `Eq` and `Ord` instances make all spans equal.
-If this is not possible, change the comparisons so that they ignore the span.
+- The constructor is `BinderWith`.
+  The pattern synonym `Binder name type` makes a binder without a span, and it matches each binder.
+  Thus a pass that makes a new binder gives it no span.
+- A record update, such as `binder {binderName = name}`, keeps the span.
+  Tidy, `Aihc.Fc.Share`, and the renaming of the simplifier use a record update.
+- The `Eq` and `Ord` instances of `SourceNote` make all spans equal.
+  Thus a span does not change the result of a comparison of two terms.
+  CSE and `Aihc.Fc.Equivalence` compare terms.
+- The `Show` instance of `Binder` does not show the span, and the text format does not show it.
+  Thus the FC snapshot tests do not change.
+- The binary format stores the span of each binder, and its version is 7.
+  Thus an unfolding in an interface keeps its spans.
+
+Desugaring (`Aihc.Fc.Desugar.Value`) gives the spans:
+
+- A local function gets the span of all of its equations.
+- A local binding with no arguments gets the span from its binder to the end of its right-hand side.
+- A local pattern binding gives the span of its right-hand side to the binder of that right-hand side.
+- A lambda gets the span of the lambda expression, on its first value binder.
+  This also applies to `\case` and `\cases`.
+
+The span is not on each variable.
+That makes each FC term larger for no gain.
+There is no separate tick node in `Expr`, as GHC has for source notes.
+Each pass must then look through the tick node to match an expression.
 
 ### FC passes
 
@@ -143,17 +162,19 @@ Use these rules:
 | --- | --- |
 | A binding that the source declares | The span of its binder. |
 | A worker or a wrapper (`Aihc.Fc.WorkerWrapper`) | The span of the original binding. |
-| A specialisation (`Specialise`, `SuperSpecialise`, `CallPattern`) | The span of the original binding. |
-| A binding that full laziness floats out (`FullLaziness`) | The span of the expression that it floats. |
+| A top-level specialisation (`specialiseTopProgram`, `SuperSpecialise`) | The span of the original binding. |
+| A local specialisation (`specialiseProgram`, `SuperSpecialise`, `CallPattern`) | No span. A thunk or a closure in it gets the span around it. |
+| A binding that full laziness floats out (`FullLaziness`) | The span of the innermost `let` binding or lambda around the expression that it floats. Without one, the span of the top-level binding. |
 | An inlined body (`Inline`) | The span that the body had in its own module. |
 | A binding that CSE keeps | The span of the binding that CSE keeps. |
-| An instance method or a derived method | The span of the instance declaration or the `deriving` clause. |
 | A dictionary or another binding with no source | No span. |
 
+`inheritLocations` in `Aihc.Fc.Syntax` gives each top-level copy the location of its original.
+
 An inlined body can come from a different module.
-Thus, a span also has its file and its package.
-The FC interface (`Aihc.Fc.Interface` and `Aihc.Fc.Binary`) stores the spans of each unfolding.
-This change increases the version of the interface format.
+Thus, a location has its file.
+The binary format stores the spans of the binders of each unfolding.
+The package of an inlined span is not in the location.
 
 ### GRIN
 
@@ -161,9 +182,10 @@ This change increases the version of the interface format.
 It gives the location of each function by its name, and of each constructor by its tag.
 
 - The conversion from FC to GRIN (`Aihc.Grin.Lower`) fills the table.
-  It records the top-level value of each function that it makes.
-  A function gets the location of that value.
-  Thus a thunk or a closure has the location of its top-level binding until stage 4.
+  The field `lowerSource` of its environment holds the span of the innermost `let` binding or lambda that it lowers.
+  The right-hand side of a binding gets the span of the binding, but the body of the `let` does not.
+  A thunk, a closure, or a lifted local function gets that span.
+  Without that span, a function gets the location of its top-level value.
 - CPS conversion and the GC lowering keep the table, because they change the program with a record update.
 - A continuation has no entry.
   The Lir lowering maps it to its function with `costCentreFunction`.
@@ -245,9 +267,9 @@ GNU ld keeps a section that a start or stop symbol names, but LLD does not.
 Thus the ELF link gives `-z nostart-stop-gc`.
 The null address of the runtime also has the `retain` attribute.
 
-A floated binding that an FC pass makes has no location until stage 4.
-For example, full laziness at `-O1` can move `Pair 1 2` into a new top-level thunk.
-The record of that thunk has its name and module, but no file and no span.
+A top-level binding that an FC pass makes for a constant has no location.
+For example, constant lifting at `-O1` can move `Pair 1 2` into a new top-level value.
+The record of that value has its name and module, but no file and no span.
 
 ## The runtime
 
@@ -292,7 +314,7 @@ Thus, these are end-to-end tests.
 | --- | --- | --- |
 | 2, 3, and 5 | `infoTableMapEventlogTest` in the Lir native suite. It compiles a GRIN program with the table and one source location, runs it with `+RTS -l`, and finds the IPE events of a constructor and of a continuation frame in the eventlog. | The table is missing, the runtime does not find it, it names the wrong binding, or Lir loses the span. |
 | 2 and 3 | `test_buildInfoTableMap` in the CLI suite. It builds a package with `--info-table-map` and prints `whereFrom` of a function with two equations and of a constructor. | `whereFrom` gives nothing, or desugaring loses the file or the span. |
-| 4 | Make a thunk in an inner `let` that full laziness floats out at `-O1`. Print its line. | A pass loses the span of the binding that it makes. |
+| 4 | `test_buildInfoTableMap` also prints `whereFrom` of a closure of a local function and of a closure of a lambda. | Desugaring or GRIN lowering loses the span of a local binding or a lambda. |
 
 Do not assert on the layout of the table.
 Do not add a test that the code is the same with and without the option.
@@ -310,7 +332,7 @@ The GRIN and machine code do not have access to the table, so the types prove th
 3. **Spans of top-level bindings.** Done.
    Add the side tables to the FC program and the GRIN program.
    A thunk or a closure gets the span of its top-level binding.
-4. **Spans of `let` bindings and lambdas.** Not done.
+4. **Spans of `let` bindings and lambdas.** Done.
    Add the spans to FC `Expr`, and apply the rules in [FC passes](#fc-passes).
    This is the largest stage.
    Give the change in compile time and allocation of the self-compile in the PR.

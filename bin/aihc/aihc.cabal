@@ -95,6 +95,10 @@ extra-source-files:
   test/Test/Fixtures/build/test-suites/plain/src/Plain.hs
   test/Test/Fixtures/build/transitive-module-name/app/Main.hs
   test/Test/Fixtures/build/transitive-module-name/transitive-module-name.cabal
+  test/Test/Fixtures/build/unlisted-modules/app/Count.hs
+  test/Test/Fixtures/build/unlisted-modules/app/Greeting.hs
+  test/Test/Fixtures/build/unlisted-modules/app/Main.hs
+  test/Test/Fixtures/build/unlisted-modules/unlisted-modules.cabal
   test/Test/Fixtures/build/workspace/duplicate/System/IO.hs
   test/Test/Fixtures/build/workspace/duplicate/duplicate.cabal
   test/Test/Fixtures/build/workspace/same-a/Shared/Types.hs
@@ -264,7 +268,6 @@ library
     Aihc.Fc.Name
     Aihc.Fc.Normalize
     Aihc.Fc.Origins
-    Aihc.Fc.Parallel
     Aihc.Fc.Parser
     Aihc.Fc.Pass
     Aihc.Fc.Pretty
@@ -350,6 +353,7 @@ library
     Aihc.Native.Object
     Aihc.Native.ObjectWriter
     Aihc.Util.Occurrences
+    Aihc.Util.Parallel
     Paths_aihc
 
   autogen-modules:
@@ -374,7 +378,7 @@ library
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     aihc-resolve ==0.1.0.0,
     aihc-tc ==0.1.0.0,
     array >=0.5 && <0.6,
@@ -556,7 +560,7 @@ library package-plan
     aihc:hackage,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
@@ -678,7 +682,7 @@ test-suite spec
     aihc:hackage,
     aihc:json,
     aihc:package-plan,
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     aihc-resolve ==0.1.0.0,
     aihc-tc ==0.1.0.0,
     async >=2.2 && <3,
@@ -749,7 +753,7 @@ test-suite package-plan-spec
     aihc:hackage-fetch,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,

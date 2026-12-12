@@ -102,7 +102,7 @@ library
 
   hs-source-dirs: src
   build-depends:
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=8.0.1.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     aihc-resolve ==0.1.0.0,
     base >=4.16 && <5,
     containers >=0.6 && <0.9,

@@ -9,6 +9,7 @@ module Aihc.Cli.Install
     archiveHasMembers,
     CompiledExecutable (..),
     ExecutableComponent (..),
+    entryModuleName,
     entryTopHandlerModule,
     FcModule (..),
     CompileObservation (..),
@@ -822,6 +823,11 @@ data PhaseOutput = PhaseOutput
 entryTopHandlerModule :: Text
 entryTopHandlerModule = "GHC.TopHandler"
 
+-- | The name of the module that the driver generates for the entry of an
+-- executable.
+entryModuleName :: Text
+entryModuleName = "Aihc.Entry"
+
 -- | The modules of a package of 'componentHiddenDependencies' that the
 -- modules of a component see: the module that the generated entry module
 -- imports, and the modules that the desugared syntax uses without an
@@ -860,7 +866,10 @@ data ExecutableComponent = ExecutableComponent
     componentBuildTools :: ![ToolPlan],
     -- | The source files and the C inputs of the executable, given every
     -- package below it as it builds.
-    componentInputs :: [InstalledPackage] -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo)
+    componentInputs :: [InstalledPackage] -> IO ([HackageCabal.FileInfo], HackageCabal.CCompileInfo),
+    -- | The source file of a module that the component imports but does
+    -- not list. See 'moduleBuildFindModule'.
+    componentFindModule :: Text -> IO (Maybe HackageCabal.FileInfo)
   }
 
 -- | An executable after the install graph: its objects, and the packages
@@ -1807,6 +1816,7 @@ prepareExecutable shared graph slot = do
         moduleBuildReexports = Map.empty,
         moduleBuildItem = componentItem component,
         moduleBuildFiles = files,
+        moduleBuildFindModule = fmap (fmap (appendIncludeDirs headerDirs)) . componentFindModule component,
         moduleBuildVersions = versions,
         moduleBuildCapiOptions = capiStubOptions files cCompileInfo,
         moduleBuildPrimIdentity = dependencyPrimIdentity package dependencies,
@@ -1904,6 +1914,9 @@ packageModuleBuild shared slot installed build =
       moduleBuildReexports = buildReexports build,
       moduleBuildItem = item,
       moduleBuildFiles = buildFiles build,
+      -- Cabal does not put a module that a library does not list into the
+      -- library. Thus a library build finds no other module.
+      moduleBuildFindModule = const (pure Nothing),
       moduleBuildVersions = dependencyVersionsFromManifests [(installedName dependency, installedVersion dependency) | dependency <- dependencies],
       moduleBuildCapiOptions = capiStubOptions (buildFiles build) (buildCCompileInfo build),
       moduleBuildPrimIdentity = dependencyPrimIdentity package dependencies,
@@ -2662,6 +2675,10 @@ data ModuleBuild = ModuleBuild
     -- | What the progress names the package.
     moduleBuildItem :: !ProgressItem,
     moduleBuildFiles :: ![HackageCabal.FileInfo],
+    -- | The source file of a module that the modules import but that
+    -- 'moduleBuildFiles' does not have. The partition task parses this
+    -- file when no dependency has the module.
+    moduleBuildFindModule :: !(Text -> IO (Maybe HackageCabal.FileInfo)),
     moduleBuildVersions :: !DependencyVersions,
     moduleBuildCapiOptions :: !CapiStubOptions,
     moduleBuildPrimIdentity :: !PackageId,
@@ -2720,15 +2737,7 @@ addModuleBuild graph shared build = do
               taskKind = TaskParse,
               taskOrder = order,
               taskDependencies = Set.empty,
-              taskAction = inItem $ do
-                ((parsedSource, parsedModule), parseNs) <- measureTime (parseSource (compileHeaderDirectory config) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
-                let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
-                spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
-                -- The header fields of the module are strict, so the import
-                -- list is known once the source exists. The declarations
-                -- stay suspended: see 'sourceModuleLoad'.
-                source <- evaluate quoted {sourceModuleSpliceRequest = spliceRequest, sourceModuleParseNs = parseNs}
-                atomically (putTMVar slot source)
+              taskAction = inItem (parseBuildFile shared build file >>= atomically . putTMVar slot)
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
         ]
@@ -2741,6 +2750,37 @@ addModuleBuild graph shared build = do
             taskAction = inItem (partitionModules graph shared build sourceSlots)
           }
   addTasks graph (parseTasks <> [partitionTask])
+
+-- | Parse one source file of a module build.
+parseBuildFile :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> IO SourceModule
+parseBuildFile shared build file = do
+  ((parsedSource, parsedModule), parseNs) <- measureTime (parseSource (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
+  spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
+  -- The header fields of the module are strict, so the import list is
+  -- known once the source exists. The declarations stay suspended: see
+  -- 'sourceModuleLoad'.
+  evaluate quoted {sourceModuleSpliceRequest = spliceRequest, sourceModuleParseNs = parseNs}
+
+-- | Add the modules that the parsed modules import but that the build
+-- does not list, and give the files of these modules. GHC finds such a
+-- module on its search path. Thus a test suite can import a module of its
+-- @hs-source-dirs@ that its @other-modules@ does not list. A module that
+-- a dependency has is not searched for, so the listed modules keep the
+-- modules of their dependencies.
+addUnlistedModules :: InstallShared -> ModuleBuild -> [PreparedDependency] -> [SourceModule] -> IO ([SourceModule], [HackageCabal.FileInfo])
+addUnlistedModules shared build dependencies listed =
+  go (Set.fromList (map sourceModuleName listed)) listed
+  where
+    provided = Set.unions [dependencyExposed dependency <> Map.keysSet (dependencyReexports dependency) | dependency <- dependencies]
+    go _ [] = pure ([], [])
+    go known (source : pending) = do
+      let wanted = nub [name | (Nothing, name) <- sourceModuleImports source, name `Set.notMember` known, name `Set.notMember` provided]
+      files <- catMaybes <$> mapM (moduleBuildFindModule build) wanted
+      added <- mapM (parseBuildFile shared build) files
+      let known' = known <> Set.fromList wanted <> Set.fromList (map sourceModuleName added)
+      (moreSources, moreFiles) <- go known' (pending <> added)
+      pure (added <> moreSources, files <> moreFiles)
 
 -- | The request that runs the splices of a module, when the build runs
 -- splices and the module has a splice. The resolve task of the unit adds
@@ -2876,7 +2916,21 @@ moduleBuildDependenciesFor build sources = do
 -- imports, and on the units of the dependencies that hold the modules it
 -- imports.
 partitionModules :: TaskGraph -> InstallShared -> ModuleBuild -> [TMVar SourceModule] -> IO ()
-partitionModules graph shared build sourceSlots = do
+partitionModules graph shared listedBuild sourceSlots = do
+  listed <- mapM (atomically . readTMVar) sourceSlots
+  listedDependencies <- moduleBuildDependenciesFor listedBuild listed
+  (unlisted, unlistedFiles) <- addUnlistedModules shared listedBuild listedDependencies listed
+  if null unlisted
+    then partitionParsedModules graph shared listedBuild listedDependencies listed
+    else do
+      let build = listedBuild {moduleBuildFiles = moduleBuildFiles listedBuild <> unlistedFiles}
+          parsed = listed <> unlisted
+      dependencies <- moduleBuildDependenciesFor build parsed
+      partitionParsedModules graph shared build dependencies parsed
+
+-- | The part of 'partitionModules' after all the modules are parsed.
+partitionParsedModules :: TaskGraph -> InstallShared -> ModuleBuild -> [PreparedDependency] -> [SourceModule] -> IO ()
+partitionParsedModules graph shared build dependencies parsed = do
   let config = moduleBuildConfig build
       resolvePackage = moduleBuildPackage build
       order = moduleBuildOrder build
@@ -2886,8 +2940,6 @@ partitionModules graph shared build sourceSlots = do
       -- dependents of the package. As in GHC, the modules of the package do
       -- not see it.
       externalReexports = Map.filter ((/= packageIdText (packageId resolvePackage)) . fst) reexports
-  parsed <- mapM (atomically . readTMVar) sourceSlots
-  dependencies <- moduleBuildDependenciesFor build parsed
   units <- evaluate (sourceModuleUnits (packageName resolvePackage) parsed)
   -- The graph this task builds is which units there are and which units
   -- each waits on. The modules in them are its input, forced when they
@@ -3693,7 +3745,7 @@ attachImportedBoots sources = map attach sources
 takeUnitBootUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
 takeUnitBootUnits package sources =
   forM (unitBoots sources) $ \boot ->
-    ModuleUnit package (sourceBootExtensions boot) <$> sourceBootLoad boot
+    (\modu -> ModuleUnit package (sourceBootExtensions boot) modu mempty) <$> sourceBootLoad boot
 
 -- | The boot files that the modules of a unit import with a SOURCE pragma,
 -- and the boot files of the modules of the unit, each one time. The unit
@@ -4281,7 +4333,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
             run config request {spliceRequestStagedPackages = staged} expandWith
-          pure moduleUnit {moduleUnitAst = expanded}
+          pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
     -- deriving clause.
@@ -4771,18 +4823,22 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
           completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
           instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
           typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+          -- The user cannot change the generated entry module. Thus the
+          -- warnings of that module, such as the missing signature of
+          -- @entry@, do not help.
+          unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
           warnings =
             [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
-            | taskWarnings context,
+            | unitWarnings,
               source <- sources,
               warning <- sourceModuleParserWarnings source
             ]
               <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                 | taskWarnings context,
+                 | unitWarnings,
                    warning <- resolverWarnings
                  ]
               <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                 | taskWarnings context,
+                 | unitWarnings,
                    diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
                  ]
           success = resolveSuccess && dependencySuccess && typeSuccess
@@ -5409,7 +5465,6 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
     )
   where
     lto = compileLto config
-    target = compileTarget config
     -- The modules of the unit read the same interfaces, so the unit
     -- indexes them one time.
     index = Fc.interfaceIndex primPackage interfaces

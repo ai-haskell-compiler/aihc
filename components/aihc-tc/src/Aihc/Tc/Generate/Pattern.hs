@@ -122,6 +122,8 @@ patternBinderNames pat =
     PRecord _ fields _ -> concatMap (patternBinderNames . recordFieldValue) fields
     PTypeSig inner _ -> patternBinderNames inner
     PSplice _ -> []
+    -- The alternatives of an or-pattern must not bind a term variable.
+    POr _ -> []
 
 -- | The variables that the statements of a recursive @do@ group bind, in
 -- source order and without repeats. The knot of the group is a tuple of
@@ -522,7 +524,8 @@ checkPatternCore sp pat scrutTy =
       | otherwise -> pure (checkedOnly pat)
     PAs name inner -> do
       let innerSpan = patternOwnSpan inner <|> sp
-      innerCheck <- checkPatternWithoutResultType innerSpan inner scrutTy
+      -- A view pattern in the inner pattern can name the alias.
+      innerCheck <- withEarlierPatternBindings [(name, scrutTy)] (checkPatternWithoutResultType innerSpan inner scrutTy)
       pure innerCheck {pcBindings = (name, scrutTy) : pcBindings innerCheck, pcPatterns = [PAs name (checkedPattern innerCheck)]}
     PStrict inner -> do
       innerCheck <- checkPattern sp inner scrutTy
