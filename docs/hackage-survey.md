@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 426
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 171
-- Packages whose test suites fail with aihc: 77
+- Packages whose test suites pass with aihc: 173
+- Packages whose test suites fail with aihc: 75
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -286,7 +286,7 @@ compile again the packages that failed with aihc, give the option
 | keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
-| lens | 5.3.6 | pass | fail | tests/templates.hs:324:12: error: could not match b with b' |
+| lens | 5.3.6 | pass | pass |  |
 | libarchive | 3.0.6.0 | fail | - | src/Codec/Archive/Foreign/Archive/Macros.chs:44:8: error: module ‘Codec.Archive.Types’ not found |
 | lifted-async | 0.11.0 | pass | pass |  |
 | lifted-base | 0.2.3.12 | pass | ghc fail |  |
@@ -392,7 +392,7 @@ compile again the packages that failed with aihc, give the option
 | servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
 | servant-swagger | 1.2.3 | pass | ghc fail |  |
 | shake | 0.19.9 | pass | ghc fail |  |
-| shakespeare | 2.2.0 | pass | fail | The plan needs build tools this compiler cannot run: |
+| shakespeare | 2.2.0 | pass | pass |  |
 | shelly | 1.12.1.1 | pass | fail | test/src/LiftedSpec.hs:20:32: error: unsolved constraint ToFilePath t0 |
 | simple-sendfile | 0.2.34 | pass | fail | timed out after 1800 seconds |
 | singletons | 3.0.4 | pass | fail | tests/ByHand2.hs:240:1: error: kind mismatch: expected a, got Type |
