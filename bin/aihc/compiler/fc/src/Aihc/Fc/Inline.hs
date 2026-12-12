@@ -995,7 +995,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spTailCost = 0,
                                 spInScrutinee = False,
                                 spLocalCandidates = Map.empty,
-                                spCandidateUsers = Map.empty,
+                                spCandidateUsers = MonoidMap.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
                                 spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
