@@ -756,13 +756,18 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
 -- pattern hold meta variables that only a later solve fixes.
 prepareScrutinee :: [Ct] -> TcM ()
 prepareScrutinee constraints = do
-  mapM_ prepare constraints
+  -- An equality that left a branch with its givens stays with the solver.
+  -- The scrutinee @case s of SReg -> reg; SAuth -> pure NoACD@ of a do
+  -- bind gives one equality for each branch. A solve here would fix the
+  -- result type from the first branch, and the second branch then fails.
+  -- The solver puts such an equality after the plain equalities.
+  mapM_ prepare [constraint | constraint <- constraints, null (ctBranchGivens constraint)]
   givens <- getGivenPredicates
   let dictionaries = [constraint | constraint@Ct {ctPred = ClassPred {}} <- constraints]
   improved <- if null dictionaries then pure False else improveFunDeps givens dictionaries
   -- An equality that waits for the givens of an argument, as the type of
-  -- the argument @r@ of @r \\ d@ waits for the given @c@, stays with the
-  -- solver. The improvement can give @c@ its form, but a unification
+  -- the argument @r@ of @r \\ d@ waits for the given @c@, also stays with
+  -- the solver. The improvement can give @c@ its form, but a unification
   -- here would fix the type of the scrutinee without the givens.
   when improved (mapM_ prepare [constraint | constraint <- constraints, null (ctBranchGivens constraint)])
   where
