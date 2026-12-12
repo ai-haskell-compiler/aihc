@@ -34,9 +34,6 @@ type Pair a = (a, a)
 data Tagged a
 Tagged :: String -> a -> Tagged a
 
--- | the tag
-[tagOf] :: Tagged a -> String
-
 -- | Things that can be counted.
 class Countable a
 
