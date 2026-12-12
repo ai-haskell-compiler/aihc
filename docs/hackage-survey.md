@@ -203,7 +203,7 @@ compile again the packages that failed with aihc, give the option
 | fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
-| filepath | 1.5.5.0 | pass | fail | In unix-2.8.8.0: The package unix-2.8.8.0 is installed into the store but depends on the local package filepath-1.5.5.0. Pass --immutable to install both into t |
+| filepath | 1.5.5.0 | pass | fail | In generic-random-1.5.0.1: src/Generic/Random/Internal/BaseCase.hs:210:1: error: unsolved constraint Alternative (IfM (\|\|? 'Nothing 'Nothing) Weighted Proxy) |
 | fingertree | 0.1.6.3 | pass | pass |  |
 | flatparse | 0.5.6.1 | pass | pass |  |
 | foldl | 1.4.18 | pass | ghc fail |  |
