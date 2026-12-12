@@ -32,8 +32,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 426
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 171
-- Packages whose test suites fail with aihc: 77
+- Packages whose test suites pass with aihc: 174
+- Packages whose test suites fail with aihc: 74
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -90,7 +90,7 @@ compile again the packages that failed with aihc, give the option
 | base-orphans | 0.9.4 | pass | pass |  |
 | base-prelude | 1.6.1.1 | pass | none |  |
 | base-unicode-symbols | 0.2.4.2 | pass | none |  |
-| base16 | 2.0 | pass | fail | Test suite base16-tests: FAIL (exit code 1) |
+| base16 | 2.0 | pass | pass |  |
 | base16-bytestring | 1.0.2.0 | pass | pass |  |
 | base64 | 2.1 | pass | pass |  |
 | base64-bytestring | 1.2.1.0 | pass | pass |  |
@@ -378,7 +378,7 @@ compile again the packages that failed with aihc, give the option
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
 | sbp | 6.5.2 | pass | pass |  |
 | sbv | 14.9 | pass | ghc fail |  |
-| scientific | 0.3.10.0 | pass | fail | Test suite test-scientific: FAIL (exit code 1) |
+| scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
@@ -415,7 +415,7 @@ compile again the packages that failed with aihc, give the option
 | streamly | 0.11.1 | pass | none |  |
 | strict | 0.5.1 | pass | none |  |
 | swagger2 | 2.9.2 | pass | ghc fail |  |
-| swish | 0.10.11.0 | pass | fail | Test suite test-builtinmap: FAIL (exit code 1) |
+| swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
 | syntactic | 3.8.5 | fail | - | src/Language/Syntactic/Sugar.hs:137:12: error: unsolved constraint SyntacticN f (SmartFun t0 sig) |
 | system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |

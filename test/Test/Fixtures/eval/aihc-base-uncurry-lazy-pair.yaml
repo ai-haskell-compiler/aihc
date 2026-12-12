@@ -1,0 +1,14 @@
+modules:
+  - |
+    module Test where
+
+    -- The pair is undefined. The function does not demand it.
+    main :: IO ()
+    main = print (uncurry (\_ _ -> 'x') (undefined :: (Int, Int)))
+expression: main
+stdout: |
+  'x'
+output: |
+  ()
+status: pass
+reason: uncurry does not force the pair before the function uses a field, as in base, and swish reads a name from a function with an undefined argument
