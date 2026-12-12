@@ -30,10 +30,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 426
+- Packages that compile with aihc: 425
 - Packages that do not compile with GHC: 407
 - Packages whose test suites pass with aihc: 176
-- Packages whose test suites fail with aihc: 72
+- Packages whose test suites fail with aihc: 71
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -286,7 +286,7 @@ compile again the packages that failed with aihc, give the option
 | keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
-| lens | 5.3.6 | pass | fail | tests/templates.hs:324:12: error: could not match b with b' |
+| lens | 5.3.6 | fail | - | src/Control/Lens/Internal/Context.hs:288:1: error: the role annotation of PretextT gives parameter 1 the representational role, but the declaration needs a stro |
 | libarchive | 3.0.6.0 | fail | - | src/Codec/Archive/Foreign/Archive/Macros.chs:44:8: error: module ‘Codec.Archive.Types’ not found |
 | lifted-async | 0.11.0 | pass | pass |  |
 | lifted-base | 0.2.3.12 | pass | ghc fail |  |
