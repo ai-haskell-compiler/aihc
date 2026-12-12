@@ -43,6 +43,7 @@ import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
+    TyVarBinder (..),
     BuiltinCon (..),
     CompStmt (..),
     Decl (..),
@@ -81,12 +82,12 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, when)
+import Control.Monad (foldM, forM, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -1169,7 +1170,9 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
           checkPatSynPattern sp originalPat conName info (psiScheme info) subPats scrutTy
     Just (TcIdBinder scheme _) -> do
       (conTy, typeArgs, predicates, skolems) <- instantiateConstructorPattern scrutTy scheme
-      (argTys, conResTy) <- splitConTy (length subPats) conTy
+      -- A type abstraction, as the @\@a@ of @RL \@a f b x@, is not a field.
+      let (typeBinders, valueSubPats) = splitTypeBinderPatterns subPats
+      (argTys, conResTy) <- splitConTy (length valueSubPats) conTy
       scrutCt <- wantedEq sp scrutTy conResTy
       -- The cast of the scrutinee to the constructor's result type comes
       -- before the match, thus its proof must not use the givens of the
@@ -1191,8 +1194,12 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
               EqError err -> [err]
           else pure [scrutCt]
       let Scheme inferred _ _ _ = scheme
-      (boundTyVars, typeArgCts) <- checkConTypeArguments sp conName (patternTypeArguments originalPat) (drop (length inferred) typeArgs)
-      subCheck <- withPatternTyVars boundTyVars (checkPatterns sp (zip subPats argTys))
+          explicitTypeArguments = patternTypeArguments originalPat
+          specifiedTypes = drop (length inferred) typeArgs
+      (argumentTyVars, typeArgCts) <- checkConTypeArguments sp conName explicitTypeArguments specifiedTypes
+      binderTyVars <- bindConTypeBinders sp conName typeBinders (drop (length explicitTypeArguments) specifiedTypes)
+      let boundTyVars = argumentTyVars <> binderTyVars
+      subCheck <- withPatternTyVars boundTyVars (checkPatterns sp (zip valueSubPats argTys))
       predicateGivens <- mapM (constructorGiven sp conName) predicates
       -- The annotation carries the constructor's result type, not the
       -- scrutinee's: the desugarer reads the type arguments of a newtype
@@ -1424,6 +1431,33 @@ checkConTypeArguments sp conName typeArguments instantiated
       kind <- tcTypeKind =<< zonkType instantiatedTy
       argumentTy <- checkSurfaceType scoped typeArgument kind
       wantedEq sp instantiatedTy argumentTy
+
+-- | Separate the type abstractions of a constructor pattern from its
+-- fields. The type abstractions come first in the source.
+splitTypeBinderPatterns :: [Pattern] -> ([TyVarBinder], [Pattern])
+splitTypeBinderPatterns patterns =
+  ([binder | Just binder <- map typeBinderOf patterns], [pattern | pattern <- patterns, isNothing (typeBinderOf pattern)])
+  where
+    typeBinderOf pattern =
+      case pattern of
+        PSourceSpan _ inner -> typeBinderOf inner
+        PTypeBinder binder -> Just binder
+        _ -> Nothing
+
+-- | Bind each type abstraction of a constructor pattern to the type of the
+-- specified variable at its position, as in GHC. In @RL \@a f b x@ with
+-- @RL :: (C a, C b) => (a -> a) -> b -> a -> R [a]@, the name @a@ is the
+-- existential @a@ of the match.
+bindConTypeBinders :: Maybe SourceSpan -> Text -> [TyVarBinder] -> [TcType] -> TcM [PatternTyVar]
+bindConTypeBinders sp conName binders specifiedTypes
+  | length binders > length specifiedTypes = do
+      emitError sp (OtherError ("the constructor pattern " <> T.unpack conName <> " has more type arguments than specified type variables"))
+      pure []
+  | otherwise =
+      forM (zip binders specifiedTypes) $ \(binder, ty) -> do
+        kind <- tcTypeKind =<< zonkType ty
+        unique <- freshUnique
+        pure PatternTyVar {ptvTyVar = mkTyVarId (tyVarBinderName binder) unique kind, ptvType = ty}
 
 -- | Whether a type has a type family application.
 typeMentionsFamily :: (TyCon -> Bool) -> TcType -> Bool

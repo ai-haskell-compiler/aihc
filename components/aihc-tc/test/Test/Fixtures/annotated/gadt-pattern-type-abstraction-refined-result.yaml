@@ -1,0 +1,40 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, ScopedTypeVariables, TypeAbstractions #-}
+  module Test where
+  data U = U
+  class C a where
+    c :: a -> U
+  data R d where
+    RL :: (C a, C b) => (a -> a) -> b -> a -> R [a]
+  use :: R d -> U
+  use r = case r of
+    RL @a f b x -> c (f x :: a)
+annotated:
+- |-
+  {-# LANGUAGE GADTs, ScopedTypeVariables, TypeAbstractions #-}
+  module Test where
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  class C a where
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ a → U
+    c :: a -> U
+  data R d where
+       └─ type: Type → Type
+    RL :: (C a, C b) => (a -> a) -> b -> a -> R [a]
+    └─ type: ∀ d a b. (d ~ [a], C a, C b) ⇒ (a → a) → b → a → R d
+  use :: R d -> U
+  use r = case r of
+  │   │   └─ type: U
+  │   └─ type: R d
+  └─ type: ∀ d. R d → U
+    RL @a f b x -> c (f x :: a)
+    │     │ │ │    └─ type: a → U; type-args: a; evidence: given C a
+    │     │ │ └─ type: a
+    │     │ └─ type: b
+    │     └─ type: a → a
+    └─ type: (a → a) → b → a → R d; type-args: d, a, b; evidence: given d ~ [a], given C a, given C b
+reason: a type abstraction in a constructor pattern binds the first specified variable of a GADT constructor, not the variable of its refined result; reduced from pandoc-crossref Text.Pandoc.CrossRef.Util.Generic
+status: pass
