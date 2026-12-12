@@ -587,6 +587,8 @@ module GHC.Prim
     coshFloat#,
     tanhFloat#,
     asinhFloat#,
+    expm1Float#,
+    log1pFloat#,
     acoshFloat#,
     atanhFloat#,
     divideFloat#,
@@ -621,6 +623,8 @@ module GHC.Prim
     coshDouble#,
     tanhDouble#,
     asinhDouble#,
+    expm1Double#,
+    log1pDouble#,
     acoshDouble#,
     atanhDouble#,
     (/##),
@@ -1286,6 +1290,10 @@ foreign import prim tanhFloat# :: Float# -> Float#
 
 foreign import prim asinhFloat# :: Float# -> Float#
 
+foreign import prim expm1Float# :: Float# -> Float#
+
+foreign import prim log1pFloat# :: Float# -> Float#
+
 foreign import prim acoshFloat# :: Float# -> Float#
 
 foreign import prim atanhFloat# :: Float# -> Float#
@@ -1377,6 +1385,10 @@ foreign import prim coshDouble# :: Double# -> Double#
 foreign import prim tanhDouble# :: Double# -> Double#
 
 foreign import prim asinhDouble# :: Double# -> Double#
+
+foreign import prim expm1Double# :: Double# -> Double#
+
+foreign import prim log1pDouble# :: Double# -> Double#
 
 foreign import prim acoshDouble# :: Double# -> Double#
 

@@ -1,0 +1,22 @@
+extensions:
+  - FlexibleContexts
+  - StandaloneDeriving
+  - UndecidableInstances
+modules:
+  - |
+    module Test where
+    import GHC.Classes (Eq, Ord)
+    import GHC.Prim.Show (Show)
+    import GHC.Types (Int)
+    deriving instance Eq Int
+    deriving instance Ord Int
+    data U = U
+      deriving Show
+    newtype Fix f = In (f (Fix f))
+    deriving instance Show (f (Fix f)) => Show (Fix f)
+    data P a = P U a | Q
+      deriving Show
+    data App = App (Fix P) | Pop U
+      deriving Show
+status: pass
+reason: The context search finds Show (Fix P) again below the instance of Fix. The cycle gives the predicate, so App gets an empty context and the search stops.
