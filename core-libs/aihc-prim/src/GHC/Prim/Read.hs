@@ -60,7 +60,7 @@ module GHC.Prim.Read
   )
 where
 
-import GHC.Prim (chr#, ord#, (+#), (<#), (==#))
+import GHC.Prim (andI#, chr#, ord#, quotInt#, seq, (+#), (<#), (<=#), (==#))
 import GHC.Prim.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String)
 import GHC.Prim.Integer (Integer (..), eqInteger#)
 import GHC.Prim.MonadFail (MonadFail (..))
@@ -368,12 +368,43 @@ digitValues :: String -> Digits
 digitValues [] = []
 digitValues (digit : digits) = digitValue digit : digitValues digits
 
--- | The value of the digits in the base.
+-- | The value of the digits in the base. As in GHC, a long list of digits
+-- is not read one digit at a time, because each step then multiplies a
+-- large number. Each round joins pairs of adjacent values with the square
+-- of the base. Then the numbers that are multiplied stay at a similar
+-- size, and a number with one million digits reads fast.
 numberDigitsValue :: Integer -> Digits -> Integer
-numberDigitsValue base = go 0
-  where
-    go value [] = value
-    go value (digit : digits) = go (value * base + intToInteger digit) digits
+numberDigitsValue base digits = joinDigitValues base (lengthDigits digits 0) (integerDigits digits)
+
+integerDigits :: Digits -> [Integer]
+integerDigits [] = []
+integerDigits (digit : digits) = intToInteger digit : integerDigits digits
+
+lengthDigits :: [a] -> Int -> Int
+lengthDigits [] count = count
+lengthDigits (_ : rest) (I# count) = lengthDigits rest (I# (count +# 1#))
+
+-- | The value of digit values in a base, with the count of the values.
+joinDigitValues :: Integer -> Int -> [Integer] -> Integer
+joinDigitValues base (I# count) values =
+  case count <=# 40# of
+    1# -> simpleDigitValues base 0 values
+    _ ->
+      let evenValues = case andI# count 1# of
+            0# -> values
+            _ -> 0 : values
+       in joinDigitValues (base * base) (I# (quotInt# (count +# 1#) 2#)) (joinPairs base evenValues)
+
+-- | Join each pair of adjacent values. The list has an even length.
+joinPairs :: Integer -> [Integer] -> [Integer]
+joinPairs base (high : low : rest) =
+  let value = high * base + low
+   in value `seq` (value : joinPairs base rest)
+joinPairs _ values = values
+
+simpleDigitValues :: Integer -> Integer -> [Integer] -> Integer
+simpleDigitValues _ value [] = value
+simpleDigitValues base value (digit : digits) = simpleDigitValues base (value * base + digit) digits
 
 -- | A decimal literal: digits, then an optional fraction and an optional
 -- exponent. As in GHC, a literal without either is also a decimal number.
@@ -543,10 +574,7 @@ takeDigits :: String -> (String, String)
 takeDigits = takeWhileRead isDecimalDigit
 
 digitsToInteger :: Integer -> String -> Integer
-digitsToInteger base = go 0
-  where
-    go value [] = value
-    go value (digit : digits) = go (value * base + intToInteger (digitValue digit)) digits
+digitsToInteger base digits = numberDigitsValue base (digitValues digits)
 
 digitValue :: Char -> Int
 digitValue char =

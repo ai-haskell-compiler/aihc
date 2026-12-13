@@ -30,10 +30,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 426
+- Packages that compile with aihc: 429
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 173
-- Packages whose test suites fail with aihc: 75
+- Packages whose test suites pass with aihc: 176
+- Packages whose test suites fail with aihc: 72
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -90,7 +90,7 @@ compile again the packages that failed with aihc, give the option
 | base-orphans | 0.9.4 | pass | pass |  |
 | base-prelude | 1.6.1.1 | pass | none |  |
 | base-unicode-symbols | 0.2.4.2 | pass | none |  |
-| base16 | 2.0 | pass | fail | Test suite base16-tests: FAIL (exit code 1) |
+| base16 | 2.0 | pass | pass |  |
 | base16-bytestring | 1.0.2.0 | pass | pass |  |
 | base64 | 2.1 | pass | pass |  |
 | base64-bytestring | 1.2.1.0 | pass | pass |  |
@@ -147,7 +147,7 @@ compile again the packages that failed with aihc, give the option
 | containers | 0.8.1 | pass | none |  |
 | contravariant | 1.5.6 | pass | none |  |
 | cookie | 0.5.1 | pass | pass |  |
-| copilot | 4.8.2 | fail | - | src/What4/Expr/Builder.hs:3360:5: error: could not match IO (Expr t ('BaseArrayType ('::> idx itp) 'BaseRealType)) with IO (Expr t ('BaseArrayType ('::> idx itp |
+| copilot | 4.8.2 | pass | - |  |
 | copilot-c99 | 4.8.2 | pass | fail | tests/Test/Copilot/Compile/C99.hs:371:1: error: could not match b with a |
 | copilot-core | 4.8.2 | pass | pass |  |
 | cpphs | 1.20.10 | pass | none |  |
@@ -155,7 +155,7 @@ compile again the packages that failed with aihc, give the option
 | criterion | 1.6.5.0 | pass | fail | tests/Properties.hs:9:8: error: ambiguous: module name ‘Prelude.Compat’ |
 | crypto-api | 0.13.3 | pass | none |  |
 | cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
-| crypton | 2.3.1 | pass | fail | The plan needs build tools this compiler cannot run: |
+| crypton | 2.3.1 | pass | fail | timed out after 900 seconds |
 | crypton-connection | 0.4.6 | pass | none |  |
 | crypton-x509 | 1.11.1 | pass | pass |  |
 | crypton-x509-store | 1.10.2 | pass | pass |  |
@@ -256,7 +256,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code -6) |
+| hspec-core | 2.11.18 | pass | fail | aihc runtime: no matching case alternative (a missing record field does not throw RecConError) |
 | hspec-discover | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
@@ -282,7 +282,7 @@ compile again the packages that failed with aihc, give the option
 | iproute | 1.8.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
-| keiro-dsl | 0.27.0.0 | fail | - | src/Effectful/Labeled/Error.hs:92:23: error: unsolved constraint :> (Labeled t0 (Error e)) es |
+| keiro-dsl | 0.27.0.0 | fail | - | src/Kiroku/Store/Subscription/DeadLetter/SQL.hs:133:40: error: unsolved constraint IsLabel "subscriptionName" ((SubscriptionName → Const SubscriptionName Subscr |
 | keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
@@ -327,7 +327,7 @@ compile again the packages that failed with aihc, give the option
 | optparse-generic | 1.5.3 | pass | none |  |
 | os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
 | pandoc | 3.14 | pass | ghc fail |  |
-| pandoc-crossref | 0.3.26 | fail | - | lib-internal/Text/Pandoc/CrossRef/Util/Generic.hs:98:1: error: could not match [t0] → WS [t0] with b |
+| pandoc-crossref | 0.3.26 | fail | - | aihc ran out of memory (more than 13 GB) when it compiled pandoc-crossref |
 | pandoc-plot | 1.9.2 | pass | - |  |
 | pandoc-types | 1.23.1.2 | pass | fail | clang: error: linker command failed with exit code 1 (use -v to see invocation) |
 | parallel | 3.3.0.0 | pass | none |  |
@@ -354,7 +354,7 @@ compile again the packages that failed with aihc, give the option
 | primitive-extras | 0.10.2.2 | pass | pass |  |
 | process | 1.6.30.0 | pass | none |  |
 | profunctors | 5.6.3 | pass | none |  |
-| propellor | 5.18 | fail | - | src/Propellor/Property.hs:302:1: error: unsolved constraint t0 MetaType ~ DemoteRep 'KProxy |
+| propellor | 5.18 | pass | - |  |
 | protolude | 0.3.5 | pass | none |  |
 | psqueues | 0.2.8.3 | pass | pass |  |
 | pusher-http-haskell | 2.1.0.28 | fail | - | The plan has packages with known defects: |
@@ -378,12 +378,12 @@ compile again the packages that failed with aihc, give the option
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
 | sbp | 6.5.2 | pass | pass |  |
 | sbv | 14.9 | pass | ghc fail |  |
-| scientific | 0.3.10.0 | pass | fail | Test suite test-scientific: FAIL (exit code 1) |
+| scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
 | servant | 0.20.3.0 | pass | fail | test/Servant/LinksSpec.hs:133:9: error: unsolved constraint Or (IsElem' (:> "hi" (:> (Capture' '[] "name" [Char]) (:> (QueryParam' (': Required '[]) "capital" B |
-| servant-auth-server | 0.4.10.0 | fail | - | In servant-auth-server-0.4.10.0: FC lint failed: |
+| servant-auth-server | 0.4.10.0 | pass | - |  |
 | servant-blaze | 0.9.1 | pass | pass |  |
 | servant-client | 0.20.3.0 | pass | fail | README.lhs:1:1: error: unexpected # |
 | servant-client-core | 0.20.3.0 | pass | pass |  |
@@ -395,7 +395,7 @@ compile again the packages that failed with aihc, give the option
 | shakespeare | 2.2.0 | pass | fail | The plan needs build tools this compiler cannot run: |
 | shelly | 1.12.1.1 | pass | fail | test/src/LiftedSpec.hs:20:32: error: unsolved constraint ToFilePath t0 |
 | simple-sendfile | 0.2.34 | pass | fail | timed out after 1800 seconds |
-| singletons | 3.0.4 | pass | fail | tests/ByHand2.hs:240:1: error: kind mismatch: expected a, got Type |
+| singletons | 3.0.4 | pass | pass |  |
 | skylighting | 0.15.0.1 | pass | none |  |
 | skylighting-core | 0.15.0.1 | pass | pass |  |
 | snap | 1.1.3.3 | fail | - | The plan has packages with known defects: |
@@ -415,7 +415,7 @@ compile again the packages that failed with aihc, give the option
 | streamly | 0.11.1 | pass | none |  |
 | strict | 0.5.1 | pass | none |  |
 | swagger2 | 2.9.2 | pass | ghc fail |  |
-| swish | 0.10.11.0 | pass | fail | Test suite test-builtinmap: FAIL (exit code 1) |
+| swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
 | syntactic | 3.8.5 | fail | - | src/Language/Syntactic/Sugar.hs:137:12: error: unsolved constraint SyntacticN f (SmartFun t0 sig) |
 | system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
@@ -433,7 +433,7 @@ compile again the packages that failed with aihc, give the option
 | text-iso8601 | 0.2.0.0 | pass | pass |  |
 | text-short | 0.1.6.1 | pass | fail | timed out after 1800 seconds |
 | text-show | 3.11.4 | fail | - | In text-show-3.11.4: Template Haskell failed in module TextShow.GHC.Event: The splice cannot use the package ghc-internal of FdKey.) |
-| th-abstraction | 0.7.2.0 | pass | fail | In unit-tests (test suite): FC generation failed: Types: unbound runtime-representation variable: rep314350 |
+| th-abstraction | 0.7.2.0 | pass | pass |  |
 | th-compat | 0.1.7 | pass | fail | The plan needs build tools this compiler cannot run: |
 | th-expand-syns | 0.4.12.0 | pass | pass |  |
 | th-lift | 0.8.7 | pass | fail | In test (test suite): FC lint failed: |
@@ -445,7 +445,7 @@ compile again the packages that failed with aihc, give the option
 | time-compat | 1.9.9 | pass | pass |  |
 | time-manager | 0.5.2 | pass | pass |  |
 | tls | 2.6.5 | pass | pass |  |
-| toysolver | 0.10.0 | pass | fail | aihc runtime: collector reached an invalid address |
+| toysolver | 0.10.0 | pass | pass |  |
 | transformers | 0.6.3.0 | pass | none |  |
 | transformers-base | 0.4.6.1 | pass | none |  |
 | transformers-compat | 0.8 | pass | none |  |
@@ -479,7 +479,7 @@ compile again the packages that failed with aihc, give the option
 | warp | 3.4.22 | pass | fail | The plan needs build tools this compiler cannot run: |
 | warp-tls | 3.4.19 | pass | pass |  |
 | web-routes | 0.27.17 | pass | pass |  |
-| webauthn | 0.12.0.0 | fail | - | src/Crypto/WebAuthn/AttestationStatementFormat/None.hs:26:1: error: unsolved constraint Exception (AttStmtVerificationError Format) |
+| webauthn | 0.12.0.0 | pass | - |  |
 | websockets | 0.13.0.0 | pass | pass |  |
 | witch | 1.4.0.1 | pass | fail | Test suite witch-test-suite: FAIL (exit code 1) |
 | witherable | 0.5 | pass | pass |  |
@@ -487,7 +487,7 @@ compile again the packages that failed with aihc, give the option
 | x509 | 1.7.7 | pass | pass |  |
 | xcffib | 1.14.0 | pass | pass |  |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
-| xmlhtml | 0.2.5.4 | pass | fail | Test suite testsuite: FAIL (exit code -6) |
+| xmlhtml | 0.2.5.4 | pass | pass |  |
 | yaml | 0.11.11.2 | pass | ghc fail |  |
 | yesod-auth-oauth2 | 0.8.0.0 | fail | - | The plan has packages with known defects: |
 | yesod-test | 1.7.0.3 | pass | pass |  |

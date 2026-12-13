@@ -42,6 +42,17 @@ module Aihc.Native.Object
     nameText,
     ObjectError (..),
     Relocation (..),
+    Relocations,
+    relocationCount,
+    relocationAt,
+    relocationList,
+    relocationOffsetAt,
+    relocationKindAt,
+    relocationSymbolAt,
+    relocationAddendAt,
+    sliceRelocations,
+    ascendingRelocations,
+    relocationsFromList,
     SectionRole (..),
     Symbol (..),
   )
@@ -56,7 +67,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (toShort)
 import Data.ByteString.Short.Internal (ShortByteString (SBS), fromShort)
-import Data.Int (Int64, Int8)
+import Data.Int (Int32, Int64, Int8)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (mapAccumL, sortOn)
 import Data.Map.Strict (Map)
@@ -192,13 +203,84 @@ data Relocation = Relocation
   }
   deriving (Eq, Show)
 
+-- | The relocations of a section, in four unboxed columns. A large object
+-- has millions of relocations. A list of 'Relocation' values uses
+-- approximately 110 bytes for each relocation, because each field is a
+-- separate heap object. The columns use 21 bytes for each relocation.
+data Relocations = Relocations
+  { relocationOffsets :: !(U.Vector Word64),
+    relocationKinds :: !(U.Vector Word8),
+    relocationSymbols :: !(U.Vector Int32),
+    relocationAddends :: !(U.Vector Int64)
+  }
+  deriving (Eq)
+
+instance Show Relocations where
+  showsPrec precedence = showsPrec precedence . relocationList
+
+relocationCount :: Relocations -> Int
+relocationCount = U.length . relocationOffsets
+{-# INLINE relocationCount #-}
+
+relocationOffsetAt :: Relocations -> Int -> Word64
+relocationOffsetAt relocations = U.unsafeIndex (relocationOffsets relocations)
+{-# INLINE relocationOffsetAt #-}
+
+relocationKindAt :: Relocations -> Int -> FixupKind
+relocationKindAt relocations index = toEnum (fromIntegral (U.unsafeIndex (relocationKinds relocations) index))
+{-# INLINE relocationKindAt #-}
+
+relocationSymbolAt :: Relocations -> Int -> Int
+relocationSymbolAt relocations index = fromIntegral (U.unsafeIndex (relocationSymbols relocations) index)
+{-# INLINE relocationSymbolAt #-}
+
+relocationAddendAt :: Relocations -> Int -> Int64
+relocationAddendAt relocations = U.unsafeIndex (relocationAddends relocations)
+{-# INLINE relocationAddendAt #-}
+
+-- | One relocation, by its position.
+relocationAt :: Relocations -> Int -> Relocation
+relocationAt relocations index =
+  Relocation
+    { relocationOffset = relocationOffsetAt relocations index,
+      relocationKind = relocationKindAt relocations index,
+      relocationSymbol = relocationSymbolAt relocations index,
+      relocationAddend = relocationAddendAt relocations index
+    }
+
+-- | The relocations, made one at a time as the list is read.
+relocationList :: Relocations -> [Relocation]
+relocationList relocations = map (relocationAt relocations) [0 .. relocationCount relocations - 1]
+
+-- | The relocations from a position, for a count. The result shares the
+-- columns.
+sliceRelocations :: Int -> Int -> Relocations -> Relocations
+sliceRelocations start count (Relocations offsets kinds symbols addends) =
+  Relocations (U.slice start count offsets) (U.slice start count kinds) (U.slice start count symbols) (U.slice start count addends)
+
+-- | The relocations in ascending offset order. Relocations at the same
+-- offset keep their order. Relocations that already ascend stay as they
+-- are, without a copy.
+ascendingRelocations :: Relocations -> Relocations
+ascendingRelocations relocations
+  | and [relocationOffsetAt relocations index <= relocationOffsetAt relocations (index + 1) | index <- [0 .. relocationCount relocations - 2]] = relocations
+  | otherwise = relocationsFromList (sortOn relocationOffset (relocationList relocations))
+
+relocationsFromList :: [Relocation] -> Relocations
+relocationsFromList relocations =
+  Relocations
+    (U.fromList (map relocationOffset relocations))
+    (U.fromList (map (fromIntegral . fromEnum . relocationKind) relocations))
+    (U.fromList (map (fromIntegral . relocationSymbol) relocations))
+    (U.fromList (map relocationAddend relocations))
+
 -- | The relocations ascend by offset.
 data ImageSection = ImageSection
   { imageSectionRole :: !SectionRole,
     imageSectionAlignment :: !Int,
     imageSectionSize :: !Word64,
     imageSectionBytes :: !BL.ByteString,
-    imageSectionRelocations :: ![Relocation]
+    imageSectionRelocations :: !Relocations
   }
   deriving (Eq, Show)
 
@@ -1067,13 +1149,14 @@ layoutObjectWith keepNames object = do
             ]
       positions <- MU.replicate symbolCount (-1 :: Int)
       mapM_ (\(position, (_, ((_, identifier), _))) -> MU.unsafeWrite positions identifier position) (zip [0 ..] ordered)
+      final <- U.unsafeFreeze positions
       imageSections <-
         mapM
           ( \(section, relocations) -> do
               size <- sectionSize section
               alignment <- readPrimArray (sectionCounters section) counterAlignment
               bytes <- freezeSection section
-              placed <- mapM (\(offset, kind, identifier, addend) -> (\position -> Relocation offset kind position addend) <$> MU.unsafeRead positions identifier) relocations
+              let placed = relocations {relocationSymbols = U.map (\identifier -> fromIntegral (U.unsafeIndex final (fromIntegral identifier))) (relocationSymbols relocations)}
               pure
                 ImageSection
                   { imageSectionRole = sectionRole section,
@@ -1084,6 +1167,9 @@ layoutObjectWith keepNames object = do
                   }
           )
           sectionRelocations
+      -- Evaluate the symbols now, so that the image does not keep the
+      -- rows that the object read to make them.
+      mapM_ (\symbol -> symbol `seq` pure ()) symbols
       pure (Right Image {imageSections = imageSections, imageSymbols = symbols})
   where
     readSymbol identifier =
@@ -1122,8 +1208,10 @@ atomOf starts offset = go 0 (U.length starts)
         middle = (low + high) `div` 2
 
 -- | The relocations of every section, in offset order, after patching the
--- fixups the object resolves itself.
-resolveSections :: Object s -> (Int -> Text) -> Map Int8 (U.Vector Int) -> MU.MVector s Bool -> [Section s] -> ST s (Either ObjectError [(Section s, [(Word64, FixupKind, Int, Int64)])])
+-- fixups the object resolves itself. A relocation names its symbol by the
+-- number of the symbol in the object. The relocations go into unboxed
+-- columns as they are found, so no list of relocations is made.
+resolveSections :: Object s -> (Int -> Text) -> Map Int8 (U.Vector Int) -> MU.MVector s Bool -> [Section s] -> ST s (Either ObjectError [(Section s, Relocations)])
 resolveSections object nameOf starts relocated = go []
   where
     go done sections =
@@ -1131,17 +1219,29 @@ resolveSections object nameOf starts relocated = go []
         [] -> pure (Right (reverse done))
         section : rest -> do
           count <- readPrimArray (sectionCounters section) counterFixups
-          result <- resolveFrom section 0 count []
+          offsets <- MU.new count
+          kinds <- MU.new count
+          symbols <- MU.new count
+          addends <- MU.new count
+          let columns = (offsets, kinds, symbols, addends)
+          result <- resolveFrom section columns 0 count 0
           case result of
             Left err -> pure (Left err)
-            Right relocations -> go ((section, relocations) : done) rest
-    resolveFrom section index count relocations
-      | index == count = pure (Right (reverse relocations))
+            Right kept -> do
+              relocations <-
+                Relocations
+                  <$> U.freeze (MU.take kept offsets)
+                  <*> U.freeze (MU.take kept kinds)
+                  <*> U.freeze (MU.take kept symbols)
+                  <*> U.freeze (MU.take kept addends)
+              go ((section, relocations) : done) rest
+    resolveFrom section columns@(offsets, kinds, symbols, addends) index count !kept
+      | index == count = pure (Right kept)
       | otherwise = do
           fixup <- readFixup section index
           result <-
             if fixupRowTarget fixup < 0
-              then fmap (const Nothing) <$> resolveLocal object section fixup
+              then fmap (const False) <$> resolveLocal object section fixup
               else do
                 let identifier = fixupRowTarget fixup
                 definedIn <- readColumn (objectSymbolSections object) identifier
@@ -1152,14 +1252,18 @@ resolveSections object nameOf starts relocated = go []
                     atoms = Map.findWithDefault U.empty role starts
                     sameAtom = atomOf atoms (fixupRowOffset fixup) == atomOf atoms target
                 if canResolve (fixupRowKind fixup) && not global && sameSection && sameAtom
-                  then fmap (const Nothing) <$> patchLocal section (nameOf identifier) target fixup
+                  then fmap (const False) <$> patchLocal section (nameOf identifier) target fixup
                   else do
                     MU.unsafeWrite relocated identifier True
-                    pure (Right (Just (fromIntegral (fixupRowOffset fixup), fixupRowKind fixup, identifier, fixupRowAddend fixup)))
+                    MU.unsafeWrite offsets kept (fromIntegral (fixupRowOffset fixup))
+                    MU.unsafeWrite kinds kept (fromIntegral (fromEnum (fixupRowKind fixup)))
+                    MU.unsafeWrite symbols kept (fromIntegral identifier)
+                    MU.unsafeWrite addends kept (fixupRowAddend fixup)
+                    pure (Right True)
           case result of
             Left err -> pure (Left err)
-            Right Nothing -> resolveFrom section (index + 1) count relocations
-            Right (Just relocation) -> resolveFrom section (index + 1) count (relocation : relocations)
+            Right False -> resolveFrom section columns (index + 1) count kept
+            Right True -> resolveFrom section columns (index + 1) count (kept + 1)
 
 -- | Join the images of the parts of one object into one image, in the
 -- order of the list. Each part must come from 'layoutObjectWith' with the
@@ -1187,19 +1291,28 @@ mergeImages keepNames images = do
           Just _ -> Left (ObjectDuplicateSymbol name')
           Nothing -> Right Nothing
   -- The entry of each symbol of each part: a definition, or an undefined
-  -- symbol of the join, by its name.
+  -- symbol of the join, by its name. The definitions of a part follow the
+  -- definitions of the parts before it, in the order of its symbols.
   resolved <-
-    mapM
-      ( \(part, image) ->
-          mapM
-            ( \(index, symbol) -> case symbolSection symbol of
-                Just _ -> Right (Left (definitionIndexes Map.! (part, index)))
-                Nothing -> maybe (Right (symbolName symbol)) Left <$> resolve (symbolName symbol)
-            )
-            (zip [0 :: Int ..] (imageSymbols image))
+    sequence
+      ( snd
+          ( mapAccumL
+              ( \first image ->
+                  let (next, entries') =
+                        mapAccumL
+                          ( \entry symbol -> case symbolSection symbol of
+                              Just _ -> (entry + 1, Right (Left entry))
+                              Nothing -> (entry, maybe (Right (symbolName symbol)) Left <$> resolve (symbolName symbol))
+                          )
+                          first
+                          (imageSymbols image)
+                   in (next, sequence entries')
+              )
+              0
+              images
+          )
       )
-      (zip [0 :: Int ..] images)
-  let undefinedNames = Set.toAscList (Set.fromList [name' | entries <- resolved, Right name' <- entries])
+  let undefinedNames = Set.toAscList (Set.fromList [name' | entries' <- resolved, Right name' <- entries'])
       undefinedEntries = Map.fromList (zip undefinedNames [length definitions ..])
       entryOf = either id (undefinedEntries Map.!)
       privateNames =
@@ -1215,10 +1328,12 @@ mergeImages keepNames images = do
         [emitted entry symbol | (entry, symbol) <- zip [0 ..] definitions]
           <> [Symbol name' True Nothing 0 | name' <- undefinedNames]
       ordered = sortOn (\(entry, symbol) -> (symbolName symbol, entry)) (zip [0 :: Int ..] entries)
-      positions = IntMap.fromList (zip (map fst ordered) [0 ..])
-      partEntries = listArray (0, length images - 1) [listArray (0, length entries' - 1) (map entryOf entries') | entries' <- resolved] :: Array Int (Array Int Int)
-      relocate part relocation =
-        relocation {relocationSymbol = positions IntMap.! ((partEntries ! part) ! relocationSymbol relocation)}
+      positions = U.create $ do
+        vector <- MU.new (length entries)
+        mapM_ (\(position, (entry, _)) -> MU.unsafeWrite vector entry position) (zip [0 :: Int ..] ordered)
+        pure vector
+      -- The position in the join of each symbol of each part.
+      partPositions = listArray (0, length images - 1) [U.fromList [fromIntegral (U.unsafeIndex positions (entryOf entry)) | entry <- entries'] | entries' <- resolved] :: Array Int (U.Vector Int32)
       joinSection role =
         let pieces =
               [ (part, start, piece)
@@ -1228,18 +1343,27 @@ mergeImages keepNames images = do
               ]
             (end, alignment) = sizes Map.! role
             chunks = snd (mapAccumL (\offset (_, start, piece) -> (start + imageSectionSize piece, [BL.fromStrict (BS.replicate (fromIntegral (start - offset)) 0), imageSectionBytes piece])) 0 pieces)
+            column field = U.concat [field part start (imageSectionRelocations piece) | (part, start, piece) <- pieces]
          in ImageSection
               { imageSectionRole = role,
                 imageSectionAlignment = alignment,
                 imageSectionSize = end,
                 imageSectionBytes = BL.concat (concat chunks),
                 imageSectionRelocations =
-                  [ (relocate part relocation) {relocationOffset = relocationOffset relocation + start}
-                  | (part, start, piece) <- pieces,
-                    relocation <- imageSectionRelocations piece
-                  ]
+                  Relocations
+                    { relocationOffsets = column (\_ start relocations -> U.map (+ start) (relocationOffsets relocations)),
+                      relocationKinds = column (\_ _ relocations -> relocationKinds relocations),
+                      relocationSymbols = column (\part _ relocations -> let placed = partPositions ! part in U.map (U.unsafeIndex placed . fromIntegral) (relocationSymbols relocations)),
+                      relocationAddends = column (\_ _ relocations -> relocationAddends relocations)
+                    }
               }
-  pure Image {imageSections = map joinSection roles, imageSymbols = map snd ordered}
+      joined = map joinSection roles
+      symbols = map snd ordered
+  -- Evaluate the join now, so that it does not keep the images of the
+  -- parts.
+  mapM_ (\section -> section `seq` Right ()) joined
+  mapM_ (\symbol -> symbol `seq` Right ()) symbols
+  pure Image {imageSections = joined, imageSymbols = symbols}
   where
     -- The roles in the order the parts first name them.
     roles = foldl (\seen role -> if role `elem` seen then seen else seen <> [role]) [] [imageSectionRole section | image <- images, section <- imageSections image]
@@ -1267,7 +1391,6 @@ mergeImages keepNames images = do
       ]
     definitions = map snd definitionList
     definitionArray = listArray (0, length definitions - 1) definitions :: Array Int Symbol
-    definitionIndexes = Map.fromList (zip (map fst definitionList) [0 ..])
     addGlobalDefinition found (name', entry) = do
       known <- found
       if Map.member name' known then Left (ObjectDuplicateSymbol name') else Right (Map.insert name' entry known)

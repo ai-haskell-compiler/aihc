@@ -596,11 +596,14 @@ executable aihc
     aihc,
     base >=4.16 && <4.23,
 
+  -- Temporary: one capability. With more capabilities, a self-compile at -O2
+  -- uses more memory than the release runners have. Give +RTS -N to use
+  -- all cores.
   ghc-options:
     -Wall
     -threaded
     -rtsopts
-    -with-rtsopts=-N
+    -with-rtsopts=-N1
 
   default-language: GHC2021
 

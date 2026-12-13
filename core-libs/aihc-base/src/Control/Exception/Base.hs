@@ -57,6 +57,8 @@ module Control.Exception.Base
     getMaskingState,
     interruptible,
     noMethodBindingError,
+    patError,
+    recSelError,
   )
 where
 
@@ -180,6 +182,21 @@ instance Exception NoMethodError
 noMethodBindingError :: Addr# -> a
 noMethodBindingError coded =
   throw (NoMethodError (untangle (unpackCStringUtf8# coded) "No instance nor default method for class operation"))
+
+-- | The compiler calls this function when no equation or alternative of a
+-- match fits the value. The argument is a UTF-8 string with the location of
+-- the match, a @|@, and the kind of the match. As in GHC, the function
+-- throws 'PatternMatchFail'.
+patError :: Addr# -> a
+patError coded =
+  throw (PatternMatchFail (untangle (unpackCStringUtf8# coded) "Non-exhaustive patterns in"))
+
+-- | The compiler calls this function when a record selector gets a
+-- constructor that does not have the field. The argument is a UTF-8 string
+-- with the name of the field. As in GHC, the function throws 'RecSelError'.
+recSelError :: Addr# -> a
+recSelError coded =
+  throw (RecSelError ("No match in record selector " ++ unpackCStringUtf8# coded))
 
 -- | Make the message of a run-time error from a location, a @|@, details,
 -- and the text of the error, as GHC does.

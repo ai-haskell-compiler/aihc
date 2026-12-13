@@ -118,8 +118,8 @@ placeRelocations = mapAccumM place
       let relocationOffset = if count == 0 then 0 else offset
       pure (offset + fromIntegral (count * 8), section {placedRelocationOffset = relocationOffset})
 
-relocationRecordCount :: [Relocation] -> Either ObjectError Int
-relocationRecordCount = fmap sum . mapM count
+relocationRecordCount :: Relocations -> Either ObjectError Int
+relocationRecordCount = fmap sum . mapM count . relocationList
   where
     count relocation =
       case relocationKind relocation of
@@ -174,7 +174,7 @@ putSection section = do
   putWord32le (fromIntegral (placedFileOffset section))
   putWord32le (fromIntegral (imageSectionAlignment imageSection))
   putWord32le (fromIntegral (placedRelocationOffset section))
-  putWord32le (fromIntegral (sum (map relocationEntries relocations) :: Int))
+  putWord32le (fromIntegral (sum (map relocationEntries (relocationList relocations)) :: Int))
   putWord32le (descriptionFlags description)
   putWord32le 0
   putWord32le 0
@@ -218,8 +218,9 @@ putSectionRelocations :: IntMap Word32 -> PlacedSection -> Put
 -- Mach-O lists the relocations of a section from the highest offset down,
 -- and the image lists them ascending.
 putSectionRelocations indexes section =
-  mapM_ putRelocation (reverse (imageSectionRelocations (placedImageSection section)))
+  mapM_ (putRelocation . relocationAt relocations) [relocationCount relocations - 1, relocationCount relocations - 2 .. 0]
   where
+    relocations = imageSectionRelocations (placedImageSection section)
     putRelocation relocation = do
       let symbolIndex = indexes IntMap.! relocationSymbol relocation
           addend = relocationAddend relocation

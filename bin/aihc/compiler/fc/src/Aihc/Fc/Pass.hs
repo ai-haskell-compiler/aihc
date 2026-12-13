@@ -17,6 +17,7 @@ module Aihc.Fc.Pass
     passName,
     passPhase,
     PassState (..),
+    forcePassState,
     Unfoldings,
     startPasses,
     runPass,
@@ -48,6 +49,7 @@ import Aihc.Fc.Views (exprValueNames)
 import Aihc.Fc.Unroll (UnrollReport (..), unrollProgram)
 import Aihc.Fc.WorkerWrapper (SplitScope (..), WorkerWrapperReport (..), workerWrapperProgram)
 import Aihc.Resolve (PackageId)
+import Control.DeepSeq (rnf)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -236,6 +238,22 @@ data PassState = PassState
     passSize :: Maybe Int
   }
   deriving (Eq, Show)
+
+-- | Evaluate the program and the unfoldings of a state completely.
+--
+-- A pass builds its result lazily, and a part that is not evaluated keeps
+-- the input of the pass and the state of the pass. The inliner state alone
+-- has each body of the program and the record of each visit. Thus the
+-- driver evaluates each state before it runs the next pass. Without this
+-- step, the states of the earlier passes stay in the heap until the
+-- backend reads the last program.
+--
+-- The size is not evaluated: only a report reads it.
+forcePassState :: PassState -> ()
+forcePassState (PassState program unfoldings _) =
+  rnf program `seq` case unfoldings of
+    UnfoldingsLater -> ()
+    Unfoldings bodies -> rnf bodies
 
 -- | The state before the first pass.
 startPasses :: Program -> PassState

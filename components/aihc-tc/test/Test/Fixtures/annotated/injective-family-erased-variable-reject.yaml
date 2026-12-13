@@ -7,5 +7,5 @@ modules:
   type family F a = r | r -> a
   type instance F (Box a) = ()
 typechecks: [false]
-status: xfail
+status: pass
 reason: The result omits the parameter of Box.

@@ -4892,9 +4892,12 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
             if compileNoCode config || not success
               then pure Nothing
               else do
-                let desugarConfigs =
+                let -- A failed match calls patError of the builtins, when
+                    -- the unit can see it.
+                    runtimeErrors = Fc.withBuiltinRuntimeErrors (builtinFunctionScope resolvePackage availableExports)
+                    desugarConfigs =
                       Map.fromList
-                        [ (name, withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))
+                        [ (name, runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))
                         | name <- unitNames
                         ]
                     -- A quote can name a top-level name that the module does
@@ -5515,9 +5518,9 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 -- call types: equal calls are equal values.
 --
 -- The result also has the time of each pass, in the order of the plan.
--- The times are zero when the build prints no timings. When it prints
--- timings, the program is forced after each pass, so that the work of a
--- pass is not counted in the pass that comes after it.
+-- The times are zero when the build prints no timings. The program is
+-- forced after each pass, so the work of a pass is not counted in the
+-- pass that comes after it.
 optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO (Fc.Program, [(Text, Word64)])
 optimizeFcProgram env config verbose name remarksPath input = do
   (output, reports, times) <- foldM step (Fc.startPasses input, [], []) (compilePasses config)
@@ -5527,10 +5530,11 @@ optimizeFcProgram env config verbose name remarksPath input = do
     primPackage = Fc.envPrimPackage env
     timed = isJust (compilePrintTimings config)
     step (state, reports, times) pass = do
-      ((state', report), elapsed) <-
-        if timed
-          then measureTime (evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (force (Fc.passProgram next)))
-          else pure (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state, 0)
+      -- Each state is evaluated completely before the next pass runs. A
+      -- part that is not evaluated keeps the input and the state of its
+      -- pass. See 'Fc.forcePassState'.
+      let run = evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (Fc.forcePassState next)
+      ((state', report), elapsed) <- if timed then measureTime run else (,0) <$> run
       verbose (renderPassReport name report)
       -- The passes keep the imports that the program no longer reaches,
       -- and the lint rejects such an import, so the lint sees the program
@@ -5539,13 +5543,16 @@ optimizeFcProgram env config verbose name remarksPath input = do
       -- The records are evaluated here, so that the list does not keep
       -- the state of each pass.
       let records = [Fc.remarkRecord name (Fc.reportPass report) (Fc.reportPhase report) (length reports) remark | compileRemarks config, remark <- Fc.reportRemarks report]
+      -- A report of the inliner keeps the last state of the inliner
+      -- until its remarks are read.
+      () <$ evaluate (length records)
       -- The name comes from the pass and not from the report. Without
       -- --verbose, nothing evaluates the report, and the report keeps the
       -- programs before and after the pass until something reads it. A
       -- name from the report would keep the program of each pass for the
       -- rest of the build.
       let !label = Fc.passName pass
-      pure (state', length records `seq` records : reports, (label, elapsed) : times)
+      pure (state', records : reports, (label, elapsed) : times)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.

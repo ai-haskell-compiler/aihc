@@ -20,7 +20,8 @@ import Data.ByteString.Short.Internal (ShortByteString (SBS), fromShort)
 import Data.ByteString.Unsafe qualified as BU
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (mapAccumL)
+import Data.IntSet qualified as IntSet
+import Data.List (foldl', mapAccumL)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -29,6 +30,8 @@ import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray, newPinnedByte
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text.Encoding qualified as Text
+import Data.Vector.Unboxed qualified as U
+import Data.Vector.Unboxed.Mutable qualified as MU
 import Data.Word (Word32, Word64, Word8)
 
 -- | Write an object without the debug symbols.
@@ -64,6 +67,7 @@ writeImage :: Bool -> Image -> [BL.ByteString] -> Either ObjectError BL.ByteStri
 writeImage debugSymbols image payloads = do
   mapM_ validateRelocations (imageSections image)
   let symbols = listArray (0, length (imageSymbols image) - 1) (imageSymbols image) :: Array Int Symbol
+      symbolCount = length (imageSymbols image)
       pieces = splitSections image payloads
       pieceIndexes = zip [1 :: Word32 ..] pieces
       -- The piece of a section role that holds an offset: the last one that
@@ -72,27 +76,53 @@ writeImage debugSymbols image payloads = do
         MonoidMap.fromList
           [(pieceRole piece, Map.singleton (pieceStart piece) index) | (index, piece) <- pieceIndexes]
       pieceAt role offset = Map.lookupLE offset (MonoidMap.get role pieceStarts)
-      target relocation =
-        let symbol = symbols ! relocationSymbol relocation
-         in case symbolSection symbol of
+      -- For each private defined symbol, the piece that holds it and the
+      -- distance into the piece. The piece is zero for each other symbol.
+      -- A relocation finds its target here, without a lookup.
+      (symbolPieces, symbolDistances) = runST $ do
+        pieceColumn <- MU.replicate symbolCount (0 :: Word32)
+        distanceColumn <- MU.replicate symbolCount (0 :: Word64)
+        mapM_
+          ( \(index, symbol) -> case symbolSection symbol of
               Just role
                 | not (symbolGlobal symbol),
-                  Just (start, index) <- pieceAt role (symbolOffset symbol) ->
-                    let distance = symbolOffset symbol - start
-                     in if distance /= 0 && not (addendOffsetsSymbol (relocationKind relocation))
-                          then PointTarget index distance
-                          else PieceTarget index (fromIntegral distance)
-              _ -> NamedTarget (relocationSymbol relocation)
-      -- Each relocation with its target. The symbol table and the
-      -- relocation sections both read the targets, so each target is found
-      -- only once.
-      pieceTargets =
-        [ (index, piece, [(relocation, target relocation) | relocation <- pieceRelocations piece])
-        | (index, piece) <- pieceIndexes
-        ]
-      relocationTargets = [found | (_, _, pairs) <- pieceTargets, (_, found) <- pairs]
-      sectionSymbols = Set.toAscList (Set.fromList [index | PieceTarget index _ <- relocationTargets])
-      pointSymbols = Set.toAscList (Set.fromList [(index, distance) | PointTarget index distance <- relocationTargets])
+                  Just (start, piece) <- pieceAt role (symbolOffset symbol) -> do
+                    MU.unsafeWrite pieceColumn index piece
+                    MU.unsafeWrite distanceColumn index (symbolOffset symbol - start)
+              _ -> pure ()
+          )
+          (zip [0 ..] (imageSymbols image))
+        (,) <$> U.unsafeFreeze pieceColumn <*> U.unsafeFreeze distanceColumn
+      target relocations index =
+        let symbol = relocationSymbolAt relocations index
+            piece = U.unsafeIndex symbolPieces symbol
+            distance = U.unsafeIndex symbolDistances symbol
+         in if piece == 0
+              then NamedTarget symbol
+              else
+                if distance /= 0 && not (addendOffsetsSymbol (relocationKindAt relocations index))
+                  then PointTarget piece distance
+                  else PieceTarget piece (fromIntegral distance)
+      -- The section symbols and the point symbols that the relocations
+      -- name. One pass over the relocations finds them, and the pass keeps
+      -- no relocation.
+      (sectionSymbolSet, pointSymbolSet) =
+        foldl'
+          ( \found piece ->
+              let relocations = pieceRelocations piece
+               in foldl'
+                    ( \(sections, points) index -> case target relocations index of
+                        PieceTarget targetPiece _ -> let sections' = IntSet.insert (fromIntegral targetPiece) sections in sections' `seq` (sections', points)
+                        PointTarget targetPiece distance -> let points' = Set.insert (targetPiece, distance) points in points' `seq` (sections, points')
+                        NamedTarget _ -> (sections, points)
+                    )
+                    found
+                    [0 .. relocationCount relocations - 1]
+          )
+          (IntSet.empty, Set.empty)
+          pieces
+      sectionSymbols = map fromIntegral (IntSet.toAscList sectionSymbolSet) :: [Word32]
+      pointSymbols = Set.toAscList pointSymbolSet
       namedSymbols = [(index, symbol) | (index, symbol) <- zip [0 ..] (imageSymbols image), symbolGlobal symbol]
       debugFunctions
         | debugSymbols = privateFunctions image
@@ -100,27 +130,27 @@ writeImage debugSymbols image payloads = do
       -- Index zero is the null symbol, so the table starts at one. ELF puts
       -- the local symbols before the global ones.
       localSymbolCount = 1 + length sectionSymbols + length pointSymbols + length debugFunctions
-      sectionSymbolIndexes = Map.fromList (zip sectionSymbols [1 :: Word32 ..])
+      sectionSymbolIndexes = IntMap.fromList (zip (map fromIntegral sectionSymbols) [1 :: Word32 ..])
       pointSymbolIndexes = Map.fromList (zip pointSymbols [fromIntegral (1 + length sectionSymbols) :: Word32 ..])
-      namedIndexes = IntMap.fromList (zip (map fst namedSymbols) [fromIntegral localSymbolCount ..])
-      relocationEntry relocation found =
-        case found of
-          PieceTarget index distance -> (sectionSymbolIndexes Map.! index, relocationAddend relocation + distance)
-          PointTarget index distance -> (pointSymbolIndexes Map.! (index, distance), relocationAddend relocation)
-          NamedTarget index -> (namedIndexes IntMap.! index, relocationAddend relocation)
+      namedIndexes = U.replicate symbolCount (0 :: Word32) U.// zip (map fst namedSymbols) [fromIntegral localSymbolCount ..]
+      relocationEntry relocations index =
+        case target relocations index of
+          PieceTarget piece distance -> (sectionSymbolIndexes IntMap.! fromIntegral piece, relocationAddendAt relocations index + distance)
+          PointTarget piece distance -> (pointSymbolIndexes Map.! (piece, distance), relocationAddendAt relocations index)
+          NamedTarget symbol -> (U.unsafeIndex namedIndexes symbol, relocationAddendAt relocations index)
       symbolStrings = buildStringTable (map (symbolName . fst) debugFunctions <> map (symbolName . snd) namedSymbols)
       relocationSections =
         [ RelocationDescription
             { relocationName = ".rela" <> pieceName piece,
               relocationTargetIndex = index,
-              relocationValues = [(relocationOffset relocation - pieceStart piece, relocationKind relocation, relocationEntry relocation found) | (relocation, found) <- pairs]
+              relocationPiece = piece
             }
-        | (index, piece, pairs) <- pieceTargets,
-          not (null pairs)
+        | (index, piece) <- pieceIndexes,
+          relocationCount (pieceRelocations piece) > 0
         ]
       pieceCount = length pieces
-      relocationCount = length relocationSections
-      symbolTableIndex = fromIntegral (1 + pieceCount + relocationCount)
+      relocationSectionCount = length relocationSections
+      symbolTableIndex = fromIntegral (1 + pieceCount + relocationSectionCount)
       stringTableIndex = symbolTableIndex + 1
       sectionStringTableIndex = stringTableIndex + 1
       sectionNames =
@@ -138,22 +168,23 @@ writeImage debugSymbols image payloads = do
       sectionCount = 1 + length sectionNames
       pieceOf role offset = maybe (0, 0) (\(start, index) -> (index, offset - start)) (pieceAt role offset)
   when (sectionCount >= 0xff00) (Left (ObjectSizeOverflow "ELF section count"))
-  -- The bytes of the pieces go to the output as they are. The header and
-  -- the tail, from the relocations to the section headers, are written into
-  -- buffers of their known size. A buffer starts as zeros, so the padding
-  -- needs no writes.
-  let tailStart = alignUp 8 baseEnd
-      fileEnd = sectionHeaderOffset + fromIntegral sectionCount * 64
+  -- The bytes of the pieces go to the output as they are. The bytes of
+  -- each relocation section are made only when the output reaches them, so
+  -- the output never holds all the relocations at one time. The header and
+  -- the tail, from the symbol table to the section headers, are written
+  -- into buffers of their known size. A buffer starts as zeros, so the
+  -- padding needs no writes.
+  let fileEnd = sectionHeaderOffset + fromIntegral sectionCount * 64
       header = fillBytes 64 (\buffer -> writeHeader buffer sectionHeaderOffset sectionCount sectionStringTableIndex)
-      tailBytes = fillBytes (fromIntegral (fileEnd - tailStart)) (\buffer -> do
-        let at offset = fromIntegral (offset - tailStart)
+      relocationChunks = relocationSectionChunks relocationEntry baseEnd placedRelocations
+      tailBytes = fillBytes (fromIntegral (fileEnd - symbolOffset')) (\buffer -> do
+        let at offset = fromIntegral (offset - symbolOffset')
             symbolAt index = at (symbolOffset' + 24 * index)
             headerAt index = at (sectionHeaderOffset + 64 * index)
             sectionStringIndexes = fst sectionStrings
             symbolStringIndexes = fst symbolStrings
             localStart = 1 + fromIntegral (length sectionSymbols + length pointSymbols)
             namedStart = localStart + fromIntegral (length debugFunctions)
-        mapM_ (writeRelocationSection buffer at) placedRelocations
         -- Index zero is the null symbol, which is all zeros.
         zipWithM_ (\index symbol -> writeSectionSymbol buffer (symbolAt index) symbol) [1 ..] sectionSymbols
         zipWithM_ (\index symbol -> writePointSymbol buffer (symbolAt index) symbol) [1 + fromIntegral (length sectionSymbols) ..] pointSymbols
@@ -164,12 +195,29 @@ writeImage debugSymbols image payloads = do
         -- Index zero is the null section header, which is all zeros.
         zipWithM_ (\index placed -> writePieceSectionHeader buffer (headerAt index) sectionStringIndexes placed) [1 ..] placedPieces
         zipWithM_ (\index section -> writeRelocationSectionHeader buffer (headerAt index) sectionStringIndexes symbolTableIndex section) [fromIntegral (1 + pieceCount) ..] placedRelocations
-        let tableAt = headerAt (fromIntegral (1 + pieceCount + relocationCount))
+        let tableAt = headerAt (fromIntegral (1 + pieceCount + relocationSectionCount))
         writeTableSectionHeader buffer tableAt (sectionStringIndexes Map.! ".symtab") 2 symbolOffset' symbolSize stringTableIndex (fromIntegral localSymbolCount) 8 24
         writeTableSectionHeader buffer (tableAt + 64) (sectionStringIndexes Map.! ".strtab") 3 stringOffset (fromIntegral (BS.length (snd symbolStrings))) 0 0 1 0
         writeTableSectionHeader buffer (tableAt + 128) (sectionStringIndexes Map.! ".shstrtab") 3 sectionStringOffset (fromIntegral (BS.length (snd sectionStrings))) 0 0 1 0
         )
-  pure (BL.fromChunks (header : pieceChunks 64 placedPieces (padding (tailStart - baseEnd) : [tailBytes])))
+  pure (BL.fromChunks (header : pieceChunks 64 placedPieces (relocationChunks <> [padding (symbolOffset' - relocationEnd), tailBytes])))
+
+-- | The bytes of the relocation sections, one chunk for each section, from
+-- the end of the pieces. Each chunk is made only when the output reaches
+-- it.
+relocationSectionChunks :: (Relocations -> Int -> (Word32, Int64)) -> Word64 -> [PlacedRelocationSection] -> [ByteString]
+relocationSectionChunks entry = go
+  where
+    go offset sections =
+      case sections of
+        [] -> []
+        placed : rest ->
+          let description = placedRelocationDescription placed
+              piece = relocationPiece description
+              relocations = pieceRelocations piece
+              count = relocationCount relocations
+              bytes = fillBytes (24 * count) (\buffer -> mapM_ (\index -> writeRelocation buffer (24 * index) (relocationOffsetAt relocations index - pieceStart piece) (relocationKindAt relocations index) (entry relocations index)) [0 .. count - 1])
+           in padding (placedRelocationOffset placed - offset) : bytes : go (placedRelocationOffset placed + fromIntegral (24 * count)) rest
 
 -- | Each private function of the text section, with its size: the distance
 -- to the next defined symbol of the section, or to the end of the section.
@@ -216,8 +264,8 @@ data Piece = Piece
     pieceSize :: !Word64,
     pieceBytes :: !BL.ByteString,
     -- | The relocations inside the piece, at their offsets in the image
-    -- section.
-    pieceRelocations :: ![Relocation]
+    -- section. These share the columns of the image section.
+    pieceRelocations :: !Relocations
   }
 
 -- | The most sections of one kind that an object holds. The pieces and
@@ -235,7 +283,7 @@ splitSections image payloads =
     | (section, bytes) <- zip (imageSections image) payloads,
       let bounds = boundaries section
           ends = drop 1 bounds <> [imageSectionSize section]
-          relocations = relocationsByPiece (zip bounds ends) (imageSectionRelocations section)
+          relocations = ascendingRelocations (imageSectionRelocations section)
     ]
   where
     starts =
@@ -263,37 +311,37 @@ splitSections image payloads =
               pieceStart = start,
               pieceSize = end - start,
               pieceBytes = bytes,
-              pieceRelocations = Map.findWithDefault [] start relocations
+              pieceRelocations = relocationsBetween start end relocations
             }
 
--- | The relocations of each piece, by the start of the piece, in the order
--- that the section gives them. A relocation outside every piece belongs to
--- none. Each relocation looks up its piece, so an object with many pieces
--- and many relocations does not compare every pair.
-relocationsByPiece :: [(Word64, Word64)] -> [Relocation] -> Map Word64 [Relocation]
-relocationsByPiece ranges relocations =
-  Map.map reverse $
-    Map.fromListWith
-      (<>)
-      [ (start, [relocation])
-      | relocation <- relocations,
-        Just (start, end) <- [Map.lookupLE (relocationOffset relocation) rangeEnds],
-        relocationOffset relocation < end
-      ]
+-- | The relocations at the offsets from the start up to the end. The
+-- relocations must ascend by offset, so they are one slice of the columns.
+relocationsBetween :: Word64 -> Word64 -> Relocations -> Relocations
+relocationsBetween start end relocations =
+  sliceRelocations low (high - low) relocations
   where
-    rangeEnds = Map.fromList ranges
+    low = firstAtOrAfter start
+    high = firstAtOrAfter end
+    -- The first position whose offset is at or after a value.
+    firstAtOrAfter value = go 0 (relocationCount relocations)
+      where
+        go lower upper
+          | lower >= upper = lower
+          | relocationOffsetAt relocations middle < value = go (middle + 1) upper
+          | otherwise = go lower middle
+          where
+            middle = (lower + upper) `div` 2
 
 data PlacedPiece = PlacedPiece
   { placedPiece :: !Piece,
     placedPieceOffset :: !Word64
   }
 
--- | The relocations of one piece: each at its offset in the piece, with the
--- symbol index and the addend it is written with.
+-- | The relocation section of one piece.
 data RelocationDescription = RelocationDescription
   { relocationName :: !Text,
     relocationTargetIndex :: !Word32,
-    relocationValues :: ![(Word64, FixupKind, (Word32, Int64))]
+    relocationPiece :: !Piece
   }
 
 data PlacedRelocationSection = PlacedRelocationSection
@@ -318,10 +366,11 @@ sectionKind role =
     NoExecuteStackSection -> (".note.GNU-stack", 1, 0)
 
 validateRelocations :: ImageSection -> Either ObjectError ()
-validateRelocations section = mapM_ validate (imageSectionRelocations section)
+validateRelocations section = mapM_ validate [0 .. relocationCount relocations - 1]
   where
-    validate relocation =
-      case relocationKind relocation of
+    relocations = imageSectionRelocations section
+    validate index =
+      case relocationKindAt relocations index of
         Absolute64 -> pure ()
         X86Pc32 -> pure ()
         X86Plt32 -> pure ()
@@ -337,7 +386,7 @@ placePiece offset piece =
 placeRelocationSection :: Word64 -> RelocationDescription -> (Word64, PlacedRelocationSection)
 placeRelocationSection offset description =
   let placed = alignUp 8 offset
-      size = fromIntegral (length (relocationValues description) * 24)
+      size = fromIntegral (relocationCount (pieceRelocations (relocationPiece description)) * 24)
    in (placed + size, PlacedRelocationSection description placed)
 
 -- | The bytes of a buffer of a size, after a write into it. The buffer
@@ -417,15 +466,8 @@ writeHeader buffer sectionHeaderOffset sectionCount sectionStringIndex = do
   write16 buffer 60 (fromIntegral sectionCount)
   write16 buffer 62 (fromIntegral sectionStringIndex)
 
-writeRelocationSection :: MutableByteArray s -> (Word64 -> Int) -> PlacedRelocationSection -> ST s ()
-writeRelocationSection buffer at section =
-  zipWithM_
-    (\index value -> writeRelocation buffer (at (placedRelocationOffset section + 24 * index)) value)
-    [0 ..]
-    (relocationValues (placedRelocationDescription section))
-
-writeRelocation :: MutableByteArray s -> Int -> (Word64, FixupKind, (Word32, Int64)) -> ST s ()
-writeRelocation buffer offset (relocationOffset', kind, (symbolIndex, addend)) = do
+writeRelocation :: MutableByteArray s -> Int -> Word64 -> FixupKind -> (Word32, Int64) -> ST s ()
+writeRelocation buffer offset relocationOffset' kind (symbolIndex, addend) = do
   let relocationType =
         case kind of
           Absolute64 -> 1
@@ -489,7 +531,7 @@ writeRelocationSectionHeader buffer offset names symbolTableIndex section = do
   write32 buffer offset (names Map.! relocationName description)
   write32 buffer (offset + 4) 4
   write64 buffer (offset + 24) (placedRelocationOffset section)
-  write64 buffer (offset + 32) (fromIntegral (length (relocationValues description) * 24))
+  write64 buffer (offset + 32) (fromIntegral (relocationCount (pieceRelocations (relocationPiece description)) * 24))
   write32 buffer (offset + 40) symbolTableIndex
   write32 buffer (offset + 44) (relocationTargetIndex description)
   write64 buffer (offset + 48) 8

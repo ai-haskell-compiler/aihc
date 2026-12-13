@@ -59,7 +59,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 
@@ -666,10 +666,15 @@ reduceChanged families env = go
                 Nothing -> case go result of
                   Just result' -> Just $! TyFun r1 r2 argument result'
                   Nothing -> Nothing
+        -- The binder is in scope in the body. It can shadow a type
+        -- variable of the environment, and a family reduction reads the
+        -- kind of each variable that it matches.
         TyForAll binder body ->
           case go (binderType binder) of
-            Just kind -> Just $! TyForAll binder {binderType = kind} (reduce body)
-            Nothing -> case go body of
+            Just kind ->
+              let binder' = binder {binderType = kind}
+               in Just $! TyForAll binder' (reduceTypeWith families (extendBinder env binder') body)
+            Nothing -> case reduceChanged families (extendBinder env binder) body of
               Just body' -> Just $! TyForAll binder body'
               Nothing -> Nothing
         TyEq left right ->
@@ -727,6 +732,11 @@ applyFamilyEquations env equations source = snd <$> select equations
     select [] = Nothing
     select (equation : rest)
       | Just result <- applyNominalAxiom env equation source = Just (equation, result)
+      -- An equation whose types match but whose binder kinds do not is
+      -- apart from the application, as in GHC. The instance @JSON (f a) =
+      -- f (JSON a)@ with @f :: Type -> Type@ does not block @JSON (Opts
+      -- 'Auth)@ with @Opts :: CK -> Type@ (webauthn).
+      | apartByKinds equation = select rest
       | axiomRole equation == Nominal,
         (patternHead, patternArguments) <- spine [] (reduceSynonyms env (axiomLeft equation)),
         (sourceHead, sourceArguments) <- spine [] source,
@@ -749,6 +759,15 @@ applyFamilyEquations env equations source = snd <$> select equations
       | otherwise = select rest
     spine arguments (TyApp function argument) = spine (argument : arguments) function
     spine arguments headType = (headType, arguments)
+    apartByKinds equation =
+      axiomRole equation == Nominal
+        && case matchAxiomTypes env (Map.fromList [(binderName binder, Nothing) | binder <- axiomBinders equation]) (reduceSynonyms env (axiomLeft equation)) source of
+          Just substitution
+            | all isJust (Map.elems substitution) ->
+                case matchBinderKinds env (axiomBinders equation) substitution of
+                  Nothing -> True
+                  Just _ -> False
+          _ -> False
     compatible earlier later =
       case unifyPatterns Map.empty [(reduceSynonyms env (axiomLeft earlier), reduceSynonyms env laterLeft)] of
         Nothing -> True
@@ -1195,7 +1214,7 @@ typesEqual env left right =
       | name == arrow = eq a1 a2 && eq b1 b2
     eq (TyForAll binder1 body1) (TyForAll binder2 body2) =
       eq (binderType binder1) (binderType binder2)
-        && typesEqual env body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
+        && typesEqual (extendBinder env binder1) body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
     eq (TyEq a1 b1) (TyEq a2 b2) = eq a1 a2 && eq b1 b2
     eq _ _ = False
 

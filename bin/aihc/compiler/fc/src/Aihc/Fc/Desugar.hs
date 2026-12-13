@@ -9,6 +9,9 @@ module Aihc.Fc.Desugar
     FactIndex,
     factIndex,
     DesugarConfig (..),
+    RuntimeErrorFunctions (..),
+    noRuntimeErrorFunctions,
+    withBuiltinRuntimeErrors,
     moduleDesugarConfig,
     resolvedModuleOrigin,
     allPublicDesugarConfig,
@@ -18,7 +21,7 @@ where
 
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value (PreparedValueInterface, ValueFacts (..), desugarValues, joinSourceLocations, prepareValueInterface, spanSourceLocation)
+import Aihc.Fc.Desugar.Value (PreparedValueInterface, RuntimeErrorFunctions (..), ValueFacts (..), desugarValues, noRuntimeErrorFunctions, joinSourceLocations, prepareValueInterface, spanSourceLocation)
 import Aihc.Fc.Imports (emptyImports, importsForProgramLookup, pruneImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeProgram)
@@ -26,7 +29,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgramWithTidiedImports, tidyTypeEnv)
 import Aihc.Fc.TypeOf qualified as TypeOf
 import Aihc.Fc.Wired (equalityRep, typeConstructor, wiredGhcTypes)
-import Aihc.Resolve (Entity (..), GlobalName (..), ModuleExports, Package (..), PackageId (..), ResolutionNamespace (..), exportedLocalNames)
+import Aihc.Resolve (Builtins, Entity (..), GlobalName (..), ModuleExports, Package (..), PackageId (..), ResolutionNamespace (..), builtinTermName, exportedLocalNames)
 import Aihc.Tc
   ( AssociatedTypeInfo (..),
     ClassInfo (..),
@@ -120,9 +123,31 @@ data DesugarConfig = DesugarConfig
     -- 'Aihc.Resolve.exportedLocalNames' gives them. A name outside the set
     -- is private, so no other module can name it and the backend need not
     -- give it a symbol.
-    exportedNames :: !(Maybe (Set (ResolutionNamespace, Text)))
+    exportedNames :: !(Maybe (Set (ResolutionNamespace, Text))),
+    -- | The functions that a failed pattern match and a failed record
+    -- selection call. Without them, such a failure stops the program.
+    runtimeErrorFunctions :: !RuntimeErrorFunctions
   }
   deriving (Show)
+
+-- | Take the run-time error functions from the builtins of the unit. A
+-- module that cannot see @Control.Exception.Base@, such as a low module of
+-- the base package, does not get them.
+withBuiltinRuntimeErrors :: Builtins -> DesugarConfig -> DesugarConfig
+withBuiltinRuntimeErrors scope config =
+  config
+    { runtimeErrorFunctions =
+        RuntimeErrorFunctions
+          { patternErrorFunction = errorFunction "patError",
+            recordSelectorErrorFunction = errorFunction "recSelError"
+          }
+    }
+  where
+    errorFunction name =
+      case builtinTermName name scope of
+        Just global
+          | globalNameModule global == "Control.Exception.Base" -> Just global
+        _ -> Nothing
 
 -- | The desugaring configuration of one module, with the visibility of its
 -- top-level names taken from the resolver export scope. A module that the
@@ -132,14 +157,15 @@ moduleDesugarConfig kinds prim package moduleName' exports =
   DesugarConfig
     { primPackageId = prim,
       desugarKinds = kinds,
-      exportedNames = Set.union (compilerVisibleNames moduleName') <$> exportedLocalNames package moduleName' exports
+      exportedNames = Set.union (compilerVisibleNames moduleName') <$> exportedLocalNames package moduleName' exports,
+      runtimeErrorFunctions = noRuntimeErrorFunctions
     }
 
 -- | The configuration of a caller that knows of no export list, and so
 -- keeps every top-level name public.
 allPublicDesugarConfig :: TcKinds -> PackageId -> DesugarConfig
 allPublicDesugarConfig kinds prim =
-  DesugarConfig {primPackageId = prim, desugarKinds = kinds, exportedNames = Nothing}
+  DesugarConfig {primPackageId = prim, desugarKinds = kinds, exportedNames = Nothing, runtimeErrorFunctions = noRuntimeErrorFunctions}
 
 -- | The names of one module that the compiler builds references to on its
 -- own, from whatever module it is desugaring, and that the export list of
@@ -409,7 +435,7 @@ desugarFromInterface config moduleBindings facts checked = do
         (dsDecl convertEnv packageId currentModule dataTypes tyCons classes typeFamilyInstances bindings)
         (Syn.moduleDecls checked)
   let typeEnv = TypeOf.typeEnvFromProgram (cePrimPackage convertEnv) (Program emptyImports typeDecls Map.empty)
-  valueDecls <- desugarValues convertEnv typeEnv moduleBindings valueFacts moduleOrigin checked
+  valueDecls <- desugarValues (runtimeErrorFunctions config) convertEnv typeEnv moduleBindings valueFacts moduleOrigin checked
   let decls = typeDecls <> valueDecls
       baseProgram = Program emptyImports decls Map.empty
   imports <-

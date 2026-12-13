@@ -142,7 +142,9 @@ prepare_build() {
   # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
   # compiler that this build makes, and at -O0 that compiler is 10 to 20
   # times slower than at -O1.
-  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}")
+  # The released aihc runs on one capability by default. +RTS -N gives it
+  # all processors. GHCRTS does not change the default.
+  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" +RTS -N -RTS)
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
   # to each link command. Only the build uses lld: the shards link the
@@ -150,6 +152,15 @@ prepare_build() {
   if [ "$target" = linux-amd64 ]; then
     export NIX_CFLAGS_LINK="${NIX_CFLAGS_LINK:-} -fuse-ld=lld"
   fi
+}
+
+# Install the store packages of PACKAGE in a separate aihc command.
+# With aihc 0.3.6, the build cache does not accept a unit in the command that
+# also installs the store packages of the unit: each lookup is a miss. A
+# later command accepts the same entries. Thus a fresh store must be in place
+# before the command that builds the local packages.
+install_dependencies() {
+  aihc build "$1" "${aihc_flags[@]}" --build-root "$(build_root)" --only-dependencies
 }
 
 build() {

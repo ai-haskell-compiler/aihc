@@ -988,6 +988,8 @@ nativeRuntimePrimitiveCalls =
     call "coshDouble#" "cosh" [GrinForeignDouble] GrinForeignDouble,
     call "tanhDouble#" "tanh" [GrinForeignDouble] GrinForeignDouble,
     call "asinhDouble#" "asinh" [GrinForeignDouble] GrinForeignDouble,
+    call "expm1Double#" "expm1" [GrinForeignDouble] GrinForeignDouble,
+    call "log1pDouble#" "log1p" [GrinForeignDouble] GrinForeignDouble,
     call "acoshDouble#" "acosh" [GrinForeignDouble] GrinForeignDouble,
     call "atanhDouble#" "atanh" [GrinForeignDouble] GrinForeignDouble,
     call "**##" "pow" [GrinForeignDouble, GrinForeignDouble] GrinForeignDouble,
@@ -1003,6 +1005,8 @@ nativeRuntimePrimitiveCalls =
     call "coshFloat#" "coshf" [GrinForeignFloat] GrinForeignFloat,
     call "tanhFloat#" "tanhf" [GrinForeignFloat] GrinForeignFloat,
     call "asinhFloat#" "asinhf" [GrinForeignFloat] GrinForeignFloat,
+    call "expm1Float#" "expm1f" [GrinForeignFloat] GrinForeignFloat,
+    call "log1pFloat#" "log1pf" [GrinForeignFloat] GrinForeignFloat,
     call "acoshFloat#" "acoshf" [GrinForeignFloat] GrinForeignFloat,
     call "atanhFloat#" "atanhf" [GrinForeignFloat] GrinForeignFloat,
     call "powerFloat#" "powf" [GrinForeignFloat, GrinForeignFloat] GrinForeignFloat
