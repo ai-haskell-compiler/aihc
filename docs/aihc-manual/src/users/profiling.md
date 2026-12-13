@@ -311,6 +311,7 @@ A sample gives the live bytes of each band.
 | --- | --- |
 | `-hT` | The kind of the object: `CONSTR`, `FUN`, `THUNK`, `MUT_ARR_PTRS`, `ARR_WORDS`, and others. |
 | `-hi` | The info table of the object: one band for each constructor, function, or thunk. |
+| `-he` | The era of the object: one band for each era. Refer to "Eras" below. |
 
 With `-hi`, build the program with `--profile` to get the names of the bands.
 A name has the kind, the package, the module, and the name of the constructor or the function:
@@ -329,6 +330,39 @@ If the compiler knows the source of the table, the name ends with the file and t
 
 ```text
 CONSTR:exe:Main:Pair@Main.hs:5:13-25    1843200
+```
+
+### Eras
+
+An era is a number that the program sets.
+Each heap object keeps the era of its allocation.
+With `-he`, the profile has one band for each era.
+Use eras to find old data that the program does not release.
+
+Import `GHC.Profiling.Eras` to set the era, as in GHC 9.10:
+
+| Function | Effect |
+| --- | --- |
+| `setUserEra :: Word -> IO ()` | Sets the era of the next allocations. |
+| `getUserEra :: IO Word` | Gives the era of the next allocations. |
+| `incrementUserEra :: Word -> IO Word` | Adds the value to the era and gives the new era. |
+
+The era starts at 1.
+A static object has no era and is not in a band.
+
+Build the program with `--profile` for `-he`.
+Each heap object of such a build has one more word that keeps its era.
+Without `--profile`, `-he` stops the program with this message:
+
+```text
+aihc runtime: the RTS option -he needs a program built with aihc build --profile
+```
+
+The compiler itself increments the era before each System FC pass and before each backend step.
+Thus, an `aihc` from `aihc build --profile` shows which pass made each live object:
+
+```bash
+aihc build exe:main -O2 +RTS -he -i5 -po/tmp/eras -RTS
 ```
 
 ### Info table map

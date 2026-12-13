@@ -195,6 +195,7 @@ library
     GHC.OldList
     GHC.OverloadedLabels
     GHC.Profiling
+    GHC.Profiling.Eras
     GHC.Ptr
     GHC.RTS.Flags
     GHC.Read

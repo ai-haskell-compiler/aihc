@@ -172,7 +172,10 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
           if wasmImage
             then -- An image has each member of each archive, and the C objects of
             -- the packages are among the members.
-              Engine.linkImage output (programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable) archives linkArguments
+              let imageObjects = programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable
+               in if target == Wasm32Wasip3
+                    then Engine.linkImage output imageObjects archives linkArguments
+                    else linkNativeImage target output libraries imageObjects archives
             else linkExecutable target output libraries objects archives
       finished <- getMonotonicTimeNSec
       -- The native link of a @--lto@ build is where LLVM optimizes the
@@ -462,6 +465,27 @@ linkExecutable target output libraries objects archives = do
   lld <- if llvmLto target lto then lldReadsBitcodeOf compiler else pure False
   let partitions = llvmLtoPartitionArguments target lto lld
   runTool compiler (hostArguments <> arguments <> partitions <> ["-o", output])
+
+-- | Link the image of a native engine. The image is an executable that has
+-- each member of each archive, and that exports each global symbol. The
+-- native engine of the repl loads code that refers to any symbol of the
+-- packages, and finds the symbol with @dlsym@. Thus the link does not
+-- remove unreachable code, and it does not hide the symbols.
+linkNativeImage :: NativeTarget -> FilePath -> LinkLibraries -> [FilePath] -> [FilePath] -> IO ()
+linkNativeImage target output LinkLibraries {linkCxxStdLib, linkArguments} objects archives = do
+  (compiler, hostArguments) <- backendCompiler target
+  cxxArguments <- if linkCxxStdLib then either (ioError . userError) pure (cxxStandardLibraryArguments target) else pure []
+  let apple = target == AppleArm64
+      wholeArchives
+        | apple = ["-Wl,-force_load," <> archive | archive <- archives]
+        | otherwise = ["-Wl,--whole-archive"] <> archives <> ["-Wl,--no-whole-archive"]
+      exports
+        | apple = []
+        | otherwise = ["-Wl,--export-dynamic"]
+      dynamicLoader
+        | apple = []
+        | otherwise = ["-ldl"]
+  runTool compiler (hostArguments <> exports <> objects <> wholeArchives <> linkArguments <> ["-lm", "-lpthread"] <> dynamicLoader <> cxxArguments <> ["-o", output])
 
 -- | Whether Clang finds an LLD that can read its bitcode; see
 -- 'lldReadsClangBitcode'. Clang with @-fuse-ld=lld@ runs the @ld.lld@ that

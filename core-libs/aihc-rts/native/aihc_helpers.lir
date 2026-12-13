@@ -21,6 +21,8 @@ const @WORD_HIGH_BIT = 63
 extern func @aihc_lir_take_resume(ptr, ptr, ptr) cc c
 
 extern func @aihc_apply_slow(ptr, ptr, i64, i64, ptr, ptr) -> ptr cc c
+; The era of the heap census -he. Only a profile build reads it.
+extern data @aihc_heap_era
 
 extern func @aihc_block_on_blackhole(ptr, ptr, ptr) -> ptr cc c
 
@@ -552,6 +554,10 @@ enter_frame:
 ; The helper builds the object when it fits below the heap limit. Then no
 ; collection runs, and no value moves. If the object does not fit, the
 ; runtime builds it.
+;
+; In a profile build, the object has one more word after its fields: the era
+; word, which gets the current era. See
+; docs/aihc-manual/src/developers/heap-eras.md.
 export func @aihc_lir_apply_partial(%hp: ptr, %sp: ptr, %base: ptr, %current: ptr, %continuation: ptr, %count: i64, %word: i64) {
 entry:
   %arguments = stack.alloc 8 align 8
@@ -563,7 +569,9 @@ entry:
   %held_end = add i64 %held_bytes, 8
   %total = call @aihc_info_count(%next_header)
   %total_bytes = mul i64 %total, 8
-  %size = add i64 %total_bytes, 8
+  %era_bytes = mul i64 @AIHC_ERA_WORDS, 8
+  %object_bytes = add i64 %total_bytes, 8
+  %size = add i64 %object_bytes, %era_bytes
   %partial_hp = ptr.add %hp, %size
   %hp_limit = call @aihc_heap_limit(%base)
   %fits = le.u ptr %partial_hp, %hp_limit
@@ -584,6 +592,16 @@ field:
 done:
   %next_word = ptr.to_int %next_header
   store i64 %next_word, [%hp] align 8
+  %has_era = ne i64 @AIHC_ERA_WORDS, 0
+  br %has_era, era, fields
+
+era:
+  %era_value = load i64 [@aihc_heap_era] align 8
+  %era_slot = ptr.add %hp, %object_bytes
+  store i64 %era_value, [%era_slot] align 8
+  jump fields
+
+fields:
   %has_value = ne i64 %count, 0
   br %has_value, value, finish
 

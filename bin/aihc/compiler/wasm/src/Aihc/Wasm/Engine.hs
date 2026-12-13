@@ -22,6 +22,11 @@
 -- A native engine is a native program that speaks the same protocol. It
 -- runs the closures of a list, by index, and it has no sandbox. See
 -- 'withNativeEngine'.
+--
+-- The native engine of the repl is a native program that loads code while
+-- it lives. The compiler writes a native object for each input, and
+-- 'loadNativeObject' puts the code of the object into the memory of the
+-- program. No linker runs for an input. See 'withNativeReplEngine'.
 module Aihc.Wasm.Engine
   ( Engine,
     EngineStream (..),
@@ -29,12 +34,18 @@ module Aihc.Wasm.Engine
     engineDriverPath,
     lineEngine,
     engineGuestPath,
+    nativeGuestPaths,
     engineNodeCommand,
     linkImage,
     linkSharedModule,
     withEngine,
     withOutputEngine,
     withNativeEngine,
+    withNativeReplEngine,
+    NativeLoader,
+    newNativeLoader,
+    loadNativeObject,
+    tryRunNativeClosure,
     loadSharedModule,
     callFunction,
     startGuest,
@@ -46,13 +57,23 @@ module Aihc.Wasm.Engine
 where
 
 import Aihc.DataFiles (getDataFileName)
-import Aihc.Native (readWasmClangProcessWithExitCode, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native (readWasmClangProcessWithExitCode, renderLinkedGlobalSymbol, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native.Load (LinkedObject (..), LoadLayout (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadUndefinedNames, readLoadObject)
 import Aihc.Wasm.Engine.Protocol
 import Control.Exception (bracket, onException)
-import Control.Monad (void)
+import Control.Monad (forM_, unless, void)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Word (Word64)
+import Numeric (readHex, showHex)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.IO (BufferMode (..), Handle, hClose, hFlush, hIsEOF, hSetBuffering)
@@ -66,6 +87,12 @@ engineDriverPath = getDataFileName "compiler/wasm/runtime/driver.mjs"
 -- closures. Build it with the image link to get such an image.
 engineGuestPath :: IO FilePath
 engineGuestPath = getDataFileName "compiler/wasm/runtime/Guest.hs"
+
+-- | The source files of the native engine of the repl: the main module
+-- and the C file of the protocol. Build them as one executable with the
+-- image link of a native target.
+nativeGuestPaths :: IO (FilePath, FilePath)
+nativeGuestPaths = (,) <$> getDataFileName "compiler/native/runtime/Guest.hs" <*> getDataFileName "compiler/native/runtime/aihc_repl_engine.c"
 
 -- | The Node.js command. @AIHC_NODE@ replaces the default command.
 engineNodeCommand :: IO FilePath
@@ -175,6 +202,86 @@ withEngineStreams engineStreams readable image action = do
 -- standard error of the program is the standard error of the caller.
 withNativeEngine :: Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
 withNativeEngine directory program = withEngineProcess Nothing (proc program []) {cwd = directory}
+
+-- | Start the native engine of the repl, run the action, and stop the
+-- engine. The program is an image of the native guest of
+-- 'nativeGuestPaths'. The function gets the bytes that the program writes
+-- to its standard output and to its standard error. The program runs in
+-- the current directory, and it has no sandbox.
+withNativeReplEngine :: (EngineStream -> ByteString -> IO ()) -> FilePath -> (Engine -> IO value) -> IO value
+withNativeReplEngine write program = withEngineProcess (Just write) (proc program [])
+
+-- | The objects that a native engine loaded, and the addresses of their
+-- global symbols.
+data NativeLoader = NativeLoader
+  { loaderEngine :: !Engine,
+    loaderSymbols :: !(IORef (Map Text Word64))
+  }
+
+newNativeLoader :: Engine -> IO NativeLoader
+newNativeLoader engine = NativeLoader engine <$> newIORef Map.empty
+
+-- | Load the code of an object into the memory of a native engine. An
+-- undefined symbol of the object is a global symbol of an object that the
+-- engine loaded before, or a symbol of the program of the engine.
+loadNativeObject :: NativeLoader -> FilePath -> IO ()
+loadNativeObject loader path = do
+  object <- either (failWith . T.unpack) pure . readLoadObject =<< BS.readFile path
+  known <- readIORef (loaderSymbols loader)
+  let missing = filter (`Map.notMember` known) (loadUndefinedNames object)
+  found <- fmap concat (mapM (lookupSymbols (loaderEngine loader)) (chunks 256 missing))
+  let symbols = Map.union known (Map.fromList [(name, address) | (name, address) <- zip missing found, address /= 0])
+      layout = layoutLoadObject object
+  base <- readAddress =<< engineCommand (loaderEngine loader) ("allocate " <> BS8.pack (showHex (layoutSize layout) ""))
+  linked <- either (failWith . T.unpack) pure (linkLoadObject object layout base (`Map.lookup` symbols))
+  -- A line of the protocol has at most 64 KB of the block, as 128 KB of
+  -- text.
+  forM_ (zip [0 :: Int, 65536 ..] (chunkBytes 65536 (linkedBytes linked))) $ \(offset, bytes) ->
+    unless (BS.all (== 0) bytes) $
+      void (engineCommand (loaderEngine loader) ("write " <> BS8.pack (showHex (base + fromIntegral offset) "") <> " " <> encodeHexadecimal bytes))
+  forM_ (layoutParts layout) $ \(offset, size, access) ->
+    void (engineCommand (loaderEngine loader) (BS8.pack (unwords ["protect", showHex (base + offset) "", showHex size "", accessName access])))
+  modifyIORef' (loaderSymbols loader) (\current -> Map.union (Map.fromList (linkedGlobals linked)) (Map.union current symbols))
+  where
+    failWith message = ioError (userError ("cannot load the object " <> path <> ": " <> message))
+    accessName access =
+      case access of
+        AccessCode -> "rx"
+        AccessReadOnly -> "r"
+        AccessData -> "rw"
+    chunks size items
+      | null items = []
+      | otherwise = take size items : chunks size (drop size items)
+    chunkBytes size bytes
+      | BS.null bytes = []
+      | otherwise = BS.take size bytes : chunkBytes size (BS.drop size bytes)
+
+-- | The address of each symbol of the program of the engine, or zero for a
+-- symbol that the program does not have.
+lookupSymbols :: Engine -> [Text] -> IO [Word64]
+lookupSymbols _ [] = pure []
+lookupSymbols engine names = do
+  reply <- engineCommand engine ("symbols " <> BS8.unwords (map (encodeHexadecimal . TE.encodeUtf8) names))
+  addresses <- mapM readAddress (BS8.words reply)
+  unless (length addresses == length names) (ioError (userError "the engine gave a wrong number of symbol addresses"))
+  pure addresses
+
+readAddress :: ByteString -> IO Word64
+readAddress text =
+  case readHex (BS8.unpack (BS8.strip text)) of
+    [(address, "")] -> pure address
+    _ -> ioError (userError ("the engine gave the address " <> BS8.unpack text))
+
+-- | Run a closure that a loaded object defines. The closure is the static
+-- value of the type @IO ()@ that the package, the module, and the name
+-- identify. The result has the text of the exception of the closure.
+tryRunNativeClosure :: NativeLoader -> Text -> Text -> Text -> IO (Either String [ByteString])
+tryRunNativeClosure loader package moduleName name = do
+  symbols <- readIORef (loaderSymbols loader)
+  let symbol = renderLinkedGlobalSymbol (T.intercalate "\0" [package, moduleName, name])
+  case Map.lookup symbol symbols of
+    Just address -> tryRunAddress (loaderEngine loader) address
+    Nothing -> pure (Left ("unknown closure " <> T.unpack symbol))
 
 -- | Start a process that speaks the protocol of the driver, run the
 -- action, and stop the process. The process writes one reply when it is

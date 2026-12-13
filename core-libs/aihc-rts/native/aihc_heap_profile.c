@@ -10,7 +10,10 @@
    census sees is live at that time. See aihc_heap_census in aihc_gc.c.
 
    -hT puts the objects into one band for each object kind. -hi puts them
-   into one band for each info table. The band of an info table has the
+   into one band for each info table. -he puts them into one band for each
+   era, which the era word of each object gives. Only a program built with
+   --profile has era words. See docs/aihc-manual/src/developers/
+   heap-eras.md. The band of an info table has the
    name of its function or constructor when the unit of the table was built
    with --profile, because such a table names a cost-centre descriptor
    after its byte fields. The band of another table has the object kind
@@ -80,6 +83,19 @@ typedef struct {
 } AihcHeapProfileEntry;
 
 static AihcHeapProfileEntry *aihc_heap_profile_entries;
+
+/* The bytes of each era in the running census of -he: an open address
+   table with linear probes, keyed by the era. A slot with zero bytes is
+   free, because each object has one word or more. */
+typedef struct {
+  uint64_t era;
+  uint64_t bytes;
+} AihcHeapProfileEra;
+
+static AihcHeapProfileEra *aihc_heap_profile_eras;
+/* Zero or a power of two. */
+static size_t aihc_heap_profile_era_capacity;
+static size_t aihc_heap_profile_era_count;
 /* Zero or a power of two. */
 static size_t aihc_heap_profile_capacity;
 static size_t aihc_heap_profile_count_used;
@@ -291,6 +307,69 @@ static void aihc_heap_profile_add_info(const AihcInfo *info, uint64_t bytes) {
   aihc_heap_profile_entries[slot].bytes += bytes;
 }
 
+static size_t aihc_heap_profile_era_slot(uint64_t era, size_t mask) {
+  return (size_t)((era * UINT64_C(0x9e3779b97f4a7c15)) >> 32) & mask;
+}
+
+static void aihc_heap_profile_eras_grow(void) {
+  size_t capacity = aihc_heap_profile_era_capacity == 0
+                        ? 64
+                        : 2 * aihc_heap_profile_era_capacity;
+  AihcHeapProfileEra *eras = calloc(capacity, sizeof(*eras));
+  if (eras == NULL) {
+    aihc_fail("out of memory");
+  }
+  for (size_t index = 0; index < aihc_heap_profile_era_capacity; ++index) {
+    const AihcHeapProfileEra *entry = &aihc_heap_profile_eras[index];
+    if (entry->bytes == 0) {
+      continue;
+    }
+    size_t slot = aihc_heap_profile_era_slot(entry->era, capacity - 1);
+    while (eras[slot].bytes != 0) {
+      slot = (slot + 1) & (capacity - 1);
+    }
+    eras[slot] = *entry;
+  }
+  free(aihc_heap_profile_eras);
+  aihc_heap_profile_eras = eras;
+  aihc_heap_profile_era_capacity = capacity;
+}
+
+static void aihc_heap_profile_add_era(uint64_t era, uint64_t bytes) {
+  if (2 * (aihc_heap_profile_era_count + 1) > aihc_heap_profile_era_capacity) {
+    aihc_heap_profile_eras_grow();
+  }
+  size_t mask = aihc_heap_profile_era_capacity - 1;
+  size_t slot = aihc_heap_profile_era_slot(era, mask);
+  while (aihc_heap_profile_eras[slot].bytes != 0 &&
+         aihc_heap_profile_eras[slot].era != era) {
+    slot = (slot + 1) & mask;
+  }
+  if (aihc_heap_profile_eras[slot].bytes == 0) {
+    aihc_heap_profile_eras[slot].era = era;
+    ++aihc_heap_profile_era_count;
+  }
+  aihc_heap_profile_eras[slot].bytes += bytes;
+}
+
+static int aihc_heap_profile_era_order(const void *left, const void *right) {
+  uint64_t a = ((const AihcHeapProfileEra *)left)->era;
+  uint64_t b = ((const AihcHeapProfileEra *)right)->era;
+  return (a > b) - (a < b);
+}
+
+/* The option of the mode, for the JOB line. */
+static const char *aihc_heap_profile_option(void) {
+  switch (aihc_heap_profile_mode) {
+  case AIHC_HEAP_PROFILE_BY_TYPE:
+    return "-hT";
+  case AIHC_HEAP_PROFILE_BY_ERA:
+    return "-he";
+  default:
+    return "-hi";
+  }
+}
+
 /* The default file is the program name with .hp added, in the current
    directory, as in GHC. -po<stem> gives the stem in place of the program
    name. */
@@ -330,9 +409,7 @@ static void aihc_heap_profile_open(void) {
   fprintf(aihc_heap_profile_file,
           "JOB \"%s +RTS %s -RTS\"\nDATE \"%s\"\nSAMPLE_UNIT \"seconds\"\n"
           "VALUE_UNIT \"bytes\"\n",
-          program == NULL ? "aihc" : program,
-          aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_TYPE ? "-hT" : "-hi",
-          date);
+          program == NULL ? "aihc" : program, aihc_heap_profile_option(), date);
 }
 
 static double aihc_heap_profile_seconds(uint64_t now_ns) {
@@ -369,8 +446,15 @@ void aihc_heap_profile_request(const char *mode) {
     aihc_heap_profile_mode = AIHC_HEAP_PROFILE_BY_TYPE;
   } else if (strcmp(mode, "i") == 0) {
     aihc_heap_profile_mode = AIHC_HEAP_PROFILE_BY_INFO;
+  } else if (strcmp(mode, "e") == 0) {
+    /* Only the objects of a profile build have an era word. */
+    if (AIHC_ERA_WORDS == 0) {
+      aihc_fail("the RTS option -he needs a program built with aihc build "
+                "--profile");
+    }
+    aihc_heap_profile_mode = AIHC_HEAP_PROFILE_BY_ERA;
   } else {
-    aihc_fail("unknown heap profile in RTS option -h: use -hT or -hi");
+    aihc_fail("unknown heap profile in RTS option -h: use -hT, -hi, or -he");
   }
   aihc_heap_profile_start_ns = aihc_host_monotonic_ns();
   aihc_heap_profile_last_ns = aihc_heap_profile_start_ns;
@@ -432,11 +516,20 @@ void aihc_heap_profile_begin(void) {
            aihc_heap_profile_capacity * sizeof(*aihc_heap_profile_entries));
   }
   aihc_heap_profile_count_used = 0;
+  if (aihc_heap_profile_eras != NULL) {
+    memset(aihc_heap_profile_eras, 0,
+           aihc_heap_profile_era_capacity * sizeof(*aihc_heap_profile_eras));
+  }
+  aihc_heap_profile_era_count = 0;
 }
 
 void aihc_heap_profile_count(const AihcValue *object, uint64_t bytes) {
   if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_TYPE) {
     aihc_heap_profile_kind_bytes[aihc_heap_profile_kind_of(object)] += bytes;
+  } else if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_ERA) {
+    /* The era word is the last word of the object. */
+    aihc_heap_profile_add_era(
+        ((const AihcSlot *)object)[bytes / sizeof(AihcSlot) - 1], bytes);
   } else {
     aihc_heap_profile_add_info(aihc_value_info_table(object), bytes);
   }
@@ -464,6 +557,26 @@ void aihc_heap_profile_end(void) {
       }
     }
     aihc_heap_profile_write_bands(bands, count);
+  } else if (aihc_heap_profile_mode == AIHC_HEAP_PROFILE_BY_ERA) {
+    /* The bands of the eras are in the order of the eras. Each era has one
+       entry, so no two bands have the same name. */
+    AihcHeapProfileEra *eras =
+        malloc((aihc_heap_profile_era_count + 1) * sizeof(*eras));
+    if (eras == NULL) {
+      aihc_fail("out of memory");
+    }
+    size_t count = 0;
+    for (size_t index = 0; index < aihc_heap_profile_era_capacity; ++index) {
+      if (aihc_heap_profile_eras[index].bytes != 0) {
+        eras[count++] = aihc_heap_profile_eras[index];
+      }
+    }
+    qsort(eras, count, sizeof(*eras), aihc_heap_profile_era_order);
+    for (size_t index = 0; index < count; ++index) {
+      fprintf(aihc_heap_profile_file, "%" PRIu64 "\t%" PRIu64 "\n",
+              eras[index].era, eras[index].bytes);
+    }
+    free(eras);
   } else if (aihc_heap_profile_count_used != 0) {
     AihcHeapProfileBand *bands =
         malloc(aihc_heap_profile_count_used * sizeof(*bands));

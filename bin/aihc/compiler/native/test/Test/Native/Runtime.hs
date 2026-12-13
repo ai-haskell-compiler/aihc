@@ -6,6 +6,7 @@ module Test.Native.Runtime
 where
 
 import Aihc.Json qualified as J
+import Aihc.Lir.Lower (heapErasCArguments)
 import Aihc.Native (NativeTarget (Llvm), backendCompiler)
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), cachedRuntimeArchive)
 import Data.ByteString qualified as BS
@@ -86,7 +87,9 @@ tests =
       tickyReportTest,
       heapProfileTest "-hT gives each object kind a band of live bytes" "-hT",
       heapProfileTest "-hi gives each info table a band of live bytes" "-hi",
-      memoryLogTest
+      memoryLogTest,
+      heapEraTest,
+      heapEraRefusedTest
     ]
 
 -- | Compile one C program against the selected runtime with a 64-byte initial
@@ -102,29 +105,39 @@ runtimeProgramTestWith :: String -> [String] -> (FilePath -> [(String, String)])
 runtimeProgramTestWith name programArguments extraEnvironment source check =
   testCase name $
     withSystemTempDirectory "aihc-runtime" $ \directory -> do
-      -- The tiny semispace forces a collection in every one of these
-      -- programs, so the runtime archive is built for this test rather than
-      -- taken from the store. Every test here shares that one archive.
-      build <- cachedRuntimeArchive Llvm ["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NURSERY_BYTES=64", "-DAIHC_GEN2_MINIMUM_BYTES=4096", "-DAIHC_MARK_SLICE_FLOOR=256", "-DAIHC_MARK_SLICE_CAP=512"]
-      let executable = directory </> "program"
-          arguments =
-            ["-std=c11", "-Wall", "-Wextra", "-Werror"]
-              <> concatMap (\include -> ["-I", include]) (runtimeBuildIncludeDirectories build)
-              -- "-x c" reads the program from stdin; "-x none" ends it so the
-              -- archive is a linker input rather than another C source.
-              <> ["-x", "c", "-", "-x", "none", runtimeBuildArchive build, "-lm", "-lpthread", "-o", executable]
-      -- Link with the driver that built the archive, so a host whose "cc" is
-      -- not Clang cannot mix two toolchains in one program.
-      (compiler, _targetArguments) <- backendCompiler Llvm
-      (compilerExit, _compilerOut, compilerErr) <- readProcessWithExitCode compiler arguments source
-      assertEqual ("C compiler diagnostics:\n" <> compilerErr) ExitSuccess compilerExit
-      inherited <- getEnvironment
-      let extra = extraEnvironment directory
-          environment = extra <> [entry | entry@(variable, _) <- inherited, variable `notElem` map fst extra]
-          process = (proc executable programArguments) {env = Just environment}
-      (programExit, _programOut, programErr) <- readCreateProcessWithExitCode process ""
+      (programExit, programErr) <- runRuntimeProgram [] directory programArguments extraEnvironment source
       assertEqual ("runtime diagnostics:\n" <> programErr) ExitSuccess programExit
       check directory
+
+-- | Compile one C program in the directory against the runtime archive
+-- of the tests, with the extra C arguments added to the archive and to the
+-- program. Then, run it and give its exit status and its stderr.
+runRuntimeProgram :: [String] -> FilePath -> [String] -> (FilePath -> [(String, String)]) -> String -> IO (ExitCode, String)
+runRuntimeProgram extraCArguments directory programArguments extraEnvironment source = do
+  -- The tiny semispace forces a collection in every one of these
+  -- programs, so the runtime archive is built for this test rather than
+  -- taken from the store. Every test with the same extra C arguments
+  -- shares that one archive.
+  build <- cachedRuntimeArchive Llvm (["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NURSERY_BYTES=64", "-DAIHC_GEN2_MINIMUM_BYTES=4096", "-DAIHC_MARK_SLICE_FLOOR=256", "-DAIHC_MARK_SLICE_CAP=512"] <> extraCArguments)
+  let executable = directory </> "program"
+      arguments =
+        ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+          <> extraCArguments
+          <> concatMap (\include -> ["-I", include]) (runtimeBuildIncludeDirectories build)
+          -- "-x c" reads the program from stdin; "-x none" ends it so the
+          -- archive is a linker input rather than another C source.
+          <> ["-x", "c", "-", "-x", "none", runtimeBuildArchive build, "-lm", "-lpthread", "-o", executable]
+  -- Link with the driver that built the archive, so a host whose "cc" is
+  -- not Clang cannot mix two toolchains in one program.
+  (compiler, _targetArguments) <- backendCompiler Llvm
+  (compilerExit, _compilerOut, compilerErr) <- readProcessWithExitCode compiler arguments source
+  assertEqual ("C compiler diagnostics:\n" <> compilerErr) ExitSuccess compilerExit
+  inherited <- getEnvironment
+  let extra = extraEnvironment directory
+      environment = extra <> [entry | entry@(variable, _) <- inherited, variable `notElem` map fst extra]
+      process = (proc executable programArguments) {env = Just environment}
+  (programExit, _programOut, programErr) <- readCreateProcessWithExitCode process ""
+  pure (programExit, programErr)
 
 -- | Mutable references are boxed arrays of one element, and both live in
 -- aihc_mutvar.lir and aihc_array.lir. Compiled code reads and writes the
@@ -1496,6 +1509,105 @@ heapProfileSource =
       "  if (fclose(expected) != 0) return 4;",
       "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
       "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
+
+-- | The census of -he puts the bytes of each object into the band of its
+-- era. The program keeps an array of era 1 and an array of era 2 through
+-- one collection, which copies both. Then it drops the array of era 2 and
+-- collects again. The first census must show the two arrays in their own
+-- eras, so the copy kept the era word. The second census must show no
+-- band for era 2. The program has the archive of a profile build, because
+-- only that build has era words.
+heapEraTest :: TestTree
+heapEraTest =
+  testCase "-he gives each era a band of live bytes" $
+    withSystemTempDirectory "aihc-runtime" $ \directory -> do
+      (programExit, programErr) <-
+        runRuntimeProgram
+          heapErasCArguments
+          directory
+          ["+RTS", "-he", "-i0", "-poheap", "-RTS"]
+          (\path -> [("AIHC_HEAP_TEST_DIRECTORY", path)])
+          heapEraSource
+      assertEqual ("runtime diagnostics:\n" <> programErr) ExitSuccess programExit
+      profile <- readFile (directory </> "heap.hp")
+      expected <- readFile (directory </> "expected")
+      let samples = heapSamples (lines profile)
+      (both, kept) <- case drop (length samples - 3) samples of
+        [first, second, final] | final == Map.empty -> pure (first, second)
+        _ -> assertFailure ("two censuses and an empty last sample:\n" <> profile)
+      (keptBytes, droppedBytes) <- case map read (words expected) of
+        [a, b] -> pure (a, b)
+        _ -> assertFailure ("the program wrote two sizes:\n" <> expected)
+      assertEqual ("the bands of the first census:\n" <> profile) ["1", "2"] (Map.keys both)
+      assertEqual ("the bytes of era 2 in the first census:\n" <> profile) droppedBytes (Map.findWithDefault 0 "2" both)
+      assertBool ("era 1 holds the kept array in the first census:\n" <> profile) (Map.findWithDefault 0 "1" both >= keptBytes)
+      assertEqual ("the bands of the second census:\n" <> profile) ["1"] (Map.keys kept)
+      assertEqual
+        ("era 1 keeps its bytes in the second census:\n" <> profile)
+        (Map.findWithDefault 0 "1" both)
+        (Map.findWithDefault 0 "1" kept)
+
+-- | A program without era words cannot give the census of -he. The option
+-- must stop the program with a message that names the cause.
+heapEraRefusedTest :: TestTree
+heapEraRefusedTest =
+  testCase "-he stops a program that has no era words" $
+    withSystemTempDirectory "aihc-runtime" $ \directory -> do
+      (programExit, programErr) <-
+        runRuntimeProgram [] directory ["+RTS", "-he", "-RTS"] (const []) heapEraRefusedSource
+      assertBool ("the program must fail:\n" <> programErr) (programExit /= ExitSuccess)
+      assertBool
+        ("the message names the profile build:\n" <> programErr)
+        ("the RTS option -he needs a program built with aihc build --profile" `T.isInfixOf` T.pack programErr)
+
+-- | Allocate one array in era 1 and one in era 2. Collect with both as roots,
+-- then with only the array of era 1. Write the bytes of the two arrays to
+-- @expected@.
+heapEraSource :: String
+heapEraSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <inttypes.h>",
+      "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include <unistd.h>",
+      "int main(int argc, char *const argv[]) {",
+      "  if (chdir(getenv(\"AIHC_HEAP_TEST_DIRECTORY\")) != 0) return 1;",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  if (aihc_heap_profile_mode != AIHC_HEAP_PROFILE_BY_ERA) return 2;",
+      "  if (getUserEra() != 1) return 3;",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcSlot roots[2];",
+      "  aihc_ensure_heap(capability, aihc_array_words(100), 0, NULL, NULL);",
+      "  roots[0] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 100, 0);",
+      "  if (incrementUserEra(1) != 2) return 4;",
+      "  aihc_ensure_heap(capability, aihc_array_words(300), 1, roots, NULL);",
+      "  roots[1] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 300, 0);",
+      "  aihc_gc_collect_generation(capability, 2, 2, roots, NULL);",
+      "  FILE *expected = fopen(\"expected\", \"w\");",
+      "  if (expected == NULL) return 5;",
+      "  fprintf(expected, \"%\" PRIu64 \" %\" PRIu64 \"\\n\",",
+      "          sizeof(AihcSlot) * aihc_value_words(aihc_untag(roots[0])),",
+      "          sizeof(AihcSlot) * aihc_value_words(aihc_untag(roots[1])));",
+      "  if (fclose(expected) != 0) return 6;",
+      "  aihc_gc_collect_generation(capability, 2, 1, roots, NULL);",
+      "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
+
+-- | Read the RTS options. The option -he must stop the program first.
+heapEraRefusedSource :: String
+heapEraRefusedSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
       "  return 0;",
       "}"
     ]
