@@ -1120,6 +1120,9 @@ typeApplicationSpine :: Type -> (Type, [(Bool, Type)])
 typeApplicationSpine = go []
   where
     go arguments (TSourceSpan _ inner) = go arguments inner
+    -- GHC looks through parentheses at the head: @(S) f@ applies the
+    -- synonym @S@ to @f@, as @S f@ does.
+    go arguments@(_ : _) (TParen inner) = go arguments inner
     go arguments (TApp function argument) = go ((False, argument) : arguments) function
     go arguments (TTypeApp function argument) = go ((True, argument) : arguments) function
     go arguments headType = (headType, arguments)

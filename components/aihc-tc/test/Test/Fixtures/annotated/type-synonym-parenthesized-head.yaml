@@ -1,0 +1,14 @@
+extensions: [TypeFamilies, PolyKinds]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, PolyKinds #-}
+  module Test where
+  data Maybe a = Nothing | Just a
+  type S f = f
+  type family F (a :: k) :: k
+  type instance F Maybe = (S) Maybe
+  x :: (S) Maybe a
+  x = Nothing
+typechecks: [true]
+status: pass
+reason: GHC looks through the parentheses around a type synonym at the head of an application.

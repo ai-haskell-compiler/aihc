@@ -49,7 +49,7 @@ import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataCon
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
-import Aihc.Tc.FunDep (checkInstanceFunDeps)
+import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
 import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, nubOrd, predMetaVars, quantifiableEquality)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
@@ -5536,7 +5536,10 @@ registerInstanceDecl origin instanceDecl =
       bootName <- bootInstanceDictName origin (ciTyCon classInfo) headTys
       dictName <- maybe (allocateInstanceDictName origin classNameText headTys) pure bootName
       context <- surfaceContextToPreds tvEnv (instanceDeclContext instanceDecl)
-      checkInstanceTermination (knownSourceSpan (nameSourceSpan className)) headTys context
+      -- GHC counts the invisible kind arguments of the head too. In
+      -- @instance Show a => Show# a@, the head is @Show# \@LiftedRep a@.
+      terminationHead <- classDependencyArguments classInfo headTys
+      checkInstanceTermination (knownSourceSpan (nameSourceSpan className)) terminationHead context
       -- The head check fixed the kinds; the same order as the annotation
       -- pass keeps the dictionary's type arguments aligned with its
       -- type lambdas.

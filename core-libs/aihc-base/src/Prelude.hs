@@ -1461,6 +1461,12 @@ instance GHC.Base.MonadPlus List
 
 instance GHC.Base.MonadPlus Maybe
 
+instance GHC.Base.Alternative Proxy where
+  empty = Proxy
+  _ <|> _ = Proxy
+
+instance GHC.Base.MonadPlus Proxy
+
 -- | Match GHC: 'fail' throws an 'IOError' that 'isUserError' accepts.
 instance MonadFail IO where
   fail message = ioError (userError message)
