@@ -158,6 +158,7 @@ import Aihc.Cli.StageReport
     newUnitClock,
     readUnitTimes,
     renderStageReport,
+    stageClockNSec,
     timeStage,
   )
 import Aihc.Cli.Store (defaultStoreRoot)
@@ -358,7 +359,6 @@ import Data.Text.Foreign qualified as Text.Foreign
 import Data.Text.IO qualified as TIO
 import Data.Typeable (eqT, (:~:) (Refl))
 import Data.Word (Word64)
-import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle.Lock qualified as HandleLock
@@ -5184,7 +5184,7 @@ reuseFromCache context key stampPath reuse =
 
 runBackendUnit :: PackageTaskContext -> UnitRuntime -> IO ()
 runBackendUnit context runtime = do
-  started <- getMonotonicTimeNSec
+  started <- stageClockNSec
   result <- atomically (readTMVar (runtimeTypeResult runtime))
   -- The FC of the unit is this task's: once it is compiled it is gone.
   pending <- atomically (takeTMVar (runtimeBackendInput runtime))
@@ -5229,7 +5229,7 @@ runBackendUnit context runtime = do
                 )
             )
         publishToCache context (unitCacheKey context (runtimeUnit runtime) (pendingStampInputs stamp)) (pendingStampPath stamp) files
-      ended <- getMonotonicTimeNSec
+      ended <- stageClockNSec
       let unitPhases = withOtherTime started ended phaseTimings
           clock = runtimeClock runtime
       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> unitPhases, ()))
@@ -5238,7 +5238,7 @@ runBackendUnit context runtime = do
       addStageTime clock StageNative (backendNativeNs unitPhases)
       addStageTime clock StageBackendOther (backendOtherNs unitPhases)
     _ -> do
-      ended <- getMonotonicTimeNSec
+      ended <- stageClockNSec
       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> withOtherTime started ended mempty, ()))
 
 -- | Load interfaces for source imports and resolved FC value references.
@@ -5413,9 +5413,9 @@ builtinFunctionScope currentPackage visibleExports =
 
 measureTime :: IO a -> IO (a, Word64)
 measureTime action = do
-  start <- getMonotonicTimeNSec
+  start <- stageClockNSec
   value <- action
-  end <- getMonotonicTimeNSec
+  end <- stageClockNSec
   pure (value, end - start)
 
 withOtherTime :: Word64 -> Word64 -> BackendPhaseTimings -> BackendPhaseTimings

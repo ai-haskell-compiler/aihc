@@ -13,6 +13,7 @@ module Aihc.Cli.StageReport
     addStageTime,
     markStageReused,
     timeStage,
+    stageClockNSec,
     readUnitTimes,
     renderStageReport,
   )
@@ -27,6 +28,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
+import Control.Concurrent (getNumCapabilities)
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showFFloat)
 
@@ -95,9 +97,9 @@ markStageReused (UnitClock ref) stage =
 timeStage :: UnitClock -> Stage -> IO a -> IO a
 timeStage clock@(UnitClock ref) stage action = do
   before <- totalTime <$> readIORef ref
-  started <- getMonotonicTimeNSec
+  started <- stageClockNSec
   result <- action
-  ended <- getMonotonicTimeNSec
+  ended <- stageClockNSec
   after <- totalTime <$> readIORef ref
   let elapsed = ended - started
       nested = min elapsed (after - before)
@@ -105,6 +107,24 @@ timeStage clock@(UnitClock ref) stage action = do
   pure result
   where
     totalTime = sum . Map.elems . clockTimes
+
+-- | The clock of the stage times, in nanoseconds. With one capability, it
+-- is the CPU time of the process and of its child processes that ended.
+-- Then the tasks run one after the other, and a stage time does not include
+-- the time that the process waits for a processor while other processes
+-- use the machine. With more capabilities, the CPU time of the process
+-- does not belong to one task, so the clock is the wall clock.
+stageClockNSec :: IO Word64
+stageClockNSec = do
+  capabilities <- getNumCapabilities
+  if capabilities == 1
+    then do
+      cpu <- c_aihc_cpu_time_ns
+      if cpu == 0 then getMonotonicTimeNSec else pure cpu
+    else getMonotonicTimeNSec
+
+foreign import ccall unsafe "aihc_cpu_time_ns"
+  c_aihc_cpu_time_ns :: IO Word64
 
 -- | The times of a unit, for the report.
 data UnitTimes = UnitTimes
@@ -164,9 +184,11 @@ renderStageReport capabilities units =
       "# excess_ms = time of the unit - time at the median throughput of the stage.",
       "# A stage that reused its artifacts from an earlier build is not in the report.",
       "# Each table starts at the lowest throughput.",
-      "# The times are wall times of the tasks. In a parallel build, a task also waits",
-      "# for locks and for the collections of the garbage collector. For times with",
-      "# less noise, build with one capability: +RTS -N1 -RTS.",
+      "# With one capability, the times are CPU times of the process and of the C",
+      "# compilers that it runs. Other processes on the machine do not change them.",
+      "# With more capabilities, the times are wall times of the tasks. In a parallel",
+      "# build, a task also waits for locks and for the collections of the garbage",
+      "# collector. For times with less noise, build with one capability: +RTS -N1 -RTS.",
       "# Capabilities of this build: " <> show capabilities,
       "",
       "# Summary",

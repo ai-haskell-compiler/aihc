@@ -46,8 +46,10 @@ dependencies. Then it measures one more install of only the package:
     -O LEVEL --timing-report FILE
 
 The timing report gives the time of each compiler stage for each unit. A
-unit is a strongly connected group of modules. One capability keeps the
-times free of the noise of a parallel build. The runtime statistics give the
+unit is a strongly connected group of modules. With one capability, the
+report measures the CPU time of aihc and of the C compilers that it runs.
+Thus the load of other processes on the machine does not change the
+times. The runtime statistics give the
 allocation and the peak heap of the process.
 USAGE
 }
@@ -503,8 +505,12 @@ write_survey() {
 	The columns:
 
 	- Tokens: the lexer tokens of the modules of the package.
-	- ktok/s: thousands of tokens for each second of the compile, from the
-	  parse to the native code. The link is not part of it.
+	- ktok/s: thousands of tokens for each CPU second of the compile, from
+	  the parse to the native code. The CPU time includes the C compilers
+	  that aihc runs. The link is not part of it. With one capability, the
+	  timing report measures CPU time. Thus other processes on the machine
+	  do not change the result much. A slower processor, such as an
+	  efficiency core, still gives a lower result.
 	- Frontend ktok/s: the same for the parse, the splices, the name
 	  resolution and the type check.
 	- Backend ktok/s: the same for the desugar, the optimizer, GRIN and the
