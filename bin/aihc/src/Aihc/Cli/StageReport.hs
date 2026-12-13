@@ -1,6 +1,6 @@
 -- | The stage report of a compile: the time of each compiler stage for
--- each unit, and the throughput of the stage in bytes of source for each
--- second. A unit is a strongly connected group of modules. Each table
+-- each unit, and the throughput of the stage in lexer tokens of source for
+-- each second. A unit is a strongly connected group of modules. Each table
 -- starts at the unit with the lowest throughput, so a source that is
 -- much slower than the other sources of a stage is at the top.
 --
@@ -13,6 +13,7 @@ module Aihc.Cli.StageReport
     addStageTime,
     markStageReused,
     timeStage,
+    stageClockNSec,
     readUnitTimes,
     renderStageReport,
   )
@@ -27,6 +28,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
+import Control.Concurrent (getNumCapabilities)
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showFFloat)
 
@@ -95,9 +97,9 @@ markStageReused (UnitClock ref) stage =
 timeStage :: UnitClock -> Stage -> IO a -> IO a
 timeStage clock@(UnitClock ref) stage action = do
   before <- totalTime <$> readIORef ref
-  started <- getMonotonicTimeNSec
+  started <- stageClockNSec
   result <- action
-  ended <- getMonotonicTimeNSec
+  ended <- stageClockNSec
   after <- totalTime <$> readIORef ref
   let elapsed = ended - started
       nested = min elapsed (after - before)
@@ -105,6 +107,24 @@ timeStage clock@(UnitClock ref) stage action = do
   pure result
   where
     totalTime = sum . Map.elems . clockTimes
+
+-- | The clock of the stage times, in nanoseconds. With one capability, it
+-- is the CPU time of the process and of its child processes that ended.
+-- Then the tasks run one after the other, and a stage time does not include
+-- the time that the process waits for a processor while other processes
+-- use the machine. With more capabilities, the CPU time of the process
+-- does not belong to one task, so the clock is the wall clock.
+stageClockNSec :: IO Word64
+stageClockNSec = do
+  capabilities <- getNumCapabilities
+  if capabilities == 1
+    then do
+      cpu <- c_aihc_cpu_time_ns
+      if cpu == 0 then getMonotonicTimeNSec else pure cpu
+    else getMonotonicTimeNSec
+
+foreign import ccall unsafe "aihc_cpu_time_ns"
+  c_aihc_cpu_time_ns :: IO Word64
 
 -- | The times of a unit, for the report.
 data UnitTimes = UnitTimes
@@ -115,12 +135,16 @@ data UnitTimes = UnitTimes
     -- | The size of the sources of the modules: for each module, its file
     -- or its text after CPP, whichever is larger.
     unitTimesBytes :: !Int,
+    -- | The number of lexer tokens of the sources after CPP, without the
+    -- tokens of the layout rule. The size of a source in tokens does not
+    -- change with its comments and its indentation.
+    unitTimesTokens :: !Int,
     -- | The time of each stage that did work.
     unitTimesStages :: !(Map Stage Word64)
   }
 
-readUnitTimes :: Text -> Text -> Int -> Int -> UnitClock -> IO UnitTimes
-readUnitTimes package label modules bytes (UnitClock ref) = do
+readUnitTimes :: Text -> Text -> Int -> Int -> Int -> UnitClock -> IO UnitTimes
+readUnitTimes package label modules bytes tokens (UnitClock ref) = do
   state <- readIORef ref
   pure
     UnitTimes
@@ -128,6 +152,7 @@ readUnitTimes package label modules bytes (UnitClock ref) = do
         unitTimesLabel = label,
         unitTimesModules = modules,
         unitTimesBytes = bytes,
+        unitTimesTokens = tokens,
         unitTimesStages = Map.withoutKeys (clockTimes state) (clockReused state)
       }
 
@@ -138,9 +163,9 @@ data Row = Row
     rowNs :: !Word64
   }
 
--- | Bytes for each second.
+-- | Tokens for each second.
 rowThroughput :: Row -> Double
-rowThroughput row = fromIntegral (unitTimesBytes (rowUnit row)) / (fromIntegral (max 1 (rowNs row)) / 1e9)
+rowThroughput row = fromIntegral (unitTimesTokens (rowUnit row)) / (fromIntegral (max 1 (rowNs row)) / 1e9)
 
 -- | The report of a build with the given number of capabilities. Each table has the rows of one stage, and the last table
 -- has the sum of the stages of each unit that did all of its frontend
@@ -150,22 +175,26 @@ renderStageReport capabilities units =
   unlines $
     [ "# aihc stage report",
       "#",
-      "# A unit is a strongly connected group of modules. Bytes is the size of the",
-      "# sources: for each module, its file or its text after CPP, whichever is larger.",
-      "# Throughput is bytes / time, in KB/s (1 KB = 1000 bytes).",
+      "# A unit is a strongly connected group of modules. Tokens is the number of",
+      "# lexer tokens of the sources after CPP, without the tokens of the layout rule.",
+      "# Bytes is the size of the sources: for each module, its file or its text after",
+      "# CPP, whichever is larger.",
+      "# Throughput is tokens / time, in thousands of tokens for each second (ktok/s).",
       "# slowdown = median throughput of the stage / throughput of the unit.",
       "# excess_ms = time of the unit - time at the median throughput of the stage.",
       "# A stage that reused its artifacts from an earlier build is not in the report.",
       "# Each table starts at the lowest throughput.",
-      "# The times are wall times of the tasks. In a parallel build, a task also waits",
-      "# for locks and for the collections of the garbage collector. For times with",
-      "# less noise, build with one capability: +RTS -N1 -RTS.",
+      "# With one capability, the times are CPU times of the process and of the C",
+      "# compilers that it runs. Other processes on the machine do not change them.",
+      "# With more capabilities, the times are wall times of the tasks. In a parallel",
+      "# build, a task also waits for locks and for the collections of the garbage",
+      "# collector. For times with less noise, build with one capability: +RTS -N1 -RTS.",
       "# Capabilities of this build: " <> show capabilities,
       "",
       "# Summary",
       renderColumns
         (True : repeat False)
-        (["stage", "units", "time_ms", "bytes", "kb_per_s", "median_kb_per_s"] : map summaryRow tables)
+        (["stage", "units", "time_ms", "tokens", "bytes", "ktok_per_s", "median_ktok_per_s"] : map summaryRow tables)
     ]
       <> concatMap renderTable tables
   where
@@ -191,12 +220,14 @@ summaryRow (name, rows) =
   [ name,
     show (length rows),
     renderMs totalNs,
+    show totalTokens,
     show totalBytes,
-    renderKbps (fromIntegral totalBytes / (fromIntegral (max 1 totalNs) / 1e9)),
-    renderKbps (median (map rowThroughput rows))
+    renderThousands (fromIntegral totalTokens / (fromIntegral (max 1 totalNs) / 1e9)),
+    renderThousands (median (map rowThroughput rows))
   ]
   where
     totalNs = sum (map rowNs rows)
+    totalTokens = sum (map (unitTimesTokens . rowUnit) rows)
     totalBytes = sum (map (unitTimesBytes . rowUnit) rows)
 
 renderTable :: (String, [Row]) -> [String]
@@ -204,8 +235,8 @@ renderTable (name, rows) =
   [ "",
     "# " <> name,
     renderColumns
-      (replicate 6 False <> [True, True])
-      ( ["kb_per_s", "slowdown", "excess_ms", "time_ms", "bytes", "modules", "package", "unit"]
+      (replicate 7 False <> [True, True])
+      ( ["ktok_per_s", "slowdown", "excess_ms", "time_ms", "tokens", "bytes", "modules", "package", "unit"]
           : map renderRow (sortOn rowThroughput rows)
       )
   ]
@@ -214,11 +245,12 @@ renderTable (name, rows) =
     renderRow row =
       let unit = rowUnit row
           throughput = rowThroughput row
-          expectedNs = fromIntegral (unitTimesBytes unit) / max 1e-9 middle * 1e9
-       in [ renderKbps throughput,
+          expectedNs = fromIntegral (unitTimesTokens unit) / max 1e-9 middle * 1e9
+       in [ renderThousands throughput,
             showFFloat (Just 1) (middle / max 1e-9 throughput) "x",
             showFFloat (Just 1) ((fromIntegral (rowNs row) - expectedNs) / 1e6) "",
             renderMs (rowNs row),
+            show (unitTimesTokens unit),
             show (unitTimesBytes unit),
             show (unitTimesModules unit),
             T.unpack (unitTimesPackage unit),
@@ -237,8 +269,9 @@ median values =
 renderMs :: Word64 -> String
 renderMs nanoseconds = showFFloat (Just 3) (fromIntegral nanoseconds / 1e6 :: Double) ""
 
-renderKbps :: Double -> String
-renderKbps bytesPerSecond = showFFloat (Just 1) (bytesPerSecond / 1000) ""
+-- | A number for each second, in thousands for each second.
+renderThousands :: Double -> String
+renderThousands perSecond = showFFloat (Just 1) (perSecond / 1000) ""
 
 -- | Align the columns. A column with a 'True' alignment goes to the left,
 -- and the others go to the right. The last column is not padded, so a
