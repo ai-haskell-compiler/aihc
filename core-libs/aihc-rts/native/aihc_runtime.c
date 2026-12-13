@@ -639,6 +639,42 @@ static char *aihc_append_allocations(char *cursor,
   return aihc_append_text(cursor, "]");
 }
 
+/* The memory accounts as JSON fields. See "Memory accounts" in
+   docs/native-runtime-objects.md. */
+static char *aihc_append_memory_accounts(char *cursor,
+                                         const AihcMachine *machine,
+                                         const AihcMemoryAccounts *accounts) {
+  static const char *const names[AIHC_ACCOUNT_COUNT] = {
+      [AIHC_ACCOUNT_FREE] = ", \"free_max_bytes\": ",
+      [AIHC_ACCOUNT_NURSERY] = ", \"nursery_max_bytes\": ",
+      [AIHC_ACCOUNT_GEN1] = ", \"gen1_max_bytes\": ",
+      [AIHC_ACCOUNT_GEN2] = ", \"gen2_max_bytes\": ",
+      [AIHC_ACCOUNT_LARGE] = ", \"large_max_bytes\": ",
+      [AIHC_ACCOUNT_PINNED] = ", \"pinned_max_bytes\": ",
+      [AIHC_ACCOUNT_STACK] = ", \"stack_max_bytes\": ",
+      [AIHC_ACCOUNT_COMPACT] = ", \"compact_max_bytes\": "};
+  cursor = aihc_append_text(cursor, ", \"max_live_bytes\": ");
+  cursor = aihc_append_decimal(cursor, machine->heap_max_live_bytes);
+  cursor = aihc_append_text(cursor, ", \"resident_max_bytes\": ");
+  cursor = aihc_append_decimal(cursor, aihc_host_resident_max_bytes());
+  cursor = aihc_append_text(cursor, ", \"mapped_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->regions.mapped_bytes);
+  cursor = aihc_append_text(cursor, ", \"mapped_max_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->regions.mapped_max_bytes);
+  for (unsigned account = 0; account < AIHC_ACCOUNT_COUNT; ++account) {
+    cursor = aihc_append_text(cursor, names[account]);
+    cursor = aihc_append_decimal(cursor, accounts->regions.max_bytes[account]);
+  }
+  cursor = aihc_append_text(cursor, ", \"pinned_c_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->pinned_c_bytes);
+  cursor = aihc_append_text(cursor, ", \"pinned_c_max_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->pinned_c_max_bytes);
+  cursor = aihc_append_text(cursor, ", \"gen2_peak_segment_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->gen2_peak_segment_bytes);
+  cursor = aihc_append_text(cursor, ", \"gen2_peak_slot_bytes\": ");
+  return aihc_append_decimal(cursor, accounts->gen2_peak_slot_bytes);
+}
+
 void (*aihc_cost_profile_finish)(void);
 void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
@@ -651,8 +687,9 @@ void aihc_runtime_statistics_report(void) {
     finish();
   }
   aihc_ticky_report();
-  const char *path = aihc_rts_stats_path();
   AihcCapability *capability = aihc_process_capability;
+  aihc_memory_log_finish(capability == NULL ? NULL : capability->machine);
+  const char *path = aihc_rts_stats_path();
   if (path == NULL || capability == NULL || aihc_statistics_reported) {
     return;
   }
@@ -680,10 +717,12 @@ void aihc_runtime_statistics_report(void) {
     mark_time += each->gc_mark_time_ns;
     sweep_time += each->gc_sweep_time_ns;
   }
-  /* The fixed text is less than 700 bytes and the thirty numbers take at
-     most 600. An allocation entry takes its name, which can double
+  AihcMemoryAccounts accounts;
+  aihc_memory_accounts(&accounts);
+  /* The fixed text is less than 1300 bytes and the forty-five numbers take
+     at most 900. An allocation entry takes its name, which can double
      with escapes, and at most 90 more bytes. */
-  size_t capacity = 1536;
+  size_t capacity = 2560;
   uint64_t entry_count = 0;
   AihcAllocationEntry *entries = aihc_allocation_entries(&entry_count);
   for (uint64_t index = 0; index < entry_count; ++index) {
@@ -694,7 +733,7 @@ void aihc_runtime_statistics_report(void) {
     aihc_fail("out of memory");
   }
   char *cursor = text;
-  cursor = aihc_append_text(cursor, "{\"schema\": 5, \"peak_heap_bytes\": ");
+  cursor = aihc_append_text(cursor, "{\"schema\": 6, \"peak_heap_bytes\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->heap_peak_bytes);
   cursor = aihc_append_text(cursor, ", \"allocated_bytes\": ");
   cursor = aihc_append_decimal(cursor, allocated);
@@ -754,6 +793,7 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_decimal(cursor, capability->machine->stm_wait_count);
   cursor = aihc_append_text(cursor, ", \"stm_wake_count\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->stm_wake_count);
+  cursor = aihc_append_memory_accounts(cursor, capability->machine, &accounts);
   if (entries != NULL) {
     cursor = aihc_append_allocations(cursor, entries, entry_count);
     free(entries);

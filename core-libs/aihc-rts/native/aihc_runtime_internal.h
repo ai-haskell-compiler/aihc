@@ -531,6 +531,59 @@ typedef enum {
   AIHC_REGION_COMPACT_IMPORT,
 } AihcRegionKind;
 
+/* The groups of region kinds that the memory accounts count. The blocks
+   that a collection copies away (AIHC_REGION_FROM1) are gen1, and an
+   imported compact region is a compact region. */
+typedef enum {
+  AIHC_ACCOUNT_FREE = 0,
+  AIHC_ACCOUNT_NURSERY,
+  AIHC_ACCOUNT_GEN1,
+  AIHC_ACCOUNT_GEN2,
+  AIHC_ACCOUNT_LARGE,
+  AIHC_ACCOUNT_PINNED,
+  AIHC_ACCOUNT_STACK,
+  AIHC_ACCOUNT_COMPACT,
+  AIHC_ACCOUNT_COUNT,
+} AihcRegionAccount;
+
+/* The memory accounts of the region table, in bytes. The table counts the
+   regions of each group when a run changes its kind, so a read walks
+   nothing. mapped is the memory that the host gave and the table did not
+   give back: the sum of all groups. A maximum is the largest value since
+   the start of the process. Each maximum is separate, so the maxima need
+   not occur at the same time. */
+typedef struct {
+  uint64_t mapped_bytes;
+  uint64_t mapped_max_bytes;
+  uint64_t bytes[AIHC_ACCOUNT_COUNT];
+  uint64_t max_bytes[AIHC_ACCOUNT_COUNT];
+} AihcRegionAccounts;
+
+void aihc_regions_accounts(AihcRegionAccounts *accounts);
+/* The bytes of the regions of one group now. */
+uint64_t aihc_regions_account_bytes(AihcRegionAccount account);
+
+/* The memory accounts of the statistics and of the memory log: the region
+   table, the small pinned blocks that are C allocations, and the gen2
+   segments at their maximum after a collection with the bytes of the
+   occupied slots at that time. See aihc_gc.c. */
+typedef struct {
+  AihcRegionAccounts regions;
+  uint64_t pinned_c_bytes;
+  uint64_t pinned_c_max_bytes;
+  uint64_t gen2_peak_segment_bytes;
+  uint64_t gen2_peak_slot_bytes;
+} AihcMemoryAccounts;
+
+void aihc_memory_accounts(AihcMemoryAccounts *accounts);
+
+/* The memory log of the RTS option -om<file>: one line for each gen2
+   cycle that ends. See aihc_heap_profile.c. */
+extern int aihc_memory_log_enabled;
+void aihc_memory_log_request(const char *path);
+void aihc_memory_log_cycle(const AihcMachine *machine);
+void aihc_memory_log_finish(const AihcMachine *machine);
+
 /* The number of regions that hold the given bytes. */
 size_t aihc_regions_for_bytes(size_t bytes);
 /* Acquire a run of consecutive regions with the given kind. The run starts
@@ -671,6 +724,10 @@ uint8_t *aihc_host_map_regions(size_t count);
 /* Give a mapping back to the host. The result is zero when the memory is
    unmapped, or nonzero when the host keeps it, as linear memory does. */
 int aihc_host_unmap_regions(void *base, size_t count);
+/* The resident memory of the process now, and its maximum since the start
+   of the process, in bytes. A host that cannot tell gives zero. */
+uint64_t aihc_host_resident_bytes(void);
+uint64_t aihc_host_resident_max_bytes(void);
 
 /* Add an object to the remembered set. */
 void aihc_remember(AihcCapability *capability, AihcValue *object);

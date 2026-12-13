@@ -33,6 +33,7 @@
 #include <string.h>
 
 int aihc_heap_profile_mode;
+int aihc_memory_log_enabled;
 
 #if !defined(__wasm__)
 
@@ -512,6 +513,108 @@ void aihc_heap_profile_finish(void) {
   aihc_heap_profile_release();
 }
 
+/* The memory log of the RTS option -om<file>. See "Memory accounts" in
+   docs/native-runtime-objects.md.
+
+   The end of each gen2 cycle writes one line with the memory accounts and
+   the time since the option was read. The exit writes one more line. The
+   counters are kept for the statistics in any case, so the log costs
+   nothing between two cycles. The first line names the columns, and the
+   columns are separated by tabs, so a plot program reads the file as it
+   is. The end of a cycle holds the heap lock, and the exit can come while
+   a worker collects, so the lock keeps the lines and the close apart. */
+
+static FILE *aihc_memory_log_file;
+static uint64_t aihc_memory_log_start_ns;
+static int aihc_memory_log_lock;
+
+void aihc_memory_log_request(const char *path) {
+  if (*path == 0) {
+    aihc_fail("missing file name for RTS option -om");
+  }
+  if (aihc_memory_log_file != NULL) {
+    (void)fclose(aihc_memory_log_file);
+  }
+  aihc_memory_log_file = fopen(path, "w");
+  if (aihc_memory_log_file == NULL) {
+    fprintf(stderr, "aihc runtime: cannot write the memory log %s\n", path);
+    aihc_fail("cannot open the memory log file");
+  }
+  fputs("seconds\tevent\tfull_gc_count\tresident_bytes\tmapped_bytes\t"
+        "nursery_bytes\tgen1_bytes\tgen2_bytes\tlarge_bytes\tpinned_bytes\t"
+        "stack_bytes\tcompact_bytes\tfree_bytes\tpinned_c_bytes\t"
+        "gen2_slot_bytes\tlive_bytes\n",
+        aihc_memory_log_file);
+  aihc_memory_log_start_ns = aihc_host_monotonic_ns();
+  aihc_memory_log_enabled = 1;
+}
+
+static void aihc_memory_log_acquire(void) {
+  while (__atomic_exchange_n(&aihc_memory_log_lock, 1, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&aihc_memory_log_lock, __ATOMIC_RELAXED)) {
+    }
+  }
+}
+
+static void aihc_memory_log_release(void) {
+  __atomic_store_n(&aihc_memory_log_lock, 0, __ATOMIC_RELEASE);
+}
+
+/* The caller holds the log lock, and the file is open. */
+static void aihc_memory_log_line(const AihcMachine *machine,
+                                 const char *event) {
+  AihcMemoryAccounts accounts;
+  aihc_memory_accounts(&accounts);
+  const uint64_t *bytes = accounts.regions.bytes;
+  double seconds =
+      (double)(aihc_host_monotonic_ns() - aihc_memory_log_start_ns) / 1e9;
+  fprintf(
+      aihc_memory_log_file,
+      "%.3f\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+      "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+      "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
+      seconds, event, machine == NULL ? UINT64_C(0) : machine->gc_full_count,
+      aihc_host_resident_bytes(), accounts.regions.mapped_bytes,
+      bytes[AIHC_ACCOUNT_NURSERY], bytes[AIHC_ACCOUNT_GEN1],
+      bytes[AIHC_ACCOUNT_GEN2], bytes[AIHC_ACCOUNT_LARGE],
+      bytes[AIHC_ACCOUNT_PINNED], bytes[AIHC_ACCOUNT_STACK],
+      bytes[AIHC_ACCOUNT_COMPACT], bytes[AIHC_ACCOUNT_FREE],
+      accounts.pinned_c_bytes,
+      machine == NULL ? UINT64_C(0)
+                      : __atomic_load_n(&machine->gen2.bytes, __ATOMIC_RELAXED),
+      machine == NULL
+          ? UINT64_C(0)
+          : __atomic_load_n(&machine->heap_live_bytes, __ATOMIC_RELAXED));
+}
+
+void aihc_memory_log_cycle(const AihcMachine *machine) {
+  aihc_memory_log_acquire();
+  if (aihc_memory_log_file != NULL) {
+    aihc_memory_log_line(machine, "cycle");
+    /* A line is complete in the file at once, so a plot of a program that
+       still runs reads whole lines. */
+    (void)fflush(aihc_memory_log_file);
+  }
+  aihc_memory_log_release();
+}
+
+void aihc_memory_log_finish(const AihcMachine *machine) {
+  if (!aihc_memory_log_enabled) {
+    return;
+  }
+  aihc_memory_log_acquire();
+  if (aihc_memory_log_file != NULL) {
+    aihc_memory_log_line(machine, "exit");
+    if (fclose(aihc_memory_log_file) != 0) {
+      aihc_memory_log_file = NULL;
+      aihc_memory_log_release();
+      aihc_fail("cannot write the memory log");
+    }
+    aihc_memory_log_file = NULL;
+  }
+  aihc_memory_log_release();
+}
+
 #else
 
 /* The wasm hosts have no heap profile. */
@@ -535,5 +638,13 @@ void aihc_heap_profile_count(const AihcValue *object, uint64_t bytes) {
 }
 void aihc_heap_profile_end(void) {}
 void aihc_heap_profile_finish(void) {}
+
+/* The wasm hosts have no memory log either. */
+void aihc_memory_log_request(const char *path) {
+  (void)path;
+  aihc_fail("this host has no memory log");
+}
+void aihc_memory_log_cycle(const AihcMachine *machine) { (void)machine; }
+void aihc_memory_log_finish(const AihcMachine *machine) { (void)machine; }
 
 #endif

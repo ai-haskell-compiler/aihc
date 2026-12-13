@@ -3574,11 +3574,38 @@ static void aihc_pinned_pool_release(void) {
   __atomic_store_n(&aihc_pinned_pool_lock, 0, __ATOMIC_RELEASE);
 }
 
+/* The bytes of the C allocations of small pinned blocks that the runtime
+   holds, the pool included, and their maximum. The pool never frees, so
+   only a block above the pool limit or with an alignment lowers the
+   count. */
+static uint64_t aihc_pinned_c_bytes;
+static uint64_t aihc_pinned_c_max_bytes;
+
+static void aihc_pinned_c_count(uint64_t bytes) {
+  uint64_t now =
+      __atomic_add_fetch(&aihc_pinned_c_bytes, bytes, __ATOMIC_RELAXED);
+  uint64_t seen = __atomic_load_n(&aihc_pinned_c_max_bytes, __ATOMIC_RELAXED);
+  while (now > seen &&
+         !__atomic_compare_exchange_n(&aihc_pinned_c_max_bytes, &seen, now, 1,
+                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+  }
+}
+
+/* The bytes of the C allocation of a pinned block outside the pool: the
+   bytes of the block, which aligned_alloc rounds up to the alignment. */
+static uint64_t aihc_pinned_c_size(uint64_t bytes, uint64_t alignment) {
+  return alignment <= 1 ? bytes : (bytes + alignment - 1) & ~(alignment - 1);
+}
+
 /* A C allocation of at least the given bytes, from the pool when the size
    is small. The content is unspecified. */
 static void *aihc_pinned_pool_take(size_t bytes) {
   if (bytes > AIHC_PINNED_POOL_LIMIT) {
-    return malloc(bytes);
+    void *allocation = malloc(bytes);
+    if (allocation != NULL) {
+      aihc_pinned_c_count(bytes);
+    }
+    return allocation;
   }
   size_t size_class = aihc_pinned_pool_class(bytes);
   aihc_pinned_pool_acquire();
@@ -3590,7 +3617,11 @@ static void *aihc_pinned_pool_take(size_t bytes) {
   if (entry != NULL) {
     return entry;
   }
-  return malloc((size_class + 1) * AIHC_PINNED_POOL_STEP);
+  void *allocation = malloc((size_class + 1) * AIHC_PINNED_POOL_STEP);
+  if (allocation != NULL) {
+    aihc_pinned_c_count((size_class + 1) * AIHC_PINNED_POOL_STEP);
+  }
+  return allocation;
 }
 
 /* An index of the pinned blocks that are C allocations. The IO layer finds
@@ -3808,6 +3839,11 @@ void aihc_pinned_block_release(AihcPinnedBlock *block) {
       aihc_pinned_pool_release();
       return;
     }
+    uint64_t alignment = (block->bytes & AIHC_PINNED_ALIGNED) == 0
+                             ? 1
+                             : aihc_pinned_recorded_alignment(block);
+    __atomic_fetch_sub(&aihc_pinned_c_bytes,
+                       aihc_pinned_c_size(bytes, alignment), __ATOMIC_RELAXED);
     free(allocation);
   } else {
     aihc_regions_release(allocation);
@@ -4684,6 +4720,9 @@ static void aihc_cycle_finish(AihcCapability *capability) {
     aihc_fail("collection counter overflow");
   }
   ++capability->machine->gc_full_count;
+  if (aihc_memory_log_enabled) {
+    aihc_memory_log_cycle(capability->machine);
+  }
 }
 
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
@@ -4776,6 +4815,33 @@ static uint64_t aihc_slice_budget(AihcCapability *capability, uint64_t copied) {
                                        ? capability->machine->mark_debt - budget
                                        : 0;
   return budget;
+}
+
+/* The gen2 segments at their largest after a collection, and the bytes of
+   their occupied slots at that time. The ratio is the fragmentation of
+   gen2: free slots in segments that hold an occupied slot, and the dead
+   slots of segments that the lazy sweep has not reached. The caller holds
+   the heap lock. */
+static uint64_t aihc_gen2_peak_segment_bytes;
+static uint64_t aihc_gen2_peak_slot_bytes;
+
+static void aihc_gen2_note_peak(const AihcMachine *machine) {
+  uint64_t segments = aihc_regions_account_bytes(AIHC_ACCOUNT_GEN2);
+  if (segments > aihc_gen2_peak_segment_bytes) {
+    aihc_gen2_peak_segment_bytes = segments;
+    aihc_gen2_peak_slot_bytes =
+        __atomic_load_n(&machine->gen2.bytes, __ATOMIC_RELAXED);
+  }
+}
+
+void aihc_memory_accounts(AihcMemoryAccounts *accounts) {
+  aihc_regions_accounts(&accounts->regions);
+  accounts->pinned_c_bytes =
+      __atomic_load_n(&aihc_pinned_c_bytes, __ATOMIC_RELAXED);
+  accounts->pinned_c_max_bytes =
+      __atomic_load_n(&aihc_pinned_c_max_bytes, __ATOMIC_RELAXED);
+  accounts->gen2_peak_segment_bytes = aihc_gen2_peak_segment_bytes;
+  accounts->gen2_peak_slot_bytes = aihc_gen2_peak_slot_bytes;
 }
 
 void aihc_heap_account(AihcCapability *capability) {
@@ -5318,6 +5384,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     aihc_sweep_slice(capability);
   }
   capability->machine->heap_live_bytes = aihc_occupied_bytes(capability);
+  aihc_gen2_note_peak(capability->machine);
   if (capability->machine->heap_live_bytes >
       capability->machine->heap_max_live_bytes) {
     capability->machine->heap_max_live_bytes =
@@ -7097,8 +7164,11 @@ static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
       }
     } else {
       /* aligned_alloc takes a size that is a multiple of the alignment. */
-      size_t rounded = (bytes + alignment - 1) & ~(size_t)(alignment - 1);
+      size_t rounded = (size_t)aihc_pinned_c_size(bytes, alignment);
       allocation = aligned_alloc(alignment, rounded);
+      if (allocation != NULL) {
+        aihc_pinned_c_count(rounded);
+      }
       if (allocation != NULL && zero_payload) {
         memset(allocation, 0, rounded);
       }
