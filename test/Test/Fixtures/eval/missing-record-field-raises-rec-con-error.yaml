@@ -1,0 +1,24 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (RecConError (..), evaluate, try)
+    import Prelude
+
+    data Person = Person {name :: String, age :: Int}
+
+    main :: IO ()
+    main = do
+      result <- try (evaluate (age Person {name = "foo"}))
+      case result of
+        Left (RecConError message) -> putStr message
+        Right value -> print value
+      putStrLn (name Person {name = "bar"})
+stdout: |
+  module Test where:10:32-37: Missing field in record construction age
+  bar
+output: |
+  ()
+expression: main
+status: pass
+reason: A use of a field that a record construction leaves out throws RecConError with the location and the name of the field, so a program can catch it. GHC gives the span of the whole construction (10:32-52). aihc gives the span of the constructor name, because the checked syntax keeps no span for the whole construction. The start of the location is the same.

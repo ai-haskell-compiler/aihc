@@ -1,0 +1,16 @@
+extensions: [DataKinds, KindSignatures, PolyKinds]
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  import GHC.Types (Bool (..), Int, Type)
+  data Headers (ls :: [Type]) a = Headers a
+  data Pair a b = Pair a b
+  api :: Pair (Headers '[] Bool) (Headers '[Int] Bool)
+  api = Pair (Headers True) (Headers False)
+  empty :: Headers '[] Bool
+  one :: Headers '[Int] Bool
+  Pair empty one = api
+typechecks: [true]
+status: pass
+reason: A pattern binding gives a promoted list with its kind argument, and the signature gives it without, but GHC takes the two types as equal.

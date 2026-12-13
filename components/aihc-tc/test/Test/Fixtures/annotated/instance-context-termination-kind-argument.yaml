@@ -1,0 +1,12 @@
+extensions: [FlexibleInstances, PolyKinds, KindSignatures, MagicHash, ExplicitForAll]
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances, PolyKinds, KindSignatures, MagicHash, ExplicitForAll #-}
+  module Test where
+  import GHC.Types (Type, TYPE)
+  class Show a
+  class Show# (a :: TYPE r)
+  instance forall (a :: Type). Show a => Show# a
+typechecks: [true]
+status: pass
+reason: The invisible kind argument LiftedRep makes the instance head larger than the constraint.
