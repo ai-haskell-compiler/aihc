@@ -26,9 +26,10 @@ Usage: scripts/hackage-perf-survey.sh [OPTION]... [PACKAGE]...
   --log-dir DIR   Keep the logs and the timing reports in DIR
   --timeout SECONDS
                   Stop one compile after SECONDS (default: 1800)
-  --min-unit-tokens N
-                  Only a unit with N tokens or more can be the slowest unit
-                  of a package (default: 1000)
+  --min-tokens N  Only a unit with N tokens or more can be the slowest unit
+                  of a package. Only a package with N tokens or more is in
+                  the medians and in the lists of slow packages and slow
+                  units (default: 1000)
   --recheck       Measure again the packages that are in the performance
                   survey. PACKAGE arguments select the packages. Without
                   them, the script selects N packages at random, where N is
@@ -96,8 +97,8 @@ while [ "$#" -gt 0 ]; do
 		compile_timeout="${2:?--timeout needs a number of seconds}"
 		shift 2
 		;;
-	--min-unit-tokens)
-		min_unit_tokens="${2:?--min-unit-tokens needs a number}"
+	--min-tokens)
+		min_unit_tokens="${2:?--min-tokens needs a number}"
 		shift 2
 		;;
 	--recheck)
@@ -306,8 +307,10 @@ set_row() {
 	echo "$*" >>"$rows"
 }
 
-# Read a timing report and print one tab separated line:
-# tokens, total ms, frontend ms, backend ms, slowest unit, its tokens/ms.
+# Read the timing report $1 of the package $2 (NAME-VERSION) and print one
+# tab separated line: tokens, total ms, frontend ms, backend ms, slowest
+# unit, its tokens/ms. Only the units of the package and of its executables
+# count. The report gives "exe" as the package of an executable unit.
 # The stages of the frontend are parse, splice, resolve and type-check. The
 # other stages are the backend. The tokens are the tokens of the units that
 # did all of their frontend work. The slowest unit is the unit with the
@@ -315,7 +318,7 @@ set_row() {
 # tokens. A smaller unit gets most of its time from fixed costs. When no
 # unit is large enough, the largest unit is the slowest unit.
 read_report() {
-	awk -v min_tokens="$min_unit_tokens" '
+	awk -v min_tokens="$min_unit_tokens" -v package="$2" '
 		/^# / {
 			section = substr($0, 3)
 			next
@@ -327,6 +330,9 @@ read_report() {
 			# The columns: ktok_per_s slowdown excess_ms time_ms tokens
 			# bytes modules package unit.
 			time = $4; tokens = $5; unit = $9
+			if ($8 != package && $8 != "exe") {
+				next
+			}
 			if (section == "total") {
 				total_tokens += tokens
 				total_ms += time
@@ -377,12 +383,33 @@ measure_package() {
 		return
 	fi
 
+	# The install builds the library of the package. A package with no
+	# library has only executables, and `aihc build` builds them. The
+	# first build puts the dependencies of the executables in the store.
+	# The measured build starts in an empty build root.
+	local command=(install "$package" --reinstall)
+	if grep -q "^build  $package (no modules)" "$log"; then
+		echo "Building the executables of $package and their dependencies"
+		run_with_timeout "$checkout_aihc" build "$package" --ignore-project \
+			"${store_options[@]}" -O "$level" --build-root "$work_directory/warm-$name" \
+			>>"$log" 2>&1 || status=$?
+		rm -rf "$work_directory/warm-$name"
+		if [ "$status" -ne 0 ]; then
+			echo "  failed, last lines of the log:"
+			tail -n 10 "$log" | sed 's/^/  /'
+			set_row "$name" "$version" - - - - - - - - "$commit" "$host" "build: $(failure_reason "$status" "$log")"
+			return
+		fi
+		command=(build "$package" --build-root "$work_directory/measure-$name")
+	fi
+
 	echo "Measuring $package"
 	status=0
 	AIHC_CACHE=off AIHC_CACHE_REMOTE="" AIHC_RTS_STATS="$stats" \
-		run_with_timeout "$checkout_aihc" "${aihc_rts[@]}" install "$package" --ignore-project \
-		"${store_options[@]}" -O "$level" --reinstall --timing-report "$report" \
+		run_with_timeout "$checkout_aihc" "${aihc_rts[@]}" "${command[@]}" --ignore-project \
+		"${store_options[@]}" -O "$level" --timing-report "$report" \
 		>>"$log" 2>&1 || status=$?
+	rm -rf "$work_directory/measure-$name"
 	if [ "$status" -ne 0 ] || [ ! -s "$report" ]; then
 		echo "  failed, last lines of the log:"
 		tail -n 10 "$log" | sed 's/^/  /'
@@ -391,7 +418,7 @@ measure_package() {
 	fi
 
 	local tokens total_ms frontend_ms backend_ms unit unit_rate allocated peak
-	IFS=$'\t' read -r tokens total_ms frontend_ms backend_ms unit unit_rate < <(read_report "$report")
+	IFS=$'\t' read -r tokens total_ms frontend_ms backend_ms unit unit_rate < <(read_report "$report" "$package")
 	if [ "$tokens" -eq 0 ]; then
 		set_row "$name" "$version" - - - - - - - - "$commit" "$host" "measure: the timing report has no unit"
 		return
@@ -434,8 +461,12 @@ write_survey() {
 	local measured failed median_rate median_unit_rate
 	measured="$(awk -F'\t' '$3 != "-"' "$rows" | wc -l | tr -d ' ')"
 	failed="$(awk -F'\t' '$3 == "-"' "$rows" | wc -l | tr -d ' ')"
-	median_rate="$(awk -F'\t' '$4 != "-" { print $4 }' "$rows" | median)"
-	median_unit_rate="$(awk -F'\t' '$8 != "-" { print $8 }' "$rows" | median)"
+	# A package with few tokens gets most of its time from fixed costs, so
+	# the medians and the lists use only the larger packages.
+	local large="$work_directory/large.tsv"
+	awk -F'\t' -v min="$min_unit_tokens" '$3 != "-" && $3 >= min' "$rows" >"$large"
+	median_rate="$(cut -f4 "$large" | median)"
+	median_unit_rate="$(cut -f8 "$large" | median)"
 
 	mkdir -p "$(dirname "$output")"
 	{
@@ -454,6 +485,9 @@ write_survey() {
 	dependencies. Then it measures one more install of only the package
 	with `--reinstall`, with one capability (`+RTS -N1`), with no build
 	cache, and with `--timing-report`. The default optimization level is 1.
+	The install builds the library of a package and not its executables.
+	For a package with no library, the script measures
+	`aihc build NAME-VERSION` of its executables in an empty build root.
 
 	The columns:
 
@@ -485,18 +519,23 @@ write_survey() {
 		echo
 		echo "- Packages measured: $measured"
 		echo "- Packages that failed: $failed"
+		echo "- Packages with fewer than $min_unit_tokens tokens: $(awk -F'\t' -v min="$min_unit_tokens" '$3 != "-" && $3 < min' "$rows" | wc -l | tr -d ' ')"
+		echo
+		echo "A package with fewer than $min_unit_tokens tokens gets most of its time from fixed"
+		echo "costs. Thus the medians and the lists below do not use these packages."
+		echo
 		echo "- Median ktok/s: $median_rate"
 		echo "- Median ktok/s of the slowest units: $median_unit_rate"
 		echo
 		echo "The packages with less than a third of the median ktok/s:"
 		echo
-		awk -F'\t' -v m="$median_rate" '$4 != "-" && m != "-" && $4 < m / 3 { print "- " $1 ": " $4 " ktok/s"; found = 1 }
-			END { if (!found) print "- None" }' "$rows"
+		awk -F'\t' -v m="$median_rate" 'm != "-" && $4 < m / 3 { print "- " $1 ": " $4 " ktok/s"; found = 1 }
+			END { if (!found) print "- None" }' "$large"
 		echo
 		echo "The slowest units with less than a third of the median ktok/s of the slowest units:"
 		echo
-		awk -F'\t' -v m="$median_unit_rate" '$8 != "-" && m != "-" && $8 < m / 3 { print "- " $1 ": " $7 " at " $8 " ktok/s"; found = 1 }
-			END { if (!found) print "- None" }' "$rows"
+		awk -F'\t' -v m="$median_unit_rate" 'm != "-" && $8 < m / 3 { print "- " $1 ": " $7 " at " $8 " ktok/s"; found = 1 }
+			END { if (!found) print "- None" }' "$large"
 		echo
 		echo "## Packages"
 		echo
