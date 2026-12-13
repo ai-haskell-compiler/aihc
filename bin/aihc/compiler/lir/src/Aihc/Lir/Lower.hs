@@ -3348,8 +3348,8 @@ compileBinding ctx env vars expression =
             nursery <- emitValue "heap_nursery" I1 (Binary And I1 (typedOperand below) (typedOperand enough))
             fits <- emitValue "heap_fits" I1 (Binary And I1 (typedOperand small) (typedOperand nursery))
             bytes <- emitValue "heap_bytes" I64 (Binary Shl I64 words' (OperandLiteral (LitInt 3)))
-            objectBytes <- emitValue "heap_object_bytes" I64 (Binary Shl I64 objectWords (OperandLiteral (LitInt 3)))
-            end <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (typedOperand objectBytes))
+            objectBytes <- if eras /= 0 then typedOperand <$> emitValue "heap_object_bytes" I64 (Binary Shl I64 objectWords (OperandLiteral (LitInt 3))) else pure (typedOperand bytes)
+            end <- emitValue "hp" Ptr (PtrAdd (contextHeap context) objectBytes)
             runtime <- freshLabel "allocate_runtime"
             allocated <- freshLabel "allocated"
             object <- fresh "memory"
