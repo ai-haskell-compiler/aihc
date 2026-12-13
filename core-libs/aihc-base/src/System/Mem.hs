@@ -1,8 +1,11 @@
+{-# LANGUAGE ForeignFunctionInterface #-}
+
 -- | Memory-related system operations.
 --
--- The aihc runtime does not let a program start a garbage collection yet.
--- Thus, the GC operations do nothing.
--- The allocation counter and the allocation limit are also not available.
+-- A GC operation asks the runtime for a collection. The schedule of the
+-- runtime does the collection, so the operation yields to it.
+-- The operation returns after the collection.
+-- The allocation counter and the allocation limit are not available.
 module System.Mem
   ( performGC,
     performMajorGC,
@@ -15,25 +18,42 @@ module System.Mem
   )
 where
 
-import GHC.Conc.Sync (disableAllocationLimit, enableAllocationLimit, getAllocationCounter, setAllocationCounter)
+import Data.Word (Word64)
+import GHC.Conc.Sync (disableAllocationLimit, enableAllocationLimit, getAllocationCounter, setAllocationCounter, yield)
 import Prelude
 
--- | Request a major garbage collection.
--- On aihc, this operation does nothing.
+-- | Do a major garbage collection.
 performGC :: IO ()
-performGC = return ()
+performGC = performMajorGC
 
--- | Request a major garbage collection.
--- On aihc, this operation does nothing.
+-- | Do a major garbage collection.
+-- After it, the heap holds only live values.
 performMajorGC :: IO ()
-performMajorGC = return ()
+performMajorGC = collect 2
 
--- | Request a major garbage collection and wait for it to complete.
--- On aihc, this operation does nothing.
+-- | Do a major garbage collection.
+-- The operation returns after the collection.
 performBlockingMajorGC :: IO ()
-performBlockingMajorGC = return ()
+performBlockingMajorGC = performMajorGC
 
--- | Request a minor garbage collection.
--- On aihc, this operation does nothing.
+-- | Do a minor garbage collection.
 performMinorGC :: IO ()
-performMinorGC = return ()
+performMinorGC = collect 0
+
+-- Ask for a collection, and yield until a collection serves the request.
+-- A schedule on another capability can take the request without a
+-- collection that serves it. Thus each round asks again.
+collect :: Int -> IO ()
+collect generation = loop
+  where
+    loop = do
+      ticket <- requestCollection generation
+      yield
+      served <- collectionServed
+      if served >= ticket then return () else loop
+
+foreign import ccall unsafe "aihc_rts_request_collection"
+  requestCollection :: Int -> IO Word64
+
+foreign import ccall unsafe "aihc_rts_collection_served"
+  collectionServed :: IO Word64

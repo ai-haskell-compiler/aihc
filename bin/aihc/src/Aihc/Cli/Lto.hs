@@ -14,7 +14,8 @@ module Aihc.Cli.Lto
 where
 
 import Aihc.Cli.ArtifactCache (hashChunks, sourceFilesHash)
-import Aihc.Cli.Install (FcModule (..), LowerTimings (..), ModuleCompileConfig (..), ModuleOutputPaths (..), backendOptionsKey, compileFcModules, moduleOutputPaths, optimizeFcProgram)
+import Aihc.Cli.Install (FcModule (..), LowerTimings (..), ModuleCompileConfig (..), ModuleOutputPaths (..), backendOptionsKey, compileFcModules, liveHeapProbe, moduleOutputPaths, noLiveProbe, optimizeFcProgram)
+import Aihc.Cli.LiveHeap (renderLiveHeap)
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, executableEntryParts)
@@ -46,7 +47,9 @@ moduleCorePath target root name = outputFcPath (moduleOutputPaths root target na
 --
 -- With @--print-timings@, the compile prints the time of each step: the
 -- read and merge of the System FC, each FC pass, the prune, the GRIN phase,
--- the points-to analysis and its rewrites, and the object.
+-- the points-to analysis and its rewrites, and the object. It also prints
+-- the live heap after each step. A full collection after the step gives
+-- this figure. A build without @--print-timings@ does no such collection.
 compileLtoProgram :: PackageId -> ModuleCompileConfig -> FilePath -> [FilePath] -> IO FilePath
 compileLtoProgram primPackage config buildRoot corePaths = do
   let verbose = compileVerbose config
@@ -56,6 +59,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       keepCore = compileKeepCore config
       stampPath = buildRoot </> "lto" </> "program.hash"
       timed = isJust (compilePrintTimings config)
+      probe = if timed then liveHeapProbe else noLiveProbe
   forM_ corePaths $ \path -> do
     exists <- doesFileExist path
     unless exists (ioError (userError ("The System FC of a module of the program is absent: " <> path)))
@@ -88,9 +92,11 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       -- not counted in the first pass.
       when timed (() <$ evaluate (force merged))
       merging <- getMonotonicTimeNSec
+      mergeLive <- probe
+      probed <- getMonotonicTimeNSec
       -- The whole program is known here, so the inliner keeps only the
       -- entry and what it reaches.
-      (optimized, passTimes) <- optimizeFcProgram (Fc.programEnv primPackage roots) config verbose "program" (outputRemarksPath paths) merged
+      (optimized, passTimes) <- optimizeFcProgram (Fc.programEnv primPackage roots) config probe verbose "program" (outputRemarksPath paths) merged
       -- Inlining drops the values that its copies made dead, and with them
       -- the last reference to a type or a constructor. Prune again, so that
       -- those constructors emit no info table. No pass comes after this
@@ -103,6 +109,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       verbose ("Prune System FC: " <> show (length (Fc.programDecls optimized)) <> " -> " <> show (length (Fc.programDecls pruned)) <> " declarations")
       when timed (() <$ evaluate (force pruned))
       pruning <- getMonotonicTimeNSec
+      pruneLive <- probe
       when (compileLint config) $ do
         let errors = Fc.lintProgram primPackage pruned
         unless (null errors) (ioError (userError ("FC lint failed after pruning the program:\n" <> unlines (map (("    " <>) . show) errors))))
@@ -116,16 +123,16 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       -- backend writes its object. Thus the backend writes it in parts, on
       -- all the capabilities. The object does not depend on their number.
       capabilities <- getNumCapabilities
-      lowered <- compileFcModules primPackage config verbose (const paths) (Just capabilities) [FcModule "program" Nothing pruned]
+      lowered <- compileFcModules primPackage config probe verbose (const paths) (Just capabilities) [FcModule "program" Nothing pruned]
       writeFile stampPath current
       finished <- getMonotonicTimeNSec
       forM_ (compilePrintTimings config) $ \printTimings ->
         printTimings
           ( renderLtoTimings
-              (merging - started)
+              (merging - started, mergeLive)
               passTimes
-              (optimizing - merging)
-              (pruning - optimizing)
+              (optimizing - probed)
+              (pruning - optimizing, pruneLive)
               lowered
               (finished - started)
           )
@@ -133,23 +140,29 @@ compileLtoProgram primPackage config buildRoot corePaths = do
 
 -- | The timing lines of a whole-program compile. The GRIN phase is lazy,
 -- so a part of its work can be counted in the object step.
-renderLtoTimings :: Word64 -> [(Text, Word64)] -> Word64 -> Word64 -> LowerTimings -> Word64 -> String
-renderLtoTimings merge passes passTotal prune lowered total =
+--
+-- A line of a step also has the live heap after the step, in the form
+-- @(live heap 123.4 MiB)@. The GRIN line has the live heap after the
+-- whole GRIN phase, thus after the points-to rewrites too. The time of a
+-- step does not include the full collection after it. The totals have no
+-- live heap, and they include the time of the full collections.
+renderLtoTimings :: (Word64, Maybe Word64) -> [(Text, Word64, Maybe Word64)] -> Word64 -> (Word64, Maybe Word64) -> LowerTimings -> Word64 -> String
+renderLtoTimings (merge, mergeLive) passes passTotal (prune, pruneLive) lowered total =
   unlines
-    ( [line ("read and merge FC", merge)]
-        <> [line ("FC pass " <> T.unpack name, ns) | (name, ns) <- passes]
-        <> [ line ("FC passes total", passTotal),
-             line ("prune FC", prune),
-             line ("GRIN lowering", lowerGrinNs lowered - pointsTo),
-             line ("points-to analysis", lowerPointsToAnalysisNs lowered),
-             line ("points-to rewrites", lowerPointsToRewriteNs lowered),
-             line ("write object", lowerNativeNs lowered),
-             line ("compile total", total)
+    ( [line "read and merge FC" merge mergeLive]
+        <> [line ("FC pass " <> T.unpack name) ns live | (name, ns, live) <- passes]
+        <> [ line "FC passes total" passTotal Nothing,
+             line "prune FC" prune pruneLive,
+             line "GRIN lowering" (lowerGrinNs lowered - pointsTo) (lowerGrinLive lowered),
+             line "points-to analysis" (lowerPointsToAnalysisNs lowered) (lowerPointsToAnalysisLive lowered),
+             line "points-to rewrites" (lowerPointsToRewriteNs lowered) (lowerPointsToRewriteLive lowered),
+             line "write object" (lowerNativeNs lowered) (lowerNativeLive lowered),
+             line "compile total" total Nothing
            ]
     )
   where
     pointsTo = lowerPointsToAnalysisNs lowered + lowerPointsToRewriteNs lowered
-    line (label, ns) = "LTO " <> label <> ": " <> renderDuration ns
+    line label ns live = "LTO " <> label <> ": " <> renderDuration ns <> maybe "" (\bytes -> " (live heap " <> renderLiveHeap bytes <> ")") live
 
 -- | Make the roots, the entry and the foreign exports, the only
 -- declarations another unit can name.

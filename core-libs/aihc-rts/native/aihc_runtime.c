@@ -3371,6 +3371,56 @@ void aihc_stop_end(AihcCapability *capability) {
 
 static void aihc_signal_start_handlers(AihcCapability *capability);
 
+/* Do the collection that a program asked for. The schedule calls this
+   function at its safepoint. The roots of the capability are in its
+   records there, thus the collection needs no other roots.
+   A requester first sets the generation and then takes its number. This
+   function first reads the count and then takes the generation. Thus a
+   request that the count includes was made before the collection starts.
+   The collection serves the requests up to that count. A request that the
+   count does not include can lose its generation to this function. Then
+   no collection serves it, and the requester asks again. */
+static void aihc_serve_collection_request(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&machine->gc_request_generation, __ATOMIC_ACQUIRE) == 0) {
+    return;
+  }
+  uint64_t served =
+      __atomic_load_n(&machine->gc_request_count, __ATOMIC_SEQ_CST);
+  uint64_t requested =
+      __atomic_exchange_n(&machine->gc_request_generation, 0, __ATOMIC_SEQ_CST);
+  if (requested == 0) {
+    return;
+  }
+  aihc_gc_collect_generation(capability, (unsigned)(requested - 1), 0, NULL,
+                             NULL);
+  uint64_t done =
+      __atomic_load_n(&machine->gc_request_served, __ATOMIC_RELAXED);
+  while (done < served && !__atomic_compare_exchange_n(
+                              &machine->gc_request_served, &done, served, 0,
+                              __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+  }
+}
+
+uint64_t aihc_rts_request_collection(int64_t generation) {
+  AihcMachine *machine = &aihc_machine;
+  uint64_t wanted = generation < 0   ? 1
+                    : generation > 2 ? 3
+                                     : (uint64_t)generation + 1;
+  uint64_t current =
+      __atomic_load_n(&machine->gc_request_generation, __ATOMIC_RELAXED);
+  while (current < wanted &&
+         !__atomic_compare_exchange_n(&machine->gc_request_generation, &current,
+                                      wanted, 0, __ATOMIC_SEQ_CST,
+                                      __ATOMIC_RELAXED)) {
+  }
+  return __atomic_add_fetch(&machine->gc_request_count, 1, __ATOMIC_SEQ_CST);
+}
+
+uint64_t aihc_rts_collection_served(void) {
+  return __atomic_load_n(&aihc_machine.gc_request_served, __ATOMIC_ACQUIRE);
+}
+
 static const AihcResume *aihc_schedule(AihcCapability *capability) {
   if (capability->callback_frames != NULL) {
     aihc_fail("a foreign callback cannot suspend");
@@ -3404,6 +3454,7 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     /* The scheduler is a safepoint: the roots of the capability are in its
        records. */
     aihc_safepoint(capability, 0, NULL);
+    aihc_serve_collection_request(capability);
     /* A safe call returned, and its thread continues on its own OS thread.
        This OS thread waits until it gets the capability again. */
     if (__atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) {

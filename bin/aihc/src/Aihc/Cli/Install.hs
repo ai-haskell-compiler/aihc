@@ -20,6 +20,9 @@ module Aihc.Cli.Install
     cabalPlatformForTarget,
     compileFcModules,
     LowerTimings (..),
+    LiveProbe,
+    noLiveProbe,
+    liveHeapProbe,
     optimizeFcProgram,
     moduleObjectPaths,
     moduleOutputPaths,
@@ -122,6 +125,7 @@ import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOpt
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
+import Aihc.Cli.LiveHeap (measureLiveHeap)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
@@ -5710,11 +5714,11 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
               env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
           unless (null interfaces) $
             verbose ("Graft FC interfaces: " <> T.unpack (fcModuleName fcModule) <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
-          (program, _) <- optimizeFcProgram env config verbose (fcModuleName fcModule) (outputRemarksPath (outputPaths (fcModuleName fcModule))) (Fc.graftedProgram grafted)
+          (program, _) <- optimizeFcProgram env config noLiveProbe verbose (fcModuleName fcModule) (outputRemarksPath (outputPaths (fcModuleName fcModule))) (Fc.graftedProgram grafted)
           let stripped = Fc.stripInterfaces primPackage grafted program
           lintOptimized primPackage config "strip interfaces" (fcModuleName fcModule) stripped
           fcModule {fcProgram = stripped} <$ evaluate (force stripped)
-        lowered <- compileFcModules primPackage config verbose outputPaths Nothing optimized
+        lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths Nothing optimized
         pure (optimizeElapsed, lowerGrinNs lowered, lowerNativeNs lowered)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
@@ -5765,12 +5769,13 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 -- The passes copy foreign calls, so the result gets the canonical foreign
 -- call types: equal calls are equal values.
 --
--- The result also has the time of each pass, in the order of the plan.
+-- The result also has the time of each pass, in the order of the plan,
+-- and the live heap that the probe gives after the pass.
 -- The times are zero when the build prints no timings. The program is
 -- forced after each pass, so the work of a pass is not counted in the
 -- pass that comes after it.
-optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO (Fc.Program, [(Text, Word64)])
-optimizeFcProgram env config verbose name remarksPath input = do
+optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO (Fc.Program, [(Text, Word64, Maybe Word64)])
+optimizeFcProgram env config probe verbose name remarksPath input = do
   (output, reports, times) <- foldM step (Fc.startPasses input, [], []) (compilePasses config)
   writeRemarks (reverse reports)
   pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)), reverse times)
@@ -5802,7 +5807,10 @@ optimizeFcProgram env config verbose name remarksPath input = do
       -- name from the report would keep the program of each pass for the
       -- rest of the build.
       let !label = Fc.passName pass
-      pure (state', records : reports, (label, elapsed) : times)
+      -- The probe comes after the lint and the remarks, so it sees only
+      -- what the next pass gets.
+      live <- probe
+      pure (state', records : reports, (label, elapsed, live) : times)
     -- With @--remarks@, the remarks of the passes go beside the artifacts
     -- of the unit. Without it, a file of an earlier build goes away: its
     -- remarks are not the decisions of this build.
@@ -5853,13 +5861,16 @@ lintOptimized primPackage config phase name program =
 -- | Run the heap points-to analysis on a GRIN program, apply the rewrites
 -- that its result permits, and simplify the program again. The analysis
 -- and its rewrites are logged under @--verbose@.
-optimizeGrinPointsTo :: (String -> IO ()) -> Text -> Grin.GrinProgram -> IO (Grin.GrinProgram, Word64, Word64)
-optimizeGrinPointsTo verbose name program = do
+-- The probe gives the live heap after the analysis and after the
+-- rewrites.
+optimizeGrinPointsTo :: LiveProbe -> (String -> IO ()) -> Text -> Grin.GrinProgram -> IO (Grin.GrinProgram, PointsToFigures)
+optimizeGrinPointsTo probe verbose name program = do
   (analysis, analysisNs) <- measureTime (evaluate (Grin.analyzePointsTo program) >>= traverse evaluate)
+  (analysisLive, analysisProbeNs) <- measureTime probe
   case analysis of
     Nothing -> do
       verbose ("points-to GRIN: " <> T.unpack name <> ", skipped: the program holds a form that the analysis does not model")
-      pure (program, analysisNs, 0)
+      pure (program, PointsToFigures analysisNs analysisLive 0 Nothing analysisProbeNs)
     Just result -> do
       ((optimized, rewrites), rewriteNs) <- measureTime $ do
         let (rewritten, counts) = Grin.rewriteWithPointsTo result program
@@ -5868,7 +5879,12 @@ optimizeGrinPointsTo verbose name program = do
         bundled <- either (ioError . userError . ("GRIN argument bundle rewrite failed: " <>)) pure (Grin.finishGrinProgram (Grin.bundleFetchedArguments arrays))
         (,) bundled <$> evaluate counts
       verbose (renderPointsToReport name (Grin.pointsToStats result) rewrites analysisNs rewriteNs)
-      pure (optimized, analysisNs, rewriteNs)
+      (rewriteLive, rewriteProbeNs) <- measureTime probe
+      pure (optimized, PointsToFigures analysisNs analysisLive rewriteNs rewriteLive (analysisProbeNs + rewriteProbeNs))
+
+-- | The time and the live heap of the points-to analysis and of its
+-- rewrites, and the time of the probes.
+data PointsToFigures = PointsToFigures !Word64 !(Maybe Word64) !Word64 !(Maybe Word64) !Word64
 
 -- | One log line for the points-to analysis: how long the analysis and the
 -- rewrites took, how much work the solver did, and the number of rewrites
@@ -5909,21 +5925,45 @@ renderPointsToReport name stats rewrites analysisNs rewriteNs =
     <> show (Grin.rewritesFetchedCases rewrites)
     <> " fetched cases)"
 
--- | The time of each phase of 'compileFcModules', in nanoseconds.
+-- | Give the live heap at the end of a phase, or nothing.
+type LiveProbe = IO (Maybe Word64)
+
+-- | The probe of a build that does not measure the live heap. It does
+-- nothing.
+noLiveProbe :: LiveProbe
+noLiveProbe = pure Nothing
+
+-- | The probe of a build that measures the live heap: a full collection.
+-- See 'measureLiveHeap'.
+liveHeapProbe :: LiveProbe
+liveHeapProbe = measureLiveHeap
+
+-- | The time of each phase of 'compileFcModules', in nanoseconds, and the
+-- live heap in bytes at the end of each phase. A live heap is there only
+-- when the probe measures it.
 data LowerTimings = LowerTimings
   { -- | The GRIN phase. It includes the points-to analysis and its rewrites.
     lowerGrinNs :: !Word64,
     lowerPointsToAnalysisNs :: !Word64,
     lowerPointsToRewriteNs :: !Word64,
     -- | Lir, the native source, and the object of the target.
-    lowerNativeNs :: !Word64
+    lowerNativeNs :: !Word64,
+    -- | The live heap after the whole GRIN phase, thus after the
+    -- points-to rewrites too.
+    lowerGrinLive :: !(Maybe Word64),
+    lowerPointsToAnalysisLive :: !(Maybe Word64),
+    lowerPointsToRewriteLive :: !(Maybe Word64),
+    lowerNativeLive :: !(Maybe Word64)
   }
 
+-- | The times of two sets of modules add. The live heap of the sum is the
+-- larger one.
 instance Semigroup LowerTimings where
-  LowerTimings a b c d <> LowerTimings a' b' c' d' = LowerTimings (a + a') (b + b') (c + c') (d + d')
+  LowerTimings a b c d e f g h <> LowerTimings a' b' c' d' e' f' g' h' =
+    LowerTimings (a + a') (b + b') (c + c') (d + d') (max e e') (max f f') (max g g') (max h h')
 
 instance Monoid LowerTimings where
-  mempty = LowerTimings 0 0 0 0
+  mempty = LowerTimings 0 0 0 0 Nothing Nothing Nothing Nothing
 
 -- | Lower System FC modules to objects: GRIN, then Lir, then the object of
 -- the target. A module with no declarations gets an empty object. Returns
@@ -5933,8 +5973,8 @@ instance Monoid LowerTimings where
 -- whole-program build is one large module, so it gives all the
 -- capabilities. The object does not depend on the number. See
 -- 'compileGrinToFor'.
-compileFcModules :: PackageId -> ModuleCompileConfig -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> Maybe Int -> [FcModule] -> IO LowerTimings
-compileFcModules primPackage config verbose outputPaths parts = foldM compileOne mempty
+compileFcModules :: PackageId -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> Maybe Int -> [FcModule] -> IO LowerTimings
+compileFcModules primPackage config probe verbose outputPaths parts = foldM compileOne mempty
   where
     keepGrin = compileKeepGrin config
     keepNative = compileKeepNative config
@@ -5962,11 +6002,15 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
             pure mempty {lowerNativeNs = elapsed}
           else do
             let !observeFc = (\observe plain cps gc -> observe (phaseOutput name program plain cps gc)) <$> compileObserver config
-            ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule name program)
+            ((plainProgram, cpsProgram, gcProgram, PointsToFigures analysisNs analysisLive rewriteNs rewriteLive probeNs), grinElapsed) <- measureTime (lowerGrinModule name program)
+            -- The probes of the points-to phases ran in the GRIN time, so
+            -- their time is removed from it.
+            grinLive <- probe
             forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
             nextHeapEra
             (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
-            pure (LowerTimings grinElapsed analysisNs rewriteNs nativeElapsed)
+            nativeLive <- probe
+            pure (LowerTimings (grinElapsed - min grinElapsed probeNs) analysisNs rewriteNs nativeElapsed grinLive analysisLive rewriteLive nativeLive)
       pure $! total <> timings
 
     phaseOutput name program plainProgram cpsProgram gcProgram =
@@ -6014,10 +6058,10 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
       verbose ("Lower GRIN: " <> T.unpack name)
       nextHeapEra
       loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
-      (plainProgram, analysisNs, rewriteNs) <-
+      (plainProgram, pointsTo) <-
         if compileGrinPointsTo config
-          then nextHeapEra >> optimizeGrinPointsTo verbose name loweredProgram
-          else pure (loweredProgram, 0, 0)
+          then nextHeapEra >> optimizeGrinPointsTo probe verbose name loweredProgram
+          else pure (loweredProgram, PointsToFigures 0 Nothing 0 Nothing 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
         unless (null plainErrors) (ioError (userError ("GRIN lint failed in " <> T.unpack name <> ": " <> show plainErrors)))
@@ -6035,7 +6079,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
       when keepGrin $ do
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)
-      pure (plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs)
+      pure (plainProgram, cpsProgram, gcProgram, pointsTo)
 
     writeGrinFile path program = do
       createDirectoryIfMissing True (takeDirectory path)
