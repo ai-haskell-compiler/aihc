@@ -7,5 +7,5 @@ modules:
   class C a
   instance C (Box a) => C (Box a)
 typechecks: [false]
-status: xfail
+status: pass
 reason: The constraint has the same size as the instance head.

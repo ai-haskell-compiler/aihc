@@ -8,9 +8,10 @@ extensions:
 - FlexibleInstances
 - FlexibleContexts
 - PolyKinds
+- UndecidableInstances
 modules:
 - |
-  {-# LANGUAGE DataKinds, FunctionalDependencies, GADTs, KindSignatures, ScopedTypeVariables, TypeOperators, FlexibleInstances, FlexibleContexts, PolyKinds #-}
+  {-# LANGUAGE DataKinds, FunctionalDependencies, GADTs, KindSignatures, ScopedTypeVariables, TypeOperators, FlexibleInstances, FlexibleContexts, PolyKinds, UndecidableInstances #-}
   module Test where
   import GHC.Types
   data Proxy (t :: k) = Proxy
@@ -28,7 +29,7 @@ modules:
     dropAt (HSCons _ rest) = Box (hremove (Proxy :: Proxy i) rest)
 annotated:
 - |-
-  {-# LANGUAGE DataKinds, FunctionalDependencies, GADTs, KindSignatures, ScopedTypeVariables, TypeOperators, FlexibleInstances, FlexibleContexts, PolyKinds #-}
+  {-# LANGUAGE DataKinds, FunctionalDependencies, GADTs, KindSignatures, ScopedTypeVariables, TypeOperators, FlexibleInstances, FlexibleContexts, PolyKinds, UndecidableInstances #-}
   module Test where
   import GHC.Types
   data Proxy (t :: k) = Proxy

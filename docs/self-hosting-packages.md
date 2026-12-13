@@ -134,8 +134,8 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | monoid-subclasses | 1.2.6.1 | hackage:0 | bytestring, commutative-semigroups, containers, primes, text, vector |
 | monoidmap-internal | 0.5.3.0 | hackage:0 | containers, deepseq, monoid-subclasses |
 | monoidmap | 0.2.0.1 | hackage:0 | containers, deepseq, groups, monoid-subclasses, monoidmap-internal |
-| aihc-resolve | 0.1.0.0 | local:components/aihc-resolve | aihc-parser, containers, deepseq, monoidmap, text |
-| aihc-tc | 0.1.0.0 | local:components/aihc-tc | aihc-parser, aihc-resolve, containers, deepseq, monoidmap, text, transformers |
+| aihc-resolve | 0.2.0.0 | local:components/aihc-resolve | aihc-parser, containers, deepseq, monoidmap, text |
+| aihc-tc | 0.2.0.0 | local:components/aihc-tc | aihc-parser, aihc-resolve, containers, deepseq, monoidmap, text, transformers |
 | serialise | 0.2.6.1 | hackage:6 | array, bytestring, cborg, containers, half, hashable, primitive, strict, text, these, time, unordered-containers, vector |
 | wl-pprint-annotated | 0.1.0.3 | hackage:2 | containers, deepseq, text |
 | hedgehog | 1.7 | hackage:1 | ansi-terminal, async, barbies, bytestring, concurrent-output, containers, deepseq, directory, erf, exceptions, lifted-async, mmorph, monad-control, mtl, pretty-show, primitive, random, resourcet, safe-exceptions, stm, text, time, transformers, transformers-base, wl-pprint-annotated |
@@ -147,4 +147,4 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | crypton-connection | 0.4.6 | hackage:4 | bytestring, containers, crypton-socks, crypton-x509-store, crypton-x509-system, data-default, network, tls |
 | http-client-tls | 0.4.0 | hackage:0 | base16, bytestring, case-insensitive, containers, cryptohash-md5, crypton-connection, data-default, exceptions, http-client, http-types, network, network-uri, text, tls, transformers |
 | zstd | 0.1.4.0 | hackage:0 | bytestring, deepseq |
-| aihc | 0.3.6 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |
+| aihc | 0.3.7 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |

@@ -7,5 +7,5 @@ modules:
   type role Box representational
   data Box a = Box (F a)
 typechecks: [false]
-status: xfail
+status: pass
 reason: The type family requires a nominal argument.

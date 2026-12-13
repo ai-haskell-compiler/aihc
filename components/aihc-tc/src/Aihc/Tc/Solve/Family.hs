@@ -44,7 +44,9 @@ reduceTypeFamilies ty =
   -- A part that no equation rewrites stays the same object, so the result
   -- shares every such part of the input.
   case ty of
-    TcKindedTyCon {} -> pure ty
+    -- A family without arguments can still reduce. Its kind arguments
+    -- select the equation: @(Point :: Nat)@ for @type Point :: a@.
+    TcKindedTyCon {} -> reduceHead ty
     TcTyConApp tyCon kindArguments arguments -> do
       arguments' <- mapMSame reduceTypeFamilies arguments
       reduceHead (if sameObject arguments arguments' then ty else TcTyConApp tyCon kindArguments arguments')
@@ -310,7 +312,7 @@ unsaturateFamilyApplication ty =
 reduceHead :: TcType -> TcM TcType
 reduceHead ty =
   case ty of
-    TcTyCon tyCon arguments -> do
+    TcTyConApp tyCon _ arguments -> do
       maybeInfo <- lookupTypeFamilyByIdentity tyCon
       case maybeInfo of
         Just info

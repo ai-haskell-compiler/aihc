@@ -1,0 +1,68 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, RankNTypes, ScopedTypeVariables, FlexibleContexts, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data Proxy (p :: Type) = Proxy
+  data Unit = Unit
+  class KEM (k :: Type) where
+    type EK k
+  class (KEM p, EK p ~ MEK p) => MLKEM p where
+    size :: Proxy p -> Unit
+  newtype MEK p = MEK Unit
+  ek :: forall p. MLKEM p => EK p
+  ek = MEK (size (Proxy :: Proxy p))
+  use :: Proxy p -> EK p -> Unit
+  use _ _ = Unit
+  withSet :: (forall p. MLKEM p => Proxy p -> r) -> r -> r
+  withSet _ r = r
+  test :: Unit
+  test = withSet (\(p :: Proxy p) -> use p (ek :: EK p)) Unit
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, RankNTypes, ScopedTypeVariables, FlexibleContexts, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data Proxy (p :: Type) = Proxy
+       │                   └─ type: ∀ p. Proxy p
+       └─ type: Type → Type
+  data Unit = Unit
+       │      └─ type: ()
+       └─ type: Type
+  class KEM (k :: Type) where
+  └─ class methods:
+    type EK k
+         └─ type: Type → Type
+  class (KEM p, EK p ~ MEK p) => MLKEM p where
+  └─ class methods: size ∷ ∀ p. (MLKEM p) ⇒ Proxy p → ()
+    size :: Proxy p -> Unit
+  newtype MEK p = MEK Unit
+          │       └─ type: ∀ p. () → MEK p
+          └─ type: Type → Type
+  ek :: forall p. MLKEM p => EK p
+  ek = MEK (size (Proxy :: Proxy p))
+  │    │    │     └─ type: Proxy p; type-args: p
+  │    │    └─ type: Proxy p → (); type-args: p; evidence: given MLKEM p
+  │    └─ type: () → MEK p; type-args: p
+  └─ type: ∀ p. (MLKEM p) ⇒ EK p
+  use :: Proxy p -> EK p -> Unit
+  use _ _ = Unit
+  │   │ └─ type: EK p
+  │   └─ type: Proxy p
+  └─ type: ∀ p. Proxy p → EK p → ()
+  withSet :: (forall p. MLKEM p => Proxy p -> r) -> r -> r
+  withSet _ r = r
+  │       │ └─ type: r
+  │       └─ type: ∀ p. (MLKEM p) ⇒ Proxy p → r
+  └─ type: ∀ r. (∀ p. (MLKEM p) ⇒ Proxy p → r) → r → r
+  test :: Unit
+  test = withSet (\(p :: Proxy p) -> use p (ek :: EK p)) Unit
+  │      ││        │ └─ type: Proxy p │      └─ type: EK p; type-args: p; evidence: given MLKEM p
+  │      ││        │                  └─ type: Proxy p → EK p → (); type-args: p
+  │      ││        └─ type: Proxy p → ()
+  │      └─ type: ∀ p. (MLKEM p) ⇒ Proxy p → ()
+  │      └─ type: (∀ p. (MLKEM p) ⇒ Proxy p → ()) → () → (); type-args: ()
+  └─ type: ()
+reason: an equality that leaves a rank-n argument keeps its givens for the improvement, so the superclass EK p ~ MEK p of the given MLKEM p and the superclass EK t0 ~ MEK t0 of the wanted MLKEM t0 solve the wanted EK t0 ~ EK p; reduced from crypton tests/PubKey/MLKEMSpec.hs
+status: pass

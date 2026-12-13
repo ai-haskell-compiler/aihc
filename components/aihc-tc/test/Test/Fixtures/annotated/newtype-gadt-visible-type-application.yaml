@@ -1,0 +1,29 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE GADTs, KindSignatures, ScopedTypeVariables, TypeApplications #-}
+  module Test where
+  import GHC.Types (Type)
+  data U = U
+  newtype L (label :: Type) a where
+    L :: forall label a. a -> L label a
+  mk :: forall label. U -> L label U
+  mk = L @label
+annotated:
+- |-
+  {-# LANGUAGE GADTs, KindSignatures, ScopedTypeVariables, TypeApplications #-}
+  module Test where
+  import GHC.Types (Type)
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  newtype L (label :: Type) a where
+          └─ type: Type → Type → Type
+    L :: forall label a. a -> L label a
+    └─ type: ∀ label a. a → L label a
+  mk :: forall label. U -> L label U
+  mk = L @label
+  │    └─ type: U → L label U; type-args: label, U
+  └─ type: ∀ label. U → L label U
+reason: a newtype constructor in GADT syntax has the specified binders that its signature writes, thus a visible type application selects the first one; reduced from effectful-core Effectful.Labeled
+status: pass
