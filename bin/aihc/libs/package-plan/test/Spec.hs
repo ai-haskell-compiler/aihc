@@ -72,6 +72,7 @@ main =
       testCase "maps the package of a boot library import to its standin" test_aliasesImportPackages,
       testCase "keeps the CPP lines of a literate source" test_literateSourceKeepsCppLines,
       testCase "reads the code blocks of a literate source" test_literateSourceCodeBlocks,
+      testCase "runs CPP on a .cpphs source without the CPP extension" test_cpphsSourceRunsCpp,
       testCase "explains a failed solve" test_explainsFailure,
       testCase "reports an unknown package" test_reportsUnknownPackage,
       testCase "avoids and reports a package that aihc cannot build" test_reportsUnsupportedPackage,
@@ -693,7 +694,8 @@ test_aliasesImportPackages = do
             fileInfoIncludeDirs = [],
             fileInfoLanguage = Nothing,
             fileInfoDependencies = [],
-            fileInfoPreprocessor = Nothing
+            fileInfoPreprocessor = Nothing,
+            fileInfoLiterateFilter = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -727,7 +729,8 @@ test_literateSourceKeepsCppLines = do
             fileInfoIncludeDirs = [],
             fileInfoLanguage = Nothing,
             fileInfoDependencies = [],
-            fileInfoPreprocessor = Nothing
+            fileInfoPreprocessor = Nothing,
+            fileInfoLiterateFilter = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -764,7 +767,8 @@ test_literateSourceCodeBlocks = do
             fileInfoIncludeDirs = [],
             fileInfoLanguage = Nothing,
             fileInfoDependencies = [],
-            fileInfoPreprocessor = Nothing
+            fileInfoPreprocessor = Nothing,
+            fileInfoLiterateFilter = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -775,6 +779,39 @@ test_literateSourceCodeBlocks = do
     "only the code blocks give code lines"
     ["value = fromMaybe 1 Nothing"]
     (filter ("value" `isPrefixOf`) (map (T.unpack . T.strip) (T.lines (parsedFileSource parsed))))
+
+-- | Cabal runs CPP on a @.cpphs@ source before the compile, also when the
+-- extensions do not enable CPP. @libarchive@ has such a module.
+test_cpphsSourceRunsCpp :: Assertion
+test_cpphsSourceRunsCpp = do
+  let source =
+        BSC.pack
+          ( unlines
+              [ "module M where",
+                "#if defined(DEBUG)",
+                "value = 1",
+                "#else",
+                "value = 2",
+                "#endif"
+              ]
+          )
+      fileInfo =
+        FileInfo
+          { fileInfoPath = "M.cpphs",
+            fileInfoName = "M.cpphs",
+            fileInfoExtensions = [],
+            fileInfoCppOptions = [],
+            fileInfoIncludeDirs = [],
+            fileInfoLanguage = Nothing,
+            fileInfoDependencies = [],
+            fileInfoPreprocessor = Nothing,
+            fileInfoLiterateFilter = Nothing
+          }
+  parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
+  assertEqual
+    "CPP keeps only the branch without DEBUG, and the source parses"
+    (["value = 2"], 0)
+    (filter ("value" `isPrefixOf`) (map (T.unpack . T.strip) (T.lines (parsedFileSource parsed))), length (parsedFileParseDiagnostics parsed))
 
 -- The explanation of a failed solve is the derivation of the final
 -- incompatibility: each line combines two facts into a new one, and the

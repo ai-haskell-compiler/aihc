@@ -11,7 +11,7 @@ where
 
 import Aihc.Cabal (BuildInfo)
 import Aihc.Cabal qualified as Cabal
-import Aihc.Hackage.Preprocessor (preprocessorExtensions)
+import Aihc.Hackage.Preprocessor (cppSourceExtension, preprocessorExtensions)
 import Control.Monad (forM)
 import Data.Char (toLower)
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
@@ -121,7 +121,7 @@ firstExistingModule dirs modu =
   firstExisting
     [ dir </> moduleNameFilePath modu <.> ext
     | dir <- dirs,
-      ext <- ["hs", "lhs"] <> preprocessorExtensions
+      ext <- ["hs", "lhs"] <> preprocessorExtensions <> [cppSourceExtension]
     ]
 
 firstExisting :: [FilePath] -> IO (Maybe FilePath)

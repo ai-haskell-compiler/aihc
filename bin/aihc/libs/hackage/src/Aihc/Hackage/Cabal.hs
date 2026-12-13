@@ -135,7 +135,7 @@ import Aihc.Hackage.Package
     versionFromList,
   )
 import Aihc.Hackage.PathsModule (generatePathsModule, pathsModuleName)
-import Aihc.Hackage.Preprocessor (Preprocessor (..), preprocessorForExtension)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, literateFilter, preprocessorForExtension)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, sourceDirs)
 import Control.Exception (bracket)
@@ -178,7 +178,11 @@ data FileInfo = FileInfo
     -- | The tool that turns the file into Haskell, when its suffix names one.
     -- The file at 'fileInfoPath' is that tool's input; a plain Haskell
     -- source has none.
-    fileInfoPreprocessor :: Maybe Preprocessor
+    fileInfoPreprocessor :: Maybe Preprocessor,
+    -- | The program that removes the literate markup of a literate source,
+    -- when the @ghc-options@ of the component name one with @-pgmL@.
+    -- Without it, aihc removes the markup as the unlit program of GHC does.
+    fileInfoLiterateFilter :: Maybe SourceFilter
   }
   deriving (Show)
 
@@ -709,7 +713,8 @@ sourceFileInfo packageRoot build path =
       fileInfoIncludeDirs = extractIncludeDirs packageRoot build,
       fileInfoLanguage = extractLanguage build,
       fileInfoDependencies = extractDependencies build,
-      fileInfoPreprocessor = filePreprocessor path
+      fileInfoPreprocessor = filePreprocessor path,
+      fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build))
     }
 
 -- | The name of a file of a package in the compiler output: its path
@@ -806,7 +811,8 @@ generatedPathsFileInfo packageRoot path =
       fileInfoIncludeDirs = [],
       fileInfoLanguage = Nothing,
       fileInfoDependencies = [T.pack "base"],
-      fileInfoPreprocessor = Nothing
+      fileInfoPreprocessor = Nothing,
+      fileInfoLiterateFilter = Nothing
     }
 
 -- | Write the @Paths_@ module of a component when the component lists it.

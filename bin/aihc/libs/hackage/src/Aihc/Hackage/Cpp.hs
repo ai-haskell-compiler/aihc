@@ -16,6 +16,7 @@ module Aihc.Hackage.Cpp
     minVersionMacroName,
     injectSyntheticCppMacros,
     cabalMacrosHeader,
+    ghcVersionHeaderLines,
   )
 where
 
@@ -181,6 +182,14 @@ cabalMacrosHeader cppOptions versions dependencies =
       | (name, value) <- M.toAscList compilerVersionCppMacros,
         not (name `S.member` existingFromOptions)
       ]
+
+-- | The definitions of the @ghcversion.h@ header of the emulated GHC. GHC
+-- gives this header to each compile of a C source with @-include@. Thus C
+-- code sees the same @__GLASGOW_HASKELL__@ family as a Haskell module.
+ghcVersionHeaderLines :: [Text]
+ghcVersionHeaderLines =
+  ["#define " <> name <> " " <> value | (name, value) <- M.toAscList compilerVersionCppMacros]
+    ++ ["#define MIN_VERSION_GLASGOW_HASKELL(ma,mi,pl1,pl2) " <> atLeast ["ma", "mi", "pl1", "pl2"] (releaseCompilerVersion emulatedGhc)]
 
 -- | The version in a string literal such as @"0.2.1"@.
 parseVersionLiteral :: Text -> Maybe [Int]

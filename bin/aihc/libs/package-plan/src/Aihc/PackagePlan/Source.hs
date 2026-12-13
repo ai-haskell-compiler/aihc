@@ -20,6 +20,7 @@ where
 import Aihc.Cpp qualified as Cpp
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Cpp (DependencyVersions, cabalMacrosHeader, cppMacrosFromOptions, injectSyntheticCppMacros)
+import Aihc.Hackage.Preprocessor (cppSourceExtension)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.PackagePlan.Diagnostic (Diagnostic (..), DiagnosticSourceMap, diagnosticSourceMap)
 import Aihc.Parser (ParserConfig (..), ParserWarning, defaultConfig, parseModuleWithWarnings)
@@ -165,12 +166,17 @@ parseInterfaceFile headerDir packageRoot versions fileInfo = do
 -- | Parse the same source bytes that the caller uses for its input hash.
 parseInterfaceBytes :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> BS.ByteString -> IO ParsedInterfaceFile
 parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
-  let normalized = relativeLinePragmas packageRoot (normalizeSource path (TE.decodeUtf8With lenientDecode bytes))
+  -- The suffix of the path that the file is read from decides whether the
+  -- literate markup is still in it. A literate preprocessor writes a plain
+  -- source, and the file keeps the name of the literate source.
+  let normalized = relativeLinePragmas packageRoot (normalizeSource (HackageCabal.fileInfoPath fileInfo) (TE.decodeUtf8With lenientDecode bytes))
       -- The extensions of the source as it stands, which decide whether CPP
       -- runs on it. A module turns CPP off with @{-# LANGUAGE NoCPP #-}@ the
       -- same way it turns off any other extension the cabal file enabled.
+      -- A @.cpphs@ source always runs CPP, as Cabal runs CPP on it before
+      -- the compile.
       normalizedExtensions = extensionsOf normalized
-      cppEnabled = CPP `elem` normalizedExtensions
+      cppEnabled = takeExtension path == '.' : cppSourceExtension || CPP `elem` normalizedExtensions
   (source, cppDiagnostics, includes) <-
     if cppEnabled
       then preprocessInterfaceSource headerDir packageRoot versions fileInfo normalized
