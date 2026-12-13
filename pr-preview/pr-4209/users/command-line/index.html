@@ -1740,9 +1740,17 @@ The command compiles the test suites and their dependencies at <code>-O1</code> 
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>aihc<span class="w"> </span>repl<span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </code></pre></div>
 <p>The command reads one input from each line and evaluates it.
-The command compiles each input to WebAssembly and runs it in one instance.
-The instance stays alive, thus a later input can use the names of the earlier inputs.
-The command needs the <code>wasm32-wasip3</code> toolchain and Node.js.</p>
+The command runs each input in one engine.
+The engine stays alive, thus a later input can use the names of the earlier inputs.
+The command has two engines:</p>
+<ul>
+<li>The native engine is the default on ARM64 macOS and on AMD64 Linux.
+  The command builds one native program with the packages of the session.
+  Then it compiles each input to native code and loads the code into the memory of the program.
+  The command does not link an executable or a library for an input.</li>
+<li>The <code>wasm</code> engine compiles each input to WebAssembly and runs it in one instance in Node.js.
+  This engine needs the <code>wasm32-wasip3</code> toolchain and Node.js.</li>
+</ul>
 <table>
 <thead>
 <tr>
@@ -1797,8 +1805,14 @@ The command needs the <code>wasm32-wasip3</code> toolchain and Node.js.</p>
 <p>A new definition of a name hides the earlier definition.
 An exception in an input is a message, and the session continues.
 The code can write to the standard output and to the standard error.
+The code cannot read the standard input.</p>
+<p>The <code>wasm</code> engine has a sandbox.
 The code can read the files of the current directory.
-The code cannot read the standard input, write files, or use the network.</p>
+The code cannot write files or use the network.</p>
+<blockquote>
+<p><strong>Warning:</strong> The native engine has no sandbox.
+The code of an input has all the access of the user.</p>
+</blockquote>
 <table>
 <thead>
 <tr>
@@ -1807,6 +1821,10 @@ The code cannot read the standard input, write files, or use the network.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>--engine native\|wasm</code></td>
+<td>Select the engine. The default is <code>native</code> on a host that aihc supports.</td>
+</tr>
 <tr>
 <td><code>--package CONSTRAINT</code>, <code>-p</code></td>
 <td>Add a package that an input can import. The package <code>base</code> is always available.</td>
@@ -1819,7 +1837,8 @@ The code cannot read the standard input, write files, or use the network.</p>
 </table>
 <p>The command has these limits:</p>
 <ul>
-<li>A pattern match that fails stops the session, because the compiled code traps.</li>
+<li>In the <code>wasm</code> engine, a pattern match that fails stops the session, because the compiled code traps.</li>
+<li>In the native engine, a fatal error of the code stops the session.</li>
 <li>The location in a compiler message refers to the module that the command generates for the input.</li>
 <li>An expression that has no <code>Show</code> instance and is not an action compiles four times before the command shows the message.</li>
 <li>An import with an import list and a later definition of the same name give an ambiguous name.</li>
