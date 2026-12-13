@@ -61,8 +61,12 @@ import GHC.IO.Buffer
     isFullCharBuffer,
     isWriteBuffer,
     newByteBuffer,
+    RawCharBuffer,
     newCharBuffer,
+    readCharBuf,
+    readWord8Buf,
     writeCharBuf,
+    writeWord8Buf,
   )
 import GHC.IO.Encoding.Types (TextEncoding)
 import GHC.IO.IOMode (IOMode (..))
@@ -72,7 +76,7 @@ import GHC.Int (Int)
 import GHC.Internal.Base (Monad (..), String, ($), ($!), (++))
 import GHC.Internal.Classes (Ord (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..))
-import GHC.Internal.IO.Handle.Read (fillIfEmpty, readChar)
+import GHC.Internal.IO.Handle.Read (byteMode, characterBytes, fillIfEmpty, readChar)
 import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)
 import GHC.Internal.IO.Types hiding (flushWriteBuffer)
 import GHC.Internal.IO.Types qualified as Buffered (emptyWriteBuffer, flushWriteBuffer, newBuffer)
@@ -280,12 +284,69 @@ flushCharBuffer handle_@Handle__ {haCharBuffer} = do
     ReadBuffer -> flushCharReadBuffer handle_
     WriteBuffer -> writeIORef haCharBuffer $! charBuffer {bufL = 0, bufR = 0}
 
--- | Text reads take their bytes from the byte buffer at once, so the
--- character buffer of a read handle is always empty.
+-- | Give the unread characters of the character buffer back to the byte
+-- buffer, and empty the character buffer. The text reads of base take
+-- their bytes from the byte buffer, and do not use the character buffer.
+-- But 'readTextDevice' decodes into the character buffer, and the text
+-- package uses it. The bytes of the unread characters go again in front
+-- of the byte buffer, so the next read decodes the same characters.
 flushCharReadBuffer :: Handle__ -> IO ()
-flushCharReadBuffer Handle__ {haCharBuffer} = do
+flushCharReadBuffer handle_@Handle__ {haCharBuffer, haByteBuffer} = do
   charBuffer <- readIORef haCharBuffer
+  case isEmptyBuffer charBuffer of
+    True -> return ()
+    False -> do
+      bytes <- unreadBytes (characterBytes (byteMode handle_)) (bufRaw charBuffer) (bufL charBuffer) (bufR charBuffer)
+      byteBuffer <- readIORef haByteBuffer
+      restored <- prependBytes bytes byteBuffer
+      writeIORef haByteBuffer $! restored
   writeIORef haCharBuffer $! charBuffer {bufL = 0, bufR = 0}
+
+-- | The bytes of the characters from the first index up to the last index.
+unreadBytes :: (Char -> [Word8]) -> RawCharBuffer -> Int -> Int -> IO [Word8]
+unreadBytes encode raw index end =
+  case index >= end of
+    True -> return []
+    False -> do
+      (character, next) <- readCharBuf raw index
+      rest <- unreadBytes encode raw next end
+      return (encode character ++ rest)
+
+-- | Put bytes in front of the unread bytes of a byte buffer. The bytes go
+-- into the space before 'bufL' when they fit. Otherwise a new buffer
+-- holds the bytes and then the unread bytes.
+prependBytes :: [Word8] -> Buffer Word8 -> IO (Buffer Word8)
+prependBytes bytes buffer =
+  case count <= bufL buffer of
+    True -> do
+      writeBytes (bufRaw buffer) start bytes
+      return buffer {bufL = start}
+    False -> do
+      let elements = bufferElems buffer
+      fresh <- newByteBuffer (max (bufSize buffer) (count + elements)) ReadBuffer
+      writeBytes (bufRaw fresh) 0 bytes
+      copyElements (bufRaw buffer) (bufL buffer) (bufRaw fresh) count elements
+      let position = bufOffset buffer + fromIntegral (bufL buffer)
+          offset = case position >= fromIntegral count of
+            True -> position - fromIntegral count
+            False -> 0
+      return fresh {bufOffset = offset, bufL = 0, bufR = count + elements}
+  where
+    count = byteCount bytes
+    start = bufL buffer - count
+    byteCount [] = 0
+    byteCount (_ : rest) = 1 + byteCount rest
+    writeBytes _ _ [] = return ()
+    writeBytes raw index (byte : rest) = do
+      writeWord8Buf raw index byte
+      writeBytes raw (index + 1) rest
+    copyElements source from target to remaining =
+      case remaining <= 0 of
+        True -> return ()
+        False -> do
+          byte <- readWord8Buf source from
+          writeWord8Buf target to byte
+          copyElements source (from + 1) target (to + 1) (remaining - 1)
 
 -- | Drop the unread bytes. A seekable device moves back by the same
 -- count.

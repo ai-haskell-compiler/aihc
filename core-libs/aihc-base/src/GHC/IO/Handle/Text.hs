@@ -345,6 +345,7 @@ findNewline# address index end state =
 hGetContents :: Handle -> IO String
 hGetContents handle =
   wantReadableHandle "hGetContents" handle $ \handle_ -> do
+    flushCharReadBuffer handle_
     text <- lazyRead handle_
     return (handle_ {haType = SemiClosedHandle}, text)
 

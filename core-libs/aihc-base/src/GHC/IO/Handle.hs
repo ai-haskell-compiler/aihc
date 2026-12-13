@@ -233,7 +233,9 @@ hSetEncoding handle encoding =
   withAllHandles__ "hSetEncoding" handle $ \handle_@Handle__ {haType} ->
     case haType of
       ClosedHandle -> ioe_closedHandle
-      _ -> return handle_ {haCodec = Just encoding}
+      _ -> do
+        flushCharBuffer handle_
+        return handle_ {haCodec = Just encoding}
 
 hGetEncoding :: Handle -> IO (Maybe TextEncoding)
 hGetEncoding handle =
