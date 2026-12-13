@@ -132,6 +132,7 @@ tests =
                        testCase "writes a link bundle that link-exe turns into the executable" (test_buildModuleLinkBundle coreStore),
                        testCase "parses the optimization level" test_buildModuleOptimizationOption,
                        testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
+                       testCase "--version prints the name and a version number" test_versionOption,
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
@@ -1286,6 +1287,14 @@ test_buildModuleOptimizationOption = do
   assertEqual "install -O0" O0 installLevel
   help <- either pure (assertFailure . ("help is not a failure: " <>) . show) (parseCommandPure ["build", "--help"])
   assertBool ("help names -O LEVEL:\n" <> help) ("[-O LEVEL]" `isInfixOf` help)
+
+-- | @--version@ parses to the version command, which prints the version
+-- and the compiler identity.
+test_versionOption :: Assertion
+test_versionOption =
+  case parseCommandPure ["--version"] of
+    Right CmdVersion -> pure ()
+    other -> assertFailure ("--version parse: " <> show other)
 
 -- | @--check-prim-bounds@ is off by default on @build@ and @install@, as
 -- GHC leaves the array primitives unchecked, and the flag turns it on.
