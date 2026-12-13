@@ -104,8 +104,14 @@ In a profile build, it gets one more word, and it stores the era in that word:
 
 - `bumpAllocate` and the inline allocations of compiled code.
 - `aihc_gc_allocate`, `aihc_gc_allocate_global`, and the pinned allocation entries of the C runtime.
+- `aihc_lir_apply_partial` in `aihc_helpers.lir`, which makes the closure of a partial application in the nursery.
 
-The Lir runtime units allocate through these C entries, so they need no change for an allocation.
+The other Lir runtime units allocate through the C entries, so they need no change for an allocation.
+
+An object without its era word is a serious defect.
+The census then reads the next word as the era.
+With more than one capability, the snapshot of a gen2 cycle walks the nursery of each other capability.
+That walk then reads the objects one word off, and the program crashes.
 
 The era is in the global variable `aihc_heap_era`.
 An allocation reads it with a plain load.
