@@ -87,6 +87,7 @@ tests =
       tickyReportTest,
       heapProfileTest "-hT gives each object kind a band of live bytes" "-hT",
       heapProfileTest "-hi gives each info table a band of live bytes" "-hi",
+      memoryLogTest,
       heapEraTest,
       heapEraRefusedTest
     ]
@@ -1061,8 +1062,8 @@ runtimeStatisticsTest name requested ending =
           assertBool "the statistics file exists" present
           members <- readJsonObject "statistics" (statisticsFile directory)
           statistics <- Map.fromList <$> traverse (integerMember "statistics") members :: IO (Map String Integer)
-          assertEqual "field names" ["allocated_bytes", "escape_count", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "live_bytes", "peak_heap_bytes", "push_count", "schema", "stm_commit_count", "stm_wait_count", "stm_wake_count"] (Map.keys statistics)
-          assertEqual "schema" (Just 5) (Map.lookup "schema" statistics)
+          assertEqual "field names" ["allocated_bytes", "compact_max_bytes", "escape_count", "free_max_bytes", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "gen1_max_bytes", "gen2_max_bytes", "gen2_peak_segment_bytes", "gen2_peak_slot_bytes", "large_max_bytes", "live_bytes", "mapped_bytes", "mapped_max_bytes", "max_live_bytes", "nursery_max_bytes", "peak_heap_bytes", "pinned_c_bytes", "pinned_c_max_bytes", "pinned_max_bytes", "push_count", "resident_max_bytes", "schema", "stack_max_bytes", "stm_commit_count", "stm_wait_count", "stm_wake_count"] (Map.keys statistics)
+          assertEqual "schema" (Just 6) (Map.lookup "schema" statistics)
           -- After the counter reset, one leaf and 1000 cells use 8 + 1000 * 16 bytes.
           assertEqual "allocated_bytes" (Just 16008) (Map.lookup "allocated_bytes" statistics)
           assertBool "peak_heap_bytes holds the live list" (Map.lookup "peak_heap_bytes" statistics >= Just 16008)
@@ -1075,6 +1076,12 @@ runtimeStatisticsTest name requested ending =
           assertEqual "the time of each collection kind adds up to gc_time_ns" (field "gc_time_ns") (field "gc_minor_time_ns" + field "gc_gen1_time_ns" + field "gc_full_time_ns")
           -- The list stays live, so each collection copies its young cells.
           assertBool "the collector copied the live list" (field "gc_copied_gen1_bytes" + field "gc_copied_gen2_bytes" > 0)
+          -- The machine holds a nursery and a stack, and the host mappings
+          -- hold every region group.
+          assertBool "nursery_max_bytes counts the nursery" (field "nursery_max_bytes" > 0)
+          mapM_
+            (\key -> assertBool (key <> " is in mapped_max_bytes") (field key <= field "mapped_max_bytes"))
+            ["free_max_bytes", "nursery_max_bytes", "gen1_max_bytes", "gen2_max_bytes", "large_max_bytes", "pinned_max_bytes", "stack_max_bytes", "compact_max_bytes"]
         else assertBool "no statistics file exists" (not present)
 
 -- | The allocation profile in the statistics file.
@@ -1377,6 +1384,71 @@ heapProfileTest name option =
               (Map.findWithDefault 0 band live - Map.findWithDefault 0 band dropped)
         )
         bands
+
+-- | The memory log of the RTS option -om<file>.
+--
+-- The defect: a region group keeps the count of a run that changed its kind
+-- or went back to the free list, so the groups do not add up to the mapped
+-- bytes. The host mappings have a count of their own, so on each line the
+-- groups must add up to that count. The program keeps a large array live
+-- through one full collection and drops it before the next one. The large
+-- group must hold the array after the first cycle and lose it after the
+-- second. The exit writes the last line. The cost is one run of a small C
+-- program, below one second.
+memoryLogTest :: TestTree
+memoryLogTest =
+  runtimeProgramTestWith "-om writes the memory accounts of each gen2 cycle" ["+RTS", "-ommemory.tsv", "-RTS"] environment memoryLogSource check
+  where
+    environment directory = [("AIHC_HEAP_TEST_DIRECTORY", directory)]
+    groups = ["nursery_bytes", "gen1_bytes", "gen2_bytes", "large_bytes", "pinned_bytes", "stack_bytes", "compact_bytes", "free_bytes"]
+    check directory = do
+      text <- readFile (directory </> "memory.tsv")
+      (header, rows) <- case map (splitOn '\t') (lines text) of
+        header : rows -> pure (header, rows)
+        [] -> assertFailure "the memory log is empty"
+      let records = [Map.fromList (zip header row) | row <- rows]
+          number record key = case Map.lookup key record of
+            Just value | [(n, "")] <- reads value -> pure (n :: Integer)
+            _ -> assertFailure ("the column " <> key <> " of the memory log:\n" <> text)
+      let events = map (Map.findWithDefault "" "event") records
+          cycles = [record | record <- records, Map.lookup "event" record == Just "cycle"]
+      assertBool ("two cycles and the exit in the memory log:\n" <> text) (length cycles >= 2 && drop (length events - 1) events == ["exit"])
+      mapM_
+        ( \record -> do
+            mapped <- number record "mapped_bytes"
+            parts <- traverse (number record) groups
+            assertEqual ("the groups add up to the mapped bytes:\n" <> text) mapped (sum parts)
+        )
+        records
+      large <- traverse (`number` "large_bytes") (drop (length cycles - 2) cycles)
+      case large of
+        [kept, dropped] -> assertBool ("the large group holds the array, then loses it:\n" <> text) (kept >= 800000 && dropped < kept)
+        _ -> assertFailure text
+    splitOn separator line = case break (== separator) line of
+      (field, []) -> [field]
+      (field, _ : rest) -> field : splitOn separator rest
+
+memoryLogSource :: String
+memoryLogSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <stdlib.h>",
+      "#include <unistd.h>",
+      "int main(int argc, char *const argv[]) {",
+      "  if (chdir(getenv(\"AIHC_HEAP_TEST_DIRECTORY\")) != 0) return 1;",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  if (!aihc_memory_log_enabled) return 2;",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcSlot roots[1];",
+      "  aihc_ensure_heap(capability, aihc_array_words(100000), 0, NULL, NULL);",
+      "  roots[0] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 100000, 0);",
+      "  aihc_gc_collect_generation(capability, 2, 1, roots, NULL);",
+      "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
+      "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
 
 -- | The samples of a profile in the GHC .hp format: the bands between each
 -- BEGIN_SAMPLE line and its END_SAMPLE line.

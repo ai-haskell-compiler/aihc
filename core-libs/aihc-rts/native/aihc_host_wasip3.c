@@ -146,6 +146,15 @@ int aihc_host_unmap_regions(void *base, size_t count) {
   return 1;
 }
 
+/* The linear memory is the resident memory, and it never shrinks. */
+uint64_t aihc_host_resident_bytes(void) {
+  return (uint64_t)__builtin_wasm_memory_size(0) << AIHC_REGION_SHIFT;
+}
+
+uint64_t aihc_host_resident_max_bytes(void) {
+  return aihc_host_resident_bytes();
+}
+
 int aihc_host_write_file(const char *path, const void *bytes, size_t length) {
   (void)path;
   (void)bytes;

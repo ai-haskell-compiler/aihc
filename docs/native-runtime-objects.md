@@ -69,6 +69,10 @@ The `-hT`, `-hi`, and `-he` options write a heap profile in the GHC format. The
 `-i<seconds>` option sets the census interval, and the `-po<stem>` option
 names the file. Refer to "Heap profile" below.
 
+The `-om<file>` option writes the memory log to the file: one line of
+memory accounts for each gen2 cycle. GHC has no such option. Refer to
+"Memory accounts" below.
+
 The runtime accepts some GHC RTS options and ignores them.
 These options tune parts of the GHC runtime that this runtime does not have:
 
@@ -232,6 +236,8 @@ kinds are:
 | `LARGE` | A large object that never moves, with the card table of a boxed array behind it |
 | `PINNED` | A large pinned byte array or host buffer |
 | `STACK` | Sixteen stack chunks of 4 KiB |
+| `COMPACT` | A block of a compact region |
+| `COMPACT_IMPORT` | A block of a compact region that an import fills |
 
 A released run waits in a free list for the next run that fits. When every
 region of a mapping is free and the free list holds more regions than the
@@ -500,22 +506,33 @@ runtime statistics of a program. When the program exits normally, the runtime
 writes one JSON object to that file:
 
 ```json
-{"schema": 5, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0}
+{"schema": 6, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0}
 ```
 
 A normal exit is a return from `main` or an `exitWith` call. A runtime failure
 writes no file. An empty value counts as an unset variable.
 
-- `peak_heap_bytes` records the maximum occupied space for movable objects and pinned blocks.
-  The runtime samples this count before collection and at exit.
+- `peak_heap_bytes` is the largest occupied count. The runtime samples it
+  at the start of each collection and at exit. The occupied count adds the
+  used part of each nursery, the used part of gen1 at the last collection
+  of each capability, the occupied gen2 slots, and the pinned blocks and
+  large objects. The occupied gen2 slots are the slots that the last gen2
+  cycle marked and every slot that a collection took after it, also the
+  slots of objects that are dead now. Thus this count is not the live
+  data, and it is not the resident memory. It does not count the free
+  regions, the unused part of a segment or a slot, the dead slots that the
+  lazy sweep did not reach, or the stacks. Use the memory accounts below
+  for the resident memory.
 - `allocated_bytes` counts actual movable allocations and complete pinned block charges of all capabilities.
   Unused reservations and collector copies do not increase this count.
   Host buffers use the same count and heap budget.
 - `gc_count` is the number of collections.
 - `gc_time_ns` is the monotonic time the collections took, in nanoseconds.
 - `gc_max_pause_ns` is the monotonic time of the longest collection, in nanoseconds.
-- `live_bytes` is the occupied space directly after the last collection.
-  It counts the objects of the old generations and the pinned blocks.
+- `live_bytes` is the occupied count (see `peak_heap_bytes`) directly
+  after the last collection. It counts the objects of the old generations
+  and the pinned blocks. Before the next gen2 cycle ends, it also counts
+  the dead objects that went into gen2.
 - `gc_minor_count`, `gc_gen1_count`, and `gc_full_count` count the
   collections that copied the nursery alone, the nursery and gen1, and
   every generation.
@@ -568,6 +585,82 @@ writes no file. An empty value counts as an unset variable.
   the commits.
 - The runtime counts the copy and time values for each capability, and it
   adds them when the program stops.
+- `max_live_bytes` is the largest `live_bytes` after a collection. GHC.Stats
+  gives the same value.
+- The fields from `resident_max_bytes` to `gen2_peak_slot_bytes` are the
+  memory accounts. Refer to "Memory accounts" below.
+
+### Memory accounts
+
+The memory accounts tell where the memory of the process is. The region
+table counts its regions in groups of kinds:
+
+| Group | Region kinds | Content |
+| --- | --- | --- |
+| `nursery` | `NURSERY` | The nurseries of all capabilities |
+| `gen1` | `GEN1`, `FROM1` | The blocks of gen1 |
+| `gen2` | `GEN2` | The gen2 segments |
+| `large` | `LARGE` | Large objects |
+| `pinned` | `PINNED` | Large pinned byte arrays and host buffers |
+| `stack` | `STACK` | Stack chunks |
+| `compact` | `COMPACT`, `COMPACT_IMPORT` | Compact regions |
+| `free` | `FREE` | Free regions that the table keeps for reuse |
+
+A group count changes when a run of regions changes its kind: an acquire,
+a release, and a change of the kind. The table also counts the regions of
+the host mappings that it did not give back. A free region is in this
+count, but its pages are resident only after the runtime wrote them. The
+counts are always kept, and their cost is a few atomic additions for each
+run. A read walks nothing. A count is a multiple of 64 KiB.
+
+The statistics file gives these accounts:
+
+- `resident_max_bytes` is the largest resident memory of the process, from
+  the host: `resident_size_max` of the task on Darwin, `VmHWM` on Linux,
+  and the size of the linear memory on `wasm32-wasip3`. It also counts the
+  memory of the C allocator, the stacks of the OS threads, and the image
+  of the program.
+- `mapped_bytes` is the bytes of the host mappings at exit, and
+  `mapped_max_bytes` is their largest value.
+- `nursery_max_bytes` to `compact_max_bytes` and `free_max_bytes` are the
+  largest bytes of each group. Each group has its own maximum, so the
+  maxima can come at different times, and their sum can be more than
+  `mapped_max_bytes`.
+- `pinned_c_bytes` and `pinned_c_max_bytes` are the bytes of the C
+  allocations of small pinned blocks at exit, and their largest value.
+  A small pinned block is outside the region table. The pool of small
+  blocks never frees its memory, so the count includes the free blocks of
+  the pool.
+- `gen2_peak_segment_bytes` is the largest bytes of the gen2 segments at
+  the end of a collection. `gen2_peak_slot_bytes` is the bytes of the
+  occupied gen2 slots at the same time: the slots that the last gen2 cycle
+  marked and the slots that the collections took after it. The ratio of
+  the two values is the fragmentation of gen2: the free slots of the
+  segments, the rest of each segment, and the dead slots of the segments
+  that the lazy sweep has not reached.
+
+The option `-om<file>` writes the memory log. The end of each gen2 cycle
+writes one line, and the exit writes one more line. The first line names
+the columns, and a tab separates two columns, so a plot program reads the
+file as it is. The runtime writes each line to the file at once, so the
+log of a long run is available while the program runs. The columns are:
+
+| Column | Value |
+| --- | --- |
+| `seconds` | The time since the runtime read the option |
+| `event` | `cycle` at the end of a gen2 cycle, or `exit` |
+| `full_gc_count` | The finished gen2 cycles |
+| `resident_bytes` | The resident memory of the process, from the host |
+| `mapped_bytes` | The bytes of the host mappings |
+| `nursery_bytes` to `free_bytes` | The bytes of each group now |
+| `pinned_c_bytes` | The C allocations of small pinned blocks |
+| `gen2_slot_bytes` | The occupied gen2 slots, as for `gen2_peak_slot_bytes` |
+| `live_bytes` | The bytes that the last collection kept |
+
+The groups always add up to `mapped_bytes`. A line costs one read of the
+resident memory from the host. The log costs nothing between two cycles.
+The `wasm32-wasip3` host has no memory log. The option `-om` stops a
+program there.
 
 ### Allocation profile
 
