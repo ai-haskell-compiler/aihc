@@ -1,5 +1,14 @@
 # Changelog for aihc-tc
 
+## 0.3.8
+
+- The version of `aihc-tc` is now the same as the version of `aihc`.
+- Use `aihc-resolve` 0.3.8.
+- Add the declaration validity checks that GHC makes, in the new module `Aihc.Tc.Validity`.
+- Correct type checker defects that the Hackage survey found.
+- In a GADT, use the new universal variable in the kind of a later index.
+- Keep a parameter representational when the context of a qualified field does not use it.
+
 ## 0.2.0.0
 
 - Use `aihc-parser` 9.0.0.0 and `aihc-resolve` 0.2.0.0.

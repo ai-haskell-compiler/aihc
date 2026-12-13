@@ -1,5 +1,15 @@
 # Changelog for aihc-resolve
 
+## 0.3.8
+
+- The version of `aihc-resolve` is now the same as the version of `aihc`.
+- Give each import item only the fields of its own type.
+- Do not select one of two field-only labels in a record update.
+- Export the family of a data instance from a module without an export list.
+- Bind a top-level binder from `newName` by its occurrence name.
+- Resolve a declaration quote that has a data family.
+  The family name is a local binder of the quote.
+
 ## 0.2.0.0
 
 - Use `aihc-parser` 9.0.0.0.
