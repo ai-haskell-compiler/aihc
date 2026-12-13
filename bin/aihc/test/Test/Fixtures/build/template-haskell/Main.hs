@@ -575,11 +575,12 @@ main = do
                      RecGadtC [name] [(field, _, ConT _)] _ -> "record " <> nameBase name <> " " <> nameBase field
                      _ -> "other"
                lift (unwords (map form constructors)))
-  -- A declaration quote gives data instances and newtype instances, at the
-  -- top level and in an instance.
+  -- A declaration quote gives a data family, and data instances and
+  -- newtype instances at the top level and in an instance.
   putStrLn $(do
                decls <-
                  [d|
+                   data family QuotedFam a
                    data instance Fam Bool = FamBool Int | FamFlag {famFlag :: Bool} deriving (Show)
                    newtype instance Fam Char = FamChar Char
                    data instance Fam Double where
@@ -588,6 +589,7 @@ main = do
                      data Held Int = HeldInt
                    |]
                let form decl = case decl of
+                     DataFamilyD family [PlainTV _ BndrReq] Nothing -> "family " <> nameBase family
                      DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [NormalC name [_], RecC _ [_]] [DerivClause Nothing [ConT _]] -> "data " <> nameBase family <> " " <> nameBase name
                      NewtypeInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing (NormalC name [_]) [] -> "newtype " <> nameBase family <> " " <> nameBase name
                      DataInstD [] Nothing (AppT (ConT family) (ConT _)) Nothing [GadtC [name] [] _] [] -> "gadt " <> nameBase family <> " " <> nameBase name
