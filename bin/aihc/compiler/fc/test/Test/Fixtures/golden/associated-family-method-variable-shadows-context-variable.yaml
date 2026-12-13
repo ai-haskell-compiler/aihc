@@ -1,0 +1,15 @@
+extensions: [TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Int, Type)
+  data Box a = Box
+  class C a where
+    type F a (m :: Type -> Type) :: Type
+    h :: a -> F a n -> F a n
+  instance (n ~ Int) => C (Box a) where
+    type F (Box a) m = m a
+    h _ x = x
+status: pass
+reason: The instance context binds a type variable n that the instance head does not use. The method type binds its own n of kind Type -> Type. The dictionary cast thus has a forall that shadows the n of the instance. Before the fix, the System FC type reduction did not put the forall binder in scope. The reduction of F (Box a) n then read the kind Type of the outer n and did not match the equation. The FC lint failed with a type mismatch at the cast source.

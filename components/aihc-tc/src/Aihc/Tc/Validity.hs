@@ -430,7 +430,9 @@ forcesNominal visited parameter ty
         TcForAllTy variable body
           | mentions parameter (tvKind variable) -> pure True
           | otherwise -> forcesNominal visited parameter body
-        TcQualTy {} -> pure True
+        TcQualTy predicates body
+          | any (mentionsPred parameter) predicates -> pure True
+          | otherwise -> forcesNominal visited parameter body
         _ -> pure False
   where
     argumentForces dataType (index, argument)

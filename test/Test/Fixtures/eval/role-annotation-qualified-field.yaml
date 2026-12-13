@@ -1,0 +1,22 @@
+extensions: [RoleAnnotations, RankNTypes]
+modules:
+  - |
+    {-# LANGUAGE RoleAnnotations, RankNTypes #-}
+    module Test where
+
+    import Prelude
+
+    -- The context of the field does not mention the parameter p, so p
+    -- can have the representational role.
+    newtype Pretext p a = Pretext (forall f. Functor f => p a (f a) -> f a)
+    type role Pretext representational nominal
+
+    main :: IO ()
+    main = putStrLn "ok"
+expression: main
+stdout: |
+  ok
+output: |
+  ()
+status: pass
+reason: a context that does not mention a parameter does not make the parameter nominal
