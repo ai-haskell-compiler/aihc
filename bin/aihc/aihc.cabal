@@ -363,7 +363,10 @@ library
   autogen-modules:
     Paths_aihc
 
-  c-sources: cbits/aihc_clone.c
+  c-sources:
+    cbits/aihc_clone.c
+    cbits/aihc_heap_era.c
+
   hs-source-dirs:
     src
     prim-wiring
