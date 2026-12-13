@@ -59,6 +59,7 @@ jobs:
       # Nix evaluates and builds outside the memory limit. Only the compiler
       # runs in the cgroup.
       - name: Build AIHC
+        id: build
         run: |
           set -euo pipefail
           nix run .#aihc -- --help >/dev/null
@@ -143,7 +144,10 @@ jobs:
       # state stays in the heap until the passes end. The collections change
       # the memory use, so this build is not in the cgroup. It uses the
       # store of the step above, thus only the program compiles again.
+      # The step also runs when the step above fails. Then it builds the
+      # remaining dependencies too.
       - name: Check the live heap of each compile phase
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/compile-memory"
