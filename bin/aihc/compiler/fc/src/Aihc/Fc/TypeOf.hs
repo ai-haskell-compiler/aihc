@@ -666,10 +666,15 @@ reduceChanged families env = go
                 Nothing -> case go result of
                   Just result' -> Just $! TyFun r1 r2 argument result'
                   Nothing -> Nothing
+        -- The binder is in scope in the body. It can shadow a type
+        -- variable of the environment, and a family reduction reads the
+        -- kind of each variable that it matches.
         TyForAll binder body ->
           case go (binderType binder) of
-            Just kind -> Just $! TyForAll binder {binderType = kind} (reduce body)
-            Nothing -> case go body of
+            Just kind ->
+              let binder' = binder {binderType = kind}
+               in Just $! TyForAll binder' (reduceTypeWith families (extendBinder env binder') body)
+            Nothing -> case reduceChanged families (extendBinder env binder) body of
               Just body' -> Just $! TyForAll binder body'
               Nothing -> Nothing
         TyEq left right ->
@@ -1209,7 +1214,7 @@ typesEqual env left right =
       | name == arrow = eq a1 a2 && eq b1 b2
     eq (TyForAll binder1 body1) (TyForAll binder2 body2) =
       eq (binderType binder1) (binderType binder2)
-        && typesEqual env body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
+        && typesEqual (extendBinder env binder1) body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
     eq (TyEq a1 b1) (TyEq a2 b2) = eq a1 a2 && eq b1 b2
     eq _ _ = False
 
