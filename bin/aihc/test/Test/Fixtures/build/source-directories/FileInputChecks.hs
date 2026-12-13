@@ -2,6 +2,10 @@ module FileInputChecks (fileInputChecks) where
 
 import Control.Exception (try)
 import Control.Monad (replicateM)
+import Data.IORef (readIORef, writeIORef)
+import GHC.IO.Buffer (Buffer (..), readCharBuf)
+import GHC.IO.Handle.Internals (readTextDevice, wantReadableHandle_)
+import GHC.IO.Handle.Types (Handle__ (..))
 import System.Environment (getExecutablePath)
 import System.IO
   ( Handle,
@@ -40,7 +44,8 @@ fileInputChecks = do
   binary <- binaryChecks path
   errors <- openErrorChecks path
   lineLoop <- lineLoopChecks path
-  pure (textOk && binary && errors && lineLoop)
+  characterBuffer <- characterBufferChecks path
+  pure (textOk && binary && errors && lineLoop && characterBuffer)
 
 -- | A loop of hIsEOF and hGetLine reads all the lines. Each line has 8
 -- bytes, so a line ends at the end of the 8192-byte buffer. Before, hIsEOF
@@ -61,6 +66,58 @@ lineLoopChecks path = do
           line <- hGetLine handle
           rest <- readLines handle
           pure (line : rest)
+
+-- | The text package reads a line from the character buffer, and
+-- 'readTextDevice' fills that buffer. The reads of base must then see the
+-- other characters in the buffer. Before, hGetLine, hIsEOF, and
+-- hGetContents dropped them, and hSetEncoding changed their bytes.
+characterBufferChecks :: FilePath -> IO Bool
+characterBufferChecks path = do
+  writeFile path "first\ns\235cond \30028\128578\nthird\n"
+  lines' <- withFile path ReadMode $ \handle -> do
+    first <- bufferLine handle
+    second <- hGetLine handle
+    open <- hIsEOF handle
+    third <- hGetLine handle
+    end <- hIsEOF handle
+    pure (first == "first" && second == "s\235cond \30028\128578" && not open && third == "third" && end)
+  contents <- withFile path ReadMode $ \handle -> do
+    _ <- bufferLine handle
+    readAll handle
+  latin <- withFile path ReadMode $ \handle -> do
+    _ <- bufferLine handle
+    hSetEncoding handle latin1
+    hGetLine handle
+  withBinaryFile path WriteMode (`hPutStr` "first\n\255x\nthird\n")
+  binary <- withBinaryFile path ReadMode $ \handle -> do
+    _ <- bufferLine handle
+    readAll handle
+  pure
+    ( lines'
+        && contents == "s\235cond \30028\128578\nthird\n"
+        && latin == "s\195\171cond \231\149\140\240\159\153\130"
+        && binary == "\255x\nthird\n"
+    )
+
+-- | Read one line from the character buffer, as the text package does.
+bufferLine :: Handle -> IO String
+bufferLine handle =
+  wantReadableHandle_ "bufferLine" handle $ \handle_@Handle__ {haCharBuffer = reference} -> do
+    buffer <- readIORef reference
+    filled <- readTextDevice handle_ buffer
+    (line, next) <- takeLine filled (bufL filled)
+    writeIORef reference filled {bufL = next}
+    pure line
+  where
+    takeLine filled index
+      | index >= bufR filled = pure ([], index)
+      | otherwise = do
+          (character, next) <- readCharBuf (bufRaw filled) index
+          if character == '\n'
+            then pure ([], next)
+            else do
+              (rest, end) <- takeLine filled next
+              pure (character : rest, end)
 
 -- | As in GHC, a binary or Latin-1 handle has one character for each byte.
 -- Before, each handle used UTF-8, and a byte that was not UTF-8 became
