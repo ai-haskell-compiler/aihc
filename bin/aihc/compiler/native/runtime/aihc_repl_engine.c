@@ -39,6 +39,7 @@
    The numbers are hexadecimal. */
 
 #if defined(__APPLE__)
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
 #define _DARWIN_C_SOURCE
 #else
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
@@ -134,6 +135,9 @@ static void forward_output(void) {
   unsigned char buffer[4096];
   for (int stream = 0; stream < 2; stream++) {
     for (;;) {
+      /* The pipes do not block (O_NONBLOCK). Thus this read does not
+         block in the critical section. */
+      // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection)
       ssize_t count = read(output_pipes[stream], buffer, sizeof buffer);
       if (count <= 0)
         break;
@@ -424,9 +428,7 @@ static void command_symbols(char *argument) {
 /* Reply to the last command, and give the address of the next closure.
    The result is NULL at the end of the input. */
 void *aihc_repl_engine_next(void) {
-  if (!running) {
-    reply_ok("");
-  } else if (failure != NULL) {
+  if (running && failure != NULL) {
     reply_error(failure);
   } else {
     reply_ok("");
