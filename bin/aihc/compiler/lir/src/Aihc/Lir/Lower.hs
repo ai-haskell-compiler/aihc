@@ -4320,7 +4320,18 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           newBytes <- objectBytes "new" bytes
           freed <- emitValue "freed" I64 (Binary Sub I64 (typedOperand oldBytes) (typedOperand newBytes))
           end <- emitValue "freed_start" Ptr (PtrAdd object (typedOperand newBytes))
-          smallByteArraySet (typedOperand end) (literal 0) (typedOperand freed)
+          -- With 'lowerHeapEras', the era word follows the payload. It
+          -- moves to the new end, and the old era word becomes zero, as in
+          -- aihc_byte_array_shrink.
+          eras <- eraWords
+          if eras /= 0
+            then do
+              oldEnd <- emitValue "old_end" Ptr (PtrAdd object (typedOperand oldBytes))
+              era <- loadSlot HeapRegion "era" I64 (typedOperand oldEnd) 0
+              smallByteArraySet (typedOperand end) (literal 0) (typedOperand freed)
+              storeSlot HeapRegion I64 (literal 0) (typedOperand oldEnd) 0
+              storeSlot HeapRegion I64 (typedOperand era) (typedOperand end) 0
+            else smallByteArraySet (typedOperand end) (literal 0) (typedOperand freed)
           emit [] (StoreAtomic Release I64 bytes (heapAddress object byteArraySizeOffset))
           terminate (Jump (Target done []))
           beginBlock done []

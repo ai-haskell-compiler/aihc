@@ -110,7 +110,7 @@ tests backend = do
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
               testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend),
               testCase "writes the info table map of a program to the eventlog" (infoTableMapEventlogTest backend),
-              testCase "gives an era word to a closure that a partial application makes" (heapEraPartialTest backend)
+              testCase "keeps the era word of each object that compiled code makes or shrinks" (heapEraPartialTest backend)
             ]
         ]
     )
@@ -647,8 +647,9 @@ costCentreProgram =
     ]
 
 -- | A profile build gives each heap object an era word, also the closure
--- that the shared apply helper makes for a partial application. The
--- program makes many such closures and keeps them across collections. With
+-- that the shared apply helper makes for a partial application. An inline
+-- shrink of a byte array moves the era word to the new end. The program
+-- makes many such objects and keeps them across collections. With
 -- -he and -i0, each collection takes a census. A closure without its era
 -- word makes the census read the next word as the era, and that word is
 -- not era 1. Thus, each census must have only the band of era 1.
@@ -675,14 +676,17 @@ heapEraPartialTest backend = do
         assertBool ("the program has a census with bytes:\n" <> profile) (not (null bands))
         assertEqual ("the bands of the census:\n" <> profile) ["1"] (Set.toList (Set.fromList bands))
 
--- | Build a list of closures of $pair with one of its two arguments. The
+-- | Build a list of cells. Each cell has a closure of $pair with one of its
+-- two arguments and a byte array of 64 bytes that shrinks to 16 bytes. The
 -- apply is generic, so the shared apply helper makes each closure.
 heapEraPartialProgram :: Text
 heapEraPartialProgram =
   T.unlines
     [ "primitive -# :: IntRep/2",
+      "primitive newByteArray# :: BoxedRep Unlifted/1",
+      "primitive shrinkMutableByteArray# :: TupleRep []/2",
       "constructor Nil/0 []",
-      "constructor Cons/2 [BoxedRep Lifted, BoxedRep Lifted]",
+      "constructor Cell/3 [BoxedRep Lifted, BoxedRep Unlifted, BoxedRep Lifted]",
       "pub global main = (P$main/[[]])",
       "",
       "$pair (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =",
@@ -696,8 +700,10 @@ heapEraPartialProgram =
       "      (m :: IntRep) <- primitive-call @IntRep -# (n :: IntRep) (1 :: IntRep)",
       "      (f :: BoxedRep Lifted) <- store (P$pair/2)",
       "      (g :: BoxedRep Lifted) <- apply @(BoxedRep Lifted) (f :: BoxedRep Lifted) (x :: BoxedRep Lifted)",
+      "      (bytes :: BoxedRep Unlifted) <- primitive-call @(BoxedRep Unlifted) newByteArray# (64 :: IntRep)",
+      "      () <- primitive-call @(TupleRep []) shrinkMutableByteArray# (bytes :: BoxedRep Unlifted) (16 :: IntRep)",
       "      (rest :: BoxedRep Lifted) <- call @(BoxedRep Lifted) $build (m :: IntRep) (x :: BoxedRep Lifted)",
-      "      store (CCons (g :: BoxedRep Lifted) (rest :: BoxedRep Lifted))",
+      "      store (CCell (g :: BoxedRep Lifted) (bytes :: BoxedRep Unlifted) (rest :: BoxedRep Lifted))",
       "",
       "$main -> BoxedRep Lifted =",
       "  (nil :: BoxedRep Lifted) <- store (CNil)",
