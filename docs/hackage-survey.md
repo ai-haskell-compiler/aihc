@@ -30,10 +30,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 429
+- Packages that compile with aihc: 431
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 176
-- Packages whose test suites fail with aihc: 72
+- Packages whose test suites pass with aihc: 184
+- Packages whose test suites fail with aihc: 64
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -218,7 +218,7 @@ compile again the packages that failed with aihc, give the option
 | ghc-events | 0.21.0.0 | pass | pass |  |
 | ghcid | 1.0.0 | pass | ghc fail |  |
 | ginger | 0.10.6.0 | pass | pass |  |
-| github | 0.30.0.2 | pass | fail | The plan needs build tools this compiler cannot run: |
+| github | 0.30.0.2 | pass | pass |  |
 | gloss | 1.13.2.2 | pass | none |  |
 | gnuplot | 0.5.7 | pass | none |  |
 | grammatical-parsers | 0.7.2.1 | fail | - | src/Text/Grampa/Internal/LeftRecursive.hs:194:87: error: unsolved constraint GrammarFunctor (p g s) ~ t0 s |
@@ -257,7 +257,7 @@ compile again the packages that failed with aihc, give the option
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
 | hspec-core | 2.11.18 | pass | fail | aihc runtime: no matching case alternative (a missing record field does not throw RecConError) |
-| hspec-discover | 2.11.18 | pass | fail | The plan needs build tools this compiler cannot run: |
+| hspec-discover | 2.11.18 | pass | pass |  |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
 | http-api-data | 0.7 | pass | fail | The plan needs build tools this compiler cannot run: |
@@ -267,7 +267,7 @@ compile again the packages that failed with aihc, give the option
 | http-date | 0.0.13 | pass | pass |  |
 | http-media | 0.8.1.1 | pass | pass |  |
 | http-types | 0.12.6 | pass | ghc fail |  |
-| http2 | 5.4.14 | pass | fail | The plan needs build tools this compiler cannot run: |
+| http2 | 5.4.14 | pass | fail | Test suite spec: FAIL (exit code 1) |
 | http3 | 0.1.12 | pass | pass |  |
 | hvega | 0.12.0.7 | pass | pass |  |
 | hw-prim | 0.6.3.2 | pass | ghc fail |  |
@@ -327,7 +327,7 @@ compile again the packages that failed with aihc, give the option
 | optparse-generic | 1.5.3 | pass | none |  |
 | os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
 | pandoc | 3.14 | pass | ghc fail |  |
-| pandoc-crossref | 0.3.26 | fail | - | aihc ran out of memory (more than 13 GB) when it compiled pandoc-crossref |
+| pandoc-crossref | 0.3.26 | pass | - |  |
 | pandoc-plot | 1.9.2 | pass | - |  |
 | pandoc-types | 1.23.1.2 | pass | fail | clang: error: linker command failed with exit code 1 (use -v to see invocation) |
 | parallel | 3.3.0.0 | pass | none |  |
