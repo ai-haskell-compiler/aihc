@@ -65,12 +65,11 @@ module Aihc.Cli.Repl
 where
 
 import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), installPlanned, planInstall)
+import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall)
 import Aihc.Cli.ModuleProvider (newProviderCache)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
-import Aihc.PackagePlan (PackagePlan (..), parseSourcePackageDescriptionAt)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, parseExtensionSettingName)
 import Aihc.Resolve (ExportEntry (..), ModuleUnit (..), Package (..), PackageId (..), exportsEntries, moduleDeclarationExports)
@@ -88,7 +87,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import System.Directory (copyFile, createDirectoryIfMissing, getFileSize, getTemporaryDirectory, makeAbsolute, removePathForcibly)
-import System.FilePath (takeDirectory, (<.>), (</>))
+import System.FilePath (makeRelative, takeDirectory, (<.>), (</>))
 import System.IO (hFlush, hIsTerminalDevice, isEOF, stderr, stdin, stdout)
 import System.IO.Error (ioeGetErrorString, isUserError)
 import System.Posix.Temp (mkdtemp)
@@ -194,11 +193,11 @@ data Session = Session
     -- | The settings of language extensions, in the order of the inputs. An
     -- example is @NoImplicitPrelude@.
     sessionExtensions :: !(IORef [Text]),
-    -- | The plan of the session package, after the first input. The
-    -- dependencies of the session package do not change, so the plan of
-    -- the first input is correct for each later input. Only the module
-    -- list of the package changes.
-    sessionPlan :: !(IORef (Maybe PackagePlan))
+    -- | The compiler of the modules of the session, after the first
+    -- input. The first input installs the session package, which has no
+    -- modules, and its dependencies. Each module then compiles in this
+    -- process. The session package does not get the modules.
+    sessionCompiler :: !(IORef (Maybe SessionCompiler))
   }
 
 -- | A module of an earlier input.
@@ -224,10 +223,9 @@ replSession withReporter given options streams =
     run directory = do
       root <- makeAbsolute directory
       createDirectoryIfMissing True (root </> "session" </> "src")
-      -- Each input is one more install. The build of the image and the
-      -- installs share one cache, so the session decodes the facts of a
-      -- store package one time. The session does not change a store
-      -- package.
+      -- The build of the image and the compiler of the inputs share one
+      -- cache, so the session decodes the facts of a store package one
+      -- time. The session does not change a store package.
       cache <- newProviderCache
       let adjust config = (given config) {compileProviderCache = Just cache}
       let write stream =
@@ -738,60 +736,59 @@ compileForm session form = do
   imports <- readIORef (sessionImports session)
   modules <- readIORef (sessionModules session)
   let root = sessionRoot session
-      directory = root </> "session"
-      source = directory </> "src" </> T.unpack (moduleName number) <.> "hs"
-      names = map (moduleName . sessionModuleNumber) modules <> [moduleName number]
-  writeFile (directory </> T.unpack sessionPackage <.> "cabal") (packageDescription (sessionOptions session) names)
+      source = root </> "session" </> "src" </> T.unpack (moduleName number) <.> "hs"
   TIO.writeFile source (moduleText extensions imports modules number form)
-  let backend = sessionBackend session
-      options = packageOptions (backendTarget backend) (sessionOptions session) root
-      reporter = quietProgress stderr
   outcome <- try $ do
-    plan <- sessionPackagePlan session reporter options directory
-    installPlanned reporter options (sessionAdjust session) plan
+    compiler <- sessionModuleCompiler session
+    compileSessionModule compiler source
   case outcome of
     Left failure -> do
       removePathForcibly source
-      pure (Left (describeFailure source failure))
-    Right installed -> do
-      let object = installStorePath installed </> T.unpack (moduleName number) </> T.unpack (moduleName number) <.> "o"
-          base = root </> "modules" </> T.unpack (moduleName number)
+      pure (Left (describeFailure [source, makeRelative (root </> "session") source] failure))
+    Right object -> do
+      let base = root </> "modules" </> T.unpack (moduleName number)
       size <- getFileSize object
       if size == 0
         then pure (Right (number, Nothing))
         else do
           createDirectoryIfMissing True (takeDirectory base)
-          Right . (number,) . Just <$> backendPrepare backend object base
+          Right . (number,) . Just <$> backendPrepare (sessionBackend session) object base
 
--- | The plan of the session package for the current input. The first input
--- solves the plan. A later input only reads the new Cabal file of the
--- session package, because its module list changes. Thus a later input
--- does not run the solver and does not ask Hackage.
-sessionPackagePlan :: Session -> ProgressReporter -> InstallOptions -> FilePath -> IO PackagePlan
-sessionPackagePlan session reporter options directory = do
-  known <- readIORef (sessionPlan session)
+-- | The compiler of the modules of the session. The first input installs
+-- the session package and makes the compiler. The session package has no
+-- modules, so the plan and the install do not change for a later input.
+sessionModuleCompiler :: Session -> IO SessionCompiler
+sessionModuleCompiler session = do
+  known <- readIORef (sessionCompiler session)
   case known of
-    Just plan -> do
-      (cabalFile, description) <- parseSourcePackageDescriptionAt directory
-      pure plan {planCabalFile = cabalFile, planDescription = description}
+    Just compiler -> pure compiler
     Nothing -> do
+      let root = sessionRoot session
+          reporter = quietProgress stderr
+          options = packageOptions (backendTarget (sessionBackend session)) (sessionOptions session) root
+      writeFile (root </> "session" </> T.unpack sessionPackage <.> "cabal") (packageDescription (sessionOptions session))
       plan <- planInstall reporter options
-      writeIORef (sessionPlan session) (Just plan)
-      pure plan
+      compiler <- newSessionCompiler reporter options (sessionAdjust session) plan (Just sessionLanguage)
+      writeIORef (sessionCompiler session) (Just compiler)
+      pure compiler
 
--- | The message of a failure of the compiler. The name of the generated
--- file becomes @<interactive>@.
-describeFailure :: FilePath -> IOException -> String
-describeFailure source failure =
-  T.unpack (T.strip (T.replace (T.pack source) "<interactive>" (T.pack message)))
+-- | The message of a failure of the compiler. Each name of the generated
+-- file becomes @<interactive>@. The first name must be the longest.
+describeFailure :: [FilePath] -> IOException -> String
+describeFailure names failure =
+  T.unpack (T.strip (foldl (\text name -> T.replace (T.pack name) "<interactive>" text) (T.pack message) names))
   where
     message
       | isUserError failure = ioeGetErrorString failure
       | otherwise = show failure
 
--- | The Cabal file of the session package.
-packageDescription :: ReplOptions -> [Text] -> String
-packageDescription options modules =
+-- | The language of the modules of the session.
+sessionLanguage :: String
+sessionLanguage = "GHC2021"
+
+-- | The Cabal file of the session package. The package has no modules.
+packageDescription :: ReplOptions -> String
+packageDescription options =
   unlines
     ( [ "cabal-version: 3.0",
         "name: " <> T.unpack sessionPackage,
@@ -800,13 +797,11 @@ packageDescription options modules =
         "",
         "library",
         "  hs-source-dirs: src",
-        "  default-language: GHC2021",
+        "  default-language: " <> sessionLanguage,
         "  build-depends:",
         "    base,"
       ]
         <> ["    " <> constraint <> "," | constraint <- replPackageConstraints options]
-        <> ["  exposed-modules:"]
-        <> ["    " <> T.unpack name | name <- modules]
     )
 
 -- | Build the image of the WebAssembly engine of the session and give its

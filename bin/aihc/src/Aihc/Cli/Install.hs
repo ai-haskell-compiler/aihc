@@ -34,6 +34,9 @@ module Aihc.Cli.Install
     installWithConfig,
     planInstall,
     installPlanned,
+    SessionCompiler,
+    newSessionCompiler,
+    compileSessionModule,
     installTargetRoot,
     TargetRoot (..),
     newModuleCompileConfig,
@@ -114,7 +117,7 @@ import Aihc.Cli.BuildStamp
     writeRecord,
     writeStamp,
   )
-import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments)
+import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
@@ -1011,6 +1014,12 @@ planInstall reporter options = do
 -- | Install the root of a plan from 'planInstall'.
 installPlanned :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO InstallResult
 installPlanned reporter options adjust plan = do
+  (config, locations) <- plannedConfig reporter options adjust plan
+  installedResult <$> installPackagePlan config locations plan
+
+-- | The compile config and the locations of an install of a plan.
+plannedConfig :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO (ModuleCompileConfig, InstallLocations)
+plannedConfig reporter options adjust plan = do
   storeRoot <- maybe defaultStoreRoot pure (installStoreRoot options)
   let target = installTarget options
       targetDirectory = nativeTargetStoreDirectory target
@@ -1046,7 +1055,7 @@ installPlanned reporter options adjust plan = do
             locationImmutable = installImmutable options,
             locationReinstall = installReinstall options
           }
-  installedResult <$> installPackagePlan config locations plan
+  pure (config, locations)
 
 -- | The compile config of a command at the given level, with no output
 -- kept, no lint, and no messages. Each command then sets what its own
@@ -1479,6 +1488,162 @@ installPackagePlan config locations plan = do
   case roots of
     [slot] -> atomically (readTMVar (slotInstalled slot))
     _ -> ioError (userError "The plan has no root")
+
+-- | A compiler for the modules that a session adds to a package one at a
+-- time, as @aihc repl@ does. The compiler installs the package and its
+-- dependencies one time. Then it compiles each new module in this process,
+-- as a unit of its own. It does not install the package again, and it does
+-- not read the modules that it compiled before again. Thus the time of a
+-- module does not increase with the number of modules before it.
+data SessionCompiler = SessionCompiler
+  { sessionCompilerContext :: !PackageTaskContext,
+    -- | The language of the modules, as the @default-language@ field of a
+    -- Cabal file gives it.
+    sessionCompilerLanguage :: !(Maybe String),
+    sessionCompilerVersions :: !DependencyVersions,
+    -- | The unit of each module that compiled.
+    sessionCompilerUnits :: !(IORef (Map.Map UnitId UnitRuntime)),
+    -- | The identity of the next unit.
+    sessionCompilerNext :: !(IORef Int)
+  }
+
+-- | Install the package of the plan and its dependencies, and make a
+-- compiler for the modules that a session adds to the package. Usually
+-- the package has no modules at this time.
+newSessionCompiler :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> Maybe String -> IO SessionCompiler
+newSessionCompiler reporter options adjust plan language = do
+  (planned, locations) <- plannedConfig reporter options adjust plan
+  -- A splice compiles the modules below it again in a package of its own.
+  -- The session has no such package, so its modules do not run splices.
+  let config = (selectQuotePackageId (planName plan) planned) {compileSplices = Nothing}
+  (roots, _) <- installGraph config locations [plan] []
+  slot <- case roots of
+    [slot] -> pure slot
+    _ -> ioError (userError "The plan has no root")
+  let installedOf below =
+        atomically (tryReadTMVar (slotInstalled below))
+          >>= maybe (ioError (userError ("The package is not installed: " <> unPackageName (planName (slotPlan below))))) pure
+  package <- installedOf slot
+  direct <- mapM installedOf (slotDependencies slot)
+  closure <- mapM installedOf (slotClosure slot)
+  let identityOf installed = PackageId (packageManifestUnitId (installedManifest installed))
+      storePathOf = installStorePath . installedResult
+      resolvePackage = Package (installedName package) (identityOf package)
+      primIdentity = dependencyPrimIdentity resolvePackage closure
+      outputRoot = storePathOf package
+  cache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
+  provider <-
+    newModuleProvider
+      (Fc.factIndex (primKinds primIdentity) primIdentity)
+      cache
+      (Map.fromList [(identityOf installed, StorePackage (storePathOf installed)) | installed <- closure])
+      [ (Package (installedName installed) (identityOf installed), packageManifestModules manifest, packageManifestReexports manifest, StorePackage (storePathOf installed))
+      | installed <- direct,
+        let manifest = installedManifest installed
+      ]
+  digests <- newIORef Map.empty
+  stampRoots <- newStampRoots outputRoot (takeDirectory outputRoot) [] (locationStoreRoot locations) (pure Nothing) (planSourcePath plan) False digests
+  phaseTimings <- newIORef mempty
+  spliceLock <- newMVar ()
+  finishedStaged <- newIORef Map.empty
+  units <- newIORef Map.empty
+  next <- newIORef 0
+  pure
+    SessionCompiler
+      { sessionCompilerContext =
+          PackageTaskContext
+            { taskModuleCompileConfig = config,
+              taskStorePath = outputRoot,
+              taskResolvePackage = resolvePackage,
+              taskPrimIdentity = primIdentity,
+              taskWarnings = False,
+              taskPackageRoot = planSourcePath plan,
+              taskModuleProvider = provider,
+              taskCapiStubOptions = noCapiStubOptions,
+              taskStampRoots = stampRoots,
+              taskBuildCache = Nothing,
+              taskBackendPhaseTimings = phaseTimings,
+              taskSpliceLock = spliceLock,
+              taskFinishedStaged = finishedStaged,
+              taskModuleUnits = Map.empty
+            },
+        sessionCompilerLanguage = language,
+        sessionCompilerVersions = dependencyVersionsFromManifests [(installedName installed, installedVersion installed) | installed <- direct],
+        sessionCompilerUnits = units,
+        sessionCompilerNext = next
+      }
+
+-- | Compile the module in the file, which is in the directory of the
+-- package of the session, and give the path of its object. The module can
+-- import the modules that compiled before it. If the module does not
+-- compile, the error has its diagnostics, and the session does not keep
+-- the module.
+compileSessionModule :: SessionCompiler -> FilePath -> IO FilePath
+compileSessionModule compiler path = do
+  let base = sessionCompilerContext compiler
+      config = taskModuleCompileConfig base
+      root = taskPackageRoot base
+      headerDirectory = compileHeaderDirectory config
+      versions = sessionCompilerVersions compiler
+      resolvePackage = taskResolvePackage base
+      fileInfo =
+        HackageCabal.FileInfo
+          { HackageCabal.fileInfoPath = path,
+            HackageCabal.fileInfoName = makeRelative root path,
+            HackageCabal.fileInfoExtensions = [],
+            HackageCabal.fileInfoCppOptions = [],
+            HackageCabal.fileInfoIncludeDirs = [],
+            HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
+            HackageCabal.fileInfoDependencies = [],
+            HackageCabal.fileInfoPreprocessor = Nothing,
+            HackageCabal.fileInfoLiterateFilter = Nothing
+          }
+  (source, _) <- parseSource headerDirectory root versions fileInfo
+  known <- readIORef (sessionCompilerUnits compiler)
+  identifier <- atomicModifyIORef' (sessionCompilerNext compiler) (\current -> (current + 1, current))
+  let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
+      dependencies = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
+      unit =
+        SourceUnit
+          { sourceUnitId = UnitId identifier,
+            sourceUnitOrder = identifier,
+            sourceUnitSources = [source],
+            sourceUnitDependencies = sortOn id dependencies,
+            sourceUnitBelow =
+              IntSet.unions
+                [ IntSet.insert below (sourceUnitBelow (runtimeUnit (lookupRuntime known dependency)))
+                | dependency@(UnitId below) <- dependencies
+                ]
+          }
+      context = base {taskModuleUnits = Map.insert (sourceName source) (UnitId identifier) unitOfModule}
+  -- The tasks of the unit run here one after the other, not in a graph.
+  -- Thus the identities of the tasks are not used.
+  runtime <-
+    UnitRuntime unit (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
+      <$> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newUnitClock
+  let runtimes = Map.insert (UnitId identifier) runtime known
+  runResolveUnit context runtimes runtime
+  runTypeUnit context runtimes runtime
+  resolved <- atomically (readTMVar (runtimeResolveResult runtime))
+  typed <- atomically (readTMVar (runtimeTypeResult runtime))
+  failure <-
+    renderFrontendFailure
+      (excerptSourceLoader headerDirectory root versions [fileInfo])
+      (sourceModuleParseDiagnostics source)
+      (resolveUnitErrors resolved)
+      [(unitLabel unit, diagnostic) | diagnostic <- typeUnitDiagnostics typed, diagSeverity diagnostic == TcError]
+  let message = dropWhileEnd (== '\n') failure
+  unless (null message) (ioError (userError (message <> "\n")))
+  unless (typeUnitSuccess typed) (ioError (userError ("The module " <> T.unpack (sourceName source) <> " does not compile.")))
+  runDesugarUnit runtime
+  runBackendUnit context runtime
+  modifyIORef' (sessionCompilerUnits compiler) (Map.insert (UnitId identifier) runtime)
+  pure (outputObjectPath (moduleOutputPaths (taskStorePath context) (compileTarget config) (sourceName source)))
 
 -- | Install the packages below the executables and compile the modules and
 -- C sources of each executable, all in one task graph. The user named the
