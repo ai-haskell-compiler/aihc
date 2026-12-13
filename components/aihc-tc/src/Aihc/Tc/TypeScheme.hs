@@ -55,6 +55,17 @@ equivalentType renaming left right =
       Map.lookup (tvUnique leftVar) renaming == Just (tvUnique rightVar)
     (TcArrowTy, TcArrowTy) -> True
     (TcMetaTv leftMeta, TcMetaTv rightMeta) -> leftMeta == rightMeta
+    (TcKindedTyCon leftCon leftKinds, TcKindedTyCon rightCon rightKinds) ->
+      leftCon == rightCon
+        && length leftKinds == length rightKinds
+        && and (zipWith (equivalentType renaming) leftKinds rightKinds)
+    -- A bare constructor and the same constructor with kind arguments are
+    -- the same type, as in 'reflexiveWitness': a signature can give @'[]@
+    -- without its kind, and the inferred type can give @'[] \@Type@.
+    _
+      | Just leftCon <- bareTyCon left,
+        Just rightCon <- bareTyCon right ->
+          leftCon == rightCon
     (TcTyCon leftCon leftArgs, TcTyCon rightCon rightArgs) ->
       leftCon == rightCon
         && length leftArgs == length rightArgs
