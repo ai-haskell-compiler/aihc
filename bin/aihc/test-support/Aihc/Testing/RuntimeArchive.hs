@@ -30,6 +30,7 @@ where
 import Aihc.Cli.Backend (compileLirObject, lirModuleDefinesCode)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget)
 import Aihc.Hackage.Cabal qualified as HackageCabal
+import Aihc.Lir.Lower (heapErasCArguments, heapErasRuntimeUnit)
 import Aihc.Lir.Resolve (loadModule, renderLoadError)
 import Aihc.Lir.Syntax (Module (..))
 import Aihc.Native
@@ -113,7 +114,9 @@ runtimeSources target = do
 --
 -- @extraCArguments@ joins the arguments of every C source, so a caller can
 -- instrument the runtime or resize its semispace. The Lir units go through
--- the Lir backend of the target and take no C arguments. A caller links the
+-- the Lir backend of the target and take no C arguments, but the arguments
+-- of a profile build, 'heapErasCArguments', also give the Lir units their
+-- era word. See 'heapErasRuntimeUnit'. A caller links the
 -- finished archive and stays independent of which units are C and which are
 -- Lir. Place the archive after the objects that reference it: a linker takes
 -- only the members that resolve a symbol it has already seen.
@@ -141,7 +144,9 @@ buildRuntimeArchive target extraCArguments directory = do
   lirObjects <- forM (zip [0 :: Int ..] runtimeLirSources) $ \(index, source) -> do
     let name = "runtime-lir-" <> show index
         object = directory </> name <> ".o"
-    lirModule <- either (ioError . userError . renderLoadError) pure =<< loadModule source
+    loaded <- either (ioError . userError . renderLoadError) pure =<< loadModule source
+    let heapEras = all (`elem` extraCArguments) heapErasCArguments
+        lirModule = if heapEras then heapErasRuntimeUnit loaded else loaded
     if lirModuleDefinesCode lirModule
       then compileLirObject False target name lirModule directory object >> pure (Just object)
       else pure Nothing

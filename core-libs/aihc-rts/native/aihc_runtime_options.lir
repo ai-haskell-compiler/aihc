@@ -17,7 +17,7 @@
 ; -T makes GHC.Stats give the runtime statistics, as it does in GHC.
 ; -l[classes] writes the eventlog, and -ol<file> names its file, as in GHC.
 ; See aihc_eventlog.c.
-; -hT and -hi write a heap profile, -i<seconds> sets its census interval,
+; -hT, -hi, and -he write a heap profile, -i<seconds> sets its census interval,
 ; and -po<stem> names its file, as in GHC. See aihc_heap_profile.c.
 ; Static reference tables always determine static object liveness.
 ;
@@ -475,7 +475,8 @@ eventlog_path:
   call @aihc_eventlog_set_path(%path_text)
   return
 
-; -h<mode> selects the heap profile: -hT by object kind, -hi by info table.
+; -h<mode> selects the heap profile: -hT by object kind, -hi by info table,
+; -he by era.
 heap_profile_option:
   %is_heap_profile = eq i8 %second, 'h'
   br %is_heap_profile, heap_profile, census_interval_option

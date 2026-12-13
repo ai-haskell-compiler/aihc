@@ -233,7 +233,9 @@ entry:
 ; Shrink an array in place. The object then has the words of the new size,
 ; as the heap walks compute them from the size. The words it frees become
 ; zero, which a heap walk skips. The zeros are written before the new size,
-; and a release store publishes the size.
+; and a release store publishes the size. In a profile build, the era word
+; follows the payload. It moves to the new end, and the old era word becomes
+; zero.
 export func @aihc_byte_array_shrink(%array: ptr, %size: i64) -> i64 cc c {
 entry:
   %checked = call @aihc_byte_array_count(%size)
@@ -250,7 +252,22 @@ shrink:
   %new_bytes = call @aihc_byte_array_object_bytes(%checked)
   %freed = sub i64 %old_bytes, %new_bytes
   %tail = ptr.add %array, %new_bytes
+  %old_end = ptr.add %array, %old_bytes
+  %has_era = ne i64 @AIHC_ERA_WORDS, 0
+  br %has_era, move_era, clear
+
+move_era:
+  %era = load i64 [%old_end] align 8
   call @aihc_memory_set(%tail, 0, %freed)
+  store i64 0, [%old_end] align 8
+  store i64 %era, [%tail] align 8
+  jump publish
+
+clear:
+  call @aihc_memory_set(%tail, 0, %freed)
+  jump publish
+
+publish:
   store.atomic release i64 %checked, [%array + 8]
   return 0
 }

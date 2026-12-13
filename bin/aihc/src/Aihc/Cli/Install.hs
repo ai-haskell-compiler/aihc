@@ -1813,7 +1813,7 @@ prepareExecutable shared graph slot = do
         let names = map sourceName (compiledSources compiledModules)
         _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
-        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
+        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
           putTMVar
             (executableSlotCompiled slot)
@@ -2415,7 +2415,7 @@ startPackageCFiles config build
       if archiveExists && previous == Just archiveInputs
         then pure Nothing
         else do
-          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
+          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
           pure (Just (wait compiling))
 
 installedPackageOf :: PackageBuild -> InstallResult -> PackageManifest -> InstalledPackage
@@ -2537,7 +2537,7 @@ finishPackageBuild config build compiled = do
         -- Remove the old digest first. Thus, a failed archive step never
         -- leaves a digest that does not agree with the archive.
         removeFileIfExists digestPath
-        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
+        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
         buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
         recordDigest
@@ -5597,6 +5597,8 @@ optimizeFcProgram env config verbose name remarksPath input = do
       -- Each state is evaluated completely before the next pass runs. A
       -- part that is not evaluated keeps the input and the state of its
       -- pass. See 'Fc.forcePassState'.
+      -- Each pass starts an era of the heap census by era.
+      nextHeapEra
       let run = evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (Fc.forcePassState next)
       ((state', report), elapsed) <- if timed then measureTime run else (,0) <$> run
       verbose (renderPassReport name report)
@@ -5628,6 +5630,22 @@ optimizeFcProgram env config verbose name remarksPath input = do
       | otherwise = do
           stale <- doesFileExist remarksPath
           when stale (removeFile remarksPath)
+
+-- | Start the next era of the heap census by era. The compiler starts one
+-- for each FC pass and for each backend phase: GRIN, the points-to
+-- analysis, and the native object. The call adds one to a variable of the
+-- runtime. It does not allocate and does not evaluate data, so it has no
+-- cost when the census is off. See
+-- docs/aihc-manual/src/developers/heap-eras.md.
+nextHeapEra :: IO ()
+nextHeapEra = void (incrementUserEra 1)
+
+-- | @incrementUserEra@ of "GHC.Profiling.Eras". The released aihc that
+-- builds this package has core libraries without that module. Thus, the
+-- compiler imports the runtime function. @cbits/aihc_heap_era.c@ gives it
+-- to a runtime without eras.
+foreign import ccall unsafe "incrementUserEra"
+  incrementUserEra :: Word64 -> IO Word64
 
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.
@@ -5745,7 +5763,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config) (compileProfile config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An
@@ -5762,6 +5780,7 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
             let !observeFc = (\observe plain cps gc -> observe (phaseOutput name program plain cps gc)) <$> compileObserver config
             ((plainProgram, cpsProgram, gcProgram, analysisNs, rewriteNs), grinElapsed) <- measureTime (lowerGrinModule name program)
             forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
+            nextHeapEra
             (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
             pure (LowerTimings grinElapsed analysisNs rewriteNs nativeElapsed)
       pure $! total <> timings
@@ -5809,10 +5828,11 @@ compileFcModules primPackage config verbose outputPaths parts = foldM compileOne
     lowerGrinModule name program = do
       let paths = outputPaths name
       verbose ("Lower GRIN: " <> T.unpack name)
+      nextHeapEra
       loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
       (plainProgram, analysisNs, rewriteNs) <-
         if compileGrinPointsTo config
-          then optimizeGrinPointsTo verbose name loweredProgram
+          then nextHeapEra >> optimizeGrinPointsTo verbose name loweredProgram
           else pure (loweredProgram, 0, 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
@@ -5990,8 +6010,14 @@ removeFileIfPresent path = do
 -- A @--lto@ build of the LLVM target compiles every object here to bitcode,
 -- so that the link optimizes the runtime and the C of the packages with the
 -- program; see 'llvmLtoArguments'.
-compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
-compilePackageCFiles target level lto headerDirectory verbose packageRoot storePath info
+--
+-- A @--profile@ build gives each heap object an era word. The C sources
+-- then get the define of 'Lower.heapErasCArguments', and the Lir sources
+-- get the constant of 'Lower.heapErasRuntimeUnit'. Only the runtime reads
+-- them. The store keeps the packages of such a build apart, because the
+-- archive key has the profile.
+compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
+compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
   | null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info) && null (HackageCabal.cCompileLirSources info) = pure []
   | otherwise = do
       (compiler, targetArguments) <- backendCompiler target
@@ -6031,6 +6057,7 @@ compilePackageCFiles target level lto headerDirectory verbose packageRoot storeP
               <> ltoArguments
               <> HackageCabal.cCompileCcOptions info
               <> handwrittenCOverrideArguments level
+              <> [argument | heapEras, argument <- Lower.heapErasCArguments]
               <> includeArguments
               <> versionArguments
               <> ["-c", source, "-o", object]
@@ -6074,7 +6101,7 @@ compilePackageCFiles target level lto headerDirectory verbose packageRoot storeP
       lirObjects <- forM (HackageCabal.cCompileLirSources info) $ \source -> do
         exists <- doesFileExist source
         unless exists (ioError (userError ("Lir source is absent: " <> source)))
-        lirModule <- either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source
+        lirModule <- (if heapEras then Lower.heapErasRuntimeUnit else id) <$> (either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source)
         -- A unit of constants alone is there to be included by the others
         -- and has no object.
         if lirModuleDefinesCode lirModule
