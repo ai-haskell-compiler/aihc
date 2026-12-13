@@ -3,6 +3,7 @@
 module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
+import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
@@ -69,6 +70,7 @@ import System.Directory
     removeFile,
     setOwnerExecutable,
     setOwnerReadable,
+    setOwnerWritable,
     setPermissions,
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -137,6 +139,8 @@ tests =
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
+                       testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
+                       testCase "gives a new toolchain identity when a C compiler at the same path adds a macro" test_toolchainIdentityMacro,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
                        testCase "runs a test suite with the executable of its own package on the search path" (test_testSuiteOwnTool coreStore),
                        testCase "parses the test command" test_testCommandOptions,
@@ -1877,6 +1881,54 @@ test_buildCacheStreams =
     SystemIO.hClose requestWrite
     result <- waitCatch server
     assertBool "the server stops at the end of the requests" (either (const False) (const True) result)
+
+-- | Two machines can have the same C compiler at different paths. The
+-- toolchain identity is a part of each store key and each build cache key.
+-- Thus the two machines must get the same identity. Two wrappers in two
+-- directories run the C compiler of the host.
+test_toolchainIdentityPaths :: Assertion
+test_toolchainIdentityPaths =
+  withSystemTempDirectory "aihc-toolchain-paths" $ \root -> do
+    (compiler, arguments, archiver) <- hostToolchain
+    first <- writeCompilerWrapper (root </> "first") compiler []
+    second <- writeCompilerWrapper (root </> "second") compiler []
+    firstIdentity <- toolchainIdentity first arguments archiver
+    secondIdentity <- toolchainIdentity second arguments archiver
+    assertEqual "the toolchain identities" firstIdentity secondIdentity
+
+-- | A C compiler wrapper can add a macro, as the wrapper of Nix adds
+-- -D_FORTIFY_SOURCE. The macro changes the compiled C code. Thus the
+-- toolchain identity must change, also when the path of the wrapper does
+-- not change.
+test_toolchainIdentityMacro :: Assertion
+test_toolchainIdentityMacro =
+  withSystemTempDirectory "aihc-toolchain-macro" $ \root -> do
+    (compiler, arguments, archiver) <- hostToolchain
+    wrapper <- writeCompilerWrapper root compiler []
+    before <- toolchainIdentity wrapper arguments archiver
+    _ <- writeCompilerWrapper root compiler ["-DAIHC_TOOLCHAIN_TEST_MACRO=1"]
+    after <- toolchainIdentity wrapper arguments archiver
+    assertBool "the toolchain identity changes" (before /= after)
+
+-- | The C compiler, its target arguments, and the archiver of the host
+-- target. A host without a native target uses the LLVM target.
+hostToolchain :: IO (FilePath, [String], FilePath)
+hostToolchain = do
+  let target = fromMaybe Llvm hostNativeTarget
+  (compiler, arguments) <- backendCompiler target
+  compilerPath <- locateTool compiler
+  archiverPath <- locateTool =<< backendArchiver target
+  pure (compilerPath, arguments, archiverPath)
+
+-- | Write a shell script @clang@ in a directory. The script runs the C
+-- compiler with the extra arguments first.
+writeCompilerWrapper :: FilePath -> FilePath -> [String] -> IO FilePath
+writeCompilerWrapper directory compiler extraArguments = do
+  createDirectoryIfMissing True directory
+  let wrapper = directory </> "clang"
+  writeFile wrapper (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
+  setPermissions wrapper (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+  pure wrapper
 
 -- | The signature of the GET example of the AWS Signature Version 4
 -- documentation for S3: a request with a Range header.

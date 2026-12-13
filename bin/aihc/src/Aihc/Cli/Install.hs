@@ -92,7 +92,7 @@ import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
-import Aihc.Cli.ArtifactCache (compilerBuildIdentity, executableIdentity, fileDigest, hashChunks, sourceFilesHash)
+import Aihc.Cli.ArtifactCache (compilerBuildIdentity, fileDigest, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, restoreEntry)
 import Aihc.Cli.BuildStamp
@@ -3380,16 +3380,19 @@ lirSourceFiles sources = concat <$> mapM expand sources
           result <- Lir.loadModuleWithIncludes source
           pure (source : either (const []) snd result)
 
+-- | The identity of the compiler and of the C toolchain of a target. Each
+-- store key and each build cache key has it. The C toolchain part comes
+-- from what the tools do, not from their paths. See 'toolchainIdentity'.
 buildEnvironmentIdentity :: NativeTarget -> IO String
 buildEnvironmentIdentity target = do
   (compiler, arguments) <- backendCompiler target
-  archiver <- backendArchiver target
-  compilerHash <- executableIdentity compiler
-  archiverHash <- executableIdentity archiver
+  compilerPath <- locateTool compiler
+  archiverPath <- locateTool =<< backendArchiver target
+  toolchain <- toolchainIdentity compilerPath arguments archiverPath
   compilerIdentity <- compilerBuildIdentity
   sdkSettings <- sdkEnvironment
   let headerHash = compilerHeaderIdentity target
-  pure (stableHash (map BS8.pack ([compilerIdentity, compilerHash, archiverHash, headerHash, show arguments] <> sdkSettings)))
+  pure (stableHash (map BS8.pack ([compilerIdentity, toolchain, headerHash, show arguments] <> sdkSettings)))
 
 -- | The environment variables that select the SDK of the C compiler and
 -- the linker, with their values, when they are set.
