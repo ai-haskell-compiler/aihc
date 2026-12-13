@@ -883,6 +883,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#eras" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Eras
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#info-table-map" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1039,6 +1050,8 @@
       
         
           
+        
+      
         
       
         
@@ -1317,6 +1330,34 @@
     
   
     Info tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developers/heap-eras/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Era heap census design
   
 
     
@@ -1630,6 +1671,17 @@
     <span class="md-ellipsis">
       
         Select the bands
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eras" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Eras
       
     </span>
   </a>
@@ -2066,6 +2118,10 @@ A sample gives the live bytes of each band.</p>
 <td><code>-hi</code></td>
 <td>The info table of the object: one band for each constructor, function, or thunk.</td>
 </tr>
+<tr>
+<td><code>-he</code></td>
+<td>The era of the object: one band for each era. Refer to "Eras" below.</td>
+</tr>
 </tbody>
 </table>
 <p>With <code>-hi</code>, build the program with <code>--profile</code> to get the names of the bands.
@@ -2079,6 +2135,45 @@ Refer to "Names of the cost centres" above.</p>
 <p>With <code>--info-table-map</code> and without <code>--profile</code>, a band also has a name.
 If the compiler knows the source of the table, the name ends with the file and the span:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>CONSTR:exe:Main:Pair@Main.hs:5:13-25    1843200
+</code></pre></div>
+<h3 id="eras">Eras<a class="headerlink" href="#eras" title="Permanent link">&para;</a></h3>
+<p>An era is a number that the program sets.
+Each heap object keeps the era of its allocation.
+With <code>-he</code>, the profile has one band for each era.
+Use eras to find old data that the program does not release.</p>
+<p>Import <code>GHC.Profiling.Eras</code> to set the era, as in GHC 9.10:</p>
+<table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>setUserEra :: Word -&gt; IO ()</code></td>
+<td>Sets the era of the next allocations.</td>
+</tr>
+<tr>
+<td><code>getUserEra :: IO Word</code></td>
+<td>Gives the era of the next allocations.</td>
+</tr>
+<tr>
+<td><code>incrementUserEra :: Word -&gt; IO Word</code></td>
+<td>Adds the value to the era and gives the new era.</td>
+</tr>
+</tbody>
+</table>
+<p>The era starts at 1.
+A static object has no era and is not in a band.</p>
+<p>Build the program with <code>--profile</code> for <code>-he</code>.
+Each heap object of such a build has one more word that keeps its era.
+Without <code>--profile</code>, <code>-he</code> stops the program with this message:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>aihc runtime: the RTS option -he needs a program built with aihc build --profile
+</code></pre></div>
+<p>The compiler itself increments the era before each System FC pass and before each backend step.
+Thus, an <code>aihc</code> from <code>aihc build --profile</code> shows which pass made each live object:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>exe:main<span class="w"> </span>-O2<span class="w"> </span>+RTS<span class="w"> </span>-he<span class="w"> </span>-i5<span class="w"> </span>-po/tmp/eras<span class="w"> </span>-RTS
 </code></pre></div>
 <h3 id="info-table-map">Info table map<a class="headerlink" href="#info-table-map" title="Permanent link">&para;</a></h3>
 <p>Build with <code>--info-table-map</code> to give each info table its source.
@@ -2136,7 +2231,7 @@ Thus, an object of a dependency has no source.</p>
 </tbody>
 </table>
 <p>For example, this command writes a census each 0.5 seconds to <code>/tmp/run.hp</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>./count<span class="w"> </span>+RTS<span class="w"> </span>-hi<span class="w"> </span>-i0.5<span class="w"> </span>-po/tmp/run<span class="w"> </span>-RTS
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>./count<span class="w"> </span>+RTS<span class="w"> </span>-hi<span class="w"> </span>-i0.5<span class="w"> </span>-po/tmp/run<span class="w"> </span>-RTS
 </code></pre></div>
 <h3 id="how-the-census-works">How the census works<a class="headerlink" href="#how-the-census-works" title="Permanent link">&para;</a></h3>
 <p>The collector makes a census at the end of a full collection.
