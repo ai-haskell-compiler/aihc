@@ -114,7 +114,7 @@ import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
-import Control.Monad.Trans.State.Strict (State, evalState, modify', runState, state)
+import Control.Monad.Trans.State.Strict (State, modify', runState, state)
 import Data.Either (rights)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (foldl')
@@ -128,6 +128,7 @@ import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Traversable (for)
 import Data.Text qualified as T
 
 -- | What a function does with one parameter when it is called with every
@@ -204,7 +205,7 @@ demandProgram primPackage rewrites program =
       -- name only has to be unique in its own declaration, and the tidy
       -- at the end gives the same names as one supply for all.
       rewriteOne decl =
-        let (decl', final) = runState (rewriteDecl env decl) (DemandState supply 0 0)
+        let (decl', final) = runState (rewriteDecl env decl) (DemandState supply 0 0 Map.empty)
          in (decl', dsStrictLets final, dsStrictArguments final)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
@@ -261,8 +262,18 @@ data Env = Env
     -- for a variable can pass over a right-hand side that does not
     -- mention the variable. 'Nothing' gives no names, and each walk then
     -- enters each right-hand side.
-    envMentions :: !(Maybe (Map Name (Set Name)))
+    envMentions :: !(Maybe (Map Name (Set Name))),
+    -- | The guesses for the local recursive groups inside the members of a
+    -- group that 'fixRecursive' solves now. A group that is not in the map
+    -- starts from the optimistic guess. While this is 'Just', an analysis
+    -- walk does not solve a nested group. It uses the guess, and it writes
+    -- the new result of the group to 'dsObserved'. See 'fixRecursive'.
+    envNested :: !(Maybe (Map Name GroupInfo))
   }
+
+-- | The signature of a local recursive function, and the number of its
+-- parameters with the free variables that its body evaluates.
+type GroupInfo = (Signature, (Int, Set Name))
 
 -- | An environment for the analysis only, with the given signatures.
 analysisEnv :: TypeEnv -> Signatures -> Env
@@ -278,7 +289,8 @@ analysisEnv types signatures =
       envExcluded = MonoidMap.empty,
       envRefine = True,
       envLoops = Set.empty,
-      envMentions = Nothing
+      envMentions = Nothing,
+      envNested = Nothing
     }
 
 extendType :: Env -> Binder -> Env
@@ -345,7 +357,22 @@ lambdaSignature env = fst . lambdaStrictness env
 lambdaStrictness :: Env -> Expr -> (Signature, Set Name)
 lambdaStrictness env expr =
   let (binders, body) = collectLambdas expr
-      strict = strictIn (extendTypes env binders) body
+   in finishStrictness env expr (strictIn (extendTypes env binders) body)
+
+-- | 'lambdaStrictness', with the new results of the nested recursive
+-- groups that the analysis of the body met.
+lambdaStrictnessWith :: Env -> Expr -> (Signature, Set Name, Map Name GroupInfo)
+lambdaStrictnessWith env expr =
+  let (binders, body) = collectLambdas expr
+      (strict, observed) = strictInWith (extendTypes env binders) body
+      (signature, evaluates) = finishStrictness env expr strict
+   in (signature, evaluates, observed)
+
+-- | The signature and the evaluated free variables of a function, from
+-- the variables that its body evaluates.
+finishStrictness :: Env -> Expr -> Set Name -> (Signature, Set Name)
+finishStrictness env expr strict =
+  let (binders, body) = collectLambdas expr
       -- The kinds of the type variables give the representation of a
       -- parameter type.
       inner = extendTypes env (lambdaTypeBinders expr)
@@ -758,7 +785,7 @@ bindRecursiveSignatures env binds =
 -- recursive case calls @go@, which the guess says evaluates it. Thus the
 -- body of the let evaluates @len@, and the let becomes a case.
 fixRecursive :: Env -> [(Name, Expr)] -> (Signatures, Map Name (Int, Set Name))
-fixRecursive env members = loop (0 :: Int) optimistic optimisticEvaluates
+fixRecursive env members = loop (0 :: Int) optimistic optimisticEvaluates Map.empty
   where
     names = Set.fromList (map fst members)
     arities = [(name, length (fst (collectLambdas rhs))) | (name, rhs) <- members]
@@ -767,39 +794,67 @@ fixRecursive env members = loop (0 :: Int) optimistic optimisticEvaluates
     pessimistic = Map.fromList [(name, Signature (replicate arity Lazy)) | (name, arity) <- arities]
     optimisticEvaluates = Map.fromList [(name, (arity, universe)) | (name, arity) <- arities]
     nothingEvaluated = Map.fromList [(name, (arity, Set.empty)) | (name, arity) <- arities]
-    bound = 1 + sum (map snd arities) + Set.size universe * length members
-    loop iteration current evaluates
-      | iteration > bound = (Map.union pessimistic (envSignatures env), nothingEvaluated)
-      | strictOnly next == current && nextEvaluates == evaluates = (Map.union next (envSignatures env), evaluates)
-      | otherwise = loop (iteration + 1) (strictOnly next) nextEvaluates
+    -- A nested group adds its own steps to the bound.
+    bound nested = 1 + sum (map snd arities) + Set.size universe * length members + sum [length (signatureDemands signature) + Set.size evaluated | (signature, (_, evaluated)) <- Map.elems nested]
+    -- The guesses of the nested groups are part of the state. One step of
+    -- the loop walks the members once. A nested group does not start its
+    -- own loop there. It gives its new result to the next step. Thus the
+    -- cost of the loop is the number of steps times the size of the
+    -- members, and it does not grow with the depth of the nesting.
+    loop iteration current evaluates nested
+      | iteration > bound nested = (Map.union pessimistic (envSignatures env), nothingEvaluated)
+      | strictOnly next == current && nextEvaluates == evaluates && nextNested == nested = (Map.union next (envSignatures env), evaluates)
+      | otherwise = loop (iteration + 1) (strictOnly next) nextEvaluates nextNested
       where
         inner =
           env
             { envSignatures = Map.union current (envSignatures env),
-              envEvaluates = Map.union evaluates (envEvaluates env)
+              envEvaluates = Map.union evaluates (envEvaluates env),
+              envNested = Just nested
             }
-        results = [(name, lambdaStrictness inner rhs) | (name, rhs) <- members]
-        next = Map.fromList [(name, signature) | (name, (signature, _)) <- results]
+        results = [(name, lambdaStrictnessWith inner rhs) | (name, rhs) <- members]
+        next = Map.fromList [(name, signature) | (name, (signature, _, _)) <- results]
         nextEvaluates =
           Map.fromList
             [ (name, (arity, Set.intersection found guessed))
-            | (name, (_, found)) <- results,
+            | (name, (_, found, _)) <- results,
               Just (arity, guessed) <- [Map.lookup name evaluates]
             ]
+        nextNested = Map.unionsWith meetGroupInfo [observed | (_, (_, _, observed)) <- results]
     strictOnly = Map.map (\(Signature demands) -> Signature [if isStrict demand then Strict else Lazy | demand <- demands])
+
+-- | The result for a group that two walks of the same group gave: what both
+-- confirm.
+meetGroupInfo :: GroupInfo -> GroupInfo -> GroupInfo
+meetGroupInfo (Signature left, (arity, leftEvaluates)) (Signature right, (_, rightEvaluates)) =
+  (Signature (zipWith (\a b -> if isStrict a && isStrict b then Strict else Lazy) left right), (arity, Set.intersection leftEvaluates rightEvaluates))
+
+-- | A signature that only tells which parameters are strict.
+strictOnlySignature :: Signature -> Signature
+strictOnlySignature (Signature demands) = Signature [if isStrict demand then Strict else Lazy | demand <- demands]
 
 -- | The free variables an expression evaluates whenever it is evaluated.
 -- A lambda is a value. Its body contributes no immediate strictness facts.
 -- Skip that body during signature analysis to avoid repeated traversals of nested functions.
 strictIn :: Env -> Expr -> Set Name
-strictIn env expr = snd (evalState (demandExpr env {envAnalysisOnly = True} Nothing expr) (DemandState 0 0 0))
+strictIn env expr = fst (strictInWith env {envNested = Nothing} expr)
+
+-- | 'strictIn', with the new results of the nested recursive groups that
+-- the walk met. The environment must have the guesses of these groups.
+strictInWith :: Env -> Expr -> (Set Name, Map Name GroupInfo)
+strictInWith env expr =
+  let ((_, strict), final) = runState (demandExpr env {envAnalysisOnly = True} Nothing expr) (DemandState 0 0 0 Map.empty)
+   in (strict, dsObserved final)
 
 -- * The walk
 
 data DemandState = DemandState
   { dsSupply :: !Int,
     dsStrictLets :: !Int,
-    dsStrictArguments :: !Int
+    dsStrictArguments :: !Int,
+    -- | The new results of the nested recursive groups of an analysis
+    -- walk, see 'envNested'.
+    dsObserved :: !(Map Name GroupInfo)
   }
 
 type DemandM = State DemandState
@@ -869,6 +924,33 @@ demandExpr env ty expr =
               modify' (\st -> st {dsStrictLets = dsStrictLets st + 1})
               pure (caseFromList rhs' (Just binder) result [Alt AltDefault [] [] body'], strict)
         _ -> pure (ExLet (Bind binder rhs') body', strict)
+    ExRec binds body
+      | envAnalysisOnly env,
+        Just guesses <- envNested env -> do
+          let group = [(binderName (bindBinder bind), bindRhs bind) | bind <- binds]
+              groupNames = Set.fromList (map fst group)
+              universe = Set.unions (map (exprValueNames . snd) group) `Set.difference` groupNames
+              guessed (name, rhs) = Map.findWithDefault (Signature (replicate (length (fst (collectLambdas rhs))) Strict), (length (fst (collectLambdas rhs)), universe)) name guesses
+              withInfo infos =
+                (extendTypes env (map bindBinder binds))
+                  { envSignatures = Map.union (Map.map (strictOnlySignature . fst) infos) (envSignatures env),
+                    envEvaluates = Map.union (Map.map snd infos) (envEvaluates env)
+                  }
+              guesses' = Map.fromList [(name, guessed member) | member@(name, _) <- group]
+              inner = withInfo guesses'
+          -- One walk of each member, with the guess for the group. A group
+          -- inside the member gives its new result to the state.
+          news <- for group $ \member@(name, rhs) -> do
+            let (binders, memberBody) = collectLambdas rhs
+            (_, strict) <- demandExpr (extendTypes inner binders) Nothing memberBody
+            let (signature, found) = finishStrictness inner rhs strict
+                (arity, guessedEvaluates) = snd (guessed member)
+            pure (name, (strictOnlySignature signature, (arity, Set.intersection found guessedEvaluates)))
+          let infos = Map.fromList news
+          modify' (\st -> st {dsObserved = Map.unionWith meetGroupInfo infos (dsObserved st)})
+          -- The body of the let sees the new result.
+          (body', bodyStrict) <- demandExpr (withInfo infos) ty body
+          pure (ExRec binds body', bodyStrict `Set.difference` groupNames)
     ExRec binds body -> do
       let inner = bindRecursiveSignatures (extendTypes env (map bindBinder binds)) binds
           loops = inner {envLoops = envLoops env <> Set.fromList (map (binderName . bindBinder) binds)}
