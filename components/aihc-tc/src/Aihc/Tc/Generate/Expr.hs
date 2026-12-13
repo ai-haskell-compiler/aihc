@@ -996,13 +996,15 @@ inferRecordCon sp name fields wildcard = do
   where
     -- GHC rejects a construction that leaves out a strict field. A lazy
     -- field that the construction leaves out is bottom. An empty case
-    -- expression is bottom of each type, and the FC modules give it a
-    -- runtime failure.
+    -- expression is bottom of each type. Its scrutinee is the character
+    -- @\\0@ with the name of the field as its source text, and the
+    -- desugarer makes it a call of @recConError@, as in GHC. The span of the
+    -- construction gives the location of the error.
     missingField label strict
       | strict =
           abortTc ("record construction of " <> T.unpack (nameText name) <> " does not give the strict field " <> show (fromMaybe "<positional>" label) <> " at " <> show sp)
       | otherwise =
-          pure (ECase Nothing (EChar Nothing 'x' "'x'") [])
+          pure (maybe id ESourceSpan sp (ECase Nothing (EChar Nothing '\0' (fromMaybe "<positional>" label)) []))
 
 -- | A record update is a case expression. Each alternative matches one
 -- head that has every updated field and rebuilds it with the new field

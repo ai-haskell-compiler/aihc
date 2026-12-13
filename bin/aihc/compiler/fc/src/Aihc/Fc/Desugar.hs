@@ -139,7 +139,8 @@ withBuiltinRuntimeErrors scope config =
     { runtimeErrorFunctions =
         RuntimeErrorFunctions
           { patternErrorFunction = errorFunction "patError",
-            recordSelectorErrorFunction = errorFunction "recSelError"
+            recordSelectorErrorFunction = errorFunction "recSelError",
+            recordConstructionErrorFunction = errorFunction "recConError"
           }
     }
   where
