@@ -23,7 +23,6 @@ where
 
 import Aihc.Cli.BuildCache (parseSize)
 import Aihc.Cli.Warning (WarningOptions (..), parseWarningSetting)
-import Aihc.Version (aihcVersion)
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
 import Aihc.PackagePlan (CoreLibsMode (..), parseCoreLibsMode, renderCoreLibsMode)
@@ -41,6 +40,7 @@ data Command
   | CmdRepl !ReplOptions
   | CmdRun !SpliceOptions !WarningOptions !RunOptions
   | CmdTest !SpliceOptions !WarningOptions !TestOptions
+  | CmdVersion
   deriving (Eq, Show)
 
 -- | Where the Template Haskell splices of a build run.
@@ -342,18 +342,18 @@ parseCommandPure args =
 parserInfo :: OA.ParserInfo Command
 parserInfo =
   OA.info
-    (commandParser OA.<**> OA.helper OA.<**> versionOption)
+    ((commandParser OA.<|> versionCommand) OA.<**> OA.helper)
     ( OA.fullDesc
         <> OA.header "aihc - command-line interface for the aihc compiler"
     )
 
--- | The @--version@ option prints the version of aihc and exits.
-versionOption :: OA.Parser (a -> a)
-versionOption =
-  OA.infoOption
-    ("aihc " <> aihcVersion)
+-- | The @--version@ option prints the version and the compiler identity.
+versionCommand :: OA.Parser Command
+versionCommand =
+  OA.flag'
+    CmdVersion
     ( OA.long "version"
-        <> OA.help "Print the version of aihc and exit"
+        <> OA.help "Print the version and the compiler identity of aihc, and exit"
     )
 
 commandParser :: OA.Parser Command

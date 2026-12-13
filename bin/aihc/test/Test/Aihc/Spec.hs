@@ -46,7 +46,7 @@ import Control.Exception (IOException, SomeException, bracket, displayException,
 import Control.Monad (foldM, forM, forM_, void, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isDigit, isSpace)
+import Data.Char (isSpace)
 import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
@@ -1288,18 +1288,13 @@ test_buildModuleOptimizationOption = do
   help <- either pure (assertFailure . ("help is not a failure: " <>) . show) (parseCommandPure ["build", "--help"])
   assertBool ("help names -O LEVEL:\n" <> help) ("[-O LEVEL]" `isInfixOf` help)
 
--- | @--version@ is not a command. The parser stops at the option and
--- prints the program name, then a dotted version number.
+-- | @--version@ parses to the version command, which prints the version
+-- and the compiler identity.
 test_versionOption :: Assertion
 test_versionOption =
   case parseCommandPure ["--version"] of
-    Right command -> assertFailure ("--version parsed as a command: " <> show command)
-    Left text -> do
-      let firstLine = takeWhile (/= '\n') text
-          (name, rest) = break (== ' ') firstLine
-          number = drop 1 rest
-      assertEqual "program name" "aihc" name
-      assertBool ("dotted version number: " <> show number) (not (null number) && all (\c -> isDigit c || c == '.') number)
+    Right CmdVersion -> pure ()
+    other -> assertFailure ("--version parse: " <> show other)
 
 -- | @--check-prim-bounds@ is off by default on @build@ and @install@, as
 -- GHC leaves the array primitives unchecked, and the flag turns it on.
