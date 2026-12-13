@@ -11,8 +11,10 @@ The cache does not use a server process on the local machine.
 ## What the cache keeps
 
 The store already keeps the installed dependencies, and all build roots share the store.
-The cache is for the local packages.
+The local cache is for the local packages.
 Each build root compiles its local packages in its own `.aihc-target`.
+A remote store also keeps the store packages, such as the Hackage packages and the core libraries.
+See [Store packages in a remote store](#store-packages-in-a-remote-store).
 
 A local package compiles in units.
 A unit is a group of modules that import each other.
@@ -247,6 +249,47 @@ If the remote store fails, AIHC shows one warning and continues the build withou
 Uploads run in the background, four at a time.
 The build waits for them before it stops.
 
+## Store packages in a remote store
+
+A remote store also keeps the packages of the store.
+Thus a machine with an empty store does not compile the Hackage packages and the core libraries.
+It gets them from the remote store.
+
+The key of a store package is the name of its store entry with all digits of its fingerprint.
+The fingerprint contains the identity of the compiler and of the C toolchain, the options, the flags, the source, and the keys of the dependencies.
+Thus two machines get the same keys only when they have the same `aihc` executable and the same C toolchain.
+
+AIHC does these steps for a store package that is not in the store:
+
+1. Get the entry of the key from the remote store.
+   The entry names each directory and each file of the store package, with the SHA-256 digest and the size of each file.
+2. Download the files into a temporary directory in the store.
+   AIHC refuses a file that does not have its digest and its size.
+3. Read the manifest of the package.
+   If the manifest names a different store entry, or the entry does not have the outputs that the build needs, AIHC compiles the package.
+4. Rename the temporary directory to the store entry.
+
+A store package from the remote store does not go into the local cache.
+The store is the local copy of the store packages.
+
+When the remote store accepts writes, AIHC puts each store package that it compiled in the remote store.
+It does this at the end of the build, after the store package goes into the store.
+It puts the blobs first and the entry last.
+Thus a build that reads the entry finds its blobs.
+AIHC does not put these store packages in the remote store:
+
+- A package without code, from `--no-code`.
+- A package with kept outputs, from `--keep-core`, `--remarks`, `--keep-grin`, `--keep-lir`, or `--keep-native`.
+- A package with a symbolic link.
+
+The key of a store package does not contain these flags.
+Thus the remote store keeps only the form of a package that each build with code can use.
+
+To fill a remote store, run a build with `write = true` and an empty store.
+A store package that is already in the store does not go into the remote store.
+
+To keep only the units of the local packages in a remote store, set `store-packages = false`.
+
 ## Configuration
 
 The configuration file is `~/.config/aihc/cache.toml`.
@@ -262,6 +305,7 @@ grace-period = "1h"
 [remote]
 url = "s3://aihc-cache/team"
 write = false                     # true: builds put their units in the remote store
+store-packages = true             # false: the remote store keeps only the units of local packages
 ```
 
 Sizes take the units `B`, `KiB`, `MiB`, `GiB`, `TiB`, `KB`, `MB`, `GB`, and `TB`.
@@ -303,7 +347,10 @@ Each command takes `--store DIR` for the cache of a different store and `--dir D
 - The key has the inputs that the stamp check of a build root uses, and no other inputs.
   For example, a Template Haskell splice can read a file with `runIO`.
   If this file changes, the key does not change, as the stamp check of a build root does not see the change.
-- The cache keeps units only.
-  AIHC makes the archive of a package and links each executable again in each build root.
+- The local cache keeps units only.
+  AIHC makes the archive of a local package and links each executable again in each build root.
+- A store package from the remote store still needs its Hackage release.
+  AIHC reads the source to compute the key.
+  The configure script of the package also runs before the lookup.
 - A lookup in a remote store costs one request for each unit, one after the other, through the import order.
 - AIHC for `wasm32-wasip3` cannot use the HTTP and S3 stores.
