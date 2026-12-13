@@ -49,11 +49,29 @@ The action key of a unit is the SHA-256 digest of these items:
 
 | Item | Source |
 | --- | --- |
-| Compiler and target | The digest of the `aihc` executable and the target |
+| Compiler and target | The digest of the `aihc` executable, the target, and the identity of the C toolchain |
 | Options | The frontend options, and for a unit stamp, the backend options and the kept outputs |
 | Package | The name and the version |
 | Unit | The path of the stamp in the package |
 | Inputs | The inputs of the stamp: the source digests, the scope and type digests of the imports, and the options |
+
+The identity of the C toolchain comes from what the tools do, not from their paths.
+It has these parts:
+
+- The version text of the C compiler, without the line `InstalledDir`.
+- The predefined macros of the C compiler for the target, and the macros of the standard C headers.
+- The declarations of the standard C headers.
+- The version text of the archiver, without the line `Host CPU`.
+  If the archiver has no version text, the identity has the digest of its executable.
+
+Thus two machines with the same compiler, C library, and archiver use the same keys.
+The paths of the tools can be different.
+A wrapper that adds a macro, such as `-D_FORTIFY_SOURCE=2`, gives different keys.
+A different C library also gives different keys.
+Each AIHC process computes the identity one time.
+This takes approximately 0.2 seconds.
+
+The store keys of the installed packages also contain this identity.
 
 The backend of a unit can read the optimizer interfaces of other modules.
 These interfaces are not in the key.

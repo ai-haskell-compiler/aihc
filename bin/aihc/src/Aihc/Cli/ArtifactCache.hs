@@ -2,24 +2,31 @@ module Aihc.Cli.ArtifactCache
   ( hashChunks,
     fileDigest,
     compilerBuildIdentity,
-    executableIdentity,
+    locateTool,
+    toolchainIdentity,
     sourceFilesHash,
   )
 where
 
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.List (nub, sort)
+import Data.Char (isSpace)
+import Data.List (isPrefixOf, nub, sort)
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Numeric (showHex)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, createDirectoryIfMissing, findExecutable, getFileSize, getModificationTime, getXdgDirectory, renameFile)
-import System.Environment (getExecutablePath, lookupEnv)
+import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
+import System.Exit (ExitCode (..))
 import System.FilePath (makeRelative, (<.>), (</>))
+import System.IO.Unsafe (unsafePerformIO)
+import System.Process (proc, readCreateProcessWithExitCode)
 
 -- Each field has a length prefix to prevent ambiguous concatenation.
 hashChunks :: [BS.ByteString] -> String
@@ -86,11 +93,129 @@ executableBuildIdentity = do
       BS.writeFile temporary (BS8.pack identity)
       renameFile temporary cachePath
 
-executableIdentity :: FilePath -> IO String
-executableIdentity command = do
+-- | The canonical path of a tool, from a path or from a name on PATH.
+locateTool :: FilePath -> IO FilePath
+locateTool command = do
   found <- findExecutable command
-  path <- maybe (ioError (userError ("Compiler tool is absent: " <> command))) canonicalizePath found
-  pure (hashChunks [TE.encodeUtf8 (T.pack path)])
+  maybe (ioError (userError ("Compiler tool is absent: " <> command))) canonicalizePath found
+
+-- | The identity of a C toolchain: the C compiler with its target
+-- arguments, and the archiver. The identity comes from what the tools do,
+-- not from where they are. Thus two machines with the same toolchain at
+-- different paths get the same identity. A change of the toolchain at the
+-- same path gives a different identity.
+--
+-- The identity has these parts:
+--
+-- * The version text of the C compiler. The line @InstalledDir@ is not
+--   in it, because it is a path.
+-- * The predefined macros of the C compiler for the target arguments,
+--   and the macros of the standard headers of the target. These show the
+--   version of the compiler, the options of a wrapper, such as
+--   @-D_FORTIFY_SOURCE@, and the version of the C library.
+-- * The declarations of the standard headers, without line markers. These
+--   show the functions that the C library declares, which the answers of a
+--   configure script depend on.
+-- * The version text of the archiver. The line @Host CPU@ is not in it,
+--   because it does not change an archive. If the archiver has no version
+--   text, such as the @ar@ of macOS, the digest of its executable is used.
+--
+-- The arguments must be the arguments that select the target. They are
+-- not paths of a machine, except the sysroot of a cross compiler.
+--
+-- Each process computes the identity one time for each toolchain. A
+-- change of a tool file or of the environment gives a new computation.
+toolchainIdentity :: FilePath -> [String] -> FilePath -> IO String
+toolchainIdentity compiler arguments archiver = do
+  compilerStamp <- toolStamp compiler
+  archiverStamp <- toolStamp archiver
+  environment <- getEnvironment
+  let key = hashChunks (map (TE.encodeUtf8 . T.pack) [compiler, compilerStamp, archiver, archiverStamp, show arguments, show (sort environment)])
+  modifyMVar toolchainIdentities $ \known ->
+    case Map.lookup key known of
+      Just identity -> pure (known, identity)
+      Nothing -> do
+        identity <- probeToolchain compiler arguments archiver
+        pure (Map.insert key identity known, identity)
+  where
+    toolStamp path = do
+      size <- getFileSize path
+      modified <- getModificationTime path
+      pure (show (size, modified))
+
+-- | The toolchain identities of this process, by tool files, arguments,
+-- and environment. One lock covers all computations, so that the workers
+-- of a build that start at the same time run the probe one time.
+toolchainIdentities :: MVar (Map.Map String String)
+toolchainIdentities = unsafePerformIO (newMVar Map.empty)
+{-# NOINLINE toolchainIdentities #-}
+
+probeToolchain :: FilePath -> [String] -> FilePath -> IO String
+probeToolchain compiler arguments archiver = do
+  compilerVersion <- versionText compiler
+  macros <- run compiler (arguments <> ["-dM", "-E", "-x", "c", "-"]) toolchainProbe
+  declarations <- run compiler (arguments <> ["-E", "-P", "-x", "c", "-"]) toolchainProbe
+  archiverVersion <- versionText archiver
+  pure
+    ( hashChunks
+        ( map
+            BS8.pack
+            [ "aihc-toolchain-1",
+              compilerVersion,
+              outcome (fmap (unlines . sort . lines) macros),
+              outcome declarations,
+              archiverVersion
+            ]
+        )
+    )
+  where
+    run tool toolArguments input = do
+      (status, output, _) <- readCreateProcessWithExitCode (proc tool toolArguments) input
+      pure (status, output)
+    outcome (status, output) = show status <> "\n" <> output
+    versionText tool = do
+      (status, output) <- run tool ["--version"] ""
+      case status of
+        ExitSuccess | not (null output) -> pure (unlines (filter keep (lines output)))
+        _ -> ("digest " <>) <$> fileDigest tool
+    keep line = not (any (`isPrefixOf` dropWhile isSpace line) ["InstalledDir:", "Host CPU:"])
+
+-- | The C source of the toolchain probe. It includes the standard headers
+-- that the target has. A header that a target does not have adds nothing.
+-- A header that stops with an error on a target, as @sys/mman.h@ of WASI
+-- does, gives the same error each time, and the exit status is a part of
+-- the identity.
+toolchainProbe :: String
+toolchainProbe =
+  unlines
+    ( "#if defined(__has_include)"
+        : concat
+          [ ["#if __has_include(<" <> header <> ">)", "#include <" <> header <> ">", "#endif"]
+          | header <- probeHeaders
+          ]
+          <> ["#endif"]
+    )
+  where
+    probeHeaders =
+      [ "limits.h",
+        "stddef.h",
+        "stdint.h",
+        "stdio.h",
+        "stdlib.h",
+        "string.h",
+        "errno.h",
+        "math.h",
+        "time.h",
+        "signal.h",
+        "unistd.h",
+        "fcntl.h",
+        "pthread.h",
+        "dlfcn.h",
+        "sys/types.h",
+        "sys/stat.h",
+        "sys/mman.h",
+        "sys/socket.h"
+      ]
 
 sourceFilesHash :: FilePath -> [FilePath] -> IO String
 sourceFilesHash root files = do
