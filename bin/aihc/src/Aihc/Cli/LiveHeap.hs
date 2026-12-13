@@ -19,10 +19,19 @@ import System.Mem (performMajorGC)
 --
 -- The collection changes no value. It takes time, so call it only
 -- outside the time of a phase.
-measureLiveHeap :: IO Word64
+--
+-- The result is 'Nothing' when no full collection occurred. Then the
+-- figure of the last collection is not the live heap. This occurs when the
+-- core libraries of the compiler are older than this module: there,
+-- 'performMajorGC' does nothing.
+measureLiveHeap :: IO (Maybe Word64)
 measureLiveHeap = do
+  before <- statistic majorCollectionsStatistic
   performMajorGC
-  statistic liveBytesStatistic
+  after <- statistic majorCollectionsStatistic
+  if after > before
+    then Just <$> statistic liveBytesStatistic
+    else pure Nothing
 
 -- | A figure in MiB with one decimal, so that a script can read it.
 renderLiveHeap :: Word64 -> String
@@ -33,6 +42,11 @@ renderLiveHeap bytes = showFFloat (Just 1) (fromIntegral bytes / (1024 * 1024) :
 -- RTS option -T.
 liveBytesStatistic :: Int
 liveBytesStatistic = 6
+
+-- | AIHC_STATISTIC_MAJOR_GC_COUNT of aihc_runtime.h: the number of full
+-- collections and finished gen2 cycles.
+majorCollectionsStatistic :: Int
+majorCollectionsStatistic = 1
 
 foreign import ccall unsafe "aihc_rts_statistic"
   statistic :: Int -> IO Word64

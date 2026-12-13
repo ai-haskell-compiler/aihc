@@ -15,6 +15,11 @@
 # report. Then an unevaluated part of a pass state stays in the heap until
 # the passes end, if the driver does not evaluate the state completely.
 # Thus give the build --verbose too.
+#
+# Exit status: 0 when each figure is in its limit, 1 when a figure is above
+# its limit, 2 for wrong arguments, and 3 when the log has no live heap. A
+# compiler gives no live heap when its core libraries cannot do a full
+# collection: performMajorGC does nothing in aihc 0.3.7 and earlier.
 set -euo pipefail
 
 usage() {
@@ -54,8 +59,8 @@ awk -v fc_limit="$fc_limit" -v limit="$limit" '
 }
 END {
 	if (count == 0) {
-		print "The log has no live heap. Give the build --print-timings." > "/dev/stderr"
-		exit 1
+		print "The log has no live heap. Give the build --print-timings, and use a compiler whose core libraries can do a full collection." > "/dev/stderr"
+		exit 3
 	}
 	print "| Phase | Time | Live heap |"
 	print "| --- | --- | --- |"

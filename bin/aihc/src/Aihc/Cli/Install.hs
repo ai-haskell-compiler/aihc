@@ -5734,7 +5734,7 @@ noLiveProbe = pure Nothing
 -- | The probe of a build that measures the live heap: a full collection.
 -- See 'measureLiveHeap'.
 liveHeapProbe :: LiveProbe
-liveHeapProbe = Just <$> measureLiveHeap
+liveHeapProbe = measureLiveHeap
 
 -- | The time of each phase of 'compileFcModules', in nanoseconds, and the
 -- live heap in bytes at the end of each phase. A live heap is there only
