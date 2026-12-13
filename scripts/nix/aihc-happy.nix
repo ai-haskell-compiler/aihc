@@ -33,7 +33,7 @@
   happyLib = lib.findFirst (entry: entry.name == "happy-lib") (throw "aihc-happy: the lock has no happy-lib") entries;
 
   hackageArchive = name: version: sha256:
-    pkgs.fetchurl {
+    (import ./fetch-hackage.nix {inherit pkgs;}).file {
       url = "https://hackage.haskell.org/package/${name}-${version}/${name}-${version}.tar.gz";
       inherit sha256;
     };

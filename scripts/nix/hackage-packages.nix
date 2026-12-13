@@ -252,7 +252,8 @@ let
     revision ? null,
     ...
   }: let
-    source = pkgs.fetchzip {
+    fetchHackage = import ./fetch-hackage.nix {inherit pkgs;};
+    source = fetchHackage.unpacked {
       url = "https://hackage.haskell.org/package/${name}-${version}/${name}-${version}.tar.gz";
       inherit hash;
     };
@@ -262,7 +263,7 @@ let
     else
       pkgs.runCommand "${name}-${version}-r${toString revision.number}" {} ''
         cp -R --no-preserve=mode ${source} "$out"
-        cp ${pkgs.fetchurl {
+        cp ${fetchHackage.file {
           url = "https://hackage.haskell.org/package/${name}-${version}/revision/${toString revision.number}.cabal";
           inherit (revision) hash;
         }} "$out/${name}.cabal"

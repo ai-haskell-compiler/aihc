@@ -41,6 +41,7 @@
   hsc2hs ? pkgs.haskellPackages.hsc2hs,
 }: let
   inherit (pkgs) lib;
+  fetchHackage = import ./fetch-hackage.nix {inherit pkgs;};
 
   # The aihc target and the lock platform key of each system.
   platforms = {
@@ -62,7 +63,7 @@
   # The marker holds the digest of the archive.
   hackageSource = entry:
     pkgs.runCommand "hackage-${release entry}" {
-      src = pkgs.fetchurl {
+      src = fetchHackage.file {
         url = "${hackageUrl entry}/${release entry}.tar.gz";
         sha256 = entry.sha256 or (throw "aihc-lock: ${release entry} has no sha256 key; plan the lock again");
       };
@@ -74,7 +75,7 @@
 
   # The cabal file at the locked revision.
   hackageCabalFile = entry:
-    pkgs.fetchurl {
+    fetchHackage.file {
       name = "${release entry}-r${toString entry.revision}.cabal";
       url = "${hackageUrl entry}/revision/${toString entry.revision}.cabal";
       sha256 = entry.cabal-sha256 or (throw "aihc-lock: ${release entry} has no cabal-sha256 key; plan the lock again");
