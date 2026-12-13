@@ -133,7 +133,7 @@ tests =
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
-                       testCase "takes a unit from the build cache in the build that installs a store package" (test_buildCacheStagedDependency coreStore),
+                       testCase "takes a unit from the build cache in the build that installs a store package" (test_buildCacheStagedDependency primStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
@@ -1770,8 +1770,8 @@ test_buildCacheRemote getStore =
           )
           entries
 
--- | Two stores share a remote build cache at @-O1@. The seeded stores have
--- no aihc-base at @-O1@, so each build also installs aihc-base. The install
+-- | Two stores share a remote build cache. The seeded store has no
+-- aihc-base, so each build also installs aihc-base. The install
 -- keeps aihc-base in its staging directory until the build ends. The stamp
 -- of a unit names the interfaces of aihc-base at their place in the store.
 -- The second build has no misses. Before, the stamp check looked for the
@@ -1791,7 +1791,7 @@ test_buildCacheStagedDependency getStore =
         buildWithCache buildOptions cacheRoot write =
           buildWithConfig
             (quietProgress SystemIO.stderr)
-            buildOptions {buildOptimization = O1}
+            buildOptions
             (\config -> config {compileCacheSettings = Just (settings cacheRoot write)})
     _ <- buildWithCache options (root </> "first-cache") True
     secondStore <- sandboxStore sandbox "second-store"
@@ -2855,13 +2855,13 @@ test_buildStmDeadlock getStore = do
 -- there. The stamps of those modules must name the interfaces at their
 -- place in the store, where the install moves them at the end. Before, a
 -- stamp kept the path in the staging directory, and the next build
--- compiled the modules again. The seeded store has no aihc-base at @-O1@,
--- so the first build compiles aihc-base into the store.
+-- compiled the modules again. The seeded store has no aihc-base, so the
+-- first build compiles aihc-base into the store.
 test_buildReusesAfterStorePackage :: IO SeedStore -> Assertion
 test_buildReusesAfterStorePackage getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/store-dependency-reuse"
   withBuildPackageSandbox getStore "aihc-build-store-dependency-reuse" $ \_sandbox buildRoot options -> do
-    let reuseOptions = options {buildInput = fixtureRoot, buildOptimization = O1}
+    let reuseOptions = options {buildInput = fixtureRoot}
     outputs <- build reuseOptions
     stamps <- unitStampTimes buildRoot
     assertBool "the build writes unit stamps" (not (null stamps))
