@@ -21,8 +21,9 @@
 # `manual` builds aihc-dev and then the manual in the directory SITE.
 #
 # AIHC_CI_CACHE is the directory of the aihc store, the build root, and the
-# aihc cache of Hackage releases. Keep this directory between runs. Then the
-# released aihc compiles only the modules that a change affects.
+# aihc cache of Hackage releases. The R2 build cache of aihc gives the
+# compiled units of the local packages. Thus the released aihc compiles only
+# the modules that a change affects.
 set -euo pipefail
 
 shards=(cli-build cli-splice cli-engine cli-install compiler grin other)

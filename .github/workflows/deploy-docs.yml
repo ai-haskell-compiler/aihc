@@ -37,7 +37,7 @@ jobs:
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    # Without a cache entry, the released aihc builds aihc-dev from the
+    # Without units in the R2 cache, the released aihc builds aihc-dev from the
     # start. In Nix, that took about 20 minutes on this runner.
     timeout-minutes: 45
     env:
@@ -55,22 +55,10 @@ jobs:
           nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
 
       # The aihc build job of the CI workflow writes the units of each run
-      # to the R2 build cache. A push to main also saves the store in the
-      # GitHub cache. The released aihc compiles only the modules that changed
-      # after that build. Use the same keys as that job. This workflow only
-      # reads the caches.
+      # to the R2 build cache. The released aihc compiles only the modules
+      # that changed after that build. This workflow only reads the cache.
       - name: Setup aihc cache
         uses: ./.github/actions/setup-aihc-cache
-
-      - name: Restore the aihc store
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.AIHC_CI_CACHE }}/store
-            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
-          key: aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix', 'bin/aihc/aihc.lock', 'bin/aihc-dev/aihc.lock', 'bin/aihc-play/aihc.lock') }}
-          restore-keys: |
-            aihc-store-${{ runner.os }}-
 
       # Wrangler reads the site from docs/aihc-manual/site.
       - name: Build the manual
