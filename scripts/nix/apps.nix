@@ -472,6 +472,44 @@ in {
     exec bash ./scripts/hackage-survey.sh "$@"
   '';
 
+  # Measure the compile speed of aihc for the packages that compile with
+  # aihc in docs/hackage-survey.md, and write the results to
+  # docs/hackage-perf-survey.md. The pinned release of aihc builds the aihc
+  # of this checkout, and the script runs that executable.
+  hackage-perf-survey = mkAppWithInputs "hackage-perf-survey" ([
+      pkgs.bash
+      pkgs.cacert
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.findutils
+      pkgs.gawk
+      pkgs.git
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.lz4
+      pkgs.pkg-config
+      pkgs.llvmPackages.bintools
+      pkgs.llvmPackages.clang
+      pkgs.haskellPackages.hsc2hs
+      pkgs.haskellPackages.happy
+      pkgs.haskellPackages.alex
+      pkgs.haskellPackages.c2hs
+      pkgs.libpq.pg_config
+    ]
+    ++ wasmSpliceInputs) ''
+    set -euo pipefail
+    ${repoRootGuard}
+    ${wasmSpliceEnvironment}
+    export LANG=C.UTF-8
+    export LC_ALL=C.UTF-8
+    export AIHC="''${AIHC:-${aihcReleaseExe}}"
+    export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" surveyCLibraries}''${CPATH:+:$CPATH}"
+    export LIBRARY_PATH="${pkgs.lib.makeLibraryPath surveyCLibraries}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    export PKG_CONFIG_PATH="${pkgConfigPath surveyCLibraries}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
+    exec bash ./scripts/hackage-perf-survey.sh "$@"
+  '';
+
   # One stage of the self-compile. Stage 0 is the aihc that the released
   # aihc builds, so AIHC defaults to it. To build a later stage, set AIHC to
   # the previous stage.

@@ -87,6 +87,7 @@ module Aihc.Cli.Install
 where
 
 import Aihc.Parser (ParserWarning (..))
+import Aihc.Parser.Token qualified as Token
 import Aihc.Parser.Instances.Data ()
 import Aihc.Cabal (HookedBuildInfo (..), parseHookedBuildInfo, parseValue)
 import Aihc.Cabal qualified as Cabal
@@ -394,6 +395,11 @@ data SourceModule = SourceModule
     -- | The size of the text after CPP, in bytes. A module that includes
     -- other source files with CPP has more text than its file.
     sourceModuleTextSize :: !Int,
+    -- | The number of lexer tokens of the text after CPP, for the stage
+    -- report. The layout tokens are not in the count. The parse task
+    -- counts the tokens only for @--timing-report@. Otherwise, the count
+    -- is 0.
+    sourceModuleTokens :: !Int,
     -- | A digest of everything the parse of this module depended on: its
     -- bytes, the cabal settings that shaped it, and, for a module that runs
     -- CPP, the headers it included and the dependency versions its
@@ -2602,7 +2608,7 @@ sourceFileModuleName config packageRoot dependencies file = do
   let versions =
         dependencyVersionsFromManifests
           [(installedName dependency, installedVersion dependency) | dependency <- dependencies]
-  sourceName . fst <$> parseSource (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
+  sourceName . (\(source, _, _) -> source) <$> parseSource (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
 -- have objects, and the objects of the capi wrappers of the package.
@@ -2827,13 +2833,24 @@ addModuleBuild graph shared build = do
 -- | Parse one source file of a module build.
 parseBuildFile :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> IO SourceModule
 parseBuildFile shared build file = do
-  ((parsedSource, parsedModule), parseNs) <- measureTime (parseSource (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  ((parsedSource, parsedModule, sourceText), parseNs) <- measureTime (parseSource (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  -- The count is not part of the parse time.
+  tokens <-
+    if isJust (compileTimingReport (moduleBuildConfig build))
+      then evaluate (countSourceTokens (sourceModuleExtensions parsedSource) sourceText)
+      else pure 0
   let (quoted, quotedModule) = addQuoteImports (moduleBuildQuoteLibrary build) parsedSource parsedModule
   spliceRequest <- moduleSpliceRequest shared build file quoted quotedModule
   -- The header fields of the module are strict, so the import list is
   -- known once the source exists. The declarations stay suspended: see
   -- 'sourceModuleLoad'.
-  evaluate quoted {sourceModuleSpliceRequest = spliceRequest, sourceModuleParseNs = parseNs}
+  evaluate quoted {sourceModuleSpliceRequest = spliceRequest, sourceModuleParseNs = parseNs, sourceModuleTokens = tokens}
+
+-- | The number of tokens that the lexer finds in the text, without the
+-- tokens that the layout rule inserts and without the end of the input.
+countSourceTokens :: [Extension] -> Text -> Int
+countSourceTokens extensions text =
+  length [() | token <- Token.lexTokensWithExtensions extensions text, Token.lexTokenOrigin token == Token.FromSource, Token.lexTokenKind token /= Token.TkEOF]
 
 -- | Add the modules that the parsed modules import but that the build
 -- does not list, and give the files of these modules. GHC finds such a
@@ -3052,7 +3069,8 @@ partitionParsedModules graph shared build dependencies parsed = do
       modules <- evaluate (length sources)
       -- The larger size counts the source files that a module includes.
       bytes <- evaluate (sum [max (sourceModuleSize source) (sourceModuleTextSize source) | source <- sources])
-      pure (readUnitTimes (packageIdText (packageId resolvePackage)) label modules bytes (runtimeClock runtime))
+      tokens <- evaluate (sum (map sourceModuleTokens sources))
+      pure (readUnitTimes (packageIdText (packageId resolvePackage)) label modules bytes tokens (runtimeClock runtime))
   atomicModifyIORef' (sharedUnitTimes shared) (\known -> (unitTimes <> known, ()))
   -- A store package builds in a temporary root. Nothing checks its stamps
   -- again, so it records no times.
@@ -3670,10 +3688,10 @@ externalTypedFacts provider own unitNames dependencies =
   forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
     (,) key <$> providerTyped provider key
 
--- | Parse a module: its header fields, and the tree of this parse. The
--- declarations of the tree and their diagnostics are suspended until a
--- caller demands them, see 'sourceModuleLoad'.
-parseSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module)
+-- | Parse a module: its header fields, the tree of this parse, and the
+-- text after CPP. The declarations of the tree and their diagnostics are
+-- suspended until a caller demands them, see 'sourceModuleLoad'.
+parseSource :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module, Text)
 parseSource headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
@@ -3747,6 +3765,7 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleSize = BS.length bytes,
           sourceModuleParseNs = 0,
           sourceModuleTextSize = Text.Foreign.lengthWord8 sourceText,
+          sourceModuleTokens = 0,
           sourceModuleHash = moduleDepsDigest deps,
           sourceModuleLoad = load,
           sourceModuleName = name,
@@ -3760,7 +3779,7 @@ parseSource headerDir root versions fileInfo = do
           sourceModuleParserWarnings = parserWarnings,
           sourceModuleSpliceRequest = Nothing
         }
-  pure (source, modu)
+  pure (source, modu, sourceText)
 
 -- | Parse the boot file of a module: the boot file record and the parse
 -- diagnostics of the boot file. The last argument is the name of the
