@@ -556,19 +556,19 @@ associatedDataFamilyClasses declarations =
 registerRoleAnnotations :: Decl -> TcM ()
 registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
   DeclRoleAnnotation annotation -> do
-    info <- lookupDeclaredTyCon (roleAnnotationName annotation)
-    case info of
+    declared <- lookupDeclaredTyCon (roleAnnotationName annotation)
+    case declared of
       Just constructor -> do
         let key = tyConKey (tciTyCon constructor)
             roles = roleAnnotationRoles annotation
         -- The check compares the annotation with the roles that the
         -- declaration needs. Thus it comes before the annotation is stored.
         dataType <- lookupDataType (tciTyCon constructor)
-        forM_ dataType $ \info -> checkRoleAnnotation (tciName constructor) info roles
+        forM_ dataType $ \dataInfo -> checkRoleAnnotation (tciName constructor) dataInfo roles
         lift $ modify' $ \state ->
           state
             { tcsDataTypes =
-                Map.adjust (\info -> info {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
+                Map.adjust (\dataInfo -> dataInfo {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
               tcsClasses =
                 Map.adjust (\classInfo -> classInfo {ciRepresentationalRoles = map (== RoleRepresentational) roles}) key (tcsClasses state)
             }

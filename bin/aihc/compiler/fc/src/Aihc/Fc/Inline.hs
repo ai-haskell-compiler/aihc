@@ -756,12 +756,12 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
     -- The level of each value. The components come callees first.
     levelOf =
       List.foldl'
-        ( \levels scc ->
+        ( \heights scc ->
             let names = flattenSCC scc
                 group = Set.fromList names
                 callees = [callee | name <- names, callee <- Set.toList (copyReferences st0 name), Set.notMember callee group]
-                height = maximum (0 : [1 + Map.findWithDefault 0 callee levels | callee <- callees])
-             in List.foldl' (\current name -> Map.insert name height current) levels names
+                height = maximum (0 : [1 + Map.findWithDefault 0 callee heights | callee <- callees])
+             in List.foldl' (\current name -> Map.insert name height current) heights names
         )
         Map.empty
         sccs

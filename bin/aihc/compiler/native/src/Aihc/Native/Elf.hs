@@ -11,7 +11,6 @@ where
 import Aihc.Native.Object
 import Control.Monad (when, zipWithM_)
 import Control.Monad.ST (ST, runST)
-import Data.Array (Array, listArray, (!))
 import Data.Bits (countTrailingZeros, shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -66,8 +65,7 @@ writeAmd64ElfWith debugSymbols image = writeImage debugSymbols (imageMetadata im
 writeImage :: Bool -> Image -> [BL.ByteString] -> Either ObjectError BL.ByteString
 writeImage debugSymbols image payloads = do
   mapM_ validateRelocations (imageSections image)
-  let symbols = listArray (0, length (imageSymbols image) - 1) (imageSymbols image) :: Array Int Symbol
-      symbolCount = length (imageSymbols image)
+  let symbolCount = length (imageSymbols image)
       pieces = splitSections image payloads
       pieceIndexes = zip [1 :: Word32 ..] pieces
       -- The piece of a section role that holds an offset: the last one that

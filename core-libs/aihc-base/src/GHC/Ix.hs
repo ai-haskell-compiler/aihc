@@ -33,12 +33,12 @@ class (Ord a) => Ix a where
 
 -- | Report an index that is out of range, with the message of GHC.
 indexError :: (Show a) => (a, a) -> a -> String -> b
-indexError bounds index typeName =
+indexError bounds offending typeName =
   errorWithoutStackTrace
     ( showString "Ix{"
         . showString typeName
         . showString "}.index: Index "
-        . showParen True (shows index)
+        . showParen True (shows offending)
         . showString " out of range "
         $ showParen True (shows bounds) ""
     )

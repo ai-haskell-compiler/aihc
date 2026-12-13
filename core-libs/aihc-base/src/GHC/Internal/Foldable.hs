@@ -15,7 +15,7 @@ module GHC.Internal.Foldable
   )
 where
 
-import Data.Bool (Bool (..), (&&), (||))
+import Data.Bool (Bool (..), (||))
 import Data.Either (Either (..))
 import Data.Kind (Type)
 import Data.Proxy (Proxy (..))

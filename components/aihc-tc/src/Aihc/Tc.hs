@@ -162,7 +162,6 @@ import Aihc.Tc.Zonk (finalizeDiagnostics)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
-import Data.Text (Text)
 import Data.Text qualified as T
 
 -- | Top-level bindings recovered from a type-checked module's annotations.

@@ -296,8 +296,8 @@ runSplicesFor settings origin withTools given action =
     -- imports it.
     getDoc place =
       case docModule place of
-        Just (package, moduleName)
-          | package == spliceRequestPackageId request,
+        Just (ownerPackage, moduleName)
+          | ownerPackage == spliceRequestPackageId request,
             moduleName /= spliceRequestModule request -> do
               let path = spliceDocsPath request moduleName
               exists <- doesFileExist path
@@ -310,7 +310,7 @@ runSplicesFor settings origin withTools given action =
         _ -> pure Nothing
     docModule place =
       case place of
-        TreeNode _ (TreeNode "Name" [_, TreeNode "NameG" [_, TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString moduleName]]] : _) -> Just (package, moduleName)
+        TreeNode _ (TreeNode "Name" [_, TreeNode "NameG" [_, TreeNode "PkgName" [TreeString ownerPackage], TreeNode "ModName" [TreeString moduleName]]] : _) -> Just (ownerPackage, moduleName)
         _ -> Nothing
     runEngine results docs = do
       engine <- either (ioError . userError) pure chosenEngine

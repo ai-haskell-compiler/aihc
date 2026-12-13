@@ -12,7 +12,7 @@ module GHC.Prim.Show
 where
 
 import GHC.Prim.Base (String)
-import GHC.Types (Char, Int (..), List (..))
+import GHC.Types (Int (..), List (..))
 
 type ShowS = String -> String
 
