@@ -11,7 +11,7 @@ import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperati
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
-import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
@@ -43,7 +43,7 @@ import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedMo
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
-import Control.Monad (foldM, forM, forM_, void, (>=>))
+import Control.Monad (foldM, forM, forM_, void, when, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
@@ -51,7 +51,7 @@ import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
@@ -134,6 +134,7 @@ tests =
                        testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
                        testCase "--version prints the name and a version number" test_versionOption,
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
+                       testCase "evaluates the inputs of a session in one native engine" (test_replNativeSession coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
                        testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency coreStore),
@@ -212,7 +213,7 @@ tests =
                              testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
                              testCase "runs the splices and quotes of a program" (test_buildSplices coreStore engineStore),
                              testCase "runs the splices of a test suite" (test_testSuiteSplices coreStore engineStore),
-                             testCase "evaluates the inputs of a session in one instance" (test_replSession engineStore)
+                             testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
                            ],
                        testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
                        testCase "compiles and archives capi wrappers" (test_installCapi primStore),
@@ -752,7 +753,7 @@ withBuildModuleSandbox getStore prefix action = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -1120,15 +1121,27 @@ test_buildQuoteBelow getStore =
     assertEqual "stdout" "TupE [Just (AppE (VarE GHC.Classes.not) (ConE GHC.Types.True)),Just (LitE (StringL \"q\"))]\nAppE (VarE GHC.Classes.not) (ConE GHC.Types.False)\n" out
     assertEqual "stderr" "" err
 
--- | A session evaluates each input in one instance. A later input uses the
+-- | A session evaluates each input in one WebAssembly instance. See
+-- 'replSessionWith'.
+test_replWasmSession :: IO (Maybe SeedStore) -> Assertion
+test_replWasmSession getStore = do
+  available <- getStore
+  forM_ available (replSessionWith ReplEngineWasm . pure)
+
+-- | A session evaluates each input in one native program. The compiler
+-- loads the code of each input into the memory of the program. See
+-- 'replSessionWith'. A host without a native backend has no native engine.
+test_replNativeSession :: IO SeedStore -> Assertion
+test_replNativeSession getStore =
+  when (isJust hostNativeTarget) (replSessionWith ReplEngineNative getStore)
+
+-- | A session evaluates each input in one engine. A later input uses the
 -- names of the earlier inputs, a new definition hides the earlier
 -- definition, and the action of a bind statement runs one time. An
 -- exception in an input is a message, and the session continues.
-test_replSession :: IO (Maybe SeedStore) -> Assertion
-test_replSession getStore = do
-  available <- getStore
-  forM_ available $ \store ->
-    withBuildModuleSandbox (pure store) "aihc-repl" $ \sandbox _fixtureRoot storeRoot _options -> do
+replSessionWith :: ReplEngine -> IO SeedStore -> Assertion
+replSessionWith engine getStore =
+    withBuildModuleSandbox getStore "aihc-repl" $ \sandbox _fixtureRoot storeRoot _options -> do
       inputs <-
         newIORef
           [ "x = 2",
@@ -1148,7 +1161,7 @@ test_replSession getStore = do
                 replWriteOutput = \bytes -> modifyIORef' out (<> bytes),
                 replWriteError = \bytes -> modifyIORef' err (<> bytes)
               }
-      replSession (\buildImage -> buildImage (quietProgress SystemIO.stdout)) id (ReplOptions [] (Just storeRoot) (Just (sandboxRoot sandbox </> "session"))) streams
+      replSession (\buildImage -> buildImage (quietProgress SystemIO.stdout)) id (ReplOptions engine [] (Just storeRoot) (Just (sandboxRoot sandbox </> "session"))) streams
       readIORef out >>= assertEqual "stdout" "3\nrun\n40\n\"new\"\n3\n"
       readIORef err >>= assertEqual "stderr" "*** Exception: Prelude.head: empty list\n"
 
@@ -1174,7 +1187,7 @@ withEngineFixture getStore constraints name action = do
               buildSourceDirectories = [takeDirectory guest],
               buildPackageConstraints = buildPackageConstraints options <> constraints,
               buildTarget = Wasm32Wasip3,
-              buildWasmImage = True,
+              buildEngineImage = True,
               buildOutput = Just (root </> "guest.wasm")
             }
       image <- case images of
@@ -1604,7 +1617,7 @@ withBuildPackageSandbox getStore prefix action = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2465,7 +2478,7 @@ test_buildAsmSources getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2519,7 +2532,7 @@ test_buildForeignExport getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2572,7 +2585,7 @@ test_buildInfoTableMap getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2627,7 +2640,7 @@ test_buildRuntimeOptions getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2691,7 +2704,7 @@ test_buildSafeCallHandover getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2751,7 +2764,7 @@ test_buildStmTimerWake getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2809,7 +2822,7 @@ test_buildStmDescriptorWake getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2867,7 +2880,7 @@ test_buildStmSelectiveWake getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2928,7 +2941,7 @@ test_buildStmDeadlock getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -3028,7 +3041,7 @@ test_buildCxxSources getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -3101,7 +3114,7 @@ test_buildExtraLibraries getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
