@@ -5,7 +5,8 @@
 # self-compile of aihc, but it takes some minutes and not more than an hour.
 # The script prints the time of each step of the link: the FC passes, the
 # GRIN lowering, the points-to analysis and its rewrites, the object, and
-# the native link.
+# the native link. If the compiler prints the live heap after a step, the
+# script prints it too.
 #
 # This is not a test. The times change from one machine to a different
 # machine, and from one run to the next run.
@@ -94,8 +95,9 @@ function seconds(text, value) {
 	if (text ~ /ns$/) return value / 1000000000
 	return value
 }
-function row(label, value) {
-	printf "%-40s %10.3f s\n", label, value
+function row(label, value, live) {
+	if (live == "") printf "%-40s %10.3f s\n", label, value
+	else printf "%-40s %10.3f s %12s MiB live\n", label, value, live
 }
 {
 	time = $1
@@ -108,8 +110,16 @@ line ~ /^LTO .*: / || line ~ /^link (native link|total): / {
 	sub(/: [^:]*$/, "", label)
 	value = line
 	sub(/^.*: /, "", value)
+	live = ""
+	if (value ~ / \(live heap [0-9.]+ MiB\)$/) {
+		live = value
+		sub(/^.* \(live heap /, "", live)
+		sub(/ MiB\)$/, "", live)
+		sub(/ \(live heap .*$/, "", value)
+	}
 	reported[++reports] = label
 	reportedValue[reports] = seconds(value)
+	reportedLive[reports] = live
 	next
 }
 line ~ /^Merge System FC: / {
@@ -148,7 +158,7 @@ inLto && line ~ /^Write object: program/ {
 END {
 	if (reports > 0) {
 		print "Times that the compiler printed:"
-		for (i = 1; i <= reports; i++) row(reported[i], reportedValue[i])
+		for (i = 1; i <= reports; i++) row(reported[i], reportedValue[i], reportedLive[i])
 		exit 0
 	}
 	if (!inLto) {

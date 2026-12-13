@@ -7,7 +7,8 @@ name: Compile Memory
 # too.
 
 # The check takes about 11 minutes, so it runs each day and not for each pull
-# request. A failure opens a GitHub issue, or adds the report to the open
+# request. A second build of the program prints the live heap after each
+# compile phase and fails above a limit. A failure opens a GitHub issue, or adds the report to the open
 # issue.
 on:
   schedule:
@@ -35,6 +36,11 @@ jobs:
       TARGET: linux-amd64
       OPTIMIZATION: "2"
       MEMORY_LIMIT_BYTES: "2147483648"
+      # The largest live heap after a phase of the whole-program compile,
+      # for the System FC phases and for all phases. Each limit is a
+      # measured figure with a margin. See scripts/check-live-heap.sh.
+      LIVE_HEAP_FC_LIMIT_MIB: "95"
+      LIVE_HEAP_LIMIT_MIB: "400"
       CGROUP: /sys/fs/cgroup/aihc-compile-memory
     steps:
       - name: Checkout
@@ -128,6 +134,38 @@ jobs:
             echo "::error::The compiler failed with exit status $status."
             exit "$status"
           fi
+
+      # --print-timings does a full collection after each phase of the
+      # whole-program compile and prints the live heap. A phase that keeps
+      # data that it does not need makes the figure large. An example is
+      # the FC pass driver before PR #4194, which kept the state of earlier
+      # passes. --verbose evaluates the program after each pass, so such a
+      # state stays in the heap until the passes end. The collections change
+      # the memory use, so this build is not in the cgroup. It uses the
+      # store of the step above, thus only the program compiles again.
+      - name: Check the live heap of each compile phase
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/compile-memory"
+          "$AIHC" build "$work/package" \
+            --target "$TARGET" \
+            -O "$OPTIMIZATION" \
+            --store "$work/store" \
+            --build-root "$work/live-build" \
+            -o "$work/live-out" \
+            --print-timings \
+            --verbose \
+            +RTS -N -RTS >"$work/timings.txt" 2>&1 || {
+            tail -n 50 "$work/timings.txt"
+            echo "::error::The build with --print-timings failed."
+            exit 1
+          }
+          grep '^LTO ' "$work/timings.txt"
+          {
+            echo "### Live heap after each phase of the whole-program compile"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+          scripts/check-live-heap.sh "$work/timings.txt" "$LIVE_HEAP_FC_LIMIT_MIB" "$LIVE_HEAP_LIMIT_MIB" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # A failed or timed-out job opens an issue, or adds to the open issue.
   report:

@@ -2592,7 +2592,10 @@ test_buildInfoTableMap getStore = do
 -- with @-with-rtsopts@. The runtime applies them before the options of the
 -- command line, and it ignores a default option that it does not know. The
 -- fixture asks for three capabilities and the statistics of GHC.Stats, and
--- it gives one GHC option that the runtime does not have.
+-- it gives one GHC option that the runtime does not have. With these
+-- options, performMajorGC must do a full collection on a machine of several
+-- capabilities: the count of major collections goes up, and the last
+-- collection is of generation 2.
 test_buildRuntimeOptions :: IO SeedStore -> Assertion
 test_buildRuntimeOptions getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/runtime-options"
@@ -2638,7 +2641,7 @@ test_buildRuntimeOptions getStore = do
     outputs <- build options
     let executable = targetRoot </> "bin" </> "capabilities"
     assertEqual "built executables" [executable] outputs
-    forM_ [([], "3\nTrue\n"), (["+RTS", "-N2", "-RTS"], "2\nTrue\n")] $ \(arguments, expected) -> do
+    forM_ [([], "3\nTrue\nTrue\n2\n"), (["+RTS", "-N2", "-RTS"], "2\nTrue\nTrue\n2\n")] $ \(arguments, expected) -> do
       (status, stdout, stderr) <- readProcessWithExitCode executable arguments ""
       assertEqual "capabilities exit status" ExitSuccess status
       assertEqual "capabilities stdout" expected stdout
