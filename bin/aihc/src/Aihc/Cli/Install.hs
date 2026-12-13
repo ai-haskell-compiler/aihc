@@ -94,7 +94,7 @@ import Aihc.Cbor (decodeCbor)
 import Aihc.Capi (moduleCapiWrappers, parseDependencyFile, renderCapiStub)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, fileDigest, hashChunks, locateTool, sourceFilesHash, toolchainIdentity)
 import Aihc.Cli.Backend (compileGrinToFor, compileLirObject, lirModuleDefinesCode, nativeSourceExtension, nativeSourceIsLir)
-import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, restoreEntry)
+import Aihc.Cli.BuildCache (BuildCache, CacheFile (..), CacheSettings, cacheKey, fetchStorePackage, finishBuild, lookupEntries, openBuildCache, publishEntry, recordHit, recordMiss, remoteStorePackages, restoreEntry, uploadStorePackage)
 import Aihc.Cli.BuildStamp
   ( BackendStamp (..),
     FileStamp (..),
@@ -1467,7 +1467,10 @@ data PackageBuild = PackageBuild
     buildDependencies :: ![InstalledPackage],
     -- | The objects of the C sources, from a compile that started with the
     -- package. See 'startPackageCFiles'.
-    buildCObjects :: !(Maybe (IO [FilePath]))
+    buildCObjects :: !(Maybe (IO [FilePath])),
+    -- | The key of a store package in the remote build cache. A local
+    -- package has none.
+    buildStoreKey :: !(Maybe Text)
   }
 
 installPackagePlan :: ModuleCompileConfig -> InstallLocations -> PackagePlan -> IO InstalledPackage
@@ -1583,14 +1586,18 @@ installGraph config locations plans components = do
           (hits, misses) <- finishBuild cache
           when (hits + misses > 0) $
             compileVerbose config ("Build cache: " <> show hits <> " hits, " <> show misses <> " misses")
-  outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots cacheWaitingThreads seed `finally` writeTimingReport `finally` finishCache)
+  outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots cacheWaitingThreads seed `finally` writeTimingReport)
+  -- The publish of a store package starts its upload to the remote build
+  -- cache. Thus the cache finishes after the publish, and it waits for the
+  -- uploads.
+  let publish = (publishFinished `finally` removeTemporaryRoots) `finally` finishCache
   timings <- case outcome of
     Right timings -> do
-      publishFinished `finally` removeTemporaryRoots
+      publish
       pure timings
     Left failure -> do
       -- The failure is the one to report, whatever the publish does.
-      _ <- try (publishFinished `finally` removeTemporaryRoots) :: IO (Either SomeException ())
+      _ <- try publish :: IO (Either SomeException ())
       throwIO (failure :: SomeException)
   totals <- readIORef phaseTimings
   forM_ (compilePrintTimings config) $ \printTimings -> printTimings (renderTaskTimeline (compileUseColor config) [] timings <> renderBackendPhaseTotals totals)
@@ -2195,7 +2202,7 @@ applyPkgConfigDepends target cabalFile files cInfo
 prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Bool -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
 prepareStorePackage shared config named reinstall dependencies headerPackages plan inputs configured tools = do
   let storeRoot = locationStoreRoot (sharedLocations shared)
-  (packageDirectory, unitIdentity) <- storePackageIdentity config dependencies inputs
+  (packageDirectory, unitIdentity, storeKey) <- storePackageIdentity config dependencies inputs
   forM_ dependencies $ \dependency ->
     unless (installedImmutable dependency) $
       ioError
@@ -2221,10 +2228,46 @@ prepareStorePackage shared config named reinstall dependencies headerPackages pl
       | not reinstall -> reuse path
     _ -> do
       createDirectoryIfMissing True storeRoot
-      temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
-      atomicModifyIORef' (sharedTemporaryRoots shared) (\roots -> (Set.insert temporaryRoot roots, ()))
-      preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configured tools
+      fetched <- if reinstall then pure False else fetchFromCache storeKey storeRoot storePath packageDirectory
+      if fetched
+        then reuse storePath
+        else do
+          temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
+          atomicModifyIORef' (sharedTemporaryRoots shared) (\roots -> (Set.insert temporaryRoot roots, ()))
+          (installed, build) <- preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configured tools
+          pure (installed, fmap (\packageBuild -> packageBuild {buildStoreKey = Just storeKey}) build)
   where
+    -- Get the store package from the remote build cache into a temporary
+    -- root, and then rename the root to the store entry. The result is
+    -- true when the store entry is there. A store package of the remote
+    -- store that this build cannot use is a miss, and the package builds.
+    fetchFromCache storeKey storeRoot storePath packageDirectory =
+      case sharedBuildCache shared of
+        Just cache | remoteStorePackages cache -> do
+          temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
+          fetched <- fetchStorePackage cache storeKey temporaryRoot
+          usable <- if fetched then usableStorePackage temporaryRoot packageDirectory else pure False
+          placed <-
+            if not usable
+              then pure False
+              else do
+                renamed <- try (renameDirectory temporaryRoot storePath)
+                case renamed of
+                  Right () -> pure True
+                  -- A different process put the same entry in the store.
+                  Left (_ :: IOException) -> doesDirectoryExist storePath
+          removeTemporaryStoreRoot temporaryRoot
+          when placed $
+            compileVerbose config ("Store package from the build cache: " <> packageDirectory)
+          pure placed
+        _ -> pure False
+    -- The manifest must name the store entry, and the entry must have the
+    -- outputs that this build needs.
+    usableStorePackage directory packageDirectory = do
+      loaded <- try (loadInstalledPackage True directory >>= \package -> requireInstalledFlags config named package >> pure package)
+      pure $ case loaded of
+        Right package -> installedIdentity package == T.pack packageDirectory
+        Left (_ :: IOException) -> False
     -- A package of the store, or a package that an install around this
     -- one finished and did not publish yet. See 'compileStagedPackages'.
     reuse path = do
@@ -2240,7 +2283,12 @@ publishStorePackage shared build built = do
   when (buildReplaces build) (removeDirectoryRecursive storePath)
   publishResult <- try (renameDirectory temporaryRoot storePath)
   package <- case publishResult of
-    Right () -> pure (setInstalledStorePath storePath built)
+    Right () -> do
+      let published = setInstalledStorePath storePath built
+      when (plainStorePackage published) $
+        forM_ ((,) <$> sharedBuildCache shared <*> buildStoreKey build) $ \(cache, key) ->
+          uploadStorePackage cache key storePath
+      pure published
     Left err -> do
       published <- doesDirectoryExist storePath
       if published
@@ -2249,6 +2297,14 @@ publishStorePackage shared build built = do
   removeTemporaryStoreRoot temporaryRoot
   atomicModifyIORef' (sharedTemporaryRoots shared) (\roots -> (Set.delete temporaryRoot roots, ()))
   pure package
+
+-- | Whether a store package has code and no kept outputs. The key of a
+-- store package does not have these flags, and the remote store keeps one
+-- entry for each key. Thus only this form goes into the remote store, and
+-- each build that needs code can use it.
+plainStorePackage :: InstalledPackage -> Bool
+plainStorePackage package =
+  not (any (`elem` packageManifestFlags (installedManifest package)) ["no-code", "keep-core", "remarks", "keep-grin", "keep-lir", "keep-native"])
 
 -- | Prepare a local package to build in place under the build root.
 prepareLocalPackage :: ModuleCompileConfig -> Bool -> FilePath -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
@@ -2332,7 +2388,8 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
             buildHeaderHash = headerHash,
             buildReexports = reexports,
             buildDependencies = dependencies,
-            buildCObjects = Nothing
+            buildCObjects = Nothing,
+            buildStoreKey = Nothing
           }
       -- The compiled modules are known once the modules are parsed; the
       -- manifest written at the finish names them.
@@ -3269,7 +3326,7 @@ dependencyPrimIdentity resolvePackage dependencies =
 -- different core-libs sources. It reads the flags that pkg-config gave for
 -- the @pkgconfig-depends@ of the package, because they come from the host,
 -- not from the plan.
-storePackageIdentity :: ModuleCompileConfig -> [InstalledPackage] -> PackageInputs -> IO (FilePath, Text)
+storePackageIdentity :: ModuleCompileConfig -> [InstalledPackage] -> PackageInputs -> IO (FilePath, Text, Text)
 storePackageIdentity config dependencies inputs = do
   let (unitIdentity, packageNameText, packageVersionText) = packageUnitIdentity inputs
       cInputs = inputCCompileInfo inputs
@@ -3300,7 +3357,11 @@ storePackageIdentity config dependencies inputs = do
                     <> sortOn id (map installedIdentity dependencies)
               )
           )
-  pure (T.unpack unitIdentity <> "-" <> take 16 fingerprint, unitIdentity)
+  let packageDirectory = T.unpack unitIdentity <> "-" <> take 16 fingerprint
+  -- The name of the store entry has 16 digits of the fingerprint. The key
+  -- of the remote build cache has all of them, because many machines can
+  -- write to one remote store.
+  pure (packageDirectory, unitIdentity, cacheKey ["aihc-store-1", T.pack packageDirectory, T.pack fingerprint])
 
 -- | The cabal flags the plan decided and the revision it read, so that a
 -- package built with a flag on and with it off are two store entries.

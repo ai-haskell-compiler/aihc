@@ -136,7 +136,7 @@ tests =
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
-                       testCase "takes a unit from the build cache in the build that installs a store package" (test_buildCacheStagedDependency coreStore),
+                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency coreStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
@@ -1748,7 +1748,8 @@ test_buildCacheRemote getStore =
               settingsMaxSize = 1024 * 1024 * 1024,
               settingsGracePeriod = 3600,
               settingsRemote = Just ("file://" <> remote),
-              settingsRemoteWrite = write
+              settingsRemoteWrite = write,
+              settingsRemoteStorePackages = True
             }
         firstCache = root </> "first-cache"
         secondCache = root </> "second-cache"
@@ -1788,34 +1789,53 @@ test_buildCacheRemote getStore =
           entries
 
 -- | Two stores share a remote build cache at @-O1@. The seeded stores have
--- no aihc-base at @-O1@, so each build also installs aihc-base. The install
--- keeps aihc-base in its staging directory until the build ends. The stamp
--- of a unit names the interfaces of aihc-base at their place in the store.
--- The second build has no misses. Before, the stamp check looked for the
--- interfaces only in the store, and it rejected each unit from the cache.
+-- no aihc-base at @-O1@, so the first build also installs aihc-base, and it
+-- puts aihc-base in the remote store.
+--
+-- The second build does not take store packages from the remote store, so
+-- it also installs aihc-base. The install keeps aihc-base in its staging
+-- directory until the build ends. The stamp of a unit names the interfaces
+-- of aihc-base at their place in the store. The second build has no
+-- misses. Before, the stamp check looked for the interfaces only in the
+-- store, and it rejected each unit from the cache.
+--
+-- The third build takes the store packages from the remote store. It
+-- compiles no module of aihc-base. Before, the remote store kept only the
+-- units of the local packages, and each new store compiled aihc-base.
 test_buildCacheStagedDependency :: IO SeedStore -> Assertion
 test_buildCacheStagedDependency getStore =
   withBuildPackageSandbox getStore "aihc-build-cache-staged" $ \sandbox _ options -> do
     let root = sandboxRoot sandbox
-        settings cacheRoot write =
+        settings cacheRoot write storePackages =
           CacheSettings
             { settingsRoot = Just cacheRoot,
               settingsMaxSize = 1024 * 1024 * 1024,
               settingsGracePeriod = 3600,
               settingsRemote = Just ("file://" <> (root </> "remote")),
-              settingsRemoteWrite = write
+              settingsRemoteWrite = write,
+              settingsRemoteStorePackages = storePackages
             }
-        buildWithCache buildOptions cacheRoot write =
+        buildWithCache progress buildOptions cacheRoot write storePackages =
           buildWithConfig
-            (quietProgress SystemIO.stderr)
+            progress
             buildOptions {buildOptimization = O1}
-            (\config -> config {compileCacheSettings = Just (settings cacheRoot write)})
-    _ <- buildWithCache options (root </> "first-cache") True
-    secondStore <- sandboxStore sandbox "second-store"
-    _ <- buildWithCache options {buildBuildRoot = Just (root </> "second-build"), buildStoreRoot = Just secondStore} (root </> "second-cache") False
+            (\config -> config {compileCacheSettings = Just (settings cacheRoot write storePackages)})
+        buildInNewStore name storePackages = do
+          store <- sandboxStore sandbox (name <> "-store")
+          (progressPath, progressHandle) <- openTempFile root (name <> "-progress.txt")
+          _ <- withProgress progressHandle $ \progress ->
+            buildWithCache progress options {buildBuildRoot = Just (root </> (name <> "-build")), buildStoreRoot = Just store} (root </> (name <> "-cache")) False storePackages
+          hClose progressHandle
+          lines <$> readFile progressPath
+    _ <- buildWithCache (quietProgress SystemIO.stderr) options (root </> "first-cache") True True
+    secondProgress <- buildInNewStore "second" False
     second <- cacheStatistics (root </> "second-cache")
     assertBool "the second build has hits" (statisticsHits second > 0)
     assertEqual "misses of the second build" 0 (statisticsMisses second)
+    assertBool "the second build compiles aihc-base" (any ("build  aihc-base-" `isPrefixOf`) secondProgress)
+    thirdProgress <- buildInNewStore "third" True
+    assertEqual "aihc-base builds of the third build" [] (filter ("build  aihc-base-" `isPrefixOf`) thirdProgress)
+    assertBool "the third build takes aihc-base from the store" (any ("store  aihc-base-" `isPrefixOf`) thirdProgress)
 
 -- | A unit that comes from the build cache replaces the object of the unit.
 -- The archive of the package must then contain the new object. The library
