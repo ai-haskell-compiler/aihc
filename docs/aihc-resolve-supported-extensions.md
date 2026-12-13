@@ -15,7 +15,7 @@
 | DeriveAnyClass            |   🟢    | 1/1           |
 | DerivingStrategies        |   🟢    | 2/2           |
 | DerivingVia               |   🟢    | 2/2           |
-| DuplicateRecordFields     |   🟢    | 2/2           |
+| DuplicateRecordFields     |   🟢    | 4/4           |
 | ExistentialQuantification |   🟢    | 1/1           |
 | ExplicitForAll            |   🟢    | 1/1           |
 | ExplicitNamespaces        |   🟢    | 11/11         |
@@ -40,7 +40,7 @@
 | StaticPointers            |   🟢    | 1/1           |
 | TemplateHaskell           |   🟢    | 1/1           |
 | TemplateHaskellQuotes     |   🟢    | 3/3           |
-| TypeFamilies              |   🟢    | 11/11         |
+| TypeFamilies              |   🟢    | 12/12         |
 | TypeOperators             |   🟢    | 11/11         |
 | UnboxedSums               |   🟢    | 1/1           |
 | UnboxedTuples             |   🟢    | 1/1           |

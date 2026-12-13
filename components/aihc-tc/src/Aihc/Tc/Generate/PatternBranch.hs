@@ -123,7 +123,12 @@ solvePatternBranch sourceSpan patternCheck branchResultType bodyWanteds
     -- result type the type that does not escape.
     retryWithoutEscape before givens implication = do
       failed <- lift get
-      substitution <- skolemSubstitution skolems givens
+      -- A wanted that left an inner branch keeps the givens of that
+      -- branch. They can also make a skolem of this branch equal to a type
+      -- of the enclosing scope. In @\(Some (Val tp v)) -> case eqTy tp
+      -- headTp of Just Refl -> pure v@, the inner given @x1 ~ x@ gives the
+      -- result type @x@ in place of the skolem @x1@ of the lambda pattern.
+      substitution <- skolemSubstitution skolems (givens <> concatMap ctBranchGivens (implWantedCts implication))
       escapingType <- zonkType branchResultType
       let target = applySubst substitution escapingType
           -- The first solve can make fresh meta variables, for example

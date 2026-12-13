@@ -171,6 +171,7 @@ import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType, typeSchemeFromTy
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
+import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDataFamilyInstanceOverlap, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkInjectiveEquation, checkInstanceTermination, checkRoleAnnotation, checkSharedFieldResults)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), builtinDataCon)
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
@@ -557,15 +558,20 @@ registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
   DeclRoleAnnotation annotation -> do
     info <- lookupDeclaredTyCon (roleAnnotationName annotation)
     case info of
-      Just constructor -> lift $ modify' $ \state ->
+      Just constructor -> do
         let key = tyConKey (tciTyCon constructor)
             roles = roleAnnotationRoles annotation
-         in state
-              { tcsDataTypes =
-                  Map.adjust (\dataType -> dataType {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
-                tcsClasses =
-                  Map.adjust (\classInfo -> classInfo {ciRepresentationalRoles = map (== RoleRepresentational) roles}) key (tcsClasses state)
-              }
+        -- The check compares the annotation with the roles that the
+        -- declaration needs. Thus it comes before the annotation is stored.
+        dataType <- lookupDataType (tciTyCon constructor)
+        forM_ dataType $ \info -> checkRoleAnnotation (tciName constructor) info roles
+        lift $ modify' $ \state ->
+          state
+            { tcsDataTypes =
+                Map.adjust (\info -> info {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
+              tcsClasses =
+                Map.adjust (\classInfo -> classInfo {ciRepresentationalRoles = map (== RoleRepresentational) roles}) key (tcsClasses state)
+            }
       Nothing -> pure ()
   _ -> pure ()
 
@@ -5206,6 +5212,8 @@ registerClassDecl origin classDecl = do
   methodResults <- concat <$> mapM (registerClassItem polyKinds classPred paramTvEnv allClassTyVars) (classDeclItems classDecl)
   methods <- mapM (registeredMethod classTyCon) (classDeclMethodNames classDecl)
   defaultSignatures <- catMaybes <$> mapM (registerClassDefaultSignature paramTvEnv allClassTyVars) (classDeclItems classDecl)
+  forM_ defaultSignatures $ \(methodName, defaultScheme) ->
+    forM_ (lookup methodName methods) $ \methodScheme -> checkDefaultSignatureShape methodName methodScheme defaultScheme
   let defaults = classDeclDefaultMethodNames classDecl
   defaultResults <- mapM (registerDefaultMethod classTyCon defaults defaultSignatures) methods
   associatedTypes <-
@@ -5326,7 +5334,7 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
   -- :: Type) a)@, the equation @type Body (R ct a) = Bytes@ has @ct ::
   -- Type@. Without the head kind, the equation quantifies a kind variable
   -- and also matches @R '() a@ of another instance.
-  mapM_ (\familyInst -> registerTypeFamilyEquationIn instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
+  mapM_ (\familyInst -> registerTypeFamilyEquationWith checkIndices instanceTyVars origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)) explicit
   mapM_
     (\(info, defaultEquation) -> instantiateAssociatedDefault origin dictName instanceTyVars headTys info defaultEquation >>= addTypeFamilyInstance)
     [ (info, defaultEquation)
@@ -5334,6 +5342,17 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
       tyConName (atiTyCon info) `notElem` explicitNames,
       Just defaultEquation <- [atiDefault info]
     ]
+  where
+    -- The class arguments of an explicit equation must be the head types.
+    checkIndices equation =
+      case tfiiLeft equation of
+        TcTyConApp familyTyCon _ _ ->
+          forM_ (find ((== familyTyCon) . atiTyCon) (ciAssociatedTypes classInfo)) $ \info ->
+            checkAssociatedInstanceIndices
+              [(familyPosition, classPosition) | (familyPosition, Just classPosition) <- zip [0 ..] (atiClassParams info)]
+              headTys
+              (tfiiLeft equation)
+        _ -> pure ()
 
 -- | Instantiate the default equation of an associated type family at the
 -- head types of an instance. A family parameter that is not a class
@@ -5517,6 +5536,7 @@ registerInstanceDecl origin instanceDecl =
       bootName <- bootInstanceDictName origin (ciTyCon classInfo) headTys
       dictName <- maybe (allocateInstanceDictName origin classNameText headTys) pure bootName
       context <- surfaceContextToPreds tvEnv (instanceDeclContext instanceDecl)
+      checkInstanceTermination (knownSourceSpan (nameSourceSpan className)) headTys context
       -- The head check fixed the kinds; the same order as the annotation
       -- pass keeps the dictionary's type arguments aligned with its
       -- type lambdas.
@@ -5759,6 +5779,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- The constructors belong to the module of the instance, which
               -- the representation type constructor names.
               constructors <- concat <$> mapM (checkedDataConInfos (dataFamilyInstIsNewtype familyInst) representationTyCon) (dataFamilyInstConstructors familyInst)
+              checkDataFamilyInstanceOverlap representationTyCon familyType familyTyCon
               addDataFamilyInstance
                 DataFamilyInstanceInfo
                   { dfiiFamilyName = familyName,
@@ -5964,7 +5985,7 @@ registerTypeFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl =
       (kindParams, paramInfos) <-
         if Map.null sharedKinds
           then familyParamInfos maybeKindScheme params (typeFamilyResultKindType familyDecl)
-          else typeDeclParamInfos maybeKindScheme params
+          else associatedFamilyParamInfos sharedKinds maybeKindScheme params (typeFamilyResultKindType familyDecl)
       forM_ paramInfos $ \param ->
         forM_ (Map.lookup (paramName param) sharedKinds) (`unifyKinds` paramKind param)
       -- A closed family without a standalone kind signature takes the kinds
@@ -6162,9 +6183,18 @@ registerTypeFamilyEquation = registerTypeFamilyEquationIn []
 -- scope, as the variables of an associated equation from the head of its
 -- instance.
 registerTypeFamilyEquationIn :: [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
-registerTypeFamilyEquationIn scopeKinds origin isClosed extraBinders equation =
-  checkTypeFamilyEquationIn scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ addTypeFamilyInstance <=< distinctAxiomName)
+registerTypeFamilyEquationIn = registerTypeFamilyEquationWith (const (pure ()))
+
+-- | 'registerTypeFamilyEquationIn' with one more check of the checked
+-- equation, as the check of the class arguments of an associated equation.
+registerTypeFamilyEquationWith :: (TypeFamilyInstanceInfo -> TcM ()) -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
+registerTypeFamilyEquationWith extraCheck scopeKinds origin isClosed extraBinders equation =
+  checkTypeFamilyEquationIn scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ register <=< distinctAxiomName)
   where
+    register info = do
+      extraCheck info
+      unless isClosed (checkInjectiveEquation info)
+      addTypeFamilyInstance info
     -- Open family instances can differ only in an invisible kind
     -- argument: @type instance MEmpty = 'EQ@ and @type instance MEmpty =
     -- 'Nothing@ for @type family MEmpty :: a@. Their left sides have the
@@ -6267,6 +6297,7 @@ checkTypeFamilyEquationIn scopeTyVars (packageName, moduleName') isClosed extraB
   wildcardParams <- bindWildcardParams familyKindMetas rawLhs
   lhs <- zonkType rawLhs
   rhs <- zonkType rawRhs
+  checkFamilyEquationPatterns lhs
   -- A closed family's declared parameters are in scope for every
   -- equation, but an equation binds only the variables it mentions:
   -- @OrdCond 'LT lt _ _ = lt@ binds @lt@ and the wildcards, not @eq@ and
@@ -6441,6 +6472,35 @@ familyParamInfos maybeKindScheme params maybeResultKind =
     Nothing -> do
       kindParams <- implicitKindParams params (maybe [] freeTypeVars maybeResultKind)
       paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
+      pure (kindParams, paramInfos)
+
+-- | The parameters of the header of an associated family. A class
+-- parameter that the family uses only in a kind is a kind variable of the
+-- family, as in GHC. In @class PPointed a where type Point :: a@, the
+-- family @Point@ has the kind @forall a. a@. Each use instantiates @a@ again,
+-- and the instance @type Point = 'Zero@ of @PPointed Nat@ gets @a = Nat@.
+-- The kind of the variable is the kind of the class parameter.
+associatedFamilyParamInfos :: Map Text TcType -> Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
+associatedFamilyParamInfos sharedKinds maybeKindScheme params maybeResultKind =
+  case maybeKindScheme of
+    Just {} -> typeDeclParamInfos maybeKindScheme params
+    Nothing -> do
+      -- A class parameter in a parameter kind already has its meaning: the
+      -- parameter kind names the class variable, as in @type Ne (x :: a) (y
+      -- :: a)@. Only a class parameter of the result kind alone is new.
+      let paramNames = map tyVarBinderName params
+          paramKindNames = concatMap (maybe [] freeTypeVars . tyVarBinderKind) params
+          classKindNames =
+            [ name
+            | name <- nub (maybe [] freeTypeVars maybeResultKind),
+              name `notElem` paramNames,
+              name `notElem` paramKindNames,
+              Map.member name sharedKinds
+            ]
+      kindParams <- implicitKindParams [] classKindNames
+      forM_ kindParams $ \param ->
+        forM_ (Map.lookup (paramName param) sharedKinds) (unifyKinds (paramKind param))
+      paramInfos <- makeParamEnv params
       pure (kindParams, paramInfos)
 
 paramKindEnv :: [ParamInfo] -> TvKindEnv
@@ -6786,6 +6846,12 @@ alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
             then pure (result, headTyVars)
             else do
               replaceTermKeyEnvPermanent (tbKey result) (TcIdBinder scheme closedness)
+              -- The visible binders of a GADT constructor are binders of
+              -- its scheme, thus they get the same names. Without this, a
+              -- visible type application of @L :: forall label a. a -> L
+              -- label a@ finds no binder of the scheme.
+              visible <- lookupConVisibleTyVars (tbKey result)
+              forM_ visible (setConVisibleTyVars (tbKey result) . map renameBinder)
               zonkedType <- zonkType (applySubst substitution body)
               pure (result {tbType = zonkedType}, headTyVars)
     _ -> pure (result, unnamedHeadTyVars)
@@ -6948,6 +7014,8 @@ registerRecordSelectors origin declarations constructors = do
       -- fixed variable out of the context equality along such a path.
       determinedExistentials constructor =
         filter (fixedBy family (selectorResultType constructor)) (dciExTyVars constructor)
+  forM_ (Map.toList (selectors determinedExistentials)) $ \(label, fields) ->
+    checkSharedFieldResults label [(constructor, selectorResultType constructor) | (constructor, _) <- reverse fields]
   mapM (registerSelector determinedExistentials) (Map.toList (selectors determinedExistentials))
   where
     -- A field whose type mentions an existential variable has no selector.
@@ -7506,7 +7574,13 @@ rejigIndices initialClaimed indices = do
           fresh <- setTyVarKind declaredKind <$> freshSkolemTv (tvName param)
           let kindPredicates = [EqPred declaredKind writtenKind | declaredKind /= writtenKind]
           pure (fresh, kindPredicates <> [EqPred (TcTyVar fresh) writtenArg], kindParams)
-      (universals, restPredicates) <- go kindParams' (universal : claimed) rest
+      -- A later parameter kind can name this parameter, as the @k@ of
+      -- @data T (k :: Type) :: k -> Type@. That kind then names the
+      -- universal variable of this position.
+      let kindParams''
+            | tvUnique universal == tvUnique param = kindParams'
+            | otherwise = Map.insert (tvUnique param) (TcTyVar universal) kindParams'
+      (universals, restPredicates) <- go kindParams'' (universal : claimed) rest
       pure (universal : universals, predicates <> restPredicates)
 
     -- Bind each open meta of a written kind to the part of the declared

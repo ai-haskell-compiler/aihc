@@ -8,5 +8,5 @@ modules:
   data instance D () = One
   data instance D () = Two
 typechecks: [false]
-status: xfail
+status: pass
 reason: The data family instances have the same index.

@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE RankNTypes #-}
 
 module Test.Resolver.Suite
   ( resolverGoldenTests,
@@ -8,12 +9,17 @@ module Test.Resolver.Suite
 where
 
 import Aihc.Parser (defaultConfig, parseModule)
+import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition), pattern SourceSpan)
 import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveError (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules, unnamedPackage)
 import Aihc.Resolve.Syntax.Traverse (collectResolutions)
 import Aihc.Resolve.Types (resolvedOf)
 import Control.Monad (when)
+import Data.Char (isDigit)
+import Data.Data (Data, cast, gmapT)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
+import qualified Data.Text as T
 import ResolverGolden (fixtureExtensions)
 import qualified ResolverGolden as RG
 import Test.Tasty (TestTree, testGroup)
@@ -26,8 +32,60 @@ resolverUnitTests =
     [ testCase "dependency-backed GHC.Num supplies built-in fromInteger" testDependencyBackedGhcNum,
       testCase "infix operators have the spans of their tokens" testInfixOperatorSpans,
       testCase "unticked promoted constructors require DataKinds" testUntickedPromotion,
-      testCase "a module export item names an import or the module itself" testModuleExportItem
+      testCase "a module export item names an import or the module itself" testModuleExportItem,
+      testCase "a top-level binder from newName has its occurrence name" testTopLevelUniqueBinder
     ]
+
+-- | The golden fixtures cannot show this case: a source name cannot have
+-- the text @x#u<number>@ that the Template Haskell conversion gives a name
+-- from @newName@. This test changes each name @x_u<number>@ of the parsed
+-- modules to @x#u<number>@. The quasi-quoter @matrix@ of cobot declares
+-- a type and a function in this way, and the module exports them by their
+-- occurrence names, as GHC accepts.
+testTopLevelUniqueBinder :: Assertion
+testTopLevelUniqueBinder =
+  case (parse scoringSource, parse useSource) of
+    (Right scoring, Right use) -> do
+      let unit modu = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty
+          prepared = prepareUnit mempty [unit scoring, unit use]
+          errors = either (map resolveErrorName . failureErrors) (const []) (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
+      assertEqual "resolve errors" [] errors
+    (Left errors, _) -> assertFailure errors
+    (_, Left errors) -> assertFailure errors
+  where
+    parse source =
+      case parseModule defaultConfig source of
+        ([], modu) -> Right (everywhere (\node -> fromMaybe node (cast . uniqueName =<< cast node)) modu)
+        (errors, _) -> Left ("parse failure: " <> show errors)
+    uniqueName :: Text -> Text
+    uniqueName text =
+      case T.breakOnEnd "_u" text of
+        (prefix, number)
+          | T.length prefix > 2,
+            not (T.null number),
+            T.all isDigit number ->
+              T.dropEnd 2 prefix <> "#u" <> number
+        _ -> text
+    everywhere :: (forall a. (Data a) => a -> a) -> (forall a. (Data a) => a -> a)
+    everywhere f = f . gmapT (everywhere f)
+    scoringSource :: Text
+    scoringSource =
+      "module Scoring (Matrix (..), BLOSUM62 (..), blosum62) where\n\
+      \class Matrix a where\n\
+      \  score :: a -> a\n\
+      \data BLOSUM62_u1 = BLOSUM62\n\
+      \blosum62_u2 :: BLOSUM62_u1 -> BLOSUM62_u1\n\
+      \blosum62_u2 x = x\n\
+      \instance Matrix BLOSUM62_u1 where\n\
+      \  score = blosum62_u2\n"
+    useSource :: Text
+    useSource =
+      "module Use where\n\
+      \import Scoring\n\
+      \pick :: BLOSUM62 -> BLOSUM62\n\
+      \pick = blosum62\n\
+      \value :: BLOSUM62\n\
+      \value = score BLOSUM62\n"
 
 -- | The golden fixtures cannot show this error: a module export item has
 -- no name that carries a resolution. This test reads the errors directly.

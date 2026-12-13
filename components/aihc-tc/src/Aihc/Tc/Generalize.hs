@@ -195,13 +195,18 @@ openKindVariables settleKinds envMetaVars quantified bindingTypes predicates
         case metaKind of
           TcMetaTv kindMeta -> writeMetaTv kindMeta (typeKind kinds)
           _ -> pure ()
+      environmentReachable <- Set.fromList <$> reachableMetaVars envMetaVars
+      reachable <- reachableMetaVars quantified
+      let quantifiedSet = Set.fromList quantified
+          open = [meta | meta <- reachable, meta `Set.notMember` quantifiedSet, meta `Set.notMember` environmentReachable]
+          -- A kind meta that a predicate spells as a kind argument, as
+          -- the @k@ of @SingKind ('KProxy :: KProxy k)@, is substituted
+          -- in the predicate at each use. Thus it can be a kind variable
+          -- also when the binding has predicates.
+          spelled = concatMap predKindArgumentMetas predicates
       if predicated
-        then pure []
-        else do
-          environmentReachable <- Set.fromList <$> reachableMetaVars envMetaVars
-          reachable <- reachableMetaVars quantified
-          let quantifiedSet = Set.fromList quantified
-          quantifyKindMetas [meta | meta <- reachable, meta `Set.notMember` quantifiedSet, meta `Set.notMember` environmentReachable]
+        then quantifyKindMetas [meta | meta <- open, meta `elem` spelled]
+        else quantifyKindMetas open
 
 -- | The metas that stand for the type of a value: the type itself, and
 -- the arguments and results of its function arrows. An arrow in an
@@ -326,6 +331,26 @@ quantifiableEquality isFamily left right = any familyOfMeta [left, right]
       case ty of
         TcTyCon tyCon arguments -> isFamily tyCon && not (null (concatMap collectMetaVars arguments))
         _ -> False
+
+-- | The meta-variables in the kind arguments of a predicate.
+predKindArgumentMetas :: Pred -> [Unique]
+predKindArgumentMetas predicate =
+  case predicate of
+    ClassPred _ arguments -> concatMap kindArgumentMetas arguments
+    EqPred left right -> kindArgumentMetas left <> kindArgumentMetas right
+    IParamPred _ payload -> kindArgumentMetas payload
+    IrredPred constraint -> kindArgumentMetas constraint
+    QuantifiedPred _ antecedents consequent -> concatMap predKindArgumentMetas antecedents <> predKindArgumentMetas consequent
+  where
+    kindArgumentMetas ty =
+      case ty of
+        TcTyConApp _ kindArguments arguments -> concatMap typeAndKindMetas kindArguments <> concatMap kindArgumentMetas arguments
+        TcFunTy argument result -> kindArgumentMetas argument <> kindArgumentMetas result
+        TcAppTy function argument -> kindArgumentMetas function <> kindArgumentMetas argument
+        TcForAllTy _ body -> kindArgumentMetas body
+        TcQualTy predicates body -> concatMap predKindArgumentMetas predicates <> kindArgumentMetas body
+        _ -> []
+    typeAndKindMetas ty = collectMetaVars ty <> kindArgumentMetas ty
 
 -- | Collect free meta-variable uniques from a predicate.
 predMetaVars :: Pred -> [Unique]

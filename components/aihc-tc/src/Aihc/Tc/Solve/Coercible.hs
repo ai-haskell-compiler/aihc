@@ -277,12 +277,53 @@ solveCoercibleWith familyRewrites coercibleClass givens solveNested wantedLeft w
       result <- unifyTypes left right
       case result of
         Right () -> pure True
-        _ -> givenEqual left right
+        _ -> do
+          direct <- givenEqual left right
+          if direct then pure True else nominalParts left right
+    -- Two applications of one type constructor are equal when the givens
+    -- make their arguments equal, as @e ': localEs@ and @e ': es@ with the
+    -- part @localEs ~ es@ of a given (see 'givenParts'). This is also true
+    -- for a type family, as @providedEs ++ localEs@ and @providedEs ++
+    -- es@ of @effectful-core@ Effectful.Provider.List.
+    nominalParts left right = do
+      left' <- normalize left
+      right' <- normalize right
+      case (left', right') of
+        (TcTyConApp constructor kindArguments arguments, TcTyConApp constructor' kindArguments' arguments')
+          | constructor == constructor',
+            length kindArguments == length kindArguments',
+            length arguments == length arguments',
+            not (null kindArguments && null arguments) ->
+              and <$> zipWithM nominal (kindArguments <> arguments) (kindArguments' <> arguments')
+        (TcAppTy function argument, TcAppTy function' argument') ->
+          (&&) <$> nominal function function' <*> nominal argument argument'
+        (TcFunTy argument result, TcFunTy argument' result') ->
+          (&&) <$> nominal argument argument' <*> nominal result result'
+        _ -> pure False
     givenEqual left right = do
-      equalities <- mapM normalizeEdge [(givenLeft, givenRight) | EqPred givenLeft givenRight <- givens]
+      family <- isTypeFamilyTyCon
+      equalities <- concatMap (givenParts family) <$> mapM normalizeEdge [(givenLeft, givenRight) | EqPred givenLeft givenRight <- givens]
       left' <- normalize left
       right' <- normalize right
       pure (connected equalities [left'] [left'] right')
+    -- A given equality of two applications of one type constructor also
+    -- makes their arguments equal, as GHC decomposes it. The match on
+    -- @ProvideWith@ of @effectful-core@ Effectful.Provider gives @Eff
+    -- localEs ~ Eff es@. The nominal argument @e ': localEs@ of @Eff@ is
+    -- then equal to @e ': es@ through the part @localEs ~ es@.
+    givenParts family edge@(left, right) =
+      edge : case (left, right) of
+        (TcTyConApp constructor kindArguments arguments, TcTyConApp constructor' kindArguments' arguments')
+          | constructor == constructor',
+            not (family constructor),
+            length kindArguments == length kindArguments',
+            length arguments == length arguments' ->
+              concatMap (givenParts family) (zip (kindArguments <> arguments) (kindArguments' <> arguments'))
+        (TcAppTy function argument, TcAppTy function' argument') ->
+          givenParts family (function, function') <> givenParts family (argument, argument')
+        (TcFunTy argument result, TcFunTy argument' result') ->
+          givenParts family (argument, argument') <> givenParts family (result, result')
+        _ -> []
     representation (TcTyCon constructor arguments) = do
       info <- lookupDataType constructor
       case info of
