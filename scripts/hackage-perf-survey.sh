@@ -363,6 +363,21 @@ ktok_per_s() {
 	awk -v tokens="$1" -v ms="$2" 'BEGIN { if (ms > 0) printf "%.1f", tokens / ms; else print "-" }'
 }
 
+# Run one measured compile: aihc with the arguments after the first three.
+# The output goes to $1.measure and is added to the log $1. The timing
+# report goes to $2 and the runtime statistics go to $3.
+measure_run() {
+	local log="$1" report="$2" stats="$3" status=0
+	shift 3
+	rm -f "$report" "$stats"
+	AIHC_CACHE=off AIHC_CACHE_REMOTE="" AIHC_RTS_STATS="$stats" \
+		run_with_timeout "$checkout_aihc" "${aihc_rts[@]}" "$@" --ignore-project \
+		"${store_options[@]}" -O "$level" --timing-report "$report" \
+		>"$log.measure" 2>&1 || status=$?
+	cat "$log.measure" >>"$log"
+	return "$status"
+}
+
 measure_package() {
 	local package="$1" name version log report stats status
 	name="$(sed -E 's/-[0-9]+(\.[0-9]+)*$//' <<<"$package")"
@@ -383,12 +398,14 @@ measure_package() {
 		return
 	fi
 
+	echo "Measuring $package"
+	measure_run "$log" "$report" "$stats" install "$package" --reinstall || status=$?
+
 	# The install builds the library of the package. A package with no
 	# library has only executables, and `aihc build` builds them. The
 	# first build puts the dependencies of the executables in the store.
 	# The measured build starts in an empty build root.
-	local command=(install "$package" --reinstall)
-	if grep -q "^build  $package (no modules)" "$log"; then
+	if [ "$status" -eq 0 ] && grep -q "^build  $package (no modules)" "$log.measure"; then
 		echo "Building the executables of $package and their dependencies"
 		run_with_timeout "$checkout_aihc" build "$package" --ignore-project \
 			"${store_options[@]}" -O "$level" --build-root "$work_directory/warm-$name" \
@@ -400,16 +417,10 @@ measure_package() {
 			set_row "$name" "$version" - - - - - - - - "$commit" "$host" "build: $(failure_reason "$status" "$log")"
 			return
 		fi
-		command=(build "$package" --build-root "$work_directory/measure-$name")
+		echo "Measuring the executables of $package"
+		measure_run "$log" "$report" "$stats" build "$package" --build-root "$work_directory/measure-$name" || status=$?
+		rm -rf "$work_directory/measure-$name"
 	fi
-
-	echo "Measuring $package"
-	status=0
-	AIHC_CACHE=off AIHC_CACHE_REMOTE="" AIHC_RTS_STATS="$stats" \
-		run_with_timeout "$checkout_aihc" "${aihc_rts[@]}" "${command[@]}" --ignore-project \
-		"${store_options[@]}" -O "$level" --timing-report "$report" \
-		>>"$log" 2>&1 || status=$?
-	rm -rf "$work_directory/measure-$name"
 	if [ "$status" -ne 0 ] || [ ! -s "$report" ]; then
 		echo "  failed, last lines of the log:"
 		tail -n 10 "$log" | sed 's/^/  /'
