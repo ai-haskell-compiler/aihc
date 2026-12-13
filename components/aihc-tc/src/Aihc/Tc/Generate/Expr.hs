@@ -183,7 +183,7 @@ inferExprAt ambient expr = case expr of
   ECase _ scrutinee alts ->
     inferCase (exprSpan expr <|> ambient) scrutinee alts
   ERecordCon name fields wildcard ->
-    inferRecordCon (knownSourceSpan (nameSourceSpan name) <|> ambient) name fields wildcard
+    inferRecordCon (knownSourceSpan (nameSourceSpan name) <|> ambient) (ambient <|> knownSourceSpan (nameSourceSpan name)) name fields wildcard
   ERecordUpd record fields ->
     inferRecordUpdate (exprSpan expr <|> ambient) record fields
   ELetDecls decls body -> do
@@ -982,8 +982,10 @@ inferCase sp scrutinee alts = do
 
 -- | Record construction is constructor application with the arguments in
 -- field declaration order.
-inferRecordCon :: Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM (Expr, TcType, [Ct])
-inferRecordCon sp name fields wildcard = do
+-- The second span is the span of the whole construction. It gives the
+-- location of the error of a missing field, as in GHC.
+inferRecordCon :: Maybe SourceSpan -> Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM (Expr, TcType, [Ct])
+inferRecordCon sp constructionSpan name fields wildcard = do
   -- The resolver expands a record wildcard into puns, so one that survives
   -- means the constructor's fields were not in scope.
   when wildcard $
@@ -999,12 +1001,12 @@ inferRecordCon sp name fields wildcard = do
     -- expression is bottom of each type. Its scrutinee is the character
     -- @\\0@ with the name of the field as its source text, and the
     -- desugarer makes it a call of @recConError@, as in GHC. The span of the
-    -- construction gives the location of the error.
+    -- whole construction gives the location of the error.
     missingField label strict
       | strict =
           abortTc ("record construction of " <> T.unpack (nameText name) <> " does not give the strict field " <> show (fromMaybe "<positional>" label) <> " at " <> show sp)
       | otherwise =
-          pure (maybe id ESourceSpan sp (ECase Nothing (EChar Nothing '\0' (fromMaybe "<positional>" label)) []))
+          pure (maybe id ESourceSpan constructionSpan (ECase Nothing (EChar Nothing '\0' (fromMaybe "<positional>" label)) []))
 
 -- | A record update is a case expression. Each alternative matches one
 -- head that has every updated field and rebuilds it with the new field
