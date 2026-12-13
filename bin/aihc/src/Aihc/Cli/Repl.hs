@@ -1,23 +1,32 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Read Haskell inputs and evaluate each of them in one WebAssembly
--- instance.
+-- | Read Haskell inputs and evaluate each of them in one engine.
 --
 -- A session has one engine of "Aihc.Wasm.Engine". The image of the engine
--- has the guest program and the packages that an input can import. For
--- each input, the session does these steps:
+-- has the guest program and the packages that an input can import. The
+-- engine is one of these:
+--
+-- * The native engine, which is the default on a host that aihc supports.
+--   The image is a native program, and the packages are native code. The
+--   compiler loads the code of each input into the memory of the program.
+--   No linker runs for an input. The code has all the access of the user.
+-- * The WebAssembly engine. The image is a WebAssembly instance in Node.js,
+--   with a sandbox. The engine also runs where a native program cannot run.
+--
+-- For each input, the session does these steps:
 --
 -- 1. Write one module with the code of the input. The module imports the
 --    modules of the earlier inputs, so it can use their names.
--- 2. Compile the module with the position-independent code model, as a
---    module of the session package.
--- 3. Link the object of the module as a shared module and load it into the
---    instance.
+-- 2. Compile the module as a module of the session package. For the
+--    WebAssembly engine, the compiler uses the position-independent code
+--    model.
+-- 3. Load the object of the module into the engine. For the WebAssembly
+--    engine, the session first links the object as a shared module.
 -- 4. Run the closure of the module, if the input is a statement or an
 --    expression.
 --
--- The instance stays alive between the inputs. Thus, a value that an input
--- binds stays in the memory of the instance, and a later input can use it.
+-- The engine stays alive between the inputs. Thus, a value that an input
+-- binds stays in the memory of the engine, and a later input can use it.
 --
 -- An input is one of these:
 --
@@ -56,17 +65,16 @@ module Aihc.Cli.Repl
 where
 
 import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), installPlanned, planInstall)
+import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall)
 import Aihc.Cli.ModuleProvider (newProviderCache)
-import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplOptions (..), defaultPlanOptions)
+import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..))
-import Aihc.PackagePlan (PackagePlan (..), parseSourcePackageDescriptionAt)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, parseExtensionSettingName)
 import Aihc.Resolve (ExportEntry (..), ModuleUnit (..), Package (..), PackageId (..), exportsEntries, moduleDeclarationExports)
-import Aihc.Wasm.Engine (Engine, EngineStream (..), engineGuestPath, guestIsRunning, linkSharedModule, loadSharedModule, startGuest, tryRunClosure, withOutputEngine)
-import Control.Exception (IOException, bracket, try)
+import Aihc.Wasm.Engine (Engine, EngineStream (..), engineGuestPath, guestIsRunning, linkSharedModule, loadNativeObject, loadSharedModule, nativeGuestPaths, newNativeLoader, startGuest, tryRunClosure, tryRunNativeClosure, withNativeReplEngine, withOutputEngine)
+import Control.Exception (IOException, bracket, catch, try)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -78,8 +86,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
-import System.Directory (createDirectoryIfMissing, getFileSize, getTemporaryDirectory, makeAbsolute, removePathForcibly)
-import System.FilePath (takeDirectory, (<.>), (</>))
+import System.Directory (copyFile, createDirectoryIfMissing, getFileSize, getTemporaryDirectory, makeAbsolute, removePathForcibly)
+import System.FilePath (makeRelative, takeDirectory, (<.>), (</>))
 import System.IO (hFlush, hIsTerminalDevice, isEOF, stderr, stdin, stdout)
 import System.IO.Error (ioeGetErrorString, isUserError)
 import System.Posix.Temp (mkdtemp)
@@ -112,9 +120,64 @@ runReplWith adjust options = do
           }
   replSession (withProgress stderr) adjust options streams
 
+-- | What a session does with an engine.
+data Backend = Backend
+  { -- | The target of the code of the inputs.
+    backendTarget :: !NativeTarget,
+    -- | Make the file that the engine loads from the object of a module.
+    -- The second path is the base of the name of the file.
+    backendPrepare :: !(FilePath -> FilePath -> IO FilePath),
+    -- | Load a file of 'backendPrepare' into the engine.
+    backendLoad :: !(FilePath -> IO ()),
+    -- | Run the closure of the module with the number. The failure is the
+    -- text of an exception, or of a fatal error of the engine.
+    backendRun :: !(Int -> IO (Either String ())),
+    -- | If the engine can run more code.
+    backendIsRunning :: !(IO Bool)
+  }
+
+-- | The backend of the WebAssembly engine. The engine loads a shared
+-- module for each module.
+wasmBackend :: Engine -> Backend
+wasmBackend engine =
+  Backend
+    { backendTarget = Wasm32Wasip3,
+      backendPrepare = \object base -> do
+        let shared = base <.> "wasm"
+        linkSharedModule shared [object] []
+        pure shared,
+      backendLoad = loadSharedModule engine,
+      backendRun = \number -> fmap (const ()) <$> tryRunClosure engine noRequest sessionPackageId (moduleName number) (runName number),
+      backendIsRunning = guestIsRunning engine
+    }
+  where
+    noRequest _ = ioError (userError "the code sent a request, and a session has no requests")
+
+-- | The backend of the native engine. The engine loads the object of each
+-- module. If the program of the engine stops, the engine cannot run more
+-- code.
+nativeBackend :: NativeTarget -> Engine -> IO Backend
+nativeBackend target engine = do
+  loader <- newNativeLoader engine
+  pure
+    Backend
+      { backendTarget = target,
+        backendPrepare = \object _ -> pure object,
+        backendLoad = loadNativeObject loader,
+        backendRun = \number ->
+          (fmap (const ()) <$> tryRunNativeClosure loader sessionPackageId (moduleName number) (runName number))
+            `catch` \failure -> pure (Left (describeEngineFailure failure)),
+        backendIsRunning = guestIsRunning engine `catch` \failure -> const (pure False) (failure :: IOException)
+      }
+  where
+    describeEngineFailure :: IOException -> String
+    describeEngineFailure failure
+      | isUserError failure = ioeGetErrorString failure
+      | otherwise = show failure
+
 -- | The state of a session.
 data Session = Session
-  { sessionEngine :: !Engine,
+  { sessionBackend :: !Backend,
     sessionStreams :: !ReplStreams,
     sessionAdjust :: !(ModuleCompileConfig -> ModuleCompileConfig),
     sessionOptions :: !ReplOptions,
@@ -130,11 +193,11 @@ data Session = Session
     -- | The settings of language extensions, in the order of the inputs. An
     -- example is @NoImplicitPrelude@.
     sessionExtensions :: !(IORef [Text]),
-    -- | The plan of the session package, after the first input. The
-    -- dependencies of the session package do not change, so the plan of
-    -- the first input is correct for each later input. Only the module
-    -- list of the package changes.
-    sessionPlan :: !(IORef (Maybe PackagePlan))
+    -- | The compiler of the modules of the session, after the first
+    -- input. The first input installs the session package, which has no
+    -- modules, and its dependencies. Each module then compiles in this
+    -- process. The session package does not get the modules.
+    sessionCompiler :: !(IORef (Maybe SessionCompiler))
   }
 
 -- | A module of an earlier input.
@@ -160,22 +223,30 @@ replSession withReporter given options streams =
     run directory = do
       root <- makeAbsolute directory
       createDirectoryIfMissing True (root </> "session" </> "src")
-      -- Each input is one more install. The build of the image and the
-      -- installs share one cache, so the session decodes the facts of a
-      -- store package one time. The session does not change a store
-      -- package.
+      -- The build of the image and the compiler of the inputs share one
+      -- cache, so the session decodes the facts of a store package one
+      -- time. The session does not change a store package.
       cache <- newProviderCache
       let adjust config = (given config) {compileProviderCache = Just cache}
-      image <- withReporter (\reporter -> buildImage reporter adjust options root)
-      readable <- makeAbsolute "."
       let write stream =
             case stream of
               EngineStdout -> replWriteOutput streams
               EngineStderr -> replWriteError streams
-      withOutputEngine write (Just readable) image $ \engine -> do
-        startGuest engine
-        session <- Session engine streams adjust options root <$> newIORef 1 <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef Nothing
-        loop session
+          start backend = do
+            session <- Session backend streams adjust options root <$> newIORef 1 <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef Nothing
+            loop session
+      case replEngine options of
+        ReplEngineWasm -> do
+          image <- withReporter (\reporter -> buildWasmImage reporter adjust options root)
+          readable <- makeAbsolute "."
+          withOutputEngine write (Just readable) image $ \engine -> do
+            startGuest engine
+            start (wasmBackend engine)
+        ReplEngineNative -> do
+          target <- maybe (ioError (userError "The native engine of the repl needs a host that aihc supports: ARM64 macOS or AMD64 Linux. Use --engine=wasm on this host.")) pure hostNativeTarget
+          image <- withReporter (\reporter -> buildNativeImage reporter adjust options root target)
+          withNativeReplEngine write image $ \engine ->
+            nativeBackend target engine >>= start
 
 -- | Read inputs until the end of the input or the command @:quit@.
 loop :: Session -> IO ()
@@ -340,8 +411,8 @@ runInput session input =
       outcome <- compileForm session (declarationsForm declarations)
       case outcome of
         Left message -> writeError session message >> pure True
-        Right (number, shared) -> do
-          mapM_ (loadSharedModule (sessionEngine session)) shared
+        Right (number, loadable) -> do
+          mapM_ (backendLoad (sessionBackend session)) loadable
           keepModule session number (definedNames declarations) True
           pure True
     InputBind pattern' action -> do
@@ -373,23 +444,23 @@ firstForm session forms = go forms Nothing
 
 -- | Load a compiled module and run its closure. A module that defines
 -- names stays in the session. An exception in the closure is a message,
--- and the session continues. A trap stops the guest, and the instance
--- cannot run more code. Thus, a trap is an error of the command.
+-- and the session continues. A trap stops the guest of the WebAssembly
+-- engine, and a fatal error stops the program of the native engine. Then
+-- the engine cannot run more code. Thus, such a failure is an error of the
+-- command.
 runModule :: Session -> [Text] -> (Int, Maybe FilePath) -> IO Bool
-runModule session names (number, shared) = do
-  let engine = sessionEngine session
-  mapM_ (loadSharedModule engine) shared
-  outcome <- tryRunClosure engine noRequest sessionPackageId (moduleName number) (runName number)
+runModule session names (number, loadable) = do
+  let backend = sessionBackend session
+  mapM_ (backendLoad backend) loadable
+  outcome <- backendRun backend number
   unless (null names) (keepModule session number names False)
   case outcome of
     Right _ -> pure True
     Left failure -> do
-      running <- guestIsRunning engine
+      running <- backendIsRunning backend
       if running
         then writeError session ("*** Exception: " <> failure) >> pure True
         else ioError (userError ("The code of the input had a fatal error, and the session cannot continue: " <> failure))
-  where
-    noRequest _ = ioError (userError "the code sent a request, and a session has no requests")
 
 keepModule :: Session -> Int -> [Text] -> Bool -> IO ()
 keepModule session number names declarations =
@@ -653,10 +724,10 @@ moduleText extensions imports modules number form =
             <> ["import qualified " <> name <> " as " <> qualifierName (sessionModuleNumber modu) | sessionModuleNumber modu `elem` qualified]
             <> earlierImports (nub (newer <> sessionModuleNames modu)) rest
 
--- | Compile the module of a form and link it as a shared module. The
--- result is the number of the module and the path of the shared module,
--- or the message of the compiler. A module without code, such as a module
--- with only a type synonym, has no shared module.
+-- | Compile the module of a form and make the file that the engine loads.
+-- The result is the number of the module and the path of the file, or the
+-- message of the compiler. A module without code, such as a module with
+-- only a type synonym, has no file.
 compileForm :: Session -> Form -> IO (Either String (Int, Maybe FilePath))
 compileForm session form = do
   number <- readIORef (sessionNext session)
@@ -665,60 +736,59 @@ compileForm session form = do
   imports <- readIORef (sessionImports session)
   modules <- readIORef (sessionModules session)
   let root = sessionRoot session
-      directory = root </> "session"
-      source = directory </> "src" </> T.unpack (moduleName number) <.> "hs"
-      names = map (moduleName . sessionModuleNumber) modules <> [moduleName number]
-  writeFile (directory </> T.unpack sessionPackage <.> "cabal") (packageDescription (sessionOptions session) names)
+      source = root </> "session" </> "src" </> T.unpack (moduleName number) <.> "hs"
   TIO.writeFile source (moduleText extensions imports modules number form)
-  let options = packageOptions (sessionOptions session) root
-      reporter = quietProgress stderr
   outcome <- try $ do
-    plan <- sessionPackagePlan session reporter options directory
-    installPlanned reporter options (sessionAdjust session) plan
+    compiler <- sessionModuleCompiler session
+    compileSessionModule compiler source
   case outcome of
     Left failure -> do
       removePathForcibly source
-      pure (Left (describeFailure source failure))
-    Right installed -> do
-      let object = installStorePath installed </> T.unpack (moduleName number) </> T.unpack (moduleName number) <.> "o"
-          shared = root </> "modules" </> T.unpack (moduleName number) <.> "wasm"
+      pure (Left (describeFailure [source, makeRelative (root </> "session") source] failure))
+    Right object -> do
+      let base = root </> "modules" </> T.unpack (moduleName number)
       size <- getFileSize object
       if size == 0
         then pure (Right (number, Nothing))
         else do
-          createDirectoryIfMissing True (takeDirectory shared)
-          linkSharedModule shared [object] []
-          pure (Right (number, Just shared))
+          createDirectoryIfMissing True (takeDirectory base)
+          Right . (number,) . Just <$> backendPrepare (sessionBackend session) object base
 
--- | The plan of the session package for the current input. The first input
--- solves the plan. A later input only reads the new Cabal file of the
--- session package, because its module list changes. Thus a later input
--- does not run the solver and does not ask Hackage.
-sessionPackagePlan :: Session -> ProgressReporter -> InstallOptions -> FilePath -> IO PackagePlan
-sessionPackagePlan session reporter options directory = do
-  known <- readIORef (sessionPlan session)
+-- | The compiler of the modules of the session. The first input installs
+-- the session package and makes the compiler. The session package has no
+-- modules, so the plan and the install do not change for a later input.
+sessionModuleCompiler :: Session -> IO SessionCompiler
+sessionModuleCompiler session = do
+  known <- readIORef (sessionCompiler session)
   case known of
-    Just plan -> do
-      (cabalFile, description) <- parseSourcePackageDescriptionAt directory
-      pure plan {planCabalFile = cabalFile, planDescription = description}
+    Just compiler -> pure compiler
     Nothing -> do
+      let root = sessionRoot session
+          reporter = quietProgress stderr
+          options = packageOptions (backendTarget (sessionBackend session)) (sessionOptions session) root
+      writeFile (root </> "session" </> T.unpack sessionPackage <.> "cabal") (packageDescription (sessionOptions session))
       plan <- planInstall reporter options
-      writeIORef (sessionPlan session) (Just plan)
-      pure plan
+      compiler <- newSessionCompiler reporter options (sessionAdjust session) plan (Just sessionLanguage)
+      writeIORef (sessionCompiler session) (Just compiler)
+      pure compiler
 
--- | The message of a failure of the compiler. The name of the generated
--- file becomes @<interactive>@.
-describeFailure :: FilePath -> IOException -> String
-describeFailure source failure =
-  T.unpack (T.strip (T.replace (T.pack source) "<interactive>" (T.pack message)))
+-- | The message of a failure of the compiler. Each name of the generated
+-- file becomes @<interactive>@. The first name must be the longest.
+describeFailure :: [FilePath] -> IOException -> String
+describeFailure names failure =
+  T.unpack (T.strip (foldl (\text name -> T.replace (T.pack name) "<interactive>" text) (T.pack message) names))
   where
     message
       | isUserError failure = ioeGetErrorString failure
       | otherwise = show failure
 
--- | The Cabal file of the session package.
-packageDescription :: ReplOptions -> [Text] -> String
-packageDescription options modules =
+-- | The language of the modules of the session.
+sessionLanguage :: String
+sessionLanguage = "GHC2021"
+
+-- | The Cabal file of the session package. The package has no modules.
+packageDescription :: ReplOptions -> String
+packageDescription options =
   unlines
     ( [ "cabal-version: 3.0",
         "name: " <> T.unpack sessionPackage,
@@ -727,64 +797,120 @@ packageDescription options modules =
         "",
         "library",
         "  hs-source-dirs: src",
-        "  default-language: GHC2021",
+        "  default-language: " <> sessionLanguage,
         "  build-depends:",
         "    base,"
       ]
         <> ["    " <> constraint <> "," | constraint <- replPackageConstraints options]
-        <> ["  exposed-modules:"]
-        <> ["    " <> T.unpack name | name <- modules]
     )
 
--- | Build the image of the session and give its path. The image has the
--- guest program and the packages of the options.
-buildImage :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> IO FilePath
-buildImage reporter adjust options root = do
+-- | Build the image of the WebAssembly engine of the session and give its
+-- path. The image has the guest program and the packages of the options.
+buildWasmImage :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> IO FilePath
+buildWasmImage reporter adjust options root = do
   guest <- engineGuestPath
   images <-
     buildWithConfig
       reporter
-      BuildOptions
+      (imageOptions Wasm32Wasip3 options root)
         { buildInput = guest,
           buildSourceDirectories = [takeDirectory guest],
-          buildPackageConstraints = replPackageConstraints options,
-          buildTarget = Wasm32Wasip3,
-          buildStoreRoot = replStoreRoot options,
-          buildBuildRoot = Just (root </> "image"),
-          buildWorkspace = Nothing,
-          buildKeepCore = False,
-          buildRemarks = False,
-          buildKeepGrin = False,
-          buildKeepLir = False,
-          buildKeepNative = False,
-          buildLint = False,
-          buildCheckPrimBounds = False,
-          buildProfileAllocations = False,
-          buildTicky = False,
-          buildProfile = False,
-          buildDebugSymbols = False,
-          buildInfoTableMap = False,
-          buildLto = False,
-          buildOptimization = O0,
-          buildNoLink = False,
-          buildOnlyDependencies = False,
-          buildNoPie = False,
-          buildWasmImage = True,
-          buildVerbose = False,
-          buildPrintTimings = False,
-          buildTimingReport = Nothing,
-          buildOutput = Just (root </> "image.wasm"),
-          buildExecutables = [],
-          buildPlanOptions = sessionPlanOptions
+          buildOutput = Just (root </> "image.wasm")
         }
       adjust
   case images of
     [image] -> pure image
     _ -> ioError (userError "the image build gave no image")
 
--- | The options that install the session package for shared modules.
-packageOptions :: ReplOptions -> FilePath -> InstallOptions
-packageOptions options root =
+-- | Build the image of the native engine of the session and give its
+-- path. The image is a package with the guest program and its C file. The
+-- package depends on the packages of the options.
+buildNativeImage :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> NativeTarget -> IO FilePath
+buildNativeImage reporter adjust options root target = do
+  (guest, engineSource) <- nativeGuestPaths
+  let directory = root </> "guest"
+  createDirectoryIfMissing True directory
+  copyFile guest (directory </> "Guest.hs")
+  copyFile engineSource (directory </> "aihc_repl_engine.c")
+  writeFile (directory </> nativeGuestName <.> "cabal") (nativeGuestDescription options)
+  images <-
+    buildWithConfig
+      reporter
+      (imageOptions target options root)
+        { buildInput = directory,
+          buildOutput = Just (root </> "bin"),
+          buildExecutables = [nativeGuestName]
+        }
+      adjust
+  case images of
+    [image] -> makeAbsolute image
+    _ -> ioError (userError "the image build gave no image")
+
+-- | The name of the package and of the executable of the native image.
+nativeGuestName :: String
+nativeGuestName = "aihc-repl-guest"
+
+-- | The Cabal file of the native image.
+nativeGuestDescription :: ReplOptions -> String
+nativeGuestDescription options =
+  unlines
+    ( [ "cabal-version: 3.0",
+        "name: " <> nativeGuestName,
+        "version: 0",
+        "build-type: Simple",
+        "",
+        "executable " <> nativeGuestName,
+        "  main-is: Guest.hs",
+        "  c-sources: aihc_repl_engine.c",
+        "  default-language: Haskell2010",
+        "  build-depends:",
+        "    base,"
+      ]
+        <> ["    " <> constraint <> "," | constraint <- replPackageConstraints options]
+    )
+
+-- | The options of the build of an image for the target.
+imageOptions :: NativeTarget -> ReplOptions -> FilePath -> BuildOptions
+imageOptions target options root =
+  BuildOptions
+    { buildInput = root,
+      buildSourceDirectories = [],
+      buildPackageConstraints = replPackageConstraints options,
+      buildTarget = target,
+      buildStoreRoot = replStoreRoot options,
+      buildBuildRoot = Just (root </> "image"),
+      buildWorkspace = Nothing,
+      buildKeepCore = False,
+      buildRemarks = False,
+      buildKeepGrin = False,
+      buildKeepLir = False,
+      buildKeepNative = False,
+      buildLint = False,
+      buildCheckPrimBounds = False,
+      buildProfileAllocations = False,
+      buildTicky = False,
+      buildProfile = False,
+      buildDebugSymbols = False,
+      buildInfoTableMap = False,
+      buildLto = False,
+      buildOptimization = O0,
+      buildNoLink = False,
+      buildOnlyDependencies = False,
+      buildNoPie = False,
+      buildEngineImage = True,
+      buildVerbose = False,
+      buildPrintTimings = False,
+      buildTimingReport = Nothing,
+      buildOutput = Nothing,
+      buildExecutables = [],
+      buildPlanOptions = sessionPlanOptions
+    }
+
+-- | The options that install the session package for the target. The
+-- WebAssembly engine loads shared modules, so its code is position
+-- independent.
+packageOptions :: NativeTarget -> ReplOptions -> FilePath -> InstallOptions
+packageOptions target options root =
   InstallOptions
     { installPackageTarget = root </> "session",
       installStoreRoot = replStoreRoot options,
@@ -800,11 +926,11 @@ packageOptions options root =
       installOptimization = O0,
       installReinstall = False,
       installNoCode = False,
-      installPositionIndependent = True,
+      installPositionIndependent = target == Wasm32Wasip3,
       installVerbose = False,
       installPrintTimings = False,
       installTimingReport = Nothing,
-      installTarget = Wasm32Wasip3,
+      installTarget = target,
       installWorkspace = Nothing,
       installPlanOptions = sessionPlanOptions
     }

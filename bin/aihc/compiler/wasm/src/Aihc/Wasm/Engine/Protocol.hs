@@ -16,6 +16,8 @@ module Aihc.Wasm.Engine.Protocol
     runClosure,
     tryRunClosure,
     runIndexedClosure,
+    tryRunAddress,
+    engineCommand,
     readReply,
     encodeHexadecimal,
     decodeHexadecimal,
@@ -31,7 +33,8 @@ import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
 import Data.List (isPrefixOf)
-import Data.Word (Word8)
+import Data.Word (Word64, Word8)
+import Numeric (showHex)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Text.Read (readMaybe)
@@ -137,6 +140,16 @@ tryRunClosure engine answer package moduleName name =
 runIndexedClosure :: Engine -> (ByteString -> IO ByteString) -> Int -> IO [ByteString]
 runIndexedClosure engine answer index =
   tryRunCommand engine answer (show index) >>= either (ioError . userError . ("the engine failed: " <>)) pure
+
+-- | 'tryRunClosure' for the native engine of the repl. The closure is the
+-- static closure at the address in the memory of the engine.
+tryRunAddress :: Engine -> Word64 -> IO (Either String [ByteString])
+tryRunAddress engine address = tryRunCommand engine (\_ -> ioError (userError "the code sent a request, and the engine has no requests")) (showHex address "")
+
+-- | Send a command that cannot send a request, and give the text of its
+-- reply after @ok@. An error of the command is an exception.
+engineCommand :: Engine -> ByteString -> IO ByteString
+engineCommand = request
 
 -- | Send a @run@ command with the argument, and read the messages of the
 -- closure.

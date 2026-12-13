@@ -20,7 +20,7 @@ import Aihc.Lir
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
-import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, lowerEntry, lowerModule)
+import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
@@ -37,6 +37,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -108,7 +109,8 @@ tests backend = do
               testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
               testCase "keeps the costs of a sample when the cost-centre tree is full" (costCentreFullTreeTest backend),
-              testCase "writes the info table map of a program to the eventlog" (infoTableMapEventlogTest backend)
+              testCase "writes the info table map of a program to the eventlog" (infoTableMapEventlogTest backend),
+              testCase "keeps the era word of each object that compiled code makes or shrinks" (heapEraPartialTest backend)
             ]
         ]
     )
@@ -644,6 +646,71 @@ costCentreProgram =
       "  store (CNil)"
     ]
 
+-- | A profile build gives each heap object an era word, also the closure
+-- that the shared apply helper makes for a partial application. An inline
+-- shrink of a byte array moves the era word to the new end. The program
+-- makes many such objects and keeps them across collections. With
+-- -he and -i0, each collection takes a census. A closure without its era
+-- word makes the census read the next word as the era, and that word is
+-- not era 1. Thus, each census must have only the band of era 1.
+heapEraPartialTest :: NativeBackend -> IO ()
+heapEraPartialTest backend = do
+  program <- either (assertFailure . Grin.renderParseError) pure (parseProgram heapEraPartialProgram)
+  units <- compileProgramUnitsWith backend defaultModuleSettings {moduleHeapEras = True} False program
+  when (backendRuns backend) $
+    withProgramExecutableUsing backend heapErasCArguments units $ \executablePath ->
+      withTempDirectory "aihc-heap-eras" $ \directory -> do
+        (programExit, _, programErr) <-
+          readProcessWithExitCode executablePath ["+RTS", "-he", "-i0", "-po" <> (directory </> "heap"), "-RTS"] ""
+        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+        profile <- readFile (directory </> "heap.hp")
+        -- The bands are the lines between BEGIN_SAMPLE and END_SAMPLE.
+        let sampleLines = go False (lines profile)
+              where
+                go _ [] = []
+                go inside (line : rest) = case words line of
+                  "BEGIN_SAMPLE" : _ -> go True rest
+                  "END_SAMPLE" : _ -> go False rest
+                  _ -> [line | inside] <> go inside rest
+            bands = [band | line <- sampleLines, [band, _] <- [words line]]
+        assertBool ("the program has a census with bytes:\n" <> profile) (not (null bands))
+        assertEqual ("the bands of the census:\n" <> profile) ["1"] (Set.toList (Set.fromList bands))
+
+-- | Build a list of cells. Each cell has a closure of $pair with one of its
+-- two arguments and a byte array of 64 bytes that shrinks to 16 bytes. The
+-- apply is generic, so the shared apply helper makes each closure.
+heapEraPartialProgram :: Text
+heapEraPartialProgram =
+  T.unlines
+    [ "primitive -# :: IntRep/2",
+      "primitive newByteArray# :: BoxedRep Unlifted/1",
+      "primitive shrinkMutableByteArray# :: TupleRep []/2",
+      "constructor Nil/0 []",
+      "constructor Cell/3 [BoxedRep Lifted, BoxedRep Unlifted, BoxedRep Lifted]",
+      "pub global main = (P$main/[[]])",
+      "",
+      "$pair (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =",
+      "  eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)",
+      "",
+      "$build (n :: IntRep) (x :: BoxedRep Lifted) -> BoxedRep Lifted =",
+      "  case (n :: IntRep) as tested :: IntRep of",
+      "    0 ->",
+      "      store (CNil)",
+      "    _ ->",
+      "      (m :: IntRep) <- primitive-call @IntRep -# (n :: IntRep) (1 :: IntRep)",
+      "      (f :: BoxedRep Lifted) <- store (P$pair/2)",
+      "      (g :: BoxedRep Lifted) <- apply @(BoxedRep Lifted) (f :: BoxedRep Lifted) (x :: BoxedRep Lifted)",
+      "      (bytes :: BoxedRep Unlifted) <- primitive-call @(BoxedRep Unlifted) newByteArray# (64 :: IntRep)",
+      "      () <- primitive-call @(TupleRep []) shrinkMutableByteArray# (bytes :: BoxedRep Unlifted) (16 :: IntRep)",
+      "      (rest :: BoxedRep Lifted) <- call @(BoxedRep Lifted) $build (m :: IntRep) (x :: BoxedRep Lifted)",
+      "      store (CCell (g :: BoxedRep Lifted) (bytes :: BoxedRep Unlifted) (rest :: BoxedRep Lifted))",
+      "",
+      "$main -> BoxedRep Lifted =",
+      "  (nil :: BoxedRep Lifted) <- store (CNil)",
+      "  (list :: BoxedRep Lifted) <- call @(BoxedRep Lifted) $build (200000 :: IntRep) (nil :: BoxedRep Lifted)",
+      "  store (CNil)"
+    ]
+
 stdioTest :: NativeBackend -> IO ()
 stdioTest backend = do
   units <- compileProgramUnits backend stdioSchedulerProgram
@@ -662,9 +729,14 @@ stdioTest backend = do
       assertEqual "async stdout" "Buffered async IO\n" programOut
 
 withProgramExecutable :: NativeBackend -> [BackendOutput] -> (FilePath -> IO ()) -> IO ()
-withProgramExecutable backend units action =
+withProgramExecutable backend = withProgramExecutableUsing backend []
+
+-- | Like 'withProgramExecutable', with a runtime archive that has these
+-- extra C arguments.
+withProgramExecutableUsing :: NativeBackend -> [String] -> [BackendOutput] -> (FilePath -> IO ()) -> IO ()
+withProgramExecutableUsing backend extraCArguments units action =
   withTempDirectory "aihc-lir-program" $ \directory -> do
-    runtimeBuild <- nativeRuntimeBuild backend
+    runtimeBuild <- nativeRuntimeBuild backend extraCArguments
     unitPaths <- forM (zip [0 :: Int ..] units) $ \(index, unit) -> writeUnit backend directory ("program-" <> show index) unit
     let executablePath = directory </> "program"
     (clangExit, _, clangErr) <-
@@ -679,9 +751,9 @@ withProgramExecutable backend units action =
 -- shares one archive, and takes the include directories first and the
 -- archive last, so the test stays independent of how the runtime is put
 -- together.
-nativeRuntimeBuild :: NativeBackend -> IO RuntimeBuild
-nativeRuntimeBuild backend =
-  cachedRuntimeArchive (backendTarget backend) ["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NO_TICKER"]
+nativeRuntimeBuild :: NativeBackend -> [String] -> IO RuntimeBuild
+nativeRuntimeBuild backend extraCArguments =
+  cachedRuntimeArchive (backendTarget backend) (["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NO_TICKER"] <> extraCArguments)
 
 runtimeIncludeArguments :: RuntimeBuild -> [String]
 runtimeIncludeArguments build =
