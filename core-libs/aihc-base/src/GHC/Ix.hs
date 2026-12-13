@@ -299,23 +299,9 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g) => Ix (a, b, c, d, e, f, g) 
       * rangeSize (lowerF, upperF)
       * rangeSize (lowerG, upperG)
 
--- The instances for 8 or more components do not use a list comprehension in
--- range. A comprehension with n generators makes n nested local recursive
--- functions. The demand analysis solves each nested group again for each
--- step of the group around it, so the compile time at -O1 grows as 2^n.
--- The 15-component comprehension needed 49 s. These chains of >>= give the
--- same list in the same order and need 1.4 s for the whole module.
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h) => Ix (a, b, c, d, e, f, g, h) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    pure (a, b, c, d, e, f, g, h)
+    [(a, b, c, d, e, f, g, h) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH)) (a, b, c, d, e, f, g, h) =
     indexStep (lowerH, upperH) h
       . indexStep (lowerG, upperG) g
@@ -346,16 +332,7 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h) => Ix (a, b, c, d, e, 
 
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i) => Ix (a, b, c, d, e, f, g, h, i) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    range (lowerI, upperI) >>= \i ->
-    pure (a, b, c, d, e, f, g, h, i)
+    [(a, b, c, d, e, f, g, h, i) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI)) (a, b, c, d, e, f, g, h, i) =
     indexStep (lowerI, upperI) i
       . indexStep (lowerH, upperH) h
@@ -389,17 +366,7 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i) => Ix (a, b, c, 
 
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j) => Ix (a, b, c, d, e, f, g, h, i, j) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    range (lowerI, upperI) >>= \i ->
-    range (lowerJ, upperJ) >>= \j ->
-    pure (a, b, c, d, e, f, g, h, i, j)
+    [(a, b, c, d, e, f, g, h, i, j) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ)) (a, b, c, d, e, f, g, h, i, j) =
     indexStep (lowerJ, upperJ) j
       . indexStep (lowerI, upperI) i
@@ -436,18 +403,7 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j) => Ix (a, 
 
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k) => Ix (a, b, c, d, e, f, g, h, i, j, k) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    range (lowerI, upperI) >>= \i ->
-    range (lowerJ, upperJ) >>= \j ->
-    range (lowerK, upperK) >>= \k ->
-    pure (a, b, c, d, e, f, g, h, i, j, k)
+    [(a, b, c, d, e, f, g, h, i, j, k) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK)) (a, b, c, d, e, f, g, h, i, j, k) =
     indexStep (lowerK, upperK) k
       . indexStep (lowerJ, upperJ) j
@@ -487,19 +443,7 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k) => I
 
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l) => Ix (a, b, c, d, e, f, g, h, i, j, k, l) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    range (lowerI, upperI) >>= \i ->
-    range (lowerJ, upperJ) >>= \j ->
-    range (lowerK, upperK) >>= \k ->
-    range (lowerL, upperL) >>= \l ->
-    pure (a, b, c, d, e, f, g, h, i, j, k, l)
+    [(a, b, c, d, e, f, g, h, i, j, k, l) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL)) (a, b, c, d, e, f, g, h, i, j, k, l) =
     indexStep (lowerL, upperL) l
       . indexStep (lowerK, upperK) k
@@ -542,20 +486,7 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l
 
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l, Ix m) => Ix (a, b, c, d, e, f, g, h, i, j, k, l, m) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    range (lowerI, upperI) >>= \i ->
-    range (lowerJ, upperJ) >>= \j ->
-    range (lowerK, upperK) >>= \k ->
-    range (lowerL, upperL) >>= \l ->
-    range (lowerM, upperM) >>= \m ->
-    pure (a, b, c, d, e, f, g, h, i, j, k, l, m)
+    [(a, b, c, d, e, f, g, h, i, j, k, l, m) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL), m <- range (lowerM, upperM)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM)) (a, b, c, d, e, f, g, h, i, j, k, l, m) =
     indexStep (lowerM, upperM) m
       . indexStep (lowerL, upperL) l
@@ -601,21 +532,7 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l
 
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l, Ix m, Ix n) => Ix (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    range (lowerI, upperI) >>= \i ->
-    range (lowerJ, upperJ) >>= \j ->
-    range (lowerK, upperK) >>= \k ->
-    range (lowerL, upperL) >>= \l ->
-    range (lowerM, upperM) >>= \m ->
-    range (lowerN, upperN) >>= \n ->
-    pure (a, b, c, d, e, f, g, h, i, j, k, l, m, n)
+    [(a, b, c, d, e, f, g, h, i, j, k, l, m, n) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL), m <- range (lowerM, upperM), n <- range (lowerN, upperN)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN)) (a, b, c, d, e, f, g, h, i, j, k, l, m, n) =
     indexStep (lowerN, upperN) n
       . indexStep (lowerM, upperM) m
@@ -664,22 +581,7 @@ instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l
 
 instance (Ix a, Ix b, Ix c, Ix d, Ix e, Ix f, Ix g, Ix h, Ix i, Ix j, Ix k, Ix l, Ix m, Ix n, Ix o) => Ix (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
   range ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN, lowerO), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN, upperO)) =
-    range (lowerA, upperA) >>= \a ->
-    range (lowerB, upperB) >>= \b ->
-    range (lowerC, upperC) >>= \c ->
-    range (lowerD, upperD) >>= \d ->
-    range (lowerE, upperE) >>= \e ->
-    range (lowerF, upperF) >>= \f ->
-    range (lowerG, upperG) >>= \g ->
-    range (lowerH, upperH) >>= \h ->
-    range (lowerI, upperI) >>= \i ->
-    range (lowerJ, upperJ) >>= \j ->
-    range (lowerK, upperK) >>= \k ->
-    range (lowerL, upperL) >>= \l ->
-    range (lowerM, upperM) >>= \m ->
-    range (lowerN, upperN) >>= \n ->
-    range (lowerO, upperO) >>= \o ->
-    pure (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)
+    [(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) | a <- range (lowerA, upperA), b <- range (lowerB, upperB), c <- range (lowerC, upperC), d <- range (lowerD, upperD), e <- range (lowerE, upperE), f <- range (lowerF, upperF), g <- range (lowerG, upperG), h <- range (lowerH, upperH), i <- range (lowerI, upperI), j <- range (lowerJ, upperJ), k <- range (lowerK, upperK), l <- range (lowerL, upperL), m <- range (lowerM, upperM), n <- range (lowerN, upperN), o <- range (lowerO, upperO)]
   unsafeIndex ((lowerA, lowerB, lowerC, lowerD, lowerE, lowerF, lowerG, lowerH, lowerI, lowerJ, lowerK, lowerL, lowerM, lowerN, lowerO), (upperA, upperB, upperC, upperD, upperE, upperF, upperG, upperH, upperI, upperJ, upperK, upperL, upperM, upperN, upperO)) (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) =
     indexStep (lowerO, upperO) o
       . indexStep (lowerN, upperN) n
