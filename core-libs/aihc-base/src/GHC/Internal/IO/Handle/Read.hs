@@ -7,6 +7,7 @@ module GHC.Internal.IO.Handle.Read
     readChar,
     readUtf8Char,
     byteMode,
+    characterBytes,
   )
 where
 
@@ -23,8 +24,9 @@ import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.IO.Types (Handle__ (..))
 import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer)
 import GHC.Internal.Num (Num (..))
-import GHC.Real (fromIntegral)
+import GHC.Real (div, fromIntegral, mod)
 import GHC.Types (Char)
+import GHC.Word (Word8)
 
 -- | Fill the byte buffer when it is empty. The result is 'False' at the
 -- end of the input.
@@ -124,3 +126,18 @@ readUtf8Char handle_ = do
                 True -> continuation (code * 64 + (byte - 0x80)) (count - 1)
                 False -> return (Just replacement)
     replacement = chr 0xFFFD
+
+-- | The bytes that 'readChar' decodes to a character. A byte-mode handle
+-- has one byte for each character. The other handles use UTF-8.
+characterBytes :: Bool -> Char -> [Word8]
+characterBytes True character = [fromIntegral (ord character)]
+characterBytes False character
+  | code < 0x80 = [byte code]
+  | code < 0x800 = [byte (0xC0 + code `div` 0x40), continuation code]
+  | code < 0x10000 = [byte (0xE0 + code `div` 0x1000), continuation (code `div` 0x40), continuation code]
+  | otherwise = [byte (0xF0 + code `div` 0x40000), continuation (code `div` 0x1000), continuation (code `div` 0x40), continuation code]
+  where
+    otherwise = True
+    code = ord character
+    byte value = fromIntegral value
+    continuation value = byte (0x80 + value `mod` 0x40)

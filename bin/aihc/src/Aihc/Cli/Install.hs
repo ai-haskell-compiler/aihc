@@ -37,6 +37,9 @@ module Aihc.Cli.Install
     installWithConfig,
     planInstall,
     installPlanned,
+    SessionCompiler,
+    newSessionCompiler,
+    compileSessionModule,
     installTargetRoot,
     TargetRoot (..),
     newModuleCompileConfig,
@@ -117,7 +120,7 @@ import Aihc.Cli.BuildStamp
     writeRecord,
     writeStamp,
   )
-import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments)
+import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
@@ -1015,6 +1018,12 @@ planInstall reporter options = do
 -- | Install the root of a plan from 'planInstall'.
 installPlanned :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO InstallResult
 installPlanned reporter options adjust plan = do
+  (config, locations) <- plannedConfig reporter options adjust plan
+  installedResult <$> installPackagePlan config locations plan
+
+-- | The compile config and the locations of an install of a plan.
+plannedConfig :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO (ModuleCompileConfig, InstallLocations)
+plannedConfig reporter options adjust plan = do
   storeRoot <- maybe defaultStoreRoot pure (installStoreRoot options)
   let target = installTarget options
       targetDirectory = nativeTargetStoreDirectory target
@@ -1050,7 +1059,7 @@ installPlanned reporter options adjust plan = do
             locationImmutable = installImmutable options,
             locationReinstall = installReinstall options
           }
-  installedResult <$> installPackagePlan config locations plan
+  pure (config, locations)
 
 -- | The compile config of a command at the given level, with no output
 -- kept, no lint, and no messages. Each command then sets what its own
@@ -1484,6 +1493,162 @@ installPackagePlan config locations plan = do
     [slot] -> atomically (readTMVar (slotInstalled slot))
     _ -> ioError (userError "The plan has no root")
 
+-- | A compiler for the modules that a session adds to a package one at a
+-- time, as @aihc repl@ does. The compiler installs the package and its
+-- dependencies one time. Then it compiles each new module in this process,
+-- as a unit of its own. It does not install the package again, and it does
+-- not read the modules that it compiled before again. Thus the time of a
+-- module does not increase with the number of modules before it.
+data SessionCompiler = SessionCompiler
+  { sessionCompilerContext :: !PackageTaskContext,
+    -- | The language of the modules, as the @default-language@ field of a
+    -- Cabal file gives it.
+    sessionCompilerLanguage :: !(Maybe String),
+    sessionCompilerVersions :: !DependencyVersions,
+    -- | The unit of each module that compiled.
+    sessionCompilerUnits :: !(IORef (Map.Map UnitId UnitRuntime)),
+    -- | The identity of the next unit.
+    sessionCompilerNext :: !(IORef Int)
+  }
+
+-- | Install the package of the plan and its dependencies, and make a
+-- compiler for the modules that a session adds to the package. Usually
+-- the package has no modules at this time.
+newSessionCompiler :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> Maybe String -> IO SessionCompiler
+newSessionCompiler reporter options adjust plan language = do
+  (planned, locations) <- plannedConfig reporter options adjust plan
+  -- A splice compiles the modules below it again in a package of its own.
+  -- The session has no such package, so its modules do not run splices.
+  let config = (selectQuotePackageId (planName plan) planned) {compileSplices = Nothing}
+  (roots, _) <- installGraph config locations [plan] []
+  slot <- case roots of
+    [slot] -> pure slot
+    _ -> ioError (userError "The plan has no root")
+  let installedOf below =
+        atomically (tryReadTMVar (slotInstalled below))
+          >>= maybe (ioError (userError ("The package is not installed: " <> unPackageName (planName (slotPlan below))))) pure
+  package <- installedOf slot
+  direct <- mapM installedOf (slotDependencies slot)
+  closure <- mapM installedOf (slotClosure slot)
+  let identityOf installed = PackageId (packageManifestUnitId (installedManifest installed))
+      storePathOf = installStorePath . installedResult
+      resolvePackage = Package (installedName package) (identityOf package)
+      primIdentity = dependencyPrimIdentity resolvePackage closure
+      outputRoot = storePathOf package
+  cache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
+  provider <-
+    newModuleProvider
+      (Fc.factIndex (primKinds primIdentity) primIdentity)
+      cache
+      (Map.fromList [(identityOf installed, StorePackage (storePathOf installed)) | installed <- closure])
+      [ (Package (installedName installed) (identityOf installed), packageManifestModules manifest, packageManifestReexports manifest, StorePackage (storePathOf installed))
+      | installed <- direct,
+        let manifest = installedManifest installed
+      ]
+  digests <- newIORef Map.empty
+  stampRoots <- newStampRoots outputRoot (takeDirectory outputRoot) [] (locationStoreRoot locations) (pure Nothing) (planSourcePath plan) False digests
+  phaseTimings <- newIORef mempty
+  spliceLock <- newMVar ()
+  finishedStaged <- newIORef Map.empty
+  units <- newIORef Map.empty
+  next <- newIORef 0
+  pure
+    SessionCompiler
+      { sessionCompilerContext =
+          PackageTaskContext
+            { taskModuleCompileConfig = config,
+              taskStorePath = outputRoot,
+              taskResolvePackage = resolvePackage,
+              taskPrimIdentity = primIdentity,
+              taskWarnings = False,
+              taskPackageRoot = planSourcePath plan,
+              taskModuleProvider = provider,
+              taskCapiStubOptions = noCapiStubOptions,
+              taskStampRoots = stampRoots,
+              taskBuildCache = Nothing,
+              taskBackendPhaseTimings = phaseTimings,
+              taskSpliceLock = spliceLock,
+              taskFinishedStaged = finishedStaged,
+              taskModuleUnits = Map.empty
+            },
+        sessionCompilerLanguage = language,
+        sessionCompilerVersions = dependencyVersionsFromManifests [(installedName installed, installedVersion installed) | installed <- direct],
+        sessionCompilerUnits = units,
+        sessionCompilerNext = next
+      }
+
+-- | Compile the module in the file, which is in the directory of the
+-- package of the session, and give the path of its object. The module can
+-- import the modules that compiled before it. If the module does not
+-- compile, the error has its diagnostics, and the session does not keep
+-- the module.
+compileSessionModule :: SessionCompiler -> FilePath -> IO FilePath
+compileSessionModule compiler path = do
+  let base = sessionCompilerContext compiler
+      config = taskModuleCompileConfig base
+      root = taskPackageRoot base
+      headerDirectory = compileHeaderDirectory config
+      versions = sessionCompilerVersions compiler
+      resolvePackage = taskResolvePackage base
+      fileInfo =
+        HackageCabal.FileInfo
+          { HackageCabal.fileInfoPath = path,
+            HackageCabal.fileInfoName = makeRelative root path,
+            HackageCabal.fileInfoExtensions = [],
+            HackageCabal.fileInfoCppOptions = [],
+            HackageCabal.fileInfoIncludeDirs = [],
+            HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
+            HackageCabal.fileInfoDependencies = [],
+            HackageCabal.fileInfoPreprocessor = Nothing,
+            HackageCabal.fileInfoLiterateFilter = Nothing
+          }
+  (source, _) <- parseSource headerDirectory root versions fileInfo
+  known <- readIORef (sessionCompilerUnits compiler)
+  identifier <- atomicModifyIORef' (sessionCompilerNext compiler) (\current -> (current + 1, current))
+  let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
+      dependencies = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
+      unit =
+        SourceUnit
+          { sourceUnitId = UnitId identifier,
+            sourceUnitOrder = identifier,
+            sourceUnitSources = [source],
+            sourceUnitDependencies = sortOn id dependencies,
+            sourceUnitBelow =
+              IntSet.unions
+                [ IntSet.insert below (sourceUnitBelow (runtimeUnit (lookupRuntime known dependency)))
+                | dependency@(UnitId below) <- dependencies
+                ]
+          }
+      context = base {taskModuleUnits = Map.insert (sourceName source) (UnitId identifier) unitOfModule}
+  -- The tasks of the unit run here one after the other, not in a graph.
+  -- Thus the identities of the tasks are not used.
+  runtime <-
+    UnitRuntime unit (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
+      <$> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newEmptyTMVarIO
+      <*> newUnitClock
+  let runtimes = Map.insert (UnitId identifier) runtime known
+  runResolveUnit context runtimes runtime
+  runTypeUnit context runtimes runtime
+  resolved <- atomically (readTMVar (runtimeResolveResult runtime))
+  typed <- atomically (readTMVar (runtimeTypeResult runtime))
+  failure <-
+    renderFrontendFailure
+      (excerptSourceLoader headerDirectory root versions [fileInfo])
+      (sourceModuleParseDiagnostics source)
+      (resolveUnitErrors resolved)
+      [(unitLabel unit, diagnostic) | diagnostic <- typeUnitDiagnostics typed, diagSeverity diagnostic == TcError]
+  let message = dropWhileEnd (== '\n') failure
+  unless (null message) (ioError (userError (message <> "\n")))
+  unless (typeUnitSuccess typed) (ioError (userError ("The module " <> T.unpack (sourceName source) <> " does not compile.")))
+  runDesugarUnit runtime
+  runBackendUnit context runtime
+  modifyIORef' (sessionCompilerUnits compiler) (Map.insert (UnitId identifier) runtime)
+  pure (outputObjectPath (moduleOutputPaths (taskStorePath context) (compileTarget config) (sourceName source)))
+
 -- | Install the packages below the executables and compile the modules and
 -- C sources of each executable, all in one task graph. The user named the
 -- executables, so they keep the outputs the config asks for; the packages
@@ -1817,7 +1982,7 @@ prepareExecutable shared graph slot = do
         let names = map sourceName (compiledSources compiledModules)
         _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
-        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
+        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
           putTMVar
             (executableSlotCompiled slot)
@@ -2419,7 +2584,7 @@ startPackageCFiles config build
       if archiveExists && previous == Just archiveInputs
         then pure Nothing
         else do
-          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
+          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
           pure (Just (wait compiling))
 
 installedPackageOf :: PackageBuild -> InstallResult -> PackageManifest -> InstalledPackage
@@ -2541,7 +2706,7 @@ finishPackageBuild config build compiled = do
         -- Remove the old digest first. Thus, a failed archive step never
         -- leaves a digest that does not agree with the archive.
         removeFileIfExists digestPath
-        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
+        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
         buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
         recordDigest
@@ -5602,6 +5767,8 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
       -- Each state is evaluated completely before the next pass runs. A
       -- part that is not evaluated keeps the input and the state of its
       -- pass. See 'Fc.forcePassState'.
+      -- Each pass starts an era of the heap census by era.
+      nextHeapEra
       let run = evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (Fc.forcePassState next)
       ((state', report), elapsed) <- if timed then measureTime run else (,0) <$> run
       verbose (renderPassReport name report)
@@ -5636,6 +5803,22 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
       | otherwise = do
           stale <- doesFileExist remarksPath
           when stale (removeFile remarksPath)
+
+-- | Start the next era of the heap census by era. The compiler starts one
+-- for each FC pass and for each backend phase: GRIN, the points-to
+-- analysis, and the native object. The call adds one to a variable of the
+-- runtime. It does not allocate and does not evaluate data, so it has no
+-- cost when the census is off. See
+-- docs/aihc-manual/src/developers/heap-eras.md.
+nextHeapEra :: IO ()
+nextHeapEra = void (incrementUserEra 1)
+
+-- | @incrementUserEra@ of "GHC.Profiling.Eras". The released aihc that
+-- builds this package has core libraries without that module. Thus, the
+-- compiler imports the runtime function. @cbits/aihc_heap_era.c@ gives it
+-- to a runtime without eras.
+foreign import ccall unsafe "incrementUserEra"
+  incrementUserEra :: Word64 -> IO Word64
 
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.
@@ -5785,7 +5968,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     -- An @-O1@ or @-O2@ build copies small continuations into their
     -- callers. An @-O0@ build and an @-Os@ build do not, because the
     -- copies make the code larger.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config)
+    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config `elem` [O1, O2]) (compileDebugSymbols config) (compileProfile config)
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An
@@ -5805,6 +5988,7 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
             -- their time is removed from it.
             grinLive <- probe
             forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
+            nextHeapEra
             (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
             nativeLive <- probe
             pure (LowerTimings (grinElapsed - min grinElapsed probeNs) analysisNs rewriteNs nativeElapsed grinLive analysisLive rewriteLive nativeLive)
@@ -5853,10 +6037,11 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     lowerGrinModule name program = do
       let paths = outputPaths name
       verbose ("Lower GRIN: " <> T.unpack name)
+      nextHeapEra
       loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
       (plainProgram, pointsTo) <-
         if compileGrinPointsTo config
-          then optimizeGrinPointsTo probe verbose name loweredProgram
+          then nextHeapEra >> optimizeGrinPointsTo probe verbose name loweredProgram
           else pure (loweredProgram, PointsToFigures 0 Nothing 0 Nothing 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram
@@ -6034,8 +6219,14 @@ removeFileIfPresent path = do
 -- A @--lto@ build of the LLVM target compiles every object here to bitcode,
 -- so that the link optimizes the runtime and the C of the packages with the
 -- program; see 'llvmLtoArguments'.
-compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
-compilePackageCFiles target level lto headerDirectory verbose packageRoot storePath info
+--
+-- A @--profile@ build gives each heap object an era word. The C sources
+-- then get the define of 'Lower.heapErasCArguments', and the Lir sources
+-- get the constant of 'Lower.heapErasRuntimeUnit'. Only the runtime reads
+-- them. The store keeps the packages of such a build apart, because the
+-- archive key has the profile.
+compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
+compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
   | null (HackageCabal.cCompileSources info) && null (HackageCabal.cCompileCxxSources info) && null (HackageCabal.cCompileAsmSources info) && null (HackageCabal.cCompileLirSources info) = pure []
   | otherwise = do
       (compiler, targetArguments) <- backendCompiler target
@@ -6075,6 +6266,7 @@ compilePackageCFiles target level lto headerDirectory verbose packageRoot storeP
               <> ltoArguments
               <> HackageCabal.cCompileCcOptions info
               <> handwrittenCOverrideArguments level
+              <> [argument | heapEras, argument <- Lower.heapErasCArguments]
               <> includeArguments
               <> versionArguments
               <> ["-c", source, "-o", object]
@@ -6118,7 +6310,7 @@ compilePackageCFiles target level lto headerDirectory verbose packageRoot storeP
       lirObjects <- forM (HackageCabal.cCompileLirSources info) $ \source -> do
         exists <- doesFileExist source
         unless exists (ioError (userError ("Lir source is absent: " <> source)))
-        lirModule <- either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source
+        lirModule <- (if heapEras then Lower.heapErasRuntimeUnit else id) <$> (either (ioError . userError . Lir.renderLoadError) pure =<< Lir.loadModule source)
         -- A unit of constants alone is there to be included by the others
         -- and has no object.
         if lirModuleDefinesCode lirModule

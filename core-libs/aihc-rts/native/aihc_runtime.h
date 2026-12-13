@@ -1183,6 +1183,12 @@ int64_t aihc_io_handle_size(void *handle);
 /* A monotonic clock in nanoseconds, for GHC.Clock. The start point is not
    specified. */
 uint64_t aihc_clock_monotonic_ns(void);
+/* The era of the heap census -he, with the names of the GHC runtime that
+   GHC.Profiling.Eras imports. See docs/aihc-manual/src/developers/
+   heap-eras.md. */
+void setUserEra(uint64_t era);
+uint64_t getUserEra(void);
+uint64_t incrementUserEra(uint64_t increment);
 /* Free a stable pointer from C, as GHC's HsFFI.h declares it. The stable
    pointer table is a Haskell value, so this only records the pointer. The
    next GHC.Stable.newStablePtr frees each recorded pointer. */

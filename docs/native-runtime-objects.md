@@ -65,7 +65,7 @@ so a `-A` option takes effect only when the nursery is still empty.
 The `-l[classes]` option writes an eventlog in the GHC format, and the
 `-ol<file>` option names its file. Refer to "Eventlog" below.
 
-The `-hT` and `-hi` options write a heap profile in the GHC format. The
+The `-hT`, `-hi`, and `-he` options write a heap profile in the GHC format. The
 `-i<seconds>` option sets the census interval, and the `-po<stem>` option
 names the file. Refer to "Heap profile" below.
 
@@ -1188,8 +1188,8 @@ has no events for them. An unknown class stops the program.
 
 ### Heap profile
 
-Give the RTS option `-hT` or `-hi` to write a heap profile in the format of
-a GHC `.hp` file. A program needs no special build for the profile. The
+Give the RTS option `-hT`, `-hi`, or `-he` to write a heap profile in the
+format of a GHC `.hp` file. Only `-he` needs a special build. The
 default file is the program name with `.hp` added, in the current directory.
 The option `-po<stem>` changes the file to the stem with `.hp` added. Read
 the file with the GHC tools, for example hp2ps or eventlog2html:
@@ -1206,6 +1206,7 @@ the live heap objects, in bands.
 | --- | --- |
 | `-hT` | The kind of the object, for example `CONSTR`, `FUN`, `THUNK`, `MUT_ARR_PTRS`, or `ARR_WORDS` |
 | `-hi` | The info table of the object |
+| `-he` | The era of the object, for example `1` or `12` |
 
 The `-hT` bands are these:
 
@@ -1229,6 +1230,24 @@ package, the module, and the function or the constructor, for example
 The band of another info table has the kind and the address of the table,
 for example `MUT_ARR_PTRS@0x104f2c3a8`. The runtime tables have no names.
 Two info tables with the same name have one band.
+
+A band of `-he` has the number of the era in which the program allocated
+the object. The program sets the era with `setUserEra` and
+`incrementUserEra` of `GHC.Profiling.Eras`, as in GHC 9.10. The era starts
+at 1. Only a program from `aihc build --profile` has era words. In such a
+build, each heap object has one more word at its end, after its fields,
+and the allocation writes the era there. The collector copies this word
+with the object, so a copy or a promotion keeps the era. The static
+objects and the stack frames have no era word. The census sorts the
+`-he` bands by the era. In a program without era words, `-he` stops the
+program with this message:
+
+```text
+aihc runtime: the RTS option -he needs a program built with aihc build --profile
+```
+
+Refer to `docs/aihc-manual/src/developers/heap-eras.md` for the layout,
+the reservations, and the cost.
 
 - The collector takes a census at the end of a full collection, when the
   census interval ended since the last census. The `-i<seconds>` option sets

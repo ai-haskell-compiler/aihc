@@ -42,6 +42,11 @@ const @AIHC_CAPABILITY_STACK_LIMIT_OFFSET = 9 words + 16
 ; of a build with --ticky read it.
 const @AIHC_CAPABILITY_INDEX_OFFSET = 10 words + 16
 
+; The era words of each heap object. A build with --profile sets the
+; constant to one when it compiles the runtime units. The era word is the
+; last word of an object. See docs/aihc-manual/src/developers/heap-eras.md.
+const @AIHC_ERA_WORDS = 0
+
 ; Two low header bits preserve the original info-table pointer. In a thunk,
 ; bit zero alone means claimed or evaluated: field zero names the owner or
 ; the value. Both bits mean that a claim is between its two stores. In a

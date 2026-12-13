@@ -282,7 +282,8 @@ uint64_t aihc_object_words(const AihcInfo *info) {
   return 1 + field_words;
 }
 
-uint64_t aihc_value_words(const AihcValue *value) {
+/* The words of an object without its era word. */
+static uint64_t aihc_value_base_words(const AihcValue *value) {
   switch (aihc_value_kind(value)) {
   case AIHC_OBJECT_IO_HANDLE:
     return aihc_record_words(sizeof(AihcIoHandle));
@@ -320,6 +321,32 @@ uint64_t aihc_value_words(const AihcValue *value) {
     return 2 + aihc_partial_applied(value);
   }
   return aihc_object_words(aihc_value_info_table(value));
+}
+
+uint64_t aihc_value_words(const AihcValue *value) {
+  return aihc_value_base_words(value) + AIHC_ERA_WORDS;
+}
+
+/* A frame is a closure or a node, so its info table gives its words. */
+uint64_t aihc_frame_words(const AihcValue *frame) {
+  return aihc_object_words(aihc_value_info_table(frame));
+}
+
+/* The era of the heap census -he. GHC.Profiling.Eras calls these functions
+   with the names of the GHC runtime. The era starts at one. Era zero is for
+   the objects that have no era. */
+uint64_t aihc_heap_era = 1;
+
+void setUserEra(uint64_t era) {
+  __atomic_store_n(&aihc_heap_era, era, __ATOMIC_RELAXED);
+}
+
+uint64_t getUserEra(void) {
+  return __atomic_load_n(&aihc_heap_era, __ATOMIC_RELAXED);
+}
+
+uint64_t incrementUserEra(uint64_t increment) {
+  return __atomic_add_fetch(&aihc_heap_era, increment, __ATOMIC_RELAXED);
 }
 
 uint64_t aihc_array_length(const AihcValue *array) {
@@ -4427,12 +4454,13 @@ AihcValue *aihc_update(AihcCapability *capability, AihcValue *object,
      copies and leaves an older one in place. A heap walker, such as the
      collector fuzz driver, does walk old generations, so the slop reads as
      zero words, which no object header is. */
-  uint64_t words = aihc_value_words(object);
+  uint64_t words = aihc_value_words(object) - AIHC_ERA_WORDS;
   object->fields[0] = (AihcSlot)value;
   object->header = (AihcSlot)(uintptr_t)&aihc_indirection_info;
   for (uint64_t index = 1; index < words - 1; ++index) {
     object->fields[index] = 0;
   }
+  aihc_era_indirection(object, words);
   return value;
 }
 
@@ -5400,7 +5428,7 @@ static AihcValue *aihc_build_ap_stack(AihcCapability *capability,
     if (aihc_value_info_table(frame) == &aihc_lir_chunk_forward_info) {
       continue;
     }
-    uint64_t frame_words = aihc_value_words(frame);
+    uint64_t frame_words = aihc_frame_words(frame);
     AihcValue *copy = aihc_gc_allocate(capability, frame_words);
     memcpy(copy, frame, frame_words * sizeof(AihcSlot));
     copy->header &= ~AIHC_FRAME_PROCESSED;
@@ -5420,7 +5448,7 @@ static uint64_t aihc_segment_words(AihcValue *top, AihcValue *update) {
   for (AihcValue *frame = top; frame != update;
        frame = (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[0]) {
     if (aihc_value_info_table(frame) != &aihc_lir_chunk_forward_info) {
-      words += aihc_value_words(frame);
+      words += aihc_frame_words(frame);
     }
   }
   return words;
@@ -5604,7 +5632,7 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
   AihcValue *resumed = continuation;
   while (index != 0) {
     AihcValue *source = frames[--index];
-    uint64_t frame_words = aihc_value_words(source);
+    uint64_t frame_words = aihc_frame_words(source);
     AihcValue *copy = aihc_stack_push(capability, frame_words, &resumed);
     memcpy(copy, source, frame_words * sizeof(AihcSlot));
     aihc_value_fields(copy)[0] = (AihcSlot)(uintptr_t)resumed;
@@ -5842,7 +5870,7 @@ const AihcResume *aihc_control0(AihcCapability *capability, AihcValue *tag,
     /* The capture copies the frame and pops it, so the marking of an
        active gen2 cycle scans it first. */
     aihc_gc_frame_read(capability, prompt);
-    words += aihc_value_words(prompt);
+    words += aihc_frame_words(prompt);
     prompt = aihc_captured_frame_parent(prompt, 1);
   }
   aihc_gc_frame_read(capability, prompt);
@@ -5867,7 +5895,7 @@ const AihcResume *aihc_control0(AihcCapability *capability, AihcValue *tag,
     if (aihc_value_info_table(frame) == &aihc_lir_chunk_forward_info) {
       continue;
     }
-    uint64_t frame_words = aihc_value_words(frame);
+    uint64_t frame_words = aihc_frame_words(frame);
     AihcValue *copy = aihc_gc_allocate(capability, frame_words);
     memcpy(copy, frame, frame_words * sizeof(AihcSlot));
     /* A pause can mark any frame. The copy goes on top of another stack
@@ -5933,7 +5961,7 @@ const AihcResume *aihc_continuation_resume(AihcCapability *capability,
   AihcValue *resumed = continuation;
   while (count != 0) {
     AihcValue *source = frames[--count];
-    uint64_t frame_words = aihc_value_words(source);
+    uint64_t frame_words = aihc_frame_words(source);
     AihcValue *copy = aihc_stack_push(capability, frame_words, &resumed);
     memcpy(copy, source, frame_words * sizeof(AihcSlot));
     aihc_value_fields(copy)[0] = (AihcSlot)(uintptr_t)resumed;

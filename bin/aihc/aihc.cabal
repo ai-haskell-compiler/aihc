@@ -154,6 +154,8 @@ extra-source-files:
   test/Test/Fixtures/install/resolve-error/src/Zulu.hs
 
 data-files:
+  compiler/native/runtime/Guest.hs
+  compiler/native/runtime/aihc_repl_engine.c
   compiler/wasm/runtime/Guest.hs
   compiler/wasm/runtime/driver.mjs
   compiler/wasm/runtime/engine-core.mjs
@@ -322,6 +324,7 @@ library
     Aihc.Lir.Syntax
     Aihc.Llvm.Lir
     Aihc.Native
+    Aihc.Native.Load
     Aihc.Prim.Wiring
     Aihc.Th.Convert
     Aihc.Th.Prepare
@@ -364,7 +367,10 @@ library
   autogen-modules:
     Paths_aihc
 
-  c-sources: cbits/aihc_clone.c
+  c-sources:
+    cbits/aihc_clone.c
+    cbits/aihc_heap_era.c
+
   hs-source-dirs:
     src
     prim-wiring
@@ -670,6 +676,7 @@ test-suite spec
     Test.Llvm.Spec
     Test.Native.Compiler
     Test.Native.GcFuzz
+    Test.Native.Load
     Test.Native.Object
     Test.Native.ObjectFailure
     Test.Native.Observed
