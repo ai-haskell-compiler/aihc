@@ -32,9 +32,9 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 437
+- Packages that compile with aihc: 438
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 218
+- Packages whose test suites pass with aihc: 219
 - Packages whose test suites fail with aihc: 29
 - Packages whose test suites fail with GHC: 62
 
@@ -205,7 +205,7 @@ compile again the packages that failed with aihc, give the option
 | fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
-| filepath | 1.5.5.0 | pass | fail | tests/filepath-equivalent-tests/Gen.hs:53:12: error: unsolved constraint Arbitrary (AndShrinking (GenericArbitraryRec (': 6 (': 2 (': 2 (': 1 '[]))))) WindowsFi |
+| filepath | 1.5.5.0 | pass | pass |  |
 | fingertree | 0.1.6.3 | pass | pass |  |
 | flatparse | 0.5.6.1 | pass | pass |  |
 | foldl | 1.4.18 | pass | ghc fail |  |
@@ -419,7 +419,7 @@ compile again the packages that failed with aihc, give the option
 | swagger2 | 2.9.2 | pass | ghc fail |  |
 | swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
-| syntactic | 3.8.5 | fail | - | src/Language/Syntactic/Sugar.hs:137:12: error: unsolved constraint SyntacticN f (SmartFun t0 sig) |
+| syntactic | 3.8.5 | pass | fail | examples/NanoFeldspar.hs:247:10: error: unsolved constraint Typed t0 ~ SmartSym (SmartFun (Typed t0) t1) |
 | system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
 | tagged | 0.9 | pass | none |  |
 | tar | 0.7.2.0 | pass | pass |  |
