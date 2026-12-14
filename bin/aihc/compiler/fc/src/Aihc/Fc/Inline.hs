@@ -81,6 +81,12 @@ data InlinePolicy = InlinePolicy
     -- | The largest growth one site may cause, after discounts. Zero
     -- takes a site only when the program does not grow.
     policySiteLimit :: !Int,
+    -- | The largest growth a boring site of a value without a pragma may
+    -- cause. A boring site gives the callee no known argument that it
+    -- scrutinises, no known function that it calls, and the tails of the
+    -- callee are not all known constructors. See
+    -- 'Aihc.Fc.Simplify.siteBenefit'.
+    policyBoringSiteLimit :: !Int,
     -- | The discount one function argument of a call site takes off the
     -- growth of inlining it: a closure that is not allocated and a call
     -- that is direct, which no size of the result shows.
@@ -129,6 +135,7 @@ shrinkPolicy =
     { policyName = "shrink",
       policyCalleeLimit = 80,
       policySiteLimit = 0,
+      policyBoringSiteLimit = 0,
       policyFunctionArgumentDiscount = 0,
       policyValueGrowth = 0,
       policyValueSlack = 0,
@@ -175,12 +182,22 @@ shrinkPolicy =
 -- A half of the size and a slack of 256 made the parser benchmark run 2%
 -- more instructions, and a quarter of the size of a large value made
 -- @sha-digest@ allocate 2.7 times as much.
+--
+-- A boring site of a value without a pragma takes a copy only within
+-- the boring site limit, see 'Aihc.Fc.Simplify.siteBenefit'. Without
+-- this limit, the derived @Eq@, @Ord@ and @Show@ methods of the @aws@
+-- package took copies of the methods of their field types. A limit of
+-- zero also kept calls of two nodes, such as the @compare@ of 'Int64'.
+-- With the limit of zero, and without the condition on the tails, the
+-- @microhs-self-compile@ benchmark allocated 26% more. A limit of 20,
+-- the value slack, keeps such small copies.
 growPolicy :: InlinePolicy
 growPolicy =
   InlinePolicy
     { policyName = "grow",
       policyCalleeLimit = 80,
       policySiteLimit = 100,
+      policyBoringSiteLimit = 20,
       policyFunctionArgumentDiscount = 6,
       policyValueGrowth = 100,
       policyValueSlack = 20,
@@ -1035,7 +1052,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                                 spCandidateUsers = MonoidMap.empty,
                                 spFacts = emptyFacts,
                                 spEscapes = True,
-                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
+                                spFixed = SimplFixed {spKnown = known, spArity = arities, spSiteLimit = policySiteLimit policy, spBoringSiteLimit = policyBoringSiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config}
                               }
                           (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
                           changed = walked /= body

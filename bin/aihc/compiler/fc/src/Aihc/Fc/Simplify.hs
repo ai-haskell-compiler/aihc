@@ -173,7 +173,7 @@ simplifyProgram primPackage phase siteLimit program =
             spCandidateUsers = MonoidMap.empty,
             spFacts = emptyFacts,
             spEscapes = True,
-            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
+            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spBoringSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelSignatures env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False}
           }
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
@@ -537,6 +537,9 @@ data SimplFixed = SimplFixed
   { spKnown :: !(Map Name Expr),
     spArity :: !(Map Name Int),
     spSiteLimit :: !Int,
+    -- | The largest growth a boring measured site may cause. See
+    -- 'siteBenefit'.
+    spBoringSiteLimit :: !Int,
     -- | The largest growth a requested site may cause without a charge
     -- to the allowance.
     spRequestedSiteLimit :: !Int,
@@ -2291,7 +2294,7 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
       else
         if resolvesCase && growth <= 0
           then pure (Right ChargeExempt)
-          else decideSite env candidate reduction growth (scrutineeExtra growth (addedLeaves + 1))
+          else decideSite env candidate (siteBenefit env candidate args' reduction) growth (scrutineeExtra growth (addedLeaves + 1))
   case verdict of
     Left reason -> do
       remarkSite env name reason
@@ -2696,8 +2699,8 @@ hasRecursiveGroup expr =
 -- known continuation. Each copy was free, and the copies inside each
 -- copy were free too. One value of the aihc self-compile, a parser of
 -- its lock file, grew by fifty thousand nodes in one pass.
-decideSite :: Simpl -> Candidate -> Reduction -> Int -> Int -> SimplM (Either InlineReason Charge)
-decideSite env candidate reduction growth extra = do
+decideSite :: Simpl -> Candidate -> SiteBenefit -> Int -> Int -> SimplM (Either InlineReason Charge)
+decideSite env candidate (SiteBenefit reduction boring) growth extra = do
   verdict <- localVerdict
   case verdict of
     Right charge | extra > 0 -> do
@@ -2730,12 +2733,41 @@ decideSite env candidate reduction growth extra = do
     reducingLimit
       | reduction == StrongReduction && candidateRequested candidate = spReducingSiteLimit (spFixed env)
       | otherwise = spSiteLimit (spFixed env)
+    measuredLimit
+      | boring && candidateSites candidate == SitesMeasured = spBoringSiteLimit (spFixed env)
+      | otherwise = spSiteLimit (spFixed env)
     measured
       | growth <= 0 = pure (Right ChargeAllowance)
-      | growth > spSiteLimit (spFixed env) = pure (Left (GrowthAboveSiteLimit growth (spSiteLimit (spFixed env))))
+      | growth > measuredLimit = pure (Left (GrowthAboveSiteLimit growth measuredLimit))
       | otherwise = do
           allowance <- gets ssAllowance
           pure (if growth <= allowance then Right ChargeAllowance else Left (GrowthAboveAllowance growth allowance))
+
+-- | What a site gives its callee: its reduction, and whether the site
+-- is boring. See 'siteBenefit'.
+data SiteBenefit = SiteBenefit !Reduction !Bool
+
+-- | The benefit of a site. A site is boring when the copy can make
+-- nothing better than the call does:
+--
+-- * No known argument goes to a parameter that the callee scrutinises.
+-- * No known function goes to a parameter that the callee calls.
+-- * Not every tail of the callee is a known constructor. Such a tail
+--   resolves a case on the result, or it is a value in place of a thunk.
+--
+-- GHC copies a function at a boring site only when the copy is about as
+-- small as the call ('uncondInline' in GHC). A larger copy only puts the
+-- code of the callee in the caller. The derived @compare@ of a record
+-- of three @Maybe@ fields in the @aws@ package took the @compare@ of
+-- 'Data.Text.Text' and of two other records at boring sites.
+siteBenefit :: Simpl -> Candidate -> [Arg] -> Reduction -> SiteBenefit
+siteBenefit env candidate args reduction =
+  SiteBenefit
+    reduction
+    ( reduction == NoReduction
+        && callDiscount env candidate args <= 0
+        && not (guidanceTailsKnown (candidateGuidanceOf candidate))
+    )
 
 -- | Record the decision of a site for the remarks of the pass. A site
 -- that the walk decides again, in a copy that it keeps, is recorded
@@ -3743,7 +3775,7 @@ inlineSite env name candidate original args' = do
           else do
             (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
             let growth = local - discount
-            fmap (\charge -> (charge, growth)) <$> decideSite env candidate reduction growth (siteExtra env growth (leavesAt addedLeaves))
+            fmap (\charge -> (charge, growth)) <$> decideSite env candidate (siteBenefit env candidate args' reduction) growth (siteExtra env growth (leavesAt addedLeaves))
   case verdict of
     Left reason -> do
       remarkSite env name reason
