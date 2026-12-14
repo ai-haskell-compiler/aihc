@@ -756,6 +756,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#store-packages-in-a-remote-store" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Store packages in a remote store
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1040,6 +1051,8 @@
       
         
       
+        
+      
     
     
     
@@ -1304,6 +1317,34 @@
     
   
     Info tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developers/heap-eras/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Era heap census design
   
 
     
@@ -1618,6 +1659,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#store-packages-in-a-remote-store" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Store packages in a remote store
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1684,8 +1736,10 @@ It does not compile them again, and on APFS, Btrfs, and XFS it does not make a s
 The cache does not use a server process on the local machine.</p>
 <h2 id="what-the-cache-keeps">What the cache keeps<a class="headerlink" href="#what-the-cache-keeps" title="Permanent link">&para;</a></h2>
 <p>The store already keeps the installed dependencies, and all build roots share the store.
-The cache is for the local packages.
-Each build root compiles its local packages in its own <code>.aihc-target</code>.</p>
+The local cache is for the local packages.
+Each build root compiles its local packages in its own <code>.aihc-target</code>.
+A remote store also keeps the store packages, such as the Hackage packages and the core libraries.
+See <a href="#store-packages-in-a-remote-store">Store packages in a remote store</a>.</p>
 <p>A local package compiles in units.
 A unit is a group of modules that import each other.
 Each unit writes two stamps in <code>.aihc-target/&lt;target&gt;/&lt;package&gt;/.units/</code>: a resolve stamp and a unit stamp.
@@ -1720,7 +1774,7 @@ Thus a write needs no lock.</p>
 <tbody>
 <tr>
 <td>Compiler and target</td>
-<td>The digest of the <code>aihc</code> executable and the target</td>
+<td>The digest of the <code>aihc</code> executable, the target, and the identity of the C toolchain</td>
 </tr>
 <tr>
 <td>Options</td>
@@ -1740,6 +1794,22 @@ Thus a write needs no lock.</p>
 </tr>
 </tbody>
 </table>
+<p>The identity of the C toolchain comes from what the tools do, not from their paths.
+It has these parts:</p>
+<ul>
+<li>The version text of the C compiler, without the line <code>InstalledDir</code>.</li>
+<li>The predefined macros of the C compiler for the target, and the macros of the standard C headers.</li>
+<li>The declarations of the standard C headers.</li>
+<li>The version text of the archiver, without the line <code>Host CPU</code>.
+  If the archiver has no version text, the identity has the digest of its executable.</li>
+</ul>
+<p>Thus two machines with the same compiler, C library, and archiver use the same keys.
+The paths of the tools can be different.
+A wrapper that adds a macro, such as <code>-D_FORTIFY_SOURCE=2</code>, gives different keys.
+A different C library also gives different keys.
+Each AIHC process computes the identity one time.
+This takes approximately 0.2 seconds.</p>
+<p>The store keys of the installed packages also contain this identity.</p>
 <p>The backend of a unit can read the optimizer interfaces of other modules.
 These interfaces are not in the key.
 Thus a key can have more than one entry.
@@ -1963,6 +2033,40 @@ A directory of compressed blobs thus uses less disk space than its limit.</p>
 <p>If the remote store fails, AIHC shows one warning and continues the build without the remote store.</p>
 <p>Uploads run in the background, four at a time.
 The build waits for them before it stops.</p>
+<h2 id="store-packages-in-a-remote-store">Store packages in a remote store<a class="headerlink" href="#store-packages-in-a-remote-store" title="Permanent link">&para;</a></h2>
+<p>A remote store also keeps the packages of the store.
+Thus a machine with an empty store does not compile the Hackage packages and the core libraries.
+It gets them from the remote store.</p>
+<p>The key of a store package is the name of its store entry with all digits of its fingerprint.
+The fingerprint contains the identity of the compiler and of the C toolchain, the options, the flags, the source, and the keys of the dependencies.
+Thus two machines get the same keys only when they have the same <code>aihc</code> executable and the same C toolchain.</p>
+<p>AIHC does these steps for a store package that is not in the store:</p>
+<ol>
+<li>Get the entry of the key from the remote store.
+   The entry names each directory and each file of the store package, with the SHA-256 digest and the size of each file.</li>
+<li>Download the files into a temporary directory in the store.
+   AIHC refuses a file that does not have its digest and its size.</li>
+<li>Read the manifest of the package.
+   If the manifest names a different store entry, or the entry does not have the outputs that the build needs, AIHC compiles the package.</li>
+<li>Rename the temporary directory to the store entry.</li>
+</ol>
+<p>A store package from the remote store does not go into the local cache.
+The store is the local copy of the store packages.</p>
+<p>When the remote store accepts writes, AIHC puts each store package that it compiled in the remote store.
+It does this at the end of the build, after the store package goes into the store.
+It puts the blobs first and the entry last.
+Thus a build that reads the entry finds its blobs.
+AIHC does not put these store packages in the remote store:</p>
+<ul>
+<li>A package without code, from <code>--no-code</code>.</li>
+<li>A package with kept outputs, from <code>--keep-core</code>, <code>--remarks</code>, <code>--keep-grin</code>, <code>--keep-lir</code>, or <code>--keep-native</code>.</li>
+<li>A package with a symbolic link.</li>
+</ul>
+<p>The key of a store package does not contain these flags.
+Thus the remote store keeps only the form of a package that each build with code can use.</p>
+<p>To fill a remote store, run a build with <code>write = true</code> and an empty store.
+A store package that is already in the store does not go into the remote store.</p>
+<p>To keep only the units of the local packages in a remote store, set <code>store-packages = false</code>.</p>
 <h2 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h2>
 <p>The configuration file is <code>~/.config/aihc/cache.toml</code>.
 All keys are optional.</p>
@@ -1975,6 +2079,7 @@ All keys are optional.</p>
 <a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="k">[remote]</span>
 <a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;s3://aihc-cache/team&quot;</span>
 <a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="n">write</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span><span class="w">                     </span><span class="c1"># true: builds put their units in the remote store</span>
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="n">store-packages</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">             </span><span class="c1"># false: the remote store keeps only the units of local packages</span>
 </code></pre></div>
 <p>Sizes take the units <code>B</code>, <code>KiB</code>, <code>MiB</code>, <code>GiB</code>, <code>TiB</code>, <code>KB</code>, <code>MB</code>, <code>GB</code>, and <code>TB</code>.
 Durations take the units <code>s</code>, <code>m</code>, <code>h</code>, and <code>d</code>.</p>
@@ -2057,8 +2162,11 @@ Thus it uses your SSH configuration and keys, and it does not ask for a password
 <li>The key has the inputs that the stamp check of a build root uses, and no other inputs.
   For example, a Template Haskell splice can read a file with <code>runIO</code>.
   If this file changes, the key does not change, as the stamp check of a build root does not see the change.</li>
-<li>The cache keeps units only.
-  AIHC makes the archive of a package and links each executable again in each build root.</li>
+<li>The local cache keeps units only.
+  AIHC makes the archive of a local package and links each executable again in each build root.</li>
+<li>A store package from the remote store still needs its Hackage release.
+  AIHC reads the source to compute the key.
+  The configure script of the package also runs before the lookup.</li>
 <li>A lookup in a remote store costs one request for each unit, one after the other, through the import order.</li>
 <li>AIHC for <code>wasm32-wasip3</code> cannot use the HTTP and S3 stores.</li>
 </ul>
