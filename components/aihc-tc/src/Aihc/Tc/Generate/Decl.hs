@@ -421,7 +421,15 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- first so that context inference can reduce the representation.
   functorClass <- functorClassTyCon
   derivingRepresented <- zipWithM (\extensions -> withModuleExtensions extensions . registerDerivedInstances isContextFreeStockPlan . settleContextFreePlans functorClass) moduleExtensions derivingAnnotated
-  derivingInferred <- inferDerivingContexts derivingRepresented
+  -- A Coercible obligation needs the newtype constructors in scope. The
+  -- context of @deriving Arbitrary via (GenericArbitraryRec '[1]
+  -- `AndShrinking` T)@ in the tests of @filepath@ needs @Coercible
+  -- (GenericArbitraryRec '[1] T) T@, for example. The batch holds all the
+  -- modules of the cycle, thus their visible terms are in scope together.
+  derivingInferred <-
+    withVisibleTerms
+      (map EntityGlobal (concatMap resolvedVisibleTerms resolvedModules'))
+      (inferDerivingContexts derivingRepresented)
   derivingFinalized <- zipWithM (\extensions -> withModuleExtensions extensions . registerDerivedInstances (not . isContextFreeStockPlan)) moduleExtensions derivingInferred
   -- A derived instance registers type constructors and associated type
   -- equations of its own, after the structural pass settled the kinds of
