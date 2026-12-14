@@ -1433,8 +1433,24 @@ data PackageSlot = PackageSlot
     slotPrepareTask :: !TaskId,
     slotPartitionTask :: !TaskId,
     slotFinishTask :: !TaskId,
+    -- | The task that computes the name of the store entry of a store
+    -- package. See 'identifySlot'.
+    slotIdentityTask :: !TaskId,
+    -- | The task that gets the store entry of a store package from the
+    -- remote build cache. See 'prefetchSlot'.
+    slotPrefetchTask :: !TaskId,
+    -- | The task that runs the configure script. See 'configureSlot'.
+    slotScriptTask :: !TaskId,
+    -- | The inputs of the package, once its configure task read them.
+    slotInputs :: !(TMVar PackageInputs),
+    -- | The name of the store entry, once the identity task computed it.
+    -- Nothing for a package that builds in place, and for a package with
+    -- a dependency that has no name.
+    slotIdentity :: !(TMVar (Maybe (FilePath, Text))),
+    -- | What the prefetch task found.
+    slotPrefetched :: !(TMVar Prefetched),
     -- | The inputs of the package and the directory its configure script
-    -- wrote, once its configure task ran.
+    -- wrote, once its script task ran.
     slotConfigured :: !(TMVar (PackageInputs, Maybe FilePath)),
     slotPrepared :: !(TMVar PreparedPackage),
     -- | The unit of each compiled module, once the package is partitioned.
@@ -1447,6 +1463,16 @@ data PackageSlot = PackageSlot
     -- | The packages that still read the unit results: the package itself
     -- until it finishes, and each package above it until that finishes.
     slotReaders :: !(TVar Int)
+  }
+
+-- | What the prefetch task of a slot found.
+data Prefetched = Prefetched
+  { -- | The name of the store entry that the prefetch looked for.
+    prefetchedIdentity :: !(Maybe Text),
+    -- | The store has the entry: it had it, or the prefetch put it there.
+    prefetchedInStore :: !Bool,
+    -- | The prefetch asked the remote build cache for the entry.
+    prefetchedAsked :: !Bool
   }
 
 -- | A package after its prepare task.
@@ -1829,11 +1855,14 @@ planSlot shared graph slotsRef root plan = do
     Nothing -> do
       dependencies <- mapM (planSlot shared graph slotsRef False) (planDependencyPlans plan)
       order <- Map.size <$> readIORef slotsRef
-      base <- allocateTaskIds graph 4
+      base <- allocateTaskIds graph 7
       let closure = slotsClosure dependencies
       slot <-
-        PackageSlot plan root dependencies closure order (TaskId base) (TaskId (base + 1)) (TaskId (base + 2)) (TaskId (base + 3))
+        PackageSlot plan root dependencies closure order (TaskId base) (TaskId (base + 1)) (TaskId (base + 2)) (TaskId (base + 3)) (TaskId (base + 4)) (TaskId (base + 5)) (TaskId (base + 6))
           <$> newEmptyTMVarIO
+          <*> newEmptyTMVarIO
+          <*> newEmptyTMVarIO
+          <*> newEmptyTMVarIO
           <*> newEmptyTMVarIO
           <*> newEmptyTMVarIO
           <*> newEmptyTMVarIO
@@ -1848,13 +1877,38 @@ planSlot shared graph slotsRef root plan = do
               taskKind = TaskPackage,
               taskOrder = order,
               taskDependencies = Set.empty,
+              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (readSlotInputs shared slot)
+            },
+          -- The name of a store entry needs only the names of the entries
+          -- of the dependencies, not the entries. Thus each prefetch waits
+          -- only for its own name, and all entries of the remote build
+          -- cache download at the same time.
+          Task
+            { taskId = slotIdentityTask slot,
+              taskKind = TaskPackage,
+              taskOrder = order,
+              taskDependencies = Set.fromList (slotConfigureTask slot : map slotIdentityTask dependencies),
+              taskAction = identifySlot shared slot
+            },
+          Task
+            { taskId = slotPrefetchTask slot,
+              taskKind = TaskPackage,
+              taskOrder = order,
+              taskDependencies = Set.singleton (slotIdentityTask slot),
+              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (prefetchSlot shared slot)
+            },
+          Task
+            { taskId = slotScriptTask slot,
+              taskKind = TaskPackage,
+              taskOrder = order,
+              taskDependencies = Set.singleton (slotPrefetchTask slot),
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot)
             },
           Task
             { taskId = slotPrepareTask slot,
               taskKind = TaskPackage,
               taskOrder = order,
-              taskDependencies = Set.fromList (slotConfigureTask slot : map slotPrepareTask dependencies),
+              taskDependencies = Set.fromList (slotScriptTask slot : map slotPrepareTask dependencies),
               taskAction = inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot)
             }
         ]
@@ -1873,13 +1927,65 @@ configureSlot :: InstallShared -> PackageSlot -> IO ()
 configureSlot shared slot = do
   let config = slotConfig shared slot
       locations = sharedLocations shared
-      plan = slotPlan slot
       root
         | slotStoreBound locations slot = locationStoreRoot locations
         | otherwise = locationBuildRoot locations
-  inputs <- readPackageInputs config plan
-  configured <- runConfigureScript config (root </> ".configure") inputs
+  inputs <- atomically (readTMVar (slotInputs slot))
+  prefetched <- atomically (readTMVar (slotPrefetched slot))
+  -- A store package that the store has does not build, so it does not
+  -- need the answers of its script.
+  configured <-
+    if prefetchedInStore prefetched
+      then pure Nothing
+      else runConfigureScript config (root </> ".configure") inputs
   atomically (putTMVar (slotConfigured slot) (inputs, configured))
+
+-- | Read the inputs of a package.
+readSlotInputs :: InstallShared -> PackageSlot -> IO ()
+readSlotInputs shared slot = do
+  inputs <- readPackageInputs (slotConfig shared slot) (slotPlan slot)
+  atomically (putTMVar (slotInputs slot) inputs)
+
+-- | Compute the name of the store entry of a store package and its key in
+-- the remote build cache. The name needs the names of the entries of the
+-- dependencies, and not the entries.
+identifySlot :: InstallShared -> PackageSlot -> IO ()
+identifySlot shared slot = do
+  below <- mapM (atomically . readTMVar . slotIdentity) (slotDependencies slot)
+  inputs <- atomically (readTMVar (slotInputs slot))
+  identity <- case mapM (fmap (T.pack . fst)) below of
+    Just names | slotStoreBound (sharedLocations shared) slot -> do
+      (packageDirectory, _, storeKey) <- storePackageIdentityFrom (slotConfig shared slot) names inputs
+      pure (Just (packageDirectory, storeKey))
+    _ -> pure Nothing
+  atomically (putTMVar (slotIdentity slot) identity)
+
+-- | Find the store entry of a store package. When the store does not have
+-- it, get it from the remote build cache. The prepare task then finds the
+-- entry in the store.
+prefetchSlot :: InstallShared -> PackageSlot -> IO ()
+prefetchSlot shared slot = do
+  identity <- atomically (readTMVar (slotIdentity slot))
+  let config = slotConfig shared slot
+      locations = sharedLocations shared
+      reinstall = slotRoot slot && locationReinstall locations
+  result <- case identity of
+    Just (packageDirectory, storeKey) -> do
+      let storeRoot = locationStoreRoot locations
+          storePath = storeRoot </> packageDirectory
+          name = Just (T.pack packageDirectory)
+          staged = Map.member packageDirectory (compileStagedPackages config)
+      exists <- doesDirectoryExist storePath
+      if reinstall || staged
+        then pure (Prefetched name False False)
+        else
+          if exists
+            then pure (Prefetched name True False)
+            else do
+              placed <- fetchStoreEntry shared config (slotRoot slot) storeKey storeRoot storePath packageDirectory
+              pure (Prefetched name placed True)
+    Nothing -> pure (Prefetched Nothing False False)
+  atomically (putTMVar (slotPrefetched slot) result)
 
 -- | Whether the origin of a package of the plan lets it go into the store.
 -- Its dependencies can still keep it out. See 'slotStoreBound'.
@@ -2055,10 +2161,11 @@ preparePackage shared graph slot = do
       report = progressReport (compileProgress config)
   report (ProgressPrepare item)
   (inputs, configured) <- atomically (readTMVar (slotConfigured slot))
+  prefetched <- atomically (readTMVar (slotPrefetched slot))
   let tools = buildToolDirectories shared config plan
   (installed, build) <-
     if slotStoreBound locations slot
-      then prepareStorePackage shared config (slotRoot slot) reinstall dependencies headerPackages plan inputs configured tools
+      then prepareStorePackage shared config prefetched (slotRoot slot) reinstall dependencies headerPackages plan inputs configured tools
       else prepareLocalPackage config reinstall (locationBuildRoot locations) dependencies headerPackages plan inputs configured tools
   let identity = PackageId (packageManifestUnitId (installedManifest installed))
       package = Package (installedName installed) identity
@@ -2374,8 +2481,8 @@ applyPkgConfigDepends target cabalFile files cInfo
     pkgConfigKey result = T.pack (show (packages, result :: Maybe ([String], [String])))
 
 -- | Prepare an immutable package for the store, unless the store has it.
-prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Bool -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
-prepareStorePackage shared config named reinstall dependencies headerPackages plan inputs configured tools = do
+prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Prefetched -> Bool -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
+prepareStorePackage shared config prefetched named reinstall dependencies headerPackages plan inputs configured tools = do
   let storeRoot = locationStoreRoot (sharedLocations shared)
   (packageDirectory, unitIdentity, storeKey) <- storePackageIdentity config dependencies inputs
   forM_ dependencies $ \dependency ->
@@ -2403,52 +2510,68 @@ prepareStorePackage shared config named reinstall dependencies headerPackages pl
       | not reinstall -> reuse path
     _ -> do
       createDirectoryIfMissing True storeRoot
-      fetched <- if reinstall then pure False else fetchFromCache storeKey storeRoot storePath packageDirectory
+      -- The prefetch task asked the remote build cache for this entry
+      -- already, unless it computed a different entry.
+      let asked = prefetchedAsked prefetched && prefetchedIdentity prefetched == Just (T.pack packageDirectory)
+      fetched <-
+        if reinstall || asked
+          then pure False
+          else fetchStoreEntry shared config named storeKey storeRoot storePath packageDirectory
       if fetched
         then reuse storePath
         else do
+          -- The script task does not run the configure script of a package
+          -- that the prefetch found. Such a package builds only when the
+          -- prefetch computed a different entry.
+          configuredNow <- case (configured, inputConfigureScript inputs) of
+            (Nothing, Just _) -> runConfigureScript config (storeRoot </> ".configure") inputs
+            _ -> pure configured
           temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
           atomicModifyIORef' (sharedTemporaryRoots shared) (\roots -> (Set.insert temporaryRoot roots, ()))
-          (installed, build) <- preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configured tools
+          (installed, build) <- preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configuredNow tools
           pure (installed, fmap (\packageBuild -> packageBuild {buildStoreKey = Just storeKey}) build)
   where
-    -- Get the store package from the remote build cache into a temporary
-    -- root, and then rename the root to the store entry. The result is
-    -- true when the store entry is there. A store package of the remote
-    -- store that this build cannot use is a miss, and the package builds.
-    fetchFromCache storeKey storeRoot storePath packageDirectory =
-      case sharedBuildCache shared of
-        Just cache | remoteStorePackages cache -> do
-          temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
-          fetched <- fetchStorePackage cache storeKey temporaryRoot
-          usable <- if fetched then usableStorePackage temporaryRoot packageDirectory else pure False
-          placed <-
-            if not usable
-              then pure False
-              else do
-                renamed <- try (renameDirectory temporaryRoot storePath)
-                case renamed of
-                  Right () -> pure True
-                  -- A different process put the same entry in the store.
-                  Left (_ :: IOException) -> doesDirectoryExist storePath
-          removeTemporaryStoreRoot temporaryRoot
-          when placed $
-            compileVerbose config ("Store package from the build cache: " <> packageDirectory)
-          pure placed
-        _ -> pure False
-    -- The manifest must name the store entry, and the entry must have the
-    -- outputs that this build needs.
-    usableStorePackage directory packageDirectory = do
-      loaded <- try (loadInstalledPackage True directory >>= \package -> requireInstalledFlags config named package >> pure package)
-      pure $ case loaded of
-        Right package -> installedIdentity package == T.pack packageDirectory
-        Left (_ :: IOException) -> False
     -- A package of the store, or a package that an install around this
     -- one finished and did not publish yet. See 'compileStagedPackages'.
     reuse path = do
       package <- loadInstalledPackage True path
       requireInstalledFlags config named package
       pure (package, Nothing)
+
+-- | Get a store package from the remote build cache into a temporary root,
+-- and then rename the root to the store entry. The result is true when the
+-- store entry is there. A store package of the remote store that this
+-- build cannot use is a miss, and the package builds.
+fetchStoreEntry :: InstallShared -> ModuleCompileConfig -> Bool -> Text -> FilePath -> FilePath -> FilePath -> IO Bool
+fetchStoreEntry shared config named storeKey storeRoot storePath packageDirectory =
+  case sharedBuildCache shared of
+    Just cache | remoteStorePackages cache -> do
+      createDirectoryIfMissing True storeRoot
+      temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
+      fetched <- fetchStorePackage cache storeKey temporaryRoot
+      usable <- if fetched then usableStorePackage temporaryRoot else pure False
+      placed <-
+        if not usable
+          then pure False
+          else do
+            renamed <- try (renameDirectory temporaryRoot storePath)
+            case renamed of
+              Right () -> pure True
+              -- A different process put the same entry in the store.
+              Left (_ :: IOException) -> doesDirectoryExist storePath
+      removeTemporaryStoreRoot temporaryRoot
+      when placed $
+        compileVerbose config ("Store package from the build cache: " <> packageDirectory)
+      pure placed
+    _ -> pure False
+  where
+    -- The manifest must name the store entry, and the entry must have the
+    -- outputs that this build needs.
+    usableStorePackage directory = do
+      loaded <- try (loadInstalledPackage True directory >>= \package -> requireInstalledFlags config named package >> pure package)
+      pure $ case loaded of
+        Right package -> installedIdentity package == T.pack packageDirectory
+        Left (_ :: IOException) -> False
 
 -- | Move a built package from its temporary root to its store entry.
 publishStorePackage :: InstallShared -> PackageBuild -> InstalledPackage -> IO InstalledPackage
@@ -3514,7 +3637,11 @@ dependencyPrimIdentity resolvePackage dependencies =
 -- the @pkgconfig-depends@ of the package, because they come from the host,
 -- not from the plan.
 storePackageIdentity :: ModuleCompileConfig -> [InstalledPackage] -> PackageInputs -> IO (FilePath, Text, Text)
-storePackageIdentity config dependencies inputs = do
+storePackageIdentity config dependencies = storePackageIdentityFrom config (map installedIdentity dependencies)
+
+-- | 'storePackageIdentity' from the identities of the dependencies.
+storePackageIdentityFrom :: ModuleCompileConfig -> [Text] -> PackageInputs -> IO (FilePath, Text, Text)
+storePackageIdentityFrom config dependencyIdentities inputs = do
   let (unitIdentity, packageNameText, packageVersionText) = packageUnitIdentity inputs
       cInputs = inputCCompileInfo inputs
       -- A configure script answers for the sysroot it saw, and its answers
@@ -3541,14 +3668,14 @@ storePackageIdentity config dependencies inputs = do
                   : packageSubLibrariesKey inputs
                     <> inputPkgConfigKey inputs
                     <> maybe [] (pure . T.pack) (inputSourceDigest inputs)
-                    <> sortOn id (map installedIdentity dependencies)
+                    <> sortOn id dependencyIdentities
               )
           )
   let packageDirectory = T.unpack unitIdentity <> "-" <> take 16 fingerprint
   -- The name of the store entry has 16 digits of the fingerprint. The key
   -- of the remote build cache has all of them, because many machines can
   -- write to one remote store.
-  pure (packageDirectory, unitIdentity, cacheKey ["aihc-store-1", T.pack packageDirectory, T.pack fingerprint])
+  pure (packageDirectory, unitIdentity, cacheKey ["aihc-store-2", T.pack packageDirectory, T.pack fingerprint])
 
 -- | The cabal flags the plan decided and the revision it read, so that a
 -- package built with a flag on and with it off are two store entries.
