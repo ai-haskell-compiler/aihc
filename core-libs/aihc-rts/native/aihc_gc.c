@@ -986,14 +986,24 @@ static void aihc_worklist_trim(AihcValueWorklist *list) {
 }
 
 /* Sweep every segment at the end of a cycle, also the segments that the
-   allocator filled during the cycle. The current segments of the
-   capabilities stay: the next cycle sweeps them. Thus a cycle frees all of
-   its garbage before gen2 grows again. */
+   allocator filled during the cycle and the current segments of the
+   capabilities. A current segment can be an old segment with dead slots.
+   Thus a cycle frees all of its garbage before gen2 grows again. As at the
+   start of a cycle, the other capabilities are stopped. */
 static void aihc_sweep_all(AihcCapability *capability) {
   uint64_t started_ns = aihc_host_monotonic_ns();
   aihc_gen2_lock_acquire();
   for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
     AihcSizeClass *class = &aihc_size_classes[index];
+    for (uint64_t each = 0; each < capability->machine->capability_count;
+         ++each) {
+      AihcSegment *segment = aihc_gen2_current[each][index];
+      if (segment != NULL) {
+        aihc_gen2_current[each][index] = NULL;
+        segment->link = class->unswept;
+        class->unswept = segment;
+      }
+    }
     AihcSegment **lists[] = {&class->available, &class->filled};
     for (size_t list = 0; list < 2; ++list) {
       while (*lists[list] != NULL) {
