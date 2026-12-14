@@ -11,6 +11,7 @@ module Aihc.Cli.StageReport
     UnitTimes (..),
     newUnitClock,
     addStageTime,
+    addPassTimes,
     markStageReused,
     timeStage,
     stageClockNSec,
@@ -71,6 +72,9 @@ stageName stage =
 
 data ClockState = ClockState
   { clockTimes :: !(Map Stage Word64),
+    -- | The time of each System FC pass, summed over the modules of the
+    -- unit.
+    clockPasses :: !(Map Text Word64),
     -- | The stages that reused their artifacts and did no work.
     clockReused :: !(Set Stage)
   }
@@ -80,11 +84,17 @@ data ClockState = ClockState
 newtype UnitClock = UnitClock (IORef ClockState)
 
 newUnitClock :: IO UnitClock
-newUnitClock = UnitClock <$> newIORef (ClockState Map.empty Set.empty)
+newUnitClock = UnitClock <$> newIORef (ClockState Map.empty Map.empty Set.empty)
 
 addStageTime :: UnitClock -> Stage -> Word64 -> IO ()
 addStageTime (UnitClock ref) stage nanoseconds =
   atomicModifyIORef' ref (\state -> (state {clockTimes = Map.insertWith (+) stage nanoseconds (clockTimes state)}, ()))
+
+-- | Add the time of each System FC pass of a module to the unit. A pass
+-- that runs more than one time adds each run.
+addPassTimes :: UnitClock -> [(Text, Word64)] -> IO ()
+addPassTimes (UnitClock ref) passes =
+  atomicModifyIORef' ref (\state -> (state {clockPasses = Map.unionWith (+) (clockPasses state) (Map.fromListWith (+) passes)}, ()))
 
 markStageReused :: UnitClock -> Stage -> IO ()
 markStageReused (UnitClock ref) stage =
@@ -140,7 +150,10 @@ data UnitTimes = UnitTimes
     -- change with its comments and its indentation.
     unitTimesTokens :: !Int,
     -- | The time of each stage that did work.
-    unitTimesStages :: !(Map Stage Word64)
+    unitTimesStages :: !(Map Stage Word64),
+    -- | The time of each System FC pass, summed over the modules of the
+    -- unit. It is empty when the optimize stage reused its artifacts.
+    unitTimesPasses :: !(Map Text Word64)
   }
 
 readUnitTimes :: Text -> Text -> Int -> Int -> Int -> UnitClock -> IO UnitTimes
@@ -153,7 +166,8 @@ readUnitTimes package label modules bytes tokens (UnitClock ref) = do
         unitTimesModules = modules,
         unitTimesBytes = bytes,
         unitTimesTokens = tokens,
-        unitTimesStages = Map.withoutKeys (clockTimes state) (clockReused state)
+        unitTimesStages = Map.withoutKeys (clockTimes state) (clockReused state),
+        unitTimesPasses = if Set.member StageOptimize (clockReused state) then Map.empty else clockPasses state
       }
 
 -- | One row of a table: a unit and its time in one stage, or in all
@@ -197,6 +211,7 @@ renderStageReport capabilities units =
         (["stage", "units", "time_ms", "tokens", "bytes", "ktok_per_s", "median_ktok_per_s"] : map summaryRow tables)
     ]
       <> concatMap renderTable tables
+      <> renderPassTable units
   where
     tables =
       [ (stageName stage, rows)
@@ -255,6 +270,44 @@ renderTable (name, rows) =
             show (unitTimesModules unit),
             T.unpack (unitTimesPackage unit),
             T.unpack (unitTimesLabel unit)
+          ]
+
+-- | The table of the System FC passes of a per-module build: for each
+-- pass, its time summed over all the units, its part of the optimize
+-- stage of those units, and the unit where it took the most time. The
+-- table starts at the pass with the most time. A build with no pass times
+-- has no table.
+renderPassTable :: [UnitTimes] -> [String]
+renderPassTable units
+  | null passes = []
+  | otherwise =
+      [ "",
+        "# FC passes",
+        "# The time of each System FC pass, summed over the modules of each unit.",
+        "# A pass that runs more than one time has the sum of its runs.",
+        "# percent = time of the pass / time of the optimize stage of the units with passes.",
+        "# The optimize stage also has the graft and the strip of the interfaces.",
+        "# Without --print-timings, the graft is lazy, and the first pass has its time.",
+        renderColumns
+          (replicate 5 False <> [True, True])
+          ( ["pass", "units", "time_ms", "percent", "max_ms", "max_package", "max_unit"]
+              : map renderPass (sortOn (\(_, rows) -> negate (sum (map snd rows))) (Map.toList passes))
+          )
+      ]
+  where
+    timed = [unit | unit <- units, not (Map.null (unitTimesPasses unit))]
+    passes = Map.fromListWith (flip (<>)) [(name, [(unit, ns)]) | unit <- timed, (name, ns) <- Map.toList (unitTimesPasses unit)]
+    optimizeNs = sum [Map.findWithDefault 0 StageOptimize (unitTimesStages unit) | unit <- timed]
+    renderPass (name, rows) =
+      let total = sum (map snd rows)
+          (slowest, slowestNs) = foldr1 (\a b -> if snd b > snd a then b else a) rows
+       in [ T.unpack name,
+            show (length rows),
+            renderMs total,
+            showFFloat (Just 1) (100 * fromIntegral total / fromIntegral (max 1 optimizeNs) :: Double) "",
+            renderMs slowestNs,
+            T.unpack (unitTimesPackage slowest),
+            T.unpack (unitTimesLabel slowest)
           ]
 
 median :: [Double] -> Double
