@@ -34,8 +34,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 438
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 220
-- Packages whose test suites fail with aihc: 28
+- Packages whose test suites pass with aihc: 221
+- Packages whose test suites fail with aihc: 27
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -340,7 +340,7 @@ compile again the packages that failed with aihc, give the option
 | persistent | 2.18.1.0 | pass | pass |  |
 | persistent-mongoDB | 2.13.1.0 | fail | - | The plan has packages with known defects: |
 | persistent-postgresql | 2.14.3.0 | pass | ghc fail |  |
-| persistent-sqlite | 2.13.3.1 | pass | fail | <unknown location in EntityEmbedTest>: error: newtype deriving cannot prove a safe coercion for method == |
+| persistent-sqlite | 2.13.3.1 | pass | pass |  |
 | persistent-template | 2.12.0.0 | pass | none |  |
 | phino | 0.0.173 | pass | ghc fail |  |
 | pointed | 5.0.5 | pass | none |  |
