@@ -4,6 +4,8 @@ module Aihc.Cli.Options
     CacheAction (..),
     CacheCollectOptions (..),
     CacheOptions (..),
+    CoverageAction (..),
+    CoverageOptions (..),
     InstallOptions (..),
     LinkExeOptions (..),
     PlanCommandOptions (..),
@@ -36,6 +38,7 @@ import Options.Applicative qualified as OA
 data Command
   = CmdBuild !SpliceOptions !WarningOptions !BuildOptions
   | CmdCache !CacheOptions
+  | CmdCoverage !CoverageOptions
   | CmdInstall !SpliceOptions !WarningOptions !InstallOptions
   | CmdLinkExe !LinkExeOptions
   | CmdPlan !PlanCommandOptions
@@ -43,6 +46,28 @@ data Command
   | CmdRun !SpliceOptions !WarningOptions !RunOptions
   | CmdTest !SpliceOptions !WarningOptions !TestOptions
   | CmdVersion
+  deriving (Eq, Show)
+
+-- | A report of the @.tix@ file of a program that @--coverage@ built.
+data CoverageOptions = CoverageOptions
+  { coverageTixFile :: !FilePath,
+    -- | The directories of the @.mix@ files. Without one, the command
+    -- finds each directory @hpc@ below the current directory.
+    coverageMixDirectories :: ![FilePath],
+    -- | Report only the modules whose names start with one of these.
+    coverageModules :: ![String],
+    -- | The directory that the source paths of the @.mix@ files are
+    -- relative to: the root of the package.
+    coverageSourceDirectory :: !(Maybe FilePath),
+    coverageAction :: !CoverageAction
+  }
+  deriving (Eq, Show)
+
+data CoverageAction
+  = -- | Print the summary, and with 'True' one line for each module.
+    CoverageReport !Bool
+  | -- | Write the LCOV file.
+    CoverageLcov !FilePath
   deriving (Eq, Show)
 
 -- | Where the Template Haskell splices of a build run.
@@ -116,6 +141,10 @@ data BuildOptions = BuildOptions
     -- | Count the entries of each function, in one counter row for each
     -- capability, and write the counts to the AIHC_TICKY file.
     buildTicky :: !Bool,
+    -- | Put tick boxes in the modules of the named packages, and write the
+    -- counts to a @.tix@ file when the program stops. See "Program
+    -- coverage" in the user guide.
+    buildCoverage :: !Bool,
     -- | Give each function of each unit a late cost centre, and write the
     -- cost-centre profile of time and allocation when the program exits.
     buildProfile :: !Bool,
@@ -173,6 +202,9 @@ data TestOptions = TestOptions
     testKeepNative :: !Bool,
     testLint :: !Bool,
     testCheckPrimBounds :: !Bool,
+    -- | Build the test suites with tick boxes, run them, and report the
+    -- coverage. See "Program coverage" in the user guide.
+    testCoverage :: !Bool,
     testLto :: !Bool,
     testOptimization :: !OptimizationLevel,
     testVerbose :: !Bool,
@@ -392,6 +424,12 @@ commandParser =
               (OA.progDesc "Show or collect the shared build cache")
           )
         <> OA.command
+          "coverage"
+          ( OA.info
+              (CmdCoverage <$> coverageOptionsParser OA.<**> OA.helper)
+              (OA.progDesc "Report the program coverage of a .tix file that a program built with --coverage wrote")
+          )
+        <> OA.command
           "install"
           ( OA.info
               (CmdInstall <$> spliceOptionsParser <*> warningOptionsParser <*> installOptionsParser OA.<**> OA.helper)
@@ -429,6 +467,31 @@ commandParser =
               (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, at optimization level 1 by default, and run each of them")
           )
     )
+
+coverageOptionsParser :: OA.Parser CoverageOptions
+coverageOptionsParser =
+  OA.subparser
+    ( OA.command
+        "report"
+        ( OA.info
+            (options (CoverageReport <$> OA.switch (OA.long "per-module" <> OA.help "Also give one line for each module")) OA.<**> OA.helper)
+            (OA.progDesc "Print the parts of the program that the run covered, in the form of hpc report")
+        )
+        <> OA.command
+          "lcov"
+          ( OA.info
+              (options (CoverageLcov <$> OA.strOption (OA.long "output" <> OA.short 'o' <> OA.metavar "FILE" <> OA.help "Write the LCOV file to FILE")) OA.<**> OA.helper)
+              (OA.progDesc "Write the coverage in the LCOV format, for genhtml and editors")
+          )
+    )
+  where
+    options action =
+      (\directories modules source tix act -> CoverageOptions tix directories modules source act)
+        <$> OA.many (OA.strOption (OA.long "hpcdir" <> OA.metavar "DIR" <> OA.help "Read the .mix files in DIR. Give the option again to add a directory. The default is each directory hpc below the current directory"))
+        <*> OA.many (OA.strOption (OA.long "module" <> OA.metavar "PREFIX" <> OA.help "Report only the modules whose names start with PREFIX. Give the option again to add a prefix"))
+        <*> OA.optional (OA.strOption (OA.long "srcdir" <> OA.metavar "DIR" <> OA.help "The root of the package of the sources. The default is the current directory"))
+        <*> OA.strArgument (OA.metavar "TIX" <> OA.help "The .tix file")
+        <*> action
 
 cacheOptionsParser :: OA.Parser CacheOptions
 cacheOptionsParser =
@@ -537,6 +600,7 @@ testOptionsParser =
     <*> keepNativeOption
     <*> lintOption
     <*> checkPrimBoundsOption
+    <*> coverageOption "Count the evaluations of each part of the local packages, write a .tix file for each test suite, and report the coverage. The local packages get no System FC passes. POSIX targets only"
     <*> ltoOption
     -- A test suite runs its code, as run does, so the default level is 1.
     <*> optimizationOptionWith O1
@@ -609,6 +673,7 @@ buildOptionsParser defaultLevel =
       ( OA.long "ticky"
           <> OA.help "Count the entries of each function, also in the dependencies, and write the counts to the AIHC_TICKY file (default PROGRAM.ticky.json). POSIX targets only"
       )
+    <*> coverageOption "Count the evaluations of each part of the local packages, and write the counts to the HPCTIXFILE file (default PROGRAM.tix) and the boxes to .mix files. The local packages get no System FC passes. POSIX targets only"
     <*> OA.switch
       ( OA.long "profile"
           <> OA.help "Give each top-level function a late cost centre after optimization. Write time and allocation by cost-centre stack to AIHC_PROFILE (default PROGRAM.prof). Write folded stacks to PROGRAM.folded. On Apple silicon, include retired instructions when available and write PROGRAM.instructions.folded. POSIX targets only"
@@ -793,6 +858,10 @@ nativeSplicePackagesOption =
     )
   where
     parsePackage text = maybe (Left ("Invalid package " <> text <> ". Give NAME or NAME-VERSION")) Right (parsePackageIdentifier text)
+
+-- | The @--coverage@ switch, with the help text of the command.
+coverageOption :: String -> OA.Parser Bool
+coverageOption help = OA.switch (OA.long "coverage" <> OA.help help)
 
 workspaceOption :: OA.Parser (Maybe FilePath)
 workspaceOption =

@@ -211,6 +211,7 @@ library
     Aihc.Cli.CacheRemote
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
+    Aihc.Cli.Coverage
     Aihc.Cli.Hackage
     Aihc.Cli.Install
     Aihc.Cli.LineEdit
@@ -246,6 +247,7 @@ library
     Aihc.Fc.Canonical
     Aihc.Fc.ConstantLift
     Aihc.Fc.Convert
+    Aihc.Fc.Coverage
     Aihc.Fc.Cse
     Aihc.Fc.Demand
     Aihc.Fc.Desugar

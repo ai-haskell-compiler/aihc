@@ -1086,6 +1086,10 @@ uint64_t aihc_ticky_rows(void);
 /* Writes the ticky counters of the registered tables, once, to the
    AIHC_TICKY file. It does nothing when no table registered. */
 void aihc_ticky_report(void);
+/* Writes the coverage counters to the .tix file. The first coverage
+   registration sets it, and the statistics report calls it once. See
+   aihc_hpc.c. */
+extern void (*aihc_hpc_finish)(void);
 
 /* The descriptor of one late cost centre. The lowering emits one for each
    function of a unit built with --profile, and the info table of each

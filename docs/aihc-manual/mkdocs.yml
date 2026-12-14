@@ -105,6 +105,7 @@ nav:
       - Warnings: users/warnings.md
       - Shared build cache: users/build-cache.md
       - Foreign callbacks: users/callbacks.md
+      - Program coverage: users/coverage.md
       - Performance:
           - Profiling: users/profiling.md
           - Ticky counters: users/ticky-counters.md

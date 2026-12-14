@@ -523,6 +523,11 @@ stgHeader =
 -- @aihc_runtime.c@.  It runs no interval timer and installs no signal
 -- handlers of its own, so the timer and signal calls do nothing, and there is
 -- no threaded runtime to support bound threads.
+--
+-- The header also has the coverage table of GHC's @rts/Hpc.h@. The
+-- @Trace.Hpc.Reflect@ module of the @hpc@ package reads the fields of the
+-- tables that @hs_hpc_rootModule@ gives. @aihc_hpc.c@ defines the function,
+-- and its tables have this layout.
 rtsHeader :: Text
 rtsHeader =
   headerLines
@@ -530,12 +535,21 @@ rtsHeader =
     -- GHC's @Rts.h@ includes @assert.h@ and @stdlib.h@, and its
     -- @rts/Flags.h@ includes @stdio.h@. Package C code such as the
     -- @cbits@ of @bytebuild@ calls @sprintf@ with only @Rts.h@ included.
-    ["#include <assert.h>", "#include <stdlib.h>", "#include <stdio.h>", "#include \"Stg.h\"", "#include \"rts/Signals.h\""]
+    ["#include <assert.h>", "#include <stdbool.h>", "#include <stdlib.h>", "#include <stdio.h>", "#include \"Stg.h\"", "#include \"rts/Signals.h\""]
     [ "void startTimer(void);",
       "void stopTimer(void);",
       "void blockUserSignals(void);",
       "void unblockUserSignals(void);",
-      "HsBool rtsSupportsBoundThreads(void);"
+      "HsBool rtsSupportsBoundThreads(void);",
+      "typedef struct _HpcModuleInfo {",
+      "  char *modName;",
+      "  StgWord32 tickCount;",
+      "  StgWord32 hashNo;",
+      "  StgWord64 *tixArr;",
+      "  bool from_file;",
+      "  struct _HpcModuleInfo *next;",
+      "} HpcModuleInfo;",
+      "HpcModuleInfo *hs_hpc_rootModule(void);"
     ]
 
 -- | The @HTYPE_@ macros of GHC's @HsBaseConfig.h@.

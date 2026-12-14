@@ -43,6 +43,7 @@ import Aihc.Cli.Install
     ModuleCompileConfig (..),
     TargetRoot (..),
     cabalPlatformForTarget,
+    coverageCompileConfig,
     defaultBuildRoot,
     dependencyPlans,
     inProgressItem,
@@ -225,6 +226,9 @@ linkPrograms reporter options adjust targetsOf = do
     ioError (userError "--profile needs a POSIX target")
   when (buildInfoTableMap options && buildTarget options == Wasm32Wasip3) $
     ioError (userError "--info-table-map needs a POSIX target")
+  -- Only the POSIX hosts write the .tix file at exit.
+  when (buildCoverage options && buildTarget options == Wasm32Wasip3) $
+    ioError (userError "--coverage needs a POSIX target")
   storeRoot <- maybe defaultStoreRoot pure (buildStoreRoot options)
   let target = buildTarget options
       targetDirectory = nativeTargetStoreDirectory target
@@ -232,8 +236,13 @@ linkPrograms reporter options adjust targetsOf = do
       verbose message = when (buildVerbose options) (report (ProgressLog message))
       printTimings = if buildPrintTimings options then Just (report . ProgressLog) else Nothing
   levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (buildLto options) (buildOptimization options)
+  -- A whole-program build optimizes the modules of the named packages
+  -- together with the modules of the dependencies. The passes could then
+  -- copy a tick box into a module of a dependency.
+  when (buildCoverage options && compileLto levelConfig) $
+    ioError (userError "--coverage needs a build of each module: use -O0 or -O1 without --lto")
   let config =
-        adjust
+        (if buildCoverage options then coverageCompileConfig else id) . adjust $
           levelConfig
             { compileKeepCore = buildKeepCore options,
               compileRemarks = buildRemarks options,

@@ -16,7 +16,8 @@ module Aihc.Cli.Test
 where
 
 import Aihc.Cli.Build (BuiltProgram (..), buildTestSuites)
-import Aihc.Cli.Install (ModuleCompileConfig, withSearchPath)
+import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
+import Aihc.Cli.Install (ModuleCompileConfig, defaultBuildRoot, withSearchPath)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..), TestOptions (..))
 import Aihc.Cli.Progress (ProgressReporter, withProgress)
 import Aihc.Cli.Splice (withSplices)
@@ -24,7 +25,9 @@ import Aihc.PackagePlan.Project (Project (..), ProjectPackage (..), selectProjec
 import Control.Monad (forM, unless, when)
 import Data.Map.Strict qualified as Map
 import GHC.IO.Handle (hDuplicate)
-import System.Directory (makeAbsolute)
+import Data.Maybe (fromMaybe)
+import System.Directory (doesFileExist, makeAbsolute, removeFile)
+import System.FilePath ((<.>))
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..), exitFailure)
 import System.IO (Handle, hFlush, hPutStrLn, stderr, stdout)
@@ -39,12 +42,42 @@ data TestSuiteResult = TestSuiteResult
 
 -- | Build with the progress on stderr, then run each test suite with its
 -- output on stdout. The command fails when a test suite fails.
+--
+-- With @--coverage@, each test suite writes its counters to a @.tix@ file
+-- beside its executable. The command removes an old file first, so the
+-- counts are the counts of this run only. After the runs, the command
+-- prints the coverage of each test suite.
 runTest :: (ModuleCompileConfig -> ModuleCompileConfig) -> TestOptions -> IO ()
 runTest adjust options = do
-  programs <- withProgress stderr (\reporter -> buildTestsWith reporter adjust options)
+  built <- withProgress stderr (\reporter -> buildTestsWith reporter adjust options)
+  programs <-
+    if testCoverage options
+      then forM built $ \program -> do
+        tix <- makeAbsolute (builtOutput program <.> "tix")
+        exists <- doesFileExist tix
+        when exists (removeFile tix)
+        pure program {builtEnvironment = ("HPCTIXFILE", tix) : builtEnvironment program}
+      else pure built
   results <- runTestSuites stdout (testArguments options) programs
+  when (testCoverage options) (mapM_ (reportTestCoverage options) programs)
   putStrLn (renderTestSummary results)
   unless (all ((== ExitSuccess) . resultExitCode) results) exitFailure
+
+-- | Print the coverage of the run of a test suite. The @.mix@ files are in
+-- the directories @hpc@ below the build root of its package.
+reportTestCoverage :: TestOptions -> BuiltProgram -> IO ()
+reportTestCoverage options program = do
+  let tix = fromMaybe (builtOutput program <.> "tix") (lookup "HPCTIXFILE" (builtEnvironment program))
+  exists <- doesFileExist tix
+  if not exists
+    then putStrLn ("Test suite " <> builtName program <> " wrote no coverage file: no covered module ran.")
+    else do
+      root <- makeAbsolute (fromMaybe (defaultBuildRoot (builtPackageRoot program)) (testBuildRoot options))
+      directories <- findMixDirectories root
+      modules <- loadCoverage directories =<< readTixFile tix
+      putStrLn ("Coverage of test suite " <> builtName program <> ":")
+      putStr (renderSummary (foldMap summarize modules))
+      putStrLn ("For each module: aihc coverage report --per-module " <> unwords ["--hpcdir " <> directory | directory <- directories] <> " " <> tix)
 
 -- | Build the test suites that the input names. @all@ builds the test
 -- suites of every package of the project, one package after another, and
@@ -144,6 +177,7 @@ testBuildOptions options =
       buildCheckPrimBounds = testCheckPrimBounds options,
       buildProfileAllocations = False,
       buildTicky = False,
+      buildCoverage = testCoverage options,
       buildProfile = False,
       buildDebugSymbols = False,
       buildInfoTableMap = False,

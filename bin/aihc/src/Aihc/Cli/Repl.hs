@@ -900,6 +900,7 @@ imageOptions target options root =
       buildCheckPrimBounds = False,
       buildProfileAllocations = False,
       buildTicky = False,
+      buildCoverage = False,
       buildProfile = False,
       buildDebugSymbols = False,
       buildInfoTableMap = False,

@@ -1,10 +1,11 @@
 # Command line
 
-The `aihc` executable has six commands.
+The `aihc` executable has seven commands.
 
 | Command | Purpose |
 | --- | --- |
 | `aihc build INPUT` | Build one executable from a main module, or every executable of a Cabal package. |
+| `aihc coverage report TIX` | Show the program coverage of a run. See [Program coverage](coverage.md). |
 | `aihc install PACKAGE` | Build and install one Cabal library into the store. |
 | `aihc link-exe BUNDLE` | Link one executable from a bundle that `build --no-link` wrote. |
 | `aihc plan INPUT` | Solve the dependency plan of a Cabal package and print it. |
@@ -45,6 +46,7 @@ aihc build INPUT [OPTIONS]
 | `--info-table-map` | Give each info table of the local packages its source: the binding, the module, the file, and the span. `GHC.InfoProv.whereFrom`, the eventlog, and the `-hi` heap profile use it. See [Info table map](profiling.md#info-table-map). The `wasm32-wasip3` target does not have this option. |
 | `--no-link` | Compile only. Write the objects and a `link.args` response file to a bundle directory. |
 | `--ticky` | Count the entries of each function. See [Ticky counters](ticky-counters.md). |
+| `--coverage` | Count the evaluations of each part of the local packages. See [Program coverage](coverage.md). |
 | `--verbose` | Print each build step. |
 | `--print-timings` | Print the time of each compiler stage. For a `--lto` link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link. |
 | `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
@@ -70,6 +72,7 @@ The command compiles the test suites and their dependencies at `-O1` by default,
 | `-O LEVEL` | Select the optimization level. See [Optimization levels](#optimization-levels). |
 | `--lto` | Compile each module to System FC only, and compile the merged program once. |
 | `-WFLAG`, `-w` | Select the warnings of the local packages. See [Warnings](warnings.md). |
+| `--coverage` | Count the evaluations of each part of the local packages, and show the coverage of each test suite. See [Program coverage](coverage.md). |
 | `--verbose` | Print each build step. |
 
 ## Repl
