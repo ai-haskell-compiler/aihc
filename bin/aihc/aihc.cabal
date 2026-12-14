@@ -169,17 +169,6 @@ flag embed-core-libs
   default: True
   manual: True
 
-flag ghc-experimental
-  description:
-    Take the module GHC.Profiling.Eras from the package ghc-experimental.
-    GHC 9.10 and later have this module only in ghc-experimental. The aihc
-    core libraries have it in base, and aihc has no ghc-experimental
-    package. Thus, cabal.project sets this flag to false for the builds
-    with aihc.
-
-  default: True
-  manual: True
-
 flag hackage
   description:
     Read the Hackage index and download the Hackage releases that a plan
@@ -423,9 +412,6 @@ library
       aihc:http,
   else
     hs-source-dirs: hackage/disabled
-
-  if flag(ghc-experimental)
-    build-depends: ghc-experimental
 
   if flag(pretty-ui)
     hs-source-dirs: pretty-ui/enabled

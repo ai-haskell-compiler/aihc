@@ -1,0 +1,17 @@
+cabal-version: 3.8
+name: aihc-experimental
+version: 9.1204.0
+build-type: Simple
+license: NONE
+synopsis: API-compatible stand-in for ghc-experimental
+description:
+  aihc-base has the modules of ghc-experimental that aihc supports. This
+  package has no modules of its own. It gives these modules of aihc-base
+  again to a package that depends on ghc-experimental.
+
+library
+  build-depends: base
+  reexported-modules:
+    GHC.Profiling.Eras
+
+  default-language: GHC2021

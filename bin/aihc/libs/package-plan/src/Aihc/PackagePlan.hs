@@ -1161,6 +1161,8 @@ lookupCoreProvider name =
     "system-cxx-std-lib" -> Just systemCxxStdLibProvider
     "ghc-bignum" -> Just aihcBignumProvider
     "aihc-bignum" -> Just aihcBignumProvider
+    "ghc-experimental" -> Just aihcExperimentalProvider
+    "aihc-experimental" -> Just aihcExperimentalProvider
     _ -> Nothing
 
 -- | Every standin under @core-libs@, with the version of the boot library it
@@ -1178,7 +1180,8 @@ coreProviders = map (uncurry coreProvider) coreProviderSources
         ("aihc-internal", "core-libs" </> "aihc-internal"),
         ("aihc-template-haskell", "core-libs" </> "aihc-template-haskell"),
         ("system-cxx-std-lib", "core-libs" </> "system-cxx-std-lib"),
-        ("aihc-bignum", "core-libs" </> "aihc-bignum")
+        ("aihc-bignum", "core-libs" </> "aihc-bignum"),
+        ("aihc-experimental", "core-libs" </> "aihc-experimental")
       ]
     coreProvider name sourceRel =
       CoreProvider
@@ -1222,6 +1225,10 @@ systemCxxStdLibProvider = namedCoreProvider "system-cxx-std-lib"
 -- | The modules of ghc-bignum, which aihc-base has.
 aihcBignumProvider :: CoreProvider
 aihcBignumProvider = namedCoreProvider "aihc-bignum"
+
+-- | The modules of ghc-experimental that aihc supports, which aihc-base has.
+aihcExperimentalProvider :: CoreProvider
+aihcExperimentalProvider = namedCoreProvider "aihc-experimental"
 
 -- | The versions a file's @MIN_VERSION_*@ macros report, from the manifests
 -- of the packages it is compiled against. A standin is reachable under both
