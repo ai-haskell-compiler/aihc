@@ -289,7 +289,7 @@ renderPassTable units
         "# The optimize stage also has the graft and the strip of the interfaces.",
         "# Without --print-timings, the graft is lazy, and the first pass has its time.",
         renderColumns
-          (replicate 5 False <> [True, True])
+          ([True] <> replicate 4 False <> [True, True])
           ( ["pass", "units", "time_ms", "percent", "max_ms", "max_package", "max_unit"]
               : map renderPass (sortOn (\(_, rows) -> negate (sum (map snd rows))) (Map.toList passes))
           )
