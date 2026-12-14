@@ -28,7 +28,7 @@ import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Dict (DictResult (..), reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
 import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
 import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
-import Aihc.Tc.Solve.FunDep (improveFunDeps, superClassEqualities)
+import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveFunDeps, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
@@ -162,7 +162,9 @@ drained inerts
       if null progressed
         then do
           givens <- getGivenPredicates
-          entailed <- superClassEqualities (inertDicts inerts)
+          superClassEntailed <- superClassEqualities (inertDicts inerts)
+          dependencyEntailed <- dependencyEqualities givens (inertDicts inerts)
+          let entailed = superClassEntailed <> dependencyEntailed
           improvedInScope <- improveStuckEqualities givens entailed (map ctPred stuck)
           -- An equality that left a scope with givens can need them for
           -- the improvement. The argument @\\(p :: Proxy p) -> ...@ of
@@ -396,7 +398,7 @@ solveImplication impl = do
   -- these kinds, so the givens must be in scope.
   entailed <- withGivenPredicates givenPredicates $ do
     improveImplicationWanteds givenPredicates dictionaryWanteds
-    superClassEqualities dictionaryWanteds
+    (<>) <$> superClassEqualities dictionaryWanteds <*> dependencyEqualities givenPredicates dictionaryWanteds
   deferredEqualities <- solveImplicationEqualities skolems givenPredicates entailed givenEqs equalityWanteds
   -- The equalities of the branch can solve a determining parameter of a
   -- dictionary wanted. Thus the improvement runs again after them. In

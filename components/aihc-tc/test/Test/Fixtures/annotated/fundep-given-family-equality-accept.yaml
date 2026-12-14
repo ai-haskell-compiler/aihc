@@ -1,0 +1,21 @@
+extensions: [TypeFamilies, GADTs, FunctionalDependencies, FlexibleContexts, FlexibleInstances, UndecidableInstances, TypeOperators, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, FunctionalDependencies, FlexibleContexts, UndecidableInstances, TypeOperators, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  data Full a
+  data AST (sym :: Type -> Type) sig
+  type family SmartFun (sym :: Type -> Type) sig
+  type instance SmartFun sym (Full a) = AST sym (Full a)
+  type family SmartSym f :: Type -> Type
+  type instance SmartSym (AST sym sig) = sym
+  class SyntacticN f internal | f -> internal where
+    sugarN :: internal -> f
+  mk :: (f ~ SmartFun sup sig, sup ~ SmartSym f) => proxy sig -> f
+  mk = mk
+  use :: (fi ~ SmartFun sup sig, sup ~ SmartSym fi, SyntacticN f fi) => proxy sig -> f
+  use p = sugarN (mk p)
+typechecks: [true]
+status: pass
+reason: The dependency of the given SyntacticN f fi gives SmartFun t0 sig ~ fi for the wanted. This equality rewrites the wanted t0 ~ SmartSym (SmartFun t0 sig) to t0 ~ SmartSym fi, and the given then gives t0 := sup. This is a reduced form of sugarSym in syntactic.
