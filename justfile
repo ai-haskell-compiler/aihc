@@ -42,7 +42,6 @@ check:
   nix develop --quiet --command bash -c 'find components tooling bin core-libs scripts test -type f \( -name "*.c" -o -name "*.h" \) -not -path "*/dist-newstyle/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 | xargs -0 -r clang-format --dry-run --Werror'
   nix develop --quiet --command scripts/clang-tidy-all.sh
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
-  scripts/embed-data-files.sh --check
   nix develop --quiet --command scripts/check-core-libs-warnings.sh
   TASTY_HEDGEHOG_TESTS=1000 {{aihc_test}}
 

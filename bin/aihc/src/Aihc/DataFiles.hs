@@ -1,10 +1,10 @@
 -- | Access to the data files of the package: the runtime sources that the
 -- repl and the wasm engine read.
 --
--- The executable holds the data files. @scripts/embed-data-files.sh@ writes
--- them into a C file as one archive, and the library compiles that file.
--- Thus an executable that a person only builds, and then copies or runs in
--- place, finds its data files. It needs no installation.
+-- The executable holds the data files. @cbits/aihc_data_files.c@ embeds
+-- them with @#embed@ while the compiler compiles that file. Thus an
+-- executable that a person only builds, and then copies or runs in place,
+-- finds its data files. It needs no installation.
 --
 -- The data directory of the generated @Paths_aihc@ module is not used. It
 -- names a directory under @/usr/local@ that exists only after an
@@ -15,15 +15,15 @@ module Aihc.DataFiles
   )
 where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (forM, forM_, unless)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
-import Data.Word (Word64, Word8)
+import Data.Word (Word64)
+import Foreign.C.String (CString, peekCString)
 import Foreign.C.Types (CChar)
-import Foreign.Ptr (Ptr, castPtr)
-import Foreign.Storable (peek)
+import Foreign.Ptr (Ptr)
 import Numeric (showHex)
 import System.Directory
   ( XdgDirectory (XdgCache),
@@ -36,11 +36,14 @@ import System.Directory
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hClose, openBinaryTempFile)
-import System.IO.Unsafe (unsafePerformIO)
 
-foreign import ccall "&aihc_data_files" archiveStart :: Ptr Word8
+foreign import ccall unsafe "aihc_data_file_count" fileCount :: IO Word64
 
-foreign import ccall "&aihc_data_files_size" archiveSizeCell :: Ptr Word64
+foreign import ccall unsafe "aihc_data_file_path" filePath :: Word64 -> IO CString
+
+foreign import ccall unsafe "aihc_data_file_contents" fileContents :: Word64 -> IO (Ptr CChar)
+
+foreign import ccall unsafe "aihc_data_file_size" fileSize :: Word64 -> IO Word64
 
 -- | Resolve a path under the data directory.
 getDataFileName :: FilePath -> IO FilePath
@@ -61,34 +64,20 @@ getDataDirectory = do
     Just directory | not (null directory) -> pure directory
     _ -> do
       cache <- getXdgDirectory XdgCache "aihc"
-      let directory = cache </> "data" </> take 32 (hexadecimal (SHA256.hash embeddedArchive))
-      forM_ embeddedFiles $ \(relative, contents) -> writeIfDifferent (directory </> relative) contents
+      files <- embeddedFiles
+      let directory = cache </> "data" </> take 32 (hexadecimal (SHA256.hash (BS.concat (concat [[BS8.pack relative, BS.singleton 0, contents, BS.singleton 0] | (relative, contents) <- files]))))
+      forM_ files $ \(relative, contents) -> writeIfDifferent (directory </> relative) contents
       pure directory
 
--- | The archive in the executable.
-embeddedArchive :: ByteString
-embeddedArchive = unsafePerformIO $ do
-  size <- peek archiveSizeCell
-  BS.packCStringLen (castPtr archiveStart :: Ptr CChar, fromIntegral size)
-{-# NOINLINE embeddedArchive #-}
-
--- | Each file of the archive, with its path relative to the data
--- directory. A file is its path, a NUL byte, its size in decimal, a NUL
--- byte, and its contents.
-embeddedFiles :: [(FilePath, ByteString)]
-embeddedFiles = go embeddedArchive
-  where
-    go bytes
-      | BS.null bytes = []
-      | otherwise =
-          case BS.break (== 0) bytes of
-            (path, afterPath) ->
-              case BS.break (== 0) (BS.drop 1 afterPath) of
-                (sizeText, afterSize)
-                  | Just (size, _) <- BS8.readInt sizeText ->
-                      let (contents, rest) = BS.splitAt size (BS.drop 1 afterSize)
-                       in (BS8.unpack path, contents) : go rest
-                _ -> error "The data files in the executable are not valid"
+-- | Each embedded file, with its path relative to the data directory.
+embeddedFiles :: IO [(FilePath, ByteString)]
+embeddedFiles = do
+  count <- fileCount
+  forM [0 .. count - 1] $ \index -> do
+    path <- filePath index >>= peekCString
+    size <- fileSize index
+    contents <- fileContents index >>= \start -> BS.packCStringLen (start, fromIntegral size)
+    pure (path, contents)
 
 -- | Write a file unless the file holds these contents already.
 writeIfDifferent :: FilePath -> ByteString -> IO ()

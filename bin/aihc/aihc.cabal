@@ -370,8 +370,8 @@ library
   c-sources:
     cbits/aihc_clone.c
     cbits/aihc_cpu_time.c
+    cbits/aihc_data_files.c
     cbits/aihc_heap_era.c
-    cbits/generated/data_files.c
 
   hs-source-dirs:
     src
