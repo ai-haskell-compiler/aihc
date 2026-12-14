@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc
-version: 0.3.8
+version: 1.0.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -392,7 +392,7 @@ library
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     aihc-resolve ==0.3.8,
-    aihc-tc ==0.3.8,
+    aihc-tc ==0.4.0,
     array >=0.5 && <0.6,
     async >=2.2 && <3,
     base >=4.16 && <4.23,
@@ -697,7 +697,7 @@ test-suite spec
     aihc:package-plan,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     aihc-resolve ==0.3.8,
-    aihc-tc ==0.3.8,
+    aihc-tc ==0.4.0,
     async >=2.2 && <3,
     base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,

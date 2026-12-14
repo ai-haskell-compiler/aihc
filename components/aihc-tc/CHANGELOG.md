@@ -1,5 +1,13 @@
 # Changelog for aihc-tc
 
+## 0.4.0
+
+- Use `aihc-resolve` 0.3.8.
+- Count the invisible kind arguments of the class in the instance head when the instance termination check runs, as GHC does.
+- Look through parentheses at the head of a type synonym application.
+- Compare type literals and kinded type constructors in a pattern binding signature.
+- Give a missing record field the error call `recConError` with the source location of the construction.
+
 ## 0.3.8
 
 - The version of `aihc-tc` is now the same as the version of `aihc`.
