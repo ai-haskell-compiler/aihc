@@ -410,6 +410,20 @@
       touch "$out"
     '';
 
+  # The C file that puts the data files into the aihc executable is
+  # committed, so a build needs no extra step. This keeps it what
+  # scripts/embed-data-files.sh writes from the runtime sources.
+  embeddedDataFiles =
+    pkgs.runCommand "aihc-embedded-data-files" {
+      nativeBuildInputs = [pkgs.coreutils pkgs.findutils];
+    } ''
+      mkdir -p scripts bin
+      cp ${../embed-data-files.sh} scripts/embed-data-files.sh
+      cp -r ${sources.aihcSrc pkgs}/bin/aihc bin/aihc
+      bash scripts/embed-data-files.sh --check
+      touch "$out"
+    '';
+
   cabalFormat = mkSourceCheck "aihc-cabal-format" (sources.cabalSrc pkgs) [pkgs.haskellPackages.cabal-gild pkgs.findutils] ''
     failed=0
     while IFS= read -r -d "" file; do
@@ -936,6 +950,7 @@ in {
       c-lint = cLint;
       c-format = cFormat;
       wit-bindings = witBindings;
+      embedded-data-files = embeddedDataFiles;
       cabal-format = cabalFormat;
     }
     // pkgs.lib.optionalAttrs (aihcTestSuites ? aihc-test-suites) {

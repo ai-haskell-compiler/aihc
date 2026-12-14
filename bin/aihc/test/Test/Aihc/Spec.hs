@@ -17,6 +17,7 @@ import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable, runExecutableWith)
+import Aihc.DataFiles (getDataFileName)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
@@ -42,8 +43,8 @@ import Aihc.Yaml (decodeYamlFile)
 import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedModule, runClosure, startGuest, withEngine)
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (async, cancel, waitCatch)
-import Control.Exception (IOException, SomeException, bracket, displayException, try)
-import Control.Monad (foldM, forM, forM_, void, when, (>=>))
+import Control.Exception (IOException, SomeException, bracket, bracket_, displayException, try)
+import Control.Monad (foldM, forM, forM_, void, when, zipWithM_, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
@@ -150,6 +151,7 @@ tests =
                        testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
                        testCase "gives the exit code of the executable to run" test_runExitCode,
                        testCase "gives the added environment to the executable to run" test_runAddedEnvironment,
+                       testCase "finds the data files in the executable without aihc_datadir" test_embeddedDataFiles,
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
@@ -704,6 +706,33 @@ withEnvironment variables action =
     (mapM (\(name, value) -> (,) name <$> lookupEnv name <* setEnv name value) variables)
     (mapM_ (\(name, previous) -> maybe (unsetEnv name) (setEnv name) previous))
     (const action)
+
+-- | Without @aihc_datadir@, the executable writes its data files to the
+-- cache directory. Each file must be the file of the source tree. A
+-- generated C file that is out of date, or a data file that the archive
+-- lacks, shows here.
+test_embeddedDataFiles :: Assertion
+test_embeddedDataFiles = do
+  source <- fromMaybe "." <$> lookupEnv "aihc_datadir"
+  relatives <- concat <$> mapM (listFiles source) ["compiler/native/runtime", "compiler/wasm/runtime"]
+  assertBool "the source tree has data files" (not (null relatives))
+  withSystemTempDirectory "aihc-data-files" $ \cache -> do
+    previous <- mapM lookupEnv ["aihc_datadir", "XDG_CACHE_HOME"]
+    let restore = zipWithM_ (\name -> maybe (unsetEnv name) (setEnv name)) ["aihc_datadir", "XDG_CACHE_HOME"] previous
+    bracket_ (unsetEnv "aihc_datadir" >> setEnv "XDG_CACHE_HOME" cache) restore $
+      forM_ relatives $ \relative -> do
+        written <- getDataFileName relative
+        assertBool (relative <> " is not in the cache directory") (cache `isPrefixOf` written)
+        expected <- BS.readFile (source </> relative)
+        actual <- BS.readFile written
+        assertEqual relative expected actual
+  where
+    listFiles root directory = do
+      names <- listDirectory (root </> directory)
+      fmap concat $ forM names $ \name -> do
+        let relative = directory </> name
+        isDirectory <- doesDirectoryExist (root </> relative)
+        if isDirectory then listFiles root relative else pure [relative]
 
 test_parsePackageTarget :: Assertion
 test_parsePackageTarget = do

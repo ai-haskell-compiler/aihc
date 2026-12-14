@@ -25,12 +25,13 @@ Build the `aihc` executable:
 
 ```bash
 aihc build aihc --locked -O1 --executable aihc -o .aihc-target/bin
-export aihc_datadir="$PWD/bin/aihc"
 ```
 
 The executable is `.aihc-target/bin/aihc`.
 Put its directory on your `PATH`.
-The executable reads its data files from `aihc_datadir`.
+The executable holds its data files.
+It needs no installation.
+Set `aihc_datadir` to a directory to make the executable read its data files from that directory.
 
 ## Build a program
 
