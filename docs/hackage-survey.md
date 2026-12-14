@@ -340,7 +340,7 @@ compile again the packages that failed with aihc, give the option
 | persistent | 2.18.1.0 | pass | pass |  |
 | persistent-mongoDB | 2.13.1.0 | fail | - | The plan has packages with known defects: |
 | persistent-postgresql | 2.14.3.0 | pass | ghc fail |  |
-| persistent-sqlite | 2.13.3.1 | pass | fail | src/Init.hs:87:8: error: module ‘Control.Monad.Logger’ not found |
+| persistent-sqlite | 2.13.3.1 | pass | fail | <unknown location in EntityEmbedTest>: error: newtype deriving cannot prove a safe coercion for method == |
 | persistent-template | 2.12.0.0 | pass | none |  |
 | phino | 0.0.173 | pass | ghc fail |  |
 | pointed | 5.0.5 | pass | none |  |
