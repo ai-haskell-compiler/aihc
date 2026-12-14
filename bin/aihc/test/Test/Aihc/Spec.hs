@@ -16,7 +16,7 @@ import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, read
 import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
 import Aihc.Cli.Repl (ReplStreams (..), replSession)
-import Aihc.Cli.Run (runExecutable)
+import Aihc.Cli.Run (runExecutable, runExecutableWith)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
@@ -149,6 +149,7 @@ tests =
                        testCase "parses the run command at level 1" test_runCommandOptions,
                        testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
                        testCase "gives the exit code of the executable to run" test_runExitCode,
+                       testCase "gives the added environment to the executable to run" test_runAddedEnvironment,
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
@@ -2201,6 +2202,12 @@ test_runExitCode = do
   assertEqual "exit 3" (ExitFailure 3) =<< runExecutable "/bin/sh" ["-c", "exit 3"]
   assertEqual "SIGTERM" (ExitFailure 143) =<< runExecutable "/bin/sh" ["-c", "kill -TERM $$"]
   assertEqual "exit 0" ExitSuccess =<< runExecutable "/bin/sh" ["-c", "exit 0"]
+
+-- | The added environment variables reach the executable, as the
+-- @<name>_datadir@ variable of a package must reach its @Paths_@ module.
+test_runAddedEnvironment :: Assertion
+test_runAddedEnvironment =
+  assertEqual "variable" ExitSuccess =<< runExecutableWith [("aihc_datadir", "/data")] "/bin/sh" ["-c", "test \"$aihc_datadir\" = /data"]
 
 -- | Two dependencies can each hold a module of one name, as @filepath@ and
 -- @os-string@ both hold @System.OsString.Internal.Types@. The facts of both

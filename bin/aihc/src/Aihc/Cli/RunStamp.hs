@@ -134,7 +134,7 @@ prepareRunStamp extraKey options
       let variables = sort [(name, value) | (name, value) <- environment, "AIHC_" `isPrefixOf` name || name `elem` buildVariables]
           key =
             hashChunks
-              (map BS8.pack ["aihc-run-stamp-1", show keyOptions, extraKey, workingDirectory, identity, show variables])
+              (map BS8.pack ["aihc-run-stamp-2", show keyOptions, extraKey, workingDirectory, identity, show variables])
           -- The options that only change the messages of a build are not
           -- in the key.
           keyOptions = options {buildVerbose = False, buildPrintTimings = False}
@@ -166,27 +166,29 @@ buildVariables = ["PATH", "CPATH", "HOME", "XDG_CACHE_HOME", "SDKROOT", "DEVELOP
 -- Otherwise, the result is the digests of the inputs before the build:
 -- the fixed inputs, the source directory of the package, and the source
 -- directories of the stamp from an earlier build.
-checkRunStamp :: RunStamp -> IO (Either RunInputs FilePath)
+checkRunStamp :: RunStamp -> IO (Either RunInputs (FilePath, [(String, String)]))
 checkRunStamp stamp = do
   recorded <- readRunStamp stamp
-  let earlier = maybe Map.empty fst recorded
+  let earlier = maybe Map.empty (\(inputs, _, _) -> inputs) recorded
       entries = Set.toAscList (Set.fromList (runStampFixed stamp <> [(InputTree, runStampBase stamp)] <> Map.keys earlier))
   current <- Map.fromList <$> mapConcurrently (\entry@(kind, path) -> (entry,) <$> inputDigest stamp kind path) entries
   case recorded of
     -- An input that the request has now and the stamp does not have, such
     -- as a new project file, is a change.
-    Just (inputs, executable) | current == inputs -> do
+    Just (inputs, executable, environment) | current == inputs -> do
       exists <- doesFileExist executable
-      pure (if exists then Right executable else Left current)
+      pure (if exists then Right (executable, environment) else Left current)
     _ -> pure (Left current)
 
 -- | Write the stamp of a build. The first inputs are the digests from before
 -- the build. The roots are the source directories of the local packages
--- of the build. If an input of both lists changed during the build, no
--- stamp is written.
-recordRunStamp :: RunStamp -> RunInputs -> [FilePath] -> FilePath -> IO ()
-recordRunStamp stamp before roots executable = do
+-- of the build. The environment is the variables that a run of the
+-- executable adds, with absolute paths as values. If an input of both lists
+-- changed during the build, no stamp is written.
+recordRunStamp :: RunStamp -> RunInputs -> [FilePath] -> FilePath -> [(String, String)] -> IO ()
+recordRunStamp stamp before roots executable environment = do
   canonicalRoots <- mapM canonicalizePath roots
+  canonicalEnvironment <- mapM (\(name, value) -> (,) name <$> canonicalizePath value) environment
   let entries = runStampFixed stamp <> [(InputTree, path) | path <- Set.toAscList (Set.fromList (runStampBase stamp : canonicalRoots))]
   after <- mapConcurrently (\entry@(kind, path) -> (entry,) <$> inputDigest stamp kind path) entries
   let unchanged = and [maybe True (== digest) (Map.lookup entry before) | (entry, digest) <- after]
@@ -194,7 +196,7 @@ recordRunStamp stamp before roots executable = do
     let path = runStampFile stamp
         temporary = path <> ".tmp"
     createDirectoryIfMissing True (takeDirectory path)
-    writeFile temporary (renderRunStamp stamp after executable)
+    writeFile temporary (renderRunStamp stamp after executable canonicalEnvironment)
     renameFile temporary path
 
 -- | The digest of one input.
@@ -271,20 +273,22 @@ parallelReads = 16
 
 -- | The text of a stamp. Each path is relative to the base directory of the
 -- stamp, so that the text does not depend on where the project is.
-renderRunStamp :: RunStamp -> [((InputKind, FilePath), String)] -> FilePath -> String
-renderRunStamp stamp inputs executable =
+renderRunStamp :: RunStamp -> [((InputKind, FilePath), String)] -> FilePath -> [(String, String)] -> String
+renderRunStamp stamp inputs executable environment =
   unlines
-    ( "aihc-run-stamp-1"
+    ( "aihc-run-stamp-2"
         : [show (kind, relativePath kind path, digest) | ((kind, path), digest) <- inputs]
           <> [show (relativeTo (runStampBase stamp) executable)]
+          <> [show [(name, relativeTo (runStampBase stamp) value) | (name, value) <- environment]]
     )
   where
     -- The pkg-config input has no path.
     relativePath InputPkgConfig path = path
     relativePath _ path = relativeTo (runStampBase stamp) path
 
--- | The inputs and the executable of the stamp, with absolute paths.
-readRunStamp :: RunStamp -> IO (Maybe (RunInputs, FilePath))
+-- | The inputs, the executable, and the added environment of the stamp,
+-- with absolute paths.
+readRunStamp :: RunStamp -> IO (Maybe (RunInputs, FilePath, [(String, String)]))
 readRunStamp stamp = do
   exists <- doesFileExist (runStampFile stamp)
   if not exists
@@ -292,12 +296,14 @@ readRunStamp stamp = do
     else do
       text <- tryIO (readFile' (runStampFile stamp))
       pure $ case fmap lines text of
-        Right ("aihc-run-stamp-1" : rest@(_ : _)) -> do
-          inputs <- mapM (readMaybe :: String -> Maybe (InputKind, FilePath, String)) (init rest)
-          executable <- readMaybe (last rest)
+        Right ("aihc-run-stamp-2" : rest@(_ : _ : _)) -> do
+          inputs <- mapM (readMaybe :: String -> Maybe (InputKind, FilePath, String)) (init (init rest))
+          executable <- readMaybe (last (init rest))
+          environment <- readMaybe (last rest) :: Maybe [(String, FilePath)]
           pure
             ( Map.fromList [((kind, if kind == InputPkgConfig then path else absolute path), digest) | (kind, path, digest) <- inputs],
-              absolute executable
+              absolute executable,
+              [(name, absolute value) | (name, value) <- environment]
             )
         _ -> Nothing
   where
