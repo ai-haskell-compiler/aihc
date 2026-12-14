@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate the WASI 0.3 C bindings of the aihc-rts package from the
-# component world under bin/aihc/compiler/wasm/runtime/wit, or check that
+# component world under core-libs/aihc-data/wasm/wit, or check that
 # the committed bindings are what wit-bindgen writes today.
 #
 # The bindings are committed so that a compiler needs no wit-bindgen to
@@ -33,7 +33,7 @@ case "$mode" in
 esac
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-world="$repo_root/bin/aihc/compiler/wasm/runtime/wit"
+world="$repo_root/core-libs/aihc-data/wasm/wit"
 committed="$repo_root/core-libs/aihc-rts/wasm/generated"
 
 generated="$(mktemp -d)"

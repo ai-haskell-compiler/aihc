@@ -39,6 +39,7 @@ module Aihc.PackagePlan
     dependencyVersionsFromManifests,
     coreProviders,
     coreProviderSourcePath,
+    coreLibsFilePath,
     coreLibsEmbedded,
     sourceTreeDigest,
     aihcRtsProvider,
@@ -110,7 +111,7 @@ import System.Directory
   ( XdgDirectory (XdgCache),
     createDirectoryIfMissing,
     doesDirectoryExist,
-    doesFileExist,
+    doesPathExist,
     getCurrentDirectory,
     getXdgDirectory,
     listDirectory,
@@ -1249,34 +1250,50 @@ dependencyVersionsFromManifests manifests =
 coreLibsEmbedded :: Bool
 coreLibsEmbedded = isJust embeddedCoreLibs
 
--- | The source directory of a core library. @AIHC_CORE_LIBS_ROOT@ names
--- the directory that holds @core-libs@ when it is set. Otherwise a release
--- build uses the sources in its executable, and a development build looks
--- for @core-libs@ in the current directory and in each parent directory.
--- A release build does not look in the current directory, because a
--- checkout there can have sources that are different from its own.
+-- | The source directory of a core library. See 'coreLibsFilePath'.
 coreProviderSourcePath :: CoreProvider -> IO FilePath
-coreProviderSourcePath provider = do
+coreProviderSourcePath provider =
+  coreLibsPath
+    (coreProviderSourceRel provider)
+    (coreProviderSourceRel provider </> coreProviderName provider <> ".cabal")
+
+-- | The path of a file or a directory under @core-libs@, for example
+-- @aihc-data/wasm/driver.mjs@. The compiler gets its runtime files in this
+-- way, so the executable needs no installed data directory.
+--
+-- @AIHC_CORE_LIBS_ROOT@ names the directory that holds @core-libs@ when it
+-- is set. Otherwise a release build uses the sources in its executable, and
+-- a development build looks for the file in the current directory and in
+-- each parent directory. A release build does not look in the current
+-- directory, because a checkout there can have sources that are different
+-- from its own.
+coreLibsFilePath :: FilePath -> IO FilePath
+coreLibsFilePath relative = coreLibsPath path path
+  where
+    path = "core-libs" </> relative
+
+-- | The path under the directory that holds @core-libs@. A development
+-- build finds that directory with the marker, a path that must exist under
+-- it.
+coreLibsPath :: FilePath -> FilePath -> IO FilePath
+coreLibsPath relative marker = do
   override <- lookupEnv "AIHC_CORE_LIBS_ROOT"
   case (override, embeddedCoreLibs) of
-    (Just root, _) -> pure (root </> providerRel)
-    (Nothing, Just files) -> (</> providerRel) <$> extractEmbeddedCoreLibs files
+    (Just root, _) -> pure (root </> relative)
+    (Nothing, Just files) -> (</> relative) <$> extractEmbeddedCoreLibs files
     (Nothing, Nothing) -> do
       cwd <- getCurrentDirectory
-      findAncestorContaining providerMarker cwd
+      findAncestorContaining cwd
   where
-    providerRel = coreProviderSourceRel provider
-    providerMarker = providerRel </> coreProviderName provider <> ".cabal"
-
-    findAncestorContaining marker dir = do
-      exists <- doesFileExist (dir </> marker)
+    findAncestorContaining dir = do
+      exists <- doesPathExist (dir </> marker)
       if exists
-        then pure (dir </> providerRel)
+        then pure (dir </> relative)
         else do
           let parent = takeDirectory dir
           if parent == dir
-            then ioError (userError ("Could not find local core library " <> providerRel <> " from current directory"))
-            else findAncestorContaining marker parent
+            then ioError (userError ("Could not find " <> marker <> " from the current directory. Set AIHC_CORE_LIBS_ROOT to the directory that holds core-libs."))
+            else findAncestorContaining parent
 
 -- | Write the core-libs sources of the executable to the cache, unless
 -- they are there, and give the directory that holds @core-libs@. The

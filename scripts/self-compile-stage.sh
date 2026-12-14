@@ -134,9 +134,7 @@ log_dir="$work_directory/logs"
 mkdir -p "$log_dir"
 
 # A compiler that aihc compiled does not know the repository. It reads the
-# runtime headers from aihc_datadir and the core libraries from
-# AIHC_CORE_LIBS_ROOT.
-export aihc_datadir="$repo_root/bin/aihc"
+# core libraries and its runtime files from AIHC_CORE_LIBS_ROOT.
 export AIHC_CORE_LIBS_ROOT="$repo_root"
 
 # The level is part of the identity of an installed package, so each build

@@ -179,8 +179,9 @@ relaunch Relaunch {relaunchExecutable, relaunchRoot, relaunchRepository, relaunc
                   (commitVariable, relaunchCommit),
                   (slotVariable, relaunchSlot),
                   ("AIHC_TEST_ROOT", relaunchRoot),
-                  -- The new executable reads its data files from its worktree.
-                  ("aihc_datadir", relaunchRoot </> "bin" </> "aihc")
+                  -- The new executable reads the core libraries and its
+                  -- runtime files from its worktree.
+                  ("AIHC_CORE_LIBS_ROOT", relaunchRoot)
                 ]
             )
             (Map.fromList environment)

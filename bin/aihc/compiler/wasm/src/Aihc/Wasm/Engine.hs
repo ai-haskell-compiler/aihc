@@ -81,18 +81,18 @@ import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), create
 
 -- | The driver script that the Node.js process runs.
 engineDriverPath :: IO FilePath
-engineDriverPath = getDataFileName "compiler/wasm/runtime/driver.mjs"
+engineDriverPath = getDataFileName "wasm/driver.mjs"
 
 -- | The source of the guest: the main module of an image that runs
 -- closures. Build it with the image link to get such an image.
 engineGuestPath :: IO FilePath
-engineGuestPath = getDataFileName "compiler/wasm/runtime/Guest.hs"
+engineGuestPath = getDataFileName "wasm/Guest.hs"
 
 -- | The source files of the native engine of the repl: the main module
 -- and the C file of the protocol. Build them as one executable with the
 -- image link of a native target.
 nativeGuestPaths :: IO (FilePath, FilePath)
-nativeGuestPaths = (,) <$> getDataFileName "compiler/native/runtime/Guest.hs" <*> getDataFileName "compiler/native/runtime/aihc_repl_engine.c"
+nativeGuestPaths = (,) <$> getDataFileName "native/Guest.hs" <*> getDataFileName "native/aihc_repl_engine.c"
 
 -- | The Node.js command. @AIHC_NODE@ replaces the default command.
 engineNodeCommand :: IO FilePath

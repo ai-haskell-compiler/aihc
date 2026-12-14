@@ -19,6 +19,8 @@ fi
 status=0
 for directory in core-libs/*/; do
   library="$(basename "$directory")"
+  # aihc-data has the runtime files of the compiler. It is not a package.
+  [ -f "$directory/$library.cabal" ] || continue
   echo "Check the warnings of $library"
   aihc install "core-libs/$library" --no-code -O0 -Wall -Werror "$@" || status=1
 done
