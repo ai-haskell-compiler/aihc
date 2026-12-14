@@ -124,7 +124,6 @@ import Aihc.Cli.BuildStamp
 import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOptions)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
-import Aihc.Cli.HeapEra (nextHeapEra)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
 import Aihc.Cli.LiveHeap (measureLiveHeap)
 import Aihc.Cli.Memo (newMemo)
@@ -370,6 +369,7 @@ import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle.Lock qualified as HandleLock
+import GHC.Profiling.Eras (incrementUserEra)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
@@ -5950,6 +5950,15 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
       | otherwise = do
           stale <- doesFileExist remarksPath
           when stale (removeFile remarksPath)
+
+-- | Start the next era of the heap census by era. The compiler starts one
+-- for each FC pass and for each backend phase: GRIN, the points-to
+-- analysis, and the native object. The call adds one to a variable of the
+-- runtime. It does not allocate and does not evaluate data, so it has no
+-- cost when the census is off. See
+-- docs/aihc-manual/src/developers/heap-eras.md.
+nextHeapEra :: IO ()
+nextHeapEra = void (incrementUserEra 1)
 
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.

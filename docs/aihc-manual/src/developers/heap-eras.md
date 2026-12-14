@@ -161,10 +161,11 @@ An increment is one foreign call that adds one to a variable.
 It does not allocate, and it does not evaluate data.
 Thus it costs nothing that a measurement can see when the census is off.
 
-The module `Aihc.Cli.HeapEra` of the compiler calls the RTS function `incrementUserEra` directly.
-GHC has `GHC.Profiling.Eras` only in the package `ghc-experimental`, and aihc does not have that package.
-The aihc RTS has the function since aihc 0.3.8.
-The RTS of GHC has it since GHC 9.10.
+The compiler imports `incrementUserEra` from `GHC.Profiling.Eras`.
+The aihc core libraries have this module since aihc 0.3.8.
+GHC has it since GHC 9.10, but only in the package `ghc-experimental`.
+The flag `ghc-experimental` of `aihc.cabal` adds this package.
+`cabal.project.ghc-compat` sets the flag for the builds with GHC.
 
 To examine the memory of the compiler, build it with `--profile`.
 Then run it with `+RTS -he -i<seconds>`.
