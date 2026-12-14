@@ -3,14 +3,15 @@
 module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
+import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installWith, installWithConfig, parsePackageTarget)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
-import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (quietProgress, withProgress)
 import Aihc.Cli.Warning (WarningOptions (..), WarningSetting (..))
@@ -27,7 +28,7 @@ import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
-import Aihc.PackagePlan (CoreProvider (..), coreProviderSourcePath, coreProviders)
+import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Aihc.PackagePlan.Source (moduleDepsDigest, parseInterfaceFile, parsedFileDeps)
 import Aihc.Parser.Syntax qualified as Syntax
@@ -42,7 +43,7 @@ import Aihc.Wasm.Engine (Engine, engineGuestPath, linkSharedModule, loadSharedMo
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
-import Control.Monad (foldM, forM, forM_, void, (>=>))
+import Control.Monad (foldM, forM, forM_, void, when, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
@@ -50,7 +51,7 @@ import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
@@ -69,6 +70,7 @@ import System.Directory
     removeFile,
     setOwnerExecutable,
     setOwnerReadable,
+    setOwnerWritable,
     setPermissions,
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -130,13 +132,17 @@ tests =
                        testCase "writes a link bundle that link-exe turns into the executable" (test_buildModuleLinkBundle coreStore),
                        testCase "parses the optimization level" test_buildModuleOptimizationOption,
                        testCase "parses --check-prim-bounds" test_checkPrimBoundsOption,
+                       testCase "--version prints the name and a version number" test_versionOption,
                        testCase "builds every executable of a Cabal package" (test_buildExecutables coreStore),
+                       testCase "evaluates the inputs of a session in one native engine" (test_replNativeSession coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
-                       testCase "takes a unit from the build cache in the build that installs a store package" (test_buildCacheStagedDependency coreStore),
+                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency coreStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
+                       testCase "gives one toolchain identity to the same C compiler at two paths" test_toolchainIdentityPaths,
+                       testCase "gives a new toolchain identity when a C compiler at the same path adds a macro" test_toolchainIdentityMacro,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
                        testCase "runs a test suite with the executable of its own package on the search path" (test_testSuiteOwnTool coreStore),
                        testCase "parses the test command" test_testCommandOptions,
@@ -151,6 +157,7 @@ tests =
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
+                       testCase "removes the literate markup with the unlit program of the component" (test_buildLiterateFilter coreStore),
                        testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
@@ -206,19 +213,21 @@ tests =
                              testCase "converts the result of a Template Haskell computation in an engine image" (test_engineSplice engineStore),
                              testCase "runs the splices and quotes of a program" (test_buildSplices coreStore engineStore),
                              testCase "runs the splices of a test suite" (test_testSuiteSplices coreStore engineStore),
-                             testCase "evaluates the inputs of a session in one instance" (test_replSession engineStore)
+                             testCase "evaluates the inputs of a session in one instance" (test_replWasmSession engineStore)
                            ],
                        testCase "gives the same store in each place" (test_installReproducibleStore coreStore),
                        testCase "compiles and archives capi wrappers" (test_installCapi primStore),
                        testCase "spells capi pointer arguments from CTYPE pragmas" (test_installCapiCType primStore),
                        testCase "installs the runtime as the aihc-rts package" (test_installRuntimePackage primStore),
                        testCase "resolves an include of an RTS header" (test_installRtsHeaderInclude coreStore),
+                       testCase "defines the GHC version macros for a C source" (test_installCSourceGhcVersion coreStore),
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
                        testCase "core-libs versions match the emulated GHC release" test_coreLibsMatchRelease,
                        testCase "selects Cabal source dirs by target architecture" (test_installArchSourceDirs primStore),
+                       testCase "builds a Hackage release above a local package in place" (test_installHackageAboveLocal primStore),
                        testCase "applies the warning flags to stored warnings and compiles no module again" (test_installStoredWarnings coreStore),
                        -- This one installs aihc-prim into an empty store on purpose: it is
                        -- the test that covers the install the seed store performs.
@@ -492,7 +501,8 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoIncludeDirs = [includeDir],
               HackageCabal.fileInfoLanguage = Just "Haskell2010",
               HackageCabal.fileInfoDependencies = [],
-              HackageCabal.fileInfoPreprocessor = Nothing
+              HackageCabal.fileInfoPreprocessor = Nothing,
+              HackageCabal.fileInfoLiterateFilter = Nothing
             }
         -- The module includes a header of its own, so the compiler headers
         -- are not needed and their directory stays empty.
@@ -743,7 +753,7 @@ withBuildModuleSandbox getStore prefix action = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -1111,15 +1121,27 @@ test_buildQuoteBelow getStore =
     assertEqual "stdout" "TupE [Just (AppE (VarE GHC.Classes.not) (ConE GHC.Types.True)),Just (LitE (StringL \"q\"))]\nAppE (VarE GHC.Classes.not) (ConE GHC.Types.False)\n" out
     assertEqual "stderr" "" err
 
--- | A session evaluates each input in one instance. A later input uses the
+-- | A session evaluates each input in one WebAssembly instance. See
+-- 'replSessionWith'.
+test_replWasmSession :: IO (Maybe SeedStore) -> Assertion
+test_replWasmSession getStore = do
+  available <- getStore
+  forM_ available (replSessionWith ReplEngineWasm . pure)
+
+-- | A session evaluates each input in one native program. The compiler
+-- loads the code of each input into the memory of the program. See
+-- 'replSessionWith'. A host without a native backend has no native engine.
+test_replNativeSession :: IO SeedStore -> Assertion
+test_replNativeSession getStore =
+  when (isJust hostNativeTarget) (replSessionWith ReplEngineNative getStore)
+
+-- | A session evaluates each input in one engine. A later input uses the
 -- names of the earlier inputs, a new definition hides the earlier
 -- definition, and the action of a bind statement runs one time. An
 -- exception in an input is a message, and the session continues.
-test_replSession :: IO (Maybe SeedStore) -> Assertion
-test_replSession getStore = do
-  available <- getStore
-  forM_ available $ \store ->
-    withBuildModuleSandbox (pure store) "aihc-repl" $ \sandbox _fixtureRoot storeRoot _options -> do
+replSessionWith :: ReplEngine -> IO SeedStore -> Assertion
+replSessionWith engine getStore =
+    withBuildModuleSandbox getStore "aihc-repl" $ \sandbox _fixtureRoot storeRoot _options -> do
       inputs <-
         newIORef
           [ "x = 2",
@@ -1139,7 +1161,7 @@ test_replSession getStore = do
                 replWriteOutput = \bytes -> modifyIORef' out (<> bytes),
                 replWriteError = \bytes -> modifyIORef' err (<> bytes)
               }
-      replSession (\buildImage -> buildImage (quietProgress SystemIO.stdout)) id (ReplOptions [] (Just storeRoot) (Just (sandboxRoot sandbox </> "session"))) streams
+      replSession (\buildImage -> buildImage (quietProgress SystemIO.stdout)) id (ReplOptions engine [] (Just storeRoot) (Just (sandboxRoot sandbox </> "session"))) streams
       readIORef out >>= assertEqual "stdout" "3\nrun\n40\n\"new\"\n3\n"
       readIORef err >>= assertEqual "stderr" "*** Exception: Prelude.head: empty list\n"
 
@@ -1165,7 +1187,7 @@ withEngineFixture getStore constraints name action = do
               buildSourceDirectories = [takeDirectory guest],
               buildPackageConstraints = buildPackageConstraints options <> constraints,
               buildTarget = Wasm32Wasip3,
-              buildWasmImage = True,
+              buildEngineImage = True,
               buildOutput = Just (root </> "guest.wasm")
             }
       image <- case images of
@@ -1278,6 +1300,14 @@ test_buildModuleOptimizationOption = do
   assertEqual "install -O0" O0 installLevel
   help <- either pure (assertFailure . ("help is not a failure: " <>) . show) (parseCommandPure ["build", "--help"])
   assertBool ("help names -O LEVEL:\n" <> help) ("[-O LEVEL]" `isInfixOf` help)
+
+-- | @--version@ parses to the version command, which prints the version
+-- and the compiler identity.
+test_versionOption :: Assertion
+test_versionOption =
+  case parseCommandPure ["--version"] of
+    Right CmdVersion -> pure ()
+    other -> assertFailure ("--version parse: " <> show other)
 
 -- | @--check-prim-bounds@ is off by default on @build@ and @install@, as
 -- GHC leaves the array primitives unchecked, and the flag turns it on.
@@ -1587,7 +1617,7 @@ withBuildPackageSandbox getStore prefix action = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -1731,7 +1761,8 @@ test_buildCacheRemote getStore =
               settingsMaxSize = 1024 * 1024 * 1024,
               settingsGracePeriod = 3600,
               settingsRemote = Just ("file://" <> remote),
-              settingsRemoteWrite = write
+              settingsRemoteWrite = write,
+              settingsRemoteStorePackages = True
             }
         firstCache = root </> "first-cache"
         secondCache = root </> "second-cache"
@@ -1771,34 +1802,53 @@ test_buildCacheRemote getStore =
           entries
 
 -- | Two stores share a remote build cache at @-O1@. The seeded stores have
--- no aihc-base at @-O1@, so each build also installs aihc-base. The install
--- keeps aihc-base in its staging directory until the build ends. The stamp
--- of a unit names the interfaces of aihc-base at their place in the store.
--- The second build has no misses. Before, the stamp check looked for the
--- interfaces only in the store, and it rejected each unit from the cache.
+-- no aihc-base at @-O1@, so the first build also installs aihc-base, and it
+-- puts aihc-base in the remote store.
+--
+-- The second build does not take store packages from the remote store, so
+-- it also installs aihc-base. The install keeps aihc-base in its staging
+-- directory until the build ends. The stamp of a unit names the interfaces
+-- of aihc-base at their place in the store. The second build has no
+-- misses. Before, the stamp check looked for the interfaces only in the
+-- store, and it rejected each unit from the cache.
+--
+-- The third build takes the store packages from the remote store. It
+-- compiles no module of aihc-base. Before, the remote store kept only the
+-- units of the local packages, and each new store compiled aihc-base.
 test_buildCacheStagedDependency :: IO SeedStore -> Assertion
 test_buildCacheStagedDependency getStore =
   withBuildPackageSandbox getStore "aihc-build-cache-staged" $ \sandbox _ options -> do
     let root = sandboxRoot sandbox
-        settings cacheRoot write =
+        settings cacheRoot write storePackages =
           CacheSettings
             { settingsRoot = Just cacheRoot,
               settingsMaxSize = 1024 * 1024 * 1024,
               settingsGracePeriod = 3600,
               settingsRemote = Just ("file://" <> (root </> "remote")),
-              settingsRemoteWrite = write
+              settingsRemoteWrite = write,
+              settingsRemoteStorePackages = storePackages
             }
-        buildWithCache buildOptions cacheRoot write =
+        buildWithCache progress buildOptions cacheRoot write storePackages =
           buildWithConfig
-            (quietProgress SystemIO.stderr)
+            progress
             buildOptions {buildOptimization = O1}
-            (\config -> config {compileCacheSettings = Just (settings cacheRoot write)})
-    _ <- buildWithCache options (root </> "first-cache") True
-    secondStore <- sandboxStore sandbox "second-store"
-    _ <- buildWithCache options {buildBuildRoot = Just (root </> "second-build"), buildStoreRoot = Just secondStore} (root </> "second-cache") False
+            (\config -> config {compileCacheSettings = Just (settings cacheRoot write storePackages)})
+        buildInNewStore name storePackages = do
+          store <- sandboxStore sandbox (name <> "-store")
+          (progressPath, progressHandle) <- openTempFile root (name <> "-progress.txt")
+          _ <- withProgress progressHandle $ \progress ->
+            buildWithCache progress options {buildBuildRoot = Just (root </> (name <> "-build")), buildStoreRoot = Just store} (root </> (name <> "-cache")) False storePackages
+          hClose progressHandle
+          lines <$> readFile progressPath
+    _ <- buildWithCache (quietProgress SystemIO.stderr) options (root </> "first-cache") True True
+    secondProgress <- buildInNewStore "second" False
     second <- cacheStatistics (root </> "second-cache")
     assertBool "the second build has hits" (statisticsHits second > 0)
     assertEqual "misses of the second build" 0 (statisticsMisses second)
+    assertBool "the second build compiles aihc-base" (any ("build  aihc-base-" `isPrefixOf`) secondProgress)
+    thirdProgress <- buildInNewStore "third" True
+    assertEqual "aihc-base builds of the third build" [] (filter ("build  aihc-base-" `isPrefixOf`) thirdProgress)
+    assertBool "the third build takes aihc-base from the store" (any ("store  aihc-base-" `isPrefixOf`) thirdProgress)
 
 -- | A unit that comes from the build cache replaces the object of the unit.
 -- The archive of the package must then contain the new object. The library
@@ -1873,6 +1923,54 @@ test_buildCacheStreams =
     SystemIO.hClose requestWrite
     result <- waitCatch server
     assertBool "the server stops at the end of the requests" (either (const False) (const True) result)
+
+-- | Two machines can have the same C compiler at different paths. The
+-- toolchain identity is a part of each store key and each build cache key.
+-- Thus the two machines must get the same identity. Two wrappers in two
+-- directories run the C compiler of the host.
+test_toolchainIdentityPaths :: Assertion
+test_toolchainIdentityPaths =
+  withSystemTempDirectory "aihc-toolchain-paths" $ \root -> do
+    (compiler, arguments, archiver) <- hostToolchain
+    first <- writeCompilerWrapper (root </> "first") compiler []
+    second <- writeCompilerWrapper (root </> "second") compiler []
+    firstIdentity <- toolchainIdentity first arguments archiver
+    secondIdentity <- toolchainIdentity second arguments archiver
+    assertEqual "the toolchain identities" firstIdentity secondIdentity
+
+-- | A C compiler wrapper can add a macro, as the wrapper of Nix adds
+-- -D_FORTIFY_SOURCE. The macro changes the compiled C code. Thus the
+-- toolchain identity must change, also when the path of the wrapper does
+-- not change.
+test_toolchainIdentityMacro :: Assertion
+test_toolchainIdentityMacro =
+  withSystemTempDirectory "aihc-toolchain-macro" $ \root -> do
+    (compiler, arguments, archiver) <- hostToolchain
+    wrapper <- writeCompilerWrapper root compiler []
+    before <- toolchainIdentity wrapper arguments archiver
+    _ <- writeCompilerWrapper root compiler ["-DAIHC_TOOLCHAIN_TEST_MACRO=1"]
+    after <- toolchainIdentity wrapper arguments archiver
+    assertBool "the toolchain identity changes" (before /= after)
+
+-- | The C compiler, its target arguments, and the archiver of the host
+-- target. A host without a native target uses the LLVM target.
+hostToolchain :: IO (FilePath, [String], FilePath)
+hostToolchain = do
+  let target = fromMaybe Llvm hostNativeTarget
+  (compiler, arguments) <- backendCompiler target
+  compilerPath <- locateTool compiler
+  archiverPath <- locateTool =<< backendArchiver target
+  pure (compilerPath, arguments, archiverPath)
+
+-- | Write a shell script @clang@ in a directory. The script runs the C
+-- compiler with the extra arguments first.
+writeCompilerWrapper :: FilePath -> FilePath -> [String] -> IO FilePath
+writeCompilerWrapper directory compiler extraArguments = do
+  createDirectoryIfMissing True directory
+  let wrapper = directory </> "clang"
+  writeFile wrapper (unlines ["#!/bin/sh", unwords (["exec", "'" <> compiler <> "'"] <> extraArguments <> ["\"$@\""])])
+  setPermissions wrapper (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
+  pure wrapper
 
 -- | The signature of the GET example of the AWS Signature Version 4
 -- documentation for S3: a request with a Range header.
@@ -2222,6 +2320,22 @@ test_buildSharedCSymbol getStore =
     assertEqual "shared-c-symbol stdout" "14\n" stdout
     assertEqual "shared-c-symbol stderr" "" stderr
 
+-- | A component can name its own unlit program with @-pgmL@. GHC gives
+-- each literate source to that program, and does not use its own unlit
+-- program. The README test suite of @servant-client@ uses
+-- @markdown-unlit@ in this manner.
+test_buildLiterateFilter :: IO SeedStore -> Assertion
+test_buildLiterateFilter getStore =
+  withBuildPackageSandbox getStore "aihc-build-literate-filter" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/literate-filter"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "literate-filter"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "literate-filter") [] ""
+    assertEqual "literate-filter exit status" ExitSuccess status
+    assertEqual "literate-filter stdout" "literate-filter\n" stdout
+    assertEqual "literate-filter stderr" "" stderr
+
 -- | The main module of an executable is the module that its @main-is@
 -- file declares, and the entry calls its function @main@. One main module
 -- has a module header that CPP selects.
@@ -2364,7 +2478,7 @@ test_buildAsmSources getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2418,7 +2532,7 @@ test_buildForeignExport getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2471,7 +2585,7 @@ test_buildInfoTableMap getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2491,7 +2605,10 @@ test_buildInfoTableMap getStore = do
 -- with @-with-rtsopts@. The runtime applies them before the options of the
 -- command line, and it ignores a default option that it does not know. The
 -- fixture asks for three capabilities and the statistics of GHC.Stats, and
--- it gives one GHC option that the runtime does not have.
+-- it gives one GHC option that the runtime does not have. With these
+-- options, performMajorGC must do a full collection on a machine of several
+-- capabilities: the count of major collections goes up, and the last
+-- collection is of generation 2.
 test_buildRuntimeOptions :: IO SeedStore -> Assertion
 test_buildRuntimeOptions getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/runtime-options"
@@ -2526,7 +2643,7 @@ test_buildRuntimeOptions getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2537,7 +2654,7 @@ test_buildRuntimeOptions getStore = do
     outputs <- build options
     let executable = targetRoot </> "bin" </> "capabilities"
     assertEqual "built executables" [executable] outputs
-    forM_ [([], "3\nTrue\n"), (["+RTS", "-N2", "-RTS"], "2\nTrue\n")] $ \(arguments, expected) -> do
+    forM_ [([], "3\nTrue\nTrue\n2\n"), (["+RTS", "-N2", "-RTS"], "2\nTrue\nTrue\n2\n")] $ \(arguments, expected) -> do
       (status, stdout, stderr) <- readProcessWithExitCode executable arguments ""
       assertEqual "capabilities exit status" ExitSuccess status
       assertEqual "capabilities stdout" expected stdout
@@ -2590,7 +2707,7 @@ test_buildSafeCallHandover getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2650,7 +2767,7 @@ test_buildStmTimerWake getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2708,7 +2825,7 @@ test_buildStmDescriptorWake getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2766,7 +2883,7 @@ test_buildStmSelectiveWake getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2827,7 +2944,7 @@ test_buildStmDeadlock getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -2927,7 +3044,7 @@ test_buildCxxSources getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -3000,7 +3117,7 @@ test_buildExtraLibraries getStore = do
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
-              buildWasmImage = False,
+              buildEngineImage = False,
               buildVerbose = False,
               buildPrintTimings = False,
               buildTimingReport = Nothing,
@@ -3206,6 +3323,24 @@ test_installStoredWarnings getStore = do
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
     assertBool ("a reused module shows its stored parser warning:\n" <> againOutput) (": warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` againOutput)
 
+-- A Hackage release that depends on a local package cannot go into the
+-- store, because the local package changes. It builds in place under the
+-- build root, as Cabal builds it. The test suite of bytestring is an
+-- example: it needs binary, and binary depends on the local bytestring.
+-- Here the root demo takes the part of the Hackage release, and its sibling
+-- dep is the local package.
+test_installHackageAboveLocal :: IO SeedStore -> Assertion
+test_installHackageAboveLocal getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/local-dependencies"
+  withSandbox getStore "aihc-install-hackage-above-local" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let buildRoot = sandboxRoot sandbox </> "build"
+        options = InstallOptions (fixtureRoot </> "demo") (Just storeRoot) (Just buildRoot) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+        reporter = quietProgress SystemIO.stdout
+    plan <- planInstall reporter options
+    result <- installPlanned reporter options id plan {planOrigin = PlanHackage}
+    assertBool ("the release builds under the build root: " <> installStorePath result) ((buildRoot <> "/") `isPrefixOf` installStorePath result)
+
 test_installArchSourceDirs :: IO SeedStore -> Assertion
 test_installArchSourceDirs getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/arch-source-dirs"
@@ -3309,6 +3444,45 @@ test_installRtsHeaderInclude getStore =
             "#include \"rts/Signals.h\"",
             "defaultAction :: Int",
             "defaultAction = STG_SIG_DFL"
+          ]
+      )
+    target <- hostBackendTarget
+    result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+    assertEqual "written modules" ["Demo"] (installWrittenModules result)
+
+-- | GHC gives @ghcversion.h@ to the compile of each C source, so C code
+-- sees @__GLASGOW_HASKELL__@. @old-time@ puts all of @cbits/timeUtils.c@
+-- in a condition on this macro, and its Haskell imports the functions of
+-- the file.
+test_installCSourceGhcVersion :: IO SeedStore -> Assertion
+test_installCSourceGhcVersion getStore =
+  withSandbox getStore "aihc-install-c-source-ghc-version" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let sourceRoot = sandboxRoot sandbox </> "source"
+    createDirectoryIfMissing True (sourceRoot </> "src")
+    createDirectoryIfMissing True (sourceRoot </> "cbits")
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: Demo",
+            "  hs-source-dirs: src",
+            "  c-sources: cbits/version.c",
+            "  build-depends: base",
+            "  default-language: Haskell2010"
+          ]
+      )
+    writeFile (sourceRoot </> "src" </> "Demo.hs") "module Demo where\n"
+    writeFile
+      (sourceRoot </> "cbits" </> "version.c")
+      ( unlines
+          [ "#if !defined(__GLASGOW_HASKELL__) || !MIN_VERSION_GLASGOW_HASKELL(9,0,0,0)",
+            "#error \"the C source does not see the GHC version\"",
+            "#endif",
+            "int demo_ghc_version(void) { return __GLASGOW_HASKELL__; }"
           ]
       )
     target <- hostBackendTarget

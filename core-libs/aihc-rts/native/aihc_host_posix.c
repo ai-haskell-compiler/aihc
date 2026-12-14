@@ -35,6 +35,7 @@
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <mach/vm_prot.h>
 #elif defined(__linux__)
 #include <link.h>
@@ -502,6 +503,62 @@ int aihc_host_unmap_regions(void *base, size_t count) {
   }
   return 0;
 }
+
+/* The kernel of Darwin keeps the resident bytes and their maximum. Linux
+   gives the resident pages in /proc/self/statm and the maximum in
+   kilobytes as VmHWM in /proc/self/status. The statistics read these only
+   when they write a report or a line of the memory log. */
+#if defined(__APPLE__)
+static int aihc_host_task_info(mach_task_basic_info_data_t *info) {
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  return task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)info,
+                   &count) == KERN_SUCCESS;
+}
+
+uint64_t aihc_host_resident_bytes(void) {
+  mach_task_basic_info_data_t info;
+  return aihc_host_task_info(&info) ? (uint64_t)info.resident_size : 0;
+}
+
+uint64_t aihc_host_resident_max_bytes(void) {
+  mach_task_basic_info_data_t info;
+  return aihc_host_task_info(&info) ? (uint64_t)info.resident_size_max : 0;
+}
+#elif defined(__linux__)
+uint64_t aihc_host_resident_bytes(void) {
+  FILE *file = fopen("/proc/self/statm", "r");
+  if (file == NULL) {
+    return 0;
+  }
+  unsigned long long size = 0;
+  unsigned long long resident = 0;
+  int read = fscanf(file, "%llu %llu", &size, &resident);
+  (void)fclose(file);
+  long page = sysconf(_SC_PAGESIZE);
+  return read == 2 && page > 0 ? (uint64_t)resident * (uint64_t)page : 0;
+}
+
+uint64_t aihc_host_resident_max_bytes(void) {
+  FILE *file = fopen("/proc/self/status", "r");
+  if (file == NULL) {
+    return 0;
+  }
+  char line[256];
+  uint64_t bytes = 0;
+  while (fgets(line, sizeof(line), file) != NULL) {
+    unsigned long long kilobytes = 0;
+    if (sscanf(line, "VmHWM: %llu kB", &kilobytes) == 1) {
+      bytes = (uint64_t)kilobytes * 1024U;
+      break;
+    }
+  }
+  (void)fclose(file);
+  return bytes;
+}
+#else
+uint64_t aihc_host_resident_bytes(void) { return 0; }
+uint64_t aihc_host_resident_max_bytes(void) { return 0; }
+#endif
 
 uint64_t aihc_host_monotonic_ns(void) {
   struct timespec now;

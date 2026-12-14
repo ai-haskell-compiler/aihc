@@ -25,6 +25,8 @@ module Aihc.Lir.Lower
     LowerOptions (..),
     ModuleSettings (..),
     defaultModuleSettings,
+    heapErasCArguments,
+    heapErasRuntimeUnit,
     LowerTarget (..),
     HostKind (..),
     UnitKind (..),
@@ -207,7 +209,13 @@ data LowerOptions = LowerOptions
     -- | Copy small continuations into the functions that call them by
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
-    lowerCopyContinuations :: !Bool
+    lowerCopyContinuations :: !Bool,
+    -- | Give each heap object one more word after its other words: the era
+    -- of its allocation, for the heap census by era. A build with
+    -- @--profile@ asks for it in each unit and in the runtime, because the
+    -- runtime reads the size of each object. See 'storeEra' and
+    -- docs/aihc-manual/src/developers/heap-eras.md.
+    lowerHeapEras :: !Bool
   }
   deriving (Eq, Show)
 
@@ -228,14 +236,16 @@ data ModuleSettings = ModuleSettings
     -- | Give each private function a named symbol in the object, so that a
     -- profiler such as @perf@ can name it. The lowering does not read this
     -- setting. The object writers read it.
-    moduleDebugSymbols :: !Bool
+    moduleDebugSymbols :: !Bool,
+    -- | See 'lowerHeapEras'.
+    moduleHeapEras :: !Bool
   }
   deriving (Eq, Show)
 
 -- | No bounds checks, no profile, copies of continuations, and no debug
 -- symbols.
 defaultModuleSettings :: ModuleSettings
-defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleDebugSymbols = False}
+defaultModuleSettings = ModuleSettings {moduleCheckPrimBounds = False, moduleProfileAllocations = False, moduleTicky = False, moduleProfileCostCentres = False, moduleInfoTableMap = False, moduleCopyContinuations = True, moduleDebugSymbols = False, moduleHeapEras = False}
 
 libraryOptions :: LowerTarget -> ModuleSettings -> LowerOptions
 libraryOptions target settings =
@@ -248,7 +258,8 @@ libraryOptions target settings =
       lowerTicky = moduleTicky settings,
       lowerProfileCostCentres = moduleProfileCostCentres settings,
       lowerInfoTableMap = moduleInfoTableMap settings,
-      lowerCopyContinuations = moduleCopyContinuations settings
+      lowerCopyContinuations = moduleCopyContinuations settings,
+      lowerHeapEras = moduleHeapEras settings
     }
 
 -- | Lower one library module with the settings of the build.
@@ -263,10 +274,12 @@ lowerModule target settings =
 -- one option in each element. The @main@ of a POSIX host gives them to the
 -- runtime before the arguments. The WASI P3 entry does not use them: its
 -- driver gives the arguments to the runtime before the entry starts.
+-- The entry has no functions and allocates no heap object, so it needs no
+-- era words. See 'lowerHeapEras'.
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False} runtimeOptions gcProgram
+  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerHeapEras = False} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry options []
@@ -629,6 +642,8 @@ data LowerState = LowerState
     stateProfileAllocations :: !Bool,
     -- | See 'lowerProfileCostCentres'.
     stateProfileCostCentres :: !Bool,
+    -- | See 'lowerHeapEras'.
+    stateHeapEras :: !Bool,
     -- | The descriptor of each cost centre so far, by the name of the
     -- function that the cost centre names.
     stateCostCentres :: !(Map FunctionName Symbol),
@@ -757,6 +772,7 @@ initialLowerState options env gcProgram =
       stateTarget = lowerTarget options,
       stateProfileAllocations = lowerProfileAllocations options,
       stateProfileCostCentres = lowerProfileCostCentres options,
+      stateHeapEras = lowerHeapEras options,
       stateCostCentres = Map.empty,
       stateInfoTableMap = lowerInfoTableMap options,
       stateInfoSources = [],
@@ -2474,7 +2490,7 @@ lowerInfoSources = do
                   | (_, (name, label, moduleName, packageName), location) <- rows
                   ]
             )
-        offsets = Map.fromList (zip texts (scanl (\offset text -> offset + BS.length (TE.encodeUtf8 text) + 1) 0 texts))
+        offsets = Map.fromList (zip texts (scanl (\position text -> position + BS.length (TE.encodeUtf8 text) + 1) 0 texts))
         offset text = DataInt I32 (toInteger (offsets Map.! text))
         entry (symbol, (name, label, moduleName, packageName), location) =
           [ DataSymbol symbol 0,
@@ -3323,18 +3339,31 @@ compileBinding ctx env vars expression =
             below <- emitValue "heap_below_limit" I1 (Compare LeU I64 (typedOperand nextWord) (typedOperand limitWord))
             room <- emitValue "heap_room" I64 (Binary Sub I64 (typedOperand limitWord) (typedOperand nextWord))
             roomWords <- emitValue "heap_room_words" I64 (Binary ShrU I64 (typedOperand room) (OperandLiteral (LitInt 3)))
-            enough <- emitValue "heap_enough" I1 (Compare GeU I64 (typedOperand roomWords) words')
+            -- With 'lowerHeapEras', the object has one more word, its
+            -- era word. The runtime path adds it itself.
+            eras <- eraWords
+            objectWords <- if eras /= 0 then typedOperand <$> emitValue "heap_object_words" I64 (Binary Add I64 words' (OperandLiteral (LitInt eras))) else pure words'
+            enough <- emitValue "heap_enough" I1 (Compare GeU I64 (typedOperand roomWords) objectWords)
             small <- emitValue "heap_small" I1 (Compare LeU I64 words' (OperandLiteral (LitInt inlineAllocationWords)))
             nursery <- emitValue "heap_nursery" I1 (Binary And I1 (typedOperand below) (typedOperand enough))
             fits <- emitValue "heap_fits" I1 (Binary And I1 (typedOperand small) (typedOperand nursery))
             bytes <- emitValue "heap_bytes" I64 (Binary Shl I64 words' (OperandLiteral (LitInt 3)))
-            end <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (typedOperand bytes))
+            objectBytes <- if eras /= 0 then typedOperand <$> emitValue "heap_object_bytes" I64 (Binary Shl I64 objectWords (OperandLiteral (LitInt 3))) else pure (typedOperand bytes)
+            end <- emitValue "hp" Ptr (PtrAdd (contextHeap context) objectBytes)
             runtime <- freshLabel "allocate_runtime"
             allocated <- freshLabel "allocated"
             object <- fresh "memory"
             parameters <- forM relocated $ \var -> (var,) <$> fresh (varBase var)
             heap <- fresh "hp"
-            terminate (Branch (typedOperand fits) (Target allocated (contextHeap context : rootOperands <> [typedOperand end])) (Target runtime []))
+            let inline = Target allocated (contextHeap context : rootOperands <> [typedOperand end])
+            if eras /= 0
+              then do
+                stamp <- freshLabel "allocate_era"
+                terminate (Branch (typedOperand fits) (Target stamp []) (Target runtime []))
+                beginBlock stamp []
+                storeEra (contextHeap context) (typedOperand bytes)
+                terminate (Jump inline)
+              else terminate (Branch (typedOperand fits) inline (Target runtime []))
             beginColdBlock runtime []
             (address, moved, collected) <- runtimeAllocation
             terminate (Jump (Target allocated (address : map typedOperand moved <> [contextHeap collected])))
@@ -3415,7 +3444,8 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
     -- A fixed size is small, so the end of the reservation cannot wrap, and
     -- the reservation fits when that end is not above the heap limit.
     GrinLitValue (GrinLitInt _ requested) -> do
-      end <- emitValue "heap_end" Ptr (PtrAdd (contextHeap context) (OperandLiteral (LitInt (8 * requested))))
+      reserved <- reservedWords requested
+      end <- emitValue "heap_end" Ptr (PtrAdd (contextHeap context) (OperandLiteral (LitInt (8 * reserved))))
       emitValue "heap_fits" I1 (Compare LeU Ptr (typedOperand end) heapLimit)
     _ -> do
       nextWord <- emitValue "heap_word" I64 (PtrToInt (contextHeap context))
@@ -3429,7 +3459,10 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
       -- to bytes: a reservation the address space cannot hold then fails the
       -- compare instead of wrapping past it into the unchecked store behind.
       roomWords <- emitValue "heap_room_words" I64 (Binary ShrU I64 (typedOperand room) (OperandLiteral (LitInt 3)))
-      enough <- emitValue "heap_enough" I1 (Compare GeU I64 (typedOperand roomWords) words')
+      eras <- eraWords
+      -- The words are below the address space, so the double does not wrap.
+      needed <- if eras /= 0 then typedOperand <$> emitValue "heap_reserved_words" I64 (Binary Shl I64 words' (OperandLiteral (LitInt 1))) else pure words'
+      enough <- emitValue "heap_enough" I1 (Compare GeU I64 (typedOperand roomWords) needed)
       emitValue "heap_fits" I1 (Binary And I1 (typedOperand below) (typedOperand enough))
   collect <- freshLabel "gc_collect"
   reserved <- freshLabel "gc_reserved"
@@ -3692,12 +3725,62 @@ profileFunctionName = T.map (\c -> if c < ' ' then ':' else c) . unFunctionName
 -- | Take the given words from heap that a reservation has already made: the
 -- object starts at the heap pointer, and the heap pointer advances past it.
 -- The caller writes the header and every field, so nothing zeroes the slots.
+--
+-- With 'lowerHeapEras', the object takes one more word after the given
+-- words, and the era goes into that word.
 bumpAllocate :: Int -> LowerM Typed
 bumpAllocate words' = do
   context <- currentContext
-  next <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (OperandLiteral (LitInt (8 * toInteger words'))))
+  eras <- eraWords
+  next <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (OperandLiteral (LitInt (8 * (toInteger words' + eras)))))
   setContext context {contextHeap = typedOperand next}
+  when (eras /= 0) $
+    storeEra (contextHeap context) (OperandLiteral (LitInt (8 * toInteger words')))
   pure (Typed (contextHeap context) Ptr)
+
+-- | The C arguments of the runtime of a build with 'lowerHeapEras'. The
+-- runtime then gives each heap object its era word. See
+-- core-libs/aihc-rts/native/aihc_runtime_internal.h.
+heapErasCArguments :: [String]
+heapErasCArguments = ["-DAIHC_HEAP_ERAS"]
+
+-- | A runtime Lir unit of a build with 'lowerHeapEras'. Its constant
+-- @AIHC_ERA_WORDS@ becomes one, so the runtime units give each heap object
+-- its era word, as the C runtime and the compiled code do. See
+-- core-libs/aihc-rts/native/aihc_constants.lir.
+heapErasRuntimeUnit :: Module -> Module
+heapErasRuntimeUnit (Module items) = Module (map withEraWord items)
+  where
+    withEraWord item = case item of
+      ItemConstant constant
+        | constantName constant == Symbol "AIHC_ERA_WORDS" -> ItemConstant constant {constantValue = ConstantInt 1}
+      _ -> item
+
+-- | The era words of each heap object: one with 'lowerHeapEras', and zero
+-- otherwise.
+eraWords :: LowerM Integer
+eraWords = gets (\state -> if stateHeapEras state then 1 else 0)
+
+-- | Store the era of the runtime in the era word of a new heap object. The
+-- era word is at the given byte offset of the object. See
+-- 'lowerHeapEras'.
+storeEra :: Operand -> Operand -> LowerM ()
+storeEra object offset = do
+  let era = Symbol "aihc_heap_era"
+  requireExternData era
+  value <- loadSlot AnyRegion "era" I64 (OperandLiteral (LitSymbol era)) 0
+  slot <- emitValue "era_slot" Ptr (PtrAdd object offset)
+  storeSlot HeapRegion I64 (typedOperand value) (typedOperand slot) 0
+
+-- | The words that a reservation compares with the room of the nursery.
+-- With 'lowerHeapEras', each object of the reservation has one more word.
+-- Each object has one word or more, so twice the words are enough. The
+-- runtime takes the words of the reservation and doubles them in the same
+-- way. See aihc_reservation_bytes.
+reservedWords :: Integer -> LowerM Integer
+reservedWords words' = do
+  eras <- eraWords
+  pure (if eras /= 0 then 2 * words' else words')
 
 -- | Whether a node is a continuation frame: a closure of a function that the
 -- CPS pass made a continuation.
@@ -4237,7 +4320,18 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           newBytes <- objectBytes "new" bytes
           freed <- emitValue "freed" I64 (Binary Sub I64 (typedOperand oldBytes) (typedOperand newBytes))
           end <- emitValue "freed_start" Ptr (PtrAdd object (typedOperand newBytes))
-          smallByteArraySet (typedOperand end) (literal 0) (typedOperand freed)
+          -- With 'lowerHeapEras', the era word follows the payload. It
+          -- moves to the new end, and the old era word becomes zero, as in
+          -- aihc_byte_array_shrink.
+          eras <- eraWords
+          if eras /= 0
+            then do
+              oldEnd <- emitValue "old_end" Ptr (PtrAdd object (typedOperand oldBytes))
+              era <- loadSlot HeapRegion "era" I64 (typedOperand oldEnd) 0
+              smallByteArraySet (typedOperand end) (literal 0) (typedOperand freed)
+              storeSlot HeapRegion I64 (literal 0) (typedOperand oldEnd) 0
+              storeSlot HeapRegion I64 (typedOperand era) (typedOperand end) 0
+            else smallByteArraySet (typedOperand end) (literal 0) (typedOperand freed)
           emit [] (StoreAtomic Release I64 bytes (heapAddress object byteArraySizeOffset))
           terminate (Jump (Target done []))
           beginBlock done []
@@ -6083,7 +6177,10 @@ generateHelper env helper =
       storeSlot HeapRegion Ptr (OperandVar srt) closure 24
       forM_ (zip [0 :: Int ..] (zip relocated values)) $ \(index, (value, (_, ty, _))) ->
         storeSlot HeapRegion ty value closure (toInteger (8 * (replayArgumentSlot + index)))
-      next <- emitValue "hp" Ptr (PtrAdd closure (OperandLiteral (LitInt (8 * closureWords))))
+      eras <- eraWords
+      when (eras /= 0) $
+        storeEra closure (OperandLiteral (LitInt (8 * closureWords)))
+      next <- emitValue "hp" Ptr (PtrAdd closure (OperandLiteral (LitInt (8 * (closureWords + eras)))))
       storeContext capability collected {contextHeap = typedOperand next}
       resume <- callRuntime "aihc_replay_suspend" [Ptr, Ptr] [Ptr] [capability, closure]
       resumeTransfer capability resume
@@ -6177,7 +6274,9 @@ applyPartial context function continuation header groups values slow = do
   heldBytes <- emitValue "held_bytes" I64 (Binary Shl I64 (typedOperand held) (OperandLiteral (LitInt 3)))
   heldEnd <- emitValue "held_end" I64 (Binary Add I64 (typedOperand heldBytes) (OperandLiteral (LitInt 8)))
   totalBytes <- emitValue "total_bytes" I64 (Binary Shl I64 (typedOperand total) (OperandLiteral (LitInt 3)))
-  size <- emitValue "size" I64 (Binary Add I64 (typedOperand totalBytes) (OperandLiteral (LitInt 8)))
+  -- With 'lowerHeapEras', the object has one more word, its era word.
+  eras <- eraWords
+  size <- emitValue "size" I64 (Binary Add I64 (typedOperand totalBytes) (OperandLiteral (LitInt (8 + 8 * eras))))
   end <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (typedOperand size))
   heapLimit <- loadHeapLimit context
   fits <- emitValue "heap_fits" I1 (Compare LeU Ptr (typedOperand end) heapLimit)
@@ -6189,6 +6288,9 @@ applyPartial context function continuation header groups values slow = do
   beginBlock build []
   let object = contextHeap context
   storeSlot HeapRegion Ptr next object 0
+  when (eras /= 0) $ do
+    eraOffset <- emitValue "era_offset" I64 (Binary Add I64 (typedOperand totalBytes) (OperandLiteral (LitInt 8)))
+    storeEra object (typedOperand eraOffset)
   terminate (Jump (Target copy [OperandLiteral (LitInt 8)]))
   offset <- fresh "offset"
   beginBlock copy [(offset, I64)]

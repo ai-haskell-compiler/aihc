@@ -39,7 +39,8 @@
   };
   inherit (lockPackages) platform;
 
-  buildOptions = "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O0";
+  # -Wall -Werror makes each warning of the local packages an error.
+  buildOptions = "--locked --offline --target ${platform.target} --build-root \"$TMPDIR/build\" -O0 -Wall -Werror";
 
   # The packages whose test suites run. The aihc-tests job of CI runs the
   # test suites of the aihc package. A package can give a setup command that

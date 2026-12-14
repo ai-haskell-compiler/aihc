@@ -58,6 +58,7 @@ module Control.Exception.Base
     interruptible,
     noMethodBindingError,
     patError,
+    recConError,
     recSelError,
   )
 where
@@ -190,6 +191,14 @@ noMethodBindingError coded =
 patError :: Addr# -> a
 patError coded =
   throw (PatternMatchFail (untangle (unpackCStringUtf8# coded) "Non-exhaustive patterns in"))
+
+-- | The compiler calls this function when the program uses a field that a
+-- record construction leaves out. The argument is a UTF-8 string with the
+-- location of the construction, a @|@, and the name of the field. As in
+-- GHC, the function throws 'RecConError'.
+recConError :: Addr# -> a
+recConError coded =
+  throw (RecConError (untangle (unpackCStringUtf8# coded) "Missing field in record construction"))
 
 -- | The compiler calls this function when a record selector gets a
 -- constructor that does not have the field. The argument is a UTF-8 string

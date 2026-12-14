@@ -18,8 +18,6 @@ module GHC.Internal.Base
     Word (..),
     Float (..),
     Double (..),
-    Type,
-    isTrue#,
     ord,
     unsafeChr,
     assert,

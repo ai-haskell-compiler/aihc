@@ -52,8 +52,6 @@ import GHC.Prim
     Float#,
     Int#,
     Word#,
-    Word32#,
-    Word64#,
     acosDouble#,
     acosFloat#,
     acoshDouble#,

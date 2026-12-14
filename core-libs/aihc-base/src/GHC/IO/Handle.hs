@@ -77,7 +77,6 @@ import GHC.IO.Handle.Text (hGetBuf, hGetBufNonBlocking, hGetBufSome, hGetChar, h
 import GHC.IO.Handle.Types
 import GHC.IO.StdHandles (stdin)
 import GHC.IORef (readIORef, writeIORef)
-import GHC.Int (Int)
 import GHC.Integer (Integer)
 import GHC.Internal.Base (Monad (..), String, ($), ($!), (++), (.))
 import GHC.Internal.Classes (Eq (..), Ord (..))
@@ -234,7 +233,9 @@ hSetEncoding handle encoding =
   withAllHandles__ "hSetEncoding" handle $ \handle_@Handle__ {haType} ->
     case haType of
       ClosedHandle -> ioe_closedHandle
-      _ -> return handle_ {haCodec = Just encoding}
+      _ -> do
+        flushCharBuffer handle_
+        return handle_ {haCodec = Just encoding}
 
 hGetEncoding :: Handle -> IO (Maybe TextEncoding)
 hGetEncoding handle =

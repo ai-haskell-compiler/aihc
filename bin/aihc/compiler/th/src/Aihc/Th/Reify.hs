@@ -481,7 +481,7 @@ instanceHeadTree kinds family ty =
     kindVariables kind' =
       case kind' of
         TcTyVar variable -> [tvUnique variable]
-        TcTyConApp _ kinds arguments' -> concatMap kindVariables (kinds <> arguments')
+        TcTyConApp _ kindArguments arguments' -> concatMap kindVariables (kindArguments <> arguments')
         TcFunTy argument result -> kindVariables argument <> kindVariables result
         TcAppTy function argument -> kindVariables function <> kindVariables argument
         _ -> []

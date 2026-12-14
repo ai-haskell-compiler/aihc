@@ -13,26 +13,10 @@ on:
       - components/aihc-tc/aihc-tc.cabal
       - bin/aihc/aihc.cabal
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      extra_tag:
-        description: Extra image tag suffix without a leading hyphen.
-        required: false
-        type: string
-        default: ""
-      push_stable:
-        description: Push the floating GHC version tag.
-        required: false
-        type: boolean
-        default: false
 
-# A new push to a pull request cancels the runs of the same workflow that are
-# still queued or in progress for that pull request. Merge queue runs always
-# complete: each merge group gets its own ref, and cancelling one would stall
-# the queue.
 concurrency:
   group: ghc-compat-images-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -59,32 +43,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set image tags
-        id: tags
-        run: |
-          set -euo pipefail
-          image="${{ env.IMAGE }}"
-          ghc="${{ matrix.ghc }}"
-          tags=()
-          if [ "${{ github.event_name }}" = "push" ] \
-            || [ "${{ github.event_name }}" = "workflow_dispatch" ] \
-            || [ "${{ inputs.push_stable }}" = "true" ]; then
-            tags+=("${image}:${ghc}")
-          fi
-          extra="${{ inputs.extra_tag }}"
-          if [ -n "$extra" ]; then
-            tags+=("${image}:${ghc}-${extra}")
-          fi
-          if [ "${#tags[@]}" -eq 0 ]; then
-            echo "No image tags to push." >&2
-            exit 1
-          fi
-          {
-            echo "tags<<EOF"
-            printf '%s\n' "${tags[@]}"
-            echo "EOF"
-          } >>"$GITHUB_OUTPUT"
-
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
@@ -104,7 +62,7 @@ jobs:
           provenance: false
           sbom: false
           platforms: linux/amd64
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ env.IMAGE }}:${{ matrix.ghc }}
           build-args: |
             GHC_VERSION=${{ matrix.ghc }}
             CABAL_VERSION=${{ env.CABAL_VERSION }}
@@ -119,7 +77,6 @@ jobs:
   publish-visibility:
     name: Make the image package public
     needs: build
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.push_stable == true
     runs-on: ubuntu-24.04
     steps:
       - name: Set GHCR package visibility to public

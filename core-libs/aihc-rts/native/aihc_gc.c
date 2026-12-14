@@ -1606,7 +1606,7 @@ AihcValue *aihc_stack_push(AihcCapability *capability, uint64_t words,
 void aihc_stack_resume_after(AihcCapability *capability,
                              const AihcValue *frame) {
   capability->stack_next =
-      (uint8_t *)frame + aihc_value_words(frame) * sizeof(AihcSlot);
+      (uint8_t *)frame + aihc_frame_words(frame) * sizeof(AihcSlot);
   aihc_stack_enter_chunk(capability, frame);
 }
 
@@ -2310,7 +2310,8 @@ static void aihc_drop_free_variables(AihcCapability *capability,
    each scanned gen1 object. A node, a closure, and a thunk come first in
    the kinds, so one comparison selects the fast path. A thunk under
    evaluation keeps its thunk table and has the same size. A thunk needs one
-   field even without free variables. */
+   field even without free variables. The words include the era word of a
+   profile build. */
 _Static_assert(AIHC_OBJECT_NODE == 0 && AIHC_OBJECT_CLOSURE == 1 &&
                    AIHC_OBJECT_THUNK == 2,
                "aihc_gc_words fast path");
@@ -2319,12 +2320,13 @@ static inline uint64_t aihc_gc_words(const AihcValue *value) {
   AihcObjectKind table_kind = info->object_kind;
   if (table_kind <= AIHC_OBJECT_THUNK) {
     uint64_t fields = info->field_count;
-    return 1 + fields + (fields == 0 && table_kind == AIHC_OBJECT_THUNK);
+    return 1 + fields + (fields == 0 && table_kind == AIHC_OBJECT_THUNK) +
+           AIHC_ERA_WORDS;
   }
   AihcObjectKind kind = aihc_value_kind(value);
   if (kind == AIHC_OBJECT_INDIRECTION || kind == AIHC_OBJECT_BLACKHOLE) {
     uint64_t fields = info->field_count;
-    return 1 + (fields == 0 ? 1 : fields);
+    return 1 + (fields == 0 ? 1 : fields) + AIHC_ERA_WORDS;
   }
   return aihc_value_words(value);
 }
@@ -3006,11 +3008,12 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
        state Thunk, and field zero keeps the value, so the header store
        races with no step of the protocol. The rest of the thunk becomes
        slop, which reads as zero words, as after aihc_update. */
-    uint64_t words = aihc_gc_words(object);
+    uint64_t words = aihc_gc_words(object) - AIHC_ERA_WORDS;
     object->header = (AihcSlot)(uintptr_t)&aihc_indirection_info;
     for (uint64_t index = 1; index + 1 < words; ++index) {
       object->fields[index] = 0;
     }
+    aihc_era_indirection(object, words);
   }
   if (evaluated) {
     /* Nothing else to scan. */
@@ -3574,11 +3577,38 @@ static void aihc_pinned_pool_release(void) {
   __atomic_store_n(&aihc_pinned_pool_lock, 0, __ATOMIC_RELEASE);
 }
 
+/* The bytes of the C allocations of small pinned blocks that the runtime
+   holds, the pool included, and their maximum. The pool never frees, so
+   only a block above the pool limit or with an alignment lowers the
+   count. */
+static uint64_t aihc_pinned_c_bytes;
+static uint64_t aihc_pinned_c_max_bytes;
+
+static void aihc_pinned_c_count(uint64_t bytes) {
+  uint64_t now =
+      __atomic_add_fetch(&aihc_pinned_c_bytes, bytes, __ATOMIC_RELAXED);
+  uint64_t seen = __atomic_load_n(&aihc_pinned_c_max_bytes, __ATOMIC_RELAXED);
+  while (now > seen &&
+         !__atomic_compare_exchange_n(&aihc_pinned_c_max_bytes, &seen, now, 1,
+                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+  }
+}
+
+/* The bytes of the C allocation of a pinned block outside the pool: the
+   bytes of the block, which aligned_alloc rounds up to the alignment. */
+static uint64_t aihc_pinned_c_size(uint64_t bytes, uint64_t alignment) {
+  return alignment <= 1 ? bytes : (bytes + alignment - 1) & ~(alignment - 1);
+}
+
 /* A C allocation of at least the given bytes, from the pool when the size
    is small. The content is unspecified. */
 static void *aihc_pinned_pool_take(size_t bytes) {
   if (bytes > AIHC_PINNED_POOL_LIMIT) {
-    return malloc(bytes);
+    void *allocation = malloc(bytes);
+    if (allocation != NULL) {
+      aihc_pinned_c_count(bytes);
+    }
+    return allocation;
   }
   size_t size_class = aihc_pinned_pool_class(bytes);
   aihc_pinned_pool_acquire();
@@ -3590,7 +3620,11 @@ static void *aihc_pinned_pool_take(size_t bytes) {
   if (entry != NULL) {
     return entry;
   }
-  return malloc((size_class + 1) * AIHC_PINNED_POOL_STEP);
+  void *allocation = malloc((size_class + 1) * AIHC_PINNED_POOL_STEP);
+  if (allocation != NULL) {
+    aihc_pinned_c_count((size_class + 1) * AIHC_PINNED_POOL_STEP);
+  }
+  return allocation;
 }
 
 /* An index of the pinned blocks that are C allocations. The IO layer finds
@@ -3808,6 +3842,11 @@ void aihc_pinned_block_release(AihcPinnedBlock *block) {
       aihc_pinned_pool_release();
       return;
     }
+    uint64_t alignment = (block->bytes & AIHC_PINNED_ALIGNED) == 0
+                             ? 1
+                             : aihc_pinned_recorded_alignment(block);
+    __atomic_fetch_sub(&aihc_pinned_c_bytes,
+                       aihc_pinned_c_size(bytes, alignment), __ATOMIC_RELAXED);
     free(allocation);
   } else {
     aihc_regions_release(allocation);
@@ -4217,7 +4256,7 @@ static uint64_t aihc_mark_frames_counted(AihcCapability *capability,
     scan.frame = frame;
     scan.parent = NULL;
     scan.below = NULL;
-    scanned += sizeof(AihcSlot) * aihc_value_words(frame);
+    scanned += sizeof(AihcSlot) * aihc_frame_words(frame);
     /* The code of the frame reaches static objects through its table. */
     if (buffered) {
       aihc_shade_srt(capability, aihc_value_info_table(frame)->srt);
@@ -4684,6 +4723,9 @@ static void aihc_cycle_finish(AihcCapability *capability) {
     aihc_fail("collection counter overflow");
   }
   ++capability->machine->gc_full_count;
+  if (aihc_memory_log_enabled) {
+    aihc_memory_log_cycle(capability->machine);
+  }
 }
 
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
@@ -4776,6 +4818,33 @@ static uint64_t aihc_slice_budget(AihcCapability *capability, uint64_t copied) {
                                        ? capability->machine->mark_debt - budget
                                        : 0;
   return budget;
+}
+
+/* The gen2 segments at their largest after a collection, and the bytes of
+   their occupied slots at that time. The ratio is the fragmentation of
+   gen2: free slots in segments that hold an occupied slot, and the dead
+   slots of segments that the lazy sweep has not reached. The caller holds
+   the heap lock. */
+static uint64_t aihc_gen2_peak_segment_bytes;
+static uint64_t aihc_gen2_peak_slot_bytes;
+
+static void aihc_gen2_note_peak(const AihcMachine *machine) {
+  uint64_t segments = aihc_regions_account_bytes(AIHC_ACCOUNT_GEN2);
+  if (segments > aihc_gen2_peak_segment_bytes) {
+    aihc_gen2_peak_segment_bytes = segments;
+    aihc_gen2_peak_slot_bytes =
+        __atomic_load_n(&machine->gen2.bytes, __ATOMIC_RELAXED);
+  }
+}
+
+void aihc_memory_accounts(AihcMemoryAccounts *accounts) {
+  aihc_regions_accounts(&accounts->regions);
+  accounts->pinned_c_bytes =
+      __atomic_load_n(&aihc_pinned_c_bytes, __ATOMIC_RELAXED);
+  accounts->pinned_c_max_bytes =
+      __atomic_load_n(&aihc_pinned_c_max_bytes, __ATOMIC_RELAXED);
+  accounts->gen2_peak_segment_bytes = aihc_gen2_peak_segment_bytes;
+  accounts->gen2_peak_slot_bytes = aihc_gen2_peak_slot_bytes;
 }
 
 void aihc_heap_account(AihcCapability *capability) {
@@ -5318,6 +5387,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     aihc_sweep_slice(capability);
   }
   capability->machine->heap_live_bytes = aihc_occupied_bytes(capability);
+  aihc_gen2_note_peak(capability->machine);
   if (capability->machine->heap_live_bytes >
       capability->machine->heap_max_live_bytes) {
     capability->machine->heap_max_live_bytes =
@@ -5769,7 +5839,7 @@ static void aihc_promote_restore(AihcPromoteCopy *state) {
   for (size_t index = 0; index < originals->count; ++index) {
     AihcValue *original = originals->items[index];
     AihcValue *copy = aihc_header_forward(original->header);
-    uint64_t words = aihc_gc_words(copy);
+    uint64_t words = aihc_gc_words(copy) - AIHC_ERA_WORDS;
     if (state->blocked) {
       original->header = copy->header;
       state->gen2_slot_bytes -= aihc_gen2_release_copy(copy);
@@ -5779,6 +5849,7 @@ static void aihc_promote_restore(AihcPromoteCopy *state) {
       for (uint64_t field = 1; field + 1 < words; ++field) {
         original->fields[field] = 0;
       }
+      aihc_era_indirection(original, words);
     } else {
       original->header = copy->header;
     }
@@ -6236,6 +6307,16 @@ static size_t aihc_reservation_bytes(const AihcCapability *capability,
       bytes > capability->machine->heap_max_bytes) {
     aihc_heap_exhausted();
   }
+  /* In a profile build, each object of the reservation has one more word,
+     its era word. Each object has one word or more, so the reservation of
+     the words holds at most that many objects, and twice the words hold
+     the objects with their era words. */
+  if (AIHC_ERA_WORDS != 0) {
+    if (bytes > SIZE_MAX / 2) {
+      aihc_fail("heap reservation is too large");
+    }
+    bytes *= 2;
+  }
   return bytes;
 }
 
@@ -6389,8 +6470,12 @@ static void aihc_gc_ensure_kind(AihcCapability *capability, uint64_t words,
                                 int pinned, uint64_t root_count,
                                 AihcSlot *roots, const AihcSrt *srt) {
   size_t bytes = aihc_reservation_bytes(capability, words);
-  if (pinned ? aihc_block_is_large(bytes) : aihc_reservation_is_large(bytes)) {
-    aihc_ensure_large(capability, bytes, root_count, roots, srt);
+  /* The allocation decides from the size of the object with its era word,
+     so the reservation does too. */
+  size_t object_bytes = sizeof(AihcSlot) * (words + AIHC_ERA_WORDS);
+  if (pinned ? aihc_block_is_large(object_bytes)
+             : aihc_reservation_is_large(object_bytes)) {
+    aihc_ensure_large(capability, object_bytes, root_count, roots, srt);
     return;
   }
   if (capability->heap_next > capability->heap_limit ||
@@ -6723,14 +6808,19 @@ static size_t aihc_compact_import_words(AihcValue *value, size_t words,
   }
   value->header = (AihcSlot)address;
   const AihcInfo *info = (const AihcInfo *)address;
+  /* A copy in a compact has the era word of a profile build. */
   if (info == &aihc_frozen_array_info) {
-    return words >= 2 && value->fields[0] <= words - 2
-               ? (size_t)value->fields[0] + 2
+    return words >= 2 + AIHC_ERA_WORDS &&
+                   value->fields[0] <= words - 2 - AIHC_ERA_WORDS
+               ? (size_t)value->fields[0] + 2 + AIHC_ERA_WORDS
                : 0;
   }
   if (info == &aihc_frozen_byte_array_info) {
-    return words >= 3 && value->fields[0] <= (words - 2) * sizeof(AihcSlot)
-               ? (size_t)aihc_byte_array_object_words(value->fields[0])
+    return words >= 3 + AIHC_ERA_WORDS &&
+                   value->fields[0] <=
+                       (words - 2 - AIHC_ERA_WORDS) * sizeof(AihcSlot)
+               ? (size_t)aihc_byte_array_object_words(value->fields[0]) +
+                     AIHC_ERA_WORDS
                : 0;
   }
   if (!aihc_host_image_contains(&aihc_compact_info, (uintptr_t)info,
@@ -6739,7 +6829,8 @@ static size_t aihc_compact_import_words(AihcValue *value, size_t words,
       info->object_kind != AIHC_OBJECT_NODE ||
       info->needs_eval != AIHC_NEEDS_EVAL_NONE || info->srt != NULL ||
       info->frame_kind != AIHC_FRAME_NONE || info->backend_entry != NULL ||
-      info->remaining_arity != 0 || info->field_count >= words) {
+      info->remaining_arity != 0 ||
+      info->field_count + AIHC_ERA_WORDS >= words) {
     return 0;
   }
   if (info->field_is_pointer != NULL && info->field_count != 0 &&
@@ -6748,7 +6839,7 @@ static size_t aihc_compact_import_words(AihcValue *value, size_t words,
                                 info->field_count)) {
     return 0;
   }
-  return (size_t)info->field_count + 1;
+  return (size_t)info->field_count + 1 + AIHC_ERA_WORDS;
 }
 
 static int aihc_compact_read_image(AihcCompactRelocation *entry,
@@ -6964,9 +7055,11 @@ static AihcPinnedBlock *aihc_fixed_block_new(size_t bytes,
 }
 
 AihcValue *aihc_gc_allocate(AihcCapability *capability, uint64_t words) {
-  if (words > SIZE_MAX / sizeof(AihcSlot)) {
+  if (words > SIZE_MAX / sizeof(AihcSlot) - AIHC_ERA_WORDS) {
     aihc_fail("heap allocation is too large");
   }
+  /* The object gets its era word after the words of the caller. */
+  words += AIHC_ERA_WORDS;
   size_t bytes = sizeof(AihcSlot) * words;
   if (aihc_reservation_is_large(bytes)) {
     /* The card table of a boxed array follows the object. The runtime does
@@ -6982,7 +7075,9 @@ AihcValue *aihc_gc_allocate(AihcCapability *capability, uint64_t words) {
     memset(block->object, 0, bytes);
 #endif
     memset((uint8_t *)block->object + bytes, 0, card_bytes);
-    return aihc_pinned_block_adopt(capability, block, bytes);
+    AihcValue *large = aihc_pinned_block_adopt(capability, block, bytes);
+    aihc_era_store(large, words);
+    return large;
   }
   if (bytes > aihc_nursery_room(capability)) {
     aihc_fail("unchecked allocation exceeded reserved heap");
@@ -6992,6 +7087,7 @@ AihcValue *aihc_gc_allocate(AihcCapability *capability, uint64_t words) {
 #ifdef DEBUG
   memset(value, 0, bytes);
 #endif
+  aihc_era_store(value, words);
   return value;
 }
 
@@ -7014,9 +7110,10 @@ AihcValue *aihc_heap_allocate(AihcCapability *capability, uint64_t words,
 
 static AihcValue *aihc_gc_allocate_global_unlocked(AihcCapability *capability,
                                                    uint64_t words) {
-  if (words > SIZE_MAX / sizeof(AihcSlot)) {
+  if (words > SIZE_MAX / sizeof(AihcSlot) - AIHC_ERA_WORDS) {
     aihc_fail("global allocation is too large");
   }
+  words += AIHC_ERA_WORDS;
   size_t bytes = sizeof(AihcSlot) * words;
   if (bytes > aihc_nursery_room(capability)) {
     aihc_fail("unchecked global allocation exceeded reserved heap");
@@ -7030,6 +7127,7 @@ static AihcValue *aihc_gc_allocate_global_unlocked(AihcCapability *capability,
   uint8_t *object = aihc_gen2_allocate(capability, bytes, &slot_bytes);
   aihc_gen2_account(capability->machine, slot_bytes);
   memset(object, 0, bytes);
+  aihc_era_store(object, words);
   aihc_charge_fixed(capability, bytes);
   capability->heap_allocated_bytes += bytes;
   return (AihcValue *)object;
@@ -7044,13 +7142,14 @@ AihcValue *aihc_gc_allocate_global(AihcCapability *capability, uint64_t words) {
 static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
                                                 uint64_t words,
                                                 uint64_t alignment,
-                                                int zero_payload);
+                                                int zero_payload,
+                                                uint64_t era_words);
 
 /* Consume a prior reservation. The allocation list is not a root. The
    object reads as zero, because the runtime objects that take this path,
    such as an IO request, rely on fields that they do not set. */
 AihcValue *aihc_gc_allocate_pinned(AihcCapability *capability, uint64_t words) {
-  return aihc_gc_allocate_pinned_block(capability, words, 1, 1);
+  return aihc_gc_allocate_pinned_block(capability, words, 1, 1, AIHC_ERA_WORDS);
 }
 
 /* Consume a prior reservation for a pinned byte array whose payload starts
@@ -7060,16 +7159,26 @@ AihcValue *aihc_gc_allocate_pinned(AihcCapability *capability, uint64_t words) {
    the block header and the two words of the object read as zero. */
 AihcValue *aihc_gc_allocate_pinned_aligned(AihcCapability *capability,
                                            uint64_t words, uint64_t alignment) {
-  return aihc_gc_allocate_pinned_block(capability, words, alignment, 0);
+  return aihc_gc_allocate_pinned_block(capability, words, alignment, 0,
+                                       AIHC_ERA_WORDS);
 }
 
+/* The object ends at the end of the allocation. In a profile build, the
+   allocation gets the era words after the words of the caller, so the era
+   word is the last word of the object. A host buffer gives no era words:
+   it puts its era word itself. */
 static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
                                                 uint64_t words,
                                                 uint64_t alignment,
-                                                int zero_payload) {
+                                                int zero_payload,
+                                                uint64_t era_words) {
+  if (words >
+      (SIZE_MAX - sizeof(AihcPinnedBlock)) / sizeof(AihcSlot) - era_words) {
+    aihc_fail("pinned allocation is too large");
+  }
+  words += era_words;
   size_t bytes = sizeof(AihcPinnedBlock) + words * sizeof(AihcSlot);
-  if (words > (SIZE_MAX - sizeof(AihcPinnedBlock)) / sizeof(AihcSlot) ||
-      bytes < sizeof(AihcPinnedBlock)) {
+  if (bytes < sizeof(AihcPinnedBlock)) {
     aihc_fail("pinned allocation is too large");
   }
   if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
@@ -7097,8 +7206,11 @@ static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
       }
     } else {
       /* aligned_alloc takes a size that is a multiple of the alignment. */
-      size_t rounded = (bytes + alignment - 1) & ~(size_t)(alignment - 1);
+      size_t rounded = (size_t)aihc_pinned_c_size(bytes, alignment);
       allocation = aligned_alloc(alignment, rounded);
+      if (allocation != NULL) {
+        aihc_pinned_c_count(rounded);
+      }
       if (allocation != NULL && zero_payload) {
         memset(allocation, 0, rounded);
       }
@@ -7136,6 +7248,10 @@ static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
   AihcValue *object = aihc_pinned_block_adopt(capability, block, bytes);
   if (offset != 0) {
     block->bytes |= AIHC_PINNED_ALIGNED;
+  }
+  if (era_words != 0) {
+    *(AihcSlot *)(allocation + bytes - sizeof(AihcSlot)) =
+        __atomic_load_n(&aihc_heap_era, __ATOMIC_RELAXED);
   }
   return object;
 }
@@ -7749,21 +7865,24 @@ void *aihc_host_byte_array(AihcCapability *capability, AihcRootFrame *frame,
   if (bytes > SIZE_MAX - overhead - sizeof(AihcSlot)) {
     aihc_fail("host buffer is too large");
   }
-  /* The payload, and then the link to the next buffer. */
-  uint64_t words = aihc_byte_array_object_words(bytes) + 1;
+  /* The payload, the era word of a profile build, and then the link to the
+     next buffer. The link stays the last word of the block. */
+  uint64_t object_words = aihc_byte_array_object_words(bytes) + AIHC_ERA_WORDS;
+  uint64_t words = object_words + 1;
   aihc_gc_ensure_kind(capability,
-                      words + sizeof(AihcPinnedBlock) / sizeof(AihcSlot), 1, 0,
-                      NULL, NULL);
-  AihcHostBuffer *buffer =
-      (AihcHostBuffer *)aihc_gc_allocate_pinned(capability, words);
+                      words - AIHC_ERA_WORDS +
+                          sizeof(AihcPinnedBlock) / sizeof(AihcSlot),
+                      1, 0, NULL, NULL);
+  AihcHostBuffer *buffer = (AihcHostBuffer *)aihc_gc_allocate_pinned_block(
+      capability, words, 1, 1, 0);
   buffer->array.header = (AihcSlot)(uintptr_t)&aihc_pinned_byte_array_info;
   buffer->array.size = bytes;
-  /* The word after the payload of a new buffer is the last word of its
+  aihc_era_store(buffer, object_words);
+  /* The word after the object of a new buffer is the last word of its
      block, which aihc_host_buffer_link names. */
   AihcHostBuffer *next = frame->buffers;
-  memcpy((uint8_t *)buffer +
-             aihc_byte_array_object_words(bytes) * sizeof(AihcSlot),
-         &next, sizeof(AihcHostBuffer *));
+  memcpy((uint8_t *)buffer + object_words * sizeof(AihcSlot), &next,
+         sizeof(AihcHostBuffer *));
   frame->buffers = buffer;
   return buffer;
 }

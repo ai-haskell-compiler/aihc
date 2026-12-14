@@ -282,7 +282,8 @@ uint64_t aihc_object_words(const AihcInfo *info) {
   return 1 + field_words;
 }
 
-uint64_t aihc_value_words(const AihcValue *value) {
+/* The words of an object without its era word. */
+static uint64_t aihc_value_base_words(const AihcValue *value) {
   switch (aihc_value_kind(value)) {
   case AIHC_OBJECT_IO_HANDLE:
     return aihc_record_words(sizeof(AihcIoHandle));
@@ -320,6 +321,32 @@ uint64_t aihc_value_words(const AihcValue *value) {
     return 2 + aihc_partial_applied(value);
   }
   return aihc_object_words(aihc_value_info_table(value));
+}
+
+uint64_t aihc_value_words(const AihcValue *value) {
+  return aihc_value_base_words(value) + AIHC_ERA_WORDS;
+}
+
+/* A frame is a closure or a node, so its info table gives its words. */
+uint64_t aihc_frame_words(const AihcValue *frame) {
+  return aihc_object_words(aihc_value_info_table(frame));
+}
+
+/* The era of the heap census -he. GHC.Profiling.Eras calls these functions
+   with the names of the GHC runtime. The era starts at one. Era zero is for
+   the objects that have no era. */
+uint64_t aihc_heap_era = 1;
+
+void setUserEra(uint64_t era) {
+  __atomic_store_n(&aihc_heap_era, era, __ATOMIC_RELAXED);
+}
+
+uint64_t getUserEra(void) {
+  return __atomic_load_n(&aihc_heap_era, __ATOMIC_RELAXED);
+}
+
+uint64_t incrementUserEra(uint64_t increment) {
+  return __atomic_add_fetch(&aihc_heap_era, increment, __ATOMIC_RELAXED);
 }
 
 uint64_t aihc_array_length(const AihcValue *array) {
@@ -639,6 +666,42 @@ static char *aihc_append_allocations(char *cursor,
   return aihc_append_text(cursor, "]");
 }
 
+/* The memory accounts as JSON fields. See "Memory accounts" in
+   docs/native-runtime-objects.md. */
+static char *aihc_append_memory_accounts(char *cursor,
+                                         const AihcMachine *machine,
+                                         const AihcMemoryAccounts *accounts) {
+  static const char *const names[AIHC_ACCOUNT_COUNT] = {
+      [AIHC_ACCOUNT_FREE] = ", \"free_max_bytes\": ",
+      [AIHC_ACCOUNT_NURSERY] = ", \"nursery_max_bytes\": ",
+      [AIHC_ACCOUNT_GEN1] = ", \"gen1_max_bytes\": ",
+      [AIHC_ACCOUNT_GEN2] = ", \"gen2_max_bytes\": ",
+      [AIHC_ACCOUNT_LARGE] = ", \"large_max_bytes\": ",
+      [AIHC_ACCOUNT_PINNED] = ", \"pinned_max_bytes\": ",
+      [AIHC_ACCOUNT_STACK] = ", \"stack_max_bytes\": ",
+      [AIHC_ACCOUNT_COMPACT] = ", \"compact_max_bytes\": "};
+  cursor = aihc_append_text(cursor, ", \"max_live_bytes\": ");
+  cursor = aihc_append_decimal(cursor, machine->heap_max_live_bytes);
+  cursor = aihc_append_text(cursor, ", \"resident_max_bytes\": ");
+  cursor = aihc_append_decimal(cursor, aihc_host_resident_max_bytes());
+  cursor = aihc_append_text(cursor, ", \"mapped_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->regions.mapped_bytes);
+  cursor = aihc_append_text(cursor, ", \"mapped_max_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->regions.mapped_max_bytes);
+  for (unsigned account = 0; account < AIHC_ACCOUNT_COUNT; ++account) {
+    cursor = aihc_append_text(cursor, names[account]);
+    cursor = aihc_append_decimal(cursor, accounts->regions.max_bytes[account]);
+  }
+  cursor = aihc_append_text(cursor, ", \"pinned_c_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->pinned_c_bytes);
+  cursor = aihc_append_text(cursor, ", \"pinned_c_max_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->pinned_c_max_bytes);
+  cursor = aihc_append_text(cursor, ", \"gen2_peak_segment_bytes\": ");
+  cursor = aihc_append_decimal(cursor, accounts->gen2_peak_segment_bytes);
+  cursor = aihc_append_text(cursor, ", \"gen2_peak_slot_bytes\": ");
+  return aihc_append_decimal(cursor, accounts->gen2_peak_slot_bytes);
+}
+
 void (*aihc_cost_profile_finish)(void);
 void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
@@ -651,8 +714,9 @@ void aihc_runtime_statistics_report(void) {
     finish();
   }
   aihc_ticky_report();
-  const char *path = aihc_rts_stats_path();
   AihcCapability *capability = aihc_process_capability;
+  aihc_memory_log_finish(capability == NULL ? NULL : capability->machine);
+  const char *path = aihc_rts_stats_path();
   if (path == NULL || capability == NULL || aihc_statistics_reported) {
     return;
   }
@@ -680,10 +744,12 @@ void aihc_runtime_statistics_report(void) {
     mark_time += each->gc_mark_time_ns;
     sweep_time += each->gc_sweep_time_ns;
   }
-  /* The fixed text is less than 700 bytes and the thirty numbers take at
-     most 600. An allocation entry takes its name, which can double
+  AihcMemoryAccounts accounts;
+  aihc_memory_accounts(&accounts);
+  /* The fixed text is less than 1300 bytes and the forty-five numbers take
+     at most 900. An allocation entry takes its name, which can double
      with escapes, and at most 90 more bytes. */
-  size_t capacity = 1536;
+  size_t capacity = 2560;
   uint64_t entry_count = 0;
   AihcAllocationEntry *entries = aihc_allocation_entries(&entry_count);
   for (uint64_t index = 0; index < entry_count; ++index) {
@@ -694,7 +760,7 @@ void aihc_runtime_statistics_report(void) {
     aihc_fail("out of memory");
   }
   char *cursor = text;
-  cursor = aihc_append_text(cursor, "{\"schema\": 5, \"peak_heap_bytes\": ");
+  cursor = aihc_append_text(cursor, "{\"schema\": 6, \"peak_heap_bytes\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->heap_peak_bytes);
   cursor = aihc_append_text(cursor, ", \"allocated_bytes\": ");
   cursor = aihc_append_decimal(cursor, allocated);
@@ -754,6 +820,7 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_decimal(cursor, capability->machine->stm_wait_count);
   cursor = aihc_append_text(cursor, ", \"stm_wake_count\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->stm_wake_count);
+  cursor = aihc_append_memory_accounts(cursor, capability->machine, &accounts);
   if (entries != NULL) {
     cursor = aihc_append_allocations(cursor, entries, entry_count);
     free(entries);
@@ -3344,6 +3411,56 @@ void aihc_stop_end(AihcCapability *capability) {
 
 static void aihc_signal_start_handlers(AihcCapability *capability);
 
+/* Do the collection that a program asked for. The schedule calls this
+   function at its safepoint. The roots of the capability are in its
+   records there, thus the collection needs no other roots.
+   A requester first sets the generation and then takes its number. This
+   function first reads the count and then takes the generation. Thus a
+   request that the count includes was made before the collection starts.
+   The collection serves the requests up to that count. A request that the
+   count does not include can lose its generation to this function. Then
+   no collection serves it, and the requester asks again. */
+static void aihc_serve_collection_request(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&machine->gc_request_generation, __ATOMIC_ACQUIRE) == 0) {
+    return;
+  }
+  uint64_t served =
+      __atomic_load_n(&machine->gc_request_count, __ATOMIC_SEQ_CST);
+  uint64_t requested =
+      __atomic_exchange_n(&machine->gc_request_generation, 0, __ATOMIC_SEQ_CST);
+  if (requested == 0) {
+    return;
+  }
+  aihc_gc_collect_generation(capability, (unsigned)(requested - 1), 0, NULL,
+                             NULL);
+  uint64_t done =
+      __atomic_load_n(&machine->gc_request_served, __ATOMIC_RELAXED);
+  while (done < served && !__atomic_compare_exchange_n(
+                              &machine->gc_request_served, &done, served, 0,
+                              __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+  }
+}
+
+uint64_t aihc_rts_request_collection(int64_t generation) {
+  AihcMachine *machine = &aihc_machine;
+  uint64_t wanted = generation < 0   ? 1
+                    : generation > 2 ? 3
+                                     : (uint64_t)generation + 1;
+  uint64_t current =
+      __atomic_load_n(&machine->gc_request_generation, __ATOMIC_RELAXED);
+  while (current < wanted &&
+         !__atomic_compare_exchange_n(&machine->gc_request_generation, &current,
+                                      wanted, 0, __ATOMIC_SEQ_CST,
+                                      __ATOMIC_RELAXED)) {
+  }
+  return __atomic_add_fetch(&machine->gc_request_count, 1, __ATOMIC_SEQ_CST);
+}
+
+uint64_t aihc_rts_collection_served(void) {
+  return __atomic_load_n(&aihc_machine.gc_request_served, __ATOMIC_ACQUIRE);
+}
+
 static const AihcResume *aihc_schedule(AihcCapability *capability) {
   if (capability->callback_frames != NULL) {
     aihc_fail("a foreign callback cannot suspend");
@@ -3377,6 +3494,7 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     /* The scheduler is a safepoint: the roots of the capability are in its
        records. */
     aihc_safepoint(capability, 0, NULL);
+    aihc_serve_collection_request(capability);
     /* A safe call returned, and its thread continues on its own OS thread.
        This OS thread waits until it gets the capability again. */
     if (__atomic_load_n(&capability->returner_count, __ATOMIC_SEQ_CST) != 0) {
@@ -4376,12 +4494,13 @@ AihcValue *aihc_update(AihcCapability *capability, AihcValue *object,
      copies and leaves an older one in place. A heap walker, such as the
      collector fuzz driver, does walk old generations, so the slop reads as
      zero words, which no object header is. */
-  uint64_t words = aihc_value_words(object);
+  uint64_t words = aihc_value_words(object) - AIHC_ERA_WORDS;
   object->fields[0] = (AihcSlot)value;
   object->header = (AihcSlot)(uintptr_t)&aihc_indirection_info;
   for (uint64_t index = 1; index < words - 1; ++index) {
     object->fields[index] = 0;
   }
+  aihc_era_indirection(object, words);
   return value;
 }
 
@@ -5349,7 +5468,7 @@ static AihcValue *aihc_build_ap_stack(AihcCapability *capability,
     if (aihc_value_info_table(frame) == &aihc_lir_chunk_forward_info) {
       continue;
     }
-    uint64_t frame_words = aihc_value_words(frame);
+    uint64_t frame_words = aihc_frame_words(frame);
     AihcValue *copy = aihc_gc_allocate(capability, frame_words);
     memcpy(copy, frame, frame_words * sizeof(AihcSlot));
     copy->header &= ~AIHC_FRAME_PROCESSED;
@@ -5369,7 +5488,7 @@ static uint64_t aihc_segment_words(AihcValue *top, AihcValue *update) {
   for (AihcValue *frame = top; frame != update;
        frame = (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[0]) {
     if (aihc_value_info_table(frame) != &aihc_lir_chunk_forward_info) {
-      words += aihc_value_words(frame);
+      words += aihc_frame_words(frame);
     }
   }
   return words;
@@ -5553,7 +5672,7 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
   AihcValue *resumed = continuation;
   while (index != 0) {
     AihcValue *source = frames[--index];
-    uint64_t frame_words = aihc_value_words(source);
+    uint64_t frame_words = aihc_frame_words(source);
     AihcValue *copy = aihc_stack_push(capability, frame_words, &resumed);
     memcpy(copy, source, frame_words * sizeof(AihcSlot));
     aihc_value_fields(copy)[0] = (AihcSlot)(uintptr_t)resumed;
@@ -5791,7 +5910,7 @@ const AihcResume *aihc_control0(AihcCapability *capability, AihcValue *tag,
     /* The capture copies the frame and pops it, so the marking of an
        active gen2 cycle scans it first. */
     aihc_gc_frame_read(capability, prompt);
-    words += aihc_value_words(prompt);
+    words += aihc_frame_words(prompt);
     prompt = aihc_captured_frame_parent(prompt, 1);
   }
   aihc_gc_frame_read(capability, prompt);
@@ -5816,7 +5935,7 @@ const AihcResume *aihc_control0(AihcCapability *capability, AihcValue *tag,
     if (aihc_value_info_table(frame) == &aihc_lir_chunk_forward_info) {
       continue;
     }
-    uint64_t frame_words = aihc_value_words(frame);
+    uint64_t frame_words = aihc_frame_words(frame);
     AihcValue *copy = aihc_gc_allocate(capability, frame_words);
     memcpy(copy, frame, frame_words * sizeof(AihcSlot));
     /* A pause can mark any frame. The copy goes on top of another stack
@@ -5882,7 +6001,7 @@ const AihcResume *aihc_continuation_resume(AihcCapability *capability,
   AihcValue *resumed = continuation;
   while (count != 0) {
     AihcValue *source = frames[--count];
-    uint64_t frame_words = aihc_value_words(source);
+    uint64_t frame_words = aihc_frame_words(source);
     AihcValue *copy = aihc_stack_push(capability, frame_words, &resumed);
     memcpy(copy, source, frame_words * sizeof(AihcSlot));
     aihc_value_fields(copy)[0] = (AihcSlot)(uintptr_t)resumed;

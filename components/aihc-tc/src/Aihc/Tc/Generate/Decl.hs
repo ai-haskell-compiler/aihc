@@ -49,7 +49,7 @@ import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), DataCon
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
-import Aihc.Tc.FunDep (checkInstanceFunDeps)
+import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
 import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, environmentMetaVars, generalizeAndCommit, generalizeAndCommitIgnoring, generalizeAndCommitWithInterior, generalizeGroupAndCommitIgnoring, nubOrd, predMetaVars, quantifiableEquality)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
@@ -556,19 +556,19 @@ associatedDataFamilyClasses declarations =
 registerRoleAnnotations :: Decl -> TcM ()
 registerRoleAnnotations declaration = case peelDeclSourceSpan declaration of
   DeclRoleAnnotation annotation -> do
-    info <- lookupDeclaredTyCon (roleAnnotationName annotation)
-    case info of
+    declared <- lookupDeclaredTyCon (roleAnnotationName annotation)
+    case declared of
       Just constructor -> do
         let key = tyConKey (tciTyCon constructor)
             roles = roleAnnotationRoles annotation
         -- The check compares the annotation with the roles that the
         -- declaration needs. Thus it comes before the annotation is stored.
         dataType <- lookupDataType (tciTyCon constructor)
-        forM_ dataType $ \info -> checkRoleAnnotation (tciName constructor) info roles
+        forM_ dataType $ \dataInfo -> checkRoleAnnotation (tciName constructor) dataInfo roles
         lift $ modify' $ \state ->
           state
             { tcsDataTypes =
-                Map.adjust (\info -> info {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
+                Map.adjust (\dataInfo -> dataInfo {dtiNominalRoles = map (== RoleNominal) roles}) key (tcsDataTypes state),
               tcsClasses =
                 Map.adjust (\classInfo -> classInfo {ciRepresentationalRoles = map (== RoleRepresentational) roles}) key (tcsClasses state)
             }
@@ -5536,7 +5536,10 @@ registerInstanceDecl origin instanceDecl =
       bootName <- bootInstanceDictName origin (ciTyCon classInfo) headTys
       dictName <- maybe (allocateInstanceDictName origin classNameText headTys) pure bootName
       context <- surfaceContextToPreds tvEnv (instanceDeclContext instanceDecl)
-      checkInstanceTermination (knownSourceSpan (nameSourceSpan className)) headTys context
+      -- GHC counts the invisible kind arguments of the head too. In
+      -- @instance Show a => Show# a@, the head is @Show# \@LiftedRep a@.
+      terminationHead <- classDependencyArguments classInfo headTys
+      checkInstanceTermination (knownSourceSpan (nameSourceSpan className)) terminationHead context
       -- The head check fixed the kinds; the same order as the annotation
       -- pass keeps the dictionary's type arguments aligned with its
       -- type lambdas.

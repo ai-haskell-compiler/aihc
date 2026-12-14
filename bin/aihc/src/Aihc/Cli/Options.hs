@@ -8,7 +8,9 @@ module Aihc.Cli.Options
     LinkExeOptions (..),
     PlanCommandOptions (..),
     PlanOptions (..),
+    ReplEngine (..),
     ReplOptions (..),
+    defaultReplEngine,
     RunOptions (..),
     NativeSplicePackage,
     SpliceOptions (..),
@@ -40,6 +42,7 @@ data Command
   | CmdRepl !ReplOptions
   | CmdRun !SpliceOptions !WarningOptions !RunOptions
   | CmdTest !SpliceOptions !WarningOptions !TestOptions
+  | CmdVersion
   deriving (Eq, Show)
 
 -- | Where the Template Haskell splices of a build run.
@@ -129,9 +132,12 @@ data BuildOptions = BuildOptions
     buildOnlyDependencies :: !Bool,
     -- | Link an ELF executable at a fixed address, without ASLR.
     buildNoPie :: !Bool,
-    -- | Link each executable as an image for the WebAssembly engine, not
-    -- as a component. See "Aihc.Wasm.Engine".
-    buildWasmImage :: !Bool,
+    -- | Link each executable as an image for an engine. For
+    -- @wasm32-wasip3@, the image is a core module for the WebAssembly
+    -- engine, not a component. For a native target, the image is an
+    -- executable with each member of each archive, and it exports each
+    -- symbol. See "Aihc.Wasm.Engine".
+    buildEngineImage :: !Bool,
     buildVerbose :: !Bool,
     buildPrintTimings :: !Bool,
     -- | Write the stage report of the compile to this file. See
@@ -179,10 +185,11 @@ data TestOptions = TestOptions
   }
   deriving (Eq, Show)
 
--- | Read Haskell inputs and evaluate each of them in one WebAssembly
--- instance.
+-- | Read Haskell inputs and evaluate each of them in one engine.
 data ReplOptions = ReplOptions
-  { -- | The packages that an input can import, as constraints. The package
+  { -- | The engine that runs the code of the inputs.
+    replEngine :: !ReplEngine,
+    -- | The packages that an input can import, as constraints. The package
     -- @base@ is always available.
     replPackageConstraints :: ![String],
     replStoreRoot :: !(Maybe FilePath),
@@ -191,6 +198,20 @@ data ReplOptions = ReplOptions
     replBuildRoot :: !(Maybe FilePath)
   }
   deriving (Eq, Show)
+
+-- | The engine of a repl session. See "Aihc.Cli.Repl".
+data ReplEngine
+  = -- | A native program that loads the code of each input. It has no
+    -- sandbox.
+    ReplEngineNative
+  | -- | A WebAssembly instance in Node.js, with a sandbox.
+    ReplEngineWasm
+  deriving (Eq, Show)
+
+-- | The native engine on a host that aihc supports, and the WebAssembly
+-- engine on a different host.
+defaultReplEngine :: ReplEngine
+defaultReplEngine = maybe ReplEngineWasm (const ReplEngineNative) hostNativeTarget
 
 -- | Solve the dependency plan of a package as @build@ does, and print it
 -- without a build. The plan is always solved again, without a lock.
@@ -341,9 +362,18 @@ parseCommandPure args =
 parserInfo :: OA.ParserInfo Command
 parserInfo =
   OA.info
-    (commandParser OA.<**> OA.helper)
+    ((commandParser OA.<|> versionCommand) OA.<**> OA.helper)
     ( OA.fullDesc
         <> OA.header "aihc - command-line interface for the aihc compiler"
+    )
+
+-- | The @--version@ option prints the version and the compiler identity.
+versionCommand :: OA.Parser Command
+versionCommand =
+  OA.flag'
+    CmdVersion
+    ( OA.long "version"
+        <> OA.help "Print the version and the compiler identity of aihc, and exit"
     )
 
 commandParser :: OA.Parser Command
@@ -470,7 +500,15 @@ cacheCollectOptionsParser =
 replOptionsParser :: OA.Parser ReplOptions
 replOptionsParser =
   ReplOptions
-    <$> OA.many
+    <$> OA.option
+      (OA.eitherReader parseEngine)
+      ( OA.long "engine"
+          <> OA.metavar "native|wasm"
+          <> OA.value defaultReplEngine
+          <> OA.showDefaultWith renderEngine
+          <> OA.help "Select the engine that runs the inputs. The native engine loads native code into a native program, and it can use the native code of the packages. It has no sandbox: the code has all the access of the user. The wasm engine runs WebAssembly code in Node.js, with a sandbox. The default is native on a host that aihc supports"
+      )
+    <*> OA.many
       ( OA.strOption
           ( OA.long "package"
               <> OA.short 'p'
@@ -600,7 +638,7 @@ buildOptionsParser defaultLevel =
     <*> OA.switch
       ( OA.long "wasm-image"
           <> OA.internal
-          <> OA.help "Link each executable as an image for the WebAssembly engine, not as a component. Only the wasm32-wasip3 target accepts this option"
+          <> OA.help "Link each executable as an image for an engine. For wasm32-wasip3, the image is a core module and not a component. For a native target, the image is an executable that has all the code of its packages and exports each symbol. The llvm target does not accept this option"
       )
     <*> OA.switch
       ( OA.long "verbose"
@@ -708,6 +746,19 @@ warningOptionsParser =
 
 spliceOptionsParser :: OA.Parser SpliceOptions
 spliceOptionsParser = SpliceOptions <$> thSandboxingOption <*> nativeSplicePackagesOption
+
+parseEngine :: String -> Either String ReplEngine
+parseEngine text =
+  case text of
+    "native" -> Right ReplEngineNative
+    "wasm" -> Right ReplEngineWasm
+    _ -> Left ("Invalid value " <> text <> ". Give native or wasm")
+
+renderEngine :: ReplEngine -> String
+renderEngine engine =
+  case engine of
+    ReplEngineNative -> "native"
+    ReplEngineWasm -> "wasm"
 
 thSandboxingOption :: OA.Parser ThSandboxing
 thSandboxingOption =

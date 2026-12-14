@@ -43,7 +43,9 @@ import Data.Text qualified as T
 -- does without @UndecidableInstances@. Each class constraint of the context
 -- must have no type family application, no type variable more often than
 -- the head, and fewer constructors and variables than the head. Without
--- these conditions, the solver can loop on the instance.
+-- these conditions, the solver can loop on the instance. As in GHC, the
+-- head types include the invisible kind arguments of the class, and the
+-- constraints count only their visible arguments.
 checkInstanceTermination :: Maybe SourceSpan -> [TcType] -> [Pred] -> TcM ()
 checkInstanceTermination loc headTypes context = do
   undecidable <- getUndecidableInstances

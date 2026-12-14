@@ -54,6 +54,15 @@ static AihcRegionFreeRun *aihc_region_free_runs;
 static size_t aihc_region_free_count;
 /* The regions of the runs that are acquired and not released. */
 static size_t aihc_region_used_count;
+/* The accounts of the statistics, in regions. The regions of the host
+   mappings change only under the region lock. A kind can change without
+   the lock (see aihc_regions_relabel), so the counts of the kinds and
+   their maxima are atomic. A count changes once for each run that changes
+   its kind, never for each object. */
+static size_t aihc_region_mapped_count;
+static size_t aihc_region_mapped_max;
+static size_t aihc_region_account_counts[AIHC_ACCOUNT_COUNT];
+static size_t aihc_region_account_max[AIHC_ACCOUNT_COUNT];
 /* The lock of the region table on a machine with workers, or null. */
 static void *aihc_region_lock;
 
@@ -127,10 +136,76 @@ static uint8_t *aihc_region_at(uint8_t *base, size_t index) {
   return base + (index << AIHC_REGION_SHIFT);
 }
 
+static void aihc_region_raise(size_t *maximum, size_t value) {
+  size_t seen = __atomic_load_n(maximum, __ATOMIC_RELAXED);
+  while (value > seen &&
+         !__atomic_compare_exchange_n(maximum, &seen, value, 1,
+                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+  }
+}
+
+/* The group of a kind, or AIHC_ACCOUNT_COUNT outside every mapping. */
+static AihcRegionAccount aihc_region_account(AihcRegionKind kind) {
+  switch (kind) {
+  case AIHC_REGION_OUTSIDE:
+    return AIHC_ACCOUNT_COUNT;
+  case AIHC_REGION_FREE:
+    return AIHC_ACCOUNT_FREE;
+  case AIHC_REGION_NURSERY:
+    return AIHC_ACCOUNT_NURSERY;
+  case AIHC_REGION_GEN1:
+  case AIHC_REGION_FROM1:
+    return AIHC_ACCOUNT_GEN1;
+  case AIHC_REGION_GEN2:
+    return AIHC_ACCOUNT_GEN2;
+  case AIHC_REGION_LARGE:
+    return AIHC_ACCOUNT_LARGE;
+  case AIHC_REGION_PINNED:
+    return AIHC_ACCOUNT_PINNED;
+  case AIHC_REGION_STACK:
+    return AIHC_ACCOUNT_STACK;
+  case AIHC_REGION_COMPACT:
+  case AIHC_REGION_COMPACT_IMPORT:
+    return AIHC_ACCOUNT_COMPACT;
+  }
+  return AIHC_ACCOUNT_COUNT;
+}
+
+/* Move count regions from one kind to another in the accounts. Every
+   region of a run has the same kind, so the first region gives the kind
+   of the run. */
+static void aihc_regions_count(AihcRegionKind from_kind, AihcRegionKind to_kind,
+                               size_t count) {
+  AihcRegionAccount from = aihc_region_account(from_kind);
+  AihcRegionAccount to = aihc_region_account(to_kind);
+  if (from == to) {
+    return;
+  }
+  if (from != AIHC_ACCOUNT_COUNT) {
+    __atomic_fetch_sub(&aihc_region_account_counts[from], count,
+                       __ATOMIC_RELAXED);
+  }
+  if (to != AIHC_ACCOUNT_COUNT) {
+    aihc_region_raise(&aihc_region_account_max[to],
+                      __atomic_add_fetch(&aihc_region_account_counts[to], count,
+                                         __ATOMIC_RELAXED));
+  }
+}
+
+/* The kind of an address before a mark. A missing leaf is outside every
+   mapping. */
+static AihcRegionKind aihc_regions_old_kind(const void *address) {
+  const AihcRegionEntry *entry = aihc_region_lookup(address);
+  return entry == NULL
+             ? AIHC_REGION_OUTSIDE
+             : (AihcRegionKind)__atomic_load_n(&entry->kind, __ATOMIC_RELAXED);
+}
+
 /* Set the kind of each region of a run, and the run length at its start. */
 static void aihc_regions_mark(uint8_t *base, size_t count,
                               AihcRegionMapping *mapping, AihcRegionKind kind,
                               uint32_t run) {
+  aihc_regions_count(aihc_regions_old_kind(base), kind, count);
   for (size_t index = 0; index < count; ++index) {
     AihcRegionEntry *entry = aihc_region_entry(aihc_region_at(base, index), 1);
     entry->mapping = mapping;
@@ -261,6 +336,9 @@ static void *aihc_regions_acquire_locked(size_t count, size_t alignment,
   if (base == NULL) {
     aihc_fail("out of memory");
   }
+  aihc_region_raise(
+      &aihc_region_mapped_max,
+      __atomic_add_fetch(&aihc_region_mapped_count, mapped, __ATOMIC_RELAXED));
   AihcRegionMapping *mapping = malloc(sizeof(*mapping));
   if (mapping == NULL) {
     aihc_fail("out of memory for the region table");
@@ -309,6 +387,8 @@ static void aihc_mapping_unmap(AihcRegionMapping *mapping) {
   aihc_free_run_take(link, mapping->count);
   aihc_regions_mark(mapping->base, mapping->count, NULL, AIHC_REGION_OUTSIDE,
                     0);
+  __atomic_fetch_sub(&aihc_region_mapped_count, mapping->count,
+                     __ATOMIC_RELAXED);
   free(mapping);
 }
 
@@ -346,6 +426,9 @@ void aihc_regions_relabel(void *base, AihcRegionKind kind) {
     aihc_fail("relabeled memory is not an acquired run");
   }
   uint32_t run = entry->run;
+  aihc_regions_count(
+      (AihcRegionKind)__atomic_load_n(&entry->kind, __ATOMIC_RELAXED), kind,
+      run);
   for (size_t index = 0; index < run; ++index) {
     __atomic_store_n(&aihc_region_entry(aihc_region_at(base, index), 0)->kind,
                      (uint8_t)kind, __ATOMIC_RELAXED);
@@ -361,4 +444,29 @@ void aihc_regions_set_kind(void *base, AihcRegionKind kind) {
   }
   aihc_regions_mark(base, entry->run, entry->mapping, kind, entry->run);
   aihc_regions_unlock();
+}
+
+void aihc_regions_accounts(AihcRegionAccounts *accounts) {
+  accounts->mapped_bytes =
+      (uint64_t)__atomic_load_n(&aihc_region_mapped_count, __ATOMIC_RELAXED)
+      << AIHC_REGION_SHIFT;
+  accounts->mapped_max_bytes =
+      (uint64_t)__atomic_load_n(&aihc_region_mapped_max, __ATOMIC_RELAXED)
+      << AIHC_REGION_SHIFT;
+  for (size_t account = 0; account < AIHC_ACCOUNT_COUNT; ++account) {
+    accounts->bytes[account] =
+        (uint64_t)__atomic_load_n(&aihc_region_account_counts[account],
+                                  __ATOMIC_RELAXED)
+        << AIHC_REGION_SHIFT;
+    accounts->max_bytes[account] =
+        (uint64_t)__atomic_load_n(&aihc_region_account_max[account],
+                                  __ATOMIC_RELAXED)
+        << AIHC_REGION_SHIFT;
+  }
+}
+
+uint64_t aihc_regions_account_bytes(AihcRegionAccount account) {
+  return (uint64_t)__atomic_load_n(&aihc_region_account_counts[account],
+                                   __ATOMIC_RELAXED)
+         << AIHC_REGION_SHIFT;
 }

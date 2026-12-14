@@ -42,6 +42,9 @@ module Aihc.Cli.BuildCache
     lookupEntries,
     restoreEntry,
     publishEntry,
+    remoteStorePackages,
+    fetchStorePackage,
+    uploadStorePackage,
     finishBuild,
     collectIfDue,
     CollectOptions (..),
@@ -73,7 +76,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isDigit, isSpace, toLower)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.List (isSuffixOf, sortOn)
+import Data.List (isSuffixOf, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import Data.Ord (Down (..))
@@ -95,20 +98,23 @@ import System.Directory
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
+    executable,
     getFileSize,
     getModificationTime,
     getPermissions,
     getXdgDirectory,
     listDirectory,
+    pathIsSymbolicLink,
     removeDirectory,
     removeFile,
     renameFile,
     setModificationTime,
+    setOwnerExecutable,
     setOwnerWritable,
     setPermissions,
   )
 import System.Environment (lookupEnv)
-import System.FilePath (takeDirectory, takeFileName, (<.>), (</>))
+import System.FilePath (isRelative, splitDirectories, takeDirectory, takeFileName, (<.>), (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, hPutStrLn, openBinaryTempFile, openFile, stderr)
 
 foreign import ccall unsafe "aihc_clone_file"
@@ -154,7 +160,10 @@ data CacheSettings = CacheSettings
     -- | The URL of the remote store, if there is one.
     settingsRemote :: !(Maybe String),
     -- | Whether builds put their units in the remote store.
-    settingsRemoteWrite :: !Bool
+    settingsRemoteWrite :: !Bool,
+    -- | Whether the remote store also keeps the store packages, as the
+    -- Hackage packages and the core libraries.
+    settingsRemoteStorePackages :: !Bool
   }
   deriving (Eq, Show)
 
@@ -206,6 +215,10 @@ readCacheSettings storeRoot = do
     Nothing -> pure False
     Just (Bool value) -> pure value
     Just _ -> configError configPath "the write of [remote] must be true or false"
+  storePackages <- case Map.lookup "store-packages" remoteTable of
+    Nothing -> pure True
+    Just (Bool value) -> pure value
+    Just _ -> configError configPath "the store-packages of [remote] must be true or false"
   remoteVariable <- lookupEnv "AIHC_CACHE_REMOTE"
   readOnly <- fmap (map toLower) <$> lookupEnv "AIHC_CACHE_READONLY"
   let remote = case remoteVariable of
@@ -227,7 +240,8 @@ readCacheSettings storeRoot = do
         settingsMaxSize = maxSize,
         settingsGracePeriod = grace,
         settingsRemote = remote,
-        settingsRemoteWrite = remoteWrite
+        settingsRemoteWrite = remoteWrite,
+        settingsRemoteStorePackages = storePackages
       }
   where
     configError path message = ioError (userError (path <> ": " <> message))
@@ -410,15 +424,23 @@ fetchRemoteEntry cache key = do
   where
     fetchBlob store file = do
       content <- storeGetBlob store (cacheFileDigest file)
-      -- An HTTP server can give the raw bytes in place of the zstd data,
-      -- as bazel-remote can do. The digest check accepts these bytes.
-      let valid value = toInteger (BS.length value) == cacheFileSize file && hexDigest value == cacheFileDigest file
-          candidates value = maybe [] pure (decompressBlob (cacheFileSize file) value) <> [value]
-      case filter valid . candidates =<< maybe [] pure content of
-        value : _ -> do
+      case acceptBlob (cacheFileSize file) (cacheFileDigest file) content of
+        Just value -> do
           writeBlob cache (blobPath (cacheRoot cache) (cacheFileDigest file)) value
           pure True
-        [] -> pure False
+        Nothing -> pure False
+
+-- | The raw bytes of a blob from the remote store, if they have the size
+-- and the digest. An HTTP server can give the raw bytes in place of the
+-- zstd data, as bazel-remote can do. The digest check accepts these bytes.
+acceptBlob :: Integer -> Text -> Maybe BS.ByteString -> Maybe BS.ByteString
+acceptBlob size digest content =
+  case filter valid . candidates =<< maybe [] pure content of
+    value : _ -> Just value
+    [] -> Nothing
+  where
+    valid value = toInteger (BS.length value) == size && hexDigest value == digest
+    candidates value = maybe [] pure (decompressBlob size value) <> [value]
 
 -- | Write a new blob into the local cache as a read-only file.
 writeBlob :: BuildCache -> FilePath -> BS.ByteString -> IO ()
@@ -575,6 +597,129 @@ upload cache action = do
   void . forkIO $
     bracket_ (waitQSem (cacheUploadSlots cache)) (signalQSem (cacheUploadSlots cache)) (void (withRemote cache action))
       `finally` atomically (modifyTVar' (cacheUploads cache) (subtract 1))
+
+-- | One file of a store package, relative to the directory of the package.
+data StoreFile = StoreFile
+  { storeFilePath :: !FilePath,
+    storeFileDigest :: !Text,
+    storeFileSize :: !Integer,
+    storeFileExecutable :: !Bool
+  }
+
+-- | The directories and the files of a store package.
+data StoreEntry = StoreEntry
+  { storeEntryDirectories :: ![FilePath],
+    storeEntryFiles :: ![StoreFile]
+  }
+
+instance Cbor StoreFile where
+  toCbor file = cborArray 4 <> toCbor (storeFilePath file) <> toCbor (storeFileDigest file) <> toCbor (storeFileSize file) <> toCbor (storeFileExecutable file)
+  fromCbor = do
+    expectArray 4
+    StoreFile <$> fromCbor <*!> fromCbor <*!> fromCbor <*!> fromCbor
+
+instance Cbor StoreEntry where
+  toCbor entry =
+    cborArray 3
+      <> cborText "aihc-store-entry-1"
+      <> toCbor (storeEntryDirectories entry)
+      <> toCbor (storeEntryFiles entry)
+  fromCbor = do
+    expectArray 3
+    "aihc-store-entry-1" <- getText
+    StoreEntry <$> fromCbor <*!> fromCbor
+
+-- | Whether the remote store of the cache keeps store packages. A fetch
+-- or an upload of a store package then can have an effect.
+remoteStorePackages :: BuildCache -> Bool
+remoteStorePackages cache =
+  isJust (settingsRemote (cacheSettings cache)) && settingsRemoteStorePackages (cacheSettings cache)
+
+-- | Get the store package of a key from the remote store into an empty
+-- directory. The result is true when each file has its digest and its
+-- size. When the result is false, the directory can hold a part of the
+-- files, and the caller must remove it.
+--
+-- The store package does not go into the local cache. The store is the
+-- local copy of the store packages.
+fetchStorePackage :: BuildCache -> Text -> FilePath -> IO Bool
+fetchStorePackage cache key destination
+  | not (remoteStorePackages cache) = pure False
+  | otherwise = do
+      fetched <- withRemote cache $ \remote -> do
+        let store = remoteOperations remote
+        bytes <- storeGetEntry store key
+        case decodeCbor . BL.fromStrict =<< maybe (Left "absent") Right bytes of
+          Left _ -> pure False
+          Right entry
+            | not (all safeRelativePath (storeEntryDirectories entry <> map storeFilePath (storeEntryFiles entry))) -> pure False
+            | otherwise -> do
+                forM_ (storeEntryDirectories entry) (createDirectoryIfMissing True . (destination </>))
+                and <$> mapConcurrently (bracket_ (waitQSem (cacheDownloadSlots cache)) (signalQSem (cacheDownloadSlots cache)) . fetchFile store) (storeEntryFiles entry)
+      pure (fromMaybe False fetched)
+  where
+    fetchFile store file = do
+      content <- storeGetBlob store (storeFileDigest file)
+      case acceptBlob (storeFileSize file) (storeFileDigest file) content of
+        Nothing -> pure False
+        Just value -> do
+          let path = destination </> storeFilePath file
+          createDirectoryIfMissing True (takeDirectory path)
+          BS.writeFile path value
+          when (storeFileExecutable file) $ do
+            permissions <- getPermissions path
+            setPermissions path (setOwnerExecutable True permissions)
+          pure True
+
+-- | A path in a store entry must stay in the directory of the package.
+safeRelativePath :: FilePath -> Bool
+safeRelativePath path =
+  not (null path) && isRelative path && all (`notElem` ["..", "."]) (splitDirectories path)
+
+-- | Put a store package in the remote store, in the background, when the
+-- remote store accepts writes and keeps store packages. The blobs go first
+-- and the entry goes last. Thus a build that reads the entry finds its
+-- blobs. A package with a symbolic link or a different special file does
+-- not go into the remote store.
+uploadStorePackage :: BuildCache -> Text -> FilePath -> IO ()
+uploadStorePackage cache key directory =
+  when (remoteStorePackages cache && settingsRemoteWrite (cacheSettings cache)) $
+    upload cache $ \remote -> do
+      let store = remoteOperations remote
+      listed <- readStoreEntry directory
+      forM_ listed $ \entry -> do
+        forM_ (storeEntryFiles entry) $ \file -> do
+          present <- storeHasBlob store (storeFileDigest file)
+          unless present $ BS.readFile (directory </> storeFilePath file) >>= storePutBlob store (storeFileDigest file) . compressBlob
+        storePutEntry store key (BL.toStrict (encodeCbor entry))
+
+-- | The directories and the files below a directory, in sorted order.
+-- The result is nothing when the directory has a symbolic link or a file
+-- that is not a regular file.
+readStoreEntry :: FilePath -> IO (Maybe StoreEntry)
+readStoreEntry root = do
+  listed <- walk ""
+  pure $ do
+    items <- listed
+    pure (StoreEntry [path | Left path <- items] [file | Right file <- items])
+  where
+    walk relative = do
+      names <- sort <$> listDirectory (root </> relative)
+      fmap (fmap concat . sequence) . forM names $ \name -> do
+        let path = if null relative then name else relative </> name
+            absolute = root </> path
+        link <- pathIsSymbolicLink absolute
+        isDirectory <- doesDirectoryExist absolute
+        isFile <- doesFileExist absolute
+        case () of
+          _
+            | link -> pure Nothing
+            | isDirectory -> fmap (Left path :) <$> walk path
+            | isFile -> do
+                bytes <- BS.readFile absolute
+                runnable <- executable <$> getPermissions absolute
+                pure (Just [Right (StoreFile path (hexDigest bytes) (toInteger (BS.length bytes)) runnable)])
+            | otherwise -> pure Nothing
 
 -- | A new path in the temporary directory of the cache. The file does not
 -- exist.

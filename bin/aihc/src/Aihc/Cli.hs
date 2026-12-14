@@ -4,6 +4,7 @@ module Aihc.Cli
   )
 where
 
+import Aihc.Cli.ArtifactCache (compilerBuildIdentity)
 import Aihc.Cli.Build (runBuildWith)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.Cache (runCache)
@@ -17,6 +18,7 @@ import Aihc.Cli.Splice (withSandboxedSplices, withSpliceOptions)
 import Aihc.Cli.Test (runTest)
 import Aihc.Cli.Warning (WarningOptions)
 import Aihc.Hackage.Package (showVersion, unPackageName)
+import Aihc.Version (aihcVersion)
 import Control.Concurrent (myThreadId, throwTo)
 import Control.Exception (IOException, displayException, try)
 import Control.Monad (forM_, void)
@@ -52,6 +54,10 @@ runCommand (CmdLinkExe opts) = runLinkExe opts
 runCommand (CmdPlan opts) = runPlan opts
 runCommand (CmdRepl opts) = runReplWith (withBuildTools withSandboxedSplices) opts
 runCommand (CmdRun splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runRun (show splices <> show warnings) (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand CmdVersion = do
+  identity <- compilerBuildIdentity
+  putStrLn ("aihc " <> aihcVersion)
+  putStrLn ("compiler identity: " <> identity)
 runCommand (CmdTest splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runTest (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts
 
 -- | Give the warning flags of the command line to the build.

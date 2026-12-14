@@ -143,9 +143,12 @@ prepare_build() {
   # AIHC_CI_OPTIMIZATION is the optimization level. The tests run the
   # compiler that this build makes, and at -O0 that compiler is 10 to 20
   # times slower than at -O1.
+  # -Wall -Werror makes each warning of the local packages an error. The
+  # warning options do not change the compiled modules. Thus the commands
+  # still share the store and the build root.
   # The released aihc runs on one capability by default. +RTS -N gives it
   # all processors. GHCRTS does not change the default.
-  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" +RTS -N -RTS)
+  aihc_flags=(--locked --target "$target" --store "$cache/store" -O "${AIHC_CI_OPTIMIZATION:-1}" -Wall -Werror +RTS -N -RTS)
   # The link of the five executables with GNU ld takes about 45 s of each
   # build. lld is faster. The C compiler wrapper of Nix adds NIX_CFLAGS_LINK
   # to each link command. Only the build uses lld: the shards link the
@@ -175,6 +178,10 @@ build() {
   for package in aihc aihc-dev aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
   done
+  # A project build gets the core libraries as standins and shows no
+  # warnings for them. The script compiles each one as a local package.
+  step "Check the warnings of the core libraries" scripts/check-core-libs-warnings.sh \
+    --target "$target" --store "$cache/core-libs/store" --build-root "$cache/core-libs/build"
   if [ -n "$bundle" ]; then
     mkdir -p "$bundle"
     local component

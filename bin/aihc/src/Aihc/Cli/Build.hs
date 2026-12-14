@@ -163,8 +163,8 @@ buildWith reporter options = buildWithConfig reporter options id
 -- 'compileObserver'.
 buildWithConfig :: ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO [FilePath]
 buildWithConfig reporter options adjust = do
-  when (buildWasmImage options && buildTarget options /= Wasm32Wasip3) $
-    ioError (userError "--wasm-image requires the wasm32-wasip3 target")
+  when (buildEngineImage options && buildTarget options == Llvm) $
+    ioError (userError "--wasm-image requires the wasm32-wasip3 target or a native target that is not llvm")
   isFile <- doesFileExist (buildInput options)
   when (isFile && not (null (buildExecutables options))) $
     ioError (userError "--executable selects the executables of a package, and a main module is one executable")
@@ -271,7 +271,7 @@ linkPrograms reporter options adjust targetsOf = do
               component = executableComponent executable
           report (ProgressLink (componentItem component))
           inProgressItem (componentItem component) $
-            linkCompiledExecutable config (positionIndependence options) (buildWasmImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
+            linkCompiledExecutable config (positionIndependence options) (buildEngineImage options) (buildNoLink options) (componentOutputRoot component) output compiledExecutable
           report (ProgressDone (componentItem component))
           pure (BuiltProgram (executableName executable) (componentSourceRoot component) output (componentLocalRoots component) (executableEnvironment executable) (compiledToolDirectories compiledExecutable))
 

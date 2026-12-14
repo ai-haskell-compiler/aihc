@@ -350,6 +350,42 @@ static inline uint8_t *aihc_byte_array_payload(const AihcByteArray *array) {
   return (uint8_t *)(uintptr_t)(array + 1);
 }
 
+/* The era words of each heap object: one in a build with --profile, whose C
+   sources have the define AIHC_HEAP_ERAS, and zero otherwise. The era word
+   is the last word of the object. See docs/aihc-manual/src/developers/
+   heap-eras.md. */
+#if defined(AIHC_HEAP_ERAS)
+#define AIHC_ERA_WORDS 1U
+#else
+#define AIHC_ERA_WORDS 0U
+#endif
+
+/* The era of the next allocation. setUserEra, getUserEra, and
+   incrementUserEra read and write it. */
+extern uint64_t aihc_heap_era;
+
+/* Store the era in the era word of a new object of the given words, the
+   era word included. A build without eras stores nothing. */
+static inline void aihc_era_store(void *object, uint64_t words) {
+  if (AIHC_ERA_WORDS != 0) {
+    ((AihcSlot *)object)[words - 1] =
+        __atomic_load_n(&aihc_heap_era, __ATOMIC_RELAXED);
+  }
+}
+
+/* Move the era word of an object that shrinks in place from its old end to
+   its new end. Both counts include the era word. The old era word becomes
+   zero, which a heap walk skips. */
+static inline void aihc_era_move(void *object, uint64_t old_words,
+                                 uint64_t new_words) {
+  if (AIHC_ERA_WORDS != 0 && old_words != new_words) {
+    AihcSlot *slots = (AihcSlot *)object;
+    AihcSlot era = slots[old_words - 1];
+    slots[old_words - 1] = 0;
+    slots[new_words - 1] = era;
+  }
+}
+
 /* The words of a byte array of a size. An empty array keeps one payload
    byte. */
 static inline uint64_t aihc_byte_array_object_words(uint64_t size) {
@@ -531,6 +567,59 @@ typedef enum {
   AIHC_REGION_COMPACT_IMPORT,
 } AihcRegionKind;
 
+/* The groups of region kinds that the memory accounts count. The blocks
+   that a collection copies away (AIHC_REGION_FROM1) are gen1, and an
+   imported compact region is a compact region. */
+typedef enum {
+  AIHC_ACCOUNT_FREE = 0,
+  AIHC_ACCOUNT_NURSERY,
+  AIHC_ACCOUNT_GEN1,
+  AIHC_ACCOUNT_GEN2,
+  AIHC_ACCOUNT_LARGE,
+  AIHC_ACCOUNT_PINNED,
+  AIHC_ACCOUNT_STACK,
+  AIHC_ACCOUNT_COMPACT,
+  AIHC_ACCOUNT_COUNT,
+} AihcRegionAccount;
+
+/* The memory accounts of the region table, in bytes. The table counts the
+   regions of each group when a run changes its kind, so a read walks
+   nothing. mapped is the memory that the host gave and the table did not
+   give back: the sum of all groups. A maximum is the largest value since
+   the start of the process. Each maximum is separate, so the maxima need
+   not occur at the same time. */
+typedef struct {
+  uint64_t mapped_bytes;
+  uint64_t mapped_max_bytes;
+  uint64_t bytes[AIHC_ACCOUNT_COUNT];
+  uint64_t max_bytes[AIHC_ACCOUNT_COUNT];
+} AihcRegionAccounts;
+
+void aihc_regions_accounts(AihcRegionAccounts *accounts);
+/* The bytes of the regions of one group now. */
+uint64_t aihc_regions_account_bytes(AihcRegionAccount account);
+
+/* The memory accounts of the statistics and of the memory log: the region
+   table, the small pinned blocks that are C allocations, and the gen2
+   segments at their maximum after a collection with the bytes of the
+   occupied slots at that time. See aihc_gc.c. */
+typedef struct {
+  AihcRegionAccounts regions;
+  uint64_t pinned_c_bytes;
+  uint64_t pinned_c_max_bytes;
+  uint64_t gen2_peak_segment_bytes;
+  uint64_t gen2_peak_slot_bytes;
+} AihcMemoryAccounts;
+
+void aihc_memory_accounts(AihcMemoryAccounts *accounts);
+
+/* The memory log of the RTS option -om<file>: one line for each gen2
+   cycle that ends. See aihc_heap_profile.c. */
+extern int aihc_memory_log_enabled;
+void aihc_memory_log_request(const char *path);
+void aihc_memory_log_cycle(const AihcMachine *machine);
+void aihc_memory_log_finish(const AihcMachine *machine);
+
 /* The number of regions that hold the given bytes. */
 size_t aihc_regions_for_bytes(size_t bytes);
 /* Acquire a run of consecutive regions with the given kind. The run starts
@@ -636,6 +725,19 @@ static inline AihcRegionKind aihc_region_kind(const void *address) {
   return entry == NULL ? AIHC_REGION_OUTSIDE : (AihcRegionKind)entry->kind;
 }
 
+/* Keep the era of a thunk that became an indirection in place. The thunk
+   had the given words without its era word, and its slop is zero. The era
+   word of a heap thunk moves to the era word of the indirection, which has
+   two words without it. A static thunk has no era word. */
+static inline void aihc_era_indirection(void *object, uint64_t thunk_words) {
+  if (AIHC_ERA_WORDS != 0 && aihc_region_kind(object) != AIHC_REGION_OUTSIDE) {
+    AihcSlot *slots = (AihcSlot *)object;
+    AihcSlot era = slots[thunk_words];
+    slots[thunk_words] = 0;
+    slots[2] = era;
+  }
+}
+
 /* The start of the acquired run that holds an address, or null outside every
    mapping. */
 static inline void *aihc_region_run_base(const void *address) {
@@ -671,6 +773,10 @@ uint8_t *aihc_host_map_regions(size_t count);
 /* Give a mapping back to the host. The result is zero when the memory is
    unmapped, or nonzero when the host keeps it, as linear memory does. */
 int aihc_host_unmap_regions(void *base, size_t count);
+/* The resident memory of the process now, and its maximum since the start
+   of the process, in bytes. A host that cannot tell gives zero. */
+uint64_t aihc_host_resident_bytes(void);
+uint64_t aihc_host_resident_max_bytes(void);
 
 /* Add an object to the remembered set. */
 void aihc_remember(AihcCapability *capability, AihcValue *object);
@@ -1062,7 +1168,11 @@ extern void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 /* Flatten one null-terminated list of NAME=VALUE strings for the parser. */
 void aihc_environment_initialize(char *const envp[]);
 uint64_t aihc_object_words(const AihcInfo *info);
+/* The words of a heap object, with its era word in a profile build. */
 uint64_t aihc_value_words(const AihcValue *value);
+/* The words of a frame on the stack of a thread. A frame on a stack has no
+   era word. */
+uint64_t aihc_frame_words(const AihcValue *frame);
 AihcSlot *aihc_array_elements(AihcValue *array);
 uint64_t aihc_array_length(const AihcValue *array);
 const AihcInfo *aihc_next_application_info(const AihcInfo *info,
@@ -1263,6 +1373,7 @@ enum {
   AIHC_HEAP_PROFILE_NONE = 0,
   AIHC_HEAP_PROFILE_BY_TYPE = 1,
   AIHC_HEAP_PROFILE_BY_INFO = 2,
+  AIHC_HEAP_PROFILE_BY_ERA = 3,
 };
 extern int aihc_heap_profile_mode;
 /* The option parser calls these for -h<mode>, -i<seconds>, and

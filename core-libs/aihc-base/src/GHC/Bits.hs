@@ -96,7 +96,6 @@ import GHC.Prim
     xorWord16#,
     xorWord32#,
     xorWord8#,
-    (+#),
     (-#),
     (<#),
     (==#),

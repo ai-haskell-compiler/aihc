@@ -205,7 +205,8 @@ entry:
 ; the object from the length. The dropped slots become zero, which a heap
 ; walk skips. Otherwise a walk reads an old element as the header of an
 ; object. The zeros are written before the new length, and a release store
-; publishes the length.
+; publishes the length. In a profile build, the era word follows the last
+; element. It moves to the new end, and the old era word becomes zero.
 export func @aihc_array_shrink(%array: ptr, %count: i64) -> i64 cc c {
 entry:
   %length = call @aihc_array_length(%array)
@@ -224,7 +225,22 @@ shrink:
   %dropped = sub i64 %length, %count
   %freed = mul i64 %dropped, 8
   %elements = ptr.add %tail, 16
+  %old_end = ptr.add %elements, %freed
+  %has_era = ne i64 @AIHC_ERA_WORDS, 0
+  br %has_era, move_era, clear
+
+move_era:
+  %era = load i64 [%old_end] align 8
   call @aihc_memory_set(%elements, 0, %freed)
+  store i64 0, [%old_end] align 8
+  store i64 %era, [%elements] align 8
+  jump publish
+
+clear:
+  call @aihc_memory_set(%elements, 0, %freed)
+  jump publish
+
+publish:
   store.atomic release i64 %count, [%array + 8]
   return 0
 }

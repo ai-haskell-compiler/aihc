@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc
-version: 0.3.7
+version: 0.3.8
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -154,6 +154,8 @@ extra-source-files:
   test/Test/Fixtures/install/resolve-error/src/Zulu.hs
 
 data-files:
+  compiler/native/runtime/Guest.hs
+  compiler/native/runtime/aihc_repl_engine.c
   compiler/wasm/runtime/Guest.hs
   compiler/wasm/runtime/driver.mjs
   compiler/wasm/runtime/engine-core.mjs
@@ -224,6 +226,7 @@ library
     Aihc.Cli.Hackage
     Aihc.Cli.Install
     Aihc.Cli.Link
+    Aihc.Cli.LiveHeap
     Aihc.Cli.Lto
     Aihc.Cli.Memo
     Aihc.Cli.ModuleProvider
@@ -321,6 +324,7 @@ library
     Aihc.Lir.Syntax
     Aihc.Llvm.Lir
     Aihc.Native
+    Aihc.Native.Load
     Aihc.Prim.Wiring
     Aihc.Th.Convert
     Aihc.Th.Prepare
@@ -357,12 +361,17 @@ library
     Aihc.Native.ObjectWriter
     Aihc.Util.Occurrences
     Aihc.Util.Parallel
+    Aihc.Version
     Paths_aihc
 
   autogen-modules:
     Paths_aihc
 
-  c-sources: cbits/aihc_clone.c
+  c-sources:
+    cbits/aihc_clone.c
+    cbits/aihc_cpu_time.c
+    cbits/aihc_heap_era.c
+
   hs-source-dirs:
     src
     prim-wiring
@@ -382,8 +391,8 @@ library
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
-    aihc-resolve ==0.2.0.0,
-    aihc-tc ==0.2.0.0,
+    aihc-resolve ==0.3.8,
+    aihc-tc ==0.3.8,
     array >=0.5 && <0.6,
     async >=2.2 && <3,
     base >=4.16 && <4.23,
@@ -596,14 +605,11 @@ executable aihc
     aihc,
     base >=4.16 && <4.23,
 
-  -- Temporary: one capability. With more capabilities, a self-compile at -O2
-  -- uses more memory than the release runners have. Give +RTS -N to use
-  -- all cores.
   ghc-options:
     -Wall
     -threaded
     -rtsopts
-    -with-rtsopts=-N1
+    -with-rtsopts=-N
 
   default-language: GHC2021
 
@@ -671,6 +677,7 @@ test-suite spec
     Test.Llvm.Spec
     Test.Native.Compiler
     Test.Native.GcFuzz
+    Test.Native.Load
     Test.Native.Object
     Test.Native.ObjectFailure
     Test.Native.Observed
@@ -689,8 +696,8 @@ test-suite spec
     aihc:json,
     aihc:package-plan,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
-    aihc-resolve ==0.2.0.0,
-    aihc-tc ==0.2.0.0,
+    aihc-resolve ==0.3.8,
+    aihc-tc ==0.3.8,
     async >=2.2 && <3,
     base >=4.16 && <4.23,
     bytestring >=0.10.8 && <0.13,

@@ -53,7 +53,7 @@ import Control.Exception.Base (catch, throwIO, try)
 import GHC.Internal.Exception.Type (NoBacktrace (..))
 import GHC.IO.Exception (IOError, IOErrorType (..), IOException (..), ioError, userError)
 import GHC.IO.Handle.Types (Handle)
-import Prelude (Bool (..), Either, FilePath, IO, Maybe (..), String, (.), (==), (>>=))
+import Prelude (Bool (..), Either, FilePath, IO, Maybe (..), String, (.), (==))
 
 tryIOError :: IO a -> IO (Either IOError a)
 tryIOError = try

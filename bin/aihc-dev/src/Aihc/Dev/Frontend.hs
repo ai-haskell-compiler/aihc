@@ -379,7 +379,7 @@ parseModules jobs headerDirectory root versions files = do
             taskOrder = order,
             taskDependencies = Set.empty,
             taskAction = do
-              (source, parsed) <- parseSource headerDirectory root versions fileInfo
+              (source, parsed, _) <- parseSource headerDirectory root versions fileInfo
               evaluate (rnf (parsed, sourceModuleParseDiagnostics source))
               -- Keep the tree: the resolve phase must not parse again,
               -- or its time would include a parse.

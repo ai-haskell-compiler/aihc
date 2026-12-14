@@ -844,9 +844,9 @@ liveRanges encoded live = do
         !end = terminator + 1
     members <- newSTRef []
     instructions <- newSTRef []
-    let enter value end = do
+    let enter value stop = do
           current <- readInt open value
-          when (current < 0) (writeInt open value end >> modifySTRef' members (value :))
+          when (current < 0) (writeInt open value stop >> modifySTRef' members (value :))
         close value from = do
           current <- readInt open value
           if current >= 0

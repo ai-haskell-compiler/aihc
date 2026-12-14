@@ -79,9 +79,16 @@ aihc repl [OPTIONS]
 ```
 
 The command reads one input from each line and evaluates it.
-The command compiles each input to WebAssembly and runs it in one instance.
-The instance stays alive, thus a later input can use the names of the earlier inputs.
-The command needs the `wasm32-wasip3` toolchain and Node.js.
+The command runs each input in one engine.
+The engine stays alive, thus a later input can use the names of the earlier inputs.
+The command has two engines:
+
+- The native engine is the default on ARM64 macOS and on AMD64 Linux.
+  The command builds one native program with the packages of the session.
+  Then it compiles each input to native code and loads the code into the memory of the program.
+  The command does not link an executable or a library for an input.
+- The `wasm` engine compiles each input to WebAssembly and runs it in one instance in Node.js.
+  This engine needs the `wasm32-wasip3` toolchain and Node.js.
 
 | Input | Example | Result |
 | --- | --- | --- |
@@ -97,17 +104,25 @@ The command needs the `wasm32-wasip3` toolchain and Node.js.
 A new definition of a name hides the earlier definition.
 An exception in an input is a message, and the session continues.
 The code can write to the standard output and to the standard error.
+The code cannot read the standard input.
+
+The `wasm` engine has a sandbox.
 The code can read the files of the current directory.
-The code cannot read the standard input, write files, or use the network.
+The code cannot write files or use the network.
+
+> **Warning:** The native engine has no sandbox.
+> The code of an input has all the access of the user.
 
 | Option | Meaning |
 | --- | --- |
+| `--engine native\|wasm` | Select the engine. The default is `native` on a host that aihc supports. |
 | `--package CONSTRAINT`, `-p` | Add a package that an input can import. The package `base` is always available. |
 | `--build-root DIR` | Keep the files of the session under `DIR`. The default is a temporary directory. |
 
 The command has these limits:
 
-- A pattern match that fails stops the session, because the compiled code traps.
+- In the `wasm` engine, a pattern match that fails stops the session, because the compiled code traps.
+- In the native engine, a fatal error of the code stops the session.
 - The location in a compiler message refers to the module that the command generates for the input.
 - An expression that has no `Show` instance and is not an action compiles four times before the command shows the message.
 - An import with an import list and a later definition of the same name give an ambiguous name.

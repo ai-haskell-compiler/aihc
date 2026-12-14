@@ -54,4 +54,4 @@ module Language.Haskell.TH.PprLib
 where
 
 import GHC.Boot.TH.PprLib
-import Prelude hiding ((<>))
+import Prelude ()

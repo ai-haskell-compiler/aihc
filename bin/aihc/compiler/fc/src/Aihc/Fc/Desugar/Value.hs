@@ -158,12 +158,13 @@ import GHC.Float (castDoubleToWord64, castFloatToWord32)
 -- catch. 'Nothing' keeps the old behavior: the failure stops the program.
 data RuntimeErrorFunctions = RuntimeErrorFunctions
   { patternErrorFunction :: !(Maybe GlobalName),
-    recordSelectorErrorFunction :: !(Maybe GlobalName)
+    recordSelectorErrorFunction :: !(Maybe GlobalName),
+    recordConstructionErrorFunction :: !(Maybe GlobalName)
   }
   deriving (Eq, Show)
 
 noRuntimeErrorFunctions :: RuntimeErrorFunctions
-noRuntimeErrorFunctions = RuntimeErrorFunctions Nothing Nothing
+noRuntimeErrorFunctions = RuntimeErrorFunctions Nothing Nothing Nothing
 
 data ValueState = ValueState
   { vsNextUnique :: !Int,
@@ -6457,7 +6458,7 @@ desugarCmdCase env variables stackType resultType scrutinee alternatives = do
                 environment <- cmdEnvironmentValue env branchVariables
                 input <- arrowPairValue env (environment, cmdEnvironmentType env branchVariables) (ExVar (binderName stack), stackType)
                 inject input
-              additions = Map.fromList [(key, (sumType, branchValue branch inject)) | (branch@(key, _, _), inject) <- zip branches injections]
+              additions = Map.fromList [(key, (sumType, branchValue entry inject)) | (entry@(key, _, _), inject) <- zip branches injections]
           previous <- gets vsCmdBranches
           modify' (\state -> state {vsCmdBranches = Map.union additions previous})
           body <- desugarCase sumType scrutinee alternatives'
@@ -7342,8 +7343,12 @@ desugarCase resultType scrutinee alternatives = do
   convertedType <- convertCheckedType scrutineeType
   case alternatives of
     [] -> do
-      resultType' <- convertCheckedType resultType
-      pure (ExAbsurd scrutinee' resultType')
+      missingField <- missingFieldCall resultType scrutinee
+      case missingField of
+        Just call -> pure call
+        Nothing -> do
+          resultType' <- convertCheckedType resultType
+          pure (ExAbsurd scrutinee' resultType')
     _ -> do
       let matches = map caseAlternativeMatch alternatives
       case scrutinee' of
@@ -7352,6 +7357,31 @@ desugarCase resultType scrutinee alternatives = do
           binder <- freshBinder "_case" scrutineeType
           body <- desugarMatchArguments resultType fallback [binder] [scrutineeType] (map emptyMatchWork matches)
           pure (ExLet (Bind binder scrutinee') body)
+
+-- | The value of a field that a record construction leaves out. The type
+-- checker gives it as an empty case on the character @\\0@, and the source
+-- text of the character is the name of the field. A character literal of a
+-- program always has a source text that starts with a quote. As in GHC, the
+-- value calls @recConError@ with the location of the construction and the
+-- name of the field.
+missingFieldCall :: TcType -> Syn.Expr -> ValueM (Maybe Expr)
+missingFieldCall resultType scrutinee =
+  case peel scrutinee of
+    Syn.EChar _ '\0' label
+      | not ("'" `T.isPrefixOf` label) -> do
+          function <- gets (recordConstructionErrorFunction . vsRuntimeErrors)
+          span' <- gets vsExprSpan
+          case function of
+            Just global -> runtimeErrorCall global resultType (maybe "<unknown>" renderSourceSpan span' <> "|" <> label)
+            Nothing -> pure Nothing
+    _ -> pure Nothing
+  where
+    peel expr =
+      case expr of
+        Syn.ESourceSpan _ inner -> peel inner
+        Syn.ETc _ inner -> peel inner
+        Syn.EParen inner -> peel inner
+        _ -> expr
 
 caseAlternativeMatch :: Syn.CaseAlt Syn.Expr -> Syn.Match
 caseAlternativeMatch alternative =
@@ -9119,15 +9149,15 @@ shareDictionary evidence dictionaryType build
 closedEvidence :: Ev.EvTerm -> Bool
 closedEvidence evidence =
   case evidence of
-    Ev.EvDict _ _ types subEvidence -> all closedType types && all closedEvidence subEvidence
+    Ev.EvDict _ _ types subEvidence -> all closedEvidenceType types && all closedEvidence subEvidence
     _ -> False
   where
-    closedType ty =
+    closedEvidenceType ty =
       case ty of
-        TcTyCon _ arguments -> all closedType arguments
+        TcTyCon _ arguments -> all closedEvidenceType arguments
         TcArrowTy -> True
-        TcFunTy argument result -> closedType argument && closedType result
-        TcAppTy function argument -> closedType function && closedType argument
+        TcFunTy argument result -> closedEvidenceType argument && closedEvidenceType result
+        TcAppTy function argument -> closedEvidenceType function && closedEvidenceType argument
         TcTyLit _ -> True
         _ -> False
 
@@ -9138,20 +9168,20 @@ closedDictionary expression =
   case expression of
     ExVar name -> isTopName name
     ExApp function argument -> closedDictionary function && closedDictionary argument
-    ExTyApp function argument -> closedDictionary function && closedType argument
+    ExTyApp function argument -> closedDictionary function && closedFcType argument
     _ -> False
   where
     isTopName name =
       case nameOrigin name of
         OriginTop {} -> True
         OriginLocal {} -> False
-    closedType ty =
+    closedFcType ty =
       case ty of
         TyVar _ -> False
         TyCon name -> isTopName name
-        TyApp function argument -> closedType function && closedType argument
-        TyFun r1 r2 argument result -> all closedType [r1, r2, argument, result]
-        TyEq left right -> closedType left && closedType right
+        TyApp function argument -> closedFcType function && closedFcType argument
+        TyFun r1 r2 argument result -> all closedFcType [r1, r2, argument, result]
+        TyEq left right -> closedFcType left && closedFcType right
         TyLit {} -> True
         _ -> False
 

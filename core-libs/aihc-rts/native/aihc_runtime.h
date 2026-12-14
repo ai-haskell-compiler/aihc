@@ -700,6 +700,15 @@ struct AihcMachine {
   void *bound_condition;
   struct AihcBoundTask *bound_tasks;
   uint64_t bound_count;
+  /* The collection that a program asked for with
+     aihc_rts_request_collection: zero for none, or one more than the oldest
+     generation that a request named. The schedule takes the request and
+     collects. */
+  uint64_t gc_request_generation;
+  /* The number of requests, and the largest request number that a finished
+     collection served. */
+  uint64_t gc_request_count;
+  uint64_t gc_request_served;
 };
 
 /* Compiled code calls the write barrier before a pointer store outside the
@@ -1174,6 +1183,12 @@ int64_t aihc_io_handle_size(void *handle);
 /* A monotonic clock in nanoseconds, for GHC.Clock. The start point is not
    specified. */
 uint64_t aihc_clock_monotonic_ns(void);
+/* The era of the heap census -he, with the names of the GHC runtime that
+   GHC.Profiling.Eras imports. See docs/aihc-manual/src/developers/
+   heap-eras.md. */
+void setUserEra(uint64_t era);
+uint64_t getUserEra(void);
+uint64_t incrementUserEra(uint64_t increment);
 /* Free a stable pointer from C, as GHC's HsFFI.h declares it. The stable
    pointer table is a Haskell value, so this only records the pointer. The
    next GHC.Stable.newStablePtr frees each recorded pointer. */
@@ -1192,6 +1207,14 @@ int64_t aihc_processor_count(void);
 /* One statistic of the machine for GHC.Stats.getRTSStats. The index is one
    of AihcStatistic. */
 uint64_t aihc_rts_statistic(int64_t index);
+/* Ask for a collection of the generations up to the given one: zero for
+   the nursery, two for a full collection. The schedule collects, so the
+   caller then calls yield#. The result is the number of the request. The
+   collection is complete when aihc_rts_collection_served gives this number
+   or a larger one. System.Mem.performMajorGC uses these functions. */
+uint64_t aihc_rts_request_collection(int64_t generation);
+/* The largest request number that a finished collection served. */
+uint64_t aihc_rts_collection_served(void);
 int64_t aihc_io_open_result_error(void *result);
 int64_t aihc_io_close(void *handle);
 int64_t aihc_errno_get(void);

@@ -30,7 +30,7 @@
       "parameters": {
         "merge_method": "SQUASH",
         "grouping_strategy": "HEADGREEN",
-        "max_entries_to_build": 1,
+        "max_entries_to_build": 5,
         "max_entries_to_merge": 5,
         "min_entries_to_merge": 2,
         "min_entries_to_merge_wait_minutes": 5,
@@ -42,11 +42,7 @@
       "parameters": {
         "contexts": [
           "nix-checks",
-          "aihc build and tests",
-          "Build components with GHC 9.8.4",
-          "Build components with GHC 9.10.3",
-          "Build components with GHC 9.12.4",
-          "Build components with GHC 9.14.1"
+          "aihc build and tests"
         ],
         "strict": false
       }
