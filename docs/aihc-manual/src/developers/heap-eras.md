@@ -165,7 +165,6 @@ The module `Aihc.Cli.HeapEra` of the compiler calls the RTS function `incrementU
 GHC has `GHC.Profiling.Eras` only in the package `ghc-experimental`, and aihc does not have that package.
 The aihc RTS has the function since aihc 0.3.8.
 The RTS of GHC has it since GHC 9.10.
-With GHC 9.8 or earlier, the compiler starts no eras.
 
 To examine the memory of the compiler, build it with `--profile`.
 Then run it with `+RTS -he -i<seconds>`.
