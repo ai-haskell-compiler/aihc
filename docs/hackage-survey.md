@@ -34,8 +34,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 438
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 219
-- Packages whose test suites fail with aihc: 29
+- Packages whose test suites pass with aihc: 220
+- Packages whose test suites fail with aihc: 28
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -258,7 +258,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code 1) |
+| hspec-core | 2.11.18 | pass | pass |  |
 | hspec-discover | 2.11.18 | pass | pass |  |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
