@@ -1697,8 +1697,7 @@ Thus it costs nothing that a measurement can see when the census is off.</p>
 <p>The module <code>Aihc.Cli.HeapEra</code> of the compiler calls the RTS function <code>incrementUserEra</code> directly.
 GHC has <code>GHC.Profiling.Eras</code> only in the package <code>ghc-experimental</code>, and aihc does not have that package.
 The aihc RTS has the function since aihc 0.3.8.
-The RTS of GHC has it since GHC 9.10.
-With GHC 9.8 or earlier, the compiler starts no eras.</p>
+The RTS of GHC has it since GHC 9.10.</p>
 <p>To examine the memory of the compiler, build it with <code>--profile</code>.
 Then run it with <code>+RTS -he -i&lt;seconds&gt;</code>.
 In a whole-program link, the passes run one after the other, so each era is one pass.
