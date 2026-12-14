@@ -4530,24 +4530,6 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                 [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- usedImports]
                   <> [(Nothing, "Prelude") | moduleUsesImplicitPrelude source]
               usedOwnModules = ownModulesOf (spliceRequestPackage template) usedReferences
-              candidateDependencies =
-                nub (spliceRequestDependencies template <> concat [packageFileDependencies file | below <- usedOwnModules, Just file <- [Map.lookup (sourceModulePath below) (spliceRequestPackageFiles template)]])
-          -- The splice package compiles the modules again with its own
-          -- dependencies, thus their CPP sees only the version macros of
-          -- these dependencies. The imports above come from the modules as
-          -- the package compiles them. A module can hide an import behind
-          -- the version macro of a dependency, such as @#if
-          -- !MIN_VERSION_monad_logger(0,3,30)@ in the @Init@ module of
-          -- @persistent-test@. Without @monad-logger@, the macro is not
-          -- defined, and the import of @Control.Monad.Logger@ is active.
-          -- Thus each dependency whose version macro a module names stays.
-          macroTexts <- mapM (\below -> either (const "") (TE.decodeUtf8With lenientDecode) <$> (try (BS.readFile (sourceModulePath below)) :: IO (Either SomeException BS.ByteString))) (source : usedOwnModules)
-          let macroDependencies =
-                [ dependency
-                | dependency@(name, _) <- candidateDependencies,
-                  let macro = "VERSION_" <> T.map (\character -> if character == '-' then '_' else character) name,
-                  any (macro `T.isInfixOf`) macroTexts
-                ]
               request =
                 template
                   { spliceRequestSplices = splices,
@@ -4557,12 +4539,9 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                     spliceRequestOwnModules = [(sourceModuleName below, sourceModulePath below) | below <- usedOwnModules],
                     spliceRequestOwnResults = [(sourceModuleName below, spliceResultsPath belowRequest) | below <- usedOwnModules, Just belowRequest <- [sourceModuleSpliceRequest below]],
                     spliceRequestDependencies =
-                      nub
-                        ( importedDependencies
-                            (usedReferences <> concatMap sourceDependencies usedOwnModules)
-                            candidateDependencies
-                            <> macroDependencies
-                        )
+                      importedDependencies
+                        (usedReferences <> concatMap sourceDependencies usedOwnModules)
+                        (nub (spliceRequestDependencies template <> concat [packageFileDependencies file | below <- usedOwnModules, Just file <- [Map.lookup (sourceModulePath below) (spliceRequestPackageFiles template)]]))
                   }
           prefixFacts <- newIORef Map.empty
           let prefixInterface prefix = do

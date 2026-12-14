@@ -32,6 +32,7 @@ main =
       testCase "evaluates impl(ghc) conditions against the emulated compiler" test_evaluatesImplConditions,
       testCase "defines MIN_VERSION macros from resolved dependency versions" test_minVersionMacros,
       testCase "writes the same macros into a cabal_macros.h header" test_cabalMacrosHeader,
+      testCase "defines MIN_VERSION macros from VERSION options of packages that are not dependencies" test_versionOptionMacros,
       testCase "reports source lines unshifted by the synthetic macro header" test_diagnosticsUseSourceLineNumbers,
       testCase "uses target byte order through ghcconfig.h" test_ghcconfigByteOrder,
       testCase "names the C type representations of the target in HsBaseConfig.h" test_hsBaseConfigTypes,
@@ -166,6 +167,17 @@ test_minVersionMacros = do
             [x, y, z] -> (show x, show y, show z)
             _ -> error "unreachable"
        in "((major1) < " <> a <> " || (major1) == " <> a <> " && (major2) < " <> b <> " || (major1) == " <> a <> " && (major2) == " <> b <> " && (minor) <= " <> c <> ")"
+
+-- The splice package of a module gives the versions of the dependencies of
+-- the module that it does not have as VERSION_ options. Their MIN_VERSION_
+-- macros must be defined, or an #if on them selects the wrong branch.
+test_versionOptionMacros :: Assertion
+test_versionOptionMacros = do
+  let injected = injectSyntheticCppMacros "Demo.hs" ["-DVERSION_monad_logger=\"0.3.42\""] Map.empty [] (T.pack "body\n")
+      macroLines = T.lines injected
+  assertBool
+    "MIN_VERSION_monad_logger is defined"
+    (T.pack "#define MIN_VERSION_monad_logger(major1,major2,minor) ((major1) < 0 || (major1) == 0 && (major2) < 3 || (major1) == 0 && (major2) == 3 && (minor) <= 42)" `elem` macroLines)
 
 -- The header a C-compiler-driven preprocessor is given carries the same
 -- dependency macros, plus the @__GLASGOW_HASKELL__@ family that aihc's own

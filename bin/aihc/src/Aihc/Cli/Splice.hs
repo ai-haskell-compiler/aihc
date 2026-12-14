@@ -736,7 +736,18 @@ splicePackageDescription engine request =
     -- relative path, so the directory of each original file is also an
     -- include directory.
     includeDirs = nub (concatMap packageFileIncludeDirs files <> map (takeDirectory . snd) ownModules)
-    cppOptions = nub (concatMap packageFileCppOptions files)
+    -- A copied module can hide an import behind the version macro of a
+    -- dependency that the splice package does not have, as @#if
+    -- !MIN_VERSION_monad_logger(0,3,30)@ in the @Init@ module of
+    -- @persistent-test@. Without the macro, the import becomes active.
+    -- Thus each such dependency gives its version as a @VERSION_@ option,
+    -- and the CPP pass makes the @MIN_VERSION_@ macro from it.
+    cppOptions = nub (concatMap packageFileCppOptions files <> missingVersionOptions)
+    missingVersionOptions =
+      [ "-DVERSION_" <> map (\character -> if character == '-' then '_' else character) (T.unpack name) <> "=\"" <> renderVersion version <> "\""
+      | (name, version) <- nub (concatMap packageFileDependencies files),
+        name `notElem` map fst (spliceRequestDependencies request)
+      ]
 
 -- | The name of the executable of a native engine.
 nativeGuestName :: String
