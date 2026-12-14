@@ -369,6 +369,7 @@ import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle.Lock qualified as HandleLock
+import GHC.Profiling.Eras (incrementUserEra)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
@@ -5959,13 +5960,6 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
 nextHeapEra :: IO ()
 nextHeapEra = void (incrementUserEra 1)
 
--- | @incrementUserEra@ of "GHC.Profiling.Eras". The released aihc that
--- builds this package has core libraries without that module. Thus, the
--- compiler imports the runtime function. @cbits/aihc_heap_era.c@ gives it
--- to a runtime without eras.
-foreign import ccall unsafe "incrementUserEra"
-  incrementUserEra :: Word64 -> IO Word64
-
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.
 renderPassReport :: Text -> Fc.PassReport -> String
@@ -6063,7 +6057,7 @@ noLiveProbe = pure Nothing
 -- | The probe of a build that measures the live heap: a full collection.
 -- See 'measureLiveHeap'.
 liveHeapProbe :: LiveProbe
-liveHeapProbe = measureLiveHeap
+liveHeapProbe = Just <$> measureLiveHeap
 
 -- | The time of each phase of 'compileFcModules', in nanoseconds, and the
 -- live heap in bytes at the end of each phase. A live heap is there only
