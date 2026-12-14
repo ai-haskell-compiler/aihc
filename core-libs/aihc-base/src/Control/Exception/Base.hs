@@ -85,12 +85,24 @@ import GHC.IO.Exception
     ioError,
   )
 import GHC.IO.Unsafe (unsafePerformIO)
-import GHC.Internal.Base (assert)
 import GHC.Internal.Exception.Type (ExceptionWithContext (..), WhileHandling (..))
 import GHC.Internal.IO.Throw (annotateIO, catchNoPropagate, rethrowIO)
 import GHC.Show (Show (..), showString)
+import GHC.Stack.Types (HasCallStack)
 import GHC.Prim (Addr#)
-import Prelude (Either (..), IO, Maybe (..), String, break, const, pure, (++), (.), (==), (>>=))
+import Prelude (Bool, Either (..), IO, Maybe (..), String, break, const, otherwise, pure, (++), (.), (==), (>>=))
+
+-- | Check an assertion, as GHC does without @-fignore-asserts@. When the
+-- condition is 'False', the function throws 'AssertionFailed' with the
+-- message of GHC 9.12, and the backtrace of the exception names the call
+-- site of 'assert'. GHC replaces each use of @assert@ with @assertError@ and keeps
+-- the name @assert@ in the call stack. Here the call stack of 'assert'
+-- itself gives the same frame. aihc does not remove assertions at a
+-- higher optimization level.
+assert :: (HasCallStack) => Bool -> a -> a
+assert condition value
+  | condition = value
+  | otherwise = throw (AssertionFailed "Assertion failed")
 
 handle :: (Exception e) => (e -> IO a) -> IO a -> IO a
 handle handler action = catch action handler

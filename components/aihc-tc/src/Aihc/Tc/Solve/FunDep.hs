@@ -23,6 +23,7 @@ module Aihc.Tc.Solve.FunDep
   ( improveFunDeps,
     superClassClosure,
     superClassEqualities,
+    dependencyEqualities,
   )
 where
 
@@ -115,6 +116,65 @@ superClassEqualities constraints = do
   predicates <- mapM (zonkPred . ctPred) constraints
   closure <- superClassClosure [predicate | predicate@ClassPred {} <- predicates]
   pure [predicate | predicate@EqPred {} <- closure]
+
+-- | The equalities that the functional dependencies of the givens entail
+-- for the class constraints.
+--
+-- A wanted and a given of the same class that agree on the determining
+-- parameters must also agree on the determined parameters. Improvement
+-- unifies these parameters, but unification cannot solve a meta variable
+-- under a type family application. GHC then keeps the equality as a new
+-- wanted, which can rewrite the other wanteds. The function @sugarSym =
+-- sugarN . smartSym@ of @syntactic@ is an example. With the given
+-- @SyntacticN f fi@, the wanted @SyntacticN f (SmartFun t0 sig)@ entails
+-- @SmartFun t0 sig ~ fi@. This equality rewrites the stuck wanted @t0 ~
+-- SmartSym (SmartFun t0 sig)@ to @t0 ~ SmartSym fi@, and the given @sup ~
+-- SmartSym fi@ then gives @t0 := sup@.
+--
+-- Each constraint is compared with the givens in scope and with the givens
+-- that it took from an inner scope. The equalities are for improvement
+-- only and carry no evidence.
+dependencyEqualities :: [Pred] -> [Ct] -> TcM [Pred]
+dependencyEqualities givens constraints = concat <$> mapM constraintEqualities constraints
+  where
+    constraintEqualities constraint = do
+      improvable <- constraintFunDeps constraint
+      if null improvable
+        then pure []
+        else do
+          branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens constraint)
+          let scope = givens <> branchGivens
+          expandedGivens <- givenEqualityCopies <$> superClassClosure scope
+          concat <$> mapM (uncurry (predicateEqualities scope expandedGivens)) improvable
+    predicateEqualities scope expandedGivens predicate info =
+      case predicate of
+        ClassPred _ arguments -> do
+          arguments' <- classDependencyArguments info arguments
+          fmap concat . forM (ciFunDeps info) $ \dependency -> do
+            determinerPositions <- dependencyDeterminers info dependency
+            let determiners = atPositions determinerPositions
+            fmap concat . forM expandedGivens $ \other ->
+              case other of
+                ClassPred otherClass otherArguments
+                  | tyConKey otherClass == tyConKey (ciTyCon info) -> do
+                      otherArguments' <- classDependencyArguments info otherArguments
+                      equal <-
+                        if sameTypes (determiners arguments') (determiners otherArguments')
+                          then pure True
+                          else do
+                            rewrites <- givenRewrites scope
+                            let rewrite = map (applyGivenSubst rewrites) . determiners
+                            pure (not (null rewrites) && sameTypes (rewrite arguments') (rewrite otherArguments'))
+                      pure $
+                        if equal
+                          then
+                            [ EqPred left right
+                            | (left, right) <- zip (determined dependency arguments') (determined dependency otherArguments'),
+                              not (sameType left right)
+                            ]
+                          else []
+                _ -> pure []
+        _ -> pure []
 
 -- | The superclass constraints of a class given, instantiated at its
 -- arguments. Every other predicate has none.
