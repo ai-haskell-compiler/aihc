@@ -235,6 +235,7 @@ runFrontend options = do
             compileSpliceOrigin = Nothing,
             compileQuotePackageId = Nothing,
             compileProviderCache = Nothing,
+            compileOuterProviderCache = Nothing,
             compileBuildTool = Nothing
           }
   (_, totals) <-

@@ -142,6 +142,7 @@ import Aihc.Cli.ModuleProvider
     newModuleProvider,
     newProviderCache,
     providerCacheForGraph,
+    providerCacheForNestedGraph,
     providerInstanceFacts,
     providerInterfacePaths,
     providerModuleOrigin,
@@ -801,6 +802,13 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- Give a cache only when no store package changes between the
     -- installs. Without a cache, each install makes a new cache.
     compileProviderCache :: !(Maybe ProviderCache),
+    -- | The provider cache of the graph that runs the splices, for a build
+    -- that "Aihc.Cli.Splice" starts for these splices. The graph of this
+    -- build shares the facts of the store entries with that cache. Thus,
+    -- the build does not decode the facts of the same dependencies again.
+    -- 'expandUnitSplices' gives the cache of its graph to
+    -- 'compileSplices' in this field.
+    compileOuterProviderCache :: !(Maybe ProviderCache),
     -- | Builds the executable of a build tool for the build host, and gives
     -- its path. A package that has build tools runs its preprocessors with
     -- the directories of the tools first on the search path.
@@ -958,6 +966,8 @@ data PackageTaskContext = PackageTaskContext
     -- | The splices of one module of the graph run while the task holds
     -- this lock. See 'sharedSpliceLock'.
     taskSpliceLock :: !(MVar ()),
+    -- | The provider cache of the graph. See 'compileOuterProviderCache'.
+    taskProviderCache :: !ProviderCache,
     -- | See 'sharedFinishedStaged'.
     taskFinishedStaged :: !(IORef (Map.Map FilePath FilePath)),
     -- | The unit of each module of the package.
@@ -1119,6 +1129,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileSpliceOrigin = Nothing,
         compileQuotePackageId = Nothing,
         compileProviderCache = Nothing,
+        compileOuterProviderCache = Nothing,
         compileBuildTool = Nothing
       }
 
@@ -1574,6 +1585,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskBuildCache = Nothing,
               taskBackendPhaseTimings = phaseTimings,
               taskSpliceLock = spliceLock,
+              taskProviderCache = cache,
               taskFinishedStaged = finishedStaged,
               taskModuleUnits = Map.empty
             },
@@ -1716,7 +1728,9 @@ installGraph config locations plans components = do
   temporaryRoots <- newIORef Set.empty
   phaseTimings <- newIORef mempty
   unitTimesRef <- newIORef []
-  providerCache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
+  providerCache <- case compileOuterProviderCache config of
+    Just outer -> providerCacheForNestedGraph (takeDirectory (locationStoreRoot locations)) outer
+    Nothing -> maybe newProviderCache providerCacheForGraph (compileProviderCache config)
   spliceLock <- newMVar ()
   finishedStaged <- newIORef Map.empty
   fileDigests <- newIORef Map.empty
@@ -3276,6 +3290,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskBuildCache = if temporary then Nothing else sharedBuildCache shared,
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
             taskSpliceLock = sharedSpliceLock shared,
+            taskProviderCache = sharedProviderCache shared,
             taskFinishedStaged = sharedFinishedStaged shared,
             taskModuleUnits = Map.fromList [(sourceName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit]
           }
@@ -4600,7 +4615,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           -- splices start. The packages below the module are among them.
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
-            run config request {spliceRequestStagedPackages = staged} expandWith
+            run config {compileOuterProviderCache = Just (taskProviderCache context)} request {spliceRequestStagedPackages = staged} expandWith
           pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a

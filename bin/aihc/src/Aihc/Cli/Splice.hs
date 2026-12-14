@@ -212,11 +212,13 @@ data SpliceOrigin = SpliceOrigin
     originEngine :: !SpliceEngine
   }
 
--- | A change that gives a build the build tools of the configuration. A
--- package that a splice needs can have build tools, as the packages of
--- the build that runs the splice can.
+-- | A change that gives a build the build tools and the provider cache of
+-- the configuration. A package that a splice needs can have build tools,
+-- as the packages of the build that runs the splice can. With the cache,
+-- the build reads the facts of the store entries that the build that runs
+-- the splice already read, and does not decode them again.
 keepBuildTools :: ModuleCompileConfig -> ModuleCompileConfig -> ModuleCompileConfig
-keepBuildTools outer config = config {compileBuildTool = compileBuildTool outer}
+keepBuildTools outer config = config {compileBuildTool = compileBuildTool outer, compileOuterProviderCache = compileOuterProviderCache outer}
 
 -- | 'runSplices' for the build of a splice package. A request of the
 -- splice package gets the directory of the original package. If the build
@@ -225,7 +227,8 @@ keepBuildTools outer config = config {compileBuildTool = compileBuildTool outer}
 -- own, and splice packages do not go in each other.
 --
 -- The builds of the splices get the change of the function. It gives them
--- the build tools of the build that runs the splices.
+-- the build tools and the provider cache of the build that runs the
+-- splices.
 runSplicesFor :: SpliceSettings -> Maybe SpliceOrigin -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> (RunSplice -> IO a) -> IO a
 runSplicesFor settings origin withTools given action =
   run `catch` \failure ->

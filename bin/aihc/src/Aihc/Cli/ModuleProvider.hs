@@ -17,6 +17,7 @@ module Aihc.Cli.ModuleProvider
     newModuleProvider,
     newProviderCache,
     providerCacheForGraph,
+    providerCacheForNestedGraph,
     providerPackagesOf,
     providerModuleOrigin,
     providerInterfacePaths,
@@ -45,14 +46,14 @@ import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.List (nub)
+import Data.List (isPrefixOf, nub, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.FilePath ((</>))
+import System.FilePath (splitDirectories, (</>))
 
 -- | The package and module that declare an instance.
 type InstanceProvider = (PackageId, Text)
@@ -204,6 +205,41 @@ newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo
 -- a different interface of the package that it builds at the same path.
 providerCacheForGraph :: ProviderCache -> IO ProviderCache
 providerCacheForGraph cache = (\interfaces -> cache {cacheInterfaces = interfaces}) <$> newMemo
+
+-- | The cache for a graph that runs while a different graph runs, such as
+-- a build of a splice package. The two graphs use the same store
+-- directory. The new graph shares the facts and the optimizer interfaces
+-- of the store entries with the cache of the outer graph, because a store
+-- entry does not change. The facts of the other packages go into new
+-- tables. A package that builds in place under a build root can change
+-- between two graphs, and the outer cache can have its old facts.
+providerCacheForNestedGraph :: FilePath -> ProviderCache -> IO ProviderCache
+providerCacheForNestedGraph storeDirectory outer = do
+  own <- newProviderCache
+  let choose path outerMemo ownMemo
+        | inStoreEntry storeDirectory path = outerMemo
+        | otherwise = ownMemo
+  pure
+    ProviderCache
+      { cacheDigests = \directory -> choose directory (cacheDigests outer) (cacheDigests own) directory,
+        cacheResolved = \key@(_, directory) -> choose directory (cacheResolved outer) (cacheResolved own) key,
+        cacheTyped = \key@(_, directory) -> choose directory (cacheTyped outer) (cacheTyped own) key,
+        cacheFacts = \path -> choose path (cacheFacts outer) (cacheFacts own) path,
+        cacheInterfaces = \path -> choose path (cacheInterfaces outer) (cacheInterfaces own) path
+      }
+
+-- | Whether a path is in an entry of the store directory. An entry is in
+-- the directory of its target. An install builds an entry in a staging
+-- directory of the target, and then moves it. The name of an entry does
+-- not start with a dot. Other directories of a target, such as the
+-- staging directories, have names that start with a dot.
+inStoreEntry :: FilePath -> FilePath -> Bool
+inStoreEntry storeDirectory path =
+  case stripPrefix (splitDirectories storeDirectory) (splitDirectories path) of
+    Just (_ : staging : entry : _)
+      | ".tmp-install-" `isPrefixOf` staging -> not ("." `isPrefixOf` entry)
+    Just (_ : entry : _) -> not ("." `isPrefixOf` entry)
+    _ -> False
 
 -- | A provider over the dependencies of a package, each with the modules
 -- it exposes and where its facts come from, and the locator for every
