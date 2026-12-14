@@ -6037,22 +6037,6 @@ renderModuleFcTimes package times =
     prefix = T.unpack package <> " " <> T.unpack (moduleFcName times) <> ": "
     line label ns live = prefix <> label <> ": " <> renderDuration ns <> maybe "" (\bytes -> " (live heap " <> renderLiveHeap bytes <> ")") live
 
--- | Start the next era of the heap census by era. The compiler starts one
--- for each FC pass and for each backend phase: GRIN, the points-to
--- analysis, and the native object. The call adds one to a variable of the
--- runtime. It does not allocate and does not evaluate data, so it has no
--- cost when the census is off. See
--- docs/aihc-manual/src/developers/heap-eras.md.
-nextHeapEra :: IO ()
-nextHeapEra = void (incrementUserEra 1)
-
--- | @incrementUserEra@ of "GHC.Profiling.Eras". The released aihc that
--- builds this package has core libraries without that module. Thus, the
--- compiler imports the runtime function. @cbits/aihc_heap_era.c@ gives it
--- to a runtime without eras.
-foreign import ccall unsafe "incrementUserEra"
-  incrementUserEra :: Word64 -> IO Word64
-
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.
 renderPassReport :: Text -> Fc.PassReport -> String
