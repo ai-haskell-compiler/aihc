@@ -120,7 +120,8 @@ withSpliceOptions options config =
     SpliceSettings
       { settingsNativeTarget = nativeEngineTarget (compileTarget config),
         settingsNativePackages = spliceNativePackages options,
-        settingsSandboxing = spliceSandboxing options
+        settingsSandboxing = spliceSandboxing options,
+        settingsNativeLevel = (compileOptimization config, compileLto config)
       }
     Nothing
     config
@@ -134,7 +135,13 @@ data SpliceSettings = SpliceSettings
     settingsNativePackages :: ![(PackageName, Maybe Version)],
     -- | The sandbox of the packages that are not in
     -- 'settingsNativePackages'.
-    settingsSandboxing :: !ThSandboxing
+    settingsSandboxing :: !ThSandboxing,
+    -- | The optimization level and the LTO flag of the native program. They
+    -- are the level and the flag of the build that runs the splices. The
+    -- store key of a package has them, so the native program then uses
+    -- the packages of that build again. With a different level, each
+    -- splice package builds all its dependencies again at that level.
+    settingsNativeLevel :: !(OptimizationLevel, Bool)
   }
 
 -- | Where the splices of a module run.
@@ -185,7 +192,7 @@ spliceConfig settings origin config =
 -- splice to the action. The action runs the splices in the order of the
 -- request.
 runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault} Nothing id
+runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False)} Nothing id
 
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
@@ -336,7 +343,7 @@ runSplicesFor settings origin withTools given action =
           -- The nested builds take the store packages that the build of
           -- the module finished and did not publish yet.
           withOriginalFiles config = withTools (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
-      installed <- installWithConfig (quietProgress stdout) (packageOptions engine request packageDirectory) withOriginalFiles
+      installed <- installWithConfig (quietProgress stdout) (packageOptions settings engine request packageDirectory) withOriginalFiles
       packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (spliceRequestStagedPackages request) (installStorePath installed)
       storeFacts <- newReifier (Map.map snd packages)
       storeFixity <- newFixityReader (Map.map snd packages)
@@ -388,7 +395,7 @@ withSpliceEngine engine settings withTools request packageDirectory packageRoot 
         loadSharedModule running shared
         action (\answer index -> runClosure running answer (splicePackageId request) spliceModuleName (spliceClosureName index))
     NativeEngine target -> do
-      programs <- buildWithConfig (quietProgress stdout) (nativeProgramOptions target request packageDirectory) adjust
+      programs <- buildWithConfig (quietProgress stdout) (nativeProgramOptions settings target request packageDirectory) adjust
       program <- case programs of
         [built] -> makeAbsolute built
         _ -> ioError (userError "the build of the splice program gave no executable")
@@ -582,9 +589,10 @@ buildImage settings withTools request = do
 
 -- | The options that build the executable of the splice package for a
 -- native engine. The build root is the build root of the install of the
--- package, so the build uses the modules of the install again.
-nativeProgramOptions :: NativeTarget -> SpliceRequest -> FilePath -> BuildOptions
-nativeProgramOptions target request directory =
+-- package, so the build uses the modules of the install again. The level
+-- is the level of the install.
+nativeProgramOptions :: SpliceSettings -> NativeTarget -> SpliceRequest -> FilePath -> BuildOptions
+nativeProgramOptions settings target request directory =
   BuildOptions
     { buildInput = directory,
       buildSourceDirectories = [],
@@ -605,8 +613,8 @@ nativeProgramOptions target request directory =
       buildProfile = False,
       buildDebugSymbols = False,
       buildInfoTableMap = False,
-      buildLto = False,
-      buildOptimization = O0,
+      buildLto = snd (settingsNativeLevel settings),
+      buildOptimization = fst (settingsNativeLevel settings),
       buildNoLink = False,
       buildOnlyDependencies = False,
       buildNoPie = False,
@@ -620,9 +628,11 @@ nativeProgramOptions target request directory =
     }
 
 -- | The options that install the splice package: for a shared module of
--- the WebAssembly engine, or for the executable of a native engine.
-packageOptions :: SpliceEngine -> SpliceRequest -> FilePath -> InstallOptions
-packageOptions engine request directory =
+-- the WebAssembly engine, or for the executable of a native engine. The
+-- install for a native engine has the level of 'settingsNativeLevel'. The
+-- WebAssembly engine has its own target, and its install has level 0.
+packageOptions :: SpliceSettings -> SpliceEngine -> SpliceRequest -> FilePath -> InstallOptions
+packageOptions settings engine request directory =
   InstallOptions
     { installPackageTarget = directory,
       installStoreRoot = Just (spliceRequestStoreRoot request),
@@ -634,8 +644,8 @@ packageOptions engine request directory =
       installKeepNative = False,
       installLint = False,
       installCheckPrimBounds = False,
-      installLto = False,
-      installOptimization = O0,
+      installLto = snd level,
+      installOptimization = fst level,
       installReinstall = False,
       installNoCode = False,
       installPositionIndependent = case engine of
@@ -648,6 +658,10 @@ packageOptions engine request directory =
       installWorkspace = Nothing,
       installPlanOptions = splicePlanOptions request
     }
+  where
+    level = case engine of
+      WasmEngine -> (O0, False)
+      NativeEngine _ -> settingsNativeLevel settings
 
 -- | The plan options of the image build and of the splice package install.
 -- The constraints pin the version and the flags of each package below the
