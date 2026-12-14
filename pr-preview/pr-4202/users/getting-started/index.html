@@ -1455,11 +1455,13 @@ Install <a href="https://nixos.org/download/">Nix</a> and enable flakes.</p>
 </code></pre></div>
 <p>Build the <code>aihc</code> executable:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>aihc<span class="w"> </span>--locked<span class="w"> </span>-O1<span class="w"> </span>--executable<span class="w"> </span>aihc<span class="w"> </span>-o<span class="w"> </span>.aihc-target/bin
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">aihc_datadir</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$PWD</span><span class="s2">/bin/aihc&quot;</span>
 </code></pre></div>
 <p>The executable is <code>.aihc-target/bin/aihc</code>.
 Put its directory on your <code>PATH</code>.
-The executable reads its data files from <code>aihc_datadir</code>.</p>
+This build reads the core libraries and its runtime files from the <code>core-libs</code> directory of the checkout.
+It looks for that directory in the current directory and in each parent directory.
+To use the executable in a different directory, set <code>AIHC_CORE_LIBS_ROOT</code> to the checkout.
+A release executable contains these files, and it needs no checkout.</p>
 <h2 id="build-a-program">Build a program<a class="headerlink" href="#build-a-program" title="Permanent link">&para;</a></h2>
 <p>Write a main module:</p>
 <div class="highlight"><span class="filename">Main.hs</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kr">module</span><span class="w"> </span><span class="nn">Main</span><span class="w"> </span><span class="p">(</span><span class="nf">main</span><span class="p">)</span><span class="w"> </span><span class="kr">where</span>

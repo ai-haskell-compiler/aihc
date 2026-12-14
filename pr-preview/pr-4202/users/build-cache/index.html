@@ -2031,21 +2031,29 @@ For a directory, remove <code>/path/blobs</code>, <code>/path/actions</code>, an
 <p>The size limit of a collection counts the raw size of the blobs.
 A directory of compressed blobs thus uses less disk space than its limit.</p>
 <p>If the remote store fails, AIHC shows one warning and continues the build without the remote store.</p>
-<p>Uploads run in the background, four at a time.
-The build waits for them before it stops.</p>
+<p>Uploads run in the background.
+At most 16 requests of all uploads run at one time.
+The build waits for the uploads before it stops.</p>
 <h2 id="store-packages-in-a-remote-store">Store packages in a remote store<a class="headerlink" href="#store-packages-in-a-remote-store" title="Permanent link">&para;</a></h2>
 <p>A remote store also keeps the packages of the store.
 Thus a machine with an empty store does not compile the Hackage packages and the core libraries.
 It gets them from the remote store.</p>
+<p>A store package has many small files, and each request to a remote store takes a long time.
+Thus a store package is one archive and not one blob for each file.
+A store package then costs two requests.</p>
 <p>The key of a store package is the name of its store entry with all digits of its fingerprint.
 The fingerprint contains the identity of the compiler and of the C toolchain, the options, the flags, the source, and the keys of the dependencies.
 Thus two machines get the same keys only when they have the same <code>aihc</code> executable and the same C toolchain.</p>
+<p>The key of a store package needs the keys of its dependencies, but not their store entries.
+Thus AIHC computes all keys first, and the store packages download at the same time.</p>
 <p>AIHC does these steps for a store package that is not in the store:</p>
 <ol>
 <li>Get the entry of the key from the remote store.
-   The entry names each directory and each file of the store package, with the SHA-256 digest and the size of each file.</li>
-<li>Download the files into a temporary directory in the store.
-   AIHC refuses a file that does not have its digest and its size.</li>
+   The entry names each directory and each file of the store package, with the size of each file.
+   It also names the archive of the package.
+   The archive is one blob with the bytes of all files, one file after the other.</li>
+<li>Download the archive, and write its files into a temporary directory in the store.
+   AIHC refuses an archive that does not have its digest and the size of all files.</li>
 <li>Read the manifest of the package.
    If the manifest names a different store entry, or the entry does not have the outputs that the build needs, AIHC compiles the package.</li>
 <li>Rename the temporary directory to the store entry.</li>
@@ -2054,8 +2062,8 @@ Thus two machines get the same keys only when they have the same <code>aihc</cod
 The store is the local copy of the store packages.</p>
 <p>When the remote store accepts writes, AIHC puts each store package that it compiled in the remote store.
 It does this at the end of the build, after the store package goes into the store.
-It puts the blobs first and the entry last.
-Thus a build that reads the entry finds its blobs.
+It puts the archive first and the entry last.
+Thus a build that reads the entry finds its archive.
 AIHC does not put these store packages in the remote store:</p>
 <ul>
 <li>A package without code, from <code>--no-code</code>.</li>
@@ -2166,7 +2174,7 @@ Thus it uses your SSH configuration and keys, and it does not ask for a password
   AIHC makes the archive of a local package and links each executable again in each build root.</li>
 <li>A store package from the remote store still needs its Hackage release.
   AIHC reads the source to compute the key.
-  The configure script of the package also runs before the lookup.</li>
+  The configure script of the package runs only when the lookup is a miss.</li>
 <li>A lookup in a remote store costs one request for each unit, one after the other, through the import order.</li>
 <li>AIHC for <code>wasm32-wasip3</code> cannot use the HTTP and S3 stores.</li>
 </ul>
