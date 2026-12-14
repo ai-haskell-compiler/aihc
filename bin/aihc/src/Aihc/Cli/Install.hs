@@ -16,6 +16,9 @@ module Aihc.Cli.Install
     PhaseOutput (..),
     ModuleCompileConfig (..),
     ModuleOutputPaths (..),
+    SpliceGate,
+    newSpliceGate,
+    withSpliceGate,
     backendOptionsKey,
     cabalPlatformForTarget,
     compileFcModules,
@@ -754,9 +757,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Prepares the splices of a module, and gives a function that runs
     -- one splice, to the action. The action runs the splices in source
     -- order and gives the module with their results. It gets the
-    -- configuration of the build that runs the splices. "Aihc.Cli.Splice"
-    -- supplies it. Without it, the build does not run splices.
-    compileSplices :: !(Maybe (ModuleCompileConfig -> SpliceRequest -> (RunSplice -> IO Module) -> IO Module)),
+    -- configuration of the build that runs the splices, and the
+    -- 'SpliceGate' of the install. "Aihc.Cli.Splice" supplies it. Without
+    -- it, the build does not run splices.
+    compileSplices :: !(Maybe (SpliceGate -> ModuleCompileConfig -> SpliceRequest -> (RunSplice -> IO Module) -> IO Module)),
     -- | The packages whose splices run in a native program with no
     -- sandbox (@--unsafe-disable-th-sandbox@). A package without a version
     -- names each version.
@@ -955,9 +959,8 @@ data PackageTaskContext = PackageTaskContext
     -- none: the store already shares it.
     taskBuildCache :: !(Maybe BuildCache),
     taskBackendPhaseTimings :: !(IORef BackendPhaseTimings),
-    -- | The splices of one module of the graph run while the task holds
-    -- this lock. See 'sharedSpliceLock'.
-    taskSpliceLock :: !(MVar ()),
+    -- | See 'sharedSpliceGate'.
+    taskSpliceGate :: !SpliceGate,
     -- | See 'sharedFinishedStaged'.
     taskFinishedStaged :: !(IORef (Map.Map FilePath FilePath)),
     -- | The unit of each module of the package.
@@ -1394,15 +1397,9 @@ data InstallShared = InstallShared
     sharedFileDigests :: !(IORef (Map.Map FilePath FileTime)),
     -- | The shared build cache, if it is on. See "Aihc.Cli.BuildCache".
     sharedBuildCache :: !(Maybe BuildCache),
-    -- | Held while the splices of one module run. Each run builds packages
-    -- and starts an engine, so the modules take turns. The first run builds
-    -- the packages of the engine image for @wasm32-wasip3@ and the next
-    -- runs find them in the store. Without the lock, the modules with
-    -- splices of one package compile the same packages at the same time:
-    -- the modules of @morpheus-graphql-server@ did not finish in 900
-    -- seconds. A nested build of a splice has a lock of its own, so it does
-    -- not wait for the run that started it.
-    sharedSpliceLock :: !(MVar ()),
+    -- | The gate of the builds that prepare the splices of the modules. See
+    -- 'SpliceGate'.
+    sharedSpliceGate :: !SpliceGate,
     -- | The store packages of this install that are complete in the
     -- staging directory, by the name of their store entry. A splice of a
     -- module gives them to the install of its splice package. See
@@ -1554,7 +1551,7 @@ newSessionCompiler reporter options adjust plan language = do
   digests <- newIORef Map.empty
   stampRoots <- newStampRoots outputRoot (takeDirectory outputRoot) [] (locationStoreRoot locations) (pure Nothing) (planSourcePath plan) False digests
   phaseTimings <- newIORef mempty
-  spliceLock <- newMVar ()
+  spliceGate <- newSpliceGate
   finishedStaged <- newIORef Map.empty
   units <- newIORef Map.empty
   next <- newIORef 0
@@ -1573,7 +1570,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskStampRoots = stampRoots,
               taskBuildCache = Nothing,
               taskBackendPhaseTimings = phaseTimings,
-              taskSpliceLock = spliceLock,
+              taskSpliceGate = spliceGate,
               taskFinishedStaged = finishedStaged,
               taskModuleUnits = Map.empty
             },
@@ -1717,7 +1714,7 @@ installGraph config locations plans components = do
   phaseTimings <- newIORef mempty
   unitTimesRef <- newIORef []
   providerCache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
-  spliceLock <- newMVar ()
+  spliceGate <- newSpliceGate
   finishedStaged <- newIORef Map.empty
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
@@ -1735,7 +1732,7 @@ installGraph config locations plans components = do
             sharedProviderCache = providerCache,
             sharedFileDigests = fileDigests,
             sharedBuildCache = buildCache,
-            sharedSpliceLock = spliceLock,
+            sharedSpliceGate = spliceGate,
             sharedFinishedStaged = finishedStaged,
             sharedBuildTools = buildTools
           }
@@ -3061,7 +3058,6 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestModule = sourceModuleName source,
                       spliceRequestStoreRoot = takeDirectory (locationStoreRoot locations),
                       spliceRequestBuildRoot = spliceRoot </> T.unpack (sourceModuleName source),
-                      spliceRequestPackageBuildRoot = spliceRoot </> "aihc-package",
                       spliceRequestPackageRoot = moduleBuildPackageRoot build,
                       spliceRequestDependencies = packageFileDependencies (packageFile file),
                       spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
@@ -3085,9 +3081,8 @@ moduleSpliceRequest shared build file source modu =
   where
     locations = sharedLocations shared
     ownName = packageName (moduleBuildPackage build)
-    -- A module name has no hyphen, so the directory of the splice package
-    -- is not the directory of a module, also on a file system that ignores
-    -- the case of letters.
+    -- Each module with splices has a directory with its name in this
+    -- directory.
     spliceRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName
     packageFile other =
       PackageFile
@@ -3275,7 +3270,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskStampRoots = stampRoots,
             taskBuildCache = if temporary then Nothing else sharedBuildCache shared,
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
-            taskSpliceLock = sharedSpliceLock shared,
+            taskSpliceGate = sharedSpliceGate shared,
             taskFinishedStaged = sharedFinishedStaged shared,
             taskModuleUnits = Map.fromList [(sourceName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit]
           }
@@ -4598,9 +4593,8 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                   bound
           -- The request gets the store packages that are complete when the
           -- splices start. The packages below the module are among them.
-          expanded <- withMVar (taskSpliceLock context) $ \() -> do
-            staged <- readIORef (taskFinishedStaged context)
-            run config request {spliceRequestStagedPackages = staged} expandWith
+          staged <- readIORef (taskFinishedStaged context)
+          expanded <- run (taskSpliceGate context) config request {spliceRequestStagedPackages = staged} expandWith
           pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -4631,6 +4625,48 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                in if null errors
                     then Right interface
                     else Left (T.pack ("The compiler cannot check the declarations above the splice. " <> renderTypeErrors mempty errors))
+
+-- | The gate of the builds that prepare the splices of the modules of one
+-- install. Such a build can compile store packages, such as the packages
+-- of the engine image for @wasm32-wasip3@. When two modules compile the
+-- same store packages at the same time, the work is done two times: the
+-- modules of @morpheus-graphql-server@ did not finish in 900 seconds.
+-- Thus, a build that can compile a store package holds the lock of the
+-- gate. When a build is complete, the gate records its keys. A key names a
+-- package that the build needed. A later build that has only recorded
+-- keys finds all its packages in the store, so it does not hold the lock.
+-- Then the modules prepare and run their splices at the same time.
+--
+-- A nested build of a splice is a different install, with a gate of its
+-- own. Thus, it does not wait for the build that started it.
+data SpliceGate = SpliceGate
+  { gateLock :: !(MVar ()),
+    gateReady :: !(IORef (Set.Set Text))
+  }
+
+newSpliceGate :: IO SpliceGate
+newSpliceGate = SpliceGate <$> newMVar () <*> newIORef Set.empty
+
+-- | Do a build that needs the packages of the keys. If a complete build
+-- needed all the keys before, the build does not hold the lock.
+withSpliceGate :: SpliceGate -> [Text] -> IO a -> IO a
+withSpliceGate gate keys action = do
+  ready <- recorded
+  if ready
+    then action
+    else do
+      outcome <- withMVar (gateLock gate) $ \() -> do
+        -- A different build can record the keys while this build waits.
+        readyNow <- recorded
+        if readyNow
+          then pure Nothing
+          else do
+            result <- action
+            atomicModifyIORef' (gateReady gate) (\known -> (known <> Set.fromList keys, ()))
+            pure (Just result)
+      maybe action pure outcome
+  where
+    recorded = (\known -> all (`Set.member` known) keys) <$> readIORef (gateReady gate)
 
 -- | The modules that the names of a syntax tree name with an exact mark, as
 -- the result of a splice names them. The result does not have the modules

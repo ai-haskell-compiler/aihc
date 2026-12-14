@@ -86,13 +86,10 @@ data SpliceRequest = SpliceRequest
     spliceRequestModule :: !Text,
     -- | The store without the directory of a target.
     spliceRequestStoreRoot :: !FilePath,
-    -- | A directory for the files of this module.
+    -- | A directory for the files of this module. The splice package of
+    -- the module is also in it. Each module has a splice package of its
+    -- own, so the modules of a package can build them at the same time.
     spliceRequestBuildRoot :: !FilePath,
-    -- | A directory for the files of the splice package. All the modules
-    -- of the package with splices use the same directory. Thus, the build
-    -- of the splice package compiles a copied module again only when the
-    -- copy changes.
-    spliceRequestPackageBuildRoot :: !FilePath,
     -- | The directory of the Cabal file of the package. A splice can read
     -- the files in it, and a relative path in a splice starts at it, as
     -- with GHC.
@@ -551,10 +548,10 @@ locateNestedSplices request = runIdentity . traverseSplicesAt expression typeSpl
     text value = EString value (T.pack (show (T.unpack value)))
     number value = EInt (toInteger value) TInteger (T.pack (show value))
 
--- | The name of the splice package. All the modules of a package use one
--- splice package, so its copies of the modules of the package compile one
--- time. An engine loads the splice module of only one module, so the
--- symbols of two splice modules are not in one image.
+-- | The name of the splice package. Each module with splices has a splice
+-- package with this name in its own directory. An engine loads the splice
+-- module of only one module, so the symbols of two splice modules are not
+-- in one image.
 splicePackageName :: SpliceRequest -> Text
 splicePackageName request =
   "aihc-splice-" <> part (spliceRequestPackage request)

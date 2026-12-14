@@ -57,7 +57,7 @@ module Aihc.Cli.Splice
 where
 
 import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), installWithConfig)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), SpliceGate, installWithConfig, newSpliceGate, withSpliceGate)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readTypeArtifactFile)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
@@ -176,7 +176,7 @@ engineTarget engine =
 spliceConfig :: SpliceSettings -> Maybe SpliceOrigin -> ModuleCompileConfig -> ModuleCompileConfig
 spliceConfig settings origin config =
   config
-    { compileSplices = Just (runSplicesFor settings origin . keepBuildTools),
+    { compileSplices = Just (\gate outer -> runSplicesFor settings origin gate (keepBuildTools outer)),
       compileNativeSplicePackages = settingsNativePackages settings,
       -- A build for a different target keeps the sandbox, because the host
       -- cannot run the code of that target. The image of the WebAssembly
@@ -192,7 +192,9 @@ spliceConfig settings origin config =
 -- splice to the action. The action runs the splices in the order of the
 -- request.
 runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False)} Nothing id
+runSplices request action = do
+  gate <- newSpliceGate
+  runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False)} Nothing gate id request action
 
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
@@ -226,8 +228,12 @@ keepBuildTools outer config = config {compileBuildTool = compileBuildTool outer}
 --
 -- The builds of the splices get the change of the function. It gives them
 -- the build tools of the build that runs the splices.
-runSplicesFor :: SpliceSettings -> Maybe SpliceOrigin -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplicesFor settings origin withTools given action =
+--
+-- The builds that prepare the engine go through the gate. The engine then
+-- runs the splices with no lock, so the splices of different modules run
+-- at the same time.
+runSplicesFor :: SpliceSettings -> Maybe SpliceOrigin -> SpliceGate -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> (RunSplice -> IO a) -> IO a
+runSplicesFor settings origin gate withTools given action =
   run `catch` \failure ->
     ioError (userError ("Template Haskell failed in module " <> T.unpack (spliceRequestModule request) <> ": " <> describeFailure failure <> unavailableNote))
   where
@@ -253,11 +259,16 @@ runSplicesFor settings origin withTools given action =
       case spliceRequestUnavailableImports request of
         [] -> ""
         names -> "\nThe splices of the module cannot use these modules of its own package, because they are in the same import cycle as the module: " <> intercalate ", " (map T.unpack names) <> "."
-    -- All the modules of the package use the same splice package. The
-    -- splices of the modules of a package run one at a time, because
-    -- 'sharedSpliceLock' of the install that runs them is held.
-    packageDirectory = spliceRequestPackageBuildRoot request </> "package"
+    -- Each module has a splice package of its own, so the modules can
+    -- build their splice packages at the same time.
+    packageDirectory = root </> "package"
     package = splicePackageName request
+    -- The keys of the gate: the packages that the builds of the engine
+    -- need, for the target of the engine. Each build also needs the
+    -- packages of Template Haskell, and the target alone names them.
+    gateKeys engine =
+      let target = T.pack (show (engineTarget engine))
+       in target : [target <> " " <> name <> "-" <> T.pack (renderVersion version) | (name, version) <- spliceRequestDependencies request]
     run = do
       createDirectoryIfMissing True root
       removePathForcibly resultsPath
@@ -343,7 +354,10 @@ runSplicesFor settings origin withTools given action =
           -- The nested builds take the store packages that the build of
           -- the module finished and did not publish yet.
           withOriginalFiles config = withTools (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
-      installed <- installWithConfig (quietProgress stdout) (packageOptions settings engine request packageDirectory) withOriginalFiles
+      (installed, prepared) <- withSpliceGate gate (gateKeys engine) $ do
+        installed <- installWithConfig (quietProgress stdout) (packageOptions settings engine request packageDirectory) withOriginalFiles
+        prepared <- prepareSpliceEngine engine settings withTools request packageDirectory installed withOriginalFiles
+        pure (installed, prepared)
       packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (spliceRequestStagedPackages request) (installStorePath installed)
       storeFacts <- newReifier (Map.map snd packages)
       storeFixity <- newFixityReader (Map.map snd packages)
@@ -359,46 +373,62 @@ runSplicesFor settings origin withTools given action =
                 spliceEnvironmentPutDoc = putDoc docs,
                 spliceEnvironmentGetDoc = getDoc
               }
-      withSpliceEngine engine settings withTools request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
+      withSpliceEngine request packageRoot prepared $ \runIndex ->
         action $ \index lookupName localFacts localFixity -> do
           (tree, result) <- runSpliceClosure (\answer -> runIndex answer index) environment index lookupName localFacts localFixity
           modifyIORef' results (Map.insert index tree)
           pure result
 
--- | Start the engine of a request and give the action a function that
--- runs the splice at an index. The function gets the function that answers
--- the requests of the splice.
---
--- The WebAssembly engine has an image with the packages of the module, and
--- loads the splice package as a shared module. A native engine is the
--- executable of the splice package, which runs in the directory of the
--- original package.
-withSpliceEngine ::
+-- | An engine that is ready to start: the image of the WebAssembly
+-- engine with the shared module of the splice package, or the program of
+-- a native engine.
+data PreparedEngine
+  = PreparedWasm !FilePath !FilePath
+  | PreparedNative !FilePath
+
+-- | Build what the engine of a request needs. The WebAssembly engine needs
+-- an image with the packages of the module, and the splice package as a
+-- shared module. A native engine is the executable of the splice package.
+prepareSpliceEngine ::
   SpliceEngine ->
   SpliceSettings ->
   (ModuleCompileConfig -> ModuleCompileConfig) ->
   SpliceRequest ->
   FilePath ->
-  FilePath ->
   InstallResult ->
   (ModuleCompileConfig -> ModuleCompileConfig) ->
-  (((ByteString -> IO ByteString) -> Int -> IO [ByteString]) -> IO a) ->
-  IO a
-withSpliceEngine engine settings withTools request packageDirectory packageRoot installed adjust action =
+  IO PreparedEngine
+prepareSpliceEngine engine settings withTools request packageDirectory installed adjust =
   case engine of
     WasmEngine -> do
       image <- buildImage settings withTools request
       let shared = spliceRequestBuildRoot request </> "splices.wasm"
       linkSharedModule shared [] [installStorePath installed </> "lib" </> "lib" <> T.unpack (splicePackageName request) <> ".a"]
+      pure (PreparedWasm image shared)
+    NativeEngine target -> do
+      programs <- buildWithConfig (quietProgress stdout) (nativeProgramOptions settings target request packageDirectory) adjust
+      case programs of
+        [built] -> PreparedNative <$> makeAbsolute built
+        _ -> ioError (userError "the build of the splice program gave no executable")
+
+-- | Start the engine of a request and give the action a function that
+-- runs the splice at an index. The function gets the function that answers
+-- the requests of the splice. The engine runs in the directory of the
+-- original package.
+withSpliceEngine ::
+  SpliceRequest ->
+  FilePath ->
+  PreparedEngine ->
+  (((ByteString -> IO ByteString) -> Int -> IO [ByteString]) -> IO a) ->
+  IO a
+withSpliceEngine request packageRoot prepared action =
+  case prepared of
+    PreparedWasm image shared ->
       withEngine (Just packageRoot) image $ \running -> do
         startGuest running
         loadSharedModule running shared
         action (\answer index -> runClosure running answer (splicePackageId request) spliceModuleName (spliceClosureName index))
-    NativeEngine target -> do
-      programs <- buildWithConfig (quietProgress stdout) (nativeProgramOptions settings target request packageDirectory) adjust
-      program <- case programs of
-        [built] -> makeAbsolute built
-        _ -> ioError (userError "the build of the splice program gave no executable")
+    PreparedNative program ->
       withNativeEngine (Just packageRoot) program $ \running ->
         action (runIndexedClosure running)
 
@@ -449,9 +479,9 @@ copyOwnModule request directory (name, path) = do
   hasBoot <- doesFileExist boot
   when hasBoot (BS.readFile boot >>= writeChangedFile (replaceExtension target "hs-boot"))
 
--- | Write a file of the splice package only when its contents change. The
--- modules of a package use one splice package, and a file that keeps its
--- time does not make the build read the file again.
+-- | Write a file of the splice package only when its contents change. A
+-- new build of the module uses the splice package again, and a file that
+-- keeps its time does not make the build read the file again.
 writeChangedFile :: FilePath -> ByteString -> IO ()
 writeChangedFile path contents = do
   exists <- doesFileExist path
@@ -599,7 +629,7 @@ nativeProgramOptions settings target request directory =
       buildPackageConstraints = [],
       buildTarget = target,
       buildStoreRoot = Just (spliceRequestStoreRoot request),
-      buildBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
+      buildBuildRoot = Just (spliceRequestBuildRoot request </> "package-build"),
       buildWorkspace = Nothing,
       buildKeepCore = False,
       buildRemarks = False,
@@ -636,7 +666,7 @@ packageOptions settings engine request directory =
   InstallOptions
     { installPackageTarget = directory,
       installStoreRoot = Just (spliceRequestStoreRoot request),
-      installBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
+      installBuildRoot = Just (spliceRequestBuildRoot request </> "package-build"),
       installImmutable = False,
       installKeepCore = False,
       installRemarks = False,

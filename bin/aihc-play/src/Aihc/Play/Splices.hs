@@ -165,7 +165,6 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestModule = ownModule,
       spliceRequestStoreRoot = "",
       spliceRequestBuildRoot = "",
-      spliceRequestPackageBuildRoot = "",
       spliceRequestPackageRoot = "",
       spliceRequestDependencies = [],
       spliceRequestPlanConstraints = [],

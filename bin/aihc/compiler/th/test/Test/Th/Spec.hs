@@ -743,7 +743,6 @@ spliceModuleTest = do
             spliceRequestModule = "M",
             spliceRequestStoreRoot = "store",
             spliceRequestBuildRoot = "build",
-            spliceRequestPackageBuildRoot = "build",
             spliceRequestPackageRoot = ".",
             spliceRequestDependencies = [("base", [4, 21, 2, 0])],
             spliceRequestPlanConstraints = [],
