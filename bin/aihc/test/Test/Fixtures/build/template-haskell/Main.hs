@@ -25,6 +25,10 @@ import Lower (Fam (..), Holder (..), Holds (..), Index (..), Keeper (..), Mode (
 -- The C code of the package does not compile for WebAssembly, so the
 -- splice builds must not compile the package.
 import NativeOnly (nativeAnswer)
+-- The code outside the splices uses this package too. The module Gated
+-- names its version macro.
+import MacroGate (gateSeven)
+import Gated (gatedValue)
 import Quasi (quasiLines)
 import Language.Haskell.TH.Syntax (Lift (..), Name (..), NameFlavour (..), mkNameG_tc, mkNameG_v, pkgString)
 
@@ -458,6 +462,12 @@ main = do
   putStrLn $pathVariable
   -- A function of a package that only the code outside the splices uses.
   print nativeAnswer
+  -- A splice uses a module that hides an import behind the version macro
+  -- of a package. The splices do not import that package, but the splice
+  -- package must keep it. Without it, the macro is not defined, and the
+  -- hidden import becomes active.
+  print $(lift gatedValue)
+  print gateSeven
   -- A quote with a visible type application. The type argument selects
   -- the instance.
   print $([|maxBound @Word8|])
