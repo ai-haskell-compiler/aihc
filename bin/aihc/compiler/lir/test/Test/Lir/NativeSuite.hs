@@ -610,9 +610,10 @@ costCentreFullTreeTest backend = do
             totalBytes = [number n | "total" : "alloc" : "=" : n : _ <- header]
             incomplete = [(number t, number b) | "incomplete" : "=" : _ : "samples" : t : "ticks," : b : _ <- header]
             -- The table of cost centres: the name, the module, the
-            -- package, %time, and %alloc.
+            -- package, %time, and %alloc. On Apple silicon, the table
+            -- has a sixth column, %instructions.
             centres = takeWhile (not . T.isPrefixOf "COST CENTRE") (drop 1 (dropWhile (not . T.isPrefixOf "COST CENTRE") (T.lines report)))
-            buildAlloc = [read (T.unpack alloc) :: Double | ["build", _, _, _, alloc] <- map T.words centres]
+            buildAlloc = [read (T.unpack alloc) :: Double | "build" : _ : _ : _ : alloc : _ <- map T.words centres]
         case (totalTicks, totalBytes, incomplete) of
           ([ticks], [bytes], [(lostTicks, lostBytes)]) -> do
             -- See costCentreProfileTest for the bytes of build.
