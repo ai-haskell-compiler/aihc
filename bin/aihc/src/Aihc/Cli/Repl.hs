@@ -66,6 +66,7 @@ where
 
 import Aihc.Cli.Build (buildWithConfig)
 import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall)
+import Aihc.Cli.LineEdit (newLineEditor, readEditedLine)
 import Aihc.Cli.ModuleProvider (newProviderCache)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
@@ -87,6 +88,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import System.Directory (copyFile, createDirectoryIfMissing, getFileSize, getTemporaryDirectory, makeAbsolute, removePathForcibly)
+import System.Environment (lookupEnv)
 import System.FilePath (makeRelative, takeDirectory, (<.>), (</>))
 import System.IO (hFlush, hIsTerminalDevice, isEOF, stderr, stdin, stdout)
 import System.IO.Error (ioeGetErrorString, isUserError)
@@ -104,14 +106,23 @@ data ReplStreams = ReplStreams
   }
 
 -- | Run a session on the standard streams of the process. A prompt shows
--- only when the standard input is a terminal.
+-- only when the standard input is a terminal. When the standard input and
+-- the standard output are both terminals, the line editor of
+-- "Aihc.Cli.LineEdit" reads the lines. A terminal with @TERM@ set to
+-- @dumb@ cannot move the cursor, so it gets no line editor.
 runReplWith :: (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> IO ()
 runReplWith adjust options = do
   interactive <- hIsTerminalDevice stdin
-  let readLine prompt = do
+  outputTerminal <- hIsTerminalDevice stdout
+  term <- lookupEnv "TERM"
+  editor <- newLineEditor
+  let plainLine prompt = do
         when interactive (TIO.putStr prompt >> hFlush stdout)
         end <- isEOF
         if end then pure Nothing else Just <$> TIO.getLine
+      readLine
+        | interactive && outputTerminal && term /= Just "dumb" = readEditedLine editor
+        | otherwise = plainLine
       streams =
         ReplStreams
           { replReadLine = readLine,
