@@ -1,0 +1,28 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (AssertionFailed (..), SomeException, assert, evaluate, fromException, someExceptionContext, try)
+    import Control.Exception.Context (displayExceptionContext)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      result <- try (evaluate (assert False ()))
+      case result of
+        Left exception -> do
+          case fromException exception of
+            Just (AssertionFailed message) -> putStrLn message
+            Nothing -> putStrLn "another exception"
+          putStrLn (last (lines (displayExceptionContext (someExceptionContext (exception :: SomeException)))))
+        Right () -> putStrLn "no exception"
+      print (assert True (1 :: Int))
+stdout: |
+  Assertion failed
+    assert, called at module Test where:9:28 in main:Test
+  1
+output: |
+  ()
+expression: main
+status: pass
+reason: A false assertion throws AssertionFailed, and the backtrace names the call site of assert, as in GHC 9.12 without -fignore-asserts.
