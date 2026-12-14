@@ -161,9 +161,11 @@ An increment is one foreign call that adds one to a variable.
 It does not allocate, and it does not evaluate data.
 Thus it costs nothing that a measurement can see when the census is off.
 
-The compiler imports `incrementUserEra` from `GHC.Profiling.Eras`.
-The aihc core libraries have this module since aihc 0.3.8.
-GHC has it since GHC 9.10, thus the compiler needs `base` 4.20 or later.
+The module `Aihc.Cli.HeapEra` of the compiler calls the RTS function `incrementUserEra` directly.
+GHC has `GHC.Profiling.Eras` only in the package `ghc-experimental`, and aihc does not have that package.
+The aihc RTS has the function since aihc 0.3.8.
+The RTS of GHC has it since GHC 9.10.
+With GHC 9.8 or earlier, the compiler starts no eras.
 
 To examine the memory of the compiler, build it with `--profile`.
 Then run it with `+RTS -he -i<seconds>`.

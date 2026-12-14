@@ -212,6 +212,7 @@ library
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Hackage
+    Aihc.Cli.HeapEra
     Aihc.Cli.Install
     Aihc.Cli.LineEdit
     Aihc.Cli.Link
