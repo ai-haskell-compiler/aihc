@@ -359,7 +359,6 @@ library
   c-sources:
     cbits/aihc_clone.c
     cbits/aihc_cpu_time.c
-    cbits/aihc_heap_era.c
 
   hs-source-dirs:
     src
@@ -384,7 +383,7 @@ library
     aihc-tc ==0.4.0,
     array >=0.5 && <0.6,
     async >=2.2 && <3,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     binary >=0.8 && <0.9,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
@@ -442,7 +441,7 @@ library hackage
   hs-source-dirs: libs/hackage/src
   build-depends:
     aihc-cabal-syntax >=2.0 && <2.1,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -468,7 +467,7 @@ library json
 
   hs-source-dirs: libs/json/src
   build-depends:
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     text >=2.0 && <3,
@@ -492,7 +491,7 @@ library hackage-fetch
     aihc:hackage,
     aihc:http,
     aihc:json,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     cryptohash-sha256 >=0.11 && <0.12,
@@ -518,7 +517,7 @@ library http
     Aihc.Http
 
   build-depends:
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
 
   ghc-options: -Wall
@@ -562,7 +561,7 @@ library package-plan
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     cryptohash-sha256 >=0.11 && <0.12,
@@ -592,13 +591,13 @@ executable aihc
   hs-source-dirs: exe
   build-depends:
     aihc,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
 
   ghc-options:
     -Wall
     -threaded
     -rtsopts
-    -with-rtsopts=-N
+    "-with-rtsopts=-N -T"
 
   default-language: GHC2021
 
@@ -688,7 +687,7 @@ test-suite spec
     aihc-resolve ==0.3.8,
     aihc-tc ==0.4.0,
     async >=2.2 && <3,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -714,7 +713,7 @@ test-suite hackage-spec
     aihc:hackage,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -733,7 +732,7 @@ test-suite hackage-fetch-spec
   build-depends:
     aihc:hackage,
     aihc:hackage-fetch,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
@@ -756,7 +755,7 @@ test-suite package-plan-spec
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -777,7 +776,7 @@ test-suite json-spec
   main-is: Spec.hs
   build-depends:
     aihc:json,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     hedgehog >=1.4 && <2,
     tasty >=1.4 && <2,
