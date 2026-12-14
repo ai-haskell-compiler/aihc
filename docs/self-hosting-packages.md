@@ -89,7 +89,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | text-short | 0.1.6.1 | hackage:0 | binary, bytestring, deepseq, hashable, text |
 | base16 | 2.0 | hackage:0 | bytestring, deepseq, primitive, text, text-short |
 | base64 | 2.1 | hackage:0 | bytestring, deepseq, text, text-short |
-| crypton | 2.3.3 | hackage:0 | base16, bytestring, deepseq, integer-gmp, primitive, ram, text |
+| crypton | 2.3.4 | hackage:0 | base16, bytestring, deepseq, integer-gmp, primitive, ram, text |
 | crypton-asn1-types | 0.4.1 | hackage:0 | base16, bytestring, time-hourglass |
 | crypton-asn1-encoding | 0.11.0 | hackage:0 | bytestring, crypton-asn1-types, time-hourglass |
 | crypton-asn1-parse | 0.10.0 | hackage:0 | bytestring, crypton-asn1-types |
@@ -104,7 +104,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | unix | 2.8.8.0 | hackage:1 | bytestring, filepath, os-string, time |
 | directory-ospath-streaming | 0.3 | hackage:1 | atomic-counter, deepseq, filepath, os-string, unix |
 | file-io | 0.1.6 | hackage:0 | bytestring, deepseq, filepath, os-string, unix |
-| directory | 1.3.11.0 | hackage:0 | file-io, filepath, os-string, time, unix |
+| directory | 1.3.11.1 | hackage:0 | file-io, filepath, os-string, time, unix |
 | crypton-x509-store | 1.10.2 | hackage:1 | bytestring, containers, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-pem, crypton-x509, directory, filepath, mtl, unix |
 | crypton-x509-system | 1.10.2 | hackage:0 | bytestring, containers, crypton-x509, crypton-x509-store, directory, filepath, mtl |
 | network | 3.2.16.0 | hackage:0 | bytestring, deepseq, directory, stm |
@@ -129,8 +129,8 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | monoid-subclasses | 1.2.6.1 | hackage:0 | bytestring, commutative-semigroups, containers, primes, text, vector |
 | monoidmap-internal | 0.5.3.0 | hackage:0 | containers, deepseq, monoid-subclasses |
 | monoidmap | 0.2.0.1 | hackage:0 | containers, deepseq, groups, monoid-subclasses, monoidmap-internal |
-| aihc-resolve | 0.2.0.0 | local:components/aihc-resolve | aihc-parser, containers, deepseq, monoidmap, text |
-| aihc-tc | 0.2.0.0 | local:components/aihc-tc | aihc-parser, aihc-resolve, containers, deepseq, monoidmap, text, transformers |
+| aihc-resolve | 0.3.8 | local:components/aihc-resolve | aihc-parser, containers, deepseq, monoidmap, text |
+| aihc-tc | 0.4.0 | local:components/aihc-tc | aihc-parser, aihc-resolve, containers, deepseq, monoidmap, text, transformers |
 | wl-pprint-annotated | 0.1.0.3 | hackage:2 | containers, deepseq, text |
 | hedgehog | 1.7 | hackage:1 | ansi-terminal, async, barbies, bytestring, concurrent-output, containers, deepseq, directory, erf, exceptions, lifted-async, mmorph, monad-control, mtl, pretty-show, primitive, random, resourcet, safe-exceptions, stm, text, time, transformers, transformers-base, wl-pprint-annotated |
 | tasty-hedgehog | 1.4.0.2 | hackage:9 | hedgehog, tagged, tasty |
@@ -141,4 +141,4 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | crypton-connection | 0.4.6 | hackage:5 | bytestring, containers, crypton-socks, crypton-x509-store, crypton-x509-system, data-default, network, tls |
 | http-client-tls | 0.4.0 | hackage:0 | base16, bytestring, case-insensitive, containers, cryptohash-md5, crypton-connection, data-default, exceptions, http-client, http-types, network, network-uri, text, tls, transformers |
 | zstd | 0.1.4.0 | hackage:0 | bytestring, deepseq |
-| aihc | 0.3.7 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |
+| aihc | 1.0.0 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |
