@@ -497,6 +497,15 @@ uint8_t *aihc_host_map_regions(size_t count) {
   return (uint8_t *)aligned;
 }
 
+void aihc_host_discard_regions(void *base, size_t count) {
+#if defined(__APPLE__)
+  /* On macOS, MADV_DONTNEED keeps the pages. MADV_FREE gives them back. */
+  (void)madvise(base, count << AIHC_REGION_SHIFT, MADV_FREE);
+#else
+  (void)madvise(base, count << AIHC_REGION_SHIFT, MADV_DONTNEED);
+#endif
+}
+
 int aihc_host_unmap_regions(void *base, size_t count) {
   if (munmap(base, count << AIHC_REGION_SHIFT) != 0) {
     aihc_fail("cannot unmap heap regions");

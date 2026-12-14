@@ -638,11 +638,13 @@ struct AihcMachine {
   uint64_t gc_gen1_count;
   uint64_t gc_full_count;
   /* The incremental gen2 cycle: the number of the cycle, whether one is
-     active, the bytes it has marked, and the mark work the promotions
+     active, the bytes it has marked, the part of those bytes that it
+     allocated black, and the mark work the promotions
      since the last slice ask for. See docs/gc-design.md. */
   uint64_t gen2_epoch;
   uint64_t gen2_cycle_active;
   uint64_t gen2_marked_bytes;
+  uint64_t gen2_black_bytes;
   uint64_t mark_debt;
   uint64_t mark_factor;
   uint64_t mark_slice_floor;

@@ -292,23 +292,25 @@ collection increments the count and clears the bitmap of a segment when it
 first marks an object in it, so the start of a full collection costs
 nothing for each segment. It sets the bit of each gen2 object it reaches
 and queues the object for a scan: gen2 has no Cheney cursor, because its
-slots are not in allocation order. While the collection traces, objects
-copied into gen2 go to new segments only, because the marks of an older
-segment are not final until the trace ends.
+slots are not in allocation order. At the start of a full collection every
+segment goes to the unswept list of its class. While the collection traces,
+objects copied into gen2 go into the free slots of unswept segments, then
+into new segments. A free slot holds no object that the trace can reach, so
+the copy can use it before the marks are final. The copy sets the mark of
+its slot, and gives the segment the epoch of the cycle.
 
-The sweep is lazy. At the start of a full collection every segment goes to
-the unswept list of its class. The allocator sweeps an unswept segment of a
-class when the class has no segment with room, and every collection sweeps
-a bounded slice of 64 unswept segments when it ends. A sweep counts the set
-bits: a segment with none, and a segment whose epoch is older than the last
-full collection, goes back to the region table, a full segment waits for
-the next full collection, and the others are available to the allocator.
+The end of the cycle sweeps all segments, except the current segment of
+each capability. A sweep counts the set bits: a segment with none, and a
+segment whose epoch is older than the cycle, goes back to the region table,
+a full segment waits for the next full collection, and the others are
+available to the allocator.
 
 The bytes of gen2 are the bytes of its occupied slots. A cycle counts the
 bytes it marks and the slots allocated while it runs, and gen2 takes that
 count when the cycle ends. A fixed block is a large object or a pinned
 block. The `-F` growth rule reads this count plus the charges of the gen2
-fixed blocks. The `-M` limit reads this count plus the used bytes of gen1 and
+fixed blocks, minus the slots allocated while the cycle ran. The cycle did
+not trace those slots, and many of them are dead when it ends. The `-M` limit reads this count plus the used bytes of gen1 and
 the charges of all fixed blocks.
 
 ### Gen2 cycles
@@ -372,8 +374,7 @@ scanned in pieces of 4096 elements. The cycle ends at a slice that finds
 the mark stack, the static reference tables, and the pending frames of
 every stack empty. The end drops the remembered set entries of unmarked
 heap objects, the stable names and the stacks of unmarked objects, frees
-the unmarked gen2 blocks of the pinned list, and hands the segments to the
-lazy sweep. A static object keeps its remembered set entry. When gen2
+the unmarked gen2 blocks of the pinned list, and sweeps the segments. A static object keeps its remembered set entry. When gen2
 has doubled since the snapshot while a cycle is active, the next collection
 is a full one: this is the degradation mode.
 
@@ -521,7 +522,7 @@ writes no file. An empty value counts as an unset variable.
   slots of objects that are dead now. Thus this count is not the live
   data, and it is not the resident memory. It does not count the free
   regions, the unused part of a segment or a slot, the dead slots that the
-  lazy sweep did not reach, or the stacks. Use the memory accounts below
+  sweep did not reach, or the stacks. Use the memory accounts below
   for the resident memory.
 - `allocated_bytes` counts actual movable allocations and complete pinned block charges of all capabilities.
   Unused reservations and collector copies do not increase this count.
@@ -566,7 +567,7 @@ writes no file. An empty value counts as an unset variable.
   mark and sweep slices of a gen2 cycle go to the time of the collection
   that runs them.
 - `gc_mark_time_ns` and `gc_sweep_time_ns` are the time of the gen2 mark
-  slices and of the gen2 sweep slices. The mark time includes the end of
+  slices and of the gen2 sweep at the end of each cycle. The mark time includes the end of
   each gen2 cycle. A slice runs in a collection, so its time is also in
   the kind time of that collection. Most gen2 cycles run as slices in gen1
   collections, so `gc_gen1_time_ns` minus these two times is the cost of
@@ -637,7 +638,7 @@ The statistics file gives these accounts:
   marked and the slots that the collections took after it. The ratio of
   the two values is the fragmentation of gen2: the free slots of the
   segments, the rest of each segment, and the dead slots of the segments
-  that the lazy sweep has not reached.
+  that a cycle has not swept yet.
 
 The option `-om<file>` writes the memory log. The end of each gen2 cycle
 writes one line, and the exit writes one more line. The first line names

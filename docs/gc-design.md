@@ -254,11 +254,16 @@ or reachable at the snapshot, and the barrier covers every deletion.
 **Weak references.** At the end of the cycle, stable names with an unmarked
 referent and unmarked pinned blocks are dropped. The lists are short, and the work is one bounded slice.
 
-**Sweep.** The mark bitmap of a segment becomes its free map. A segment is
-swept when the promotion allocator takes it, and each collection sweeps a
-bounded slice of the rest, so sweep work is paced by promotion and by
-collections. Unmarked `LARGE` regions return to `FREE` at the end of the
-cycle.
+**Sweep.** The mark bitmap of a segment becomes its free map. The end of the
+cycle sweeps all segments, so the next cycle starts with no garbage in gen2.
+Unmarked `LARGE` regions return to `FREE` at the end of the cycle. During a
+cycle, the promotion allocator fills the free slots of the old segments
+before it takes a new segment. It marks each object that it puts there, so
+the sweep keeps it.
+
+**Limit.** The next cycle starts when gen2 is `-F` times the bytes that the
+cycle traced. The objects that the cycle allocated black are not in this
+base. The cycle did not trace them, and many are dead before the cycle ends.
 
 ## Pause bound
 

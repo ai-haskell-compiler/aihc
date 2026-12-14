@@ -21,9 +21,10 @@
    frees segments, and a large array that grows frees its old copy. Gen2
    grows by its factor between two full collections, so the free regions
    are soon necessary again. Thus the table keeps free regions up to the
-   number of regions in use, and at least the minimum below. The cost is
-   memory: after the heap becomes smaller, the process can keep up to twice
-   the regions in use. */
+   number of regions in use, and at least the minimum below. Above the
+   minimum, a released run gives its pages back to the host and keeps its
+   addresses. Then a free region costs no memory, and its next use costs
+   only the page faults. */
 
 /* The fewest free regions the table keeps for reuse before it unmaps a
    free mapping: 1024 regions are 64 MiB. */
@@ -416,6 +417,8 @@ static void aihc_regions_release_locked(void *base) {
   if (mapping->free_count == mapping->count &&
       aihc_region_free_count > aihc_region_free_bound()) {
     aihc_mapping_unmap(mapping);
+  } else if (aihc_region_free_count > AIHC_REGION_FREE_CACHE) {
+    aihc_host_discard_regions(base, count);
   }
 }
 

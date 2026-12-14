@@ -777,6 +777,9 @@ int aihc_host_unmap_regions(void *base, size_t count);
    of the process, in bytes. A host that cannot tell gives zero. */
 uint64_t aihc_host_resident_bytes(void);
 uint64_t aihc_host_resident_max_bytes(void);
+/* Give the memory of a run of free regions back to the host, and keep the
+   address range. A later use of the run reads zeros or the old bytes. */
+void aihc_host_discard_regions(void *base, size_t count);
 
 /* Add an object to the remembered set. */
 void aihc_remember(AihcCapability *capability, AihcValue *object);

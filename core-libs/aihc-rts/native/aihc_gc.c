@@ -66,8 +66,6 @@
   (AIHC_SEGMENT_BYTES / (AIHC_SLOT_MIN_WORDS * sizeof(AihcSlot)))
 #define AIHC_SEGMENT_BITMAP_WORDS (AIHC_SEGMENT_MAX_SLOTS / 64)
 #define AIHC_SIZE_CLASS_COUNT 43U
-/* The unswept segments one collection sweeps when it ends. */
-#define AIHC_SWEEP_SLICE 64U
 
 /* A large boxed array keeps one card for each run of this many elements
    after its elements. The card is set when a store touches the run. */
@@ -124,8 +122,9 @@ _Static_assert(sizeof(AihcSegment) % sizeof(AihcSlot) == 0,
 
 /* The segments of one size class. Each capability fills a current segment
    of its own. The allocator takes available segments, which a sweep found
-   room in, before it sweeps an unswept segment or acquires a new one. A
-   filled segment waits for the next full collection. */
+   room in, before it takes an unswept segment or acquires a new one. A
+   filled segment waits for the next full collection. A segment is unswept
+   only during a cycle. */
 typedef struct {
   AihcSegment *available;
   AihcSegment *filled;
@@ -162,8 +161,6 @@ void aihc_gc_workers_init(void) {
   aihc_regions_set_lock(aihc_host_recursive_lock_new());
   aihc_gen2_lock = aihc_host_lock_new();
 }
-/* The size class the sweep slice looks at first. */
-static unsigned aihc_sweep_class;
 /* The work of the active gen2 cycle: the old objects that are marked and
    not yet scanned. */
 static AihcMarkStack aihc_mark_stack;
@@ -931,8 +928,8 @@ static uint32_t aihc_segment_take(const AihcMachine *machine,
 /* Sweep one segment after a gen2 cycle: the marks become the occupied
    slots. The segment is released when no object was marked in it, and goes
    where the allocator finds it otherwise. A segment the cycle did not touch
-   kept an older epoch, and nothing is allocated in an unswept segment, so
-   such a segment is empty. */
+   kept an older epoch. An allocation in the segment during the cycle gives
+   it the epoch of the cycle, so such a segment is empty. */
 static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
                                AihcSegment *segment) {
   uint32_t live = 0;
@@ -966,26 +963,51 @@ static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
   }
 }
 
-/* Sweep a bounded number of unswept segments. Each collection runs one
-   slice, so the sweep is paced by collections and no pause depends on the
-   size of gen2. */
-static void aihc_sweep_slice(AihcCapability *capability) {
+/* Whether a segment has a slot that is not occupied. */
+static int aihc_segment_has_free(const AihcSegment *segment) {
+  uint32_t occupied = 0;
+  for (size_t index = 0; index < AIHC_SEGMENT_BITMAP_WORDS; ++index) {
+    occupied += (uint32_t)__builtin_popcountll(segment->occupied[index]);
+  }
+  return occupied < segment->slot_count;
+}
+
+/* The most entries that an empty worklist keeps between uses: 64 KiB of
+   storage. A promotion of a large graph grows its worklists far above this,
+   and the storage would stay with the capability. */
+#define AIHC_WORKLIST_KEEP ((size_t)8192)
+
+static void aihc_worklist_trim(AihcValueWorklist *list) {
+  if (list->count == 0 && list->capacity > AIHC_WORKLIST_KEEP) {
+    free(list->items);
+    list->items = NULL;
+    list->capacity = 0;
+  }
+}
+
+/* Sweep every segment at the end of a cycle, also the segments that the
+   allocator filled during the cycle. The current segments of the
+   capabilities stay: the next cycle sweeps them. Thus a cycle frees all of
+   its garbage before gen2 grows again. */
+static void aihc_sweep_all(AihcCapability *capability) {
   uint64_t started_ns = aihc_host_monotonic_ns();
-  unsigned budget = AIHC_SWEEP_SLICE;
-  unsigned idle = 0;
   aihc_gen2_lock_acquire();
-  while (budget != 0 && idle < AIHC_SIZE_CLASS_COUNT) {
-    AihcSizeClass *class = &aihc_size_classes[aihc_sweep_class];
-    AihcSegment *segment = class->unswept;
-    if (segment == NULL) {
-      ++idle;
-      aihc_sweep_class = (aihc_sweep_class + 1U) % AIHC_SIZE_CLASS_COUNT;
-      continue;
+  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
+    AihcSizeClass *class = &aihc_size_classes[index];
+    AihcSegment **lists[] = {&class->available, &class->filled};
+    for (size_t list = 0; list < 2; ++list) {
+      while (*lists[list] != NULL) {
+        AihcSegment *segment = *lists[list];
+        *lists[list] = segment->link;
+        segment->link = class->unswept;
+        class->unswept = segment;
+      }
     }
-    idle = 0;
-    class->unswept = segment->link;
-    aihc_segment_sweep(capability, class, segment);
-    --budget;
+    while (class->unswept != NULL) {
+      AihcSegment *segment = class->unswept;
+      class->unswept = segment->link;
+      aihc_segment_sweep(capability, class, segment);
+    }
   }
   aihc_gen2_lock_release();
   capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
@@ -1002,12 +1024,32 @@ static AihcSegment *aihc_class_next_segment(AihcCapability *capability,
       segment->link = NULL;
       return segment;
     }
-    if (capability->machine->gen2_cycle_active || class->unswept == NULL) {
+    if (class->unswept == NULL) {
       return aihc_segment_new(capability, size_class);
     }
     segment = class->unswept;
     class->unswept = segment->link;
-    aihc_segment_sweep(capability, class, segment);
+    if (!capability->machine->gen2_cycle_active) {
+      aihc_segment_sweep(capability, class, segment);
+      continue;
+    }
+    /* A cycle marks, so the segment cannot be swept. Its free slots are
+       free all the same: an occupied slot holds each object that the cycle
+       can reach. The allocator fills them black, in the epoch of the
+       cycle. */
+    if (!aihc_segment_has_free(segment)) {
+      segment->link = class->filled;
+      class->filled = segment;
+      continue;
+    }
+    if (segment->epoch != capability->machine->gen2_epoch) {
+      memset(segment->bitmap, 0, sizeof(segment->bitmap));
+      __atomic_store_n(&segment->epoch, capability->machine->gen2_epoch,
+                       __ATOMIC_RELEASE);
+    }
+    segment->cursor = 0;
+    segment->link = NULL;
+    return segment;
   }
 }
 
@@ -1023,6 +1065,8 @@ static void aihc_gen2_account(AihcMachine *machine, uint64_t slot_bytes) {
     /* The object is black: the cycle counts it and owes mark work for
        it. */
     __atomic_fetch_add(&machine->gen2_marked_bytes, slot_bytes,
+                       __ATOMIC_RELAXED);
+    __atomic_fetch_add(&machine->gen2_black_bytes, slot_bytes,
                        __ATOMIC_RELAXED);
     uint64_t owed = slot_bytes * machine->mark_factor;
     uint64_t debt = __atomic_load_n(&machine->mark_debt, __ATOMIC_RELAXED);
@@ -1151,9 +1195,10 @@ static void aihc_mark_push(AihcValue *object, uint64_t start) {
       (AihcMarkEntry){.object = object, .start = start};
 }
 
-/* Start a gen2 cycle: every segment goes to the unswept list, the marks of
-   the last cycle are void through the new epoch, and the allocator takes
-   new segments until the cycle ends. A cycle that was active is given up:
+/* Start a gen2 cycle: every segment goes to the unswept list, and the marks
+   of the last cycle are void through the new epoch. Until the cycle ends,
+   the allocator fills the free slots of unswept segments, then new
+   segments. A cycle that was active is given up:
    the new cycle marks everything again. */
 static void aihc_gen2_begin_marking(AihcCapability *capability) {
   if (capability->machine->gen2_epoch == UINT64_MAX) {
@@ -1174,6 +1219,7 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
   ++capability->machine->gen2_epoch;
   capability->machine->gen2_cycle_active = 1;
   capability->machine->gen2_marked_bytes = 0;
+  capability->machine->gen2_black_bytes = 0;
   capability->machine->gen2_cycle_start_bytes = aihc_gen2_bytes(capability);
   capability->machine->mark_debt = 0;
   aihc_mark_stack.count = 0;
@@ -4682,7 +4728,7 @@ static void aihc_remembered_purge(AihcCapability *capability) {
 }
 
 /* End the cycle: drop the weak references to unmarked objects, free the
-   unmarked gen2 blocks, and hand the segments to the lazy sweep. */
+   unmarked gen2 blocks, and sweep the segments. */
 static void aihc_cycle_finish(AihcCapability *capability) {
   AihcGcContext context = {.capability = capability,
                            .collected = 2,
@@ -4704,14 +4750,20 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   aihc_clear_srt_stamps();
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2.bytes = capability->machine->gen2_marked_bytes;
+  aihc_sweep_all(capability);
   capability->machine->gc_marked_bytes +=
       capability->machine->gen2_marked_bytes;
   /* The factor is at most AIHC_GEN2_FACTOR_MAX, so the product fits when
      the bytes leave the top bits clear. A check against a quotient would
      become a wide multiply that the wasm32 link does not provide. The
      limit grows from the live gen2 fixed blocks too, because the gen2 test
-     counts them. */
+     counts them. The base leaves out the objects that the cycle allocated
+     black: the cycle did not trace them, and many are already dead. With
+     them, a cycle that ran long gives the next cycle a large limit, and
+     gen2 grows by more than the factor on each cycle. */
   uint64_t limit = aihc_gen2_bytes(capability);
+  uint64_t black = capability->machine->gen2_black_bytes;
+  limit = black < limit ? limit - black : 0;
   if (limit > (UINT64_MAX >> AIHC_GEN2_FACTOR_BITS)) {
     limit = UINT64_MAX;
   } else {
@@ -4823,7 +4875,7 @@ static uint64_t aihc_slice_budget(AihcCapability *capability, uint64_t copied) {
 /* The gen2 segments at their largest after a collection, and the bytes of
    their occupied slots at that time. The ratio is the fragmentation of
    gen2: free slots in segments that hold an occupied slot, and the dead
-   slots of segments that the lazy sweep has not reached. The caller holds
+   slots of segments that a cycle has not swept yet. The caller holds
    the heap lock. */
 static uint64_t aihc_gen2_peak_segment_bytes;
 static uint64_t aihc_gen2_peak_slot_bytes;
@@ -5033,9 +5085,6 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
     aihc_mark_slice(capability, budget);
   } else {
     machine->deferred_mark_bytes = 0;
-  }
-  if (!machine->gen2_cycle_active) {
-    aihc_sweep_slice(capability);
   }
 }
 #endif
@@ -5382,9 +5431,6 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       capability->machine->deferred_mark_bytes = 0;
       aihc_mark_slice(capability, budget);
     }
-  }
-  if (!capability->machine->gen2_cycle_active) {
-    aihc_sweep_slice(capability);
   }
   capability->machine->heap_live_bytes = aihc_occupied_bytes(capability);
   aihc_gen2_note_peak(capability->machine);
@@ -5891,6 +5937,8 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   }
   aihc_promote_restore(&state);
   aihc_gen2_account(machine, state.gen2_slot_bytes);
+  aihc_worklist_trim(state.originals);
+  aihc_worklist_trim(state.pending);
   if (state.blocked) {
     /* The check walks the whole young graph, so the escape collection
        knows whether the graph reaches gen1 or a blackhole queue. */
@@ -7762,7 +7810,8 @@ void aihc_gc_walk_objects(AihcCapability *capability, AihcObjectVisitor visitor,
    a whole gen2 cycle, and all other capabilities are stopped. The nurseries
    are empty. Gen1 holds only the survivors of this collection. A gen2 slot
    is live when the segment has the epoch of the last cycle and the mark of
-   the slot is set: the lazy sweep has not yet freed the other slots. The
+   the slot is set: a current segment of a capability is not swept, so it
+   can hold dead slots that are occupied. The
    pinned blocks and large objects that the cycle did not mark are already
    free. Thus each object that the census counts is live. */
 static void aihc_census_object(AihcValue *object, void *context) {

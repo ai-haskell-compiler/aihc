@@ -73,6 +73,7 @@ tests =
       runtimeProgramTest "gen1 copies its survivors into gen2 at each collection by default" [] (gen1CountSource 1),
       runtimeProgramTest "-B0 copies nursery survivors into gen2 directly" ["+RTS", "-B0", "-RTS"] (gen1CountSource 0),
       runtimeProgramTest "-B3 keeps survivors in gen1 for three collections" ["+RTS", "-B3", "-RTS"] (gen1CountSource 3),
+      runtimeProgramTest "a promotion during a gen2 cycle fills the free gen2 slots" ["+RTS", "-B0", "-RTS"] cycleSlotReuseSource,
       runtimeProgramTest "a thread record stays in gen2 at one address" [] globalThreadSource,
       runtimeProgramTest "a large environment leaves no stale words in the global table" [] largeEnvironmentSource,
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
@@ -655,6 +656,79 @@ gen1CountSource count =
       "    value->fields[0] = index;",
       "    root = (AihcSlot)(uintptr_t)value;",
       "  }",
+      "  return 0;",
+      "}"
+    ]
+
+-- | A gen2 cycle takes the segments of gen2 from the allocator until the
+-- end of the cycle. The defect: a copy into gen2 during the cycle took only
+-- new segments, although the old segments had free slots. Gen2 then grew
+-- by the bytes of each copy until the cycle ended. The program fills gen2
+-- with a chain of cells and frees every second cell with one full
+-- collection. Then it starts a cycle and copies a new chain of cells into
+-- gen2 while the cycle marks. With -B0, the collection copies the new
+-- chain into gen2 directly. The new chain fits in the free slots, so the
+-- gen2 regions must not grow. The small mark slices of the test archive
+-- keep the cycle active. The cost is one run of a small C program, below
+-- one second.
+cycleSlotReuseSource :: String
+cycleSlotReuseSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "#define OLD 16000",
+      "#define NEW 1000",
+      "static const uint8_t cell_fields[] = {1, 0};",
+      "static const AihcInfo cell_info = {.field_is_pointer = cell_fields, .field_count = 2, .object_kind = AIHC_OBJECT_NODE};",
+      "static const uint8_t leaf_fields[] = {0};",
+      "static const AihcInfo leaf_info = {.field_is_pointer = leaf_fields, .field_count = 1, .object_kind = AIHC_OBJECT_NODE};",
+      "/* Build a chain of cells in roots[slot]. The roots below slot stay live. */",
+      "static void chain(AihcCapability *capability, AihcSlot *roots, uint64_t slot, uint64_t count) {",
+      "  aihc_ensure_heap(capability, 2, slot, roots, NULL);",
+      "  AihcValue *leaf = aihc_gc_allocate(capability, 2);",
+      "  leaf->header = (AihcSlot)(uintptr_t)&leaf_info;",
+      "  leaf->fields[0] = 0;",
+      "  roots[slot] = (AihcSlot)(uintptr_t)leaf;",
+      "  for (uint64_t index = count; index != 0; --index) {",
+      "    if ((count - index) % 1000 == 0) aihc_ensure_heap(capability, 3 * 1000, slot + 1, roots, NULL);",
+      "    AihcValue *cell = aihc_gc_allocate(capability, 3);",
+      "    cell->header = (AihcSlot)(uintptr_t)&cell_info;",
+      "    cell->fields[0] = roots[slot];",
+      "    cell->fields[1] = index - 1;",
+      "    roots[slot] = (AihcSlot)(uintptr_t)cell;",
+      "  }",
+      "}",
+      "static int check(AihcSlot root, uint64_t count, uint64_t step) {",
+      "  AihcValue *cell = (AihcValue *)(uintptr_t)root;",
+      "  for (uint64_t index = 0; index < count; index += step) {",
+      "    if (cell->header != (AihcSlot)(uintptr_t)&cell_info || cell->fields[1] != index) return 0;",
+      "    cell = (AihcValue *)(uintptr_t)cell->fields[0];",
+      "  }",
+      "  return cell->header == (AihcSlot)(uintptr_t)&leaf_info;",
+      "}",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcSlot roots[2] = {0, 0};",
+      "  chain(capability, roots, 0, OLD);",
+      "  aihc_gc_collect_generation(capability, 2, 1, roots, NULL);",
+      "  for (AihcValue *cell = (AihcValue *)(uintptr_t)roots[0]; cell->header == (AihcSlot)(uintptr_t)&cell_info;) {",
+      "    AihcValue *odd = (AihcValue *)(uintptr_t)cell->fields[0];",
+      "    cell->fields[0] = odd->fields[0];",
+      "    cell = (AihcValue *)(uintptr_t)cell->fields[0];",
+      "  }",
+      "  aihc_gc_collect_generation(capability, 2, 1, roots, NULL);",
+      "  if (aihc_region_kind((void *)(uintptr_t)roots[0]) != AIHC_REGION_GEN2) return 1;",
+      "  if (!check(roots[0], OLD, 2)) return 2;",
+      "  uint64_t before = aihc_regions_account_bytes(AIHC_ACCOUNT_GEN2);",
+      "  aihc_gc_start_cycle(capability, 1, roots, NULL);",
+      "  if (!capability->machine->gen2_cycle_active) return 3;",
+      "  chain(capability, roots, 1, NEW);",
+      "  aihc_gc_collect_generation(capability, 1, 2, roots, NULL);",
+      "  if (!capability->machine->gen2_cycle_active) return 4;",
+      "  if (aihc_region_kind((void *)(uintptr_t)roots[1]) != AIHC_REGION_GEN2) return 5;",
+      "  if (aihc_regions_account_bytes(AIHC_ACCOUNT_GEN2) != before) return 6;",
+      "  aihc_gc_collect_generation(capability, 2, 2, roots, NULL);",
+      "  if (!check(roots[0], OLD, 2) || !check(roots[1], NEW, 1)) return 7;",
       "  return 0;",
       "}"
     ]
