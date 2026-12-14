@@ -20,7 +20,6 @@ module GHC.Internal.Base
     Double (..),
     ord,
     unsafeChr,
-    assert,
     compareWord#,
     eqInt,
     neInt,
@@ -112,10 +111,6 @@ class (Alternative m, Monad m) => MonadPlus m where
 
   mzero = empty
   mplus = (<|>)
-
--- | Assertions are not checked. The value is returned unchanged.
-assert :: Bool -> a -> a
-assert _ value = value
 
 -- | Convert a code point to a character without a range check.
 unsafeChr :: Int -> Char
