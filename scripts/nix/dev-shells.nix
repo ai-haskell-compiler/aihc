@@ -48,6 +48,12 @@
       # The install tests preprocess a .hsc fixture with the standalone
       # hsc2hs. The GHC wrapper adds the C flags and include directory of GHC.
       AIHC_HSC2HS = "${pkgs.haskellPackages.hsc2hs}/bin/hsc2hs";
+      # aihc archives objects with llvm-ar, and the version of the archiver
+      # is a part of the key of each store package. The bintools wrapper has
+      # ar, but no llvm-ar. Without this variable, aihc took llvm-ar from the
+      # host system. Then two machines gave different keys for the same
+      # store package, and a host upgrade changed all keys.
+      AIHC_LLVM_AR = "${pkgs.llvmPackages.bintools-unwrapped}/bin/llvm-ar";
       # The foreign-target tests archive their objects with llvm-ar. Thus,
       # the LLVM tools must come before the GNU binutils of the C compiler.
       # aihc gives no Nix flags to the C compiler, so CPATH and LIBRARY_PATH
