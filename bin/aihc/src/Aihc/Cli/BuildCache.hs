@@ -64,7 +64,7 @@ import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), compressBlob, decompressBlob, openRemote)
 import Aihc.Cli.WorkerSlots (WorkerSlots, withoutWorkerSlot)
 import Control.Concurrent (forkIO)
-import Control.Concurrent.Async (mapConcurrently)
+import Control.Concurrent.Async (mapConcurrently, mapConcurrently_)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, retry)
@@ -276,7 +276,7 @@ openBuildCache given workerSlots storeRoot buildRoot = do
           added <- newIORef 0
           remote <- newMVar (maybe RemoteNone RemoteClosed (settingsRemote settings))
           uploads <- newTVarIO 0
-          slots <- newQSem 4
+          slots <- newQSem maxConcurrentUploads
           downloads <- newQSem maxConcurrentDownloads
           pure (Just (BuildCache root settings buildRoot registered hits misses added remote uploads slots downloads workerSlots))
 
@@ -285,6 +285,11 @@ openBuildCache given workerSlots storeRoot buildRoot = do
 -- Thus this limit is larger than the number of workers.
 maxConcurrentDownloads :: Int
 maxConcurrentDownloads = 16
+
+-- | The most requests of uploads to the remote store at one time. See
+-- 'uploadRequest'.
+maxConcurrentUploads :: Int
+maxConcurrentUploads = 16
 
 -- | The action key of a list of parts. Each part has a length prefix, so two
 -- lists give the same key only when they are equal.
@@ -584,19 +589,31 @@ publishEntry cache key compiler packageDirectory stampPath files = ignoreErrors 
   when (settingsRemoteWrite (cacheSettings cache) && isJust (settingsRemote (cacheSettings cache))) $
     upload cache $ \remote -> do
       let store = remoteOperations remote
-      forM_ files $ \file -> do
-        present <- storeHasBlob store (cacheFileDigest file)
-        unless present $ BS.readFile (blobPath (cacheRoot cache) (cacheFileDigest file)) >>= storePutBlob store (cacheFileDigest file) . compressBlob
-      storePutEntry store key (BL.toStrict (encodeCbor entry))
+      mapConcurrently_ (uploadRequest cache . putBlob store) files
+      uploadRequest cache (storePutEntry store key (BL.toStrict (encodeCbor entry)))
+  where
+    putBlob store file = do
+      present <- storeHasBlob store (cacheFileDigest file)
+      unless present $ BS.readFile (blobPath (cacheRoot cache) (cacheFileDigest file)) >>= storePutBlob store (cacheFileDigest file) . compressBlob
 
--- | Run an upload in the background. At most four uploads run at one time.
--- 'finishBuild' waits for all of them.
+-- | Run an upload in the background. 'finishBuild' waits for all of them.
+-- The upload must make each request to the remote store through
+-- 'uploadRequest'.
 upload :: BuildCache -> (Remote -> IO ()) -> IO ()
 upload cache action = do
   atomically (modifyTVar' (cacheUploads cache) (+ 1))
   void . forkIO $
-    bracket_ (waitQSem (cacheUploadSlots cache)) (signalQSem (cacheUploadSlots cache)) (void (withRemote cache action))
+    void (withRemote cache action)
       `finally` atomically (modifyTVar' (cacheUploads cache) (subtract 1))
+
+-- | Make a request of an upload. 'maxConcurrentUploads' requests of all
+-- uploads together can run at one time.
+--
+-- Each request waits mostly for the network, so many requests must run at
+-- one time. When only a few run, the uploads of a large build fall far
+-- behind it, and the build waits for them at its end.
+uploadRequest :: BuildCache -> IO a -> IO a
+uploadRequest cache = bracket_ (waitQSem (cacheUploadSlots cache)) (signalQSem (cacheUploadSlots cache))
 
 -- | One file of a store package, relative to the directory of the package.
 data StoreFile = StoreFile
@@ -607,9 +624,16 @@ data StoreFile = StoreFile
   }
 
 -- | The directories and the files of a store package.
+--
+-- The files are in one blob, the archive: their bytes one after the other,
+-- in the order of 'storeEntryFiles'. A store package has many small files,
+-- and each request to a remote store takes a long time. With one blob for
+-- each file, a fetch of a large package made thousands of requests.
 data StoreEntry = StoreEntry
   { storeEntryDirectories :: ![FilePath],
-    storeEntryFiles :: ![StoreFile]
+    storeEntryFiles :: ![StoreFile],
+    -- | The digest of the archive.
+    storeEntryArchive :: !Text
   }
 
 instance Cbor StoreFile where
@@ -620,14 +644,15 @@ instance Cbor StoreFile where
 
 instance Cbor StoreEntry where
   toCbor entry =
-    cborArray 3
-      <> cborText "aihc-store-entry-1"
+    cborArray 4
+      <> cborText "aihc-store-entry-2"
       <> toCbor (storeEntryDirectories entry)
       <> toCbor (storeEntryFiles entry)
+      <> toCbor (storeEntryArchive entry)
   fromCbor = do
-    expectArray 3
-    "aihc-store-entry-1" <- getText
-    StoreEntry <$> fromCbor <*!> fromCbor
+    expectArray 4
+    "aihc-store-entry-2" <- getText
+    StoreEntry <$> fromCbor <*!> fromCbor <*!> fromCbor
 
 -- | Whether the remote store of the cache keeps store packages. A fetch
 -- or an upload of a store package then can have an effect.
@@ -636,9 +661,9 @@ remoteStorePackages cache =
   isJust (settingsRemote (cacheSettings cache)) && settingsRemoteStorePackages (cacheSettings cache)
 
 -- | Get the store package of a key from the remote store into an empty
--- directory. The result is true when each file has its digest and its
--- size. When the result is false, the directory can hold a part of the
--- files, and the caller must remove it.
+-- directory. The result is true when the archive has its digest and the
+-- size of all files. When the result is false, the directory can hold a
+-- part of the files, and the caller must remove it.
 --
 -- The store package does not go into the local cache. The store is the
 -- local copy of the store packages.
@@ -654,22 +679,27 @@ fetchStorePackage cache key destination
           Right entry
             | not (all safeRelativePath (storeEntryDirectories entry <> map storeFilePath (storeEntryFiles entry))) -> pure False
             | otherwise -> do
-                forM_ (storeEntryDirectories entry) (createDirectoryIfMissing True . (destination </>))
-                and <$> mapConcurrently (bracket_ (waitQSem (cacheDownloadSlots cache)) (signalQSem (cacheDownloadSlots cache)) . fetchFile store) (storeEntryFiles entry)
+                let files = storeEntryFiles entry
+                    size = sum (map storeFileSize files)
+                content <- bracket_ (waitQSem (cacheDownloadSlots cache)) (signalQSem (cacheDownloadSlots cache)) (storeGetBlob store (storeEntryArchive entry))
+                case acceptBlob size (storeEntryArchive entry) content of
+                  Nothing -> pure False
+                  Just archive -> do
+                    forM_ (storeEntryDirectories entry) (createDirectoryIfMissing True . (destination </>))
+                    writeFiles files archive
+                    pure True
       pure (fromMaybe False fetched)
   where
-    fetchFile store file = do
-      content <- storeGetBlob store (storeFileDigest file)
-      case acceptBlob (storeFileSize file) (storeFileDigest file) content of
-        Nothing -> pure False
-        Just value -> do
-          let path = destination </> storeFilePath file
-          createDirectoryIfMissing True (takeDirectory path)
-          BS.writeFile path value
-          when (storeFileExecutable file) $ do
-            permissions <- getPermissions path
-            setPermissions path (setOwnerExecutable True permissions)
-          pure True
+    writeFiles [] _ = pure ()
+    writeFiles (file : rest) archive = do
+      let (value, after) = BS.splitAt (fromInteger (storeFileSize file)) archive
+          path = destination </> storeFilePath file
+      createDirectoryIfMissing True (takeDirectory path)
+      BS.writeFile path value
+      when (storeFileExecutable file) $ do
+        permissions <- getPermissions path
+        setPermissions path (setOwnerExecutable True permissions)
+      writeFiles rest after
 
 -- | A path in a store entry must stay in the directory of the package.
 safeRelativePath :: FilePath -> Bool
@@ -677,31 +707,32 @@ safeRelativePath path =
   not (null path) && isRelative path && all (`notElem` ["..", "."]) (splitDirectories path)
 
 -- | Put a store package in the remote store, in the background, when the
--- remote store accepts writes and keeps store packages. The blobs go first
--- and the entry goes last. Thus a build that reads the entry finds its
--- blobs. A package with a symbolic link or a different special file does
--- not go into the remote store.
+-- remote store accepts writes and keeps store packages. The archive goes
+-- first and the entry goes last. Thus a build that reads the entry finds
+-- its archive. A package with a symbolic link or a different special file
+-- does not go into the remote store.
 uploadStorePackage :: BuildCache -> Text -> FilePath -> IO ()
 uploadStorePackage cache key directory =
   when (remoteStorePackages cache && settingsRemoteWrite (cacheSettings cache)) $
     upload cache $ \remote -> do
       let store = remoteOperations remote
       listed <- readStoreEntry directory
-      forM_ listed $ \entry -> do
-        forM_ (storeEntryFiles entry) $ \file -> do
-          present <- storeHasBlob store (storeFileDigest file)
-          unless present $ BS.readFile (directory </> storeFilePath file) >>= storePutBlob store (storeFileDigest file) . compressBlob
-        storePutEntry store key (BL.toStrict (encodeCbor entry))
+      forM_ listed $ \(directories, files, archive) -> do
+        let digest = hexDigest archive
+        uploadRequest cache $ do
+          present <- storeHasBlob store digest
+          unless present $ storePutBlob store digest (compressBlob archive)
+        uploadRequest cache (storePutEntry store key (BL.toStrict (encodeCbor (StoreEntry directories files digest))))
 
--- | The directories and the files below a directory, in sorted order.
--- The result is nothing when the directory has a symbolic link or a file
--- that is not a regular file.
-readStoreEntry :: FilePath -> IO (Maybe StoreEntry)
+-- | The directories and the files below a directory, in sorted order, and
+-- the bytes of the files one after the other. The result is nothing when
+-- the directory has a symbolic link or a file that is not a regular file.
+readStoreEntry :: FilePath -> IO (Maybe ([FilePath], [StoreFile], BS.ByteString))
 readStoreEntry root = do
   listed <- walk ""
   pure $ do
     items <- listed
-    pure (StoreEntry [path | Left path <- items] [file | Right file <- items])
+    pure ([path | Left path <- items], [file | Right (file, _) <- items], BS.concat [bytes | Right (_, bytes) <- items])
   where
     walk relative = do
       names <- sort <$> listDirectory (root </> relative)
@@ -718,7 +749,7 @@ readStoreEntry root = do
             | isFile -> do
                 bytes <- BS.readFile absolute
                 runnable <- executable <$> getPermissions absolute
-                pure (Just [Right (StoreFile path (hexDigest bytes) (toInteger (BS.length bytes)) runnable)])
+                pure (Just [Right (StoreFile path (hexDigest bytes) (toInteger (BS.length bytes)) runnable, bytes)])
             | otherwise -> pure Nothing
 
 -- | A new path in the temporary directory of the cache. The file does not
