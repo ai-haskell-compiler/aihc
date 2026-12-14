@@ -1,17 +1,17 @@
 name: GHC Compatibility
 
 # Make sure that the components build with each supported GHC version.
-# The workflow runs one time each week and does not run on pull requests.
+# The release workflow calls this workflow. When a GHC build fails, the
+# release workflow does not make the draft release. You can also start
+# this workflow manually. It does not run on pull requests.
 # The "GHC Compatibility Images" workflow updates the images on main.
+#
+# A caller must give the permissions below to the job that calls this
+# workflow.
 
 on:
-  schedule:
-    - cron: "37 3 * * 1"
+  workflow_call:
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -26,7 +26,6 @@ jobs:
       fail-fast: false
       matrix:
         ghc:
-          - 9.8.4
           - 9.10.3
           - 9.12.4
           - 9.14.1

@@ -170,6 +170,8 @@ module Aihc.Tc.Monad
     getTyVarTypes,
     withGivenPredicates,
     getGivenPredicates,
+    withTrialSolve,
+    inTrialSolve,
     withRecursiveDictionary,
     getRecursiveDictionaries,
     addInstance,
@@ -338,6 +340,10 @@ data TcEnv = TcEnv
     -- with an explicit @forall@, an instance head, or a class head binds
     -- them over the bodies it covers.
     tcEnvGivenPredicates :: ![Pred],
+    -- | Whether the solver solves a copy of a wanted only to find the
+    -- types that it gives to fresh meta variables. Such a trial does not
+    -- start another trial.
+    tcEnvTrialSolve :: !Bool,
     -- | The class predicates whose instance dictionaries the solver is
     -- building. A wanted that comes back to one of them names that
     -- dictionary, so the evidence is a recursive dictionary.
@@ -605,6 +611,7 @@ emptyTcEnv config =
       tcEnvPolyKindOrigins = [],
       tcEnvComponentTyCons = Set.empty,
       tcEnvGivenPredicates = [],
+      tcEnvTrialSolve = False,
       tcEnvRecursiveDictionaries = [],
       tcEnvScopedTyVars = Map.empty,
       tcEnvTyVarTypes = Map.empty,
@@ -1854,6 +1861,13 @@ withGivenPredicates predicates = local (\env -> env {tcEnvGivenPredicates = pred
 
 getGivenPredicates :: TcM [Pred]
 getGivenPredicates = asks tcEnvGivenPredicates
+
+-- | Run a trial solve. See 'tcEnvTrialSolve'.
+withTrialSolve :: TcM a -> TcM a
+withTrialSolve = local (\env -> env {tcEnvTrialSolve = True})
+
+inTrialSolve :: TcM Bool
+inTrialSolve = asks tcEnvTrialSolve
 
 -- | Run an action while the solver builds the instance dictionary of a
 -- class predicate.
