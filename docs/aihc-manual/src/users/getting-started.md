@@ -25,12 +25,14 @@ Build the `aihc` executable:
 
 ```bash
 aihc build aihc --locked -O1 --executable aihc -o .aihc-target/bin
-export aihc_datadir="$PWD/bin/aihc"
 ```
 
 The executable is `.aihc-target/bin/aihc`.
 Put its directory on your `PATH`.
-The executable reads its data files from `aihc_datadir`.
+This build reads the core libraries and its runtime files from the `core-libs` directory of the checkout.
+It looks for that directory in the current directory and in each parent directory.
+To use the executable in a different directory, set `AIHC_CORE_LIBS_ROOT` to the checkout.
+A release executable contains these files, and it needs no checkout.
 
 ## Build a program
 

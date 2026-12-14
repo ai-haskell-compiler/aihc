@@ -8,7 +8,7 @@
    closure.
 
    The protocol is the protocol of the WebAssembly engine
-   (bin/aihc/compiler/wasm/runtime/driver.mjs), with more commands. The
+   (core-libs/aihc-data/wasm/driver.mjs), with more commands. The
    compiler writes commands to the standard input of the process, one line
    for each command. The program writes "ok" and the result, or "error"
    and a message, to its standard output. The program writes "ok" one time

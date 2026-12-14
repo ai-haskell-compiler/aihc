@@ -19,7 +19,7 @@ description:
   as well as the file the field names.
 
   The wasm32-wasip3 host takes the WASI 0.3 bindings under wasm/generated,
-  which wit-bindgen writes from the world in bin/aihc/compiler/wasm/runtime/wit.
+  which wit-bindgen writes from the world in core-libs/aihc-data/wasm/wit.
   Regenerate them with scripts/update-wit-bindings.sh.
 
 library
