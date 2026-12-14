@@ -54,6 +54,7 @@ equivalentType renaming left right =
     (TcTyVar leftVar, TcTyVar rightVar) ->
       Map.lookup (tvUnique leftVar) renaming == Just (tvUnique rightVar)
     (TcArrowTy, TcArrowTy) -> True
+    (TcTyLit leftLiteral, TcTyLit rightLiteral) -> leftLiteral == rightLiteral
     (TcMetaTv leftMeta, TcMetaTv rightMeta) -> leftMeta == rightMeta
     (TcKindedTyCon leftCon leftKinds, TcKindedTyCon rightCon rightKinds) ->
       leftCon == rightCon
