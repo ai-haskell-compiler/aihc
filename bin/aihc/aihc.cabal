@@ -213,6 +213,7 @@ library
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Hackage
     Aihc.Cli.Install
+    Aihc.Cli.LineEdit
     Aihc.Cli.Link
     Aihc.Cli.LiveHeap
     Aihc.Cli.Lto
