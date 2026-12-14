@@ -22,8 +22,10 @@ constraints:
 
 -- A build in the repository reads the core libraries from the checkout.
 -- scripts/embed-core-libs.sh writes the C file that this flag compiles.
+-- The aihc core libraries have GHC.Profiling.Eras in base. Aihc has no
+-- ghc-experimental package.
 package aihc
-  flags: -embed-core-libs
+  flags: -embed-core-libs -ghc-experimental
 
 -- Aihc does not use pkg-config. Thus, zlib links with extra-libraries: z.
 package zlib

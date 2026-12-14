@@ -13,9 +13,8 @@ constraints:
 
 -- The repository does not contain the generated C file of the core
 -- libraries. Thus, the build does not embed them.
--- GHC has GHC.Profiling.Eras only in the package ghc-experimental.
 package aihc
-  flags: -embed-core-libs +ghc-experimental
+  flags: -embed-core-libs
 
 -- Aihc does not use pkg-config. Thus, zlib links with extra-libraries: z.
 package zlib

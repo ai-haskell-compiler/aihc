@@ -174,10 +174,10 @@ flag ghc-experimental
     Take the module GHC.Profiling.Eras from the package ghc-experimental.
     GHC 9.10 and later have this module only in ghc-experimental. The aihc
     core libraries have it in base, and aihc has no ghc-experimental
-    package. Thus, the flag is false for aihc, and
-    cabal.project.ghc-compat sets it to true for GHC.
+    package. Thus, cabal.project sets this flag to false for the builds
+    with aihc.
 
-  default: False
+  default: True
   manual: True
 
 flag hackage

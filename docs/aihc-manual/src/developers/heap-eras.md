@@ -164,8 +164,8 @@ Thus it costs nothing that a measurement can see when the census is off.
 The compiler imports `incrementUserEra` from `GHC.Profiling.Eras`.
 The aihc core libraries have this module since aihc 0.3.8.
 GHC has it since GHC 9.10, but only in the package `ghc-experimental`.
-The flag `ghc-experimental` of `aihc.cabal` adds this package.
-`cabal.project.ghc-compat` sets the flag for the builds with GHC.
+The flag `ghc-experimental` of `aihc.cabal` adds this package, and it is on by default.
+`cabal.project` turns the flag off for the builds with aihc.
 
 To examine the memory of the compiler, build it with `--profile`.
 Then run it with `+RTS -he -i<seconds>`.
