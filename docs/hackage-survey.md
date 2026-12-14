@@ -7,8 +7,10 @@ not in the tables. For each new package, the script compiles the latest
 release with `cabal build` and GHC. If GHC compiles it, the script compiles
 the same release with `aihc install NAME-VERSION --lint`. Then, the script
 runs the test suites of the release with `cabal test`. If they pass with
-GHC, the script runs them with `aihc test DIR --lint`. The aihc of these
-commands is the aihc of the checkout. The released aihc runs it with
+GHC, the script runs them with `aihc test DIR --lint`. Both compilers use
+optimization level 1: cabal gives `-O1` to GHC, and the script gives `-O 1`
+to aihc. The option `-O LEVEL` sets a different level for aihc. The aihc
+of these commands is the aihc of the checkout. The released aihc runs it with
 `aihc run exe:aihc`.
 
 The Tests column gives one of these values:

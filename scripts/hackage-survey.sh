@@ -18,7 +18,7 @@ Usage: scripts/hackage-survey.sh [OPTION]... [PACKAGE]...
                   list. A PACKAGE is a name or NAME-VERSION.
   --target TARGET Compile with aihc for TARGET (default: llvm)
   -O LEVEL        Compile with aihc at optimization level LEVEL: 0, 1, 2 or s
-                  (default: 0)
+                  (default: 1, the default level of cabal)
   --store DIR     Use DIR as the aihc package store. The build cache of
                   aihc is in the store. (default: the default store of
                   aihc, ~/.cache/aihc/store)
@@ -68,7 +68,9 @@ USAGE
 output=""
 count="10"
 target="llvm"
-level="0"
+# GHC compiles with the default level of cabal, -O1. Use the same level, so
+# that the two compilers get the same work.
+level="1"
 store=""
 log_dir=""
 compile_timeout="1800"
@@ -676,8 +678,10 @@ write_survey() {
 	release with `cabal build` and GHC. If GHC compiles it, the script compiles
 	the same release with `aihc install NAME-VERSION --lint`. Then, the script
 	runs the test suites of the release with `cabal test`. If they pass with
-	GHC, the script runs them with `aihc test DIR --lint`. The aihc of these
-	commands is the aihc of the checkout. The released aihc runs it with
+	GHC, the script runs them with `aihc test DIR --lint`. Both compilers use
+	optimization level 1: cabal gives `-O1` to GHC, and the script gives `-O 1`
+	to aihc. The option `-O LEVEL` sets a different level for aihc. The aihc
+	of these commands is the aihc of the checkout. The released aihc runs it with
 	`aihc run exe:aihc`.
 
 	The Tests column gives one of these values:
