@@ -173,7 +173,7 @@ build() {
   summary_header "aihc build"
   local package
   for package in aihc aihc-dev; do
-    step "Build $package" aihc build "$package" "${aihc_flags[@]}" --build-root "$(build_root)" --print-timings -v
+    step "Build $package" aihc build "$package" "${aihc_flags[@]}" --build-root "$(build_root)"
   done
   for package in aihc aihc-dev aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
