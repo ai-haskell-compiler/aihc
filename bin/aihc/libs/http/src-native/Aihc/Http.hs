@@ -16,7 +16,7 @@ module Aihc.Http
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, displayException, fromException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
@@ -52,7 +52,7 @@ retryDelays = take retryCount (iterate (* 2) 1000000)
 -- error, as is any failure of the connection.
 httpGet :: String -> IO (Either String LBS.ByteString)
 httpGet url = do
-  result <- try $ do
+  result <- trySync $ do
     manager <- getGlobalManager
     request <- parseRequest url
     withRetries url $ do
@@ -68,7 +68,7 @@ httpGet url = do
 -- again. The build cache uses this call for its HTTP and S3 servers.
 httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either String (Int, LBS.ByteString))
 httpRequest requestMethod url headers body = do
-  result <- try $ do
+  result <- trySync $ do
     manager <- getGlobalManager
     request <- parseRequest url
     let full =
@@ -122,7 +122,7 @@ withRetries :: String -> IO (Status, a) -> IO (Either String a)
 withRetries url attempt = go retryDelays
   where
     go delays = do
-      result <- try attempt
+      result <- trySync attempt
       case result of
         Right (status, body)
           | Nothing <- statusError url status -> pure (Right body)
@@ -136,6 +136,17 @@ withRetries url attempt = go retryDelays
           | otherwise -> pure (Left (displayException err <> tried))
     failedStatus status = fromMaybe "" (statusError url status)
     tried = " (after " <> show (retryCount + 1) <> " tries)"
+
+-- | Catch the exceptions of an action, except an asynchronous exception.
+-- An asynchronous exception, such as the cancel of a thread or a stop of
+-- the program, must stop the request. It must not become an error that
+-- the caller can ignore, or a cause to make the request again.
+trySync :: IO a -> IO (Either SomeException a)
+trySync action = do
+  result <- try action
+  case result of
+    Left failure | Just (_ :: SomeAsyncException) <- fromException failure -> throwIO failure
+    _ -> pure result
 
 -- | A status that a later try can turn into an answer: the server is busy,
 -- had a fault, or gave up on the request.

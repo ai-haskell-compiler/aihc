@@ -1792,14 +1792,20 @@ installGraph config locations plans components = do
   -- The publish of a store package starts its upload to the remote build
   -- cache. Thus the cache finishes after the publish, and it waits for the
   -- uploads.
-  let publish = (publishFinished `finally` removeTemporaryRoots) `finally` finishCache
+  let publishLocal = publishFinished `finally` removeTemporaryRoots
+      publish = publishLocal `finally` finishCache
   timings <- case outcome of
     Right timings -> do
       publish
       pure timings
     Left failure -> do
-      -- The failure is the one to report, whatever the publish does.
-      _ <- try publish :: IO (Either SomeException ())
+      -- The failure is the one to report, whatever the publish does. A
+      -- stop, such as SIGINT or SIGTERM, is an asynchronous exception.
+      -- Then the build does not wait for the uploads to the remote build
+      -- cache, because each one can take minutes. The uploads stop when
+      -- the program stops, and the packages stay in the local store.
+      let stopped = isJust (fromException failure :: Maybe SomeAsyncException)
+      _ <- try (if stopped then publishLocal else publish) :: IO (Either SomeException ())
       throwIO (failure :: SomeException)
   totals <- readIORef phaseTimings
   forM_ (compilePrintTimings config) $ \printTimings -> printTimings (renderTaskTimeline (compileUseColor config) [] timings <> renderBackendPhaseTotals totals)
