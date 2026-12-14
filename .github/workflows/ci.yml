@@ -3,6 +3,16 @@ name: CI
 on:
   pull_request:
   merge_group:
+  # A pull request entry of the GitHub cache is only visible to that pull
+  # request. A push to main that changes a lock file saves the entry that
+  # all pull requests restore. See the aihc build job.
+  push:
+    branches:
+      - main
+    paths:
+      - bin/aihc/aihc.lock
+      - bin/aihc-dev/aihc.lock
+      - bin/aihc-play/aihc.lock
   workflow_dispatch:
 
 # A new push to a pull request cancels the runs of the same workflow that are
@@ -47,6 +57,10 @@ jobs:
   # of a pull request, and the merge queue, use the units of the first run.
   # A pull request from a fork gets no secrets, so it builds without the R2
   # cache.
+  #
+  # The GitHub cache keeps the Hackage releases and the answers of Hackage
+  # for the lock files. Both never change for a release and a revision. The
+  # store is not in the cache.
   aihc-build:
     name: aihc build
     runs-on: ubuntu-24.04
@@ -71,6 +85,19 @@ jobs:
         uses: ./.github/actions/setup-aihc-cache
         with:
           write: "true"
+
+      # The key is the lock files. Without an exact entry, the newest entry
+      # of main is used, and the build downloads only the new releases.
+      - name: Restore the Hackage downloads
+        id: restore
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage-query
+          key: aihc-hackage-${{ runner.os }}-${{ hashFiles('bin/aihc/aihc.lock', 'bin/aihc-dev/aihc.lock', 'bin/aihc-play/aihc.lock') }}
+          restore-keys: |
+            aihc-hackage-${{ runner.os }}-
 
       - name: Build aihc
         env:
@@ -109,6 +136,17 @@ jobs:
           path: ${{ runner.temp }}/aihc-bundle-other/bundle.tar.zst
           compression-level: 0
           retention-days: 1
+
+      # The merge queue only restores: a merge group cannot save an entry
+      # that a pull request or main can see.
+      - name: Save the Hackage downloads
+        if: github.event_name != 'merge_group' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage-query
+          key: ${{ steps.restore.outputs.cache-primary-key }}
 
   # Run the checks that need the compiler that the release builds, in
   # parallel parts. See scripts/ci-aihc-tests.sh for the parts.
