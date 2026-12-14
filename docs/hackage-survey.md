@@ -34,8 +34,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 453
 - Packages that compile with aihc: 438
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 221
-- Packages whose test suites fail with aihc: 27
+- Packages whose test suites pass with aihc: 222
+- Packages whose test suites fail with aihc: 26
 - Packages whose test suites fail with GHC: 62
 
 ## Packages that compile with GHC
@@ -419,7 +419,7 @@ compile again the packages that failed with aihc, give the option
 | swagger2 | 2.9.2 | pass | ghc fail |  |
 | swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
-| syntactic | 3.8.5 | pass | fail | examples/NanoFeldspar.hs:247:10: error: unsolved constraint Typed t0 ~ SmartSym (SmartFun (Typed t0) t1) |
+| syntactic | 3.8.5 | pass | pass |  |
 | system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
 | tagged | 0.9 | pass | none |  |
 | tar | 0.7.2.0 | pass | pass |  |
