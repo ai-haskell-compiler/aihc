@@ -20,7 +20,9 @@ module Aihc.Tc.Solve
 where
 
 import Aihc.Tc.Constraint
+import Aihc.Tc.Env (ClassInfo (..), FunDep (..))
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Canonicalize
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
@@ -36,10 +38,11 @@ import Aihc.Tc.Solve.Worklist
 import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, sameType, typeMentionsMeta)
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (unless, when)
+import Control.Monad (filterM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (get, put)
-import Data.List (partition)
+import Data.List (nub, partition)
+import Data.Maybe (fromMaybe)
 
 -- | Result of solving constraints.
 data SolveResult = SolveResult
@@ -164,7 +167,8 @@ drained inerts
           givens <- getGivenPredicates
           superClassEntailed <- superClassEqualities (inertDicts inerts)
           dependencyEntailed <- dependencyEqualities givens (inertDicts inerts)
-          let entailed = superClassEntailed <> dependencyEntailed
+          instanceEntailed <- instanceDependencyEqualities (inertDicts inerts)
+          let entailed = superClassEntailed <> dependencyEntailed <> instanceEntailed
           improvedInScope <- improveStuckEqualities givens entailed (map ctPred stuck)
           -- An equality that left a scope with givens can need them for
           -- the improvement. The argument @\\(p :: Proxy p) -> ...@ of
@@ -179,6 +183,64 @@ drained inerts
             then solveLoop (foldr addEq emptyWorkList stuck) inerts {inertEqs = []}
             else pure SolveResult {srResidual = stuck, srInerts = inerts {inertEqs = []}}
         else solveLoop (foldr addEq emptyWorkList progressed) inerts {inertEqs = stuck}
+
+-- | The equalities that the instances of a class give for the stuck family
+-- applications at the determined positions of its dictionary wanteds.
+--
+-- GHC keeps a meta variable that equals a stuck family application as a
+-- meta variable, and the functional dependency of an instance can then
+-- solve it. Here, the meta variable is the family application itself, and
+-- an instance head cannot match it. The wanted of @sugarSymTyped@ in
+-- @syntactic@ is an example: @SyntacticN (Data [a] -> Data Int)
+-- (SmartFun (Typed Construct) t0)@. The dependency @f -> internal@ of the
+-- instances gives @AST (Typed Construct) (Full [a]) -> AST (Typed
+-- Construct) (Full Int)@ for the second parameter.
+--
+-- Thus a copy of the wanted gets a fresh meta variable in place of each such
+-- family application, and the solver solves the copy as a trial. Then the
+-- state goes back to what it was before the trial. When the trial gave a
+-- fresh meta variable a type without a meta variable of its own, the
+-- family application equals that type. The equality is for improvement
+-- only and carries no evidence: the stuck wanted @t0 ~ SmartSig
+-- (SmartFun (Typed Construct) t0)@ then becomes @t0 ~ [a] :-> Full Int@.
+--
+-- A trial does not start another trial.
+instanceDependencyEqualities :: [Ct] -> TcM [Pred]
+instanceDependencyEqualities dictionaries = do
+  trial <- inTrialSolve
+  if trial then pure [] else concat <$> mapM dictionaryEqualities dictionaries
+  where
+    dictionaryEqualities ct = do
+      predicate <- zonkPred (ctPred ct)
+      case predicate of
+        ClassPred className arguments -> do
+          classInfo <- lookupClass className
+          let positions = case classInfo of
+                Just info -> nub [position | dependency <- ciFunDeps info, position <- fdDetermined dependency, position < length arguments]
+                Nothing -> []
+          stuck <- filterM (isStuckApplication . (arguments !!)) positions
+          if null stuck
+            then pure []
+            else trialEqualities ct className arguments stuck
+        _ -> pure []
+    isStuckApplication argument
+      | typeMentionsMeta argument = isTypeFamilyApplication argument
+      | otherwise = pure False
+    trialEqualities ct className arguments stuck = do
+      saved <- lift get
+      fresh <- mapM (\position -> (,) position <$> (freshMetaTvOfKind =<< tcTypeKind (arguments !! position))) stuck
+      let copy = ClassPred className [fromMaybe argument (lookup position fresh) | (position, argument) <- zip [0 ..] arguments]
+          knownMetas = concatMap typeMetaVars arguments
+      evidence <- freshEvVar
+      branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+      _ <- withTrialSolve . withGivenPredicates branchGivens $ solveConstraints [mkWantedCt copy evidence (ctOrigin ct) (ctLoc ct)]
+      results <- mapM (zonkType . snd) fresh
+      lift (put saved)
+      pure
+        [ EqPred (arguments !! position) result
+        | ((position, _), result) <- zip fresh results,
+          all (`elem` knownMetas) (typeMetaVars result)
+        ]
 
 -- | Improve one stuck equality that left a scope with givens, with those
 -- givens and the givens in scope.
