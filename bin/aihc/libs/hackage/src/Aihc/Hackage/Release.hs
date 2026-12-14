@@ -58,6 +58,7 @@ emulatedGhc =
       releaseBootLibraries =
         [ BootLibrary "base" "aihc-base" [4, 21, 2, 0],
           BootLibrary "ghc-bignum" "aihc-bignum" [1, 3],
+          BootLibrary "ghc-experimental" "aihc-experimental" [9, 1204, 0],
           BootLibrary "ghc-heap" "aihc-heap" [9, 12, 4],
           BootLibrary "ghc-internal" "aihc-internal" [9, 1204, 0],
           BootLibrary "ghc-prim" "aihc-prim" [0, 13, 0],

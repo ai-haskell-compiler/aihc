@@ -21,14 +21,14 @@ import Aihc.Cli.Warning (WarningOptions)
 import Aihc.Hackage.Package (showVersion, unPackageName)
 import Aihc.Version (aihcVersion)
 import Control.Concurrent (myThreadId, throwTo)
-import Control.Exception (IOException, displayException, try)
+import Control.Exception (Exception (..), IOException, asyncExceptionFromException, asyncExceptionToException, displayException, handle, try)
 import Control.Monad (forM_, void)
-import System.Exit (ExitCode (..), exitFailure)
+import System.Exit (ExitCode (..), exitFailure, exitWith)
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Signals (Handler (..), installHandler, sigTERM)
 
 main :: IO ()
-main = do
+main = handle (\Terminated -> exitWith (ExitFailure 143)) $ do
   stopOnTerminate
   result <- try (parseCommandIO >>= runCommand) :: IO (Either IOException ())
   case result of
@@ -45,7 +45,18 @@ main = do
 stopOnTerminate :: IO ()
 stopOnTerminate = do
   mainThread <- myThreadId
-  void (installHandler sigTERM (Catch (throwTo mainThread (ExitFailure 143))) Nothing)
+  void (installHandler sigTERM (Catch (throwTo mainThread Terminated)) Nothing)
+
+-- | The exception that SIGTERM gives to the main thread. It is an
+-- asynchronous exception, as the exception of SIGINT is. Thus, code that
+-- catches only synchronous errors, such as a request to a build cache,
+-- does not catch it, and the program stops.
+data Terminated = Terminated
+  deriving (Show)
+
+instance Exception Terminated where
+  toException = asyncExceptionToException
+  fromException = asyncExceptionFromException
 
 runCommand :: Command -> IO ()
 runCommand (CmdBuild splices warnings opts) = warnNativeSplices (spliceNativePackages splices) >> runBuildWith (withBuildTools (withWarningOptions warnings . withSpliceOptions splices)) opts

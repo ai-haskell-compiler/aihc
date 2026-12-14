@@ -372,7 +372,6 @@ import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle.Lock qualified as HandleLock
-import GHC.Profiling.Eras (incrementUserEra)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
@@ -1829,14 +1828,20 @@ installGraph config locations plans components = do
   -- The publish of a store package starts its upload to the remote build
   -- cache. Thus the cache finishes after the publish, and it waits for the
   -- uploads.
-  let publish = (publishFinished `finally` removeTemporaryRoots) `finally` finishCache
+  let publishLocal = publishFinished `finally` removeTemporaryRoots
+      publish = publishLocal `finally` finishCache
   timings <- case outcome of
     Right timings -> do
       publish
       pure timings
     Left failure -> do
-      -- The failure is the one to report, whatever the publish does.
-      _ <- try publish :: IO (Either SomeException ())
+      -- The failure is the one to report, whatever the publish does. A
+      -- stop, such as SIGINT or SIGTERM, is an asynchronous exception.
+      -- Then the build does not wait for the uploads to the remote build
+      -- cache, because each one can take minutes. The uploads stop when
+      -- the program stops, and the packages stay in the local store.
+      let stopped = isJust (fromException failure :: Maybe SomeAsyncException)
+      _ <- try (if stopped then publishLocal else publish) :: IO (Either SomeException ())
       throwIO (failure :: SomeException)
   totals <- readIORef phaseTimings
   forM_ (compilePrintTimings config) $ \printTimings -> printTimings (renderTaskTimeline (compileUseColor config) [] timings <> renderBackendPhaseTotals totals)
@@ -5967,8 +5972,6 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
       -- Each state is evaluated completely before the next pass runs. A
       -- part that is not evaluated keeps the input and the state of its
       -- pass. See 'Fc.forcePassState'.
-      -- Each pass starts an era of the heap census by era.
-      nextHeapEra
       let run = evaluate (Fc.runPass env {Fc.envRemarks = compileRemarks config} pass state) >>= \result@(next, _) -> result <$ evaluate (Fc.forcePassState next)
       ((state', report), elapsed) <- if timed then measureTime run else (,0) <$> run
       verbose (renderPassReport name report)
@@ -6003,15 +6006,6 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
       | otherwise = do
           stale <- doesFileExist remarksPath
           when stale (removeFile remarksPath)
-
--- | Start the next era of the heap census by era. The compiler starts one
--- for each FC pass and for each backend phase: GRIN, the points-to
--- analysis, and the native object. The call adds one to a variable of the
--- runtime. It does not allocate and does not evaluate data, so it has no
--- cost when the census is off. See
--- docs/aihc-manual/src/developers/heap-eras.md.
-nextHeapEra :: IO ()
-nextHeapEra = void (incrementUserEra 1)
 
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.
@@ -6181,7 +6175,6 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
             -- their time is removed from it.
             grinLive <- probe
             forM_ observeFc $ \observe -> observe plainProgram cpsProgram gcProgram
-            nextHeapEra
             (_, nativeElapsed) <- measureTime (writeModule name gcProgram)
             nativeLive <- probe
             pure (LowerTimings (grinElapsed - min grinElapsed probeNs) analysisNs rewriteNs nativeElapsed grinLive analysisLive rewriteLive nativeLive)
@@ -6230,11 +6223,10 @@ compileFcModules primPackage config probe verbose outputPaths parts = foldM comp
     lowerGrinModule name program = do
       let paths = outputPaths name
       verbose ("Lower GRIN: " <> T.unpack name)
-      nextHeapEra
       loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
       (plainProgram, pointsTo) <-
         if compileGrinPointsTo config
-          then nextHeapEra >> optimizeGrinPointsTo probe verbose name loweredProgram
+          then optimizeGrinPointsTo probe verbose name loweredProgram
           else pure (loweredProgram, PointsToFigures 0 Nothing 0 Nothing 0)
       when (compileLint config) $ do
         let plainErrors = Grin.lintProgram plainProgram

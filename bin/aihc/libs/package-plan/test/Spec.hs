@@ -69,6 +69,7 @@ main =
       testCase "tries deprecated versions last" test_deprecatedLast,
       testCase "keeps the preferred version of a lock" test_prefersLockedVersion,
       testCase "maps boot library names to their standins" test_aliasesBootLibraries,
+      testCase "plans ghc-experimental from its standin without Hackage" test_plansGhcExperimentalStandin,
       testCase "maps the package of a boot library import to its standin" test_aliasesImportPackages,
       testCase "keeps the CPP lines of a literate source" test_literateSourceKeepsCppLines,
       testCase "reads the code blocks of a literate source" test_literateSourceCodeBlocks,
@@ -671,6 +672,46 @@ test_aliasesBootLibraries = do
   case solveWith tooOld (configFor ["root"]) of
     Right _ -> assertFailure "a range that excludes the standin must fail"
     Left failure -> assertBool ("names the standin: " <> renderSolveFailure failure) ("root-0.1 needs aihc-base <4.20, which no version of aihc-base satisfies" `isInfixOf` renderSolveFailure failure)
+
+-- | GHC 9.10 and later have GHC.Profiling.Eras only in ghc-experimental.
+-- The Hackage release of ghc-experimental needs the internal modules of
+-- GHC. Thus the plan must take the standin from core-libs, also when it
+-- has no Hackage.
+test_plansGhcExperimentalStandin :: Assertion
+test_plansGhcExperimentalStandin =
+  withTempDir "aihc-package-plan-experimental" $ \directory -> do
+    let root = directory </> "root"
+    createDirectoryIfMissing True root
+    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, ghc-experimental"])
+    planned <-
+      planPackages
+        PlanRequest
+          { requestRoots = [RootLocal root],
+            requestGoals = [],
+            requestExecutables = Nothing,
+            requestTestSuites = False,
+            requestCheckBuildTools = True,
+            requestProjectPackages = Map.empty,
+            requestWholePackages = Set.empty,
+            requestWorkspaces = [],
+            requestHackage = Nothing,
+            requestPlatform = (Linux, X86_64),
+            requestConstraints = [],
+            requestCoreLibs = CoreLibsStrict,
+            requestPins = Map.empty,
+            requestLockFile = Nothing,
+            requestLockMode = LockNormal,
+            requestAllowKnownBad = False,
+            requestPkgConfigModules = Nothing,
+            requestVerbose = const (pure ())
+          }
+    rootPlan <- case plannedRoots planned of
+      [plan] -> pure plan
+      plans -> assertFailure ("expected one root, got " <> show (length plans))
+    assertEqual
+      "ghc-experimental is the standin from core-libs"
+      [PlanCore]
+      [planOrigin plan | plan <- planDependencyPlans rootPlan, planName plan == mkPackageName "aihc-experimental"]
 
 -- | A package-qualified import names a boot library as the source spells
 -- it. The plan builds the standin, so the import must name the standin.
