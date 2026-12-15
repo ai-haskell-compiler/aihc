@@ -155,9 +155,19 @@ aihc runtime: the RTS option -he needs a program built with aihc build --profile
 
 ## Use in the compiler
 
-At this time, the compiler does not start eras.
-GHC has `GHC.Profiling.Eras` only in the package `ghc-experimental`.
-Thus, the compiler must depend on `ghc-experimental` to import the module.
-The core library `aihc-experimental` is the stand-in for `ghc-experimental`.
-The released aihc that builds the repository does not have this stand-in yet.
-After a release with the stand-in, the compiler will start one era for each FC pass and for each backend phase.
+The compiler increments the era one time for each FC pass in `optimizeFcProgram`.
+It also increments the era one time for each backend phase in `compileFcModules`: GRIN, the points-to analysis, and the native object.
+An increment is one foreign call that adds one to a variable.
+It does not allocate, and it does not evaluate data.
+Thus it costs nothing that a measurement can see when the census is off.
+
+The compiler imports `incrementUserEra` from `GHC.Profiling.Eras`.
+GHC has this module in the package `ghc-experimental`.
+Thus the compiler depends on `ghc-experimental`.
+When aihc builds the compiler, the core library `aihc-experimental` gives this package.
+aihc 1.0.0 is the first release that has `aihc-experimental`.
+
+To examine the memory of the compiler, build it with `--profile`.
+Then run it with `+RTS -he -i<seconds>`.
+In a whole-program link, the passes run one after the other, so each era is one pass.
+When many modules compile at the same time, the eras of their passes mix.
