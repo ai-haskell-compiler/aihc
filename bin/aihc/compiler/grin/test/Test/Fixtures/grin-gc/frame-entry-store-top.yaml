@@ -1,0 +1,25 @@
+program: |
+  primitive writeMutVar# :: TupleRep []/2
+
+  store_forced (cell :: BoxedRep Unlifted) (value :: BoxedRep Lifted) -> TupleRep [] =
+    (ready :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+    primitive-call @(TupleRep []) writeMutVar# (cell :: BoxedRep Unlifted) (ready :: BoxedRep Lifted)
+expected: |
+  primitive writeMutVar# :: TupleRep []/2
+
+  store_forced (cell :: BoxedRep Unlifted) (value :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> TupleRep [] =
+    if-whnf (value :: BoxedRep Lifted)
+      call @(TupleRep []) store_forced_cont ($cps_return :: BoxedRep Lifted) (cell :: BoxedRep Unlifted) (value :: BoxedRep Lifted)
+    else
+      $cps_continuation :: BoxedRep Lifted <-
+        store-unchecked (Pstore_forced_cont/1 ($cps_return :: BoxedRep Lifted) (cell :: BoxedRep Unlifted))
+      cps-eval @(BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  store_forced_cont ($cps_return :: BoxedRep Lifted) (cell :: BoxedRep Unlifted) (ready :: BoxedRep Lifted) -> TupleRep [] =
+    $cps_return$gc :: BoxedRep Lifted, cell$gc :: BoxedRep Unlifted, ready$gc :: BoxedRep Lifted <-
+      safepoint pause ($cps_return :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) (cell :: BoxedRep Unlifted) (ready :: BoxedRep Lifted)
+    () <-
+      primitive-call @(TupleRep []) writeMutVar# (cell$gc :: BoxedRep Unlifted) (ready$gc :: BoxedRep Lifted)
+    continue ($cps_return$gc :: BoxedRep Lifted) ()
+status: pass
+reason: The store after an evaluation is in the entry of a continuation frame. Field zero of the frame, the first parameter of the entry, is the parent continuation. Thus the store safepoint names it as the top frame. Without the top frame, the promotion of a young thunk in the stored value cannot run the pause walk, and each such store runs an escape collection.
