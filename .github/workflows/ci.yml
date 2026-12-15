@@ -28,7 +28,8 @@ permissions:
 
 jobs:
   # The format checks, the lint checks, the checks of the generated files,
-  # and the test suites of the flake. The ruleset of main requires this name.
+  # the warnings of the core libraries, and the test suites of the flake.
+  # The ruleset of main requires this name.
   nix-checks:
     name: nix-checks
     runs-on: ubuntu-24.04
@@ -73,13 +74,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # The job builds no Nix store path that the cache must keep. The
+      # nix-checks job puts the store paths of this repository in the cache.
+      # Thus this job only reads the cache. The read-only configuration is
+      # faster than the configuration with write access.
       - name: Setup Nix CI
         uses: ./.github/actions/setup-nix-ci
         with:
           r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
           r2-access-key: ${{ vars.R2_ACCESS_KEY }}
-          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+          read-only: "true"
 
       - name: Setup aihc cache
         uses: ./.github/actions/setup-aihc-cache
@@ -108,8 +112,8 @@ jobs:
 
       # The executables are 0.9 GB. zstd with all processors is faster than
       # the gzip of the upload action, and tar keeps the file modes. The
-      # spec suite has its own archive, because six of the seven shards use
-      # only that executable. The other archive has all other executables.
+      # spec suite has its own archive, because seven of the eight shards
+      # use only that executable. The other archive has all other executables.
       - name: Pack the executables
         run: |
           set -o pipefail
@@ -160,13 +164,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [cli-build, cli-splice, cli-engine, cli-install, compiler, grin, other]
+        shard: [cli-build-1, cli-build-2, cli-splice, cli-engine, cli-install, compiler, grin, other]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # A shard builds no Nix store path: the build job already put the dev
-      # shell in the cache. Thus the shard only reads the cache.
+      # A shard builds no Nix store path: the nix-checks job puts the store
+      # paths of the dev shell in the cache. Thus the shard only reads the
+      # cache.
       - name: Setup Nix CI
         uses: ./.github/actions/setup-nix-ci
         with:
