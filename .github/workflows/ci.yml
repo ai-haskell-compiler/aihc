@@ -74,13 +74,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # The job builds no Nix store path that the cache must keep. The
+      # nix-checks job puts the store paths of this repository in the cache.
+      # Thus this job only reads the cache. The read-only configuration is
+      # faster than the configuration with write access.
       - name: Setup Nix CI
         uses: ./.github/actions/setup-nix-ci
         with:
           r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
           r2-access-key: ${{ vars.R2_ACCESS_KEY }}
-          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+          read-only: "true"
 
       - name: Setup aihc cache
         uses: ./.github/actions/setup-aihc-cache
@@ -166,8 +169,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # A shard builds no Nix store path: the build job already put the dev
-      # shell in the cache. Thus the shard only reads the cache.
+      # A shard builds no Nix store path: the nix-checks job puts the store
+      # paths of the dev shell in the cache. Thus the shard only reads the
+      # cache.
       - name: Setup Nix CI
         uses: ./.github/actions/setup-nix-ci
         with:
