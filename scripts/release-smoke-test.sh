@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Build and run one example with a release executable of aihc. The test
-# runs outside the repository checkout, with no AIHC_CORE_LIBS_ROOT, so the
-# executable must use the core-libs sources that it carries.
+# Build and run one example with a release executable of aihc, and
+# evaluate one input in a repl session. The test runs outside the
+# repository checkout, with no AIHC_CORE_LIBS_ROOT, so the executable must
+# use the core-libs sources that it carries. The repl also needs the
+# runtime files under core-libs/aihc-data.
 set -euo pipefail
 
 usage() {
@@ -67,7 +69,6 @@ trap 'rm -rf "$work"' EXIT
 
 # A release must not read the checkout.
 unset AIHC_CORE_LIBS_ROOT
-unset aihc_datadir
 cp "$source" "$work/Main.hs"
 cd "$work"
 
@@ -86,3 +87,15 @@ if ! cmp -s "$work/stdout" "$expected"; then
 	exit 1
 fi
 echo "The example $example gives the expected output."
+
+echo "Evaluating an input in a repl session"
+printf '%s\n' 'sum [1 .. 10 :: Int]' |
+	"$aihc" repl \
+		--store "$work/store" \
+		--build-root "$work/repl" >"$work/repl-stdout"
+if [ "$(cat "$work/repl-stdout")" != "55" ]; then
+	echo "The repl session does not give the expected output." >&2
+	cat "$work/repl-stdout" >&2
+	exit 1
+fi
+echo "The repl session gives the expected output."

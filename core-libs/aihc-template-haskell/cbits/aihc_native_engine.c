@@ -3,7 +3,7 @@
    The compiler runs the splices of a module in a native program when the
    user gives --unsafe-disable-th-sandbox. The program has no sandbox. This
    file gives it the functions that the JavaScript driver of the WebAssembly
-   engine gives to an image (bin/aihc/compiler/wasm/runtime/driver.mjs).
+   engine gives to an image (core-libs/aihc-data/wasm/driver.mjs).
    The compiler then reads the same lines from the two engines.
 
    The protocol uses the standard input and the standard output of the

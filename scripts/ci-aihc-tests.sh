@@ -259,9 +259,8 @@ manual() {
   step "Build aihc-dev" aihc build aihc-dev "${aihc_flags[@]}" --build-root "$(build_root)" || return 1
   local aihc_dev
   aihc_dev="$(component_path aihc-dev:exe:aihc-dev)"
-  # aihc-dev reads the data files of aihc and the core libraries from the
+  # aihc-dev reads the core libraries and the runtime files of aihc from the
   # source tree.
-  export aihc_datadir="$root/bin/aihc"
   export AIHC_CORE_LIBS_ROOT="$root"
   step "Build the manual" build_manual "$aihc_dev" || return 1
   rm -rf "$site"
@@ -271,9 +270,8 @@ manual() {
 shard() {
   local name="$1" bundle="$2"
   bundle="$(cd "$bundle" && pwd)"
-  # The executables read the data files of aihc and the core libraries from
-  # the source tree.
-  export aihc_datadir="$root/bin/aihc"
+  # The executables read the core libraries and the runtime files of aihc
+  # from the source tree.
   export AIHC_CORE_LIBS_ROOT="$root"
   summary_header "aihc tests: $name"
   local pattern status=0

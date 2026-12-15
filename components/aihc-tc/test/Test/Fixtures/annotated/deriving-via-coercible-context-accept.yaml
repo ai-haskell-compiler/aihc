@@ -1,0 +1,17 @@
+extensions: [DerivingVia, FlexibleContexts, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DerivingVia, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Coercible)
+  class C a where
+    c :: a -> a
+  newtype Inner a = Inner a
+  newtype Outer a = Outer a
+  instance Coercible (Inner a) a => C (Outer a) where
+    c x = x
+  data T = T
+    deriving C via (Outer T)
+typechecks: [true]
+status: pass
+reason: The inferred context of the derived instance needs Coercible (Inner T) T. The constructor Inner is in scope, so the solver unwraps the newtype. This is a reduced form of the deriving via clauses in the filepath tests.

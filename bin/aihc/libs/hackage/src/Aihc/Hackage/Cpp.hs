@@ -140,7 +140,19 @@ syntheticCppMacroLines cppOptions versions dependencies =
         ++ [ "#define MIN_VERSION_GLASGOW_HASKELL(ma,mi,pl1,pl2) " <> atLeast ["ma", "mi", "pl1", "pl2"] compilerVersion
            | shouldDefine "MIN_VERSION_GLASGOW_HASKELL"
            ]
-    dependencyLines = concatMap dependencyMacros (S.toAscList (S.fromList dependencies))
+    dependencyLines = concatMap dependencyMacros (S.toAscList (S.fromList dependencies)) ++ optionOnlyLines
+    -- A @VERSION_@ option of a package that is not a dependency also gives
+    -- its @MIN_VERSION_@ macro. The splice package of a module uses this
+    -- for the dependencies of the module that it does not have.
+    dependencyMacroNames = S.fromList (map minVersionMacroName dependencies)
+    optionOnlyLines =
+      [ minVersionDefine macroName version
+      | (name, version) <- M.toAscList optionVersions,
+        Just suffix <- [T.stripPrefix "VERSION_" name],
+        let macroName = "MIN_VERSION_" <> suffix,
+        macroName `S.notMember` dependencyMacroNames,
+        shouldDefine macroName
+      ]
     -- The version of a dependency comes from the versions of the packages.
     -- The package itself is not one of them. Its version comes from its
     -- @VERSION_@ option, as Cabal writes the two macros from one version.

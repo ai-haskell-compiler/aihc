@@ -1,0 +1,16 @@
+extensions: [TypeFamilies, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type)
+  type family Domain a :: Type -> Type
+  data Typed (sym :: Type -> Type) a = Typed
+  data U = U
+  needs :: (Domain c ~ Typed s) => c -> U
+  needs _ = U
+  use :: (Domain a ~ Typed sym, Domain a ~ Domain c) => a -> c -> U
+  use _ c = needs c
+typechecks: [true]
+status: pass
+reason: The givens Domain a ~ Typed sym and Domain a ~ Domain c give Domain c ~ Typed sym, as in GHC. Thus the wanted Domain c ~ Typed t0 gives t0 := sym. This is a reduced form of the tuple instances in syntactic.

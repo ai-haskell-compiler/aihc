@@ -44,6 +44,10 @@ name: Release
 #
 # The homebrew workflow updates the Homebrew formula after you publish the
 # draft release.
+#
+# The ghc-compat job calls the GHC Compatibility workflow. It builds the
+# components with each supported GHC version. It runs at the same time as
+# the build jobs. When it fails, the workflow does not make the draft release.
 
 on:
   workflow_dispatch:
@@ -101,6 +105,13 @@ jobs:
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Release version: $version" >>"$GITHUB_STEP_SUMMARY"
+
+  ghc-compat:
+    name: GHC compatibility
+    uses: ./.github/workflows/ghc-compat.yml
+    permissions:
+      contents: read
+      packages: read
 
   build:
     name: Build ${{ matrix.target }}
@@ -400,6 +411,7 @@ jobs:
     name: Make the draft release
     needs:
       - version
+      - ghc-compat
       - build
     if: inputs.draft-release
     runs-on: ubuntu-24.04

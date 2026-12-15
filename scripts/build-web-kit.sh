@@ -88,9 +88,9 @@ build_local() {
 }
 aihc="${AIHC:-$(build_local aihc)}"
 aihc_dev="${AIHC_DEV:-$(build_local aihc-dev)}"
-# The wasm link reads the WIT world and the runtime sources from the data
-# directory of the compiler. A local build has them in the repository.
-export aihc_datadir="${aihc_datadir:-$root/bin/aihc}"
+# The kit uses the core libraries of the repository. The wasm link also
+# reads the WIT world under core-libs/aihc-data.
+export AIHC_CORE_LIBS_ROOT="${AIHC_CORE_LIBS_ROOT:-$root}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -162,7 +162,7 @@ echo "=== Linking the Template Haskell image ==="
 # The image runs the splices of a module in the browser. It is the guest
 # program of Aihc.Wasm.Engine with the core libraries and the Template
 # Haskell library. A splice module loads into the image as a shared module.
-"$aihc" build "$root/bin/aihc/compiler/wasm/runtime/Guest.hs" \
+"$aihc" build "$root/core-libs/aihc-data/wasm/Guest.hs" \
   -p aihc-template-haskell \
   --wasm-image --target wasm32-wasip3 --store "$store" \
   --build-root "$work/th-image-build" -O 1 \
@@ -176,7 +176,7 @@ gzip -9 -n -c "$work/core.bundle" > "$output/core.bundle.gz"
 echo "=== Writing the browser linker inputs ==="
 "$aihc_dev" play-runtime --store "$store/wasm32-wasip3" --output "$work/runtime"
 echo '(module)' > "$work/empty.wat"
-wasm-tools component embed "$root/bin/aihc/compiler/wasm/runtime/wit" "$work/empty.wat" -o "$work/runtime/world.wasm"
+wasm-tools component embed "$root/core-libs/aihc-data/wasm/wit" "$work/empty.wat" -o "$work/runtime/world.wasm"
 node "$root/scripts/pack-web-kit-runtime.mjs" "$output" "$work/runtime"
 
 # Without AIHC_PLAY_TOOLS_URL, the kit has its own copy of the browser tools.
@@ -193,7 +193,7 @@ if [[ -n "${AIHC_PLAY_HELPER_URL:-}" ]]; then
 fi
 cp "$root/web-kit/src/"*.js "$output/"
 # The engine core of Aihc.Wasm.Engine runs the splices in the browser.
-cp "$root/bin/aihc/compiler/wasm/runtime/engine-core.mjs" "$output/engine-core.js"
+cp "$root/core-libs/aihc-data/wasm/engine-core.mjs" "$output/engine-core.js"
 cp "$root/web-kit/README.md" "$root/LICENSE" "$output/"
 
 echo "=== Transpile the component with jco ==="

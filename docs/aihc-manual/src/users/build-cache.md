@@ -246,8 +246,9 @@ A directory of compressed blobs thus uses less disk space than its limit.
 
 If the remote store fails, AIHC shows one warning and continues the build without the remote store.
 
-Uploads run in the background, four at a time.
-The build waits for them before it stops.
+Uploads run in the background.
+At most 16 requests of all uploads run at one time.
+The build waits for the uploads before it stops.
 
 ## Store packages in a remote store
 
@@ -255,16 +256,25 @@ A remote store also keeps the packages of the store.
 Thus a machine with an empty store does not compile the Hackage packages and the core libraries.
 It gets them from the remote store.
 
+A store package has many small files, and each request to a remote store takes a long time.
+Thus a store package is one archive and not one blob for each file.
+A store package then costs two requests.
+
 The key of a store package is the name of its store entry with all digits of its fingerprint.
 The fingerprint contains the identity of the compiler and of the C toolchain, the options, the flags, the source, and the keys of the dependencies.
 Thus two machines get the same keys only when they have the same `aihc` executable and the same C toolchain.
 
+The key of a store package needs the keys of its dependencies, but not their store entries.
+Thus AIHC computes all keys first, and the store packages download at the same time.
+
 AIHC does these steps for a store package that is not in the store:
 
 1. Get the entry of the key from the remote store.
-   The entry names each directory and each file of the store package, with the SHA-256 digest and the size of each file.
-2. Download the files into a temporary directory in the store.
-   AIHC refuses a file that does not have its digest and its size.
+   The entry names each directory and each file of the store package, with the size of each file.
+   It also names the archive of the package.
+   The archive is one blob with the bytes of all files, one file after the other.
+2. Download the archive, and write its files into a temporary directory in the store.
+   AIHC refuses an archive that does not have its digest and the size of all files.
 3. Read the manifest of the package.
    If the manifest names a different store entry, or the entry does not have the outputs that the build needs, AIHC compiles the package.
 4. Rename the temporary directory to the store entry.
@@ -274,8 +284,8 @@ The store is the local copy of the store packages.
 
 When the remote store accepts writes, AIHC puts each store package that it compiled in the remote store.
 It does this at the end of the build, after the store package goes into the store.
-It puts the blobs first and the entry last.
-Thus a build that reads the entry finds its blobs.
+It puts the archive first and the entry last.
+Thus a build that reads the entry finds its archive.
 AIHC does not put these store packages in the remote store:
 
 - A package without code, from `--no-code`.
@@ -351,6 +361,6 @@ Each command takes `--store DIR` for the cache of a different store and `--dir D
   AIHC makes the archive of a local package and links each executable again in each build root.
 - A store package from the remote store still needs its Hackage release.
   AIHC reads the source to compute the key.
-  The configure script of the package also runs before the lookup.
+  The configure script of the package runs only when the lookup is a miss.
 - A lookup in a remote store costs one request for each unit, one after the other, through the import order.
 - AIHC for `wasm32-wasip3` cannot use the HTTP and S3 stores.
