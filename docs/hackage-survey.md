@@ -32,11 +32,11 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 437
+- Packages that compile with aihc: 436
 - Packages that do not compile with GHC: 407
 - Packages whose test suites pass with aihc: 221
 - Packages whose test suites fail with aihc: 26
-- Packages whose test suites fail with GHC: 62
+- Packages whose test suites fail with GHC: 61
 
 ## Packages that compile with GHC
 
@@ -379,7 +379,7 @@ compile again the packages that failed with aihc, give the option
 | safe | 0.3.21 | pass | pass |  |
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
 | sbp | 6.5.2 | fail | - | timed out after 1800 seconds |
-| sbv | 14.9 | pass | ghc fail |  |
+| sbv | 14.9 | fail | - | In sbv-14.9: FC lint failed after simplify [1] Data.SBV.Compilers.C.Tuple: |
 | scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
