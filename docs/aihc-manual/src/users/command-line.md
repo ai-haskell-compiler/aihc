@@ -46,7 +46,7 @@ aihc build INPUT [OPTIONS]
 | `--no-link` | Compile only. Write the objects and a `link.args` response file to a bundle directory. |
 | `--ticky` | Count the entries of each function. See [Ticky counters](ticky-counters.md). |
 | `--verbose` | Print each build step. |
-| `--print-timings` | Print the time of each compiler stage. For a `--lto` link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link. |
+| `--print-timings` | Print the time of each compiler stage, and the time of each FC pass of each module. For a `--lto` link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link. See [Pass timings](#pass-timings). |
 | `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
 
 ## Test
@@ -139,7 +139,7 @@ aihc install PACKAGE [OPTIONS]
 | `--reinstall` | Build the package again when it exists. |
 | `--no-code` | Check the package but do not generate code. |
 | `--verbose` | Print each installation step. |
-| `--print-timings` | Print the time of each compiler stage. |
+| `--print-timings` | Print the time of each compiler stage, and the time of each FC pass of each module. See [Pass timings](#pass-timings). |
 | `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
 
 ## Stage report
@@ -173,6 +173,37 @@ aihc install PACKAGE --timing-report report.txt +RTS -N1 -RTS
 ```
 
 The command writes the report also when the build fails or when you stop it.
+
+When the build optimizes each module, the report ends with an `FC passes` table.
+The table has one row for each System FC pass.
+A row gives the time of the pass, summed over all the units, and its percent of the optimize stage.
+It also gives the unit where the pass used the most time.
+The table starts at the pass with the most time.
+The optimize stage also has the graft and the strip of the interfaces.
+Without `--print-timings`, the graft is lazy, and the first pass of each module has its time.
+
+## Pass timings
+
+With `--print-timings`, a build that optimizes each module prints the FC steps of each module.
+Each line starts with the package and the module, because the units of a parallel build print in any order.
+A module has these lines:
+
+- `graft FC interfaces`: the copy of the imported bodies into the module.
+- `FC pass NAME`: one line for each pass, in the order of the plan.
+- `FC passes total`: the sum of the passes.
+- `strip FC interfaces`: the end of the passes and the removal of the imported bodies.
+
+Each line, but the total, also gives the live heap after the step, for example `(live heap 412.3 MiB)`.
+A full collection after each step gives this value.
+In a parallel build, the live heap is the heap of all the units that compile at that time.
+For a live heap of one module, use one capability: `+RTS -N1 -RTS`.
+
+The compiler forces the FC program after each step, so the time of a step does not include work of another step.
+The full collections are not part of the step times or of the optimize stage time.
+A build without `--print-timings` does not force the graft and does no full collection.
+
+A `--lto` build does not optimize each module.
+Its link prints the FC passes of the whole program instead.
 
 ## Progress output
 
