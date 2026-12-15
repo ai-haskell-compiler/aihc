@@ -125,7 +125,7 @@ import Aihc.Cli.CapiStub (CapiStubOptions (..), capiStubArguments, noCapiStubOpt
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, compilerHeaderIdentity, ensureCompilerHeaders, hostPlatformMacros)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
-import Aihc.Cli.LiveHeap (measureLiveHeap)
+import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
@@ -160,6 +160,7 @@ import Aihc.Cli.StageReport
   ( Stage (..),
     UnitClock,
     UnitTimes,
+    addPassTimes,
     addStageTime,
     markStageReused,
     newUnitClock,
@@ -5506,7 +5507,7 @@ runBackendUnit context runtime = do
         forM_ (sourceUnitSources (runtimeUnit runtime)) $ \source ->
           observe (ObservedSource package (sourceName source) (sourceModulePath source))
       interfaces <- readUnitInterfaces context runtime (map fcProgram (pendingFcModules backend))
-      (phaseTimings, capiOutputs) <-
+      (phaseTimings, capiOutputs, moduleTimes) <-
         compileUnitFcModules
           (taskPrimIdentity context)
           config
@@ -5539,6 +5540,10 @@ runBackendUnit context runtime = do
       addStageTime clock StageGrin (backendGrinNs unitPhases)
       addStageTime clock StageNative (backendNativeNs unitPhases)
       addStageTime clock StageBackendOther (backendOtherNs unitPhases)
+      forM_ (compilePrintTimings config) $ \printTimings ->
+        forM_ moduleTimes (printTimings . renderModuleFcTimes (packageIdText (packageId package)))
+      when (isJust (compileTimingReport config)) $
+        addPassTimes clock [(name, ns) | times <- moduleTimes, (name, ns, _) <- moduleFcPasses times]
     _ -> do
       ended <- stageClockNSec
       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> withOtherTime started ended mempty, ()))
@@ -5831,28 +5836,56 @@ desugarCheckedModules config verbose primIdentity interface outputPaths desugarC
 -- | Compile the System FC of a unit to objects, and its capi wrappers
 -- beside them. Only the FC and the rendered wrappers come in: the frontend
 -- state of the unit is gone.
-compileUnitFcModules :: PackageId -> ModuleCompileConfig -> CapiStubOptions -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [Fc.Program] -> PendingBackend -> IO (BackendPhaseTimings, [CapiStubOutput])
+--
+-- The result also has the time of each FC step of each module, in the
+-- order of the unit. The times are zero when the build prints no timings
+-- and writes no timing report. See 'ModuleFcTimes'.
+compileUnitFcModules :: PackageId -> ModuleCompileConfig -> CapiStubOptions -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [Fc.Program] -> PendingBackend -> IO (BackendPhaseTimings, [CapiStubOutput], [ModuleFcTimes])
 compileUnitFcModules primPackage config capiOptions verbose outputPaths interfaces pending = do
-  (optimizeNs, grinNs, nativeNs) <-
+  (optimizeNs, grinNs, nativeNs, moduleTimes) <-
     if lto
-      then pure (0, 0, 0)
+      then pure (0, 0, 0, [])
       else do
+        -- With @--print-timings@, a full collection after each step gives
+        -- the live heap. The time of these collections is not a part of
+        -- the optimize stage.
+        probeNs <- newIORef 0
+        let probe
+              | printing = do
+                  (live, elapsed) <- measureTime liveHeapProbe
+                  modifyIORef' probeNs (+ elapsed)
+                  pure live
+              | otherwise = noLiveProbe
         -- Each module is inlined on its own: the program is not known here.
         -- The modules of a unit are optimized in the order the unit holds
         -- them, and each one reads the interfaces of the modules it
         -- imports. A module of the same unit is in a cycle with this one,
         -- so it offers nothing: its own passes have not run.
-        (optimized, optimizeElapsed) <- measureTime . forM (pendingFcModules pending) $ \fcModule -> do
-          let grafted = Fc.graftIndexed index (fcProgram fcModule)
+        ((optimized, times), optimizeElapsed) <- measureTime . fmap unzip . forM (pendingFcModules pending) $ \fcModule -> do
+          let name = fcModuleName fcModule
+              grafted = Fc.graftIndexed index (fcProgram fcModule)
               env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
           unless (null interfaces) $
-            verbose ("Graft FC interfaces: " <> T.unpack (fcModuleName fcModule) <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
-          (program, _) <- optimizeFcProgram env config noLiveProbe verbose (fcModuleName fcModule) (outputRemarksPath (outputPaths (fcModuleName fcModule))) (Fc.graftedProgram grafted)
-          let stripped = Fc.stripInterfaces primPackage grafted program
-          lintOptimized primPackage config "strip interfaces" (fcModuleName fcModule) stripped
-          fcModule {fcProgram = stripped} <$ evaluate (force stripped)
+            verbose ("Graft FC interfaces: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
+          -- The graft is lazy. With @--print-timings@, it is forced here,
+          -- so that its time is not counted in the first pass.
+          graft <-
+            if printing
+              then do
+                (_, elapsed) <- measureTime (evaluate (force (Fc.graftedProgram grafted)))
+                live <- probe
+                pure (Just (elapsed, live))
+              else pure Nothing
+          (program, passes) <- optimizeFcProgram env config probe verbose name (outputRemarksPath (outputPaths name)) (Fc.graftedProgram grafted)
+          (stripped, stripElapsed) <- measureTimeWhen timed $ do
+            let stripped = Fc.stripInterfaces primPackage grafted program
+            lintOptimized primPackage config "strip interfaces" name stripped
+            evaluate (force stripped)
+          stripLive <- probe
+          pure (fcModule {fcProgram = stripped}, ModuleFcTimes name graft passes (stripElapsed, stripLive))
+        probed <- readIORef probeNs
         lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths Nothing optimized
-        pure (optimizeElapsed, lowerGrinNs lowered, lowerNativeNs lowered)
+        pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, times)
   -- The wrappers are part of the native phase: they are the last sources the
   -- backend writes for a unit. The finish of the package compiles the
   -- wrappers of all its modules together; see 'compileCapiWrappers'.
@@ -5865,10 +5898,13 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           backendNativeNs = nativeNs + capiNs,
           backendOtherNs = 0
         },
-      capiOutputs
+      capiOutputs,
+      moduleTimes
     )
   where
     lto = compileLto config
+    printing = isJust (compilePrintTimings config)
+    timed = configTimesPasses config
     -- The modules of the unit read the same interfaces, so the unit
     -- indexes them one time.
     index = Fc.interfaceIndex primPackage interfaces
@@ -5904,9 +5940,9 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
 --
 -- The result also has the time of each pass, in the order of the plan,
 -- and the live heap that the probe gives after the pass.
--- The times are zero when the build prints no timings. The program is
--- forced after each pass, so the work of a pass is not counted in the
--- pass that comes after it.
+-- The times are zero when the build prints no timings and writes no
+-- timing report. The program is forced after each pass, so the work of a
+-- pass is not counted in the pass that comes after it.
 optimizeFcProgram :: Fc.PassEnv -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> Text -> FilePath -> Fc.Program -> IO (Fc.Program, [(Text, Word64, Maybe Word64)])
 optimizeFcProgram env config probe verbose name remarksPath input = do
   (output, reports, times) <- foldM step (Fc.startPasses input, [], []) (compilePasses config)
@@ -5914,7 +5950,7 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
   pure (Fc.canonicalForeignCalls (Fc.finishPasses (compilePasses config) (Fc.passProgram output)), reverse times)
   where
     primPackage = Fc.envPrimPackage env
-    timed = isJust (compilePrintTimings config)
+    timed = configTimesPasses config
     step (state, reports, times) pass = do
       -- Each state is evaluated completely before the next pass runs. A
       -- part that is not evaluated keeps the input and the state of its
@@ -5953,6 +5989,53 @@ optimizeFcProgram env config probe verbose name remarksPath input = do
       | otherwise = do
           stale <- doesFileExist remarksPath
           when stale (removeFile remarksPath)
+
+-- | Whether a build measures the time of each FC pass: it prints timings,
+-- or it writes a timing report. The measure reads the clock before and
+-- after each pass. It forces nothing that the pass does not force.
+configTimesPasses :: ModuleCompileConfig -> Bool
+configTimesPasses config = isJust (compilePrintTimings config) || isJust (compileTimingReport config)
+
+-- | Run the action. Measure its time only when the flag is set: else the
+-- time is zero.
+measureTimeWhen :: Bool -> IO a -> IO (a, Word64)
+measureTimeWhen timed action
+  | timed = measureTime action
+  | otherwise = (,0) <$> action
+
+-- | The time of each FC step of one module of a per-module build, and the
+-- live heap after the step. A live heap is there only when the probe
+-- measures it.
+data ModuleFcTimes = ModuleFcTimes
+  { moduleFcName :: !Text,
+    -- | The graft of the interfaces. Only a build that prints timings
+    -- forces the graft on its own. In other builds, the first pass does
+    -- the work of the graft.
+    moduleFcGraft :: !(Maybe (Word64, Maybe Word64)),
+    -- | Each pass, in the order of the plan.
+    moduleFcPasses :: ![(Text, Word64, Maybe Word64)],
+    -- | The end of the passes and the strip of the interfaces.
+    moduleFcStrip :: !(Word64, Maybe Word64)
+  }
+
+-- | The timing lines of the FC steps of one module of a per-module build.
+-- Each line starts with the package and the module, because the units of a
+-- parallel build print their lines in any order. A line has the live heap
+-- after the step, in the form @(live heap 123.4 MiB)@. The total of the
+-- passes has no live heap. In a parallel build, the live heap is the heap
+-- of all the units that compile at that time.
+renderModuleFcTimes :: Text -> ModuleFcTimes -> String
+renderModuleFcTimes package times =
+  unlines
+    ( [line "graft FC interfaces" ns live | Just (ns, live) <- [moduleFcGraft times]]
+        <> [line ("FC pass " <> T.unpack name) ns live | (name, ns, live) <- moduleFcPasses times]
+        <> [ line "FC passes total" (sum [ns | (_, ns, _) <- moduleFcPasses times]) Nothing,
+             uncurry (line "strip FC interfaces") (moduleFcStrip times)
+           ]
+    )
+  where
+    prefix = T.unpack package <> " " <> T.unpack (moduleFcName times) <> ": "
+    line label ns live = prefix <> label <> ": " <> renderDuration ns <> maybe "" (\bytes -> " (live heap " <> renderLiveHeap bytes <> ")") live
 
 -- | One log line for a pass: its name, the program, the sizes before and
 -- after, and what else it counted.

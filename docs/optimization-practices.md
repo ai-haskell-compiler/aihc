@@ -66,8 +66,9 @@ Obey these rules for each measurement:
 - For an exact change (a faster algorithm), compare the archives:
   `find store -name '*.a' | sort | xargs cat | shasum`. The two values must be
   the same.
-- Do not trust the phase split of `--print-timings` without care. The
-  optimized FC is lazy, and the native timer forces most of it.
+- Do not trust the GRIN and native split of `--print-timings` without care.
+  The GRIN program is lazy, and the native timer forces a part of it. The FC
+  passes are forced: see the lines of each FC pass.
 - Do not trust a profile of all functions for small hot functions such as
   `compare`. Confirm with `sample` and with instruction counts.
 - Do not use GHC for a measurement or a profile. If AIHC does not have the
@@ -90,9 +91,13 @@ native link, and the total link time.
 
 With `--print-timings`, the compiler forces the FC program after each pass
 of the LTO link. Thus, the time of each FC pass is correct. The GRIN program
-is not forced, so a part of the GRIN work shows in the object time. A
-compiler without these timing lines gets times from the timestamps of the
-`-v` lines.
+is not forced, so a part of the GRIN work shows in the object time.
+
+A per-module build with `--print-timings` prints the same FC pass lines for
+each module, with the package and the module in front. It also prints the
+graft and the strip of the interfaces. `--timing-report` adds the sum of
+each pass for each unit. Thus, you do not need the timestamps of the `-v`
+lines for the pass times.
 
 ## Where the iteration time goes
 
