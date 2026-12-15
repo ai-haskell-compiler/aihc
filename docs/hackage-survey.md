@@ -32,9 +32,9 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 438
+- Packages that compile with aihc: 437
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 222
+- Packages whose test suites pass with aihc: 221
 - Packages whose test suites fail with aihc: 26
 - Packages whose test suites fail with GHC: 62
 
@@ -378,7 +378,7 @@ compile again the packages that failed with aihc, give the option
 | retry | 0.9.3.1 | pass | pass |  |
 | safe | 0.3.21 | pass | pass |  |
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
-| sbp | 6.5.2 | pass | pass |  |
+| sbp | 6.5.2 | fail | - | timed out after 1800 seconds |
 | sbv | 14.9 | pass | ghc fail |  |
 | scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
