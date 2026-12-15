@@ -232,13 +232,15 @@ build_manual() {
 # patterns select each test exactly one time, also a test in a new group.
 # The patterns are awk expressions for tasty, not shell expressions.
 # The build tests are the longest part. Thus two shards divide them by the
-# first letter of the test or group name. The two parts take approximately
-# the same time, and a new test goes into one of them automatically.
+# first letter of the test or group name, and a new test goes into one of
+# them automatically. The second part has the longest test ("reuses the
+# modules that import a store package"). The first part has the two tests
+# that make their own --lto stores.
 # shellcheck disable=SC2016
 spec_pattern() {
   case "$1" in
-  cli-build-1) echo '$2 == "spec" && $4 == "build" && $5 != "splices" && $5 < "m"' ;;
-  cli-build-2) echo '$2 == "spec" && $4 == "build" && $5 != "splices" && $5 >= "m"' ;;
+  cli-build-1) echo '$2 == "spec" && $4 == "build" && $5 != "splices" && $5 < "r"' ;;
+  cli-build-2) echo '$2 == "spec" && $4 == "build" && $5 != "splices" && $5 >= "r"' ;;
   cli-splice) echo '$2 == "spec" && $4 == "build" && $5 == "splices"' ;;
   cli-engine) echo '$2 == "spec" && $4 == "install" && $5 == "engine"' ;;
   cli-install) echo '$2 == "spec" && $4 != "build" && !($4 == "install" && $5 == "engine")' ;;
