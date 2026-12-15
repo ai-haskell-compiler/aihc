@@ -393,6 +393,8 @@
       
         
       
+        
+      
     
     
     
@@ -611,6 +613,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pass-timings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pass timings
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#progress-output" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -764,6 +777,34 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="../coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Program coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     
     
       
@@ -789,10 +830,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_7" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_8" >
         
           
-          <label class="md-nav__link" for="__nav_2_7" id="__nav_2_7_label" tabindex="">
+          <label class="md-nav__link" for="__nav_2_8" id="__nav_2_8_label" tabindex="">
             
   
   
@@ -810,8 +851,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_7_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_2_7">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_8">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1492,6 +1533,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pass-timings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pass timings
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#progress-output" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1572,7 +1624,7 @@
 
 
 <h1 id="command-line">Command line<a class="headerlink" href="#command-line" title="Permanent link">&para;</a></h1>
-<p>The <code>aihc</code> executable has six commands.</p>
+<p>The <code>aihc</code> executable has seven commands.</p>
 <table>
 <thead>
 <tr>
@@ -1584,6 +1636,10 @@
 <tr>
 <td><code>aihc build INPUT</code></td>
 <td>Build one executable from a main module, or every executable of a Cabal package.</td>
+</tr>
+<tr>
+<td><code>aihc coverage report TIX</code></td>
+<td>Show the program coverage of a run. See <a href="../coverage/">Program coverage</a>.</td>
 </tr>
 <tr>
 <td><code>aihc install PACKAGE</code></td>
@@ -1706,12 +1762,16 @@
 <td>Count the entries of each function. See <a href="../ticky-counters/">Ticky counters</a>.</td>
 </tr>
 <tr>
+<td><code>--coverage</code></td>
+<td>Count the evaluations of each part of the local packages. See <a href="../coverage/">Program coverage</a>.</td>
+</tr>
+<tr>
 <td><code>--verbose</code></td>
 <td>Print each build step.</td>
 </tr>
 <tr>
 <td><code>--print-timings</code></td>
-<td>Print the time of each compiler stage. For a <code>--lto</code> link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link.</td>
+<td>Print the time of each compiler stage, and the time of each FC pass of each module. For a <code>--lto</code> link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link. See <a href="#pass-timings">Pass timings</a>.</td>
 </tr>
 <tr>
 <td><code>--timing-report FILE</code></td>
@@ -1759,6 +1819,10 @@ The command compiles the test suites and their dependencies at <code>-O1</code> 
 <tr>
 <td><code>-WFLAG</code>, <code>-w</code></td>
 <td>Select the warnings of the local packages. See <a href="../warnings/">Warnings</a>.</td>
+</tr>
+<tr>
+<td><code>--coverage</code></td>
+<td>Count the evaluations of each part of the local packages, and show the coverage of each test suite. See <a href="../coverage/">Program coverage</a>.</td>
 </tr>
 <tr>
 <td><code>--verbose</code></td>
@@ -1902,7 +1966,7 @@ The code of an input has all the access of the user.</p>
 </tr>
 <tr>
 <td><code>--print-timings</code></td>
-<td>Print the time of each compiler stage.</td>
+<td>Print the time of each compiler stage, and the time of each FC pass of each module. See <a href="#pass-timings">Pass timings</a>.</td>
 </tr>
 <tr>
 <td><code>--timing-report FILE</code></td>
@@ -1933,6 +1997,32 @@ For times with less noise, use one capability:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aihc<span class="w"> </span>install<span class="w"> </span>PACKAGE<span class="w"> </span>--timing-report<span class="w"> </span>report.txt<span class="w"> </span>+RTS<span class="w"> </span>-N1<span class="w"> </span>-RTS
 </code></pre></div>
 <p>The command writes the report also when the build fails or when you stop it.</p>
+<p>When the build optimizes each module, the report ends with an <code>FC passes</code> table.
+The table has one row for each System FC pass.
+A row gives the time of the pass, summed over all the units, and its percent of the optimize stage.
+It also gives the unit where the pass used the most time.
+The table starts at the pass with the most time.
+The optimize stage also has the graft and the strip of the interfaces.
+Without <code>--print-timings</code>, the graft is lazy, and the first pass of each module has its time.</p>
+<h2 id="pass-timings">Pass timings<a class="headerlink" href="#pass-timings" title="Permanent link">&para;</a></h2>
+<p>With <code>--print-timings</code>, a build that optimizes each module prints the FC steps of each module.
+Each line starts with the package and the module, because the units of a parallel build print in any order.
+A module has these lines:</p>
+<ul>
+<li><code>graft FC interfaces</code>: the copy of the imported bodies into the module.</li>
+<li><code>FC pass NAME</code>: one line for each pass, in the order of the plan.</li>
+<li><code>FC passes total</code>: the sum of the passes.</li>
+<li><code>strip FC interfaces</code>: the end of the passes and the removal of the imported bodies.</li>
+</ul>
+<p>Each line, but the total, also gives the live heap after the step, for example <code>(live heap 412.3 MiB)</code>.
+A full collection after each step gives this value.
+In a parallel build, the live heap is the heap of all the units that compile at that time.
+For a live heap of one module, use one capability: <code>+RTS -N1 -RTS</code>.</p>
+<p>The compiler forces the FC program after each step, so the time of a step does not include work of another step.
+The full collections are not part of the step times or of the optimize stage time.
+A build without <code>--print-timings</code> does not force the graft and does no full collection.</p>
+<p>A <code>--lto</code> build does not optimize each module.
+Its link prints the FC passes of the whole program instead.</p>
 <h2 id="progress-output">Progress output<a class="headerlink" href="#progress-output" title="Permanent link">&para;</a></h2>
 <p><code>aihc build</code>, <code>aihc install</code>, and <code>aihc test</code> write their progress to the standard error stream.
 The result goes to the standard output stream: the store entry of an install, the path of each executable, or the result of each test suite.</p>
