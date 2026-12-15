@@ -576,10 +576,11 @@ data TypeInput
   | TypeInputUnresolved ResolveFailure
   | -- | The boot files that the unit imports, and the modules of the unit.
     TypeInputParsed [ModuleUnit] [ModuleUnit]
-  | -- | The boot files that the unit imports, and an action that runs the
-    -- splices of the modules of the unit and gives the modules. The resolve
-    -- artifacts of the unit were reused. The type-check task runs the
-    -- action only when it cannot reuse the type artifacts of the unit.
+  | -- | The boot files that the unit imports, and an action that parses
+    -- the modules of the unit, runs their splices, and gives the modules.
+    -- The resolve artifacts of the unit were reused. The type-check task
+    -- runs the action only when it cannot reuse the type artifacts of the
+    -- unit.
     TypeInputDeferred [ModuleUnit] (IO [ModuleUnit])
 
 -- | The System FC of a unit, as the backend task takes it from the
@@ -611,6 +612,10 @@ data SourceUnit = SourceUnit
 data ResolveUnitResult = ResolveUnitResult
   { resolveUnitExports :: !ModuleExports,
     resolveUnitScopeHashes :: !(ByModule Text),
+    -- | The parse diagnostics of the modules of the unit. A unit that
+    -- reused its resolve artifacts did not parse its declarations, and
+    -- its stamp shows that the parse has no diagnostics.
+    resolveUnitParseDiagnostics :: ![Diagnostic],
     resolveUnitErrors :: ![ResolveError],
     resolveUnitSuccess :: !Bool
   }
@@ -3580,7 +3585,7 @@ finishModules build runtimes parsed = do
       resolvePackage = moduleBuildPackage build
   resolveResults <- mapM (atomically . readTMVar . runtimeResolveResult) runtimes
   typeResults <- mapM (atomically . readTMVar . runtimeTypeResult) runtimes
-  let parseDiagnostics = concatMap (concatMap sourceModuleParseDiagnostics . sourceUnitSources . runtimeUnit) runtimes
+  let parseDiagnostics = concatMap resolveUnitParseDiagnostics resolveResults
       resolveDiagnostics = concatMap resolveUnitErrors resolveResults
       -- An unlocated diagnostic names the modules of its unit.
       typeDiagnostics =
@@ -4549,46 +4554,52 @@ runResolveUnit context runtimes runtime = do
       inputs = sortOn fst (sourceHashes <> scopeInputs)
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       stampPath = storePath </> unitResolveStampPath unit
-      parseSuccess = all (null . sourceModuleParseDiagnostics) sources
+      -- The parse diagnostics share the suspended parse with the tree.
+      -- Thus this value parses the declarations of each module.
+      parseDiagnostics = concatMap sourceModuleParseDiagnostics sources
       dependenciesSucceeded = all resolveUnitSuccess dependencyResults && all (resolvedModuleSuccess . snd) externalResolved
   -- This task owns the parse trees from here: they leave with the type
   -- input, and nothing else holds them.
   bootUnits <- takeUnitBootUnits resolvePackage sources
   -- The first load of a tree parses the declarations of the module.
-  parsedModules <- timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
-  let expand =
+  let expand = do
+        parsedModules <- timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
         (if unitHasSplices then timeStage (runtimeClock runtime) StageSplice else id)
           (expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules)
   let cacheKeyOfUnit = resolveCacheKey context unit inputs
       reuseResolve = reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
+  -- The stamp check comes before the parse of the declarations. A stamp
+  -- is written only after a resolve without parse errors, and its inputs
+  -- include the digest of each source. Thus a stamp that agrees shows
+  -- that the parse has no errors, and a no-change build parses no
+  -- declarations.
   reused <-
-    if parseSuccess && dependenciesSucceeded
+    if dependenciesSucceeded
       then reuseResolve `orFromCache` reuseFromCache context cacheKeyOfUnit stampPath reuseResolve
       else pure Nothing
   (result, typeInput) <- case reused of
     Just (unitExports, scopeHashes) -> do
       verbose ("Reuse resolve context: " <> T.unpack (unitLabel unit))
       markStageReused (runtimeClock runtime) StageResolve
-      -- The splices of a unit with reused resolve artifacts run only when
-      -- the type-check task cannot reuse the type artifacts. Each splice
-      -- can start a build of a splice package and an engine, and a reused
-      -- unit does not use their results.
-      reusedInput <-
-        if unitHasSplices
-          then pure (TypeInputDeferred bootUnits expand)
-          else TypeInputParsed bootUnits <$> expand
+      -- The parse and the splices of a unit with reused resolve artifacts
+      -- run only when the type-check task cannot reuse the type
+      -- artifacts. Each splice can start a build of a splice package and
+      -- an engine, and a reused unit does not use their results. The
+      -- trees of a large package also do not fit in a small heap.
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
+              resolveUnitParseDiagnostics = [],
               resolveUnitErrors = [],
               resolveUnitSuccess = True
             },
-          reusedInput
+          TypeInputDeferred bootUnits expand
         )
     Nothing -> do
       packageModules <- expand
-      let prepared = prepareInstallUnit context availableExports bootUnits packageModules
+      let parseSuccess = null parseDiagnostics
+          prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
           outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
           errors = either failureErrors (const []) outcome
@@ -4613,6 +4624,7 @@ runResolveUnit context runtimes runtime = do
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
+              resolveUnitParseDiagnostics = parseDiagnostics,
               resolveUnitErrors = errors,
               resolveUnitSuccess = success
             },
@@ -5023,14 +5035,15 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
   -- The splices of a deferred input did not run. The task uses the
   -- modules that the recorded stamp names. If the splices give different
   -- modules, other inputs of the stamp also changed.
-  exactKeys <- case typeInput of
-    TypeInputDeferred _ _ -> do
-      recorded <- readStamp (storePath </> unitStampPath unit)
-      pure (maybe [] (recordedExactKeys . unitStampInputs) recorded)
-    _ -> pure (exactModuleKeys resolvePackage unitNames (typeInputExactNames typeInput))
   exactTyped <-
     if any (isJust . sourceModuleSpliceRequest) sources
-      then unitExactTypedFacts context runtimes exactKeys
+      then do
+        exactKeys <- case typeInput of
+          TypeInputDeferred _ _ -> do
+            recorded <- readStamp (storePath </> unitStampPath unit)
+            pure (maybe [] (recordedExactKeys . unitStampInputs) recorded)
+          _ -> pure (exactModuleKeys resolvePackage unitNames (typeInputExactNames typeInput))
+        unitExactTypedFacts context runtimes exactKeys
       else pure []
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
