@@ -138,6 +138,7 @@ import Aihc.Cli.ModuleProvider
     PackageSource (..),
     ProviderCache,
     ResolvedModuleFacts (..),
+    TypedModuleDigests (..),
     TypedModuleFacts (..),
     interfaceInstanceProviders,
     moduleNameDirectory,
@@ -152,6 +153,7 @@ import Aihc.Cli.ModuleProvider
     providerReadInterface,
     providerResolved,
     providerTyped,
+    providerTypedDigests,
   )
 import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.Options (InstallOptions (..), PlanOptions (..))
@@ -576,10 +578,11 @@ data TypeInput
   | TypeInputUnresolved ResolveFailure
   | -- | The boot files that the unit imports, and the modules of the unit.
     TypeInputParsed [ModuleUnit] [ModuleUnit]
-  | -- | The boot files that the unit imports, and an action that runs the
-    -- splices of the modules of the unit and gives the modules. The resolve
-    -- artifacts of the unit were reused. The type-check task runs the
-    -- action only when it cannot reuse the type artifacts of the unit.
+  | -- | The boot files that the unit imports, and an action that parses
+    -- the modules of the unit, runs their splices, and gives the modules.
+    -- The resolve artifacts of the unit were reused. The type-check task
+    -- runs the action only when it cannot reuse the type artifacts of the
+    -- unit.
     TypeInputDeferred [ModuleUnit] (IO [ModuleUnit])
 
 -- | The System FC of a unit, as the backend task takes it from the
@@ -611,25 +614,24 @@ data SourceUnit = SourceUnit
 data ResolveUnitResult = ResolveUnitResult
   { resolveUnitExports :: !ModuleExports,
     resolveUnitScopeHashes :: !(ByModule Text),
+    -- | The parse diagnostics of the modules of the unit. A unit that
+    -- reused its resolve artifacts did not parse its declarations, and
+    -- its stamp shows that the parse has no diagnostics.
+    resolveUnitParseDiagnostics :: ![Diagnostic],
     resolveUnitErrors :: ![ResolveError],
     resolveUnitSuccess :: !Bool
   }
 
 data TypeUnitResult = TypeUnitResult
-  { -- | The facts that each module of the unit declares.
-    typeUnitTypes :: !(ByModule TcInterface),
-    -- | Each module of the unit with the facts that it can refer to.
-    typeUnitReach :: !(ByModule ModuleReach),
-    typeUnitHashes :: !(ByModule Text),
-    typeUnitOwnInstanceInterface :: !TcInterface,
+  { typeUnitHashes :: !(ByModule Text),
     -- | The digest of the instance facts of the unit. The facts artifact
     -- carries the facts digests of the dependencies, so this digest changes
     -- when an instance anywhere below the unit changes.
     typeUnitFactsDigest :: !Text,
-    typeUnitInstanceInterface :: !TcInterface,
-    -- | The modules whose instances the unit sees, as a consumer in the
-    -- same graph takes them.
-    typeUnitInstanceProviders :: !(Set.Set InstanceProvider),
+    -- | The facts of the unit. A unit that reused its artifacts reads them
+    -- only when a unit above checks its modules, one time. The digests
+    -- above are sufficient for the stamp check of a unit above.
+    typeUnitFacts :: IO UnitFacts,
     typeUnitDiagnostics :: ![TcDiagnostic],
     -- | The warnings of the unit, for a unit of a local package. A unit
     -- that is reused gives the warnings of its warning file.
@@ -638,14 +640,27 @@ data TypeUnitResult = TypeUnitResult
     typeUnitReused :: !(Set.Set Text),
     -- | The stamp the backend writes once the objects of the unit exist.
     typeUnitPendingStamp :: !(Maybe PendingStamp),
-    typeUnitSuccess :: !Bool,
+    typeUnitSuccess :: !Bool
+  }
+
+-- | The type facts of a unit, as the units above it take them.
+data UnitFacts = UnitFacts
+  { -- | The facts that each module of the unit declares.
+    unitFactsTypes :: !(ByModule TcInterface),
+    -- | Each module of the unit with the facts that it can refer to.
+    unitFactsReach :: !(ByModule ModuleReach),
+    unitFactsOwnInstanceInterface :: !TcInterface,
+    unitFactsInstanceInterface :: !TcInterface,
+    -- | The modules whose instances the unit sees, as a consumer in the
+    -- same graph takes them.
+    unitFactsInstanceProviders :: !(Set.Set InstanceProvider),
     -- | The facts of the boot files that the unit and the units below it
     -- saw, by the module of their origin, without the modules of the unit.
     -- A unit above sees them: the facts that it imports can refer to a
     -- module that it sees only through a boot file. The field is lazy,
     -- because a unit that reused its artifacts checks its boot files only
     -- when a unit above needs the facts.
-    typeUnitBootFacts :: Map.Map ModuleOrigin TcInterface
+    unitFactsBootFacts :: Map.Map ModuleOrigin TcInterface
   }
 
 -- | A unit stamp whose artifact files are not all written yet.
@@ -2398,18 +2413,29 @@ graphPackageSource package outputRoot unitsVar =
       graphTyped = \name -> do
         runtime <- unitOf name
         result <- unitResult name (runtimeTypeResult runtime)
+        facts <- typeUnitFacts result
         pure
           TypedModuleFacts
-            { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (typeUnitTypes result))),
-              typedModuleReach = fromMaybe (ModuleReach (name, packageId package) Map.empty) (lookup package (byModuleLookupName name (typeUnitReach result))),
+            { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
+              typedModuleReach = fromMaybe (ModuleReach (name, packageId package) Map.empty) (lookup package (byModuleLookupName name (unitFactsReach facts))),
               typedModuleTypeDigest = fromMaybe "" (lookup package (byModuleLookupName name (typeUnitHashes result))),
               typedModuleFactsDigest = typeUnitFactsDigest result,
-              typedModuleInstanceProviders = typeUnitInstanceProviders result,
+              typedModuleInstanceProviders = unitFactsInstanceProviders facts,
               typedModuleSuccess = typeUnitSuccess result
+            },
+      graphTypedDigests = \name -> do
+        runtime <- unitOf name
+        result <- unitResult name (runtimeTypeResult runtime)
+        pure
+          TypedModuleDigests
+            { typedDigestType = fromMaybe "" (lookup package (byModuleLookupName name (typeUnitHashes result))),
+              typedDigestFacts = typeUnitFactsDigest result,
+              typedDigestSuccess = typeUnitSuccess result
             },
       graphOwnFacts = \name -> do
         runtime <- unitOf name
-        typeUnitOwnInstanceInterface <$> unitResult name (runtimeTypeResult runtime)
+        result <- unitResult name (runtimeTypeResult runtime)
+        unitFactsOwnInstanceInterface <$> typeUnitFacts result
     }
   where
     -- A result the unit has: a task waits on the task that writes it, so
@@ -3580,7 +3606,7 @@ finishModules build runtimes parsed = do
       resolvePackage = moduleBuildPackage build
   resolveResults <- mapM (atomically . readTMVar . runtimeResolveResult) runtimes
   typeResults <- mapM (atomically . readTMVar . runtimeTypeResult) runtimes
-  let parseDiagnostics = concatMap (concatMap sourceModuleParseDiagnostics . sourceUnitSources . runtimeUnit) runtimes
+  let parseDiagnostics = concatMap resolveUnitParseDiagnostics resolveResults
       resolveDiagnostics = concatMap resolveUnitErrors resolveResults
       -- An unlocated diagnostic names the modules of its unit.
       typeDiagnostics =
@@ -4029,6 +4055,13 @@ externalTypedFacts :: ModuleProvider -> Package -> [Text] -> [(Maybe Text, Text)
 externalTypedFacts provider own unitNames dependencies =
   forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
     (,) key <$> providerTyped provider key
+
+-- | The digests of the type facts of the modules a unit imports from the
+-- dependency packages. The query reads no facts.
+externalTypedDigests :: ModuleProvider -> Package -> [Text] -> [(Maybe Text, Text)] -> IO [(ModuleKey, TypedModuleDigests)]
+externalTypedDigests provider own unitNames dependencies =
+  forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
+    (,) key <$> providerTypedDigests provider key
 
 -- | Parse a module: its header fields, the tree of this parse, and the
 -- text after CPP. The declarations of the tree and their diagnostics are
@@ -4549,46 +4582,52 @@ runResolveUnit context runtimes runtime = do
       inputs = sortOn fst (sourceHashes <> scopeInputs)
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       stampPath = storePath </> unitResolveStampPath unit
-      parseSuccess = all (null . sourceModuleParseDiagnostics) sources
+      -- The parse diagnostics share the suspended parse with the tree.
+      -- Thus this value parses the declarations of each module.
+      parseDiagnostics = concatMap sourceModuleParseDiagnostics sources
       dependenciesSucceeded = all resolveUnitSuccess dependencyResults && all (resolvedModuleSuccess . snd) externalResolved
   -- This task owns the parse trees from here: they leave with the type
   -- input, and nothing else holds them.
   bootUnits <- takeUnitBootUnits resolvePackage sources
   -- The first load of a tree parses the declarations of the module.
-  parsedModules <- timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
-  let expand =
+  let expand = do
+        parsedModules <- timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
         (if unitHasSplices then timeStage (runtimeClock runtime) StageSplice else id)
           (expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules)
   let cacheKeyOfUnit = resolveCacheKey context unit inputs
       reuseResolve = reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
+  -- The stamp check comes before the parse of the declarations. A stamp
+  -- is written only after a resolve without parse errors, and its inputs
+  -- include the digest of each source. Thus a stamp that agrees shows
+  -- that the parse has no errors, and a no-change build parses no
+  -- declarations.
   reused <-
-    if parseSuccess && dependenciesSucceeded
+    if dependenciesSucceeded
       then reuseResolve `orFromCache` reuseFromCache context cacheKeyOfUnit stampPath reuseResolve
       else pure Nothing
   (result, typeInput) <- case reused of
     Just (unitExports, scopeHashes) -> do
       verbose ("Reuse resolve context: " <> T.unpack (unitLabel unit))
       markStageReused (runtimeClock runtime) StageResolve
-      -- The splices of a unit with reused resolve artifacts run only when
-      -- the type-check task cannot reuse the type artifacts. Each splice
-      -- can start a build of a splice package and an engine, and a reused
-      -- unit does not use their results.
-      reusedInput <-
-        if unitHasSplices
-          then pure (TypeInputDeferred bootUnits expand)
-          else TypeInputParsed bootUnits <$> expand
+      -- The parse and the splices of a unit with reused resolve artifacts
+      -- run only when the type-check task cannot reuse the type
+      -- artifacts. Each splice can start a build of a splice package and
+      -- an engine, and a reused unit does not use their results. The
+      -- trees of a large package also do not fit in a small heap.
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
+              resolveUnitParseDiagnostics = [],
               resolveUnitErrors = [],
               resolveUnitSuccess = True
             },
-          reusedInput
+          TypeInputDeferred bootUnits expand
         )
     Nothing -> do
       packageModules <- expand
-      let prepared = prepareInstallUnit context availableExports bootUnits packageModules
+      let parseSuccess = null parseDiagnostics
+          prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
           outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
           errors = either failureErrors (const []) outcome
@@ -4613,6 +4652,7 @@ runResolveUnit context runtimes runtime = do
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
+              resolveUnitParseDiagnostics = parseDiagnostics,
               resolveUnitErrors = errors,
               resolveUnitSuccess = success
             },
@@ -4854,10 +4894,12 @@ unitExactTypedFacts context runtimes keys = do
     case [runtime | runtime <- Map.elems runtimes, moduleKeyName key `elem` map sourceName (sourceUnitSources (runtimeUnit runtime))] of
       runtime : _ -> do
         finished <- atomically (tryReadTMVar (runtimeTypeResult runtime))
+        facts <- traverse typeUnitFacts finished
         pure $ do
           result <- finished
-          interface <- lookup own (byModuleLookupName (moduleKeyName key) (typeUnitTypes result))
-          reach <- lookup own (byModuleLookupName (moduleKeyName key) (typeUnitReach result))
+          unitFacts <- facts
+          interface <- lookup own (byModuleLookupName (moduleKeyName key) (unitFactsTypes unitFacts))
+          reach <- lookup own (byModuleLookupName (moduleKeyName key) (unitFactsReach unitFacts))
           Just
             ( key,
               TypedModuleFacts
@@ -4865,7 +4907,7 @@ unitExactTypedFacts context runtimes keys = do
                   typedModuleReach = reach,
                   typedModuleTypeDigest = fromMaybe "" (lookup own (byModuleLookupName (moduleKeyName key) (typeUnitHashes result))),
                   typedModuleFactsDigest = typeUnitFactsDigest result,
-                  typedModuleInstanceProviders = typeUnitInstanceProviders result,
+                  typedModuleInstanceProviders = unitFactsInstanceProviders unitFacts,
                   typedModuleSuccess = typeUnitSuccess result
                 }
             )
@@ -4933,22 +4975,23 @@ unitImportedTypes context runtimes unit = do
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
   (externalInstanceInterface, _) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
-  let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyResults externalTyped
+  dependencyFacts <- mapM typeUnitFacts dependencyResults
+  let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
   pure $
     factEnvInterface
       ( factEnvFromModules
           (Map.map moduleFactsInterface (Map.unions (map reachModules reaches)))
-          (mergeTcInterfaces TrustMergedFacts (externalInstanceInterface : map typeUnitInstanceInterface dependencyResults))
+          (mergeTcInterfaces TrustMergedFacts (externalInstanceInterface : map unitFactsInstanceInterface dependencyFacts))
       )
 
 -- | The reach of each module that the modules of a unit import. Every
 -- package that holds an imported module contributes its module: the keys
 -- of the facts carry the package, so the modules of two packages with one
 -- name do not collide.
-importedModuleReaches :: PackageTaskContext -> Package -> [Text] -> [(Maybe Text, Text)] -> [TypeUnitResult] -> [(ModuleKey, TypedModuleFacts)] -> [ModuleReach]
-importedModuleReaches context resolvePackage unitNames dependencies dependencyResults externalTyped =
+importedModuleReaches :: PackageTaskContext -> Package -> [Text] -> [(Maybe Text, Text)] -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> [ModuleReach]
+importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped =
   Map.elems
     ( Map.fromList
         [ ((package, name), reach)
@@ -4959,7 +5002,7 @@ importedModuleReaches context resolvePackage unitNames dependencies dependencyRe
     )
   where
     dependencyReach = byModuleFromList [(key, typedModuleReach facts) | (key, facts) <- externalTyped]
-    availableReach = byModuleUnions (map typeUnitReach dependencyResults ++ [dependencyReach])
+    availableReach = byModuleUnions (map unitFactsReach dependencyFacts ++ [dependencyReach])
 
 -- | The exports and scope digests of a unit whose resolve artifacts were
 -- built from the same inputs, if the artifacts are the ones the stamp
@@ -5012,31 +5055,32 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       unitNames = map sourceName sources
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalResolved <- externalResolvedFacts provider resolvePackage unitNames dependencies
-  externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
-  -- The instances a unit sees from the dependency packages come from the
-  -- providers of the modules it imports, which can be in packages below
-  -- the dependencies.
-  (externalInstanceInterface, externalInstanceProviders) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
+  -- The stamp check needs only the digests of the imported modules. The
+  -- task reads their facts only when it checks the unit, and the facts of
+  -- a reused unit are read only when a unit above needs them. Thus a
+  -- build with no change reads no facts.
+  externalDigests <- externalTypedDigests provider resolvePackage unitNames dependencies
   -- The result of a splice can name a module that the unit does not
   -- import, with its package. The check needs the facts of that module.
   --
   -- The splices of a deferred input did not run. The task uses the
   -- modules that the recorded stamp names. If the splices give different
   -- modules, other inputs of the stamp also changed.
-  exactKeys <- case typeInput of
-    TypeInputDeferred _ _ -> do
-      recorded <- readStamp (storePath </> unitStampPath unit)
-      pure (maybe [] (recordedExactKeys . unitStampInputs) recorded)
-    _ -> pure (exactModuleKeys resolvePackage unitNames (typeInputExactNames typeInput))
   exactTyped <-
     if any (isJust . sourceModuleSpliceRequest) sources
-      then unitExactTypedFacts context runtimes exactKeys
+      then do
+        exactKeys <- case typeInput of
+          TypeInputDeferred _ _ -> do
+            recorded <- readStamp (storePath </> unitStampPath unit)
+            pure (maybe [] (recordedExactKeys . unitStampInputs) recorded)
+          _ -> pure (exactModuleKeys resolvePackage unitNames (typeInputExactNames typeInput))
+        unitExactTypedFacts context runtimes exactKeys
       else pure []
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
       exactInputs = [("exact:" <> packageIdText (packageId package) <> ":" <> name, typedModuleTypeDigest facts) | (ModuleKey package name, facts) <- exactTyped]
-      dependencyTypeHashes = byModuleFromList [(key, typedModuleTypeDigest facts) | (key, facts) <- externalTyped]
-      dependencyFactsDigests = byModuleFromList [(key, typedModuleFactsDigest facts) | (key, facts) <- externalTyped]
+      dependencyTypeHashes = byModuleFromList [(key, typedDigestType digests) | (key, digests) <- externalDigests]
+      dependencyFactsDigests = byModuleFromList [(key, typedDigestFacts digests) | (key, digests) <- externalDigests]
       availableTypeHashes = byModuleUnions (map typeUnitHashes dependencyResults ++ [dependencyTypeHashes])
       availableExports = mconcat (map resolveUnitExports dependencyResolveResults) <> dependencyExports
       availableScopeHashes = byModuleUnions (map resolveUnitScopeHashes dependencyResolveResults ++ [dependencyScopeHashes])
@@ -5078,91 +5122,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
         ]
       warningsPath = unitWarningsPath unit
       frontendFiles = factsPath : map typePath sources <> interfacePaths <> [warningsPath | taskWarnings context]
-      -- Each dependency carries the instance closure of its own dependencies,
-      -- so the closures agree wherever they overlap.
-      importedInstanceInterface =
-        mergeTcInterfaces
-          TrustMergedFacts
-          (externalInstanceInterface : map typeUnitInstanceInterface dependencyResults)
-      -- The modules that declare an instance of the imported closure.
-      -- Each part has its providers already, so no walk of the closure
-      -- is necessary.
-      importedInstanceProviders = Set.unions (externalInstanceProviders : map typeUnitInstanceProviders dependencyResults)
-      -- The modules that the unit imports, and the modules that the result
-      -- of a splice names. The facts of the unit can refer to the facts of
-      -- these modules and of the modules below them.
-      importedReaches =
-        importedModuleReaches context resolvePackage unitNames dependencies dependencyResults externalTyped
-          <> map (typedModuleReach . snd) exactTyped
-      importedModules = Map.unions (map reachModules importedReaches)
-      importedOrigins = Set.toAscList (Set.fromList [(package', name') | ModuleReach (name', package') _ <- importedReaches])
-      -- No merge of the imported facts: a lookup finds a fact in the
-      -- interface of the module that declares it. The instances are the
-      -- extra facts, because an instance search reads all of them.
-      importedFacts = factEnvFromModules (Map.map moduleFactsInterface importedModules) importedInstanceInterface
-      indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
-      ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
-      unitReach interfaces =
-        ownModules
-          resolvePackage
-          ( let modules = Map.union (Map.fromList [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]) importedModules
-             in Map.fromList [(name, ModuleReach (ownOrigin name) modules) | name <- unitNames]
-          )
-      checkUnit = do
-        let resolved =
-              case typeInput of
-                TypeInputResolved result -> Right result
-                TypeInputUnresolved failure -> Left failure
-                -- The task runs the splices of a deferred input before
-                -- it checks the unit.
-                TypeInputDeferred _ _ -> error "checkTypeUnit: a deferred type input reached the type check"
-                TypeInputParsed bootUnits packageModules ->
-                  let prepared = prepareInstallUnit context availableExports bootUnits packageModules
-                   in -- The unit resolved when its artifacts were written, and the
-                      -- same inputs resolve the same way.
-                      resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
-            -- The facts of the boot files that the unit imports with a
-            -- SOURCE pragma.
-            (bootDiagnostics, bootFacts) = either (const ([], Map.empty)) (typecheckImportedBoots (primTcConfig primIdentity) factsBelow) resolved
-            -- A unit whose resolution failed does not get here: the task
-            -- skips the check when resolve success is false. Thus, the
-            -- failure case checks no module.
-            checked =
-              either
-                (const ([], emptyTcInterface))
-                (typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots bootFacts factsBelow))
-                resolved
-            -- An error in an imported boot file stops the unit. The unit of
-            -- the real module is above this unit, thus no other unit
-            -- reports the error first.
-            checkedDiagnostics = bootDiagnostics <> concatMap tcModuleDiagnostics (fst checked)
-            resolverWarnings = either (const []) (concatMap resolvedModuleWarnings . resolvedModules) resolved
-        _ <- evaluate (length checkedDiagnostics)
-        pure (checked, checkedDiagnostics, resolverWarnings, bootFacts)
-      -- The facts of the boot files of the units below. They give the
-      -- modules that the imported facts can name and that no unit below
-      -- checked yet.
-      -- The modules of this unit are not in them: the unit checks their
-      -- real facts.
-      inheritedBoots = Map.withoutKeys (Map.unions (map typeUnitBootFacts dependencyResults)) (Set.fromList (map ownOrigin unitNames))
-      factsBelow = factEnvWithBoots inheritedBoots importedFacts
-      -- The boot facts that the units above see. The modules of this unit
-      -- have their real facts from here.
-      passedBoots unitBootFacts = Map.union (Map.withoutKeys unitBootFacts (Set.fromList (map ownOrigin unitNames))) inheritedBoots
-      -- A unit that reuses its artifacts checks its boot files only when a
-      -- unit above reads the facts.
-      reusedBootFacts =
-        case typeInput of
-          TypeInputResolved result -> checkReusedBoots (Right result)
-          TypeInputParsed bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
-          TypeInputDeferred bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
-          TypeInputUnresolved _ -> Map.empty
-      resolveBoots bootUnits =
-        let imported = [boot | boot <- bootUnits, maybe True (`notElem` unitNames) (moduleName (moduleUnitAst boot))]
-            prepared = prepareInstallUnit context availableExports imported []
-         in resolveUnitQuotes Nothing (installBuiltins context prepared) prepared
-      checkReusedBoots = either (const Map.empty) (snd . typecheckImportedBoots (primTcConfig primIdentity) factsBelow)
-      dependencySuccess = all typeUnitSuccess dependencyResults && all (typedModuleSuccess . snd) externalTyped
+      dependencySuccess = all typeUnitSuccess dependencyResults && all (typedDigestSuccess . snd) externalDigests
       resolveSuccess = resolveUnitSuccess resolvedOutput
   let reuseType = reuseTypeUnit config (taskStampRoots context) stampPath inputs
       -- A unit from the build cache replaces the objects of the unit in
@@ -5175,6 +5135,315 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
     if resolveSuccess && dependencySuccess
       then reuseInPlace `orFromCache` restoreFromCache
       else pure Nothing
+  let -- The facts of what the unit imports, read now. With the stamp of a
+      -- reused unit, the result is the facts of the unit, for a unit
+      -- above that checks its modules. Without a stamp, the task checks
+      -- the unit and gives its results.
+      factsTask reusedStamp = do
+        externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
+        -- The instances a unit sees from the dependency packages come from
+        -- the providers of the modules it imports, which can be in packages
+        -- below the dependencies.
+        (externalInstanceInterface, externalInstanceProviders) <- providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped])
+        dependencyFacts <- mapM typeUnitFacts dependencyResults
+        let
+            -- Each dependency carries the instance closure of its own dependencies,
+            -- so the closures agree wherever they overlap.
+            importedInstanceInterface =
+              mergeTcInterfaces
+                TrustMergedFacts
+                (externalInstanceInterface : map unitFactsInstanceInterface dependencyFacts)
+            -- The modules that declare an instance of the imported closure.
+            -- Each part has its providers already, so no walk of the closure
+            -- is necessary.
+            importedInstanceProviders = Set.unions (externalInstanceProviders : map unitFactsInstanceProviders dependencyFacts)
+            -- The modules that the unit imports, and the modules that the result
+            -- of a splice names. The facts of the unit can refer to the facts of
+            -- these modules and of the modules below them.
+            importedReaches =
+              importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
+                <> map (typedModuleReach . snd) exactTyped
+            importedModules = Map.unions (map reachModules importedReaches)
+            importedOrigins = Set.toAscList (Set.fromList [(package', name') | ModuleReach (name', package') _ <- importedReaches])
+            -- No merge of the imported facts: a lookup finds a fact in the
+            -- interface of the module that declares it. The instances are the
+            -- extra facts, because an instance search reads all of them.
+            importedFacts = factEnvFromModules (Map.map moduleFactsInterface importedModules) importedInstanceInterface
+            indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
+            ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
+            unitReach interfaces =
+              ownModules
+                resolvePackage
+                ( let modules = Map.union (Map.fromList [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]) importedModules
+                   in Map.fromList [(name, ModuleReach (ownOrigin name) modules) | name <- unitNames]
+                )
+            checkUnit = do
+              let resolved =
+                    case typeInput of
+                      TypeInputResolved result -> Right result
+                      TypeInputUnresolved failure -> Left failure
+                      -- The task runs the splices of a deferred input before
+                      -- it checks the unit.
+                      TypeInputDeferred _ _ -> error "checkTypeUnit: a deferred type input reached the type check"
+                      TypeInputParsed bootUnits packageModules ->
+                        let prepared = prepareInstallUnit context availableExports bootUnits packageModules
+                         in -- The unit resolved when its artifacts were written, and the
+                            -- same inputs resolve the same way.
+                            resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
+                  -- The facts of the boot files that the unit imports with a
+                  -- SOURCE pragma.
+                  (bootDiagnostics, bootFacts) = either (const ([], Map.empty)) (typecheckImportedBoots (primTcConfig primIdentity) factsBelow) resolved
+                  -- A unit whose resolution failed does not get here: the task
+                  -- skips the check when resolve success is false. Thus, the
+                  -- failure case checks no module.
+                  checked =
+                    either
+                      (const ([], emptyTcInterface))
+                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots bootFacts factsBelow))
+                      resolved
+                  -- An error in an imported boot file stops the unit. The unit of
+                  -- the real module is above this unit, thus no other unit
+                  -- reports the error first.
+                  checkedDiagnostics = bootDiagnostics <> concatMap tcModuleDiagnostics (fst checked)
+                  resolverWarnings = either (const []) (concatMap resolvedModuleWarnings . resolvedModules) resolved
+              _ <- evaluate (length checkedDiagnostics)
+              pure (checked, checkedDiagnostics, resolverWarnings, bootFacts)
+            -- The facts of the boot files of the units below. They give the
+            -- modules that the imported facts can name and that no unit below
+            -- checked yet.
+            -- The modules of this unit are not in them: the unit checks their
+            -- real facts.
+            inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts dependencyFacts)) (Set.fromList (map ownOrigin unitNames))
+            factsBelow = factEnvWithBoots inheritedBoots importedFacts
+            -- The boot facts that the units above see. The modules of this unit
+            -- have their real facts from here.
+            passedBoots unitBootFacts = Map.union (Map.withoutKeys unitBootFacts (Set.fromList (map ownOrigin unitNames))) inheritedBoots
+            -- A unit that reuses its artifacts checks its boot files only when a
+            -- unit above reads the facts.
+            reusedBootFacts =
+              case typeInput of
+                TypeInputResolved result -> checkReusedBoots (Right result)
+                TypeInputParsed bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
+                TypeInputDeferred bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
+                TypeInputUnresolved _ -> Map.empty
+            resolveBoots bootUnits =
+              let imported = [boot | boot <- bootUnits, maybe True (`notElem` unitNames) (moduleName (moduleUnitAst boot))]
+                  prepared = prepareInstallUnit context availableExports imported []
+               in resolveUnitQuotes Nothing (installBuiltins context prepared) prepared
+            checkReusedBoots = either (const Map.empty) (snd . typecheckImportedBoots (primTcConfig primIdentity) factsBelow)
+        case reusedStamp of
+          Just _ -> do
+            artifacts <- mapM (readTypeArtifactFile . (storePath </>) . typePath) sources
+            factsArtifact <- readTypeArtifactFile (storePath </> factsPath)
+            let ownFacts = typeArtifactInterface factsArtifact
+                interfaces = map typeArtifactInterface artifacts
+            Just
+              <$> evaluate
+                UnitFacts
+                  { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames interfaces)),
+                    unitFactsReach = unitReach interfaces,
+                    unitFactsOwnInstanceInterface = ownFacts,
+                    unitFactsInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownFacts],
+                    unitFactsInstanceProviders = Set.fromList (concat (Map.elems (typeArtifactInstanceProviders factsArtifact))),
+                    unitFactsBootFacts = passedBoots reusedBootFacts
+                  }
+          Nothing
+            | not resolveSuccess -> do
+            verbose ("Skip type check after failed name resolution: " <> T.unpack (unitLabel unit))
+            atomically $ do
+              putTMVar
+                (runtimeTypeResult runtime)
+                TypeUnitResult
+                  { typeUnitHashes = MonoidMap.empty,
+                    typeUnitFactsDigest = "",
+                    typeUnitFacts =
+                      pure
+                        UnitFacts
+                          { unitFactsTypes = MonoidMap.empty,
+                            unitFactsReach = MonoidMap.empty,
+                            unitFactsOwnInstanceInterface = emptyTcInterface,
+                            unitFactsInstanceInterface = importedInstanceInterface,
+                            unitFactsInstanceProviders = importedInstanceProviders,
+                            unitFactsBootFacts = Map.empty
+                          },
+                    typeUnitDiagnostics = [],
+                    typeUnitWarnings = [],
+                    typeUnitWritten = Set.empty,
+                    typeUnitReused = Set.empty,
+                    typeUnitPendingStamp = Nothing,
+                    typeUnitSuccess = False
+                  }
+              putTMVar (runtimeDesugarInput runtime) (pure Nothing)
+            pure Nothing
+            | otherwise -> do
+            ((checkedModules, newInterface), diagnostics, resolverWarnings, unitBootFacts) <- checkUnit
+            let checkedInterface = shareTcInterface newInterface
+                -- The desugarer finds an imported fact in the tables of the
+                -- module that declares it. The extra tables hold the facts that
+                -- a unit below registered for a type constructor of a different
+                -- module. A build without code does not evaluate these.
+                desugarFacts =
+                  Fc.DesugarFacts
+                    { Fc.desugarFactsLocal = indexOf checkedInterface,
+                      Fc.desugarFactsModules =
+                        LazyMap.union
+                          (LazyMap.map moduleFactsIndex importedModules)
+                          (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
+                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
+                    }
+                (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
+                -- The instances go to each unit above this one, and so do the
+                -- facts that have no module of the unit as their origin.
+                ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts checkedInterface, foreignFacts]
+                unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
+                completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
+                instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
+                typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
+                -- The user cannot change the generated entry module. Thus the
+                -- warnings of that module, such as the missing signature of
+                -- @entry@, do not help.
+                unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
+                warnings =
+                  [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
+                  | unitWarnings,
+                    source <- sources,
+                    warning <- sourceModuleParserWarnings source
+                  ]
+                    <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
+                       | unitWarnings,
+                         warning <- resolverWarnings
+                       ]
+                    <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
+                       | unitWarnings,
+                         diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
+                       ]
+                success = resolveSuccess && dependencySuccess && typeSuccess
+            (ownTypeHashes, factsDigest) <-
+              if success
+                then do
+                  interfaceHashes <- zipWithM (writeTypeArtifact verbose ((storePath </>) . typePath) importedOrigins unitNames) sources unitTypes
+                  -- A module can refer to the facts of each module below its
+                  -- imports, and to the facts of the other modules of its unit.
+                  -- Thus one digest covers the facts of the unit and the digests
+                  -- of the imports, which cover the modules below them.
+                  let unitDigest = T.pack (stableHash (map (TE.encodeUtf8 . snd) interfaceHashes <> [BS8.pack (show typeInputs)]))
+                      typeHashes = Map.fromList [(name, unitDigest) | (name, _) <- interfaceHashes]
+                  -- The artifact names the providers of each module of the unit,
+                  -- so a consumer finds the facts the module sees without the
+                  -- closure in memory.
+                  let factsBytes = encodeTypeArtifact (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] ownInstanceInterface)
+                  createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
+                  BL.writeFile (storePath </> factsPath) factsBytes
+                  -- The file holds each warning, and it does not depend on the
+                  -- warning flags. The report applies the flags.
+                  when (taskWarnings context) $
+                    writeRecord (storePath </> warningsPath) (WarningFile warnings)
+                  -- The facts digest covers the facts digests of the units below
+                  -- this one, so it changes with any of them.
+                  pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
+                else pure (Map.empty, "")
+            -- The desugar task takes the checked AST, and the AST ends there:
+            -- the backend takes the FC and nothing else.
+            --
+            -- The bang selects the action now. A build without code has no
+            -- desugar task, so nothing takes the action. A lazy selection would
+            -- then keep the checked AST of each unit until the install ends.
+            let !desugarUnit =
+                  if compileNoCode config || not success
+                    then pure Nothing
+                    else do
+                      let -- A failed match calls patError of the builtins, when
+                          -- the unit can see it.
+                          runtimeErrors = Fc.withBuiltinRuntimeErrors (builtinFunctionScope resolvePackage availableExports)
+                          desugarConfigs =
+                            Map.fromList
+                              [ (name, withCoverage name (runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))))
+                              | name <- unitNames
+                              ]
+                          withCoverage name desugarConfig
+                            | coversModule config name = desugarConfig {desugarCoverage = Just name}
+                            | otherwise = desugarConfig
+                          -- A quote can name a top-level name that the module does
+                          -- not export. The code that a splice makes from the quote
+                          -- refers to that name from a different module. Thus, the
+                          -- name must be public.
+                          quotedNames =
+                            Map.fromListWith
+                              Set.union
+                              [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
+                              | checked <- checkedModules,
+                                let home = fromMaybe "Main" (TcSyntax.moduleName checked)
+                              ]
+                          withQuotedNames name desugarConfig =
+                            case Map.lookup name quotedNames of
+                              Just names
+                                | not (Set.null names) ->
+                                    desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
+                              _ -> desugarConfig
+                      (fcModules, desugarNs) <-
+                        measureTime
+                          ( desugarCheckedModules
+                              config
+                              verbose
+                              primIdentity
+                              desugarFacts
+                              (moduleOutputPaths storePath (compileTarget config))
+                              (\name -> maybe (T.unpack name) sourceModuleFileName (find ((== name) . sourceName) sources))
+                              desugarConfigs
+                              checkedModules
+                          )
+                      atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> mempty {backendDesugarNs = desugarNs}, ()))
+                      capiStubs <- evaluate (force [(name, renderCapiStub name (moduleCapiWrappers name checkedInterface)) | name <- unitNames])
+                      pure (Just (PendingBackend fcModules capiStubs))
+            let unitSet = Set.fromList unitNames
+                -- A unit with warnings also gets a stamp. The install reports
+                -- only errors, so a unit without a stamp only compiles again
+                -- in each build. The splice package of a package compiles its
+                -- copies in each splice run, so this cost is large there.
+                pendingStamp
+                  | success =
+                      Just
+                        PendingStamp
+                          { pendingStampPath = stampPath,
+                            pendingStampInputs = inputs,
+                            pendingStampTypes = ownTypeHashes,
+                            pendingStampFacts = factsDigest,
+                            pendingStampFrontendFiles = frontendFiles
+                          }
+                  | otherwise = Nothing
+            -- Force the type result before this type-check task ends.
+            facts <-
+              evaluate
+                UnitFacts
+                  { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames unitTypes)),
+                    unitFactsReach = unitReach unitTypes,
+                    unitFactsOwnInstanceInterface = ownInstanceInterface,
+                    unitFactsInstanceInterface = completeInstanceInterface,
+                    unitFactsInstanceProviders = instanceProviders,
+                    unitFactsBootFacts = passedBoots unitBootFacts
+                  }
+            typeResult <-
+              evaluate
+                TypeUnitResult
+                  { typeUnitHashes = ownModules resolvePackage ownTypeHashes,
+                    typeUnitFactsDigest = factsDigest,
+                    typeUnitFacts = pure facts,
+                    typeUnitDiagnostics = diagnostics,
+                    typeUnitWarnings = warnings,
+                    typeUnitWritten = unitSet,
+                    typeUnitReused = Set.empty,
+                    typeUnitPendingStamp = pendingStamp,
+                    typeUnitSuccess = success
+                  }
+            when (compileNoCode config) $
+              forM_ pendingStamp $
+                \pending -> do
+                  files <- writeUnitStamp (taskStampRoots context) pending Nothing
+                  publishToCache context (unitCacheKey context unit (pendingStampInputs pending)) (pendingStampPath pending) files
+            atomically $ do
+              putTMVar (runtimeTypeResult runtime) typeResult
+              putTMVar (runtimeDesugarInput runtime) desugarUnit
+            pure Nothing
   case reused of
     -- A unit only reaches the checker with a resolved tree and with the
     -- checked types of everything it imports. Resolve success already
@@ -5190,219 +5459,30 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
       | TypeInputDeferred bootUnits expand <- typeInput -> do
           packageModules <- expand
           checkTypeUnit context runtimes runtime resolvedOutput (TypeInputParsed bootUnits packageModules)
-      | not resolveSuccess -> do
-          verbose ("Skip type check after failed name resolution: " <> T.unpack (unitLabel unit))
-          atomically $ do
-            putTMVar
-              (runtimeTypeResult runtime)
-              TypeUnitResult
-                { typeUnitTypes = MonoidMap.empty,
-                  typeUnitReach = MonoidMap.empty,
-                  typeUnitHashes = MonoidMap.empty,
-                  typeUnitOwnInstanceInterface = emptyTcInterface,
-                  typeUnitFactsDigest = "",
-                  typeUnitInstanceInterface = importedInstanceInterface,
-                  typeUnitInstanceProviders = importedInstanceProviders,
-                  typeUnitDiagnostics = [],
-                  typeUnitWarnings = [],
-                  typeUnitWritten = Set.empty,
-                  typeUnitReused = Set.empty,
-                  typeUnitPendingStamp = Nothing,
-                  typeUnitSuccess = False,
-                  typeUnitBootFacts = Map.empty
-                }
-            putTMVar (runtimeDesugarInput runtime) (pure Nothing)
+      | otherwise -> void (factsTask Nothing)
     Just (recorded, restored) -> do
-      artifacts <- mapM (readTypeArtifactFile . (storePath </>) . typePath) sources
-      factsArtifact <- readTypeArtifactFile (storePath </> factsPath)
       storedWarnings <- if taskWarnings context then readWarningFile (storePath </> warningsPath) else pure []
-      let ownFacts = typeArtifactInterface factsArtifact
-          providers = Set.fromList (concat (Map.elems (typeArtifactInstanceProviders factsArtifact)))
-          interfaces = map typeArtifactInterface artifacts
+      -- A unit above reads the facts of this unit only when it checks its
+      -- own modules. The first one to ask reads them, and the others share
+      -- them.
+      once <- newMemo
+      let facts = once () (factsTask (Just recorded) >>= maybe (ioError (userError ("No facts for the reused unit " <> T.unpack (unitLabel unit)))) pure)
       verbose ("Reuse type and backend artifacts: " <> T.unpack (unitLabel unit))
       atomically $ do
         putTMVar
           (runtimeTypeResult runtime)
           TypeUnitResult
-            { typeUnitTypes = ownModules resolvePackage (Map.fromList (zip unitNames interfaces)),
-              typeUnitReach = unitReach interfaces,
-              typeUnitHashes = ownModules resolvePackage (unitStampTypes recorded),
-              typeUnitOwnInstanceInterface = ownFacts,
+            { typeUnitHashes = ownModules resolvePackage (unitStampTypes recorded),
               typeUnitFactsDigest = unitStampFacts recorded,
-              typeUnitInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownFacts],
-              typeUnitInstanceProviders = providers,
+              typeUnitFacts = facts,
               typeUnitDiagnostics = [],
               typeUnitWarnings = storedWarnings,
               typeUnitWritten = if restored then Set.fromList unitNames else Set.empty,
               typeUnitReused = if restored then Set.empty else Set.fromList unitNames,
               typeUnitPendingStamp = Nothing,
-              typeUnitSuccess = True,
-              typeUnitBootFacts = passedBoots reusedBootFacts
+              typeUnitSuccess = True
             }
         putTMVar (runtimeDesugarInput runtime) (pure Nothing)
-    Nothing -> do
-      ((checkedModules, newInterface), diagnostics, resolverWarnings, unitBootFacts) <- checkUnit
-      let checkedInterface = shareTcInterface newInterface
-          -- The desugarer finds an imported fact in the tables of the
-          -- module that declares it. The extra tables hold the facts that
-          -- a unit below registered for a type constructor of a different
-          -- module. A build without code does not evaluate these.
-          desugarFacts =
-            Fc.DesugarFacts
-              { Fc.desugarFactsLocal = indexOf checkedInterface,
-                Fc.desugarFactsModules =
-                  LazyMap.union
-                    (LazyMap.map moduleFactsIndex importedModules)
-                    (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
-                Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
-              }
-          (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId resolvePackage) unitNames checkedInterface
-          -- The instances go to each unit above this one, and so do the
-          -- facts that have no module of the unit as their origin.
-          ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts checkedInterface, foreignFacts]
-          unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
-          completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
-          instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
-          typeSuccess = not (any ((== TcError) . diagSeverity) diagnostics)
-          -- The user cannot change the generated entry module. Thus the
-          -- warnings of that module, such as the missing signature of
-          -- @entry@, do not help.
-          unitWarnings = taskWarnings context && not (any ((== entryModuleName) . sourceModuleName) sources)
-          warnings =
-            [ Warning (Just (parserWarningFlag warning)) (Just (parserWarningSpan warning)) (unitLabel unit) (parserWarningMessage warning)
-            | unitWarnings,
-              source <- sources,
-              warning <- sourceModuleParserWarnings source
-            ]
-              <> [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning) (unitLabel unit) (resolveWarningMessage warning)
-                 | unitWarnings,
-                   warning <- resolverWarnings
-                 ]
-              <> [ Warning flag (diagLoc diagnostic) (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic)))
-                 | unitWarnings,
-                   diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- diagnostics
-                 ]
-          success = resolveSuccess && dependencySuccess && typeSuccess
-      (ownTypeHashes, factsDigest) <-
-        if success
-          then do
-            interfaceHashes <- zipWithM (writeTypeArtifact verbose ((storePath </>) . typePath) importedOrigins unitNames) sources unitTypes
-            -- A module can refer to the facts of each module below its
-            -- imports, and to the facts of the other modules of its unit.
-            -- Thus one digest covers the facts of the unit and the digests
-            -- of the imports, which cover the modules below them.
-            let unitDigest = T.pack (stableHash (map (TE.encodeUtf8 . snd) interfaceHashes <> [BS8.pack (show typeInputs)]))
-                typeHashes = Map.fromList [(name, unitDigest) | (name, _) <- interfaceHashes]
-            -- The artifact names the providers of each module of the unit,
-            -- so a consumer finds the facts the module sees without the
-            -- closure in memory.
-            let factsBytes = encodeTypeArtifact (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] ownInstanceInterface)
-            createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
-            BL.writeFile (storePath </> factsPath) factsBytes
-            -- The file holds each warning, and it does not depend on the
-            -- warning flags. The report applies the flags.
-            when (taskWarnings context) $
-              writeRecord (storePath </> warningsPath) (WarningFile warnings)
-            -- The facts digest covers the facts digests of the units below
-            -- this one, so it changes with any of them.
-            pure (typeHashes, T.pack (stableHash [BL.toStrict factsBytes, BS8.pack (show (sortOn fst (factsInputs <> packageFactsInputs)))]))
-          else pure (Map.empty, "")
-      -- The desugar task takes the checked AST, and the AST ends there:
-      -- the backend takes the FC and nothing else.
-      --
-      -- The bang selects the action now. A build without code has no
-      -- desugar task, so nothing takes the action. A lazy selection would
-      -- then keep the checked AST of each unit until the install ends.
-      let !desugarUnit =
-            if compileNoCode config || not success
-              then pure Nothing
-              else do
-                let -- A failed match calls patError of the builtins, when
-                    -- the unit can see it.
-                    runtimeErrors = Fc.withBuiltinRuntimeErrors (builtinFunctionScope resolvePackage availableExports)
-                    desugarConfigs =
-                      Map.fromList
-                        [ (name, withCoverage name (runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))))
-                        | name <- unitNames
-                        ]
-                    withCoverage name desugarConfig
-                      | coversModule config name = desugarConfig {desugarCoverage = Just name}
-                      | otherwise = desugarConfig
-                    -- A quote can name a top-level name that the module does
-                    -- not export. The code that a splice makes from the quote
-                    -- refers to that name from a different module. Thus, the
-                    -- name must be public.
-                    quotedNames =
-                      Map.fromListWith
-                        Set.union
-                        [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
-                        | checked <- checkedModules,
-                          let home = fromMaybe "Main" (TcSyntax.moduleName checked)
-                        ]
-                    withQuotedNames name desugarConfig =
-                      case Map.lookup name quotedNames of
-                        Just names
-                          | not (Set.null names) ->
-                              desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
-                        _ -> desugarConfig
-                (fcModules, desugarNs) <-
-                  measureTime
-                    ( desugarCheckedModules
-                        config
-                        verbose
-                        primIdentity
-                        desugarFacts
-                        (moduleOutputPaths storePath (compileTarget config))
-                        (\name -> maybe (T.unpack name) sourceModuleFileName (find ((== name) . sourceName) sources))
-                        desugarConfigs
-                        checkedModules
-                    )
-                atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> mempty {backendDesugarNs = desugarNs}, ()))
-                capiStubs <- evaluate (force [(name, renderCapiStub name (moduleCapiWrappers name checkedInterface)) | name <- unitNames])
-                pure (Just (PendingBackend fcModules capiStubs))
-      let unitSet = Set.fromList unitNames
-          -- A unit with warnings also gets a stamp. The install reports
-          -- only errors, so a unit without a stamp only compiles again
-          -- in each build. The splice package of a package compiles its
-          -- copies in each splice run, so this cost is large there.
-          pendingStamp
-            | success =
-                Just
-                  PendingStamp
-                    { pendingStampPath = stampPath,
-                      pendingStampInputs = inputs,
-                      pendingStampTypes = ownTypeHashes,
-                      pendingStampFacts = factsDigest,
-                      pendingStampFrontendFiles = frontendFiles
-                    }
-            | otherwise = Nothing
-      -- Force the type result before this type-check task ends.
-      typeResult <-
-        evaluate
-          TypeUnitResult
-            { typeUnitTypes = ownModules resolvePackage (Map.fromList (zip unitNames unitTypes)),
-              typeUnitReach = unitReach unitTypes,
-              typeUnitHashes = ownModules resolvePackage ownTypeHashes,
-              typeUnitOwnInstanceInterface = ownInstanceInterface,
-              typeUnitFactsDigest = factsDigest,
-              typeUnitInstanceInterface = completeInstanceInterface,
-              typeUnitInstanceProviders = instanceProviders,
-              typeUnitDiagnostics = diagnostics,
-              typeUnitWarnings = warnings,
-              typeUnitWritten = unitSet,
-              typeUnitReused = Set.empty,
-              typeUnitPendingStamp = pendingStamp,
-              typeUnitSuccess = success,
-              typeUnitBootFacts = passedBoots unitBootFacts
-            }
-      when (compileNoCode config) $
-        forM_ pendingStamp $
-          \pending -> do
-            files <- writeUnitStamp (taskStampRoots context) pending Nothing
-            publishToCache context (unitCacheKey context unit (pendingStampInputs pending)) (pendingStampPath pending) files
-      atomically $ do
-        putTMVar (runtimeTypeResult runtime) typeResult
-        putTMVar (runtimeDesugarInput runtime) desugarUnit
   where
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
