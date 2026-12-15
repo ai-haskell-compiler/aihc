@@ -43,6 +43,8 @@ module Aihc.Cli.Install
     installTargetRoot,
     TargetRoot (..),
     newModuleCompileConfig,
+    coverageCompileConfig,
+    coverageDirectory,
     parsePackageTarget,
     planProgressItem,
     inProgressItem,
@@ -186,6 +188,7 @@ import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), War
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
+import Aihc.Fc.Coverage qualified as Coverage
 import Aihc.Fc.Imports (declTopReferences)
 import Aihc.Grin qualified as Grin
 import Aihc.Hackage.Cabal qualified as HackageCabal
@@ -351,7 +354,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (dropWhileEnd, foldl', intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
+import Data.List (dropWhileEnd, find, foldl', intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -544,7 +547,11 @@ data ModuleOutputPaths = ModuleOutputPaths
     -- compile to, and the headers that compile read.
     outputCapiSourcePath :: !FilePath,
     outputCapiObjectPath :: !FilePath,
-    outputCapiDependencyPath :: !FilePath
+    outputCapiDependencyPath :: !FilePath,
+    -- | The @.mix@ file of the module, with @--coverage@. All modules of a
+    -- component share one directory, so the @hpc@ tool finds them with
+    -- one @--hpcdir@.
+    outputMixPath :: !FilePath
   }
 
 data FcModule = FcModule
@@ -708,6 +715,11 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- Each unit has its own counter table and registers it with the
     -- runtime itself.
     compileTicky :: !Bool,
+    -- | Put tick boxes in each module, and write the @.mix@ file of each
+    -- module, as @--coverage@ asks. Only the packages that the user named
+    -- get the boxes. Their modules get no System FC passes, so no pass
+    -- copies a box into a different module. See "Aihc.Fc.Coverage".
+    compileCoverage :: !Bool,
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
     compileDebugSymbols :: !Bool,
@@ -842,6 +854,11 @@ entryTopHandlerModule = "GHC.TopHandler"
 -- executable.
 entryModuleName :: Text
 entryModuleName = "Aihc.Entry"
+
+-- | The module gets tick boxes. The user did not write the generated
+-- entry module, so it gets none.
+coversModule :: ModuleCompileConfig -> Text -> Bool
+coversModule config name = compileCoverage config && name /= entryModuleName
 
 -- | The modules of a package of 'componentHiddenDependencies' that the
 -- modules of a component see: the module that the generated entry module
@@ -1094,6 +1111,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileProfileAllocations = False,
         compileProfile = False,
         compileTicky = False,
+        compileCoverage = False,
         compileDebugSymbols = False,
         compileInfoTableMap = False,
         compileNoCode = False,
@@ -1129,10 +1147,14 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- rejected for lacking those outputs. The info table map also names only
 -- those packages, as each unit has its own table. Thus a dependency keeps
 -- its store entry.
+--
+-- Coverage also names only those packages. A dependency gets the passes of
+-- the level again.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
-  config
+  levelPasses
     { compileKeepCore = False,
+      compileCoverage = False,
       compileInfoTableMap = False,
       compileRemarks = False,
       compileKeepGrin = False,
@@ -1140,6 +1162,21 @@ dependencyCompileConfig config =
       compileKeepNative = False,
       compileCodeModel = Wasm.Static
     }
+  where
+    plan = optimizationPlan (compileLto config) (compileOptimization config)
+    levelPasses
+      | compileCoverage config = config {compilePasses = planPasses plan, compileModuleInterfaces = planModuleInterfaces plan}
+      | otherwise = config
+
+-- | The directory of the @.mix@ files of a component, below its build
+-- directory.
+coverageDirectory :: FilePath
+coverageDirectory = "hpc"
+
+-- | The config of the packages that the user named, with @--coverage@:
+-- tick boxes and no System FC passes. See 'compileCoverage'.
+coverageCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
+coverageCompileConfig config = config {compileCoverage = True, compilePasses = [], compileModuleInterfaces = False}
 
 -- | Where a local package builds unless @--build-root@ says otherwise.
 defaultBuildRoot :: FilePath -> FilePath
@@ -3888,6 +3925,7 @@ backendOptionsKey config =
         <> quotePackageKeyParts config
         <> ["profile-allocations" | compileProfileAllocations config]
         <> ["ticky" | compileTicky config]
+        <> ["coverage" | compileCoverage config]
         <> ["profile" | compileProfile config]
         <> ["remarks" | compileRemarks config]
         <> ["debug-symbols" | compileDebugSymbols config]
@@ -5283,9 +5321,12 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                     runtimeErrors = Fc.withBuiltinRuntimeErrors (builtinFunctionScope resolvePackage availableExports)
                     desugarConfigs =
                       Map.fromList
-                        [ (name, runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))
+                        [ (name, withCoverage name (runtimeErrors (withQuotedNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput)))))
                         | name <- unitNames
                         ]
+                    withCoverage name desugarConfig
+                      | coversModule config name = desugarConfig {desugarCoverage = Just name}
+                      | otherwise = desugarConfig
                     -- A quote can name a top-level name that the module does
                     -- not export. The code that a splice makes from the quote
                     -- refers to that name from a different module. Thus, the
@@ -5311,6 +5352,7 @@ checkTypeUnit context runtimes runtime resolvedOutput typeInput = do
                         primIdentity
                         desugarFacts
                         (moduleOutputPaths storePath (compileTarget config))
+                        (\name -> maybe (T.unpack name) sourceModuleFileName (find ((== name) . sourceName) sources))
                         desugarConfigs
                         checkedModules
                     )
@@ -5663,6 +5705,7 @@ unitBackendPaths config unit = concatMap paths (sourceUnitSources unit)
           [outputObjectPath (output source)]
             <> [outputFcPath (output source) | compileKeepCore config]
             <> [outputRemarksPath (output source) | compileRemarks config]
+            <> [outputMixPath (output source) | coversModule config (sourceName source)]
             <> concat [[outputGrinPath (output source), outputCpsGrinPath (output source), outputGcGrinPath (output source)] | compileKeepGrin config]
             <> [outputLirPath (output source) | keepsLirText config]
             <> [outputNativePath (output source) | compileKeepNative config, not (keepNativeIsKeepLir config)]
@@ -5758,8 +5801,12 @@ configMergeCheck config
 -- | Desugar the checked modules of a unit to System FC, lint it when asked,
 -- and write it when a later build or a @--lto@ link reads it. This is the
 -- last phase that sees the Haskell AST.
-desugarCheckedModules :: ModuleCompileConfig -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
-desugarCheckedModules config verbose primIdentity interface outputPaths desugarConfigs checkedModules = do
+--
+-- With @--coverage@, it also writes the @.mix@ file of each module. The
+-- file names the source of the module, relative to the root of its
+-- package.
+desugarCheckedModules :: ModuleCompileConfig -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> (Text -> FilePath) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
+desugarCheckedModules config verbose primIdentity interface outputPaths sourceFile desugarConfigs checkedModules = do
   let moduleNames = map (fromMaybe "Main" . TcSyntax.moduleName) checkedModules
   do
     let kinds = primKinds primIdentity
@@ -5778,6 +5825,12 @@ desugarCheckedModules config verbose primIdentity interface outputPaths desugarC
             err <- dsErrors result
           ]
     unless (all dsSuccess desugarResults) (ioError (userError ("FC generation failed: " <> unlines desugarErrors)))
+    forM_ (zip moduleNames desugarResults) $ \(name, result) ->
+      forM_ (dsCoverage result) $ \coverage -> do
+        let path = outputMixPath (outputPaths name)
+        createDirectoryIfMissing True (takeDirectory path)
+        TIO.writeFile path (Coverage.renderMix (sourceFile name) coverage)
+        verbose ("Write coverage boxes: " <> T.unpack name <> ", " <> show (length (Coverage.coverageBoxes coverage)) <> " boxes")
     -- The FC waits in memory for the backend, so equal names and types
     -- are made one object each before it is kept.
     let homes = [Just (Fc.OriginTop package name) | checked <- checkedModules, let (package, name) = Fc.resolvedModuleOrigin checked]
@@ -6295,7 +6348,8 @@ moduleOutputPaths storePath target name =
       outputObjectPath = objectPath,
       outputCapiSourcePath = capiPath <> ".c",
       outputCapiObjectPath = capiPath <> ".o",
-      outputCapiDependencyPath = capiPath <> ".d"
+      outputCapiDependencyPath = capiPath <> ".d",
+      outputMixPath = storePath </> coverageDirectory </> Coverage.mixFileName name
     }
   where
     directory = storePath </> moduleNameDirectory name

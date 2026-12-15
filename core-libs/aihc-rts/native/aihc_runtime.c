@@ -703,6 +703,7 @@ static char *aihc_append_memory_accounts(char *cursor,
 }
 
 void (*aihc_cost_profile_finish)(void);
+void (*aihc_hpc_finish)(void);
 void (*aihc_cost_profile_allocation)(AihcCapability *capability);
 
 void aihc_runtime_statistics_report(void) {
@@ -714,6 +715,11 @@ void aihc_runtime_statistics_report(void) {
     finish();
   }
   aihc_ticky_report();
+  if (aihc_hpc_finish != NULL) {
+    void (*finish)(void) = aihc_hpc_finish;
+    aihc_hpc_finish = NULL;
+    finish();
+  }
   AihcCapability *capability = aihc_process_capability;
   aihc_memory_log_finish(capability == NULL ? NULL : capability->machine);
   const char *path = aihc_rts_stats_path();

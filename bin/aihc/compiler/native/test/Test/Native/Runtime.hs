@@ -85,6 +85,7 @@ tests =
       runtimeStatisticsTest "no statistics file is written without AIHC_RTS_STATS" False EndsWithProcessExit,
       allocationProfileTest,
       tickyReportTest,
+      coverageReportTest,
       heapProfileTest "-hT gives each object kind a band of live bytes" "-hT",
       heapProfileTest "-hi gives each info table a band of live bytes" "-hi",
       memoryLogTest,
@@ -1196,6 +1197,58 @@ tickyReportSource =
       "  rows[16] = 3; rows[17] = 5;",
       "  uint64_t *other_rows = aihc_ticky_register(capability, &other);",
       "  other_rows[16] = 5;",
+      "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
+
+-- | The coverage counters in the HPCTIXFILE file.
+--
+-- The same exception to the fixture rule as 'tickyReportTest'. The tested
+-- property is that the counters of an earlier run go on, as in GHC: a
+-- module with the same name, hash, and size adds the old counts, a module
+-- with a different hash starts at zero, and an old module that this run
+-- did not register stays in the file. The program writes the old file
+-- with GHC's spacing, so the read accepts the file that GHC writes.
+coverageReportTest :: TestTree
+coverageReportTest =
+  runtimeProgramTestWith "HPCTIXFILE adds the counters of this run to the counters of the old file" [] environment coverageReportSource check
+  where
+    tixFile directory = directory </> "program.tix"
+    environment directory = [("HPCTIXFILE", tixFile directory)]
+    check directory = do
+      report <- readFile (tixFile directory)
+      assertEqual
+        "tix file"
+        "Tix [ TixModule \"A\" 7 2 [11,1], TixModule \"B\\\"q\" 2 1 [3], TixModule \"Old\" 3 1 [5]]\n"
+        report
+
+-- | Write an old file, then register two modules, the first module two
+-- times, and count as the generated code does.
+coverageReportSource :: String
+coverageReportSource =
+  unlines
+    [ "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "static uint64_t a_ticks[2];",
+      "static uint64_t b_ticks[1];",
+      "static AihcHpcModule a = {.modName = \"A\", .tickCount = 2, .hashNo = 7, .tixArr = a_ticks};",
+      "static AihcHpcModule b = {.modName = \"B\\\"q\", .tickCount = 1, .hashNo = 2, .tixArr = b_ticks};",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  aihc_program_environment_initialize();",
+      "  FILE *old = fopen(getenv(\"HPCTIXFILE\"), \"w\");",
+      "  if (old == NULL) return 1;",
+      "  fputs(\"Tix [ TixModule \\\"A\\\" 7 2 [10,0], TixModule \\\"B\\\\\\\"q\\\" 1 1 [4],\\n  TixModule \\\"Old\\\" 3 1 [5]]\\n\", old);",
+      "  fclose(old);",
+      "  aihc_hpc_register(&a);",
+      "  aihc_hpc_register(&a);",
+      "  aihc_hpc_register(&b);",
+      "  if (hs_hpc_rootModule() != &b || b.next != &a || a.next != NULL) return 2;",
+      "  if (a.from_file != 1 || b.from_file != 0) return 3;",
+      "  a_ticks[0] += 1; a_ticks[1] += 1; b_ticks[0] += 3;",
       "  aihc_runtime_statistics_report();",
       "  return 0;",
       "}"

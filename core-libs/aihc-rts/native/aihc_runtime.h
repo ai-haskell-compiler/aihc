@@ -1000,6 +1000,26 @@ typedef struct AihcTickyTable {
   const char *const *names;
   struct AihcTickyTable *next;
 } AihcTickyTable;
+/* The coverage table of one module of a program built with --coverage. The
+   fields before registered have the layout of HpcModuleInfo of the GHC
+   runtime, so the hpc package can read the table. The compiler gives the
+   name, the number of tick boxes, the hash and the counters. registered is
+   zero until the first tick of the module calls aihc_hpc_register. See
+   aihc_hpc.c. */
+typedef struct AihcHpcModule {
+  char *modName;
+  uint32_t tickCount;
+  uint32_t hashNo;
+  uint64_t *tixArr;
+  uint8_t from_file;
+  struct AihcHpcModule *next;
+  uint64_t registered;
+} AihcHpcModule;
+/* Add the table of a module to the coverage report. A second call for the
+   same table does nothing. */
+void aihc_hpc_register(AihcHpcModule *module);
+/* The first registered coverage table, for Trace.Hpc.Reflect. */
+AihcHpcModule *hs_hpc_rootModule(void);
 /* Give the table of a unit its counter rows, and add it to the ticky report.
    The code of the unit calls it when it finds no rows in the table. The
    result is the rows. A second call for the same table only returns them.
