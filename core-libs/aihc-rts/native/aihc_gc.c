@@ -306,6 +306,9 @@ struct AihcGcContext {
   AihcCapability *young_owner;
   /* The gen2 slots that copies took and that gen2 does not count yet. */
   uint64_t gen2_slot_bytes;
+  /* Set when a copy table that the collection reads has an entry. Each
+     young object it copies is then looked up first. See aihc_copy_young. */
+  int promoted_lookup;
   /* The worklists of the capability of the collection. */
   struct AihcGcWork *work;
   /* The number of the collection in the collection count. */
@@ -378,6 +381,16 @@ typedef struct {
   size_t capacity;
 } AihcValueWorklist;
 
+/* An open-addressed table from young originals to their gen2 copies. A key
+   is an original, and the value at the same index is its copy. See
+   aihc_copy_table_insert. */
+typedef struct {
+  AihcValue **originals;
+  AihcValue **copies;
+  size_t capacity;
+  size_t count;
+} AihcCopyTable;
+
 typedef struct {
   const AihcSrt **items;
   size_t count;
@@ -445,6 +458,11 @@ typedef struct AihcGcWork {
      not promoted yet. They keep their storage between promotions. */
   AihcValueWorklist promote_originals;
   AihcValueWorklist promote_pending;
+  /* The gen2 copies of the young originals that the promotions of the
+     capability copied. Only the capability changes its table. A local
+     collection reads the table of its own capability, and a collection
+     with a stop reads each table. */
+  AihcCopyTable promoted;
 } AihcGcWork;
 
 static AihcGcWork aihc_gc_works[AIHC_CAPABILITY_MAX];
@@ -559,6 +577,81 @@ static void aihc_address_set_clear(AihcAddressSet *set) {
   set->count = 0;
 }
 
+/* The copy table of a capability. A promotion by a copy leaves each
+   immutable young original as it is, because compiled code reads the
+   fields of a constructor without a test. The table gives the gen2 copy of
+   each such original. Thus a later promotion that reaches the original
+   takes the copy and does not copy the original again. The next collection
+   of the original sends each reference to the copy, so the original dies.
+   See "Local heaps" in docs/multi-threaded-rts-design.md. */
+
+static void aihc_copy_table_place(AihcCopyTable *table, AihcValue *original,
+                                  AihcValue *copy) {
+  size_t slot = aihc_static_slot_of((uintptr_t)original, table->capacity);
+  while (table->originals[slot] != NULL) {
+    slot = (slot + 1) & (table->capacity - 1);
+  }
+  table->originals[slot] = original;
+  table->copies[slot] = copy;
+  ++table->count;
+}
+
+/* Put the entries in new storage of a capacity. A capacity of zero frees
+   the storage. */
+static void aihc_copy_table_resize(AihcCopyTable *table, size_t capacity) {
+  AihcValue **originals = table->originals;
+  AihcValue **copies = table->copies;
+  size_t old_capacity = table->capacity;
+  table->originals = NULL;
+  table->copies = NULL;
+  table->capacity = capacity;
+  table->count = 0;
+  if (capacity != 0) {
+    if (capacity > SIZE_MAX / sizeof(AihcValue *) / 2) {
+      aihc_fail("promotion copy table is too large");
+    }
+    table->originals = calloc(capacity, sizeof(AihcValue *));
+    table->copies = calloc(capacity, sizeof(AihcValue *));
+    if (table->originals == NULL || table->copies == NULL) {
+      aihc_fail("out of memory");
+    }
+    for (size_t index = 0; index < old_capacity; ++index) {
+      if (originals[index] != NULL) {
+        aihc_copy_table_place(table, originals[index], copies[index]);
+      }
+    }
+  }
+  free(originals);
+  free(copies);
+}
+
+/* Record the gen2 copy of a young original. A promotion looks up the
+   original first, so the original has no entry yet. */
+static void aihc_copy_table_insert(AihcCopyTable *table, AihcValue *original,
+                                   AihcValue *copy) {
+  if (table->count * 2 >= table->capacity) {
+    aihc_copy_table_resize(table,
+                           table->capacity == 0 ? 64 : table->capacity * 2);
+  }
+  aihc_copy_table_place(table, original, copy);
+}
+
+/* The gen2 copy of a young original, or NULL. */
+static AihcValue *aihc_copy_table_find(const AihcCopyTable *table,
+                                       const AihcValue *original) {
+  if (table->count == 0) {
+    return NULL;
+  }
+  size_t slot = aihc_static_slot_of((uintptr_t)original, table->capacity);
+  while (table->originals[slot] != NULL) {
+    if (table->originals[slot] == original) {
+      return table->copies[slot];
+    }
+    slot = (slot + 1) & (table->capacity - 1);
+  }
+  return NULL;
+}
+
 static __attribute__((noinline)) void *
 aihc_worklist_grow(void *items, size_t *capacity, size_t item_bytes) {
   size_t next = *capacity == 0 ? 16 : *capacity * 2;
@@ -649,6 +742,50 @@ static AihcCapability *aihc_nursery_owner(const AihcMachine *machine,
    copies every nursery in one stop. */
 static int aihc_in_any_nursery(const AihcMachine *machine, const void *value) {
   return aihc_nursery_owner(machine, value) != NULL;
+}
+
+/* Remove the entries whose originals a collection of the local heap
+   copied or freed. A collection of the nursery copies or frees each
+   original in the nursery, and a collection of gen1 copies or frees each
+   original. A live original went to its copy, and the others are dead. An
+   original in gen1 stays in place in a collection of the nursery alone, so
+   its entry stays. A large table that keeps few entries gets smaller
+   storage, as in aihc_address_set_clear. */
+static void aihc_copy_table_drop_collected(AihcCopyTable *table,
+                                           const AihcMachine *machine,
+                                           unsigned collected) {
+  if (table->count == 0) {
+    return;
+  }
+  size_t kept = 0;
+  for (size_t index = 0; collected == 0 && index < table->capacity; ++index) {
+    AihcValue *original = table->originals[index];
+    if (original != NULL && !aihc_in_any_nursery(machine, original)) {
+      table->originals[kept] = original;
+      table->copies[kept] = table->copies[index];
+      ++kept;
+    }
+  }
+  /* The kept entries are at the start of the storage now, in no hash
+     order. A new storage takes them in hash order. */
+  AihcValue **originals = table->originals;
+  AihcValue **copies = table->copies;
+  size_t capacity = 64;
+  while (capacity < kept * 4) {
+    capacity *= 2;
+  }
+  table->originals = NULL;
+  table->copies = NULL;
+  table->capacity = 0;
+  table->count = 0;
+  if (kept != 0) {
+    aihc_copy_table_resize(table, capacity);
+    for (size_t index = 0; index < kept; ++index) {
+      aihc_copy_table_place(table, originals[index], copies[index]);
+    }
+  }
+  free(originals);
+  free(copies);
 }
 
 /* The room between the allocation pointer and the end of the nursery. A
@@ -2366,6 +2503,54 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
   return copy;
 }
 
+/* The gen2 copy that a promotion made of a young original, or NULL. A
+   local collection reads the table of its own capability. A collection with
+   a stop copies every local heap, so it reads each table: a gen1 original
+   does not tell its capability. */
+static __attribute__((noinline)) AihcValue *
+aihc_gc_promoted_copy(const AihcGcContext *context, const AihcValue *value) {
+  if (context->local != NULL) {
+    return aihc_copy_table_find(&aihc_gc_works[context->local->index].promoted,
+                                value);
+  }
+  const AihcMachine *machine = context->capability->machine;
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    AihcValue *copy = aihc_copy_table_find(
+        &aihc_gc_works[machine->capabilities[index]->index].promoted, value);
+    if (copy != NULL) {
+      return copy;
+    }
+  }
+  return NULL;
+}
+
+/* Copy a young object that the collection reached into a generation, and
+   give that generation in where. An original that a promotion copied goes
+   to its gen2 copy instead: its forwarding header names the copy, so each
+   reference goes there and the original dies. The copy has the same value,
+   and its graph is all in gen2. A full collection marks the copy, as it
+   marks each gen2 object it reaches. Another collection needs no mark:
+   the start of the active cycle marked the copy, or the copy was made in
+   the cycle and is black. See aihc_cycle_start. */
+static inline __attribute__((always_inline)) AihcValue *
+aihc_copy_young(AihcGcContext *context, AihcValue *value, unsigned generation,
+                AihcCapability *owner, unsigned *where) {
+  if (__builtin_expect(context->promoted_lookup, 0)) {
+    AihcValue *copy = aihc_gc_promoted_copy(context, value);
+    if (copy != NULL) {
+      value->header = (AihcSlot)(uintptr_t)copy | AIHC_HEADER_FORWARD |
+                      AIHC_HEADER_FORWARD_GEN2;
+      *where = 2;
+      if (context->collected == 2) {
+        aihc_mark_gen2(context->capability, copy);
+      }
+      return copy;
+    }
+  }
+  *where = generation;
+  return aihc_copy(context, value, generation, owner);
+}
+
 /* Whether a local collection leaves a young pinned block alone: the block
    belongs to the local heap of another capability. */
 static int aihc_pinned_foreign(const AihcGcContext *context,
@@ -2552,12 +2737,12 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
     if (generation > 2) {
       generation = 2;
     }
-    *where = generation;
     /* A survivor of gen1 goes to gen2, which has no owner, or back to the
        gen1 of the collecting capability in a local collection. */
-    return aihc_tag_pointer(aihc_copy(context, value, generation,
-                                      owner != NULL ? owner : capability),
-                            tag);
+    return aihc_tag_pointer(
+        aihc_copy_young(context, value, generation,
+                        owner != NULL ? owner : capability, where),
+        tag);
   }
 }
 
@@ -2597,9 +2782,8 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         if (generation > 2) {
           generation = 2;
         }
-        *where = generation;
-        return aihc_tag_pointer(aihc_copy(context, value, generation, owner),
-                                tag);
+        return aihc_tag_pointer(
+            aihc_copy_young(context, value, generation, owner, where), tag);
       }
       if (!context->keep_thunk && aihc_follows_to_field_zero(value)) {
         /* An evaluated thunk or an indirection in the nursery: the slot
@@ -2637,9 +2821,9 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
           if (generation > 2) {
             generation = 2;
           }
-          *where = generation;
-          return aihc_tag_pointer(
-              aihc_copy(context, value, generation, context->capability), tag);
+          return aihc_tag_pointer(aihc_copy_young(context, value, generation,
+                                                  context->capability, where),
+                                  tag);
         }
       }
     }
@@ -4618,6 +4802,19 @@ static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
   for (size_t index = 0; index < aihc_kept_caf_count; ++index) {
     aihc_mark_old(capability, aihc_kept_cafs[index]);
   }
+  /* A copy in a copy table can have no other reference yet. A later
+     promotion or collection can give it one, so the cycle keeps it. A copy
+     that a promotion makes in the cycle is black. */
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    const AihcCopyTable *table =
+        &aihc_gc_works[machine->capabilities[index]->index].promoted;
+    for (size_t slot = 0; table->count != 0 && slot < table->capacity;
+         ++slot) {
+      if (table->originals[slot] != NULL) {
+        aihc_mark_old(capability, table->copies[slot]);
+      }
+    }
+  }
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     for (AihcForeignFrame *frame = machine->capabilities[index]->foreign_frames;
          frame != NULL; frame = frame->previous) {
@@ -5202,6 +5399,14 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     context.young_bytes = young->nursery_bytes;
     context.young_owner = young;
   }
+  /* The copy tables of the local heaps that the collection copies. */
+  for (uint64_t index = 0; index < capability_count; ++index) {
+    AihcCapability *other = machine->capabilities[index];
+    if ((only == NULL || other == only) &&
+        aihc_gc_works[other->index].promoted.count != 0) {
+      context.promoted_lookup = 1;
+    }
+  }
 
   /* Detach the gen1 blocks this collection copies away, so gen1 fills fresh
      blocks. A full collection marks gen2 in place. The first version copies
@@ -5331,6 +5536,15 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   aihc_trace(&context);
   aihc_trace_kept_stacks(&context);
   aihc_gen2_account(machine, context.gen2_slot_bytes);
+  if (context.promoted_lookup) {
+    for (uint64_t index = 0; index < capability_count; ++index) {
+      AihcCapability *other = machine->capabilities[index];
+      if (only == NULL || other == only) {
+        aihc_copy_table_drop_collected(&aihc_gc_works[other->index].promoted,
+                                       machine, collected);
+      }
+    }
+  }
   if (unlocked) {
     aihc_collect_finish_heaps(&context, from1, keep_local);
     from1 = NULL;
@@ -5698,6 +5912,9 @@ typedef struct {
      part of a queue list into gen2 could break that order. The escape
      collection then moves every young survivor. */
   int reaches_queue;
+  /* The copy table of the capability. An original with a copy is not
+     checked: the escape collection sends it to its copy. */
+  const AihcCopyTable *promoted;
 } AihcPromotion;
 
 /* The check: a visitor that queues each young object it has not seen. */
@@ -5715,6 +5932,7 @@ static AihcSlot aihc_promote_check_slot(AihcSlot slot, void *opaque) {
   }
   AihcValue *value = aihc_untag(aihc_promote_follow(promotion->machine, slot));
   if (aihc_promote_is_young(promotion->machine, value) &&
+      aihc_copy_table_find(promotion->promoted, value) == NULL &&
       aihc_address_set_insert(&promotion->seen, value)) {
     if (!aihc_in_any_nursery(promotion->machine, value)) {
       promotion->reaches_gen1 = 1;
@@ -5785,6 +6003,8 @@ typedef struct {
   int copy_thunks;
   /* Whether the copy reached an object that only a collection promotes. */
   int blocked;
+  /* The copy table of the capability. */
+  AihcCopyTable *promoted;
 } AihcPromoteCopy;
 
 /* A reference to a young indirection or a young evaluated thunk goes to its
@@ -5813,6 +6033,12 @@ static AihcValue *aihc_promote_object(AihcPromoteCopy *state,
   }
   if (state->blocked) {
     return original;
+  }
+  /* An earlier promotion copied the original. Its copy has the same value,
+     so the graph takes that copy, and the original is not copied again. */
+  AihcValue *known = aihc_copy_table_find(state->promoted, original);
+  if (known != NULL) {
+    return known;
   }
   AihcPromoteRule rule = aihc_promote_rule(original, state->copy_thunks);
   if (rule == AIHC_PROMOTE_COLLECT) {
@@ -5895,8 +6121,10 @@ static uint64_t aihc_gen2_release_copy(AihcValue *copy) {
 /* The end of a promotion by a copy: each original gets its header back.
    After a complete copy, an unclaimed thunk becomes an indirection to its
    copy, so the evaluation is shared. The rest of the thunk becomes slop,
-   which reads as zero words. After a blocked copy, each copy goes, so the
-   escape collection finds the heap as the promotion found it. */
+   which reads as zero words. Each other original stays, because compiled
+   code reads its fields, and the copy table records its copy. After a
+   blocked copy, each copy goes, so the escape collection finds the heap as
+   the promotion found it. */
 static void aihc_promote_restore(AihcPromoteCopy *state) {
   AihcValueWorklist *originals = state->originals;
   for (size_t index = 0; index < originals->count; ++index) {
@@ -5915,6 +6143,7 @@ static void aihc_promote_restore(AihcPromoteCopy *state) {
       aihc_era_indirection(original, words);
     } else {
       original->header = copy->header;
+      aihc_copy_table_insert(state->promoted, original, copy);
     }
   }
   originals->count = 0;
@@ -5946,7 +6175,8 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
                            .capability = capability,
                            .originals = &work->promote_originals,
                            .pending = &work->promote_pending,
-                           .copy_thunks = copy_thunks};
+                           .copy_thunks = copy_thunks,
+                           .promoted = &work->promoted};
   AihcValue *copy = aihc_promote_object(&state, value);
   while (!state.blocked && state.pending->count != 0) {
     AihcValue *object = state.pending->items[--state.pending->count];
@@ -5957,7 +6187,9 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   if (state.blocked) {
     /* The check walks the whole young graph, so the escape collection
        knows whether the graph reaches gen1 or a blackhole queue. */
-    AihcPromotion promotion = {.machine = machine, .copy_thunks = copy_thunks};
+    AihcPromotion promotion = {.machine = machine,
+                               .copy_thunks = copy_thunks,
+                               .promoted = &work->promoted};
     (void)aihc_promote_needs_collection(&promotion, value);
     free(promotion.seen.slots);
     free(promotion.check.items);

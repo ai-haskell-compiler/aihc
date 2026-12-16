@@ -872,10 +872,16 @@ collection:
 
 - **An immutable object.** The original stays as it is, with no forwarding
   header. Every reader of the original reads the same values as the copy,
-  so a stale pointer is harmless. Until the next local collection the
-  original and the copy both exist, and that collection copies the
-  original into gen1 when a root still names it. This floating garbage is
-  bounded by the escaped bytes.
+  so a stale pointer is harmless. The copy table of the capability records
+  the copy of each original. A later promotion that reaches the original
+  takes the recorded copy, so each original has at most one copy. The next
+  collection of the original gives the original a forwarding header to its
+  copy, so each reference goes to the copy and the original dies. Until
+  then the original and the copy both exist. This floating garbage is
+  bounded by the escaped bytes. The start of a cycle marks each recorded
+  copy, because a later promotion or collection can give it a reference.
+  Without the table, each store of a new thunk over one large young value
+  copied the value again, and the thunks kept each copy alive.
 - **A thunk.** The original becomes an indirection to the copy, so the
   evaluation of a stale pointer reaches the copy and the work is shared.
   The follow path of the evaluation, the update, and the attach follow an
