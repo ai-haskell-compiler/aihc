@@ -596,29 +596,25 @@ static void aihc_copy_table_place(AihcCopyTable *table, AihcValue *original,
   ++table->count;
 }
 
-/* Put the entries in new storage of a capacity. A capacity of zero frees
-   the storage. */
+/* Put the entries in new storage of a capacity. The capacity is a power of
+   two above the count. */
 static void aihc_copy_table_resize(AihcCopyTable *table, size_t capacity) {
+  if (capacity == 0 || capacity > SIZE_MAX / sizeof(AihcValue *) / 2) {
+    aihc_fail("promotion copy table is too large");
+  }
   AihcValue **originals = table->originals;
   AihcValue **copies = table->copies;
   size_t old_capacity = table->capacity;
-  table->originals = NULL;
-  table->copies = NULL;
+  table->originals = calloc(capacity, sizeof(AihcValue *));
+  table->copies = calloc(capacity, sizeof(AihcValue *));
+  if (table->originals == NULL || table->copies == NULL) {
+    aihc_fail("out of memory");
+  }
   table->capacity = capacity;
   table->count = 0;
-  if (capacity != 0) {
-    if (capacity > SIZE_MAX / sizeof(AihcValue *) / 2) {
-      aihc_fail("promotion copy table is too large");
-    }
-    table->originals = calloc(capacity, sizeof(AihcValue *));
-    table->copies = calloc(capacity, sizeof(AihcValue *));
-    if (table->originals == NULL || table->copies == NULL) {
-      aihc_fail("out of memory");
-    }
-    for (size_t index = 0; index < old_capacity; ++index) {
-      if (originals[index] != NULL) {
-        aihc_copy_table_place(table, originals[index], copies[index]);
-      }
+  for (size_t index = 0; index < old_capacity; ++index) {
+    if (originals[index] != NULL) {
+      aihc_copy_table_place(table, originals[index], copies[index]);
     }
   }
   free(originals);
@@ -630,8 +626,11 @@ static void aihc_copy_table_resize(AihcCopyTable *table, size_t capacity) {
 static void aihc_copy_table_insert(AihcCopyTable *table, AihcValue *original,
                                    AihcValue *copy) {
   if (table->count * 2 >= table->capacity) {
-    aihc_copy_table_resize(table,
-                           table->capacity == 0 ? 64 : table->capacity * 2);
+    size_t capacity = table->capacity == 0 ? 64 : table->capacity * 2;
+    if (capacity <= table->capacity) {
+      aihc_fail("promotion copy table is too large");
+    }
+    aihc_copy_table_resize(table, capacity);
   }
   aihc_copy_table_place(table, original, copy);
 }
