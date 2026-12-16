@@ -45,7 +45,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | integer-gmp | 1.1 | hackage:0 |  |
 | integer-logarithms | 1.0.5 | hackage:0 | array |
 | network-byte-order | 0.1.10 | hackage:0 | bytestring |
-| parser-combinators | 1.3.1 | hackage:0 |  |
+| parser-combinators | 1.4.0 | hackage:0 |  |
 | pretty | 1.1.3.6 | hackage:0 | deepseq |
 | primes | 0.2.1.0 | hackage:0 |  |
 | ram | 0.22.1 | hackage:0 | bytestring, deepseq |
@@ -70,7 +70,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | exceptions | 0.10.12 | hackage:2 | mtl, stm, transformers |
 | os-string | 2.0.11 | hackage:1 | bytestring, deepseq, exceptions |
 | filepath | 1.5.5.0 | hackage:1 | bytestring, deepseq, exceptions, os-string |
-| aihc-cpp | 2.0.0.2 | hackage:0 | bytestring, containers, deepseq, filepath, text |
+| aihc-cpp | 2.0.0.3 | hackage:0 | bytestring, containers, deepseq, filepath, text |
 | ech-config | 0.0.2 | hackage:0 | base16-bytestring, bytestring, filepath, network-byte-order |
 | hashable | 1.5.1.0 | hackage:0 | bytestring, containers, deepseq, filepath, os-string, text |
 | case-insensitive | 1.2.2.0 | hackage:0 | bytestring, deepseq, hashable, text |
@@ -84,8 +84,8 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | safe-exceptions | 0.1.7.4 | hackage:1 | deepseq, exceptions, transformers |
 | scientific | 0.3.10.0 | hackage:0 | binary, bytestring, containers, deepseq, hashable, integer-logarithms, primitive, text |
 | megaparsec | 9.8.3 | hackage:0 | array, bytestring, case-insensitive, containers, deepseq, mtl, parser-combinators, scientific, text, transformers |
-| aihc-cabal-syntax | 2.0.0.0 | hackage:0 | bytestring, containers, megaparsec, parser-combinators, text |
-| aihc-parser | 9.0.0.0 | hackage:0 | bytestring, containers, deepseq, megaparsec, prettyprinter, text |
+| aihc-cabal-syntax | 2.0.0.1 | hackage:0 | bytestring, containers, megaparsec, parser-combinators, text |
+| aihc-parser | 9.0.0.1 | hackage:0 | bytestring, containers, deepseq, megaparsec, prettyprinter, text |
 | text-short | 0.1.6.1 | hackage:0 | binary, bytestring, deepseq, hashable, text |
 | base16 | 2.0 | hackage:0 | bytestring, deepseq, primitive, text, text-short |
 | base64 | 2.1 | hackage:0 | bytestring, deepseq, text, text-short |
@@ -103,7 +103,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | lifted-base | 0.2.3.12 | hackage:0 | monad-control, transformers-base |
 | unix | 2.8.8.0 | hackage:1 | bytestring, filepath, os-string, time |
 | directory-ospath-streaming | 0.3 | hackage:1 | atomic-counter, deepseq, filepath, os-string, unix |
-| file-io | 0.1.6 | hackage:0 | bytestring, deepseq, filepath, os-string, unix |
+| file-io | 0.2.1 | hackage:0 | bytestring, deepseq, filepath, os-string, unix |
 | directory | 1.3.11.1 | hackage:0 | file-io, filepath, os-string, time, unix |
 | crypton-x509-store | 1.10.2 | hackage:1 | bytestring, containers, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-pem, crypton-x509, directory, filepath, mtl, unix |
 | crypton-x509-system | 1.10.2 | hackage:0 | bytestring, containers, crypton-x509, crypton-x509-store, directory, filepath, mtl |
@@ -112,8 +112,8 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | iproute | 1.8.2 | hackage:0 | appar, bytestring, network |
 | crypton-x509-validation | 1.11.0 | hackage:1 | bytestring, containers, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-pem, crypton-x509, crypton-x509-store, data-default, iproute, mtl, ram, time-hourglass |
 | process | 1.6.30.0 | hackage:0 | deepseq, directory, filepath, os-string, unix |
-| optparse-applicative | 0.18.1.0 | hackage:1 | prettyprinter, prettyprinter-ansi-terminal, process, text, transformers, transformers-compat |
-| tar | 0.6.4.0 | hackage:4 | array, bytestring, containers, deepseq, directory, directory-ospath-streaming, file-io, filepath, os-string, time, transformers |
+| optparse-applicative | 0.19.0.0 | hackage:1 | prettyprinter, prettyprinter-ansi-terminal, process, text, transformers |
+| tar | 0.7.2.0 | hackage:0 | array, bytestring, containers, deepseq, directory, directory-ospath-streaming, file-io, filepath, os-string, time, transformers |
 | tasty | 1.5.5 | hackage:0 | ansi-terminal, containers, optparse-applicative, stm, tagged, terminal-size, transformers, unix |
 | tasty-hunit | 0.10.2 | hackage:0 | call-stack, tasty |
 | temporary | 1.3 | hackage:0 | directory, exceptions, filepath, random, transformers, unix |
