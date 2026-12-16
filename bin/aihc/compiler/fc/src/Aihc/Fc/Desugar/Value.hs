@@ -87,6 +87,7 @@ import Aihc.Tc.Annotations
     TcRecStmt (..),
     typeAnnotation,
   )
+import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..), CoverageModule, finishCoverage, tickPrimitive)
 import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
@@ -215,7 +216,23 @@ data ValueState = ValueState
     -- and the representation of a large sum is in the type of each part of
     -- @from@ and @to@ of a derived 'Generic'. Without this table, each part
     -- converts the large type again.
-    vsClosedTypes :: !(Map (Bool, Maybe (Tc.Exact TcType), Tc.Exact TcType) Type)
+    vsClosedTypes :: !(Map (Bool, Maybe (Tc.Exact TcType), Tc.Exact TcType) Type),
+    -- | The tick boxes of the module, with @--coverage@. See
+    -- "Aihc.Fc.Coverage".
+    vsCoverage :: !(Maybe CoverageState)
+  }
+
+-- | The tick boxes that the desugarer made so far in a module.
+data CoverageState = CoverageState
+  { -- | The name of the module in the @.tix@ file.
+    coverageModule :: !Text,
+    -- | The boxes so far, the newest first. The index of a box is its
+    -- position in the reversed list.
+    coverageBoxesRev :: ![CoverageBox],
+    coverageCount :: !Int,
+    -- | Whether the desugarer makes boxes now. The two sides of a rule
+    -- get no boxes, because a box would stop the match of the rule.
+    coverageActive :: !Bool
   }
 
 data PreparedValueInterface = PreparedValueInterface
@@ -507,8 +524,10 @@ prepareValueInterface interface =
           let tyCon = dtiTyCon dataType
         ]
 
-desugarValues :: RuntimeErrorFunctions -> ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> (PackageId, Text) -> Syn.Module -> Either String [Decl]
-desugarValues runtimeErrors convertEnv typeEnv bindings interface moduleOrigin checked = do
+-- | With a module name for coverage, the desugarer puts tick boxes in the
+-- values, and the result has the boxes. See "Aihc.Fc.Coverage".
+desugarValues :: RuntimeErrorFunctions -> Maybe Text -> ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> (PackageId, Text) -> Syn.Module -> Either String ([Decl], Maybe CoverageModule)
+desugarValues runtimeErrors coverage convertEnv typeEnv bindings interface moduleOrigin checked = do
   let -- Bindings carry the key they are registered under, so this indexes
       -- them without reattaching a module of its own.
       localTypes =
@@ -536,9 +555,15 @@ desugarValues runtimeErrors convertEnv typeEnv bindings interface moduleOrigin c
             vsJoinArgument = Nothing,
             vsMatchers = Set.empty,
             vsCmdBranches = Map.empty,
-            vsClosedTypes = Map.empty
+            vsClosedTypes = Map.empty,
+            vsCoverage = (\name -> CoverageState name [] 0 True) <$> coverage
           }
-  fst <$> runStateT (desugarModuleValues checked) initialState
+  (declarations, final) <- runStateT (desugarModuleValues checked) initialState
+  pure $ case vsCoverage final of
+    Nothing -> (declarations, Nothing)
+    Just state ->
+      let (module', finished) = finishCoverage (coverageModule state) (reverse (coverageBoxesRev state)) declarations
+       in (finished, Just module')
 
 desugarModuleValues :: Syn.Module -> ValueM [Decl]
 desugarModuleValues checked = do
@@ -582,8 +607,9 @@ desugarRule rule =
         binders <- zipWithM ruleBinder (Syn.ruleBinders rule) binderTypes
         ty <- convertCheckedType resultType
         let side expression =
-              withDictionaryScope (zipWith Dictionary predicates dictionaries) $
-                withLocals [(key, (binder, binderType)) | (key, binder, binderType) <- binders] (desugarExpr expression)
+              withoutCoverage $
+                withDictionaryScope (zipWith Dictionary predicates dictionaries) $
+                  withLocals [(key, (binder, binderType)) | (key, binder, binderType) <- binders] (desugarExpr expression)
         lhs <- side (Syn.ruleLhs rule)
         rhs <- side (Syn.ruleRhs rule)
         pure
@@ -1553,7 +1579,12 @@ desugarInstanceDecl declaration =
     Syn.DeclError _ inner -> desugarInstanceDecl inner
     Syn.DeclInstance instanceDecl ->
       case Syn.instanceDeclTc instanceDecl of
-        Just instanceAnnotation -> desugarInstance instanceAnnotation instanceDecl
+        -- The code of a derived instance has the span of its @deriving@
+        -- clause, and the user did not write it. Thus it gets no tick
+        -- boxes.
+        Just instanceAnnotation
+          | Just _ <- Syn.instanceDeclDerived instanceDecl -> withoutCoverage (desugarInstance instanceAnnotation instanceDecl)
+          | otherwise -> desugarInstance instanceAnnotation instanceDecl
         Nothing -> failValue "missing type-checker annotation for instance declaration"
     _ -> pure []
 
@@ -2199,8 +2230,12 @@ desugarTopValue :: Map Text InlineSpec -> TopValue -> ValueM ValDecl
 desugarTopValue specs top = do
   body <-
     case topGroup top of
-      FunctionGroup _ name matches _ -> withFunctionMatchContext name matches (desugarMatches (topType top) matches)
-      PatternGroup _ name rhs _ -> withMatchContext ("function " <> name) (Syn.knownSourceSpan (rhsSourceSpan rhs)) (desugarMatches (topType top) [emptyMatch rhs])
+      FunctionGroup _ name matches _ ->
+        tickExpr (coveringSpan (mapMaybe (Syn.knownSourceSpan . Syn.matchSourceSpan) matches)) (TopLevelBox [name])
+          =<< withFunctionMatchContext name matches (desugarMatches (topType top) matches)
+      PatternGroup _ name rhs _ ->
+        tickExpr (Syn.knownSourceSpan (rhsSourceSpan rhs)) (TopLevelBox [name])
+          =<< withMatchContext ("function " <> name) (Syn.knownSourceSpan (rhsSourceSpan rhs)) (desugarMatches (topType top) [emptyMatch rhs])
   ty <- convertCheckedType (topType top)
   vis <- termVisibility (nameText (topCoreName top))
   pure
@@ -3908,24 +3943,9 @@ desugarGuardQualifiers :: TcType -> Type -> Maybe Expr -> [Syn.GuardQualifier] -
 desugarGuardQualifiers resultType resultType' next qualifiers success =
   case qualifiers of
     [] -> success
+    Syn.GuardSourceSpan span' (Syn.GuardExpr condition) : rest -> guardExpression (Just span') condition rest
     Syn.GuardSourceSpan _ inner : rest -> desugarGuardQualifiers resultType resultType' next (inner : rest) success
-    Syn.GuardExpr condition : rest -> do
-      condition' <- desugarExpr condition
-      conditionType <- requiredExprType condition
-      binder <- freshBinder "_guard" conditionType
-      trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-      falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
-      body <- desugarGuardQualifiers resultType resultType' next rest success
-      failure <- guardFailure resultType' next binder
-      pure
-        ( caseFromList
-            condition'
-            (Just binder)
-            resultType'
-            [ Alt (AltData trueName) [] [] body,
-              Alt (AltData falseName) [] [] failure
-            ]
-        )
+    Syn.GuardExpr condition : rest -> guardExpression Nothing condition rest
     Syn.GuardPat pattern' scrutinee : rest -> do
       scrutinee' <- desugarExpr scrutinee
       scrutineeType <- requiredExprType scrutinee
@@ -3942,6 +3962,27 @@ desugarGuardQualifiers resultType resultType' next qualifiers success =
       pure (ExLet (Bind binder scrutinee') body)
     Syn.GuardLet declarations : rest ->
       desugarLocalDecls declarations (pure resultType) (desugarGuardQualifiers resultType resultType' next rest success)
+  where
+    -- The span of a guard is on the guard, and the condition can have no
+    -- span of its own. The boxes of the guard use the span of the guard.
+    guardExpression span' condition rest = do
+      condition' <- desugarExpr condition
+      (onTrue, onFalse) <- binaryTicks GuardBinBox span' condition
+      conditionType <- requiredExprType condition
+      binder <- freshBinder "_guard" conditionType
+      trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
+      falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
+      body <- desugarGuardQualifiers resultType resultType' next rest success
+      failure <- guardFailure resultType' next binder
+      pure
+        ( caseFromList
+            condition'
+            (Just binder)
+            resultType'
+            [ Alt (AltData trueName) [] [] (onTrue body),
+              Alt (AltData falseName) [] [] (onFalse failure)
+            ]
+        )
 
 -- | The expression that runs when a guard fails. Without a later
 -- alternative, an empty case on the guard value reports the failure.
@@ -3976,8 +4017,8 @@ desugarExpr expression =
       | isLambdaSyntax inner,
         Just known <- Syn.knownSourceSpan span' -> do
           location <- sourceLocationOf known
-          noteLambda location <$> withExprSpan (Just known) (desugarExpr inner)
-      | otherwise -> withExprSpan (Syn.knownSourceSpan span') (desugarExpr inner)
+          expressionBox span' inner . noteLambda location =<< withExprSpan (Just known) (desugarExpr inner)
+      | otherwise -> expressionBox span' inner =<< withExprSpan (Syn.knownSourceSpan span') (desugarExpr inner)
     Syn.EVar name
       | Just key <- cmdBranchKey name -> do
           branch <- Map.lookup key <$> gets vsCmdBranches
@@ -4320,6 +4361,7 @@ desugarRebindableIf methodName condition thenExpression elseExpression = do
 desugarIf :: TcType -> Syn.Expr -> Syn.Expr -> Syn.Expr -> ValueM Expr
 desugarIf resultType condition thenExpression elseExpression = do
   condition' <- desugarExpr condition
+  (onTrue, onFalse) <- binaryTicks CondBinBox Nothing condition
   conditionType <- requiredExprType condition
   binder <- freshBinder "_if" conditionType
   resultType' <- convertCheckedType resultType
@@ -4332,8 +4374,8 @@ desugarIf resultType condition thenExpression elseExpression = do
         condition'
         (Just binder)
         resultType'
-        [ Alt (AltData trueName) [] [] thenExpression',
-          Alt (AltData falseName) [] [] elseExpression'
+        [ Alt (AltData trueName) [] [] (onTrue thenExpression'),
+          Alt (AltData falseName) [] [] (onFalse elseExpression')
         ]
     )
 
@@ -4466,18 +4508,32 @@ desugarApplication function argument = do
 -- continuation-passing style, such as the token parser of @parsec@
 -- (@seq newpos $ seq newstate $ cok ...@), then uses stack in proportion to
 -- its input.
+--
+-- With @--coverage@, a tick box can be around the operator. The direct
+-- form then keeps the ticks of the operator around the result.
 applyDesugared :: Expr -> Expr -> Expr
 applyDesugared function argument =
   case function of
-    ExApp operator left
-      | isLibraryDollar operator -> applyDesugared left argument
-    ExApp (ExLam first (ExLam second (ExCase (ExVar scrutinee) evaluated (Alt AltDefault [] [] (ExVar result) :| [])))) value
+    ExApp (peelTicks -> (ticks, operator)) left
+      | isLibraryDollar operator -> foldr withTick (applyDesugared left argument) ticks
+    ExApp (peelTicks -> (ticks, ExLam first (ExLam second (peelTicks -> (innerTicks, ExCase (ExVar scrutinee) evaluated (Alt AltDefault [] [] (ExVar result) :| [])))))) value
       | scrutinee == binderName first,
         result == binderName second,
         nameText (binderName first) == "seq_first",
         nameText (binderName second) == "seq_second" ->
-          ExCase value evaluated (Alt AltDefault [] [] argument :| [])
+          foldr withTick (ExCase value evaluated (Alt AltDefault [] [] argument :| [])) (ticks <> innerTicks)
     _ -> ExApp function argument
+
+-- | The tick calls around an expression, outermost first, and the
+-- expression inside them.
+peelTicks :: Expr -> ([Expr], Expr)
+peelTicks expression =
+  case expression of
+    ExCase tick Nothing (Alt AltDefault [] [] inner :| [])
+      | ExForeignCall call _ _ <- tick,
+        nameText (foreignCallName call) == tickPrimitive ->
+          let (ticks, rest) = peelTicks inner in (tick : ticks, rest)
+    _ -> ([], expression)
 
 -- | Whether the expression is a use of the library @($)@. Its type
 -- arguments do not change it.
@@ -6991,6 +7047,130 @@ withExprSpan span' action = do
   result <- action
   modify' $ \state -> state {vsExprSpan = previous}
   pure result
+
+-- | Put an expression box on the desugared expression of a span, with
+-- @--coverage@. A span directly around a different span gets no box of
+-- its own: the inner span gets the box, as a parenthesis does in GHC.
+expressionBox :: Syn.SourceSpan -> Syn.Expr -> Expr -> ValueM Expr
+expressionBox span' inner desugared
+  | spannedDirectly inner = pure desugared
+  | otherwise = tickExpr (Syn.knownSourceSpan span') (ExpBox False) desugared
+  where
+    spannedDirectly expression =
+      case expression of
+        Syn.ESourceSpan {} -> True
+        Syn.EParen next -> spannedDirectly next
+        Syn.ETc _ next -> spannedDirectly next
+        _ -> False
+
+-- | Count each evaluation of an expression in a new box, with
+-- @--coverage@. The box of a function counts the calls: the tick goes
+-- below the lambdas. A span that 'Nothing' or the module does not know
+-- gets no box.
+tickExpr :: Maybe Syn.SourceSpan -> BoxLabel -> Expr -> ValueM Expr
+tickExpr maybeSpan label expression = do
+  tick <- newTick maybeSpan label
+  pure (maybe expression (`underLambdas` expression) tick)
+  where
+    underLambdas tick expr =
+      case expr of
+        ExLam binder body -> ExLam binder (underLambdas tick body)
+        ExTyLam binder body -> ExTyLam binder (underLambdas tick body)
+        _ -> withTick tick expr
+
+-- | Evaluate the tick, then the expression.
+withTick :: Expr -> Expr -> Expr
+withTick tick expression = ExCase tick Nothing (Alt AltDefault [] [] expression :| [])
+
+-- | A new box and the tick call that counts it, with @--coverage@. The
+-- hash and the count of the call are 0 here. 'finishCoverage' gives them
+-- their values when the module is complete.
+newTick :: Maybe Syn.SourceSpan -> BoxLabel -> ValueM (Maybe Expr)
+newTick maybeSpan label = do
+  coverage <- gets vsCoverage
+  case (coverage, maybeSpan >>= Syn.knownSourceSpan) of
+    (Just state, Just span')
+      | coverageActive state,
+        Syn.sourceSpanStartLine span' > 0 -> do
+          let index = coverageCount state
+              box =
+                CoverageBox
+                  { boxStartLine = Syn.sourceSpanStartLine span',
+                    boxStartColumn = Syn.sourceSpanStartCol span',
+                    boxEndLine = Syn.sourceSpanEndLine span',
+                    -- The end column of a span is the column after the
+                    -- part. The end column of a box is the last column of
+                    -- the part.
+                    boxEndColumn = max 1 (Syn.sourceSpanEndCol span' - 1),
+                    boxLabel = label
+                  }
+          modify' $ \current -> current {vsCoverage = Just state {coverageBoxesRev = box : coverageBoxesRev state, coverageCount = index + 1}}
+          package <- gets (cePrimPackage . vsConvertEnv)
+          kinds <- valueKinds
+          addrRepresentation <- convertRuntimeRep (addrRep kinds)
+          intRepresentation <- convertRuntimeRep (intRep kinds)
+          let primType name = TcTyCon (mkTyConWithOrigin package "GHC.Prim" name 0) []
+              intType = primType "Int#"
+          callType <- convertCheckedType (TcFunTy (primType "Addr#") (TcFunTy intType (TcFunTy intType (TcFunTy intType intType))))
+          addrType <- convertCheckedType (primType "Addr#")
+          intType' <- convertCheckedType intType
+          let name = Name tickPrimitive SortValue (OriginTop package "GHC.Prim")
+              moduleName' = BS.pack (map (fromIntegral . fromEnum) (T.unpack (coverageModule state)))
+              int value = ExLit (LitInt intRepresentation value) intType'
+          pure (Just (ExForeignCall (ForeignCall name Prim [] callType) [] [ExLit (LitAddr addrRepresentation moduleName') addrType, int 0, int 0, int (toInteger index)]))
+    _ -> pure Nothing
+
+-- | Make no boxes in the action.
+withoutCoverage :: ValueM a -> ValueM a
+withoutCoverage action = do
+  previous <- gets vsCoverage
+  case previous of
+    Nothing -> action
+    Just state -> do
+      modify' $ \current -> current {vsCoverage = Just state {coverageActive = False}}
+      result <- action
+      modify' $ \current -> current {vsCoverage = (\now -> now {coverageActive = coverageActive state}) <$> vsCoverage current}
+      pure result
+
+-- | The two boxes of a Boolean test: one counts the results 'True', and
+-- one counts the results 'False'. A test that is the name @otherwise@ or
+-- the constructor 'True' cannot give 'False', so it gets no boxes. The
+-- boxes have the given span, or else the span of the condition.
+binaryTicks :: CondBox -> Maybe Syn.SourceSpan -> Syn.Expr -> ValueM (Expr -> Expr, Expr -> Expr)
+binaryTicks kind given condition
+  | alwaysTrue condition = pure (id, id)
+  | otherwise = do
+      let span' = (given >>= Syn.knownSourceSpan) <|> exprSourceSpan condition
+      onTrue <- newTick span' (BinBox kind True)
+      onFalse <- newTick span' (BinBox kind False)
+      pure (maybe id withTick onTrue, maybe id withTick onFalse)
+  where
+    alwaysTrue expression =
+      case expression of
+        Syn.ESourceSpan _ inner -> alwaysTrue inner
+        Syn.EParen inner -> alwaysTrue inner
+        Syn.ETc _ inner -> alwaysTrue inner
+        Syn.EVar name -> Syn.nameText name `elem` ["otherwise", "True"]
+        _ -> False
+
+-- | The span of an expression: the first span around it. An operator
+-- application and a function application can have no span of their own.
+-- Their span then goes from the span of the first part to the span of
+-- the last part.
+exprSourceSpan :: Syn.Expr -> Maybe Syn.SourceSpan
+exprSourceSpan expression =
+  case expression of
+    Syn.ESourceSpan span' inner -> Syn.knownSourceSpan span' <|> exprSourceSpan inner
+    Syn.EParen inner -> exprSourceSpan inner
+    Syn.ETc _ inner -> exprSourceSpan inner
+    Syn.EInfix left _ right -> joined left right
+    Syn.EApp function argument -> joined function argument
+    _ -> Nothing
+  where
+    joined first lastPart =
+      case (exprSourceSpan first, exprSourceSpan lastPart) of
+        (Just start, Just end) -> Just (mergeSourceSpans start end)
+        (start, end) -> start <|> end
 
 -- | Take the match context and give the expression that a failed match
 -- gives: a call of @patError@ with the context. The matches inside the

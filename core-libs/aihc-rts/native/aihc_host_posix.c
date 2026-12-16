@@ -499,8 +499,10 @@ uint8_t *aihc_host_map_regions(size_t count) {
 
 void aihc_host_discard_regions(void *base, size_t count) {
 #if defined(__APPLE__)
-  /* On macOS, MADV_DONTNEED keeps the pages. MADV_FREE gives them back. */
-  (void)madvise(base, count << AIHC_REGION_SHIFT, MADV_FREE);
+  /* On macOS, MADV_DONTNEED keeps the pages. MADV_FREE_REUSABLE gives them
+     back and removes them from the resident count at once, as the system
+     allocator does. */
+  (void)madvise(base, count << AIHC_REGION_SHIFT, MADV_FREE_REUSABLE);
 #else
   (void)madvise(base, count << AIHC_REGION_SHIFT, MADV_DONTNEED);
 #endif

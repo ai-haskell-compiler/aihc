@@ -41,7 +41,7 @@ library
 
   hs-source-dirs: src
   build-depends:
-    aeson >=2.0 && <2.3,
+    aeson >=2.0 && <2.4,
     aeson-pretty,
     aihc:hackage,
     aihc:package-plan,
@@ -54,7 +54,7 @@ library
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
     monoidmap >=0.2.0.0 && <0.3,
-    optparse-applicative >=0.16 && <0.19,
+    optparse-applicative >=0.16 && <0.20,
     prettyprinter,
     text >=2.1.4 && <2.2,
     transformers,

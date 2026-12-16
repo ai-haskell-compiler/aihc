@@ -7,8 +7,10 @@ not in the tables. For each new package, the script compiles the latest
 release with `cabal build` and GHC. If GHC compiles it, the script compiles
 the same release with `aihc install NAME-VERSION --lint`. Then, the script
 runs the test suites of the release with `cabal test`. If they pass with
-GHC, the script runs them with `aihc test DIR --lint`. The aihc of these
-commands is the aihc of the checkout. The released aihc runs it with
+GHC, the script runs them with `aihc test DIR --lint`. Both compilers use
+optimization level 1: cabal gives `-O1` to GHC, and the script gives `-O 1`
+to aihc. The option `-O LEVEL` sets a different level for aihc. The aihc
+of these commands is the aihc of the checkout. The released aihc runs it with
 `aihc run exe:aihc`.
 
 The Tests column gives one of these values:
@@ -30,11 +32,11 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 453
-- Packages that compile with aihc: 437
+- Packages that compile with aihc: 436
 - Packages that do not compile with GHC: 407
-- Packages whose test suites pass with aihc: 218
-- Packages whose test suites fail with aihc: 29
-- Packages whose test suites fail with GHC: 62
+- Packages whose test suites pass with aihc: 221
+- Packages whose test suites fail with aihc: 26
+- Packages whose test suites fail with GHC: 61
 
 ## Packages that compile with GHC
 
@@ -203,7 +205,7 @@ compile again the packages that failed with aihc, give the option
 | fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
 | file-embed | 0.0.16.0 | pass | pass |  |
-| filepath | 1.5.5.0 | pass | fail | tests/filepath-equivalent-tests/Gen.hs:53:12: error: unsolved constraint Arbitrary (AndShrinking (GenericArbitraryRec (': 6 (': 2 (': 2 (': 1 '[]))))) WindowsFi |
+| filepath | 1.5.5.0 | pass | pass |  |
 | fingertree | 0.1.6.3 | pass | pass |  |
 | flatparse | 0.5.6.1 | pass | pass |  |
 | foldl | 1.4.18 | pass | ghc fail |  |
@@ -256,7 +258,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code 1) |
+| hspec-core | 2.11.18 | pass | pass |  |
 | hspec-discover | 2.11.18 | pass | pass |  |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
@@ -338,7 +340,7 @@ compile again the packages that failed with aihc, give the option
 | persistent | 2.18.1.0 | pass | pass |  |
 | persistent-mongoDB | 2.13.1.0 | fail | - | The plan has packages with known defects: |
 | persistent-postgresql | 2.14.3.0 | pass | ghc fail |  |
-| persistent-sqlite | 2.13.3.1 | pass | fail | src/Init.hs:87:8: error: module ‘Control.Monad.Logger’ not found |
+| persistent-sqlite | 2.13.3.1 | pass | pass |  |
 | persistent-template | 2.12.0.0 | pass | none |  |
 | phino | 0.0.173 | pass | ghc fail |  |
 | pointed | 5.0.5 | pass | none |  |
@@ -376,8 +378,8 @@ compile again the packages that failed with aihc, give the option
 | retry | 0.9.3.1 | pass | pass |  |
 | safe | 0.3.21 | pass | pass |  |
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
-| sbp | 6.5.2 | pass | pass |  |
-| sbv | 14.9 | pass | ghc fail |  |
+| sbp | 6.5.2 | fail | - | timed out after 1800 seconds |
+| sbv | 14.9 | fail | - | In sbv-14.9: FC lint failed after simplify [1] Data.SBV.Compilers.C.Tuple: |
 | scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
@@ -417,7 +419,7 @@ compile again the packages that failed with aihc, give the option
 | swagger2 | 2.9.2 | pass | ghc fail |  |
 | swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
-| syntactic | 3.8.5 | fail | - | src/Language/Syntactic/Sugar.hs:137:12: error: unsolved constraint SyntacticN f (SmartFun t0 sig) |
+| syntactic | 3.8.5 | pass | pass |  |
 | system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
 | tagged | 0.9 | pass | none |  |
 | tar | 0.7.2.0 | pass | pass |  |

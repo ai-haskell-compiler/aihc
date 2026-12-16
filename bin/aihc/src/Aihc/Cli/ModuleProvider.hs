@@ -12,6 +12,7 @@ module Aihc.Cli.ModuleProvider
     ProviderCache,
     ResolvedModuleFacts (..),
     TypedModuleFacts (..),
+    TypedModuleDigests (..),
     ModuleReach (..),
     ModuleFacts (..),
     newModuleProvider,
@@ -23,6 +24,7 @@ module Aihc.Cli.ModuleProvider
     providerOriginInterfacePath,
     providerResolved,
     providerTyped,
+    providerTypedDigests,
     providerInstanceFacts,
     interfaceInstanceProviders,
     providerReadInterface,
@@ -71,6 +73,8 @@ data PackageSource
         graphOutputRoot :: FilePath,
         graphResolved :: Text -> IO ResolvedModuleFacts,
         graphTyped :: Text -> IO TypedModuleFacts,
+        -- | The digests of 'graphTyped', without the facts.
+        graphTypedDigests :: Text -> IO TypedModuleDigests,
         -- | The instance facts the unit of the module declares itself.
         graphOwnFacts :: Text -> IO TcInterface
       }
@@ -100,6 +104,15 @@ data TypedModuleFacts = TypedModuleFacts
     typedModuleSuccess :: !Bool
   }
 
+-- | What a consumer takes from a module to find whether its own type
+-- artifacts can be reused: the digests of 'TypedModuleFacts' and the
+-- success. A query of the digests reads no facts.
+data TypedModuleDigests = TypedModuleDigests
+  { typedDigestType :: !Text,
+    typedDigestFacts :: !Text,
+    typedDigestSuccess :: !Bool
+  }
+
 -- | A module and the facts that it can refer to: its own facts, and the
 -- facts of each module below it in the import graph. The map has one
 -- interface for each module, and all consumers share that interface.
@@ -122,6 +135,9 @@ data ModuleProvider = ModuleProvider
   { providerModules :: !(Map Text [Package]),
     providerResolved :: ModuleKey -> IO ResolvedModuleFacts,
     providerTyped :: ModuleKey -> IO TypedModuleFacts,
+    -- | The digests of 'providerTyped'. For a module of a store package,
+    -- the query reads only the digests file of the package.
+    providerTypedDigests :: ModuleKey -> IO TypedModuleDigests,
     -- | Where each dependency package keeps the artifacts of its modules.
     providerRoots :: Map PackageId FilePath,
     providerReexports :: Map ModuleKey (PackageId, Text),
@@ -278,6 +294,13 @@ newModuleProvider indexOf cache locator dependencies = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity
         typedAt identity source original
+      typedDigests key = do
+        (source, name) <- moduleSource key
+        case source of
+          GraphPackage {graphTypedDigests} -> graphTypedDigests name
+          StorePackage directory -> do
+            digests <- moduleDigests directory name
+            pure (TypedModuleDigests (moduleTypeDigest digests) (moduleFactsDigest digests) True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
@@ -325,6 +348,7 @@ newModuleProvider indexOf cache locator dependencies = do
       { providerModules = modules,
         providerResolved = resolved,
         providerTyped = typed,
+        providerTypedDigests = typedDigests,
         providerRoots = Map.mapMaybe sourceRoot (Map.union sources locator),
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,

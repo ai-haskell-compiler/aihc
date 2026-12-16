@@ -5496,12 +5496,75 @@ static void aihc_collect_for(AihcCapability *capability, AihcGcReason reason,
   }
 }
 
+/* Sweep each unswept segment. The caller holds the heap lock, and no gen2
+   cycle is active. */
+static void aihc_sweep_all(AihcCapability *capability) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  aihc_gen2_lock_acquire();
+  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
+    AihcSizeClass *class = &aihc_size_classes[index];
+    while (class->unswept != NULL) {
+      AihcSegment *segment = class->unswept;
+      class->unswept = segment->link;
+      aihc_segment_sweep(capability, class, segment);
+    }
+  }
+  aihc_gen2_lock_release();
+  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
+}
+
+/* Free the storage of an empty worklist. The next push allocates again. */
+static void aihc_worklist_release(AihcValueWorklist *list) {
+  if (list->count == 0) {
+    free(list->items);
+    *list = (AihcValueWorklist){0};
+  }
+}
+
+/* Free the storage of the empty worklists of each capability, and of the
+   mark stack when no gen2 cycle is active. A worklist keeps its storage
+   between collections, and one large promotion or mark can make it
+   hundreds of megabytes. The caller holds the heap lock. */
+static void aihc_worklists_release(AihcMachine *machine) {
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    AihcGcWork *work = &aihc_gc_works[machine->capabilities[index]->index];
+    aihc_worklist_release(&work->statics);
+    aihc_worklist_release(&work->pinned);
+    aihc_worklist_release(&work->gen2);
+    aihc_worklist_release(&work->promote_originals);
+    aihc_worklist_release(&work->promote_pending);
+  }
+  if (!machine->gen2_cycle_active && aihc_mark_stack.count == 0) {
+    free(aihc_mark_stack.items);
+    aihc_mark_stack = (AihcMarkStack){0};
+  }
+}
+
+/* A program asks for a full collection when it needs the memory of its
+   dead data, as before it starts a large child process. The collection
+   sweeps only one slice of gen2, and the free list keeps the free regions.
+   Thus the step after the collection sweeps all of gen2 and gives the free
+   memory back to the host, as GHC does after a major collection. The
+   empty worklists of the collector give back their storage too. */
 void aihc_gc_collect_generation(AihcCapability *capability, unsigned generation,
                                 uint64_t root_count, AihcSlot *roots,
                                 const AihcSrt *srt) {
   aihc_collect(capability, AIHC_GC_REASON_REQUEST,
                generation > 2 ? 2 : generation, 0, 0, 0, root_count, roots,
                srt);
+  if (generation < 2) {
+    return;
+  }
+  AihcMachine *machine = capability->machine;
+  aihc_stop_begin(capability, root_count, roots);
+  aihc_heap_lock(machine);
+  if (!machine->gen2_cycle_active) {
+    aihc_sweep_all(capability);
+  }
+  aihc_worklists_release(machine);
+  aihc_regions_trim();
+  aihc_heap_unlock(machine);
+  aihc_stop_end(capability);
 }
 
 void aihc_gc_start_cycle(AihcCapability *capability, uint64_t root_count,

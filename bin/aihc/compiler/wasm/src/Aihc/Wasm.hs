@@ -13,4 +13,4 @@ import Aihc.DataFiles (getDataFileName)
 -- C bindings of the runtime are generated from it; see
 -- @scripts/update-wit-bindings.sh@.
 wasip3WorldPath :: IO FilePath
-wasip3WorldPath = getDataFileName "compiler/wasm/runtime/wit"
+wasip3WorldPath = getDataFileName "wasm/wit"

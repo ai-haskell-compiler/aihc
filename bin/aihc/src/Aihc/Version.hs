@@ -1,8 +1,9 @@
 -- | The version of the aihc package.
 --
--- The version comes from the generated @Paths_aihc@ module. As in
--- "Aihc.DataFiles", a @NOINLINE@ binding keeps that module out of this
--- module's interface, so the install prefix does not reach the importers.
+-- The version comes from the generated @Paths_aihc@ module. That module
+-- also has the install prefix. A @NOINLINE@ binding keeps that module out
+-- of the interface of this module. Thus, the prefix does not go into the
+-- importers, and a change of the prefix does not compile them again.
 module Aihc.Version
   ( aihcVersion,
   )

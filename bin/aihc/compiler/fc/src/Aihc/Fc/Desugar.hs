@@ -21,6 +21,7 @@ where
 
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Convert
+import Aihc.Fc.Coverage (CoverageModule)
 import Aihc.Fc.Desugar.Value (PreparedValueInterface, RuntimeErrorFunctions (..), ValueFacts (..), desugarValues, noRuntimeErrorFunctions, joinSourceLocations, prepareValueInterface, spanSourceLocation)
 import Aihc.Fc.Imports (emptyImports, importsForProgramLookup, pruneImports)
 import Aihc.Fc.Name
@@ -111,7 +112,10 @@ import Data.Text qualified as T
 data FcDesugarResult = FcDesugarResult
   { dsProgram :: !Program,
     dsSuccess :: !Bool,
-    dsErrors :: ![String]
+    dsErrors :: ![String],
+    -- | The tick boxes of the module, when the configuration asks for
+    -- coverage. See "Aihc.Fc.Coverage".
+    dsCoverage :: !(Maybe CoverageModule)
   }
   deriving (Show)
 
@@ -126,7 +130,11 @@ data DesugarConfig = DesugarConfig
     exportedNames :: !(Maybe (Set (ResolutionNamespace, Text))),
     -- | The functions that a failed pattern match and a failed record
     -- selection call. Without them, such a failure stops the program.
-    runtimeErrorFunctions :: !RuntimeErrorFunctions
+    runtimeErrorFunctions :: !RuntimeErrorFunctions,
+    -- | With a name, the desugarer puts tick boxes in the values of the
+    -- module, and the name is the name of the module in the @.tix@ file.
+    -- See "Aihc.Fc.Coverage".
+    desugarCoverage :: !(Maybe Text)
   }
   deriving (Show)
 
@@ -159,14 +167,15 @@ moduleDesugarConfig kinds prim package moduleName' exports =
     { primPackageId = prim,
       desugarKinds = kinds,
       exportedNames = Set.union (compilerVisibleNames moduleName') <$> exportedLocalNames package moduleName' exports,
-      runtimeErrorFunctions = noRuntimeErrorFunctions
+      runtimeErrorFunctions = noRuntimeErrorFunctions,
+      desugarCoverage = Nothing
     }
 
 -- | The configuration of a caller that knows of no export list, and so
 -- keeps every top-level name public.
 allPublicDesugarConfig :: TcKinds -> PackageId -> DesugarConfig
 allPublicDesugarConfig kinds prim =
-  DesugarConfig {primPackageId = prim, desugarKinds = kinds, exportedNames = Nothing, runtimeErrorFunctions = noRuntimeErrorFunctions}
+  DesugarConfig {primPackageId = prim, desugarKinds = kinds, exportedNames = Nothing, runtimeErrorFunctions = noRuntimeErrorFunctions, desugarCoverage = Nothing}
 
 -- | The names of one module that the compiler builds references to on its
 -- own, from whatever module it is desugaring, and that the export list of
@@ -409,14 +418,15 @@ desugarModuleFcWith config bindings interface checked =
     then failedDesugar (map show (tcModuleDiagnostics checked))
     else case desugarFromInterface config bindings interface checked of
       Left message -> failedDesugar [message]
-      Right program ->
+      Right (program, coverage) ->
         FcDesugarResult
           { dsProgram = program,
             dsSuccess = True,
-            dsErrors = []
+            dsErrors = [],
+            dsCoverage = coverage
           }
 
-desugarFromInterface :: DesugarConfig -> [TcBindingResult] -> DesugarFacts -> Module -> Either String Program
+desugarFromInterface :: DesugarConfig -> [TcBindingResult] -> DesugarFacts -> Module -> Either String (Program, Maybe CoverageModule)
 desugarFromInterface config moduleBindings facts checked = do
   let convertEnv = factsConvertEnv config facts
       (packageId, currentModule) = resolvedModuleOrigin checked
@@ -436,7 +446,7 @@ desugarFromInterface config moduleBindings facts checked = do
         (dsDecl convertEnv packageId currentModule dataTypes tyCons classes typeFamilyInstances bindings)
         (Syn.moduleDecls checked)
   let typeEnv = TypeOf.typeEnvFromProgram (cePrimPackage convertEnv) (Program emptyImports typeDecls Map.empty)
-  valueDecls <- desugarValues (runtimeErrorFunctions config) convertEnv typeEnv moduleBindings valueFacts moduleOrigin checked
+  (valueDecls, coverage) <- desugarValues (runtimeErrorFunctions config) (desugarCoverage config) convertEnv typeEnv moduleBindings valueFacts moduleOrigin checked
   let decls = typeDecls <> valueDecls
       baseProgram = Program emptyImports decls Map.empty
   imports <-
@@ -447,7 +457,7 @@ desugarFromInterface config moduleBindings facts checked = do
   -- Normalization drops a binding nothing uses, and with it the last use of
   -- an import, so the imports are pruned after it.
   let normalized = pruneImports (normalizeProgram (primPackageId config) (Program imports decls (sourceLocations moduleOrigin (Syn.moduleDecls checked))))
-  pure (canonicalForeignCalls (tidyProgramWithTidiedImports normalized))
+  pure (canonicalForeignCalls (tidyProgramWithTidiedImports normalized), coverage)
 
 headerIndex :: ConvertEnv -> TcInterface -> Map.Map Name HeaderSource
 headerIndex convertEnv interface =
@@ -660,7 +670,8 @@ failedDesugar messages =
   FcDesugarResult
     { dsProgram = Program emptyImports [] Map.empty,
       dsSuccess = False,
-      dsErrors = messages
+      dsErrors = messages,
+      dsCoverage = Nothing
     }
 
 -- | Index bindings by the identity they carry. A binding names the module

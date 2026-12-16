@@ -6,9 +6,6 @@
 # Each command uses the same flags, so the commands share the build root.
 # The core libraries with test suites have no aihc.lock, so the test
 # commands do not give --locked.
-# aihc test does not give the data directory of the aihc package to its
-# test suites as cabal test does. The suites read the data from the source.
-export aihc_datadir := justfile_directory() / "bin/aihc"
 # -Wall -Werror makes each warning of the local packages an error.
 aihc_warnings := "-Wall -Werror"
 aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings + " --test-option=--hide-successes"

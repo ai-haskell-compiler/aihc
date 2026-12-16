@@ -1,0 +1,17 @@
+extensions: [TypeFamilies, StandaloneDeriving, GeneralizedNewtypeDeriving, DerivingStrategies, FlexibleContexts, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, StandaloneDeriving, GeneralizedNewtypeDeriving, DerivingStrategies, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  import GHC.Classes (Eq (..))
+  class Core backend where
+    data BackendKey backend
+  class Entity record where
+    data Key record
+  data RecordGeneric backend = RecordGeneric
+  instance Entity (RecordGeneric backend) where
+    newtype Key (RecordGeneric backend) = RecordKey (BackendKey backend)
+  deriving newtype instance (Eq (BackendKey b)) => Eq (Key (RecordGeneric b))
+typechecks: [true]
+status: pass
+reason: The newtype instance argument RecordGeneric backend names the variable of the field type. The match with the target Key (RecordGeneric b) gives the field the type BackendKey b, and the given Eq (BackendKey b) proves the coercion. The persistent generic keys need this.

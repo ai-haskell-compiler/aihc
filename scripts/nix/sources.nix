@@ -54,7 +54,9 @@
   # The core libraries carry headers of their own: a capi import of
   # Foreign.C.Error names one, and its wrapper is compiled against it.
   # The runtime package aihc-rts is C, headers and Lir units.
-  coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir"];
+  # aihc-data has the WIT world of the wasm32-wasip3 link and the driver of
+  # the WebAssembly engine.
+  coreLibrarySourceSuffixes = exampleSourceSuffixes ++ [".c" ".h" ".lir" ".wit" ".mjs"];
 
   projectPackagePrefixes = ["bin/" "components/" "tooling/" "core-libs/"];
 
@@ -87,50 +89,6 @@ in rec {
   systemCxxStdLibSrc = mkComponentSrc "/core-libs/system-cxx-std-lib" [
     ".cabal"
   ];
-
-  aihcSrc =
-    mkRootSubsetSrc [
-      "bin/aihc/"
-      "core-libs/aihc-prim/src/Aihc/Prim/IO.hs"
-      "core-libs/aihc-prim/src/GHC/Classes.hs"
-      "core-libs/aihc-prim/src/GHC/Prim.hs"
-      "core-libs/aihc-prim/src/GHC/Tuple.hs"
-      "core-libs/aihc-prim/src/GHC/Types.hs"
-    ] [
-      ".hs"
-      ".hs-boot"
-      ".cabal"
-      ".c"
-      # The C++ source of the cxx-sources build fixture.
-      ".cpp"
-      # The Objective-C source of the cxx-sources build fixture.
-      ".m"
-      ".h"
-      ".wit"
-      # The engine driver of Aihc.Wasm.Engine.
-      ".mjs"
-      ".yaml"
-      ".yml"
-      ".fc"
-      ".lir"
-      # The golden assembly of the native backends.
-      ".s"
-      # The assembly source of the asm-sources build fixture.
-      ".S"
-      "expected.txt"
-      # The package file that a splice of the engine-splices fixture reads.
-      "table.txt"
-      # The configure script and header template of the install fixture for
-      # build-type Configure packages.
-      "configure"
-      ".h.in"
-      # The .hsc sources of the code-quality install fixtures.
-      ".hsc"
-      # The .chs sources of the code-quality install fixtures.
-      ".chs"
-      # The project file of the test-suites build fixture.
-      "cabal.project"
-    ];
 
   examplesSrc = mkRootSubsetSrc ["examples/"] exampleSourceSuffixes;
 

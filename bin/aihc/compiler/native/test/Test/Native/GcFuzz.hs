@@ -94,7 +94,8 @@ tests =
           testCase "promotes gen1 at a bridge collection with several capabilities" (checkScript getDriver bridgeGen1Script),
           testCase "copies a young thunk into the value of a global thunk without a collection" (checkScript getDriver globalUpdateScript),
           testCase "drops the stable name of a thunk that raised when its raise closure dies" (checkScript getDriver deadRaiseStableScript),
-          testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript)
+          testCase "scans the frames below a raise that collects" (checkScript getDriver raiseCollectionFramesScript),
+          testCase "promotes a thunk that a raise updated" (checkScript getDriver raisedPromotionScript)
         ]
 
 -- | A yield claims thunk 3, and then the thread raises with a full
@@ -120,6 +121,30 @@ raiseCollectionFramesScript =
     CYield,
     CFill 0,
     CRaise (VHeap 5),
+    CCollect
+  ]
+
+-- | A yield claims thunk 3, and a raise updates it with a raise closure.
+-- The closure is a young thunk, and the promotion of thunk 3 reaches it
+-- through the indirection. A young thunk stops a copy, so the promotion
+-- collects. The model does not know the age of a raise closure, and it
+-- must accept the collection.
+raisedPromotionScript :: [Command]
+raisedPromotionScript =
+  [ CMachine 1 1 128 0,
+    CCurrentSrt Nothing,
+    CPush 1 FSStop,
+    CReserve 16,
+    CNew 2 KClosure [] Nothing,
+    CNew 3 KThunk [] Nothing,
+    CNew 4 KNode [] Nothing,
+    CRoot 0 (VHeap 3),
+    CPush 2 (FSCatch Nothing (VHeap 2)),
+    CPush 3 (FSUpdate 3),
+    CPush 4 (FSNormal [False] Nothing [VWord 0]),
+    CYield,
+    CRaise (VHeap 4),
+    CPromote 3 0,
     CCollect
   ]
 
@@ -699,6 +724,9 @@ data Model = Model
     -- | Whether the last command ran an escape collection: a store into a
     -- global object whose promotion reached a mutable object.
     mEscapeCollected :: Bool,
+    -- | Whether the last command can have run an escape collection: a
+    -- store into a global object whose promotion reached a raise closure.
+    mEscapeMayCollect :: Bool,
     -- | While a gen2 cycle is active: the gen2 objects that were dead at
     -- its snapshot. The cycle frees them when it ends.
     mSnapshotDead :: Maybe (Set Id),
@@ -748,6 +776,7 @@ emptyModel =
       mAges = Map.empty,
       mPromoted = Set.empty,
       mEscapeCollected = False,
+      mEscapeMayCollect = False,
       mSnapshotDead = Nothing,
       mFailed = False
     }
@@ -802,35 +831,61 @@ deepestStack model = maximum (1 : [chunks (reverse (chainOf top)) | Thread (Thre
 -- for each part: when the reached objects include an object with a stable
 -- name, because the name holds the original weakly and the original can
 -- die while its copy lives.
-promotionOf :: Model -> Id -> Maybe (Set Id, Bool, Set Id)
+--
+-- A raise closure is a thunk, and the walk reaches it through the young
+-- indirection that the raise made. The closure has no identity, so the
+-- model does not know its age. A young closure stops a copy, but the
+-- runtime does not follow an old closure. Thus the promotion can collect,
+-- and the walk stops at the closure. The model cannot forbid such a
+-- promotion: a collection at a reservation can claim a thunk that the
+-- generator does not know as claimed. Then only the replay knows the
+-- raise closure.
+promotionOf :: Model -> Id -> Maybe Promotion
 promotionOf = promotionWith False
+
+-- | The result of a promotion walk.
+data Promotion = Promotion
+  { -- | The young objects that the promotion reaches.
+    pReached :: Set Id,
+    -- | Whether the promotion collects.
+    pCollects :: Bool,
+    -- | Whether the promotion can collect because of a raise closure of an
+    -- age that the model does not know.
+    pMayCollect :: Bool,
+    -- | Every object that the walk reaches.
+    pSeen :: Set Id
+  }
 
 -- | 'promotionOf' after a pause of the running thread, which the runtime
 -- makes when it knows the top frame: an unclaimed thunk is then not under
 -- evaluation, and a copy takes it.
-promotionWith :: Bool -> Model -> Id -> Maybe (Set Id, Bool, Set Id)
-promotionWith copyThunks model start = go Set.empty False Set.empty [VHeap start]
+promotionWith :: Bool -> Model -> Id -> Maybe Promotion
+promotionWith copyThunks model start = go (Promotion Set.empty False False Set.empty) [VHeap start]
   where
     young identity = Map.findWithDefault 0 identity (mAges model) < 2
     named = Set.fromList [identity | value <- mStable model, VHeap identity <- map untagValue [value, resolve model value]]
-    go reached collect seen [] = Just (reached, collect, seen)
-    go reached collect seen (value : rest) = case value of
-      VTagged _ inner -> go reached collect seen (inner : rest)
+    go result [] = Just result
+    go result (value : rest) = case value of
+      VTagged _ inner -> go result (inner : rest)
+      -- A young indirection leads to the raise closure.
+      VRaise _ -> go result {pMayCollect = True} rest
       VHeap identity
-        | Set.member identity seen -> go reached collect seen rest
+        | Set.member identity (pSeen result) -> go result rest
         | Just (Ind target) <- Map.lookup identity (mHeap model) ->
             -- The runtime follows a young indirection only.
-            if young identity then go reached collect seen (target : rest) else go reached collect seen rest
-        | not (young identity) -> go reached collect (Set.insert identity seen) rest
+            if young identity then go result (target : rest) else go result rest
+        | not (young identity) -> go (see identity result) rest
         | Set.member identity named -> Nothing
         | otherwise -> case Map.lookup identity (mHeap model) of
             Just (Object kind pointers fields _ owner) ->
               let mutable = (kind == KThunk && not copyThunks) || isJust owner
-               in go (Set.insert identity reached) (collect || mutable) (Set.insert identity seen) ([field | (True, field) <- zip pointers fields] <> rest)
-            Just Thread {} -> go reached collect seen rest
-            Just _ -> go (Set.insert identity reached) True (Set.insert identity seen) rest
-            Nothing -> go reached collect seen rest
-      _ -> go reached collect seen rest
+               in go (reach mutable identity result) ([field | (True, field) <- zip pointers fields] <> rest)
+            Just Thread {} -> go result rest
+            Just _ -> go (reach True identity result) rest
+            Nothing -> go result rest
+      _ -> go result rest
+    see identity result = result {pSeen = Set.insert identity (pSeen result)}
+    reach collect identity result = see identity result {pReached = Set.insert identity (pReached result), pCollects = pCollects result || collect}
 
 -- | The effect of a store of a value into an object when the machine has
 -- several capabilities: when the object is global, the runtime promotes the
@@ -844,13 +899,15 @@ escapeStoreWith copyThunks global value model = case untagValue value of
   VHeap identity
     | mCapabilities model > 1 -> case promotionWith copyThunks model identity of
         Nothing -> Nothing
-        Just (reached, collect, seen) ->
-          Just
-            model
-              { mPromoted = Set.union seen (mPromoted model),
-                mAges = if global && not collect then foldr (`Map.insert` 2) (mAges model) (Set.toList reached) else mAges model,
-                mEscapeCollected = mEscapeCollected model || (global && collect)
-              }
+        Just promotion ->
+          let collect = pCollects promotion
+           in Just
+                model
+                  { mPromoted = Set.union (pSeen promotion) (mPromoted model),
+                    mAges = if global && not collect then foldr (`Map.insert` 2) (mAges model) (Set.toList (pReached promotion)) else mAges model,
+                    mEscapeCollected = mEscapeCollected model || (global && collect),
+                    mEscapeMayCollect = mEscapeMayCollect model || (global && pMayCollect promotion)
+                  }
   _ -> Just model
 
 -- | Whether a heap object is global: it is in gen2.
@@ -1054,11 +1111,11 @@ applyCommand command model = case command of
   -- claimed thunks.
   CPromote identity index -> case promotionOf model identity of
     Nothing -> failed
-    Just (reached, collect, seen) ->
-      let stored = model {mGlobals = setAt index (VHeap identity) (mGlobals model), mPromoted = Set.union seen (mPromoted model)}
-       in if collect
+    Just promotion ->
+      let stored = model {mGlobals = setAt index (VHeap identity) (mGlobals model), mPromoted = Set.union (pSeen promotion) (mPromoted model)}
+       in if pCollects promotion
             then pause stored
-            else stored {mAges = foldr (`Map.insert` 2) (mAges model) (Set.toList reached)}
+            else stored {mAges = foldr (`Map.insert` 2) (mAges model) (Set.toList (pReached promotion))}
   CPush fid spec -> pushFrame fid spec model
   CEnter fid value -> case Map.lookup fid (mFrames model) of
     Just frame | fThread frame == mRunning model -> continueInto (mRunning model) fid value model
@@ -1266,8 +1323,8 @@ reachesEvaluation :: Model -> Value -> Bool
 reachesEvaluation current result = case untagValue result of
   VHeap identity
     | mCapabilities current > 1,
-      Just (reached, _, _) <- promotionWith True current identity ->
-        any (`Set.member` reached) evaluated
+      Just promotion <- promotionWith True current identity ->
+        any (`Set.member` pReached promotion) evaluated
   _ -> False
   where
     evaluated =
@@ -1700,7 +1757,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
                 -- from the bytes of gen2 too.
                 generations = case command of
                   CReserve _ | mGen2Limit model -> []
-                  _ -> generationProblems (mCapabilities model > 1) (escapeCollection model command) command report
+                  _ -> generationProblems (mCapabilities model > 1) (escapeCollection model command || mayCollect model command) command report
                 problems = generations <> checkReport scope checked report
                 -- The report says where each survivor lives. The model
                 -- takes the ages for the next report, and the snapshot of
@@ -1728,7 +1785,7 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
           let after = applyCommand command before
            in if mFailed after && not (mFailed before) then error ("command " <> show index <> " fails its precondition: " <> renderCommand command) else after
     collects _ (CReserve _) = True
-    collects model command = mustCollect model command || freezesRaise model command
+    collects model command = mustCollect model command || freezesRaise model command || mayCollect model command
     -- A raise that updates a claimed thunk allocates the raise closure. A
     -- frame push charges a new stack chunk to the nursery, so the
     -- reservation can be gone, and the allocation then collects, as a
@@ -1738,13 +1795,18 @@ replay script reports = go (zip [0 ..] script) emptyModel <> extra
     mustCollect _ CCollect = True
     mustCollect _ (CCollectGeneration _) = True
     mustCollect _ CCycle = True
-    mustCollect model (CPromote identity _) = maybe False (\(_, collect, _) -> collect) (promotionOf model identity)
+    mustCollect model (CPromote identity _) = maybe False pCollects (promotionOf model identity)
     mustCollect model command
       | escapeCollection model command = True
     mustCollect _ _ = False
     isPromote CPromote {} = True
     isPromote _ = False
     escapeCollection model command = mEscapeCollected (applyCommand command model {mEscapeCollected = False})
+    -- A promotion that reaches a raise closure collects when the closure
+    -- is young. The model does not know the age of the closure, so it
+    -- accepts a collection, as at a reservation.
+    mayCollect model (CPromote identity _) = maybe False pMayCollect (promotionOf model identity)
+    mayCollect model command = mEscapeMayCollect (applyCommand command model {mEscapeMayCollect = False})
     -- With several capabilities, a bridge collection copies gen1 too: an
     -- explicit collection, and a reservation that empties every nursery.
     -- Otherwise a promoted nursery survivor could name a gen1 object of

@@ -425,7 +425,7 @@ checkStandaloneDerivingPlan extensions derivingDecl =
               strategy <- defaultDerivingStrategyKinds checkedStrategy
               methods <- derivingClassMethods classInfo
               dataType <- case familyInstance of
-                Just info -> Just <$> familyInstanceDataType info
+                Just info -> Just . instantiateFamilyInstanceFields info headTypes <$> familyInstanceDataType info
                 Nothing -> standaloneTargetDataType headTypes
               pure (Just ((mkDerivingPlan kinds classSpan strategy classInfo tyVars headTypes dataType (TcDerivingExplicitContext context) methods) {tcDerivingStockFallback = fallback, tcDerivingStandalone = True}))
   where
@@ -532,6 +532,26 @@ standaloneFamilyInstance headTypes =
         [info] -> Just info
         _ -> Nothing
     _ -> pure Nothing
+
+-- | Give the fields of a family instance the types of a standalone
+-- deriving target. An instance argument that is not a type variable can
+-- name instance variables that a field also names. In @newtype instance
+-- Key (RecordGeneric backend) = RecordKey (BackendKey backend)@ of
+-- @persistent@, the target @Key (RecordGeneric b)@ of a standalone
+-- declaration must give the field the type @BackendKey b@. The match of
+-- the instance arguments with the target arguments gives that type.
+instantiateFamilyInstanceFields :: DataFamilyInstanceInfo -> [TcType] -> DataTypeInfo -> DataTypeInfo
+instantiateFamilyInstanceFields info headTypes dataType =
+  case (reverse headTypes, dfiiFamilyType info) of
+    (TcTyCon _ targetArguments : _, TcTyCon _ instanceArguments)
+      | Just substitution <- matchTypes (take (length targetArguments) instanceArguments) targetArguments ->
+          let instantiate constructor =
+                constructor
+                  { dciFields = [field {dcfiType = applySubst substitution (dcfiType field)} | field <- dciFields constructor],
+                    dciTheta = map (applySubstPred substitution) (dciTheta constructor)
+                  }
+           in dataType {dtiConstructors = map instantiate (dtiConstructors dataType)}
+    _ -> dataType
 
 standaloneTargetDataType :: [TcType] -> TcM (Maybe DataTypeInfo)
 standaloneTargetDataType headTypes =

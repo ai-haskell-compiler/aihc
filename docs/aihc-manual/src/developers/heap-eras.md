@@ -161,12 +161,11 @@ An increment is one foreign call that adds one to a variable.
 It does not allocate, and it does not evaluate data.
 Thus it costs nothing that a measurement can see when the census is off.
 
-The released aihc builds the compiler with its own core libraries.
-These libraries do not have `GHC.Profiling.Eras`, and their runtime does not have `incrementUserEra`.
-Thus, the compiler imports `incrementUserEra` with a foreign import.
-The file `bin/aihc/cbits/aihc_heap_era.c` gives a weak definition that has no effect.
-A runtime with eras has a strong definition, and the linker uses it.
-When a release has `GHC.Profiling.Eras`, remove the weak definition and import the module.
+The compiler imports `incrementUserEra` from `GHC.Profiling.Eras`.
+GHC has this module in the package `ghc-experimental`.
+Thus the compiler depends on `ghc-experimental`.
+When aihc builds the compiler, the core library `aihc-experimental` gives this package.
+aihc 1.0.0 is the first release that has `aihc-experimental`.
 
 To examine the memory of the compiler, build it with `--profile`.
 Then run it with `+RTS -he -i<seconds>`.

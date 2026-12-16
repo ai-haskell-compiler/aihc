@@ -1,0 +1,41 @@
+extensions: [TypeFamilies, GADTs, FunctionalDependencies, FlexibleContexts, FlexibleInstances, UndecidableInstances, TypeOperators, KindSignatures]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, FunctionalDependencies, FlexibleContexts, FlexibleInstances, UndecidableInstances, TypeOperators, KindSignatures #-}
+  module Test where
+  import GHC.Types (Type, Int)
+  data Full a
+  data a :-> sig
+  infixr :->
+  data AST (sym :: Type -> Type) sig
+  type family SmartFun (sym :: Type -> Type) sig
+  type instance SmartFun sym (Full a) = AST sym (Full a)
+  type instance SmartFun sym (a :-> sig) = AST sym (Full a) -> SmartFun sym sig
+  type family SmartSig f
+  type instance SmartSig (AST sym sig) = sig
+  type instance SmartSig (AST sym (Full a) -> f) = a :-> SmartSig f
+  type family SmartSym f :: Type -> Type
+  type instance SmartSym (AST sym sig) = sym
+  type instance SmartSym (a -> f) = SmartSym f
+  data Typed (sym :: Type -> Type) sig
+  data Construct sig = Construct
+  class Syntactic a where
+    type Domain a :: Type -> Type
+    type Internal a
+  newtype Data (a :: Type) = Data (AST (Typed Construct) (Full a))
+  instance Syntactic (Data a) where
+    type Domain (Data a) = Typed Construct
+    type Internal (Data a) = a
+  class SyntacticN f internal | f -> internal where
+    sugarN :: internal -> f
+  instance {-# OVERLAPS #-} (Syntactic f, Domain f ~ sym, fi ~ AST sym (Full (Internal f))) => SyntacticN f fi where
+    sugarN = sugarN
+  instance {-# OVERLAPS #-} (Syntactic a, Domain a ~ sym, ia ~ Internal a, SyntacticN f fi) => SyntacticN (a -> f) (AST sym (Full ia) -> fi) where
+    sugarN = sugarN
+  sugarSymTyped :: (fi ~ SmartFun (Typed sup) sig, sig ~ SmartSig fi, Typed sup ~ SmartSym fi, SyntacticN f fi) => sup sig -> f
+  sugarSymTyped = sugarSymTyped
+  arrLen :: Data [a] -> Data Int
+  arrLen = sugarSymTyped Construct
+typechecks: [true]
+status: pass
+reason: The wanted SyntacticN (Data [a] -> Data Int) (SmartFun (Typed Construct) t0) has a stuck family application in the determined parameter. A trial solve of a copy with a fresh meta variable in its place gives AST (Typed Construct) (Full [a]) -> AST (Typed Construct) (Full Int). This equality rewrites the stuck wanted t0 ~ SmartSig (SmartFun (Typed Construct) t0) to t0 ~ [a] :-> Full Int. This is a reduced form of arrLen in the NanoFeldspar example of syntactic.

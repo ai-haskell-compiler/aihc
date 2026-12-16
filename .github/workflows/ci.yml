@@ -3,11 +3,16 @@ name: CI
 on:
   pull_request:
   merge_group:
-  # Each run of the aihc build job writes to the R2 build cache, and saves
-  # the aihc store in the GitHub cache when its locks are new.
+  # A pull request entry of the GitHub cache is only visible to that pull
+  # request. A push to main that changes a lock file saves the entry that
+  # all pull requests restore. See the aihc build job.
   push:
     branches:
       - main
+    paths:
+      - bin/aihc/aihc.lock
+      - bin/aihc-dev/aihc.lock
+      - bin/aihc-play/aihc.lock
   workflow_dispatch:
 
 # A new push to a pull request cancels the runs of the same workflow that are
@@ -23,10 +28,10 @@ permissions:
 
 jobs:
   # The format checks, the lint checks, the checks of the generated files,
-  # and the test suites of the flake. The ruleset of main requires this name.
+  # the warnings of the core libraries, and the test suites of the flake.
+  # The ruleset of main requires this name.
   nix-checks:
     name: nix-checks
-    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -45,18 +50,18 @@ jobs:
         run: nix flake check --max-jobs 4 --print-build-logs
 
   # Build aihc with the released aihc. The R2 build cache of aihc keeps the
-  # compiled units of the local packages. The GitHub cache keeps the aihc
-  # store and the Hackage releases. Thus the released aihc compiles only the
-  # modules that a change affects. The job gives the executables to the
-  # aihc-tests jobs.
+  # compiled units of the local packages. Thus the released aihc compiles
+  # only the modules that a change affects. The job gives the executables to
+  # the aihc-tests jobs.
   #
   # Each run writes its new units to the R2 build cache. Thus a second run
-  # of a pull request, and the next push to it, use the units of the first
-  # run. A pull request from a fork gets no secrets, so it builds without
-  # the R2 cache. A push to main or a pull request saves the store in the
-  # GitHub cache when it sees no entry with the same locks. A pull request
-  # entry is only visible to that pull request. A pull request sees the
-  # entries of main, so it adds an entry only when its locks are new.
+  # of a pull request, and the merge queue, use the units of the first run.
+  # A pull request from a fork gets no secrets, so it builds without the R2
+  # cache.
+  #
+  # The GitHub cache keeps the Hackage releases and the answers of Hackage
+  # for the lock files. Both never change for a release and a revision. The
+  # store is not in the cache.
   aihc-build:
     name: aihc build
     runs-on: ubuntu-24.04
@@ -69,38 +74,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # The job builds no Nix store path that the cache must keep. The
+      # nix-checks job puts the store paths of this repository in the cache.
+      # Thus this job only reads the cache. The read-only configuration is
+      # faster than the configuration with write access.
       - name: Setup Nix CI
         uses: ./.github/actions/setup-nix-ci
         with:
           r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
           r2-access-key: ${{ vars.R2_ACCESS_KEY }}
-          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+          read-only: "true"
 
       - name: Setup aihc cache
         uses: ./.github/actions/setup-aihc-cache
         with:
           write: "true"
 
-      # The store holds only the packages of the locks, built by the released
-      # aihc. Thus the key is the release and the lock files. A run with the
-      # same locks finds the exact entry and saves nothing. Without one, the
-      # newest entry of any key is used: the aihc store keeps each package by
-      # the hash of its inputs, so a change to a lock file or to the release
-      # builds only the packages that changed. The Hackage index is not in
-      # the cache, because it is large and a locked plan does not read it.
-      # The build root is not in the cache: the R2 build cache gives its
-      # units.
-      - name: Restore the aihc store
+      # The key is the lock files. Without an exact entry, the newest entry
+      # of main is used, and the build downloads only the new releases.
+      - name: Restore the Hackage downloads
         id: restore
         uses: actions/cache/restore@v6
         with:
           path: |
-            ${{ env.AIHC_CI_CACHE }}/store
             ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
-          key: aihc-store-${{ runner.os }}-${{ hashFiles('scripts/nix/aihc-release.nix', 'bin/aihc/aihc.lock', 'bin/aihc-dev/aihc.lock', 'bin/aihc-play/aihc.lock') }}
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage-query
+          key: aihc-hackage-${{ runner.os }}-${{ hashFiles('bin/aihc/aihc.lock', 'bin/aihc-dev/aihc.lock', 'bin/aihc-play/aihc.lock') }}
           restore-keys: |
-            aihc-store-${{ runner.os }}-
+            aihc-hackage-${{ runner.os }}-
 
       - name: Build aihc
         env:
@@ -109,14 +110,11 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AIHC_CACHE_SECRET_ACCESS_KEY }}
         run: nix develop .#ci --command scripts/ci-aihc-tests.sh build "$RUNNER_TEMP/aihc-bundle"
 
-      # On main, the tests do not run. They already passed in the merge
-      # queue.
       # The executables are 0.9 GB. zstd with all processors is faster than
       # the gzip of the upload action, and tar keeps the file modes. The
-      # spec suite has its own archive, because six of the seven shards use
-      # only that executable. The other archive has all other executables.
+      # spec suite has its own archive, because seven of the eight shards
+      # use only that executable. The other archive has all other executables.
       - name: Pack the executables
-        if: github.event_name != 'push'
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/aihc-bundle-spec" "$RUNNER_TEMP/aihc-bundle-other"
@@ -128,7 +126,6 @@ jobs:
           ls -l "$RUNNER_TEMP"/aihc-bundle-*/bundle.tar.zst
 
       - name: Upload the spec executable
-        if: github.event_name != 'push'
         uses: actions/upload-artifact@v7
         with:
           name: aihc-bundle-spec
@@ -137,7 +134,6 @@ jobs:
           retention-days: 1
 
       - name: Upload the other executables
-        if: github.event_name != 'push'
         uses: actions/upload-artifact@v7
         with:
           name: aihc-bundle-other
@@ -145,20 +141,21 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-      - name: Save the aihc store
+      # The merge queue only restores: a merge group cannot save an entry
+      # that a pull request or main can see.
+      - name: Save the Hackage downloads
         if: github.event_name != 'merge_group' && steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
-            ${{ env.AIHC_CI_CACHE }}/store
             ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage-query
           key: ${{ steps.restore.outputs.cache-primary-key }}
 
   # Run the checks that need the compiler that the release builds, in
   # parallel parts. See scripts/ci-aihc-tests.sh for the parts.
   aihc-tests:
     name: aihc tests (${{ matrix.shard }})
-    if: github.event_name != 'push'
     needs: aihc-build
     runs-on: ubuntu-24.04
     # The tests run the compiler that aihc builds at -O0. That compiler is
@@ -167,13 +164,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [cli-build, cli-splice, cli-engine, cli-install, compiler, grin, other]
+        shard: [cli-build-1, cli-build-2, cli-splice, cli-engine, cli-install, compiler, grin, other]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # A shard builds no Nix store path: the build job already put the dev
-      # shell in the cache. Thus the shard only reads the cache.
+      # A shard builds no Nix store path: the nix-checks job puts the store
+      # paths of the dev shell in the cache. Thus the shard only reads the
+      # cache.
       - name: Setup Nix CI
         uses: ./.github/actions/setup-nix-ci
         with:
@@ -207,7 +205,7 @@ jobs:
   # because the ruleset of main requires it.
   aihc-result:
     name: aihc build and tests
-    if: always() && github.event_name != 'push'
+    if: always()
     needs: [aihc-build, aihc-tests]
     runs-on: ubuntu-24.04
     steps:

@@ -1,10 +1,11 @@
 # Command line
 
-The `aihc` executable has six commands.
+The `aihc` executable has seven commands.
 
 | Command | Purpose |
 | --- | --- |
 | `aihc build INPUT` | Build one executable from a main module, or every executable of a Cabal package. |
+| `aihc coverage report TIX` | Show the program coverage of a run. See [Program coverage](coverage.md). |
 | `aihc install PACKAGE` | Build and install one Cabal library into the store. |
 | `aihc link-exe BUNDLE` | Link one executable from a bundle that `build --no-link` wrote. |
 | `aihc plan INPUT` | Solve the dependency plan of a Cabal package and print it. |
@@ -45,8 +46,9 @@ aihc build INPUT [OPTIONS]
 | `--info-table-map` | Give each info table of the local packages its source: the binding, the module, the file, and the span. `GHC.InfoProv.whereFrom`, the eventlog, and the `-hi` heap profile use it. See [Info table map](profiling.md#info-table-map). The `wasm32-wasip3` target does not have this option. |
 | `--no-link` | Compile only. Write the objects and a `link.args` response file to a bundle directory. |
 | `--ticky` | Count the entries of each function. See [Ticky counters](ticky-counters.md). |
+| `--coverage` | Count the evaluations of each part of the local packages. See [Program coverage](coverage.md). |
 | `--verbose` | Print each build step. |
-| `--print-timings` | Print the time of each compiler stage. For a `--lto` link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link. |
+| `--print-timings` | Print the time of each compiler stage, and the time of each FC pass of each module. For a `--lto` link, also print the time of each FC pass, of GRIN, of the points-to analysis, of the object, and of the native link. See [Pass timings](#pass-timings). |
 | `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
 
 ## Test
@@ -70,6 +72,7 @@ The command compiles the test suites and their dependencies at `-O1` by default,
 | `-O LEVEL` | Select the optimization level. See [Optimization levels](#optimization-levels). |
 | `--lto` | Compile each module to System FC only, and compile the merged program once. |
 | `-WFLAG`, `-w` | Select the warnings of the local packages. See [Warnings](warnings.md). |
+| `--coverage` | Count the evaluations of each part of the local packages, and show the coverage of each test suite. See [Program coverage](coverage.md). |
 | `--verbose` | Print each build step. |
 
 ## Repl
@@ -139,7 +142,7 @@ aihc install PACKAGE [OPTIONS]
 | `--reinstall` | Build the package again when it exists. |
 | `--no-code` | Check the package but do not generate code. |
 | `--verbose` | Print each installation step. |
-| `--print-timings` | Print the time of each compiler stage. |
+| `--print-timings` | Print the time of each compiler stage, and the time of each FC pass of each module. See [Pass timings](#pass-timings). |
 | `--timing-report FILE` | Write the time and the throughput of each compiler stage for each module group to `FILE`. See [Stage report](#stage-report). |
 
 ## Stage report
@@ -173,6 +176,37 @@ aihc install PACKAGE --timing-report report.txt +RTS -N1 -RTS
 ```
 
 The command writes the report also when the build fails or when you stop it.
+
+When the build optimizes each module, the report ends with an `FC passes` table.
+The table has one row for each System FC pass.
+A row gives the time of the pass, summed over all the units, and its percent of the optimize stage.
+It also gives the unit where the pass used the most time.
+The table starts at the pass with the most time.
+The optimize stage also has the graft and the strip of the interfaces.
+Without `--print-timings`, the graft is lazy, and the first pass of each module has its time.
+
+## Pass timings
+
+With `--print-timings`, a build that optimizes each module prints the FC steps of each module.
+Each line starts with the package and the module, because the units of a parallel build print in any order.
+A module has these lines:
+
+- `graft FC interfaces`: the copy of the imported bodies into the module.
+- `FC pass NAME`: one line for each pass, in the order of the plan.
+- `FC passes total`: the sum of the passes.
+- `strip FC interfaces`: the end of the passes and the removal of the imported bodies.
+
+Each line, but the total, also gives the live heap after the step, for example `(live heap 412.3 MiB)`.
+A full collection after each step gives this value.
+In a parallel build, the live heap is the heap of all the units that compile at that time.
+For a live heap of one module, use one capability: `+RTS -N1 -RTS`.
+
+The compiler forces the FC program after each step, so the time of a step does not include work of another step.
+The full collections are not part of the step times or of the optimize stage time.
+A build without `--print-timings` does not force the graft and does no full collection.
+
+A `--lto` build does not optimize each module.
+Its link prints the FC passes of the whole program instead.
 
 ## Progress output
 

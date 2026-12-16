@@ -21,11 +21,12 @@
 # `manual` builds aihc-dev and then the manual in the directory SITE.
 #
 # AIHC_CI_CACHE is the directory of the aihc store, the build root, and the
-# aihc cache of Hackage releases. Keep this directory between runs. Then the
-# released aihc compiles only the modules that a change affects.
+# aihc cache of Hackage releases. The R2 build cache of aihc gives the
+# compiled units of the local packages. Thus the released aihc compiles only
+# the modules that a change affects.
 set -euo pipefail
 
-shards=(cli-build cli-splice cli-engine cli-install compiler grin other)
+shards=(cli-build-1 cli-build-2 cli-splice cli-engine cli-install compiler grin other)
 
 cache="${AIHC_CI_CACHE:-$PWD/.ci-cache}"
 threads="${AIHC_CI_TEST_THREADS:-$(getconf _NPROCESSORS_ONLN)}"
@@ -177,10 +178,6 @@ build() {
   for package in aihc aihc-dev aihc-play; do
     step "Build the $package test suites" build_test_suites "$package" "${aihc_flags[@]}"
   done
-  # A project build gets the core libraries as standins and shows no
-  # warnings for them. The script compiles each one as a local package.
-  step "Check the warnings of the core libraries" scripts/check-core-libs-warnings.sh \
-    --target "$target" --store "$cache/core-libs/store" --build-root "$cache/core-libs/build"
   if [ -n "$bundle" ]; then
     mkdir -p "$bundle"
     local component
@@ -234,10 +231,16 @@ build_manual() {
 # Each pattern selects one part of the aihc spec suite. Together, the
 # patterns select each test exactly one time, also a test in a new group.
 # The patterns are awk expressions for tasty, not shell expressions.
+# The build tests are the longest part. Thus two shards divide them by the
+# first letter of the test or group name, and a new test goes into one of
+# them automatically. The second part has the longest test ("reuses the
+# modules that import a store package"). The first part has the two tests
+# that make their own --lto stores.
 # shellcheck disable=SC2016
 spec_pattern() {
   case "$1" in
-  cli-build) echo '$2 == "spec" && $4 == "build" && $5 != "splices"' ;;
+  cli-build-1) echo '$2 == "spec" && $4 == "build" && $5 != "splices" && $5 < "r"' ;;
+  cli-build-2) echo '$2 == "spec" && $4 == "build" && $5 != "splices" && $5 >= "r"' ;;
   cli-splice) echo '$2 == "spec" && $4 == "build" && $5 == "splices"' ;;
   cli-engine) echo '$2 == "spec" && $4 == "install" && $5 == "engine"' ;;
   cli-install) echo '$2 == "spec" && $4 != "build" && !($4 == "install" && $5 == "engine")' ;;
@@ -258,9 +261,8 @@ manual() {
   step "Build aihc-dev" aihc build aihc-dev "${aihc_flags[@]}" --build-root "$(build_root)" || return 1
   local aihc_dev
   aihc_dev="$(component_path aihc-dev:exe:aihc-dev)"
-  # aihc-dev reads the data files of aihc and the core libraries from the
+  # aihc-dev reads the core libraries and the runtime files of aihc from the
   # source tree.
-  export aihc_datadir="$root/bin/aihc"
   export AIHC_CORE_LIBS_ROOT="$root"
   step "Build the manual" build_manual "$aihc_dev" || return 1
   rm -rf "$site"
@@ -270,9 +272,8 @@ manual() {
 shard() {
   local name="$1" bundle="$2"
   bundle="$(cd "$bundle" && pwd)"
-  # The executables read the data files of aihc and the core libraries from
-  # the source tree.
-  export aihc_datadir="$root/bin/aihc"
+  # The executables read the core libraries and the runtime files of aihc
+  # from the source tree.
   export AIHC_CORE_LIBS_ROOT="$root"
   summary_header "aihc tests: $name"
   local pattern status=0

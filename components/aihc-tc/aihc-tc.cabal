@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc-tc
-version: 0.3.8
+version: 0.4.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE

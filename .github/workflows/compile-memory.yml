@@ -169,18 +169,9 @@ jobs:
             echo "### Live heap after each phase of the whole-program compile"
             echo
           } >>"$GITHUB_STEP_SUMMARY"
-          # The compiler gives no live heap when its runtime cannot do a
-          # full collection. The released aihc that builds $AIHC gives its
-          # core libraries, and aihc 0.3.7 cannot do it. Until the pin uses
-          # a later release, the step gives a warning and passes.
           status=0
           scripts/check-live-heap.sh "$work/timings.txt" "$LIVE_HEAP_FC_LIMIT_MIB" "$LIVE_HEAP_LIMIT_MIB" >"$work/live-heap.md" || status=$?
           tee -a "$GITHUB_STEP_SUMMARY" <"$work/live-heap.md"
-          if [ "$status" = "3" ]; then
-            echo "::warning::The compiler printed no live heap. Its core libraries come from a release that cannot do a full collection."
-            echo "The compiler printed no live heap, so the step checked nothing." >>"$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           exit "$status"
 
   # A failed or timed-out job opens an issue, or adds to the open issue.

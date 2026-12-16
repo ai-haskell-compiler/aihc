@@ -393,6 +393,34 @@ static void aihc_mapping_unmap(AihcRegionMapping *mapping) {
   free(mapping);
 }
 
+/* The free list keeps free regions for reuse, and a free region keeps its
+   pages. An explicit full collection calls this function, so the process
+   then holds only the memory of its live data. The regions of one mapping
+   merge, so a mapping whose regions are all free is one run. A host that
+   keeps the mapping, as linear memory does, discards the pages of the run
+   instead. A later use of a discarded run costs only its page faults. */
+void aihc_regions_trim(void) {
+  aihc_regions_lock();
+  AihcRegionFreeRun **link = &aihc_region_free_runs;
+  while (*link != NULL) {
+    AihcRegionFreeRun *run = *link;
+    AihcRegionMapping *mapping = aihc_region_entry(run->base, 0)->mapping;
+    if (run->base == mapping->base && run->count == mapping->count &&
+        aihc_host_unmap_regions(mapping->base, mapping->count) == 0) {
+      aihc_free_run_take(link, mapping->count);
+      aihc_regions_mark(mapping->base, mapping->count, NULL,
+                        AIHC_REGION_OUTSIDE, 0);
+      __atomic_fetch_sub(&aihc_region_mapped_count, mapping->count,
+                         __ATOMIC_RELAXED);
+      free(mapping);
+      continue;
+    }
+    aihc_host_discard_regions(run->base, run->count);
+    link = &run->next;
+  }
+  aihc_regions_unlock();
+}
+
 static void aihc_regions_release_locked(void *base);
 
 void aihc_regions_release(void *base) {

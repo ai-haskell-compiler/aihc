@@ -1,10 +1,13 @@
 cabal-version: 3.8
 name: aihc
-version: 0.3.8
+version: 1.0.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
-extra-doc-files: CHANGELOG.md
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
 author: David Himmelstrup
 maintainer: lemmih@gmail.com
 category: Development
@@ -153,18 +156,6 @@ extra-source-files:
   test/Test/Fixtures/install/resolve-error/src/ParseZulu.hs
   test/Test/Fixtures/install/resolve-error/src/Zulu.hs
 
-data-files:
-  compiler/native/runtime/Guest.hs
-  compiler/native/runtime/aihc_repl_engine.c
-  compiler/wasm/runtime/Guest.hs
-  compiler/wasm/runtime/driver.mjs
-  compiler/wasm/runtime/engine-core.mjs
-  compiler/wasm/runtime/wit/command.wit
-  compiler/wasm/runtime/wit/deps/cli.wit
-  compiler/wasm/runtime/wit/deps/clocks.wit
-  compiler/wasm/runtime/wit/deps/filesystem.wit
-  compiler/wasm/runtime/wit/deps/http.wit
-
 source-repository head
   type: git
   location: https://github.com/ai-haskell-compiler/aihc.git
@@ -223,8 +214,10 @@ library
     Aihc.Cli.CacheRemote
     Aihc.Cli.CapiStub
     Aihc.Cli.CompilerHeaders
+    Aihc.Cli.Coverage
     Aihc.Cli.Hackage
     Aihc.Cli.Install
+    Aihc.Cli.LineEdit
     Aihc.Cli.Link
     Aihc.Cli.LiveHeap
     Aihc.Cli.Lto
@@ -257,6 +250,7 @@ library
     Aihc.Fc.Canonical
     Aihc.Fc.ConstantLift
     Aihc.Fc.Convert
+    Aihc.Fc.Coverage
     Aihc.Fc.Cse
     Aihc.Fc.Demand
     Aihc.Fc.Desugar
@@ -370,7 +364,6 @@ library
   c-sources:
     cbits/aihc_clone.c
     cbits/aihc_cpu_time.c
-    cbits/aihc_heap_era.c
 
   hs-source-dirs:
     src
@@ -392,10 +385,10 @@ library
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     aihc-resolve ==0.3.8,
-    aihc-tc ==0.3.8,
+    aihc-tc ==0.4.0,
     array >=0.5 && <0.6,
     async >=2.2 && <3,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     binary >=0.8 && <0.9,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
@@ -403,9 +396,10 @@ library
     deepseq >=1.4 && <1.6,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
+    ghc-experimental >=9.1000 && <9.1500,
     megaparsec >=9.0 && <10,
     monoidmap >=0.2.0.0 && <0.3,
-    optparse-applicative >=0.16 && <0.19,
+    optparse-applicative >=0.16 && <0.20,
     prettyprinter >=1.7 && <2,
     primitive >=0.9 && <0.10,
     process >=1.6 && <1.8,
@@ -453,7 +447,7 @@ library hackage
   hs-source-dirs: libs/hackage/src
   build-depends:
     aihc-cabal-syntax >=2.0 && <2.1,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -479,7 +473,7 @@ library json
 
   hs-source-dirs: libs/json/src
   build-depends:
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     text >=2.0 && <3,
@@ -503,13 +497,13 @@ library hackage-fetch
     aihc:hackage,
     aihc:http,
     aihc:json,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     cryptohash-sha256 >=0.11 && <0.12,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
-    tar >=0.5 && <0.7,
+    tar >=0.5 && <0.8,
     text >=1.2.3 && <3,
     time >=1.9 && <2,
     zlib >=0.5.4 && <0.8,
@@ -529,7 +523,7 @@ library http
     Aihc.Http
 
   build-depends:
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
 
   ghc-options: -Wall
@@ -573,7 +567,7 @@ library package-plan
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     cryptohash-sha256 >=0.11 && <0.12,
@@ -603,13 +597,13 @@ executable aihc
   hs-source-dirs: exe
   build-depends:
     aihc,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
 
   ghc-options:
     -Wall
     -threaded
     -rtsopts
-    -with-rtsopts=-N
+    "-with-rtsopts=-N -T"
 
   default-language: GHC2021
 
@@ -697,9 +691,9 @@ test-suite spec
     aihc:package-plan,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
     aihc-resolve ==0.3.8,
-    aihc-tc ==0.3.8,
+    aihc-tc ==0.4.0,
     async >=2.2 && <3,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -725,7 +719,7 @@ test-suite hackage-spec
     aihc:hackage,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -744,7 +738,7 @@ test-suite hackage-fetch-spec
   build-depends:
     aihc:hackage,
     aihc:hackage-fetch,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     directory >=1.2.3 && <1.5,
     filepath >=1.3.0.1 && <1.6,
@@ -767,7 +761,7 @@ test-suite package-plan-spec
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, generic, nfdata} ^>=9.0.0.0,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
     directory >=1.2.3 && <1.5,
@@ -788,7 +782,7 @@ test-suite json-spec
   main-is: Spec.hs
   build-depends:
     aihc:json,
-    base >=4.16 && <4.23,
+    base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     hedgehog >=1.4 && <2,
     tasty >=1.4 && <2,

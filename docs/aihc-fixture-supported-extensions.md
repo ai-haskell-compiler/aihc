@@ -5,7 +5,7 @@
 - Total Extensions: 91
 - Supported: 73
 - In Progress: 18
-- Fixtures (eval): 797
+- Fixtures (eval): 799
 - Fixtures (fc): 719
 
 ## Extension Status

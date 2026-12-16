@@ -658,6 +658,10 @@ data LowerState = LowerState
     -- | The ticky counter of each function so far: its index in the row.
     -- See 'countTickyEntry'.
     stateTickyFunctions :: !(Map FunctionName Int),
+    -- | The coverage modules of the unit so far, by the name of the
+    -- module: the number of their table, their hash, and their number of
+    -- boxes. See 'countCoverageTick'.
+    stateCoverageModules :: !(Map BS.ByteString (Int, Integer, Integer)),
     stateExterns :: !(Map Symbol Signature),
     stateExternData :: !(Set Symbol),
     stateHelpers :: !(Set Helper),
@@ -778,6 +782,7 @@ initialLowerState options env gcProgram =
       stateInfoSources = [],
       stateProfileSites = Map.empty,
       stateTickyFunctions = Map.empty,
+      stateCoverageModules = Map.empty,
       -- An extern function of the program is an entry of another unit.
       stateExterns = externs,
       stateExternData = Set.empty,
@@ -1731,6 +1736,7 @@ lowerUnitActions env program =
     <> unitLiterals actions
     <> [lowerAllocationProfile | lowerProfileAllocations (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerTickyTable | lowerTicky (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerCoverageTables]
     <> [lowerCostCentres | lowerProfileCostCentres (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerInfoSources | lowerInfoTableMap (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
   where
@@ -3686,6 +3692,82 @@ addTickyEntry name counts delta = do
   entries' <- emitValue "entries" I64 (Binary Add I64 (typedOperand entries) (OperandLiteral (LitInt delta)))
   storeSlot AnyRegion I64 (typedOperand entries') (typedOperand base) (toInteger (8 * index))
 
+-- | Add one to the counter of a tick box. The coverage table of the module
+-- of the box has the layout of @HpcModuleInfo@ of the runtime of GHC, followed by
+-- one word that tells whether the runtime has the table. The first tick of
+-- the module gives the table to the runtime. The counters are not atomic,
+-- as in GHC: two capabilities that add to one counter at the same time
+-- can lose a count, but a counter that is not zero stays not zero. See
+-- @aihc_hpc.c@ in the runtime.
+countCoverageTick :: BS.ByteString -> Integer -> Integer -> Integer -> LowerM ()
+countCoverageTick moduleName hash count index = do
+  known <- gets stateCoverageModules
+  number <- case Map.lookup moduleName known of
+    Just (number, _, _) -> pure number
+    Nothing -> do
+      let number = Map.size known
+      modify' (\state -> state {stateCoverageModules = Map.insert moduleName (number, hash, count) known})
+      pure number
+  let table = OperandLiteral (LitSymbol (coverageModuleSymbol number))
+      counters = OperandLiteral (LitSymbol (coverageCountersSymbol number))
+  registered <- loadSlot AnyRegion "hpc_registered" I64 table coverageRegisteredOffset
+  missing <- emitValue "hpc_missing" I1 (Compare Eq I64 (typedOperand registered) (OperandLiteral (LitInt 0)))
+  register <- freshLabel "hpc_register"
+  counted <- freshLabel "hpc_count"
+  terminate (Branch (typedOperand missing) (Target register []) (Target counted []))
+  beginColdBlock register []
+  _ <- callRuntime "aihc_hpc_register" [Ptr] [] [table]
+  terminate (Jump (Target counted []))
+  beginBlock counted []
+  ticks <- loadSlot AnyRegion "hpc_ticks" I64 counters (8 * index)
+  ticks' <- emitValue "hpc_ticks" I64 (Binary Add I64 (typedOperand ticks) (OperandLiteral (LitInt 1)))
+  storeSlot AnyRegion I64 (typedOperand ticks') counters (8 * index)
+
+-- | The symbols of the coverage table and of the counters of the module
+-- with the given number in the unit.
+coverageModuleSymbol, coverageCountersSymbol, coverageNameSymbol :: Int -> Symbol
+coverageModuleSymbol number = Symbol ("aihc_hpc_module_" <> T.pack (show number))
+coverageCountersSymbol number = Symbol ("aihc_hpc_tix_" <> T.pack (show number))
+coverageNameSymbol number = Symbol ("aihc_hpc_name_" <> T.pack (show number))
+
+-- | The offset of the word after the fields of @HpcModuleInfo@: the name,
+-- the count and the hash, the counters, the @from_file@ flag, and the
+-- next table.
+coverageRegisteredOffset :: Integer
+coverageRegisteredOffset = 40
+
+-- | The coverage tables of the modules of the unit, after its code. A unit
+-- without tick boxes gets none.
+lowerCoverageTables :: LowerM ()
+lowerCoverageTables = do
+  modules <- gets (Map.toList . stateCoverageModules)
+  forM_ modules $ \(moduleName, (number, hash, count)) -> do
+    emitItem (ItemData (DataItem (coverageNameSymbol number) Internal False 1 [DataBytes moduleName, DataInt I8 0]))
+    emitItem (ItemData (DataItem (coverageCountersSymbol number) Internal True 8 [DataZero (8 * max 1 count)]))
+    emitItem
+      ( ItemData
+          ( DataItem
+              (coverageModuleSymbol number)
+              Internal
+              True
+              8
+              [ DataSymbol (coverageNameSymbol number) 0,
+                DataInt I32 (signed32 count),
+                DataInt I32 (signed32 hash),
+                DataSymbol (coverageCountersSymbol number) 0,
+                DataInt I64 0,
+                DataNull,
+                DataInt I64 0
+              ]
+          )
+      )
+
+-- | A 32-bit word as a signed integer of the same bits.
+signed32 :: Integer -> Integer
+signed32 value
+  | value >= 2 ^ (31 :: Int) = value - 2 ^ (32 :: Int)
+  | otherwise = value
+
 -- | The symbols of the ticky table of a unit, of the names of its
 -- functions, and the offset of the rows in the table: after four words of
 -- 64 bits on each target.
@@ -4532,6 +4614,11 @@ compilePrimitive ctx env vars runtimeRep name arguments =
     -- No runtime instruction is necessary.
     ("touch#", [_])
       | null vars -> pure env
+    -- A tick box of program coverage. See "Aihc.Fc.Coverage".
+    ("hpcTick#", [GrinLitValue (GrinLitAddr moduleName), GrinLitValue (GrinLitInt _ hash), GrinLitValue (GrinLitInt _ count), GrinLitValue (GrinLitInt _ index)])
+      | index >= 0 && index < count -> do
+          countCoverageTick moduleName hash count index
+          bind [Typed (OperandLiteral (LitInt 0)) I64 | _ <- vars]
     ("float2Double#", [value]) -> do
       operand <- floatOperand F32 value
       result <- emitValue "result" F64 (Convert FpExt F32 operand F64)

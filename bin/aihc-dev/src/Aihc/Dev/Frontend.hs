@@ -210,6 +210,7 @@ runFrontend options = do
             compileProfileAllocations = False,
             compileProfile = False,
             compileTicky = False,
+            compileCoverage = False,
             compileDebugSymbols = False,
             compileInfoTableMap = False,
             compileNoCode = True,

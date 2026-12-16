@@ -34,7 +34,7 @@ runs:
 
     - name: Configure Cloudflare R2 cache
       if: inputs.r2-secret-access-key != '' && inputs.read-only != 'true'
-      uses: lemmih/nix-s3-cache-action@22f88358e2469d46847772dc4ec5787be21eb3b4 # fix/macos-support, v1.0.4
+      uses: lemmih/nix-s3-cache-action@4277b0c4cbd1aeccac1cc7f3166e87de0b1bc2f5 # v1.0.4
       with:
         s3-endpoint: ${{ inputs.r2-account-id }}.r2.cloudflarestorage.com
         bucket: nix-cache

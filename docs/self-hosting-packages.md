@@ -45,7 +45,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | integer-gmp | 1.1 | hackage:0 |  |
 | integer-logarithms | 1.0.5 | hackage:0 | array |
 | network-byte-order | 0.1.10 | hackage:0 | bytestring |
-| parser-combinators | 1.3.1 | hackage:0 |  |
+| parser-combinators | 1.4.0 | hackage:0 |  |
 | pretty | 1.1.3.6 | hackage:0 | deepseq |
 | primes | 0.2.1.0 | hackage:0 |  |
 | ram | 0.22.1 | hackage:0 | bytestring, deepseq |
@@ -70,7 +70,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | exceptions | 0.10.12 | hackage:2 | mtl, stm, transformers |
 | os-string | 2.0.11 | hackage:1 | bytestring, deepseq, exceptions |
 | filepath | 1.5.5.0 | hackage:1 | bytestring, deepseq, exceptions, os-string |
-| aihc-cpp | 2.0.0.2 | hackage:0 | bytestring, containers, deepseq, filepath, text |
+| aihc-cpp | 2.0.0.3 | hackage:0 | bytestring, containers, deepseq, filepath, text |
 | ech-config | 0.0.2 | hackage:0 | base16-bytestring, bytestring, filepath, network-byte-order |
 | hashable | 1.5.1.0 | hackage:0 | bytestring, containers, deepseq, filepath, os-string, text |
 | case-insensitive | 1.2.2.0 | hackage:0 | bytestring, deepseq, hashable, text |
@@ -84,12 +84,12 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | safe-exceptions | 0.1.7.4 | hackage:1 | deepseq, exceptions, transformers |
 | scientific | 0.3.10.0 | hackage:0 | binary, bytestring, containers, deepseq, hashable, integer-logarithms, primitive, text |
 | megaparsec | 9.8.3 | hackage:0 | array, bytestring, case-insensitive, containers, deepseq, mtl, parser-combinators, scientific, text, transformers |
-| aihc-cabal-syntax | 2.0.0.0 | hackage:0 | bytestring, containers, megaparsec, parser-combinators, text |
-| aihc-parser | 9.0.0.0 | hackage:0 | bytestring, containers, deepseq, megaparsec, prettyprinter, text |
+| aihc-cabal-syntax | 2.0.0.1 | hackage:0 | bytestring, containers, megaparsec, parser-combinators, text |
+| aihc-parser | 9.0.0.1 | hackage:0 | bytestring, containers, deepseq, megaparsec, prettyprinter, text |
 | text-short | 0.1.6.1 | hackage:0 | binary, bytestring, deepseq, hashable, text |
 | base16 | 2.0 | hackage:0 | bytestring, deepseq, primitive, text, text-short |
 | base64 | 2.1 | hackage:0 | bytestring, deepseq, text, text-short |
-| crypton | 2.3.3 | hackage:0 | base16, bytestring, deepseq, integer-gmp, primitive, ram, text |
+| crypton | 2.3.4 | hackage:0 | base16, bytestring, deepseq, integer-gmp, primitive, ram, text |
 | crypton-asn1-types | 0.4.1 | hackage:0 | base16, bytestring, time-hourglass |
 | crypton-asn1-encoding | 0.11.0 | hackage:0 | bytestring, crypton-asn1-types, time-hourglass |
 | crypton-asn1-parse | 0.10.0 | hackage:0 | bytestring, crypton-asn1-types |
@@ -103,8 +103,8 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | lifted-base | 0.2.3.12 | hackage:0 | monad-control, transformers-base |
 | unix | 2.8.8.0 | hackage:1 | bytestring, filepath, os-string, time |
 | directory-ospath-streaming | 0.3 | hackage:1 | atomic-counter, deepseq, filepath, os-string, unix |
-| file-io | 0.1.6 | hackage:0 | bytestring, deepseq, filepath, os-string, unix |
-| directory | 1.3.11.0 | hackage:0 | file-io, filepath, os-string, time, unix |
+| file-io | 0.2.1 | hackage:0 | bytestring, deepseq, filepath, os-string, unix |
+| directory | 1.3.11.1 | hackage:0 | file-io, filepath, os-string, time, unix |
 | crypton-x509-store | 1.10.2 | hackage:1 | bytestring, containers, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-pem, crypton-x509, directory, filepath, mtl, unix |
 | crypton-x509-system | 1.10.2 | hackage:0 | bytestring, containers, crypton-x509, crypton-x509-store, directory, filepath, mtl |
 | network | 3.2.16.0 | hackage:0 | bytestring, deepseq, directory, stm |
@@ -112,8 +112,8 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | iproute | 1.8.2 | hackage:0 | appar, bytestring, network |
 | crypton-x509-validation | 1.11.0 | hackage:1 | bytestring, containers, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-pem, crypton-x509, crypton-x509-store, data-default, iproute, mtl, ram, time-hourglass |
 | process | 1.6.30.0 | hackage:0 | deepseq, directory, filepath, os-string, unix |
-| optparse-applicative | 0.18.1.0 | hackage:1 | prettyprinter, prettyprinter-ansi-terminal, process, text, transformers, transformers-compat |
-| tar | 0.6.4.0 | hackage:4 | array, bytestring, containers, deepseq, directory, directory-ospath-streaming, file-io, filepath, os-string, time, transformers |
+| optparse-applicative | 0.19.0.0 | hackage:1 | prettyprinter, prettyprinter-ansi-terminal, process, text, transformers |
+| tar | 0.7.2.0 | hackage:0 | array, bytestring, containers, deepseq, directory, directory-ospath-streaming, file-io, filepath, os-string, time, transformers |
 | tasty | 1.5.5 | hackage:0 | ansi-terminal, containers, optparse-applicative, stm, tagged, terminal-size, transformers, unix |
 | tasty-hunit | 0.10.2 | hackage:0 | call-stack, tasty |
 | temporary | 1.3 | hackage:0 | directory, exceptions, filepath, random, transformers, unix |
@@ -129,8 +129,8 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | monoid-subclasses | 1.2.6.1 | hackage:0 | bytestring, commutative-semigroups, containers, primes, text, vector |
 | monoidmap-internal | 0.5.3.0 | hackage:0 | containers, deepseq, monoid-subclasses |
 | monoidmap | 0.2.0.1 | hackage:0 | containers, deepseq, groups, monoid-subclasses, monoidmap-internal |
-| aihc-resolve | 0.2.0.0 | local:components/aihc-resolve | aihc-parser, containers, deepseq, monoidmap, text |
-| aihc-tc | 0.2.0.0 | local:components/aihc-tc | aihc-parser, aihc-resolve, containers, deepseq, monoidmap, text, transformers |
+| aihc-resolve | 0.3.8 | local:components/aihc-resolve | aihc-parser, containers, deepseq, monoidmap, text |
+| aihc-tc | 0.4.0 | local:components/aihc-tc | aihc-parser, aihc-resolve, containers, deepseq, monoidmap, text, transformers |
 | wl-pprint-annotated | 0.1.0.3 | hackage:2 | containers, deepseq, text |
 | hedgehog | 1.7 | hackage:1 | ansi-terminal, async, barbies, bytestring, concurrent-output, containers, deepseq, directory, erf, exceptions, lifted-async, mmorph, monad-control, mtl, pretty-show, primitive, random, resourcet, safe-exceptions, stm, text, time, transformers, transformers-base, wl-pprint-annotated |
 | tasty-hedgehog | 1.4.0.2 | hackage:9 | hedgehog, tagged, tasty |
@@ -141,4 +141,4 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | crypton-connection | 0.4.6 | hackage:5 | bytestring, containers, crypton-socks, crypton-x509-store, crypton-x509-system, data-default, network, tls |
 | http-client-tls | 0.4.0 | hackage:0 | base16, bytestring, case-insensitive, containers, cryptohash-md5, crypton-connection, data-default, exceptions, http-client, http-types, network, network-uri, text, tls, transformers |
 | zstd | 0.1.4.0 | hackage:0 | bytestring, deepseq |
-| aihc | 0.3.7 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |
+| aihc | 1.0.0 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |

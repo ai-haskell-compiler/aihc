@@ -366,14 +366,19 @@ givenRewrites givens = do
       TcTyVar _ -> True
       TcMetaTv _ -> True
       _ -> False
-    -- The family application of a part and its other side, when one side
-    -- is a family application and the other is not.
+    -- The family application of a part and its other side. When both sides
+    -- are family applications, each side is a family application of the
+    -- part. The givens @Domain a ~ Typed sym@ and @Domain a ~ Domain c@
+    -- then give @Domain c ~ Typed sym@, as in GHC. Without this part, no
+    -- rewrite applies to @Domain c@, and the wanted @Domain c ~ Typed t0@
+    -- stays stuck. The instances for tuples in @syntactic@ need it.
     familySide (left, right, _) = do
       leftIsFamily <- isTypeFamilyApplication left
       rightIsFamily <- isTypeFamilyApplication right
       pure $ case (leftIsFamily, rightIsFamily) of
         (True, False) -> [(left, right)]
         (False, True) -> [(right, left)]
+        (True, True) -> [(left, right), (right, left)]
         _ -> []
     -- A rigid variable equal to a family application names that
     -- application: with the given @Sub n m ~ d@ the wanted @Proxy t0 ~

@@ -8,6 +8,7 @@ import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, serveStream, signV4, streamRemote)
+import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
@@ -81,7 +82,7 @@ import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Info qualified
-import System.Process (createPipe, readProcess, readProcessWithExitCode)
+import System.Process (CreateProcess (..), createPipe, proc, readCreateProcessWithExitCode, readProcess, readProcessWithExitCode)
 import System.Timeout (timeout)
 import Test.Aihc.SeedStore
   ( Sandbox (..),
@@ -165,6 +166,7 @@ tests =
                        testCase "links C code that calls foreign exports" (test_buildForeignExport coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
+                       testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
@@ -745,6 +747,7 @@ withBuildModuleSandbox getStore prefix action = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -883,14 +886,14 @@ test_buildSplices getStore getEngineStore = do
           options
             { buildInput = fixtureRoot </> "Main.hs",
               buildSourceDirectories = [fixtureRoot],
-              buildPackageConstraints = buildPackageConstraints options <> ["template-haskell", "native-only == 1.0.0"],
+              buildPackageConstraints = buildPackageConstraints options <> ["template-haskell", "native-only == 1.0.0", "macro-gate == 1.0.0"],
               buildWorkspace = Just workspace,
               buildOutput = Just output
             }
           withSandboxedSplices
       (status, out, err) <- readProcessWithExitCode output [] ""
       assertEqual "exit status" ExitSuccess status
-      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (405,12) (405,177)\nMain (408,28) (408,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n" out
+      assertEqual "stdout" "42\n-6\nababab\n4\n10\n42\n0\n('a',[1,2])\n42\n-5\nnegate Maybe\n7\n1\n2 Left/1 Right/1 True Maybe Char\n[\"Circle\",\"Square\"]\nCircle 3\n2\n(True,False,False)\nLamE [VarP x] (TupE [Just (VarE x),Just (LitE (CharL 'c')),Just (LitE (StringL \"s\"))])\nLamE [VarP y] (VarE y)\nCaseE (UnboundVarE _) [Match (LitP (StringL \"a\")) (NormalB (UnboundVarE missing)) [],Match WildP (NormalB (LitE (CharL 'c'))) []]\nUnboundVarE Missing\n7\nCircle Square\nFast Slow\nTrue\nTrue\n([PhantomR,RepresentationalR],[RepresentationalR])\n([DecidedStrict,DecidedLazy,DecidedUnpack],[DecidedLazy])\n(Just (Fixity 6 InfixR),Just (Fixity 5 InfixR),Nothing)\n(0,2,2,True)\n(4,\"4\")\nTrue\nTrue\nTrue\nTrue\n-9223372036854775808\nProxy\nProxy\nShape\n42\nCircle 7\n9\n1\n5\n1\n2\nLamE [VarP z] (TupE [Just (AppE (VarE f) (LitE (StringL \"s\"))),Nothing])\n(True,True)\nMain.hs Main (409,12) (409,177)\nMain (412,28) (412,134)\nJust \"Documentation from Lower.\"\n(True,1,[(\"FamInt\",2)])\nkinded\n42\n(1,5)\nTrue\n(2,True)\n[1,2,255]\n(True,True,True,Nothing)\n(Nothing,Just 'j',Left 3)\n0.5\n0.25\n(True,False)\nTrue\n(-37,42)\n0\nColour!\n42\n8\n5\np\n\"\"\n42\n11\n7\n255\n-4\n(True,False,True)\nnone\n(5,Tally 4,'a')\n(True,0)\n7\n5\nTrue\n(0,True)\nName\n'w'\nMkSolo 5\n(5,True)\n[Just \"exe\",Just \"exe\",Just \"exe\"]\n66\n9\n[\"Hidden\"]\n[(\"5\",[1,7,1,2,1,1,0]),(\"11\",[3,7,3,3,2,1,0]),(\"large\",[]),(\"big\",[])]\noverlappable\n(True,True,1,False)\n([],(),('a',True))\n([],('x',(),\"y\"))\n43\nIndexInt Int forall IndexAny variable\n5\nplain GadtPlain 2 forall GadtShown record GadtRecord gadtFlag\nfamily QuotedFam data Fam FamBool newtype Fam FamChar gadt Fam FamDouble instance Held HeldInt\nplain (1,1)\n(\"a\",False)\n[(\"Kept\",[True,False])]\nresult invisible visible application\narrow list Calm Mood (#,#)\nTrue\n" out
       assertEqual "stderr" "" err
 
 -- | The test command runs the splices of the packages of a test suite, as
@@ -917,6 +920,7 @@ test_testSuiteSplices getStore getEngineStore = do
                 testKeepNative = False,
                 testLint = False,
                 testCheckPrimBounds = False,
+                testCoverage = False,
                 testLto = False,
                 testOptimization = O0,
                 testVerbose = False,
@@ -1609,6 +1613,7 @@ withBuildPackageSandbox getStore prefix action = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2015,6 +2020,7 @@ test_testSuiteOwnTool getStore =
               testKeepNative = False,
               testLint = False,
               testCheckPrimBounds = False,
+              testCoverage = False,
               testLto = False,
               testOptimization = O0,
               testVerbose = False,
@@ -2057,6 +2063,7 @@ test_testSuites getStore =
               testKeepNative = False,
               testLint = False,
               testCheckPrimBounds = False,
+              testCoverage = False,
               testLto = False,
               testOptimization = O0,
               testVerbose = False,
@@ -2470,6 +2477,7 @@ test_buildAsmSources getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2524,6 +2532,7 @@ test_buildForeignExport getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2577,6 +2586,7 @@ test_buildInfoTableMap getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = True,
@@ -2600,6 +2610,80 @@ test_buildInfoTableMap getStore = do
     assertEqual "provenance exit status" ExitSuccess status
     assertEqual "provenance stdout" "step Main Main.hs 8:1-9:19\nPair Main Main.hs 5:13-25\npieces_total_thunk Main Main.hs 13:7-27\npieces_closure Main Main.hs 14:15-30\n" stdout
     assertEqual "provenance stderr" "" stderr
+
+-- A program that @--coverage@ built writes the counts of its tick boxes to
+-- the HPCTIXFILE file. The report of that file and of the @.mix@ files
+-- gives the guard @n < 0@ as always False, the guard @n == 0@ with the two
+-- results, the @if@ condition as always True, and the function @unused@ as
+-- not used. The guard @otherwise@ is not a test. Thus the boxes are on the
+-- correct expressions, and each box counts its own evaluations.
+test_buildCoverage :: IO SeedStore -> Assertion
+test_buildCoverage getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/coverage"
+  withSandbox getStore "aihc-build-coverage" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        tixFile = root </> "classify.tix"
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = True,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O1,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "classify"
+    assertEqual "built executables" [executable] outputs
+    (status, stdout, stderr) <- readCreateProcessWithExitCode ((proc executable []) {env = Just [("HPCTIXFILE", tixFile)]}) ""
+    assertEqual "classify exit status" ExitSuccess status
+    assertEqual "classify stdout" "positive\nlong\n" stdout
+    assertEqual "classify stderr" "" stderr
+    directories <- findMixDirectories buildRoot
+    modules <- loadCoverage directories =<< readTixFile tixFile
+    assertEqual
+      "coverage report"
+      ( unlines
+          [ " 85% expressions used (23/27)",
+            " 33% boolean coverage (1/3)",
+            "      50% guards (1/2), 1 always False",
+            "       0% 'if' conditions (0/1), 1 always True",
+            "     100% qualifiers (0/0)",
+            "100% alternatives used (0/0)",
+            "100% local declarations used (0/0)",
+            " 66% top-level declarations used (2/3)"
+          ]
+      )
+      (renderSummary (foldMap summarize modules))
 
 -- The @ghc-options@ of a Cabal executable can give default RTS options
 -- with @-with-rtsopts@. The runtime applies them before the options of the
@@ -2635,6 +2719,7 @@ test_buildRuntimeOptions getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2699,6 +2784,7 @@ test_buildSafeCallHandover getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2759,6 +2845,7 @@ test_buildStmTimerWake getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2817,6 +2904,7 @@ test_buildStmDescriptorWake getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2875,6 +2963,7 @@ test_buildStmSelectiveWake getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -2936,6 +3025,7 @@ test_buildStmDeadlock getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -3036,6 +3126,7 @@ test_buildCxxSources getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,
@@ -3109,6 +3200,7 @@ test_buildExtraLibraries getStore = do
               buildCheckPrimBounds = False,
               buildProfileAllocations = False,
               buildTicky = False,
+              buildCoverage = False,
               buildProfile = False,
               buildDebugSymbols = False,
               buildInfoTableMap = False,

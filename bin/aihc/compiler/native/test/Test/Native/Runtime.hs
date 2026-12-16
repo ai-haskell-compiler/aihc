@@ -86,9 +86,11 @@ tests =
       runtimeStatisticsTest "no statistics file is written without AIHC_RTS_STATS" False EndsWithProcessExit,
       allocationProfileTest,
       tickyReportTest,
+      coverageReportTest,
       heapProfileTest "-hT gives each object kind a band of live bytes" "-hT",
       heapProfileTest "-hi gives each info table a band of live bytes" "-hi",
       memoryLogTest,
+      runtimeProgramTest "an explicit full collection gives the memory of dead gen2 data back to the host" [] memoryReturnSource,
       heapEraTest,
       heapEraRefusedTest
     ]
@@ -1275,6 +1277,58 @@ tickyReportSource =
       "}"
     ]
 
+-- | The coverage counters in the HPCTIXFILE file.
+--
+-- The same exception to the fixture rule as 'tickyReportTest'. The tested
+-- property is that the counters of an earlier run go on, as in GHC: a
+-- module with the same name, hash, and size adds the old counts, a module
+-- with a different hash starts at zero, and an old module that this run
+-- did not register stays in the file. The program writes the old file
+-- with GHC's spacing, so the read accepts the file that GHC writes.
+coverageReportTest :: TestTree
+coverageReportTest =
+  runtimeProgramTestWith "HPCTIXFILE adds the counters of this run to the counters of the old file" [] environment coverageReportSource check
+  where
+    tixFile directory = directory </> "program.tix"
+    environment directory = [("HPCTIXFILE", tixFile directory)]
+    check directory = do
+      report <- readFile (tixFile directory)
+      assertEqual
+        "tix file"
+        "Tix [ TixModule \"A\" 7 2 [11,1], TixModule \"B\\\"q\" 2 1 [3], TixModule \"Old\" 3 1 [5]]\n"
+        report
+
+-- | Write an old file, then register two modules, the first module two
+-- times, and count as the generated code does.
+coverageReportSource :: String
+coverageReportSource =
+  unlines
+    [ "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "static uint64_t a_ticks[2];",
+      "static uint64_t b_ticks[1];",
+      "static AihcHpcModule a = {.modName = \"A\", .tickCount = 2, .hashNo = 7, .tixArr = a_ticks};",
+      "static AihcHpcModule b = {.modName = \"B\\\"q\", .tickCount = 1, .hashNo = 2, .tixArr = b_ticks};",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  aihc_program_environment_initialize();",
+      "  FILE *old = fopen(getenv(\"HPCTIXFILE\"), \"w\");",
+      "  if (old == NULL) return 1;",
+      "  fputs(\"Tix [ TixModule \\\"A\\\" 7 2 [10,0], TixModule \\\"B\\\\\\\"q\\\" 1 1 [4],\\n  TixModule \\\"Old\\\" 3 1 [5]]\\n\", old);",
+      "  fclose(old);",
+      "  aihc_hpc_register(&a);",
+      "  aihc_hpc_register(&a);",
+      "  aihc_hpc_register(&b);",
+      "  if (hs_hpc_rootModule() != &b || b.next != &a || a.next != NULL) return 2;",
+      "  if (a.from_file != 1 || b.from_file != 0) return 3;",
+      "  a_ticks[0] += 1; a_ticks[1] += 1; b_ticks[0] += 3;",
+      "  aihc_runtime_statistics_report();",
+      "  return 0;",
+      "}"
+    ]
+
 -- | Check aihc_rts_statistic, which GHC.Stats.getRTSStats reads, against the
 -- counters of the machine. A live list of 1000 cells makes the 64-byte
 -- initial space collect many times, so each counter is above zero. The
@@ -1521,6 +1575,42 @@ memoryLogSource =
       "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
       "  aihc_runtime_statistics_report();",
       "  return 0;",
+      "}"
+    ]
+
+-- | The defect: after an explicit full collection, the process keeps the
+-- memory of the data that the collection found dead. The collection sweeps
+-- only one slice of gen2, and the free list keeps the free regions with
+-- their pages. The compiler asks for this collection before it starts the
+-- linker, so the build and the linker do not both hold the memory of the
+-- build (issue #4265). The program builds a chain of 2,048 arrays of 16 KiB.
+-- These are below the size of a large object, so they go into gen2 segments.
+-- Then it drops the chain and asks for a full collection. The resident
+-- memory must fall by more than 24 MiB of the 32 MiB. Linux, macOS, and
+-- FreeBSD give the resident memory. The cost is one run of a small C
+-- program, below one second.
+memoryReturnSource :: String
+memoryReturnSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "#include <stdio.h>",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcSlot roots[1] = {0};",
+      "  for (int index = 0; index < 2048; ++index) {",
+      "    aihc_ensure_heap(capability, aihc_array_words(2000), 1, roots, NULL);",
+      "    roots[0] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 2000, roots[0]);",
+      "  }",
+      "  aihc_gc_collect_generation(capability, 2, 1, roots, NULL);",
+      "  uint64_t kept = aihc_host_resident_bytes();",
+      "  roots[0] = 0;",
+      "  aihc_gc_collect_generation(capability, 2, 0, NULL, NULL);",
+      "  uint64_t left = aihc_host_resident_bytes();",
+      "  fprintf(stderr, \"resident with the chain %llu, after the collection %llu\\n\", (unsigned long long)kept, (unsigned long long)left);",
+      "  if (kept == 0) return 1;",
+      "  return kept > left && kept - left > (UINT64_C(24) << 20) ? 0 : 2;",
       "}"
     ]
 
