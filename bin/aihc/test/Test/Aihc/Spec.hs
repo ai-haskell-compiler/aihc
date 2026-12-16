@@ -941,6 +941,9 @@ test_testSuiteSplices getStore getEngineStore = do
 -- WebAssembly engine. The splices thus have the word size of the host. The output of
 -- a splice does not go into the protocol of the engine. The test needs no
 -- WebAssembly tools. The lift of a String in a splice is a string literal.
+-- A derived @Lift@ of a type with strict fields names the constructors
+-- that its module does not export. The code of the splice calls their
+-- wrappers. Before, the wrappers were private and the link failed.
 test_buildNativeSplices :: IO SeedStore -> Assertion
 test_buildNativeSplices getStore =
   withBuildModuleSandbox getStore "aihc-native-splices" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -958,7 +961,7 @@ test_buildNativeSplices getStore =
         (withNativeSplices [(mkPackageName "program", Nothing)])
     (status, out, err) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "64\n3\nLabel \"text\"\n" out
+    assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n" out
     assertEqual "stderr" "" err
 
 -- | The file of a splice location starts at the package directory, also
