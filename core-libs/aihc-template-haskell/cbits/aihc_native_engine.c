@@ -12,10 +12,12 @@
    and descriptor 0 reads /dev/null. Thus, a splice that writes to its
    standard output cannot change the protocol.
 
-   The compiler sends one "run INDEX" line for each splice. The program
-   replies with "ok", followed by each message of the splice as
-   hexadecimal text, or with "error MESSAGE". Before the reply, a splice
-   can write "request BYTES" lines. The next line from the compiler is then
+   The compiler sends one "run INDEX" line for each splice. An image that
+   loads code gets "run ADDRESS" lines instead, and the commands of its
+   loader (aihc_native_engine_next_loaded). The program replies with
+   "ok", followed by each message of the splice as hexadecimal text, or
+   with "error MESSAGE". Before the reply, a splice can write
+   "request BYTES" lines. The next line from the compiler is then
    "reply BYTES". */
 
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
@@ -138,9 +140,8 @@ void aihc_native_engine_start(void) {
     engine_abort("cannot open the protocol streams");
 }
 
-/* Reply to the command of the last splice, and give the index of the next
-   splice. The result is -1 at the end of the input. */
-int64_t aihc_native_engine_next(void) {
+/* Reply to the command of the last splice. */
+static void reply_last(void) {
   if (!running) {
     write_line("ok", "");
   } else if (failure != NULL) {
@@ -154,6 +155,12 @@ int64_t aihc_native_engine_next(void) {
   messages_length = 0;
   if (messages != NULL)
     messages[0] = '\0';
+}
+
+/* Reply to the command of the last splice, and give the index of the next
+   splice. The result is -1 at the end of the input. */
+int64_t aihc_native_engine_next(void) {
+  reply_last();
   for (;;) {
     char *line = read_line();
     if (line == NULL)
@@ -168,6 +175,49 @@ int64_t aihc_native_engine_next(void) {
       return (int64_t)index;
     }
     write_line("error the guest cannot do the command ", line);
+    free(line);
+  }
+}
+
+/* The functions of a loader of code: aihc_native_loader_command and
+   aihc_native_loader_owns of core-libs/aihc-data/native/aihc_native_loader.c.
+   The image of native splices has the loader. A splice program that the
+   compiler links for one module does not. Thus the image gives the
+   functions as arguments, and this library does not refer to them. */
+typedef const char *(*loader_command_function)(char *line);
+typedef int (*loader_owns_function)(uintptr_t address, size_t size);
+
+/* The form of aihc_native_engine_next for an image that loads code. The
+   compiler loads the code of the splices of a module into the memory of
+   the program with the commands of the loader. Then it sends "run ADDRESS"
+   with the hexadecimal address of the static closure of a splice. The
+   result is the address of the next closure, or NULL at the end of the
+   input. */
+void *aihc_native_engine_next_loaded(loader_command_function command,
+                                     loader_owns_function owns) {
+  reply_last();
+  for (;;) {
+    char *line = read_line();
+    if (line == NULL)
+      return NULL;
+    if (strcmp(line, "start") == 0) {
+      write_line("ok", "");
+    } else if (strncmp(line, "run ", 4) == 0) {
+      char *end = NULL;
+      unsigned long long address = strtoull(line + 4, &end, 16);
+      if (end != line + 4 && *end == '\0' && owns((uintptr_t)address, 8)) {
+        free(line);
+        running = 1;
+        return (void *)(uintptr_t)address;
+      }
+      write_line("error unknown closure ", line + 4);
+    } else {
+      const char *loaded = command(line);
+      if (loaded != NULL)
+        write_line("", loaded);
+      else
+        write_line("error the guest cannot do the command ", line);
+    }
     free(line);
   }
 }

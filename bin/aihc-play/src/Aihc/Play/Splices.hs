@@ -184,7 +184,8 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestSourceFile = "Main.hs",
       spliceRequestSpans = [],
       spliceRequestNative = False,
-      spliceRequestStagedPackages = Map.empty
+      spliceRequestStagedPackages = Map.empty,
+      spliceRequestOnce = \_ action -> action
     }
 
 -- | Compile the splice module of a request to assembly with the

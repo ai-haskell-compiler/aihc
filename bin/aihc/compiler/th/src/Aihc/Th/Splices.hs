@@ -154,7 +154,12 @@ data SpliceRequest = SpliceRequest
     -- | The store packages that the build of the module finished but did
     -- not publish yet, by the name of their store entry. The build of the
     -- splice package uses them, and does not compile them again.
-    spliceRequestStagedPackages :: !(Map FilePath FilePath)
+    spliceRequestStagedPackages :: !(Map FilePath FilePath),
+    -- | Run an action one time in the build of the module for each key,
+    -- and give its result. A later call with the same key gives the
+    -- result of the first call, and does not run its action. The splices
+    -- of the modules of a package build their native image with it.
+    spliceRequestOnce :: !(FilePath -> IO FilePath -> IO FilePath)
   }
 
 -- | The settings of the component of a source file of a package.

@@ -40,6 +40,7 @@ module Aihc.Cli.Install
     SessionCompiler,
     newSessionCompiler,
     compileSessionModule,
+    capiWrapperObjects,
     installTargetRoot,
     TargetRoot (..),
     newModuleCompileConfig,
@@ -994,6 +995,8 @@ data PackageTaskContext = PackageTaskContext
     taskSpliceLock :: !(MVar ()),
     -- | See 'sharedFinishedStaged'.
     taskFinishedStaged :: !(IORef (Map.Map FilePath FilePath)),
+    -- | See 'sharedSpliceOnce'.
+    taskSpliceOnce :: !(FilePath -> IO FilePath -> IO FilePath),
     -- | The unit of each module of the package.
     taskModuleUnits :: !(Map.Map Text UnitId)
   }
@@ -1462,6 +1465,10 @@ data InstallShared = InstallShared
     -- module gives them to the install of its splice package. See
     -- 'compileStagedPackages'.
     sharedFinishedStaged :: !(IORef (Map.Map FilePath FilePath)),
+    -- | Runs an action of the splices of the graph one time for each key.
+    -- The splices of the modules of a package build their native image
+    -- with it. See 'spliceRequestOnce'.
+    sharedSpliceOnce :: !(FilePath -> IO FilePath -> IO FilePath),
     -- | Builds each build tool of the graph one time, however many
     -- packages need it.
     sharedBuildTools :: !((PackageName, Text, FilePath) -> IO FilePath -> IO FilePath)
@@ -1636,6 +1643,7 @@ newSessionCompiler reporter options adjust plan language = do
   phaseTimings <- newIORef mempty
   spliceLock <- newMVar ()
   finishedStaged <- newIORef Map.empty
+  spliceOnce <- newMemo
   units <- newIORef Map.empty
   next <- newIORef 0
   pure
@@ -1655,6 +1663,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskBackendPhaseTimings = phaseTimings,
               taskSpliceLock = spliceLock,
               taskFinishedStaged = finishedStaged,
+              taskSpliceOnce = spliceOnce,
               taskModuleUnits = Map.empty
             },
         sessionCompilerLanguage = language,
@@ -1802,6 +1811,7 @@ installGraph config locations plans components = do
   fileDigests <- newIORef Map.empty
   stagingRoot <- newMVar Nothing
   buildTools <- newMemo
+  spliceOnce <- newMemo
   workerSlots <- newWorkerSlots capabilities
   buildCache <- openBuildCache (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
@@ -1817,6 +1827,7 @@ installGraph config locations plans components = do
             sharedBuildCache = buildCache,
             sharedSpliceLock = spliceLock,
             sharedFinishedStaged = finishedStaged,
+            sharedSpliceOnce = spliceOnce,
             sharedBuildTools = buildTools
           }
       removeTemporaryRoots = do
@@ -3290,7 +3301,8 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestSourceFile = makeRelative (moduleBuildPackageRoot build) (HackageCabal.fileInfoPath file),
                       spliceRequestSpans = [],
                       spliceRequestNative = compileNativeSplices (moduleBuildConfig build),
-                      spliceRequestStagedPackages = Map.empty
+                      spliceRequestStagedPackages = Map.empty,
+                      spliceRequestOnce = \_ action -> action
                     }
     _ -> pure Nothing
   where
@@ -3488,6 +3500,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
             taskSpliceLock = sharedSpliceLock shared,
             taskFinishedStaged = sharedFinishedStaged shared,
+            taskSpliceOnce = sharedSpliceOnce shared,
             taskModuleUnits = Map.fromList [(sourceName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit]
           }
       localRuntimes unit = map (lookupRuntime runtimeMap) (sourceUnitDependencies unit)
@@ -4830,7 +4843,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           -- splices start. The packages below the module are among them.
           expanded <- withMVar (taskSpliceLock context) $ \() -> do
             staged <- readIORef (taskFinishedStaged context)
-            run config request {spliceRequestStagedPackages = staged} expandWith
+            run config request {spliceRequestStagedPackages = staged, spliceRequestOnce = taskSpliceOnce context} expandWith
           pure moduleUnit {moduleUnitAst = expanded, moduleUnitSpliceUses = preparedUses prepared}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
