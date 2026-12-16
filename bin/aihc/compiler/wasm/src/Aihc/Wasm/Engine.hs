@@ -41,11 +41,13 @@ module Aihc.Wasm.Engine
     withEngine,
     withOutputEngine,
     withNativeEngine,
+    startNativeEngine,
     withNativeReplEngine,
     NativeLoader,
     newNativeLoader,
     loadNativeObject,
     tryRunNativeClosure,
+    tryRunNativeClosureWith,
     loadSharedModule,
     callFunction,
     startGuest,
@@ -242,6 +244,13 @@ loadNativeObject loader path = do
   forM_ (layoutParts layout) $ \(offset, size, access) ->
     void (engineCommand (loaderEngine loader) (BS8.pack (unwords ["protect", showHex (base + offset) "", showHex size "", accessName access])))
   modifyIORef' (loaderSymbols loader) (\current -> Map.union (Map.fromList (linkedGlobals linked)) (Map.union current symbols))
+  -- Prototype: write where the engine put the object, to read a crash.
+  traceFile <- lookupEnv "AIHC_LOAD_TRACE"
+  forM_ traceFile $ \file ->
+    appendFile file . unlines $
+      ("object " <> path <> " base " <> showHex base "" <> " size " <> showHex (layoutSize layout) "")
+        : ["part " <> showHex (base + offset) "" <> " " <> showHex size "" <> " " <> accessName access | (offset, size, access) <- layoutParts layout]
+          <> ["symbol " <> showHex address "" <> " " <> T.unpack name | (name, address) <- linkedGlobals linked]
   where
     failWith message = ioError (userError ("cannot load the object " <> path <> ": " <> message))
     accessName access =
@@ -283,30 +292,55 @@ tryRunNativeClosure loader package moduleName name = do
     Just address -> tryRunAddress (loaderEngine loader) address
     Nothing -> pure (Left ("unknown closure " <> T.unpack symbol))
 
+-- | 'tryRunNativeClosure' for a resident splice engine. The closure can
+-- send requests, and the function gets the bytes of each request and gives
+-- the bytes of its reply. The result has each message of the closure.
+tryRunNativeClosureWith :: NativeLoader -> (ByteString -> IO ByteString) -> Text -> Text -> Text -> IO (Either String [ByteString])
+tryRunNativeClosureWith loader answer package moduleName name = do
+  symbols <- readIORef (loaderSymbols loader)
+  let symbol = renderLinkedGlobalSymbol (T.intercalate "\0" [package, moduleName, name])
+  case Map.lookup symbol symbols of
+    Just address -> tryRunAddressWith (loaderEngine loader) answer address
+    Nothing -> pure (Left ("unknown closure " <> T.unpack symbol))
+
 -- | Start a process that speaks the protocol of the driver, run the
 -- action, and stop the process. The process writes one reply when it is
 -- ready.
 withEngineProcess :: Maybe (EngineStream -> ByteString -> IO ()) -> CreateProcess -> (Engine -> IO value) -> IO value
-withEngineProcess engineStreams command action = bracket start stop (\(_, engine, _) -> action engine)
+withEngineProcess engineStreams command action = bracket (startEngineProcess engineStreams command) stopEngineProcess (\(_, engine, _) -> action engine)
+
+-- | Start a native engine that stays alive after the call, and give the
+-- action that stops it. A resident splice engine uses this, because it
+-- serves the modules of a package one after the other. The program is an
+-- image with the main loop of 'Aihc.TH.NativeEngine.serveResident'. If the
+-- compiler stops without the action, the program stops when its input
+-- closes.
+startNativeEngine :: Maybe FilePath -> FilePath -> IO (Engine, IO ())
+startNativeEngine directory program = do
+  started@(_, engine, _) <- startEngineProcess Nothing (proc program []) {cwd = directory}
+  pure (engine, stopEngineProcess started)
+
+startEngineProcess :: Maybe (EngineStream -> ByteString -> IO ()) -> CreateProcess -> IO ((Handle, Handle), Engine, ProcessHandle)
+startEngineProcess engineStreams command = do
+  (input, output, _, process) <-
+    createProcess command {std_in = CreatePipe, std_out = CreatePipe}
+  case (input, output) of
+    (Just input', Just output') -> do
+      hSetBuffering input' LineBuffering
+      let engine = byteLineEngine (sendLine input') (readLine output') engineStreams
+      -- The driver writes one reply after it makes the instance.
+      void (readReply engine) `onException` (hClose input' >> waitForProcess process)
+      pure ((input', output'), engine, process)
+    _ -> ioError (userError "the engine process has no pipes")
   where
-    start = do
-      (input, output, _, process) <-
-        createProcess command {std_in = CreatePipe, std_out = CreatePipe}
-      case (input, output) of
-        (Just input', Just output') -> do
-          hSetBuffering input' LineBuffering
-          let engine = byteLineEngine (sendLine input') (readLine output') engineStreams
-          -- The driver writes one reply after it makes the instance.
-          void (readReply engine) `onException` (hClose input' >> waitForProcess process)
-          pure ((input', output'), engine, process)
-        _ -> ioError (userError "the engine process has no pipes")
-    stop :: ((Handle, Handle), Engine, ProcessHandle) -> IO ()
-    stop ((input', output'), _, process) = do
-      hClose input'
-      void (waitForProcess process)
-      hClose output'
     readLine handle = do
       end <- hIsEOF handle
       if end then pure Nothing else Just <$> BS8.hGetLine handle
     -- The line and its line break go to the engine at once.
     sendLine handle line = BS8.hPut handle (line <> "\n") >> hFlush handle
+
+stopEngineProcess :: ((Handle, Handle), Engine, ProcessHandle) -> IO ()
+stopEngineProcess ((input', output'), _, process) = do
+  hClose input'
+  void (waitForProcess process)
+  hClose output'

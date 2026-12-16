@@ -39,6 +39,8 @@ module Aihc.Cli.Install
     installPlanned,
     SessionCompiler,
     newSessionCompiler,
+    newSpliceSessionCompiler,
+    sessionCompilerStorePath,
     compileSessionModule,
     installTargetRoot,
     TargetRoot (..),
@@ -1601,12 +1603,34 @@ data SessionCompiler = SessionCompiler
 -- compiler for the modules that a session adds to the package. Usually
 -- the package has no modules at this time.
 newSessionCompiler :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> Maybe String -> IO SessionCompiler
-newSessionCompiler reporter options adjust plan language = do
+newSessionCompiler = newSessionCompilerWith False
+
+-- | 'newSessionCompiler' for the splice package of a resident splice
+-- engine. The modules of the compiler can have splices. The configuration
+-- gives the function that runs them: a copy of a module of the original
+-- package uses the recorded results of the splices of that module.
+newSpliceSessionCompiler :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> Maybe String -> IO SessionCompiler
+newSpliceSessionCompiler = newSessionCompilerWith True
+
+-- | The store directory of the package of the compiler. The objects of the
+-- modules are in it.
+sessionCompilerStorePath :: SessionCompiler -> FilePath
+sessionCompilerStorePath = taskStorePath . sessionCompilerContext
+
+newSessionCompilerWith :: Bool -> ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> Maybe String -> IO SessionCompiler
+newSessionCompilerWith keepSplices reporter options adjust plan language = do
   (planned, locations) <- plannedConfig reporter options adjust plan
   -- A splice compiles the modules below it again in a package of its own.
-  -- The session has no such package, so its modules do not run splices.
-  let config = (selectQuotePackageId (planName plan) planned) {compileSplices = Nothing}
+  -- The session of the repl has no such package, so its modules do not run
+  -- splices.
+  let selected = selectQuotePackageId (planName plan) planned
+      config = if keepSplices then selected else selected {compileSplices = Nothing}
   (roots, _) <- installGraph config locations [plan] []
+  -- Prototype: the modules of a resident splice engine can compile at a
+  -- lower level than their dependencies, which the store keeps at the level
+  -- of the build.
+  lowLevel <- lookupEnv "AIHC_RESIDENT_O0"
+  let sessionConfig = if keepSplices && lowLevel /= Nothing then config {compileOptimization = O0} else config
   slot <- case roots of
     [slot] -> pure slot
     _ -> ioError (userError "The plan has no root")
@@ -1621,16 +1645,28 @@ newSessionCompiler reporter options adjust plan language = do
       resolvePackage = Package (installedName package) (identityOf package)
       primIdentity = dependencyPrimIdentity resolvePackage closure
       outputRoot = storePathOf package
+      isQuoteLibrary installed = installedName installed == "aihc-internal"
+      -- A module of a splice package imports the quote library when a
+      -- splice has a name quote. The library is below the dependencies, as
+      -- in 'moduleBuildDependenciesFor'. Only these modules are visible.
+      quoteLibrary =
+        [ (Package (installedName installed) (identityOf installed), quoteLibraryModules, Map.empty, StorePackage (storePathOf installed))
+        | keepSplices,
+          not (any isQuoteLibrary direct),
+          installed <- take 1 (filter isQuoteLibrary closure)
+        ]
   cache <- maybe newProviderCache providerCacheForGraph (compileProviderCache config)
   provider <-
     newModuleProvider
       (Fc.factIndex (primKinds primIdentity) primIdentity)
       cache
       (Map.fromList [(identityOf installed, StorePackage (storePathOf installed)) | installed <- closure])
-      [ (Package (installedName installed) (identityOf installed), packageManifestModules manifest, packageManifestReexports manifest, StorePackage (storePathOf installed))
-      | installed <- direct,
-        let manifest = installedManifest installed
-      ]
+      ( [ (Package (installedName installed) (identityOf installed), packageManifestModules manifest, packageManifestReexports manifest, StorePackage (storePathOf installed))
+        | installed <- direct,
+          let manifest = installedManifest installed
+        ]
+          <> quoteLibrary
+      )
   digests <- newIORef Map.empty
   stampRoots <- newStampRoots outputRoot (takeDirectory outputRoot) [] (locationStoreRoot locations) (pure Nothing) (planSourcePath plan) False digests
   phaseTimings <- newIORef mempty
@@ -1642,7 +1678,7 @@ newSessionCompiler reporter options adjust plan language = do
     SessionCompiler
       { sessionCompilerContext =
           PackageTaskContext
-            { taskModuleCompileConfig = config,
+            { taskModuleCompileConfig = sessionConfig,
               taskStorePath = outputRoot,
               taskResolvePackage = resolvePackage,
               taskPrimIdentity = primIdentity,

@@ -17,6 +17,7 @@ module Aihc.Wasm.Engine.Protocol
     tryRunClosure,
     runIndexedClosure,
     tryRunAddress,
+    tryRunAddressWith,
     engineCommand,
     readReply,
     encodeHexadecimal,
@@ -145,6 +146,12 @@ runIndexedClosure engine answer index =
 -- static closure at the address in the memory of the engine.
 tryRunAddress :: Engine -> Word64 -> IO (Either String [ByteString])
 tryRunAddress engine address = tryRunCommand engine (\_ -> ioError (userError "the code sent a request, and the engine has no requests")) (showHex address "")
+
+-- | 'tryRunAddress' for a resident splice engine. The closure can send a
+-- request, and the function gets its bytes and gives the bytes of the
+-- reply.
+tryRunAddressWith :: Engine -> (ByteString -> IO ByteString) -> Word64 -> IO (Either String [ByteString])
+tryRunAddressWith engine answer address = tryRunCommand engine answer (showHex address "")
 
 -- | Send a command that cannot send a request, and give the text of its
 -- reply after @ok@. An error of the command is an exception.

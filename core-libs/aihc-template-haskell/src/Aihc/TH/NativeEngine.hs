@@ -1,3 +1,5 @@
+{-# LANGUAGE MagicHash #-}
+
 -- | The main loop of a native splice program.
 --
 -- With @--unsafe-disable-th-sandbox@, the compiler runs the splices of a
@@ -10,13 +12,16 @@
 -- these lines.
 module Aihc.TH.NativeEngine
   ( serveSplices,
+    serveResident,
   )
 where
 
 import Control.Exception (ErrorCall (..), SomeException, toException, try)
 import Foreign.C.String (withCStringLen)
 import Foreign.C.Types (CChar)
-import Foreign.Ptr (Ptr)
+import Foreign.Ptr (nullPtr)
+import GHC.Exts (unsafeCoerce#)
+import GHC.Ptr (Ptr (..))
 import System.IO (hFlush, stdout)
 
 -- | Move the protocol away from the standard streams.
@@ -49,3 +54,41 @@ serveSplices closures = engineStart >> loop
             Left exception -> withCStringLen (show (exception :: SomeException)) (uncurry engineFail)
             Right () -> pure ()
           loop
+
+-- | Reply to the command of the last splice, and give the address of the
+-- next closure. The address is null at the end of the input. The call is
+-- safe, so the threads of a splice continue to run while the program waits.
+foreign import ccall safe "aihc_native_engine_next_closure" engineNextClosure :: IO (Ptr ())
+
+-- | Keep the values of the CAFs after their evaluation.
+foreign import ccall unsafe "aihc_keep_cafs" keepCafs :: IO ()
+
+-- | The main loop of a resident splice program. The compiler loads the
+-- code of the splice module of each module into the memory of the program,
+-- and it sends the address of the closure of each splice. This is the loop
+-- of the native engine of the repl, with the requests and the messages of
+-- 'serveSplices'.
+--
+-- A closure can use a CAF that an earlier closure evaluated. The compiler
+-- does not tell the run-time system about the loaded code. Thus the
+-- program tells the run-time system to keep the value of each CAF, before
+-- it runs a closure.
+serveResident :: IO ()
+serveResident = keepCafs >> engineStart >> loop
+  where
+    loop = do
+      closure <- engineNextClosure
+      if closure == nullPtr
+        then pure ()
+        else do
+          result <- try (closureAction closure)
+          hFlush stdout
+          case result of
+            Left exception -> withCStringLen (show (exception :: SomeException)) (uncurry engineFail)
+            Right () -> pure ()
+          loop
+
+-- | The closure at an address. A static closure does not move, so its
+-- address is the value itself.
+closureAction :: Ptr () -> IO ()
+closureAction (Ptr address) = unsafeCoerce# address

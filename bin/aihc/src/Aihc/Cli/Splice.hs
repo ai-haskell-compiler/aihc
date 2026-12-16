@@ -57,12 +57,13 @@ module Aihc.Cli.Splice
 where
 
 import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), installWithConfig)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), SessionCompiler, compileSessionModule, installWithConfig, newSpliceSessionCompiler, planInstall, sessionCompilerStorePath)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readTypeArtifactFile)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
+import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
@@ -72,22 +73,29 @@ import Aihc.Th.Reify (exportedFixity)
 import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
 import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceResultsPath)
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
-import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadSharedModule, runClosure, runIndexedClosure, startGuest, withEngine, withNativeEngine)
+import Aihc.Wasm.Engine (NativeLoader, engineGuestPath, linkSharedModule, loadNativeObject, loadSharedModule, newNativeLoader, runClosure, runIndexedClosure, startGuest, startNativeEngine, tryRunNativeClosureWith, withEngine, withNativeEngine)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (catch)
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Char (isAlphaNum, isUpper)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removePathForcibly)
+import Data.Text.IO qualified as TIO
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, makeAbsolute, removePathForcibly)
+import System.Environment (lookupEnv)
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
+import System.IO.Unsafe (unsafePerformIO)
 
 -- | Make a build run the expression splices of its modules as the command
 -- line does by default ('ThSandboxingOffByDefault'). The builds that
@@ -206,7 +214,7 @@ data SpliceOrigin = SpliceOrigin
     originPackageId :: !Text,
     -- | The file with the splice results of each copied module that has
     -- splices, from the build of the original package.
-    originResults :: !(Map Text FilePath),
+    originResults :: !(IORef (Map Text FilePath)),
     -- | The engine of the original package. A copy runs its splices in the
     -- same engine.
     originEngine :: !SpliceEngine
@@ -262,14 +270,20 @@ runSplicesFor settings origin withTools given action =
       createDirectoryIfMissing True root
       removePathForcibly resultsPath
       removePathForcibly docsPath
-      recorded <- case ownOrigin >>= Map.lookup (spliceRequestModule request) . originResults of
-        Just path -> do
+      known <- maybe (pure Map.empty) (readIORef . originResults) ownOrigin
+      traceResident ("replay lookup " <> T.unpack (spliceRequestModule request) <> " in " <> show (Map.keys known))
+      recorded <- case Map.lookup (spliceRequestModule request) known of
+        Just path | isJust ownOrigin -> do
           exists <- doesFileExist path
           pure (if exists then Just path else Nothing)
-        Nothing -> pure Nothing
+        _ -> pure Nothing
       results <- newIORef Map.empty
       docs <- newIORef []
-      outcome <- maybe (runEngine results docs) (replay results docs) recorded
+      resident <- lookupEnv "AIHC_RESIDENT_SPLICES"
+      let runChosen = case (resident, chosenEngine) of
+            (Just _, Right (NativeEngine target)) -> runResident results docs target
+            _ -> runEngine results docs
+      outcome <- maybe runChosen (replay results docs) recorded
       trees <- readIORef results
       BS.writeFile resultsPath (encodeTree (TreeNode "Results" [TreeNode "Result" [TreeInteger (toInteger index), tree] | (index, tree) <- Map.toList trees]))
       entries <- readIORef docs
@@ -319,6 +333,32 @@ runSplicesFor settings origin withTools given action =
       case place of
         TreeNode _ (TreeNode "Name" [_, TreeNode "NameG" [_, TreeNode "PkgName" [TreeString ownerPackage], TreeNode "ModName" [TreeString moduleName]]] : _) -> Just (ownerPackage, moduleName)
         _ -> Nothing
+    -- The splices of the module run in the resident engine of the package.
+    -- The engine compiles the splice module in this process and loads its
+    -- code. It does not build and link a program for the module.
+    runResident results docs target = do
+      absolute <- absoluteRequest request
+      resident <- obtainResident settings withTools target request absolute
+      started <- stageClockNSec
+      moduleName <- prepareResidentModule resident request absolute
+      prepared <- stageClockNSec
+      traceResident ("module " <> T.unpack (spliceRequestModule request) <> ": compile and load " <> show ((prepared - started) `div` 1000000) <> " ms")
+      let environment =
+            SpliceEnvironment
+              { spliceEnvironmentRequest = request,
+                spliceEnvironmentPackageIds = (splicePackageId request, spliceRequestPackageId request),
+                spliceEnvironmentPrimPackage = residentPrim resident,
+                spliceEnvironmentFacts = residentFacts resident,
+                spliceEnvironmentFixity = residentFixity resident,
+                spliceEnvironmentWarn = \message ->
+                  hPutStrLn stderr ("warning: Template Haskell in module " <> T.unpack (spliceRequestModule request) <> ": " <> T.unpack message),
+                spliceEnvironmentPutDoc = putDoc docs,
+                spliceEnvironmentGetDoc = getDoc
+              }
+      action $ \index lookupName localFacts localFixity -> do
+        (tree, result) <- runSpliceClosure (\answer -> runResidentClosure resident request moduleName answer index) environment index lookupName localFacts localFixity
+        modifyIORef' results (Map.insert index tree)
+        pure result
     runEngine results docs = do
       engine <- either (ioError . userError) pure chosenEngine
       absolute <- absoluteRequest request
@@ -332,12 +372,13 @@ runSplicesFor settings origin withTools given action =
           createDirectoryIfMissing True (packageDirectory </> "guest")
           writeChangedFile (packageDirectory </> "guest" </> "Main.hs") (TE.encodeUtf8 (nativeGuestText request))
       packageRoot <- makeAbsolute (spliceRequestPackageRoot request)
+      ownResults <- newIORef (Map.fromList (spliceRequestOwnResults absolute))
       let nested =
             SpliceOrigin
               { originSplicePackage = package,
                 originPackageRoot = packageRoot,
                 originPackageId = spliceRequestPackageId request,
-                originResults = Map.fromList (spliceRequestOwnResults absolute),
+                originResults = ownResults,
                 originEngine = engine
               }
           -- The nested builds take the store packages that the build of
@@ -783,3 +824,211 @@ nativeGuestText request =
 
 renderVersion :: [Int] -> String
 renderVersion = intercalate "." . map show
+
+-- Resident splice engine (prototype).
+--
+-- With @AIHC_RESIDENT_SPLICES@ set, the native splices of a package run in
+-- one engine that stays alive. Without it, each module with splices
+-- installs a splice package and links a new executable for it. The link of
+-- that executable has the closure of all dependencies of the package, such
+-- as @lens@. Thus each module pays the same fixed cost.
+--
+-- A resident engine does these steps one time for a package:
+--
+-- 1. Build an image. The image has the dependencies of the package and
+--    "Aihc.TH.NativeEngine". It has no splice code.
+-- 2. Start the image. It stays alive until the compiler stops.
+-- 3. Make a session compiler for the splice package, as @aihc repl@ does.
+--
+-- For each module with splices, the engine does these steps:
+--
+-- 1. Compile each module of the package that the module imports, and that
+--    an earlier module did not need. The compiler compiles it as a module
+--    of the session. It loads the object into the memory of the image.
+-- 2. Compile the splice module in this process and load its object.
+-- 3. Run each closure by its address. The requests of the splice have the
+--    same answers as with a program of its own.
+data Resident = Resident
+  { residentDirectory :: !FilePath,
+    residentLoader :: !NativeLoader,
+    residentCompiler :: !SessionCompiler,
+    -- | The names of the copied modules that the engine loaded.
+    residentCopies :: !(IORef (Set Text)),
+    -- | The number of the next splice module. Each splice module has a
+    -- name of its own, because the engine never forgets a loaded symbol.
+    residentCounter :: !(IORef Int),
+    -- | The results of the splices of the modules of the package, for the
+    -- copied modules that have splices.
+    residentResults :: !(IORef (Map Text FilePath)),
+    residentFacts :: !(FactsAnswer -> GlobalName -> IO (Either Text Tree)),
+    residentFixity :: !(GlobalName -> IO (Either Text (Maybe OperatorFixity))),
+    residentPrim :: !(Maybe PackageId)
+  }
+
+-- | The resident engines of this process. The key is the build root of the
+-- splice package and the dependencies of the splice modules. The splices of
+-- a package run one at a time, so the engine has no other users.
+residentEngines :: MVar (Map (FilePath, [(Text, [Int])]) Resident)
+residentEngines = unsafePerformIO (newMVar Map.empty)
+{-# NOINLINE residentEngines #-}
+
+-- | Write a line about the time of the engine to the standard error, if
+-- @AIHC_RESIDENT_SPLICES@ is @trace@.
+traceResident :: String -> IO ()
+traceResident message = do
+  setting <- lookupEnv "AIHC_RESIDENT_SPLICES"
+  when (setting == Just "trace") (hPutStrLn stderr ("aihc resident splices: " <> message))
+
+obtainResident :: SpliceSettings -> (ModuleCompileConfig -> ModuleCompileConfig) -> NativeTarget -> SpliceRequest -> SpliceRequest -> IO Resident
+obtainResident settings withTools target request absolute =
+  modifyMVar residentEngines $ \known ->
+    case Map.lookup key known of
+      Just resident -> pure (known, resident)
+      Nothing -> do
+        started <- stageClockNSec
+        resident <- startResident settings withTools target request absolute
+        finished <- stageClockNSec
+        traceResident ("start of the engine of " <> T.unpack (splicePackageName request) <> ": " <> show ((finished - started) `div` 1000000) <> " ms")
+        pure (Map.insert key resident known, resident)
+  where
+    key = (spliceRequestPackageBuildRoot request, spliceRequestDependencies request)
+
+residentGuestName :: String
+residentGuestName = "aihc-splice-resident"
+
+startResident :: SpliceSettings -> (ModuleCompileConfig -> ModuleCompileConfig) -> NativeTarget -> SpliceRequest -> SpliceRequest -> IO Resident
+startResident settings withTools target request absolute = do
+  let directory = spliceRequestPackageBuildRoot request </> "resident"
+      sessionDirectory = directory </> "session"
+      guestDirectory = directory </> "guest"
+      package = splicePackageName request
+      engine = NativeEngine target
+      reporter = quietProgress stdout
+      dependencies = ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- spliceRequestDependencies request] <> ["    template-haskell," | "template-haskell" `notElem` map fst (spliceRequestDependencies request)]
+  createDirectoryIfMissing True (sessionDirectory </> "src")
+  createDirectoryIfMissing True guestDirectory
+  -- The package of the splice modules has no module at the start.
+  writeChangedFile (sessionDirectory </> T.unpack package <.> "cabal") $
+    TE.encodeUtf8 . T.pack . unlines $
+      ["cabal-version: 3.0", "name: " <> T.unpack package, "version: " <> T.unpack splicePackageVersion, "build-type: Simple", "", "library", "  hs-source-dirs: src", "  default-language: " <> fromMaybe "Haskell2010" (spliceRequestLanguage request), "  build-depends:", "    base ==4.21.2.0,"]
+        <> dependencies
+  writeChangedFile (guestDirectory </> residentGuestName <.> "cabal") $
+    TE.encodeUtf8 . T.pack . unlines $
+      ["cabal-version: 3.0", "name: " <> residentGuestName, "version: 0", "build-type: Simple", "", "executable " <> residentGuestName, "  main-is: Main.hs", "  default-language: Haskell2010", "  build-depends:", "    base,"]
+        <> dependencies
+  writeChangedFile (guestDirectory </> "Main.hs") $
+    TE.encodeUtf8 "module Main (main) where\n\nimport qualified Aihc.TH.NativeEngine\n\nmain :: IO ()\nmain = Aihc.TH.NativeEngine.serveResident\n"
+  packageRoot <- makeAbsolute (spliceRequestPackageRoot request)
+  ownResults <- newIORef (Map.fromList (spliceRequestOwnResults absolute))
+  let nested =
+        SpliceOrigin
+          { originSplicePackage = package,
+            originPackageRoot = packageRoot,
+            originPackageId = spliceRequestPackageId request,
+            originResults = ownResults,
+            originEngine = engine
+          }
+      adjust config = withTools (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
+  imageStart <- stageClockNSec
+  programs <- buildWithConfig reporter (residentProgramOptions settings target request guestDirectory directory) adjust
+  program <- case programs of
+    [built] -> makeAbsolute built
+    _ -> ioError (userError "the build of the resident splice program gave no executable")
+  imageEnd <- stageClockNSec
+  traceResident ("image build: " <> show ((imageEnd - imageStart) `div` 1000000) <> " ms")
+  (running, _stop) <- startNativeEngine (Just packageRoot) program
+  loader <- newNativeLoader running
+  let options = (packageOptions settings engine request sessionDirectory) {installBuildRoot = Just (directory </> "session-build")}
+  plan <- planInstall reporter options
+  compiler <- newSpliceSessionCompiler reporter options adjust plan (spliceRequestLanguage request)
+  packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory target) (spliceRequestStagedPackages request) (sessionCompilerStorePath compiler)
+  facts <- newReifier (Map.map snd packages)
+  fixity <- newFixityReader (Map.map snd packages)
+  copies <- newIORef Set.empty
+  counter <- newIORef 0
+  pure
+    Resident
+      { residentDirectory = directory,
+        residentLoader = loader,
+        residentCompiler = compiler,
+        residentCopies = copies,
+        residentCounter = counter,
+        residentResults = ownResults,
+        residentFacts = facts,
+        residentFixity = fixity,
+        residentPrim = primPackageId packages
+      }
+
+-- | The options of the build of the image of a resident engine: the
+-- options of the program of a native engine, with the image link.
+residentProgramOptions :: SpliceSettings -> NativeTarget -> SpliceRequest -> FilePath -> FilePath -> BuildOptions
+residentProgramOptions settings target request guestDirectory directory =
+  (nativeProgramOptions settings target request guestDirectory)
+    { buildBuildRoot = Just (directory </> "guest-build"),
+      buildOutput = Just (directory </> "bin"),
+      buildExecutables = [residentGuestName],
+      buildEngineImage = True
+    }
+
+-- | Compile and load the modules that the splice module needs, and then
+-- the splice module. The result is the name of the splice module.
+prepareResidentModule :: Resident -> SpliceRequest -> SpliceRequest -> IO Text
+prepareResidentModule resident request absolute = do
+  let sourceDirectory = residentDirectory resident </> "session" </> "src"
+  modifyIORef' (residentResults resident) (Map.union (Map.fromList (spliceRequestOwnResults absolute)))
+  copied <- readIORef (residentCopies resident)
+  pending <- orderOwnModules [entry | entry@(name, _) <- spliceRequestOwnModules absolute, name `Set.notMember` copied]
+  forM_ pending $ \(name, path) -> do
+    copyOwnModule absolute sourceDirectory (name, path)
+    let file = sourceDirectory </> moduleNameDirectory name <.> drop 1 (takeExtension path)
+    compileAndLoad resident file
+    modifyIORef' (residentCopies resident) (Set.insert name)
+  number <- atomicModifyIORef' (residentCounter resident) (\current -> (current + 1, current))
+  let name = spliceModuleName <> T.pack (show number)
+      extensions = T.concat ["{-# LANGUAGE " <> T.pack extension <> " #-}\n" | extension <- spliceRequestExtensions request]
+      text = extensions <> T.replace ("module " <> spliceModuleName <> " ") ("module " <> name <> " ") (spliceModuleText request)
+      file = sourceDirectory </> T.unpack name <.> "hs"
+  TIO.writeFile file text
+  compileAndLoad resident file
+  pure name
+
+-- | Compile a module of the session, and load its object if it has code.
+compileAndLoad :: Resident -> FilePath -> IO ()
+compileAndLoad resident file = do
+  traceResident ("compile " <> file)
+  object <- compileSessionModule (residentCompiler resident) file
+  size <- getFileSize object
+  when (size > 0) (loadNativeObject (residentLoader resident) object)
+
+-- | Put the modules in an order where each module follows the modules that
+-- it imports. The imports come from the lines of the source, so an import
+-- behind a CPP condition counts too.
+orderOwnModules :: [(Text, FilePath)] -> IO [(Text, FilePath)]
+orderOwnModules entries = do
+  imports <- mapM (\(name, path) -> (name,) . importedNames <$> BS.readFile path) entries
+  let importMap = Map.fromList imports
+      pathMap = Map.fromList entries
+      visit (done, order) name
+        | name `Set.member` done = (done, order)
+        | otherwise =
+            let below = filter (`Map.member` pathMap) (Map.findWithDefault [] name importMap)
+                (done', order') = foldl visit (Set.insert name done, order) below
+             in (done', name : order')
+      (_, reversed) = foldl visit (Set.empty, []) (map fst entries)
+  pure [(name, path) | name <- reverse reversed, Just path <- [Map.lookup name pathMap]]
+  where
+    importedNames bytes =
+      [ name
+      | line <- T.lines (TE.decodeLatin1 bytes),
+        Just rest <- [T.stripPrefix "import " line],
+        name : _ <- [filter isModuleName (T.words (T.takeWhile (/= '(') rest))]
+      ]
+    isModuleName word = case T.uncons word of
+      Just (first, _) -> isUpper first && T.all (\character -> isAlphaNum character || character `elem` ("._'" :: String)) word
+      Nothing -> False
+
+-- | Run the closure of a splice of a loaded splice module.
+runResidentClosure :: Resident -> SpliceRequest -> Text -> (ByteString -> IO ByteString) -> Int -> IO [ByteString]
+runResidentClosure resident request moduleName answer index =
+  tryRunNativeClosureWith (residentLoader resident) answer (splicePackageId request) moduleName (spliceClosureName index)
+    >>= either (ioError . userError . ("the engine failed: " <>)) pure

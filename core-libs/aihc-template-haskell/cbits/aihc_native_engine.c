@@ -138,9 +138,8 @@ void aihc_native_engine_start(void) {
     engine_abort("cannot open the protocol streams");
 }
 
-/* Reply to the command of the last splice, and give the index of the next
-   splice. The result is -1 at the end of the input. */
-int64_t aihc_native_engine_next(void) {
+/* Reply to the command of the last splice. */
+static void reply_last(void) {
   if (!running) {
     write_line("ok", "");
   } else if (failure != NULL) {
@@ -154,6 +153,12 @@ int64_t aihc_native_engine_next(void) {
   messages_length = 0;
   if (messages != NULL)
     messages[0] = '\0';
+}
+
+/* Reply to the command of the last splice, and give the index of the next
+   splice. The result is -1 at the end of the input. */
+int64_t aihc_native_engine_next(void) {
+  reply_last();
   for (;;) {
     char *line = read_line();
     if (line == NULL)
@@ -168,6 +173,44 @@ int64_t aihc_native_engine_next(void) {
       return (int64_t)index;
     }
     write_line("error the guest cannot do the command ", line);
+    free(line);
+  }
+}
+
+/* The loader of aihc_native_loader.c. */
+extern const char *aihc_native_loader_command(char *line);
+extern int aihc_native_loader_owns(uintptr_t address, size_t size);
+
+/* The resident form of aihc_native_engine_next. The compiler loads the
+   code of each splice module into the memory of the program, and then
+   sends "run ADDRESS" with the hexadecimal address of the static closure of
+   a splice. The result is the address of the next closure, or NULL at the
+   end of the input. */
+void *aihc_native_engine_next_closure(void) {
+  reply_last();
+  for (;;) {
+    char *line = read_line();
+    if (line == NULL)
+      return NULL;
+    if (strcmp(line, "start") == 0) {
+      write_line("ok", "");
+    } else if (strncmp(line, "run ", 4) == 0) {
+      char *end = NULL;
+      unsigned long long address = strtoull(line + 4, &end, 16);
+      if (end != line + 4 && *end == '\0' &&
+          aihc_native_loader_owns((uintptr_t)address, 8)) {
+        free(line);
+        running = 1;
+        return (void *)(uintptr_t)address;
+      }
+      write_line("error unknown closure ", line + 4);
+    } else {
+      const char *loaded = aihc_native_loader_command(line);
+      if (loaded != NULL)
+        write_line("", loaded);
+      else
+        write_line("error the guest cannot do the command ", line);
+    }
     free(line);
   }
 }
