@@ -489,6 +489,10 @@ graftDepth = 2
 -- so the passes do not walk the code of each module below the program.
 -- After a pass copies a body, 'graftMore' adds the next levels.
 --
+-- A dictionary and the values that its body names get one more level.
+-- Without the dictionary, the simplifier cannot select the method of the
+-- instance, and the call of the method stays unknown.
+--
 -- A private value of an interface always comes in with the body that
 -- names it, whatever its depth. A consumer cannot name such a value as
 -- an import, so a body without it could not stay in the program.
@@ -569,8 +573,20 @@ graftWith index limit earlier program =
     -- Each pending value has its depth. A public value deeper than the
     -- limit does not come in. The walk is breadth first, so a value comes
     -- in at its smallest depth.
-    (wanted, heads, sources) = saturate Set.empty Set.empty IntSet.empty reached (Seq.fromList [(name, 1) | name <- reached])
-    beyond depth found = maybe False (depth >) limit && valVis (offerDecl found) == Pub
+    (wanted, heads, sources) = saturate Set.empty Set.empty IntSet.empty reached (Seq.fromList [(name, 1, False) | name <- reached])
+    -- A dictionary and the values that its body names count as one level
+    -- more than the limit. A call of a method of a known dictionary is a
+    -- call of the method of the instance, and only the body of the
+    -- dictionary shows that method. The values that such a method names
+    -- do not get this extra level.
+    beyond depth viaDictionary found =
+      maybe False (\allowed -> depth > allowed + extra) limit
+        && valVis (offerDecl found) == Pub
+      where
+        extra = if viaDictionary || isDictionaryValue (offerDecl found) then 1 else 0
+    callee depth found name
+      | isDictionaryValue (offerDecl found) = (name, depth, True)
+      | otherwise = (name, depth + 1, False)
     saturate values headSet numbers pendingHeads pendingValues =
       case pendingHeads of
         name : rest
@@ -583,17 +599,17 @@ graftWith index limit earlier program =
                     (Set.insert name headSet)
                     (foldr (IntSet.insert . ruleSource) numbers fired)
                     (brought <> rest)
-                    (pendingValues <> Seq.fromList [(value, 1) | value <- brought])
+                    (pendingValues <> Seq.fromList [(value, 1, False) | value <- brought])
         [] ->
           case Seq.viewl pendingValues of
             Seq.EmptyL -> (values, headSet, numbers)
-            (name, depth) Seq.:< rest
+            (name, depth, viaDictionary) Seq.:< rest
               | Set.member name values -> saturate values headSet numbers [] rest
               | otherwise ->
                   case offered name of
                     Nothing -> saturate values headSet numbers [] rest
                     Just found
-                      | beyond depth found -> saturate values headSet numbers [] rest
+                      | beyond depth viaDictionary found -> saturate values headSet numbers [] rest
                       | otherwise ->
                           let names = Set.toList (offerNames found)
                            in saturate
@@ -601,7 +617,7 @@ graftWith index limit earlier program =
                                 headSet
                                 (foldr IntSet.insert numbers (offerSources found))
                                 (name : names)
-                                (rest <> Seq.fromList [(callee, depth + 1) | callee <- names])
+                                (rest <> Seq.fromList (map (callee depth found) names))
     -- An interface that gives no declaration is empty after
     -- 'restrictProgramWith', so it does not come in.
     touched = [interface | interface <- indexInterfaces index, IntSet.member (indexedNumber interface) sources]

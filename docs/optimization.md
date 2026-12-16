@@ -60,6 +60,9 @@ The inliner takes its candidates from the same two levels.
 Before each inliner pass and each specializer pass, the graft adds the next two levels.
 These levels start from the values of the module, and the copies in them.
 Thus a body that no site copies does not bring its own callees.
+A dictionary gets one more level, and the values that its body names get it too.
+A call of a method of a known dictionary becomes a call of the method of the instance.
+Without the dictionary body, the simplifier cannot resolve this call.
 In `Data.ListLike.Text.Builder` of ListLike, the full closure was 1129 values for a module of size 910.
 
 Each growing inliner pass has a budget for the module.
