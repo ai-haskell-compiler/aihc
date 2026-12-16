@@ -657,6 +657,7 @@ test-suite spec
     Test.Arm64.Spec
     Test.Fc.Fold
     Test.Fc.Properties
+    Test.Fc.Scale
     Test.Fc.Spec
     Test.Fc.Suite
     Test.Grin.Anf
