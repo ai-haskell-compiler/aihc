@@ -352,8 +352,18 @@ insertAlternativeReservations continuations alternative =
 -- pause walk from it.
 relocateFunction :: Set FunctionName -> Map FunctionName GrinVar -> GrinFunction -> State Int GrinFunction
 relocateFunction frames continuations function = do
-  body <- relocateExpr frames (Map.lookup (grinFunctionName function) continuations) (Set.fromList (grinFunctionParameters function)) (grinFunctionBody function)
+  body <- relocateExpr frames top (Set.fromList (grinFunctionParameters function)) (grinFunctionBody function)
   pure function {grinFunctionBody = body}
+  where
+    name = grinFunctionName function
+    -- The entry of a continuation frame takes the fields of its frame as
+    -- its first parameters, and field zero is the parent continuation. The
+    -- frame left the stack when the entry started, so the parent is the
+    -- top frame of the thread.
+    top = case (Map.lookup name continuations, grinFunctionParameters function) of
+      (Just continuation, _) -> Just continuation
+      (Nothing, parent : _) | name `Set.member` frames -> Just parent
+      _ -> Nothing
 
 relocateExpr :: Set FunctionName -> Maybe GrinVar -> Set GrinVar -> GrinExpr -> State Int GrinExpr
 relocateExpr frames top bound expression =
