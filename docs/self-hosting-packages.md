@@ -107,7 +107,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | directory | 1.3.11.1 | hackage:0 | file-io, filepath, os-string, time, unix |
 | crypton-x509-store | 1.10.2 | hackage:1 | bytestring, containers, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-pem, crypton-x509, directory, filepath, mtl, unix |
 | crypton-x509-system | 1.10.2 | hackage:0 | bytestring, containers, crypton-x509, crypton-x509-store, directory, filepath, mtl |
-| network | 3.2.16.0 | hackage:0 | bytestring, deepseq, directory, stm |
+| network | 3.2.17.0 | hackage:0 | bytestring, deepseq, directory, stm |
 | crypton-socks | 0.6.2 | hackage:0 | bytestring, cereal, network |
 | iproute | 1.8.2 | hackage:0 | appar, bytestring, network |
 | crypton-x509-validation | 1.11.0 | hackage:1 | bytestring, containers, crypton, crypton-asn1-encoding, crypton-asn1-types, crypton-pem, crypton-x509, crypton-x509-store, data-default, iproute, mtl, ram, time-hourglass |
@@ -141,4 +141,4 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | crypton-connection | 0.4.6 | hackage:5 | bytestring, containers, crypton-socks, crypton-x509-store, crypton-x509-system, data-default, network, tls |
 | http-client-tls | 0.4.0 | hackage:0 | base16, bytestring, case-insensitive, containers, cryptohash-md5, crypton-connection, data-default, exceptions, http-client, http-types, network, network-uri, text, tls, transformers |
 | zstd | 0.1.4.0 | hackage:0 | bytestring, deepseq |
-| aihc | 1.0.0 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |
+| aihc | 1.0.1 | local:bin/aihc | aihc-cabal-syntax, aihc-cpp, aihc-parser, aihc-resolve, aihc-tc, array, async, binary, bytestring, containers, cryptohash-sha256, crypton-x509-system, deepseq, directory, filepath, hedgehog, http-client, http-client-tls, http-types, megaparsec, monoidmap, optparse-applicative, prettyprinter, primitive, process, stm, tar, tasty, tasty-hedgehog, tasty-hunit, temporary, terminal-size, text, time, transformers, unix, vector, zlib, zstd |
