@@ -73,7 +73,6 @@ static size_t arena_used;
 /* An object of the program. The arena must be near it. */
 static int arena_anchor;
 
-
 static int hexadecimal_digit(char digit) {
   if (digit >= '0' && digit <= '9')
     return digit - '0';
@@ -99,7 +98,6 @@ static long decode_hexadecimal(char *text, size_t digits) {
   }
   return (long)(digits / 2);
 }
-
 
 /* Reserve the arena. Each relocation of the loaded code that names a
    symbol of the program must reach that symbol: a 32-bit offset on AMD64,
@@ -143,7 +141,6 @@ static int reserve_arena(void) {
 /* The page size of the loaded code. It is the page size of macOS on
    ARM64, and a multiple of the page size of the other systems. */
 #define ENGINE_PAGE ((size_t)16384)
-
 
 static void command_allocate(char *argument) {
   char *end = NULL;
@@ -283,7 +280,6 @@ static void command_symbols(char *argument) {
   reply_ok(reply);
   free(reply);
 }
-
 
 /* If the range is in the memory that the compiler allocated. */
 int aihc_native_loader_owns(uintptr_t address, size_t size) {
