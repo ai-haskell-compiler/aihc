@@ -1,13 +1,13 @@
-/* The loader of a resident native splice engine.
+/* The loader of a native engine.
 
-   A resident engine is a native splice program that stays alive for all
-   the modules of a package. The compiler compiles the splice module of each
-   module to a native object, and it loads the object into the memory of
-   this program with the commands below. No linker runs for a module. This
-   file is the loader of the native engine of the repl
-   (core-libs/aihc-data/native/aihc_repl_engine.c) without its output
-   pipes. The protocol functions of aihc_native_engine.c call
-   aihc_native_loader_command.
+   A native engine is a program that runs code that the compiler loads into
+   its memory. The engine of the repl (aihc_repl_engine.c) and the image of
+   native splices (SpliceImage.hs) have this file. The compiler compiles
+   each module to a native object and applies the relocations itself
+   (Aihc.Native.Load). No linker runs for a module. This file gives the
+   compiler the memory for the code and the addresses of the symbols of the
+   program. The protocol code of the engine calls
+   aihc_native_loader_command for each line that it does not know.
 
    The commands are:
 

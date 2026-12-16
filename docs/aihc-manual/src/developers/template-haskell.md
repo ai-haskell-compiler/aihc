@@ -42,6 +42,16 @@ Thus, a build for a different target keeps the WebAssembly sandbox for its splic
 The option `--unsafe-disable-th-sandbox=PACKAGE` removes the sandbox for one package, also for a different target.
 A splice with no sandbox has all the access of the user.
 
+The native program is an image, as with the WebAssembly engine.
+The image has the dependencies of the package and the native loader, and no splice code.
+A build links the image of a package one time.
+For each module, the compiler starts the image and loads the objects of the splice package into its memory.
+The compiler applies the relocations itself, as for the native engine of the repl.
+Thus, no linker runs for a module.
+
+The image cannot load all objects.
+For the `llvm` target, for `--lto`, and for a package with `capi` imports, the compiler links one executable for each module.
+
 ## Execution model
 
 ### Base image

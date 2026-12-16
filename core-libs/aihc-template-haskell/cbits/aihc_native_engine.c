@@ -12,10 +12,12 @@
    and descriptor 0 reads /dev/null. Thus, a splice that writes to its
    standard output cannot change the protocol.
 
-   The compiler sends one "run INDEX" line for each splice. The program
-   replies with "ok", followed by each message of the splice as
-   hexadecimal text, or with "error MESSAGE". Before the reply, a splice
-   can write "request BYTES" lines. The next line from the compiler is then
+   The compiler sends one "run INDEX" line for each splice. An image that
+   loads code gets "run ADDRESS" lines instead, and the commands of its
+   loader (aihc_native_engine_next_loaded). The program replies with
+   "ok", followed by each message of the splice as hexadecimal text, or
+   with "error MESSAGE". Before the reply, a splice can write
+   "request BYTES" lines. The next line from the compiler is then
    "reply BYTES". */
 
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
@@ -177,16 +179,22 @@ int64_t aihc_native_engine_next(void) {
   }
 }
 
-/* The loader of aihc_native_loader.c. */
-extern const char *aihc_native_loader_command(char *line);
-extern int aihc_native_loader_owns(uintptr_t address, size_t size);
+/* The functions of a loader of code: aihc_native_loader_command and
+   aihc_native_loader_owns of core-libs/aihc-data/native/aihc_native_loader.c.
+   The image of native splices has the loader. A splice program that the
+   compiler links for one module does not. Thus the image gives the
+   functions as arguments, and this library does not refer to them. */
+typedef const char *(*loader_command_function)(char *line);
+typedef int (*loader_owns_function)(uintptr_t address, size_t size);
 
-/* The resident form of aihc_native_engine_next. The compiler loads the
-   code of each splice module into the memory of the program, and then
-   sends "run ADDRESS" with the hexadecimal address of the static closure of
-   a splice. The result is the address of the next closure, or NULL at the
-   end of the input. */
-void *aihc_native_engine_next_closure(void) {
+/* The form of aihc_native_engine_next for an image that loads code. The
+   compiler loads the code of the splices of a module into the memory of
+   the program with the commands of the loader. Then it sends "run ADDRESS"
+   with the hexadecimal address of the static closure of a splice. The
+   result is the address of the next closure, or NULL at the end of the
+   input. */
+void *aihc_native_engine_next_loaded(loader_command_function command,
+                                     loader_owns_function owns) {
   reply_last();
   for (;;) {
     char *line = read_line();
@@ -197,15 +205,14 @@ void *aihc_native_engine_next_closure(void) {
     } else if (strncmp(line, "run ", 4) == 0) {
       char *end = NULL;
       unsigned long long address = strtoull(line + 4, &end, 16);
-      if (end != line + 4 && *end == '\0' &&
-          aihc_native_loader_owns((uintptr_t)address, 8)) {
+      if (end != line + 4 && *end == '\0' && owns((uintptr_t)address, 8)) {
         free(line);
         running = 1;
         return (void *)(uintptr_t)address;
       }
       write_line("error unknown closure ", line + 4);
     } else {
-      const char *loaded = aihc_native_loader_command(line);
+      const char *loaded = command(line);
       if (loaded != NULL)
         write_line("", loaded);
       else

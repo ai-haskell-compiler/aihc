@@ -46,10 +46,7 @@ library
   -- these functions from the driver of the engine.
   if !os(wasi)
     exposed-modules: Aihc.TH.NativeEngine
-    c-sources:
-      cbits/aihc_native_engine.c
-      cbits/aihc_native_loader.c
-
+    c-sources: cbits/aihc_native_engine.c
     cc-options:
       -O2
       -std=c11
