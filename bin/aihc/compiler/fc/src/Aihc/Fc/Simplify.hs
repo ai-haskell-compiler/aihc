@@ -153,6 +153,7 @@ simplifyProgram primPackage phase siteLimit program =
           { spEnv = env,
             spInline = Map.empty,
             spLocals = Map.empty,
+            spLocalUsers = MonoidMap.empty,
             spLocalArities = Map.empty,
             spLocalPartials = Map.empty,
             spLocalDictionaries = Map.empty,
@@ -580,6 +581,13 @@ data Simpl = Simpl
     -- | Local bindings whose right-hand side is a known constructor
     -- application.
     spLocals :: !(Map Name Expr),
+    -- | For each free name of an application in 'spLocals', the binders
+    -- whose application has the name. A binder that binds such a name
+    -- again removes them: a case of the known constructor under that
+    -- binder would put the fields there, and the binder would capture the
+    -- name. An entry stays when its binder goes away, so a reader must
+    -- test it against 'spLocals'. See 'withLocal'.
+    spLocalUsers :: !(MonoidMap Name (Set Name)),
     -- | The arity of each local function in scope: a lifted binding of a
     -- lambda. A partial application of such a function does no work, as
     -- one of a top-level function does not. See 'valueArity'.
@@ -2977,7 +2985,7 @@ castedFunctionArity expr =
 
 bindingEnvOf :: Simpl -> Binder -> Expr -> Simpl
 bindingEnvOf env0 binder rhs
-  | isKnownConstructor (spArity (spFixed env)) rhs = evaluatedEnv {spLocals = Map.insert (binderName binder) rhs (spLocals env)}
+  | isKnownConstructor (spArity (spFixed env)) rhs = withLocal (binderName binder) rhs evaluatedEnv
   | isDictionaryType (binderType binder),
     (ExVar function, _ : _) <- collectSpine rhs,
     Map.member function (spKnown (spFixed env)) =
@@ -3196,7 +3204,11 @@ shadowNames names env
         }
   where
     !evaluated = List.foldl' (flip Set.delete) (spEvaluated env) names
-    !locals = List.foldl' (flip Map.delete) (spLocals env) names
+    -- A known application that mentions one of the names is not the one
+    -- under the binder. See 'spLocalUsers'.
+    !locals
+      | Map.null (spLocals env) = spLocals env
+      | otherwise = List.foldl' (flip Map.delete) (spLocals env) (names <> concatMap (\name -> Set.toList (MonoidMap.get name (spLocalUsers env))) names)
     !localArities = List.foldl' (flip Map.delete) (spLocalArities env) names
     -- A partial application that one of the names binds again, or that
     -- mentions one of them, is not the one in scope.
@@ -3225,6 +3237,15 @@ shadowNames names env
                    Just mentioned <- [Map.lookup candidate (spLocalCandidates env)],
                    Set.member name mentioned
                  ]
+
+-- | Record that a binder holds a known constructor application. See
+-- 'spLocals'.
+withLocal :: Name -> Expr -> Simpl -> Simpl
+withLocal name application env =
+  env
+    { spLocals = Map.insert name application (spLocals env),
+      spLocalUsers = Set.foldl' (\users free -> MonoidMap.adjust (Set.insert name) free users) (spLocalUsers env) (exprFreeNames application)
+    }
 
 -- | Record that the binders of an unlifted type hold values: such a value
 -- is never a thunk. A case with one default alternative on such a binder
@@ -3300,7 +3321,8 @@ alternativeEnv env0 scrutinee binder alternatives alternative =
     { spEnv = types,
       spExcluded = exclusions,
       spFacts = facts,
-      spLocals = locals,
+      spLocals = spLocals located,
+      spLocalUsers = spLocalUsers located,
       spEvaluated = List.foldl' (flip Set.insert) (spEvaluated env) (map binderName (foldr (:) [] binder) <> maybe [] pure scrutineeName <> strictBinders <> unliftedBinders),
       -- The CPS conversion copies a small alternative into each tail leaf
       -- of the scrutinee. See 'continuationEnv'.
@@ -3314,13 +3336,13 @@ alternativeEnv env0 scrutinee binder alternatives alternative =
     !types = extendBinders (spEnv env) allBinders
     -- The binders of an unlifted type hold values. See 'markUnlifted'.
     unliftedBinders = [binderName field | field <- altBinders alternative, not (isLiftedBinder types field)]
-    locals =
+    located =
       case known of
         Just application ->
-          maybe id (\named -> Map.insert (binderName named) application) binder
-            . maybe id (\name -> Map.insert name (List.foldl' (\body co -> ExCast body (coSym co)) application (reverse scrutineeCasts))) scrutineeName
-            $ spLocals env
-        Nothing -> spLocals env
+          maybe id (\named -> withLocal (binderName named) application) binder
+            . maybe id (\name -> withLocal name (List.foldl' (\body co -> ExCast body (coSym co)) application (reverse scrutineeCasts))) scrutineeName
+            $ env
+        Nothing -> env
     -- A fact about the scrutinee holds inside the alternative only when
     -- no binder of the alternative binds a name of the scrutinee again.
     facts
@@ -4520,6 +4542,7 @@ constantCallPattern env headExpr' args' =
             env
               { spInline = Map.empty,
                 spLocals = Map.empty,
+                spLocalUsers = MonoidMap.empty,
                 spLocalArities = Map.empty,
                 spLocalPartials = Map.empty,
                 spLocalDictionaries = Map.empty,

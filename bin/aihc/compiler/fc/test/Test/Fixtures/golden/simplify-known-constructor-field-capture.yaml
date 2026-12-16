@@ -1,0 +1,86 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (run) where
+
+  import GHC.Prim ((+#))
+  import GHC.Types (Int (..))
+
+  data Strategy = Strategy (Int -> Int) (Int -> Int)
+
+  plus :: Int -> Int -> Int
+  plus a b = case a of
+    I# p -> case b of
+      I# q -> I# (p +# q)
+
+  three :: Int -> Int
+  {-# INLINE [0] three #-}
+  three _ = I# 3#
+
+  run :: Int -> [Int] -> Int
+  run n xs = go xs n
+    where
+      strategy = case three n of
+        I# m -> let x = \k -> plus k (I# m) in Strategy x x
+      go x acc = case x of
+        [] -> acc
+        v : rest -> case strategy of
+          Strategy f g -> go rest (f (g (plus v acc)))
+passes:
+- inline: grow
+- simplify
+- inline: {policy: grow, phase: 0}
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tStrategy :: sType {
+    pub 1.cStrategy :: (tInt → tInt) → (tInt → tInt) → tStrategy
+  }
+
+  pub val 1.vrun :: tInt → t[] tInt → tInt
+    = λ(x : tInt) (y : t[] tInt).
+      rec {
+        go : t[] tInt → tInt → tInt =
+          λ(x{1} : t[] tInt) (y{1} : tInt).
+            case x{1} of {
+              c[] →
+                y{1};
+              c: (v : tInt) (rest : t[] tInt) →
+                go rest (let! cI# (p : tInt#) = v;
+                let! cI# (q : tInt#) = y{1};
+                cI# (prim +# (prim +# p q) lit (6#cIntRep) :: tInt#))
+            }
+      } in
+      go y x
+status: pass
+reason: >-
+  A known constructor application of a let mentions a local name. A binder
+  of the same name inside the scope of the let does not take the fields of
+  the application: the fields would refer to the new binder.
