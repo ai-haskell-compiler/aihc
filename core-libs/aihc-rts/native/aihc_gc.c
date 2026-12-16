@@ -2739,10 +2739,10 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
     }
     /* A survivor of gen1 goes to gen2, which has no owner, or back to the
        gen1 of the collecting capability in a local collection. */
-    return aihc_tag_pointer(
-        aihc_copy_young(context, value, generation,
-                        owner != NULL ? owner : capability, where),
-        tag);
+    return aihc_tag_pointer(aihc_copy_young(context, value, generation,
+                                            owner != NULL ? owner : capability,
+                                            where),
+                            tag);
   }
 }
 
@@ -4808,8 +4808,7 @@ static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     const AihcCopyTable *table =
         &aihc_gc_works[machine->capabilities[index]->index].promoted;
-    for (size_t slot = 0; table->count != 0 && slot < table->capacity;
-         ++slot) {
+    for (size_t slot = 0; table->count != 0 && slot < table->capacity; ++slot) {
       if (table->originals[slot] != NULL) {
         aihc_mark_old(capability, table->copies[slot]);
       }
